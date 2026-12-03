@@ -347,7 +347,7 @@ def test_the_drill_package_names_each_body_a_deposit_body_hole_tests_and_where_i
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from mining_pipeline.core.drilling.package_tiers import tier_lines
+    from mining_pipeline.core.drilling.package_tiers import body_size_lines
     from mining_pipeline.products import drill_package_bodies as bodies
     from mining_pipeline.products.package_pages import table_pages
 
@@ -364,18 +364,22 @@ def test_the_drill_package_names_each_body_a_deposit_body_hole_tests_and_where_i
     assert (also["body"], also["enters_m"], also["leaves_m"]) == ("B-09", 90.0, 110.0)
     assert pd.isna(also["plan_length_m"])
     page = bodies.hole_bodies_page(S, table)
-    assert page is not None and bd.ANOMALY_STATEMENT in page[3]
-    assert page[2][0]["plan"] == "250 x 100; 90" and page[2][1]["plan"] == "not given"
+    assert page is not None and page[2][0]["plan"] == "250 x 100; 90"
+    assert page[2][1]["plan"] == "not given"
     figures = table_pages(*page[:3], subtitle=page[3])
     assert figures
     for figure in figures:
         plt.close(figure)
+    # That the sizes are an anomaly's, with no tonnage, is said once, in the Methods: not on the
+    # bodies page, nor on the hole's design page (the owner's decision of 3 December 2026).
     method = bodies.dimensions_method(S, "holes")
     assert len(method) == 1 and "hypotheses" in method[0] and bd.ANOMALY_STATEMENT in method[0]
-    lines = tier_lines(S, S.designs[1], lambda text: [text])
-    assert any(line.startswith("THE BODY: B-01: 120 cells of 25 m") for line in lines)
-    bare_lines = tier_lines(_scene(None), S.designs[1], lambda text: [text])
-    assert not any("THE BODY" in line for line in bare_lines)
+    assert "tonnage" not in page[3]
+    lines = body_size_lines(S, S.designs[1], lambda text: [text])
+    assert lines == [f"THE BODY: B-01: {bd.dimension_words(_sizes()['run B-01'])}"]
+    assert lines[0].startswith("THE BODY: B-01: 120 cells of 25 m") and "tonnage" not in lines[0]
+    assert body_size_lines(_scene(None), S.designs[1], lambda text: [text]) == []
+    assert body_size_lines(S, S.designs[0], lambda text: [text]) == []
     # Without the run's dimensions the table still names the bodies and where the hole passes.
     bare = bodies.hole_bodies(_scene(None))
     assert bare["enters_m"].tolist() == [0.0, 90.0] and bare["plan_length_m"].isna().all()

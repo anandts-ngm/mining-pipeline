@@ -4,8 +4,8 @@ the standard outputs of every package beside them (``products.drill_package_outp
 Pages, in order: a summary (opening with the target model's test against the drilled holes
 where they falsify it, ``drill_model_test``, and with the tier of the near-miss holes it proposes
 beside its target holes or of the near-miss or best exploration holes it proposes in their place,
-``package_tiers``), the page saying
-why no target hole was designed where none was, a design page per drawn hole, the design table,
+``package_tiers``, saying why no target hole was designed where none was, and naming each
+programme hole in one line), one design page per programme hole, the design table,
 the blind back-test
 where the run made one (``drill_backtest_page``), the plan, the long
 sections (``drill_package_long``: along the IP lines and through the target volumes no line
@@ -48,10 +48,13 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
 )
 from mining_pipeline.core.drilling.package_tiers import (
+    NO_TARGET_ALONG,
     NOT_TARGET_NOTE,
+    body_size_lines,
+    chance,
+    meets_no_target,
     programme_heading,
     targeted,
-    tier_lines,
     tier_status,
     tier_target,
 )
@@ -86,8 +89,8 @@ from mining_pipeline.products.drill_package_sections import (
     section_for,
     section_magnetics,
 )
-from mining_pipeline.products.drill_package_tiers import tier_hole_line, tier_summary_lines
-from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
+from mining_pipeline.products.drill_package_tiers import programme_hole_line, tier_summary_lines
+from mining_pipeline.products.package_pages import fitted_text_page, table_pages, text_pages
 
 __all__ = ["write_package"]
 
@@ -268,28 +271,16 @@ def write_package(
         (fig, f"{stem}_Summary_{i + 1}.png")
         for i, fig in enumerate(text_pages(title, summary_lines(S, trench_line, tested)))
     ]
-    if not targeted(S):
-        why = drill_package_trenches.no_hole_lines(S)
-        heading = "why no target hole was designed" if S.designs else "why no hole was designed"
-        pages.append((text_page(f"{S.title}: {heading}", why, 9.0), f"{stem}_No_Hole.png"))
     for d in [d for d in S.designs if d["programme"]]:
         # The page title holds only the hole's name, so a long label cannot run off the page; the
-        # full label opens the page body.
-        design = text_pages(
+        # full label opens the page body. Each hole's design stands on one page (the owner's
+        # decision of 3 December 2026).
+        design = fitted_text_page(
             f"{S.title}: {d['name']} - design{S.at}",
-            [
-                d["label"] + S.at,
-                *tier_lines(S, d, _wrap),
-                *drill_model_test.design_lines(tested),
-                "",
-                *design_lines(S, d),
-            ],
+            [d["label"] + S.at, *drill_model_test.design_lines(tested), "", *design_lines(S, d)],
             size=6.8,
         )
-        pages += [
-            (fig, f"{stem}_Design_{d['name']}" + (f"_{i + 1}" if len(design) > 1 else "") + ".png")
-            for i, fig in enumerate(design)
-        ]
+        pages.append((design, f"{stem}_Design_{d['name']}.png"))
     table_figures = design_table_pages(S, table) if len(table) else []
     pages += [
         (fig, f"{stem}_Design_Table" + (f"_{i + 1}" if len(table_figures) > 1 else "") + ".png")
@@ -621,14 +612,20 @@ def _cells(values) -> str:
 
 
 def design_lines(S: PackageScene, d: dict) -> list[str]:
+    """A hole's design page below its label: what it tests (and a deposit-body hole's body), its
+    class and value, its collar and survey, its predicted target interval, what it should cut, its
+    expected intervals and the drilled holes nearest it. How the values along the hole are read
+    is the Methods' (``drill_package_outputs.methods``), said once for every hole."""
+
     e, n, z = d["collar"]
     row, dip = d["row"], d["dip"]
-    entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
     value = drill_package_outputs.value_of(d)
     role = drill_package_contingent.contingent_role(S, d)
+    body = body_size_lines(S, d, _wrap)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
+        *(["", *body] if body else []),
         "",
         *(
             ["CLASS AND VALUE", *_wrap(drill_package_outputs.value_words(value)), ""]
@@ -646,31 +643,10 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"rig {row.get('rig', '')}   terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
         *(_wrap(sited) if (sited := site_words(row)) else []),
         "",
-        "PREDICTED TARGET INTERVAL           p10      p50      p90",
-        f"  entry, along the hole (m)     {_cells(entry)}",
-        f"  entry, vertical (m)           {_cells([vertical(v, dip) for v in entry])}",
-        f"  exit, along the hole (m)      {_cells(exit_)}",
-        f"  exit, vertical (m)            {_cells([vertical(v, dip) for v in exit_])}",
-        f"  metres in the target          {_cells(metres)}",
-        f"  hit fraction {num(row.get('hit_fraction')):.3f}; expected {num(row.get('expected_target_m')):.1f} m in the target; "
-        f"information gain {num(row.get('information_gain_nats')):.2f} nats",
+        *interval_lines(d),
+        "",
+        "WHAT IT SHOULD CUT",
     ]
-    if np.isfinite(num(row.get("deviated_hit_fraction"))):
-        out.append(
-            f"  with drilling deviation: hit fraction {num(row['deviated_hit_fraction']):.3f}; entry p10/p50/p90 "
-            f"{fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit {fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m"
-            + (
-                f"; true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m"
-                if np.isfinite(num(row.get("deviated_true_width_m_p50")))
-                else ""
-            )
-            + (
-                f"; toe spread p90 {num(row['toe_lateral_spread_p90_m']):.1f} m"
-                if np.isfinite(num(row.get("toe_lateral_spread_p90_m")))
-                else ""
-            )
-        )
-    out += ["", "WHAT IT SHOULD CUT"]
     for line in d["expect"]:
         out += textwrap.wrap(line, 150, initial_indent="  - ", subsequent_indent="    ")
     out += ["", "EXPECTED INTERVALS                 along the hole   vertical"]
@@ -704,13 +680,46 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
                 f"{h['hole_id']}: {item['distance']:.0f} m {item['direction']} of the target zone's middle, {h['length']:.1f} m; "
                 f"{item['best']}" + (f"; logged {logged}" if logged else "") + "."
             )
-    out += [""] + _wrap(
-        f"Values along the hole: the run's models sampled every 2.5 m on the planned path (the "
-        f"{S.stem}_Design_Along_Hole.csv table): chargeability and resistivity from the nearest IP section within "
-        f"{S.lateral:.0f} m, susceptibility from the 3-D magnetic model within its depth of investigation, persistence "
-        "and rock from the run.",
-        "",
-    )
+    return out
+
+
+def interval_lines(d: dict) -> list[str]:
+    """A design page's predicted target interval: the table of entry, exit and metres in the
+    target with the hit fractions, or, where no plausible model makes a target along the hole,
+    one line saying so in place of a table of dashes and noughts."""
+
+    row, dip = d["row"], d["dip"]
+    entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
+    gain = f"information gain {num(row.get('information_gain_nats')):.2f} nats"
+    spread = num(row.get("toe_lateral_spread_p90_m"))
+    if meets_no_target(row):
+        return _wrap(
+            f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG} (chance of meeting target "
+            f"{chance(row):.2f}); {gain}"
+            + (f"; toe spread p90 {spread:.1f} m" if np.isfinite(spread) else ""),
+            "",
+        )
+    out = [
+        "PREDICTED TARGET INTERVAL           p10      p50      p90",
+        f"  entry, along the hole (m)     {_cells(entry)}",
+        f"  entry, vertical (m)           {_cells([vertical(v, dip) for v in entry])}",
+        f"  exit, along the hole (m)      {_cells(exit_)}",
+        f"  exit, vertical (m)            {_cells([vertical(v, dip) for v in exit_])}",
+        f"  metres in the target          {_cells(metres)}",
+        f"  hit fraction {num(row.get('hit_fraction')):.3f}; expected {num(row.get('expected_target_m')):.1f} m in the target; "
+        f"{gain}",
+    ]
+    if np.isfinite(num(row.get("deviated_hit_fraction"))):
+        out.append(
+            f"  with drilling deviation: hit fraction {num(row['deviated_hit_fraction']):.3f}; entry p10/p50/p90 "
+            f"{fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit {fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m"
+            + (
+                f"; true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m"
+                if np.isfinite(num(row.get("deviated_true_width_m_p50")))
+                else ""
+            )
+            + (f"; toe spread p90 {spread:.1f} m" if np.isfinite(spread) else "")
+        )
     return out
 
 
@@ -747,8 +756,7 @@ def summary_lines(
     if not S.designs:
         return (
             out
-            + ["", "WHY NO HOLE WAS DESIGNED"]
-            + _wrap(S.no_hole["statement"])
+            + drill_package_trenches.why_lines(S, "WHY NO HOLE WAS DESIGNED", _wrap)
             + volume_lines(S)
             + [*trenches]
             + drill_package_trenches.evidence_lines(S, _wrap)
@@ -806,7 +814,7 @@ def volume_lines(S: PackageScene) -> list[str]:
 
 
 def programme_lines(S: PackageScene) -> list[str]:
-    """The summary's account of the drawn holes and the pages."""
+    """The summary's account of the drawn holes, one line each, and the pages."""
 
     out: list[str] = []
     declared = bool(S.settings.declared)
@@ -819,20 +827,7 @@ def programme_lines(S: PackageScene) -> list[str]:
         else heading,
     ]
     for d in [d for d in S.designs if d["programme"]]:
-        dip = d["dip"]
-        if d["tier"] != TARGET:
-            out += _wrap(tier_hole_line(d))
-            continue
-        out += _wrap(
-            f"{d['label']}: collar E {d['collar'][0]:.1f} N {d['collar'][1]:.1f} RL {d['collar'][2]:.1f}; azimuth "
-            f"{d['azimuth_grid']:.0f} grid ({d['azimuth_true']:.1f} true, {d['azimuth_magnetic']:.1f} magnetic), dip {dip:.0f}, "
-            f"{d['length']:.0f} m; target entry p10/p50/p90 {fmt_q(d['entry'], '.1f')} m along the hole "
-            f"({fmt_q(vertical(d['entry'], dip), '.1f')} m vertical), exit {fmt_q(d['exit'], '.1f')} m "
-            f"({fmt_q(vertical(d['exit'], dip), '.1f')} m vertical); hit fraction {num(d['row'].get('hit_fraction')):.2f}."
-        )
-        value = drill_package_outputs.value_of(d)
-        out += _wrap(drill_package_outputs.value_words(value), "    ") if value else []
-        out += _wrap(d["expect"][0], "    ") if d["expect"] else []
+        out += _wrap(programme_hole_line(S, d))
     logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
         out += ["", "PAGES"]

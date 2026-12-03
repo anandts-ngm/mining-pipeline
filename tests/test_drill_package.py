@@ -1554,10 +1554,11 @@ def test_a_run_that_designed_no_hole_is_drawn_with_why_and_names_its_trench_pack
         (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
     )
     pages = facts["pages"]
-    # A page saying why no hole was designed, the plan, then the long sections and the closing
-    # sheets; the trenches are the trench package's.
-    assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_No_Hole.png"]
-    assert "Test_Area_Plan.png" in pages
+    # The summary, which says why no hole was designed, the plan, then the long sections and the
+    # closing sheets; the trenches are the trench package's. No page of its own repeats the
+    # summary's reasons (the owner's decision of 3 December 2026).
+    assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_Plan.png"]
+    assert not any("No_Hole" in page for page in pages)
     assert any("_Long_Section_" in page for page in pages)
     assert not any(page.startswith(("Test_Area_Design_", "Test_Area_Trench")) for page in pages)
     assert not list((package / "tables").glob("*Trench*"))
@@ -1566,6 +1567,17 @@ def test_a_run_that_designed_no_hole_is_drawn_with_why_and_names_its_trench_pack
     reasons = " ".join(facts["no_hole"]["reasons"])
     assert "4 of its cells lie deeper than the minimum target depth of 30 m" in reasons
     assert "trench TR-01 crosses it" in reasons and "UV01, 8 cells" in reasons
+    from mining_pipeline.core.drilling.package_trenches import drill_view
+    from mining_pipeline.products.drill_package import summary_lines
+
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    lines = [" ".join(line.split()) for line in summary_lines(drill_view(scene))]
+    why = lines.index("WHY NO HOLE WAS DESIGNED")
+    words = " ".join(lines[why:])
+    assert words.index(statement) < words.index("4 of its cells lie deeper than the minimum")
+    assert "UV01, 8 cells" in words and words.count(statement) == 1
+    assert not any(line.startswith("Why no hole was designed") for line in lines)
     assert any(statement in line for line in facts["methods"])
     assert not any(line.startswith("Trenches: the drill") for line in facts["methods"])
     gpkg = package / "Test_Area_Drill_Design_Package.gpkg"
@@ -2219,8 +2231,7 @@ def _exploration_holes(run) -> None:
 def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presented(tmp_path):
     import geopandas as gpd
 
-    from mining_pipeline.core.drilling.package_tiers import tier_lines
-    from mining_pipeline.products.drill_package import summary_lines
+    from mining_pipeline.products.drill_package import design_lines, summary_lines
 
     spec, run = _synthetic_run(tmp_path)
     _exploration_holes(run)
@@ -2238,8 +2249,22 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert facts["no_hole"]["designed"] is False
     assert facts["no_hole"]["proposed"] == ["AR-EX01", "AR-EX02", "AR-EX03"]
     pages = facts["pages"]
-    assert pages[:2] == ["Test_Area_Summary_1.png", "Test_Area_No_Hole.png"]
-    assert "Test_Area_Design_AR-EX01.png" in pages
+    # The summary says why no target hole was designed; each hole's design is one page, and how
+    # the values along every hole are read is said once, in the Methods.
+    assert pages[:4] == [
+        "Test_Area_Summary_1.png",
+        "Test_Area_Design_AR-EX01.png",
+        "Test_Area_Design_AR-EX02.png",
+        "Test_Area_Design_AR-EX03.png",
+    ]
+    assert (
+        sum(
+            "sampled every 2.5 m (the Test_Area_Design_Along_Hole.csv table): chargeability and "
+            "resistivity from the nearest IP section within" in statement
+            for statement in facts["methods"]
+        )
+        == 1
+    )
     table = pd.read_csv(package / "tables" / "Test_Area_Design_Table.csv")
     programme = table[table.drill_hole_id.notna()]
     assert list(programme.status) == [
@@ -2268,11 +2293,46 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     )
     assert "PROGRAMME HOLES: BEST EXPLORATION HOLES - NOT TARGETS" in lines
     assert not any("SURVEY" in line for line in lines)
+    # Each programme hole is one line of the summary: what it is aimed at and its chance; its
+    # collar and path are its design page's.
+    programme = lines.index("PROGRAMME HOLES: BEST EXPLORATION HOLES - NOT TARGETS")
+    assert lines[programme + 1 : programme + 4] == [
+        "AR-EX01 (best exploration hole): aimed at EX01, the ground closest to being a target; "
+        "chance of meeting target 0.00.",
+        "AR-EX02 (best exploration option 2): aimed at EX01, the ground closest to being a "
+        "target; chance of meeting target 0.00.",
+        "AR-EX03 (best exploration option 3): aimed at EX01, the ground closest to being a "
+        "target; chance of meeting target 0.00.",
+    ]
+    assert not any("collar E" in line for line in lines)
     first = scene.designs[0]
     assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET; design EX01-0004)"
-    assert first["purpose"].startswith("Best exploration hole, NOT A TARGET")
-    assert "Chance of meeting target 0.00 (no plausible model makes a target" in first["purpose"]
+    assert first["purpose"].startswith("No target volume and no near miss gave a hole, so it is")
     assert first["intervals"][0]["kind"] == "aimed ground"
+    assert first["intervals"][0]["statement"] == "the ground it is aimed at, EX01"
+    # The design page says once that the hole is no target, in its label, and in place of an
+    # interval table of dashes it says in one line that no model makes a target along it.
+    page = [first["label"], *design_lines(scene, first)]
+    text = " ".join(" ".join(page).split())
+    assert text.upper().count("NOT A TARGET") == 1
+    assert not any(line.startswith(("TIER", "  entry, along the hole")) for line in page)
+    (interval,) = [line for line in page if line.startswith("PREDICTED TARGET INTERVAL")]
+    assert interval.startswith(
+        "PREDICTED TARGET INTERVAL: none - no plausible model makes a target along the hole "
+        "(chance of meeting target 0.00); information gain"
+    )
+    assert "Values along the hole" not in text and "Design_Along_Hole" not in text
+    assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text
+    # So does the text beside its section, which no longer runs off its block.
+    from mining_pipeline.products.drill_package_sections import section_text
+
+    beside = section_text(first)
+    assert (
+        "PREDICTED TARGET INTERVAL: none - no plausible model makes a target along the hole"
+        in " ".join(" ".join(beside).split())
+    )
+    assert not any(line.lstrip().startswith(("entry along", "hit fraction")) for line in beside)
+    assert max(len(line) for line in beside) <= 70
     from mining_pipeline.core.drilling.package_trenches import drill_view
     from mining_pipeline.products.drill_package_plan import plan_figure
     from mining_pipeline.products.drill_package_sections import prepare_drawing
@@ -2286,21 +2346,40 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
         import matplotlib.pyplot as plt
 
         plt.close(figure)
-    opening = tier_lines(scene, first, lambda text: [text])
-    assert opening[0] == "TIER: BEST EXPLORATION HOLE - NOT A TARGET"
-    assert "Chance of meeting target 0.00" in opening[1]
-    assert "from 60 to 150 m along the hole" in opening[1]
+
+
+def test_a_design_page_holds_every_line_on_one_page():
+    """A hole's design stands on one page (the owner's decision of 3 December 2026): lines beyond
+    what a page holds at the design font are drawn smaller rather than run on to another page."""
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products.package_pages import fitted_text_page
+
+    short = fitted_text_page("T", ["x"] * 40, size=6.8)
+    long = fitted_text_page("T", ["x"] * 116, size=6.8)
+    try:
+        assert short.texts[1].get_fontsize() == 6.8
+        assert long.texts[1].get_fontsize() == pytest.approx(3.4)
+        assert long.texts[1].get_text().count("\n") == 115
+    finally:
+        plt.close(short)
+        plt.close(long)
 
 
 def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(tmp_path):
-    from mining_pipeline.core.drilling.package_tiers import tier_lines
+    from mining_pipeline.products.drill_package import design_lines
 
     spec, run = _synthetic_run(tmp_path)
     settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     # A run made before the tiers designed target holes only, and says nothing more of them.
     assert {d["tier"] for d in scene.designs} == {"target"}
-    assert tier_lines(scene, scene.designs[0], lambda text: [text]) == []
+    target = scene.designs[0]
+    assert "NOT A TARGET" not in " ".join([target["label"], *design_lines(scene, target)])
     designs = run / "06_designs"
     programme = pd.read_csv(designs / "Drill_Programme.csv").head(1)
     programme.assign(
@@ -2312,9 +2391,12 @@ def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(
     near = scene.designs[0]
     assert near["tier"] == "near miss"
     assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET; design D-0001)"
-    assert near["purpose"].startswith("Near-miss hole, NOT A TARGET: tests near miss NM01")
-    assert "Chance of meeting target 0.15" in near["purpose"]
-    assert tier_lines(scene, near, lambda text: [text])[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
+    assert near["purpose"].startswith("Tests near miss NM01, ground whose persistence came near")
+    # A hole some plausible models make a target along keeps its interval table.
+    text = "\n".join(design_lines(scene, near))
+    assert "PREDICTED TARGET INTERVAL           p10      p50      p90" in text
+    assert "with drilling deviation: hit fraction 0.150" in text
+    assert "NOT A TARGET" not in text
 
 
 def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(tmp_path):
@@ -2322,7 +2404,7 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     November 2026): the summary heads its programme as both, says what the near-miss hole is
     and its chance of meeting target, and asks no reader why no target hole was designed."""
 
-    from mining_pipeline.core.drilling.package_tiers import BESIDE_PROGRAMME, tier_lines
+    from mining_pipeline.core.drilling.package_tiers import BESIDE_PROGRAMME, chance
     from mining_pipeline.products.drill_package import summary_lines
 
     spec, run = _synthetic_run(tmp_path)
@@ -2343,16 +2425,23 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert BESIDE_PROGRAMME in lines
     assert "NEAR-MISS HOLES BESIDE THE TARGET HOLES - NOT TARGETS" in lines
-    assert (
-        "(the share of the plausible models in which each crosses target): AR-NM01 0.15"
-        in " ".join(lines)
-    )
     assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
+    # Every programme hole is one line: the target holes with their target volume and where
+    # they meet it, the near-miss hole with its near miss, each with its chance.
+    programme = lines.index(BESIDE_PROGRAMME)
+    held = " ".join(lines[programme + 1 : lines.index("", programme)])
+    first = scene.designs[0]
+    assert held.startswith(
+        "AR-01 (programme hole 1, design D-0001): aimed at target volume "
+        f"{first['volume']['name']} ({first['region_id']}), p50 entry {first['entry'][1]:.0f} m"
+    )
+    assert f"chance of meeting target {chance(first['row']):.2f}. AR-02 (" in held
+    assert held.endswith(
+        "AR-NM01 (near-miss hole 3): aimed at near miss NM01; chance of meeting target 0.15."
+    )
+    assert "collar E" not in held
     beside = next(d for d in scene.designs if d["name"] == "AR-NM01")
     assert beside["label"].startswith("AR-NM01 (near-miss hole 3, NOT A TARGET")
-    opening = tier_lines(scene, beside, lambda text: [text])
-    assert opening[0] == "TIER: NEAR-MISS HOLE - NOT A TARGET"
-    assert "It is proposed beside the run's target holes" in opening[1]
 
 
 #: The deposit-body tier's record as the run writes it into ``Designs_Summary.json``.
@@ -2407,8 +2496,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     the body, its rank in its area, its leading model's Bayes factor, band and where the hole
     runs through it, and the summary heading the programme as both."""
 
-    from mining_pipeline.core.drilling.package_tiers import tier_lines
-    from mining_pipeline.products.drill_package import design_rows, summary_lines
+    from mining_pipeline.products.drill_package import design_lines, design_rows, summary_lines
 
     spec, run = _synthetic_run(tmp_path)
     designs = run / "06_designs"
@@ -2426,26 +2514,35 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
         "AR-DB01 (deposit-body hole 3 through IP3D-01, NOT A TARGET; design DB01-0001)"
     )
     assert body["purpose"].startswith(
-        "Deposit-body hole, NOT A TARGET: tests the deposit-hypothesis body IP3D-01, rank 1 of 5 "
-        "in Altan Jim (leading deposit model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 "
-        "against barren ground, strong evidence)"
+        "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
+        "model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 against barren ground, strong "
+        "evidence), which glows in the 3-D view"
     )
     assert "runs 120 m through the body's own cells, entering at 40 m" in body["purpose"]
     assert "it also crosses IP3D-03 (Cu skarn, positive) 170-190 m" in body["purpose"]
     assert "0.95 of its plausible deviated paths" in body["purpose"]
     assert body["intervals"][0]["kind"] == "deposit body"
-    opening = tier_lines(scene, body, lambda text: [text])
-    assert opening[0] == "TIER: DEPOSIT-BODY HOLE - NOT A TARGET"
-    assert "through the deposit-hypothesis body IP3D-01" in opening[1]
-    assert "to test a deposit-hypothesis body that glows" in opening[1]
+    assert body["intervals"][0]["statement"] == "the body it is aimed at, IP3D-01 (DB01)"
+    assert body["intervals"][0]["values"] == "Bayes factor 47 against barren ground"
+    # Its design page describes the body once, in its purpose, and says once, in its label, that
+    # the hole is no target (the owner's decision of 3 December 2026).
+    page = " ".join(" ".join([body["label"], *design_lines(scene, body)]).split())
+    assert page.upper().count("NOT A TARGET") == 1
+    assert page.count("rank 1 of 5") == 1 and page.count("Polymetallic") == 1
+    assert "PREDICTED TARGET INTERVAL: none - no plausible model makes a target" in page
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert (
         "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - THESE ARE NOT "
         "TARGETS" in lines
     )
     assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
+    # The summary names the body in the hole's one line; the design page describes it.
+    assert (
+        "AR-DB01 (deposit-body hole 3): aimed at body IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein); "
+        "chance of meeting target 0.00." in lines
+    )
     text = " ".join(lines)
-    assert "AR-DB01 through IP3D-01, rank 1 of 5 in Altan Jim" in text
+    assert "rank 1 of 5" not in text and "Bayes factor 47" not in text
     assert "IP3D-03 (tested by AR-DB01); IP3D-04 (no feasible collar" in text
     assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
     table, _, _ = design_rows(scene)

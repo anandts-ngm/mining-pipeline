@@ -44,6 +44,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     rng,
 )
+from mining_pipeline.core.drilling.package_tiers import NO_TARGET_ALONG, meets_no_target
 from mining_pipeline.products import color_ramps, section_interpolation
 from mining_pipeline.products.ip_section_display import (
     BASE_LINE,
@@ -1198,6 +1199,10 @@ def ip_note(D: PackageDrawing, sec: Section) -> list[str]:
 
 
 def section_text(d: dict) -> list[str]:
+    """The text block beside a hole's section: its label, collar and path, its predicted target
+    interval (one line where no plausible model makes a target along it) and what it should
+    cut, wrapped to the block's width."""
+
     row = d["row"]
     e, n, z = d["collar"]
     dip = d["dip"]
@@ -1208,29 +1213,42 @@ def section_text(d: dict) -> list[str]:
         )
 
     out = [
-        d["label"],
+        *w(d["label"]),
         f"  collar E {e:.1f} N {n:.1f} RL {z:.1f}",
         f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true /",
         f"          {d['azimuth_magnetic']:.1f} magnetic",
         f"  dip {dip:.0f}, {d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical)",
-        f"  hit fraction {num(row.get('hit_fraction')):.2f}; expected {num(row.get('expected_target_m')):.0f} m",
-        f"  in the target; information {num(row.get('information_gain_nats')):.2f} nats",
-        "",
-        "PREDICTED TARGET INTERVAL   p10 / p50 / p90",
-        f"  entry along  {fmt_q(d['entry'], '.1f')} m",
-        f"  entry vert.  {fmt_q(vertical(d['entry'], dip), '.1f')} m",
-        f"  exit along   {fmt_q(d['exit'], '.1f')} m",
-        f"  exit vert.   {fmt_q(vertical(d['exit'], dip), '.1f')} m",
-        f"  target metres p50/p90 {fmt_q(d['target_m'][1:], '.1f')} m",
     ]
-    if np.isfinite(num(row.get("deviated_hit_fraction"))):
+    information = f"information {num(row.get('information_gain_nats')):.2f} nats"
+    if meets_no_target(row):
+        # The interval would be all dashes and noughts, so one line says there is none.
         out += [
-            f"  with deviation: hit {num(row['deviated_hit_fraction']):.2f}, entry",
-            f"    {fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit "
-            f"{fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m",
+            f"  {information}",
+            "",
+            *w(f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG}"),
         ]
-        if np.isfinite(num(row.get("deviated_true_width_m_p50"))):
-            out.append(f"    true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m")
+    else:
+        out += [
+            f"  hit fraction {num(row.get('hit_fraction')):.2f}; expected {num(row.get('expected_target_m')):.0f} m",
+            f"  in the target; {information}",
+            "",
+            "PREDICTED TARGET INTERVAL   p10 / p50 / p90",
+            f"  entry along  {fmt_q(d['entry'], '.1f')} m",
+            f"  entry vert.  {fmt_q(vertical(d['entry'], dip), '.1f')} m",
+            f"  exit along   {fmt_q(d['exit'], '.1f')} m",
+            f"  exit vert.   {fmt_q(vertical(d['exit'], dip), '.1f')} m",
+            f"  target metres p50/p90 {fmt_q(d['target_m'][1:], '.1f')} m",
+        ]
+        if np.isfinite(num(row.get("deviated_hit_fraction"))):
+            out += [
+                f"  with deviation: hit {num(row['deviated_hit_fraction']):.2f}, entry",
+                f"    {fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit "
+                f"{fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m",
+            ]
+            if np.isfinite(num(row.get("deviated_true_width_m_p50"))):
+                out.append(
+                    f"    true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m"
+                )
     out += [
         f"  toe spread p90 {d['toe_spread_p90']:.1f} m (deviation draws)",
         "",

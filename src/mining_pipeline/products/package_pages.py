@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 
 from mining_pipeline.products.drill_package_sections import A4L
 
-__all__ = ["table_pages", "text_page", "text_pages"]
+__all__ = ["fitted_text_page", "table_pages", "text_page", "text_pages"]
 
 
 def text_page(title: str, lines: list[str], size: float = 7.4):
@@ -17,6 +17,15 @@ def text_page(title: str, lines: list[str], size: float = 7.4):
     fig.text(0.04, 0.96, title, fontsize=12, fontweight="bold", va="top")
     fig.text(0.04, 0.91, "\n".join(lines), fontsize=size, va="top", family="DejaVu Sans Mono")
     return fig
+
+
+def fitted_text_page(title: str, lines: list[str], size: float = 7.0, per_page: int = 58):
+    """One text page holding every line: at ``size`` where there are no more than ``per_page``,
+    else in a font made smaller in proportion, so the lines take the height ``per_page`` lines
+    take at ``size``, which :func:`text_pages` fills. For a page that must stand on one sheet,
+    a hole's design page."""
+
+    return text_page(title, lines, size * min(1.0, per_page / max(len(lines), 1)))
 
 
 def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7.0) -> list:
