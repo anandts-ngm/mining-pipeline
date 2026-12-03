@@ -55,6 +55,38 @@ def test_values_read_back_within_half_a_step_and_blank_cells_stay_blank():
     }
 
 
+def test_a_logarithmic_grid_is_cut_into_steps_of_its_log10():
+    """A grid coloured on a logarithmic scale is stored as steps of its log10, so its values read
+    back within the same share of themselves across every decade; a value not above zero, which
+    a logarithmic scale cannot draw, is blank."""
+
+    rng = np.random.default_rng(3)
+    grid = 10 ** rng.uniform(-1.0, 4.0, (20, 30))
+    grid[0, 0], grid[0, 1] = 0.0, -5.0
+    record = value_grid(grid, "ppm", space="log10")
+    assert record is not None and record["space"] == "log10"
+    assert record["offset"] == pytest.approx(np.log10(np.nanmin(grid[grid > 0])))
+    back = read_value_grid(record)
+    assert np.isnan(back[0, 0]) and np.isnan(back[0, 1])
+    held = np.isfinite(back)
+    relative = np.abs(back[held] / grid[held] - 1)
+    assert relative.max() <= 10 ** (record["step"] / 2) - 1 + 1e-9
+    summary = value_summary(record)
+    assert summary is not None
+    assert summary["space"] == "log10" and summary["step_log10"] == record["step"]
+    assert summary["minimum"] == pytest.approx(np.nanmin(grid[grid > 0]))
+    assert summary["maximum"] == pytest.approx(np.nanmax(grid))
+    # A linear grid's record does not name its space, as before.
+    linear = value_grid(grid, "ppm")
+    assert linear is not None and "space" not in linear
+    with pytest.raises(ValueError, match="log10"):
+        value_grid(grid, "ppm", space="ln")
+    # The transport takes a named space and refuses any other.
+    scene_transport._validate_payload(record, "value_grid")
+    with pytest.raises(ValueError, match="value grid"):
+        scene_transport._validate_payload({**record, "space": "ln"}, "value_grid")
+
+
 def test_a_grid_of_one_value_and_a_grid_without_any_are_handled():
     record = value_grid(np.full((2, 3), 7.5), "ratio")
     assert record is not None and record["step"] == 0.0

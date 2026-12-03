@@ -149,25 +149,40 @@ def _colour(scale: color_ramps.ColorScale, level: float) -> str:
     return "#{:02x}{:02x}{:02x}".format(*(int(part) for part in rgba[:3]))
 
 
-def surface_contours(population: PopulationZonation, surface: Surface) -> list[ZonationContour]:
-    """A mapped surface's contours between its cell centres: a P50 at the processing
-    standard's quantiles of its own mapped cells (contoured in log10, as it is drawn), an
-    exceedance probability at the standard's probabilities."""
+def surface_levels(surface: Surface) -> list[tuple[float, str]]:
+    """The levels a mapped surface is contoured at, each with the rule that set it: a P50 at the
+    processing standard's quantiles of its own mapped cells, an exceedance probability at the
+    standard's probabilities."""
 
     standard = between_centres.display_standard().zonation
+    if surface.method == "normal_score":
+        values = surface.layers["p50"]
+        mapped = values[np.isfinite(values) & (values > 0)]
+        if not mapped.size:
+            return []
+        return [
+            (float(np.quantile(mapped, quantile)), _quantile_rule(quantile))
+            for quantile in standard.cell_quantiles
+        ]
+    if surface.method == "indicator":
+        return [
+            (float(level), f"probability {float(level):g}") for level in standard.probability_levels
+        ]
+    return []
+
+
+def surface_contours(population: PopulationZonation, surface: Surface) -> list[ZonationContour]:
+    """A mapped surface's contours between its cell centres at its levels (:func:`surface_levels`):
+    a P50 contoured in log10, as it is drawn."""
+
     quantity = surface.quantity
     transform = grid_transform(population)
     found = []
     if surface.method == "normal_score":
         values = np.flipud(surface.layers["p50"])
-        mapped = values[np.isfinite(values) & (values > 0)]
-        if not mapped.size:
-            return []
         scale = value_scale(quantity, surface, population.points)
-        for quantile in standard.cell_quantiles:
-            level = float(np.quantile(mapped, quantile))
+        for level, rule in surface_levels(surface):
             for item in between_centres.contour_lines(values, transform, [level], log=True):
-                rule = _quantile_rule(quantile)
                 found.append(
                     ZonationContour(
                         quantity.name, "p50", rule, level,
@@ -178,7 +193,8 @@ def surface_contours(population: PopulationZonation, surface: Surface) -> list[Z
     elif surface.method == "indicator":
         values = np.flipud(surface.layers["probability"])
         scale = color_ramps.resolve_scale(layer_style(quantity, "probability"), values)
-        for item in between_centres.contour_lines(values, transform, standard.probability_levels):
+        levels = [level for level, _rule in surface_levels(surface)]
+        for item in between_centres.contour_lines(values, transform, levels):
             found.append(
                 ZonationContour(
                     quantity.name, "probability", f"probability {item.level:g}", item.level,
@@ -188,17 +204,15 @@ def surface_contours(population: PopulationZonation, surface: Surface) -> list[Z
     return found
 
 
-def index_contours(population: PopulationZonation) -> list[ZonationContour]:
-    """A population's proximity index contoured between its cell centres: at the processing
-    standard's fixed levels (0, neither proximal nor distal) and at the standard's quantiles of
-    its mapped cells that lie above them."""
+def index_levels(population: PopulationZonation) -> list[tuple[float, str]]:
+    """The levels a population's proximity index is contoured at, each with the rule that set
+    it: the processing standard's fixed levels (``fixed``; 0, neither proximal nor distal) and
+    its quantiles of the mapped cells that lie above them."""
 
     standard = between_centres.display_standard().zonation
-    values = np.flipud(population.index)
-    mapped = values[np.isfinite(values)]
+    mapped = population.index[np.isfinite(population.index)]
     if not mapped.size:
         return []
-    scale = index_scale(population)
     levels = [(float(level), "fixed") for level in standard.index_levels]
     top = max(level for level, _ in levels)
     levels += [
@@ -206,8 +220,17 @@ def index_contours(population: PopulationZonation) -> list[ZonationContour]:
         for quantile in standard.cell_quantiles
         if float(np.quantile(mapped, quantile)) > top
     ]
+    return levels
+
+
+def index_contours(population: PopulationZonation) -> list[ZonationContour]:
+    """A population's proximity index contoured between its cell centres at its levels
+    (:func:`index_levels`)."""
+
+    values = np.flipud(population.index)
+    scale = index_scale(population)
     found = []
-    for level, rule in levels:
+    for level, rule in index_levels(population):
         for item in between_centres.contour_lines(values, grid_transform(population), [level]):
             words = (
                 f"{level:g} (neither proximal nor distal)"

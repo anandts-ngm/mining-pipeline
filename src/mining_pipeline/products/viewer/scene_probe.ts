@@ -6,8 +6,11 @@
    The layer is found as the depth pass finds the point (SceneTools.depthPicker): the same meshes
    in the same order, drawn with the same depth test and slice, each in a colour of its own, so
    the layer read is the one whose surface the point lies on. A ground image of a quantity carries
-   its cells' values (scene_values.value_grid): the cell holding the point gives its own value,
-   never one read between cells. A class image is read by its pixel's colour, which keys one
+   its cells' values (scene_values.value_grid): the cell holding the point gives its own value. A
+   surface drawn from its values (scene_value_drape.ts) is read as it is drawn, the value
+   interpolated between the cell centres around the point by the shader's rule, and with it the
+   value of the cell holding the point, the number every product quotes; where the shader draws
+   nothing, nothing is read. A class image is read by its pixel's colour, which keys one
    class of its legend. A picture, a colour composite, a section and a sample layer hold only
    colours on the page, so they are named for what they are. */
 const SceneProbe = (() => {
@@ -75,7 +78,7 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         return {pick};
     }
 
-    type ValueCells = {width: number; height: number; offset: number; step: number; unit: string; steps: Uint16Array};
+    type ValueCells = {width: number; height: number; offset: number; step: number; unit: string; steps: Uint16Array; space: string};
     function bytes(text: string) { const raw = atob(text), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
     /** A value grid's steps, inflated by the browser's own zlib (DecompressionStream). */
     async function inflate(grid: SceneValueGrid): Promise<ValueCells> {
@@ -84,7 +87,17 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         const buffer = await new Response(stream).arrayBuffer();
         if (buffer.byteLength !== grid.width * grid.height * 2) throw new Error("A value grid holds one value for each of its cells");
         // The steps are little-endian, as every browser's typed arrays are.
-        return {width: grid.width, height: grid.height, offset: grid.offset, step: grid.step, unit: grid.unit, steps: new Uint16Array(buffer)};
+        return {width: grid.width, height: grid.height, offset: grid.offset, step: grid.step, unit: grid.unit, steps: new Uint16Array(buffer), space: grid.space ?? "linear"};
+    }
+    /** The value a step stands for: on a grid cut in log10, ten to the power of the step's. */
+    function stepValue(cells: ValueCells, step: number) {
+        const value = cells.offset + step * cells.step;
+        return cells.space === "log10" ? 10 ** value : value;
+    }
+    /** How finely the grid resolves ``value``: its step, or on a grid cut in log10 the change one
+        step makes at that value. */
+    function resolution(cells: ValueCells, value: number) {
+        return cells.space === "log10" ? Math.abs(value) * cells.step * Math.LN10 : cells.step;
     }
     /** The pixel of an image ``width`` by ``height`` over ``extent`` (west, south, east, north;
         north row first) that holds a point, or null for a point beyond it. */
@@ -98,7 +111,7 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         const cell = cellOf(extent, cells.width, cells.height, east, north);
         if (!cell) return null;
         const step = cells.steps[cell[1] * cells.width + cell[0]];
-        return step === NO_VALUE ? null : cells.offset + step * cells.step;
+        return step === NO_VALUE ? null : stepValue(cells, step);
     }
     /** A value to the decimals its step resolves, at most three, with its thousands grouped. */
     function formatValue(value: number, step: number) {
@@ -120,7 +133,9 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         return best;
     }
 
-    type Reading = {kind: "value"; value: string; unit: string} | {kind: "class"; label: string} | {kind: "none" | "outside" | "image" | "loading" | "error"};
+    /** A reading of a quantity; ``cell`` is the value of the cell holding the point where the
+        value read is the one drawn between the cell centres. */
+    type Reading = {kind: "value"; value: string; unit: string; cell?: string} | {kind: "class"; label: string} | {kind: "none" | "outside" | "image" | "loading" | "error"};
     /** What the ground image ``index`` of ``surfaces`` holds at a point: its cell's value, its
         class, none, or only colours. An image's values (or, for a class image, its picture) are
         read the first time the pointer comes over it and kept while it stays the image read;
@@ -137,7 +152,7 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
             if (surface.values) {
                 const source = "scene_asset" in surface.values ? SceneAssets.load<SceneValueGrid>(surface.values) : Promise.resolve(surface.values);
                 source.then(inflate).then(cells => { own.cells = cells; done(); }).catch(failed);
-            } else {
+            } else if (surface.image) {
                 SceneAssets.load<string>(surface.image).then(uri => { const image = new Image(); image.src = uri; return image.decode().then(() => image); }).then(image => {
                     // The picture is read one pixel at a time, each copied whole onto a canvas of
                     // one pixel, so no second copy of a large map is made.
@@ -158,8 +173,14 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
             const own = prepare(index);
             if (own.failed) return {kind: "error"};
             if (own.cells) {
-                const value = cellValue(own.cells, surface.extent, east, north);
-                return value === null ? {kind: "none"} : {kind: "value", value: formatValue(value, own.cells.step), unit: own.cells.unit};
+                const cells = own.cells, value = cellValue(cells, surface.extent, east, north);
+                if (surface.value_drape) {
+                    const drawn = SceneValueDrape.between(cells, surface.extent, east, north);
+                    if (drawn === null) return {kind: "none"};
+                    return {kind: "value", value: formatValue(drawn, resolution(cells, drawn)), unit: cells.unit,
+                        ...(value === null ? {} : {cell: formatValue(value, resolution(cells, value))})};
+                }
+                return value === null ? {kind: "none"} : {kind: "value", value: formatValue(value, resolution(cells, value)), unit: cells.unit};
             }
             if (own.picture) {
                 const {image, context} = own.picture, cell = cellOf(surface.extent, image.naturalWidth, image.naturalHeight, east, north);
@@ -174,5 +195,5 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         function release() { held = null; }
         return {read, release};
     }
-    return {layerPicker, drapeReader, cellOf, cellValue, formatValue, classOf, inflate};
+    return {layerPicker, drapeReader, cellOf, cellValue, formatValue, classOf, inflate, stepValue};
 })();

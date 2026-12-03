@@ -9,8 +9,10 @@ window.SceneAssets = (() => {
     };
     const pending = new Map<string, Entry>(), scripts = new WeakMap<object, Entry>();
     const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid"]);
-    // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS).
+    // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS), and the
+    // spaces its steps may be cut in (VALUE_GRID_SPACES), named by an optional ``space``.
     const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
+    const valueSpaces = ["linear", "log10"];
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // shell's surface, its solid inside the depth of investigation and its faint whole, a
     // textured mesh's vertices, triangles and texture coordinates.
@@ -113,7 +115,8 @@ window.SceneAssets = (() => {
 
     function validValues(value: unknown) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-        const grid = value as Record<string, unknown>, held = Object.keys(grid);
+        const grid = value as Record<string, unknown>, held = Object.keys(grid).filter(field => field !== "space");
+        if (Object.hasOwn(grid, "space") && !valueSpaces.includes(grid.space as string)) return false;
         return held.length === valueFields.length && valueFields.every(field => Object.hasOwn(grid, field)) &&
             grid.encoding === "deflate_uint16" && typeof grid.unit === "string" &&
             ["width", "height"].every(field => Number.isInteger(grid[field]) && (grid[field] as number) > 0) &&

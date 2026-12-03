@@ -5,19 +5,17 @@ hidden ground images."""
 
 from __future__ import annotations
 
-import base64
-import io
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from PIL import Image
 from shapely.geometry import box
 
 from tests.helpers import deposit_runs
 from tests.helpers.coincidence import CELL, joint_ip_run, magnetic_run
+from tests.helpers.value_drapes import image_of
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0
@@ -353,10 +351,26 @@ def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path)
         factor["legend"]["normalization"] == "symmetric" and factor["legend"]["palette"] == "RdBu_r"
     )
     assert factor["pixels"] == [16, 16] and factor["cell_m"] == [50.0, 50.0]
-    # A map is a surface drawn between its cell centres: its image holds its cells, magnified
-    # linearly between their centres (the owner's decision of 2 December 2026).
+    # A map is a surface the page draws from its values between its cell centres (the owner's
+    # decisions of 2 and 3 December 2026): no picture, its palette as a table and its stretch.
     assert factor["image_kind"] == "surface" and factor["interpolation"] == "linear"
-    assert factor["classes"] is False
+    assert factor["classes"] is False and "image" not in factor
+    assert factor["value_drape"]["normalization"] == "symmetric"
+    # The package contours a Bayes factor against barren ground at Kass and Raftery's bounds
+    # (in log10, as the map holds it) and a relative weight at its levels, dashed; it does not
+    # contour the factor against the other models.
+    from mining_pipeline.products.between_centres import display_standard
+
+    standard = display_standard().deposit_maps
+    barren = drapes[f"{label} · Bayes factor against barren ground (log10)"]["value_drape"]
+    assert barren["contours"]["levels"] == pytest.approx(
+        [np.log10(level) for level in standard.factor_levels]
+    )
+    assert barren["contours"]["colouring"] == "scale" and barren["contours"]["heavier"][-1]
+    weighted = drapes[f"{label} · relative weight"]["value_drape"]["contours"]
+    assert weighted["levels"] == pytest.approx(list(standard.weight_levels))
+    assert weighted["dashed"] and weighted["halo"] == [1.0, 1.0, 1.0]
+    assert "contours" not in factor["value_drape"]
     weight = drapes[f"{label} · relative weight"]["legend"]
     assert (weight["minimum"], weight["maximum"], weight["palette"]) == (0.0, 1.0, "cividis")
     leading = drapes["Deposit model ranked first"]
@@ -377,7 +391,7 @@ def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path)
     assert [item["label"] for item in families][:3] == ["no family", "1 family", "2 families"]
     # The northern row is outside the licence: clear in every image.
     for item in drapes.values():
-        image = np.asarray(Image.open(io.BytesIO(base64.b64decode(item["image"].split(",", 1)[1]))))
+        image = image_of(item)
         assert (image[0, :, 3] == 0).all() and (image[1:, :, 3] > 0).any()
     assert DEPOSIT_MAPS_NOTE in scene["scene_notes"]
     assert {item["name"] for item in facts["layers"]["ground_images"]} >= set(drapes)

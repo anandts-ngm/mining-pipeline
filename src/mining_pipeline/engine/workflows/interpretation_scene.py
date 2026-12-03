@@ -594,8 +594,11 @@ def _ground_images(drapes) -> list[dict]:
     class image, as the view draws it, and what the status bar reads of the cell under the
     pointer (``cursor``): the cell's value where the image carries its values (``values``: their
     unit, encoding, the step they are read to and their range, ``scene_values.value_summary``),
-    the class its colour keys for a class image, and for any other image only what it is."""
+    the class its colour keys for a class image, and for any other image only what it is. A
+    surface the page draws from its values says how (``drawn_from_values``:
+    ``scene_value_drape.drape_summary``)."""
 
+    from mining_pipeline.products.scene_value_drape import drape_summary
     from mining_pipeline.products.scene_values import value_summary
 
     images = []
@@ -618,6 +621,9 @@ def _ground_images(drapes) -> list[dict]:
         values = value_summary(drape.get("values"))
         if values is not None:
             image["values"] = values
+        drawn = drape_summary(drape)
+        if drawn is not None:
+            image["drawn_from_values"] = drawn
         image["cursor"] = (
             "value" if values is not None else "class" if drape.get("classes") else "image"
         )
@@ -651,9 +657,11 @@ def _notes(
         "source's own cells, except the deposit maps, the geochemical zonation's surfaces and "
         "the magnetic grids, whose cells are finer than what they resolve or which are "
         "interpolated surfaces already: as their packages draw them, they are drawn between the "
-        "cells' centres, blended linearly between them up to the edge of the mapped cells (the "
-        "owner's decisions of 2 December 2026), and each magnetic grid's contours are an outline "
-        "of its own, hidden when the page opens. The hillshade, shaded on the terrain raster's own cells, and the "
+        "cells' centres up to the edge of the mapped cells (the owner's decisions of 2 December "
+        "2026), from their values, each value interpolated linearly between the centres and only "
+        "then coloured, so every colour drawn is its palette's, and contoured where they are "
+        "drawn at their packages' levels, which a switch under the ground image turns off; their "
+        "contours are outlines of their own too, hidden when the page opens. The hillshade, shaded on the terrain raster's own cells, and the "
         "satellite natural colour are pictures of the ground, not data, and are drawn "
         "bilinearly. A section is interpolated linearly between its model's cell centres for "
         "display (resistivity in log10); the values are the model's cells'. Ground images keep "

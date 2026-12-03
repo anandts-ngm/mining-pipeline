@@ -520,10 +520,15 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     )
     # Each grid's contours, as the magnetics package draws them, are an outline layer beside its
     # image, hidden when the page opens: its contours and its index contours, in the sheets'
-    # dark greys, named after the image once its heading is final.
+    # dark greys, named after the image once its heading is final, and naming the image whose
+    # contours the page draws on it.
     assert [image["name"] for image, _layer in outlines] == [d["name"] for d in drapes]
     _image_record, layer = outlines[0]
     assert layer["visible_default"] is False and not layer.get("name")
+    assert [layer["contours_of"] for _image, layer in outlines] == [
+        drape["value_drape"]["key"] for drape in drapes
+    ]
+    assert len({drape["value_drape"]["key"] for drape in drapes}) == len(drapes)
     assert [item["key"] for item in layer["classes"]] in (["contour", "index"], ["contour"])
     assert layer["classes"][0]["label"].startswith("contour every ")
     assert layer["classes"][0]["label"].endswith(" nT")
@@ -538,13 +543,35 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert _image(drapes[0])[0, 0, 3] == 0 and _image(drapes[0])[1, 1, 3] == 255
     # The area run wrote the same cells again, in files whose bytes differ: nothing more is drawn.
     assert magnetic_field_drapes(tmp_path / "area", "mag-r2", seen) == []
-    # Every grid's image holds its own cells, a pixel a cell, and is a surface drawn between
-    # their centres close up (the owner's decision of 2 December 2026) and averaged far off.
+    # Every grid reaches the page as its own cells, a value a cell, and is a surface the page
+    # draws from them between their centres (the owner's decisions of 2 and 3 December 2026):
+    # no picture, its palette as a table and its stretch.
     for drape in drapes:
         assert drape["pixels"] == [6, 6] and drape["cell_m"] == [10.0, 10.0]
         assert drape["interpolation"] == "linear" and not drape["classes"]
-        assert drape["image_kind"] == "surface"
+        assert drape["image_kind"] == "surface" and "image" not in drape
         assert _image(drape).shape == (6, 6, 4)
+        assert drape["value_drape"]["palette"] == drape["legend"]["palette"]
+        assert (drape["value_drape"]["minimum"], drape["value_drape"]["maximum"]) == (
+            drape["legend"]["minimum"],
+            drape["legend"]["maximum"],
+        )
+    # Each is contoured on the page at the levels its package contours it at, every index
+    # contour heavier, in the sheets' greys; a signed grid is dashed below zero.
+    from mining_pipeline.products import between_centres
+
+    residual = magnetic_grids.scale("residual_tmi", grids["residual_tmi"])
+    levels = between_centres.grid_levels(grids["residual_tmi"], residual.minimum, residual.maximum)
+    drawn = drapes[0]["value_drape"]["contours"]
+    assert drawn["levels"] == pytest.approx(sorted(levels.levels))
+    assert sum(drawn["heavier"]) == sum(levels.index)
+    assert drawn["colour"] == list(color_ramps.hex_to_rgb(magnetic_grids.CONTOUR_COLOUR))
+    assert drawn["heavier_colour"] == list(color_ramps.hex_to_rgb(magnetic_grids.INDEX_COLOUR))
+    assert drawn["interval"] == pytest.approx(levels.interval) and drawn["unit"] == " nT"
+    signed = [drape["value_drape"]["normalization"] == "symmetric" for drape in drapes]
+    assert [drape["value_drape"]["contours"]["dashed_below"] for drape in drapes] == [
+        0.0 if each else None for each in signed
+    ]
     # Each grid's cells ride with its image, in its unit, read back within half a step.
     from mining_pipeline.products.scene_values import read_value_grid
 
@@ -557,9 +584,9 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
 def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asset(
     tmp_path, monkeypatch
 ):
-    """No step between a grid and the page shrinks it: its colours, the PNG, the asset file
-    beside the page and the page read back all hold one pixel per cell of the grid, here the
-    size of Nudengiin Khar's 10 m magnetic grids."""
+    """No step between a grid and the page shrinks it: its values, the asset file beside the page
+    and the page read back all hold one value per cell of the grid, here the size of Nudengiin
+    Khar's 10 m magnetic grids."""
 
     import rasterio
     from rasterio.transform import from_origin
@@ -589,7 +616,9 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
         status="test", drapes=[drape],
     )  # fmt: skip
     transport = scene_transport.read_scene_payload(path, hydrate=False)
-    assert isinstance(transport["surfaces"][0]["image"], dict), "the image was not put in an asset"
+    held = transport["surfaces"][0]
+    assert "image" not in held
+    assert "scene_asset" in held["values"], "the values were not put in an asset"
     (surface,) = scene_transport.read_scene_payload(path)["surfaces"]
     assert _image(surface).shape == (548, 1129, 4)
     assert surface["pixels"] == [1129, 548] and surface["interpolation"] == "linear"
@@ -1267,13 +1296,9 @@ def _mineral_systems_run(folder: Path) -> Path:
 
 
 def _image(drape: dict) -> np.ndarray:
-    import base64
-    import io
+    from tests.helpers.value_drapes import image_of
 
-    from PIL import Image
-
-    data = base64.b64decode(drape["image"].split(",", 1)[1])
-    return np.asarray(Image.open(io.BytesIO(data)).convert("RGBA"))
+    return image_of(drape)
 
 
 def test_satellite_layers_are_draped_as_their_run_styles_them(tmp_path):
@@ -1473,21 +1498,38 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
     ]  # fmt: skip
     assert {drape["group"] for drape in drapes} == {"Geochemical zonation (zon-r1)"}
     assert not any(drape["visible_default"] for drape in drapes)
-    # The index is coloured as the package draws it; cells the run left unmapped are clear.
+    # The index is coloured as the package draws it, each cell centre within a step of the
+    # package's 257 colours; cells the run left unmapped are clear.
     (population,) = read_zonation_run(run).populations
     expected = color_ramps.colourize(
         np.flipud(population.index), zonation_sheets.index_scale(population)
     )
-    assert np.array_equal(_image(drapes[0]), expected)
+    drawn = _image(drapes[0])
+    assert np.array_equal(drawn[..., 3], expected[..., 3])
+    assert np.abs(drawn[..., :3].astype(int) - expected[..., :3]).max() <= 2
     assert (expected[..., 3] == 0).any()
     assert drapes[1]["legend"]["normalization"] == "log"
-    # Each surface's image holds the run's own grid, a pixel a cell, and is drawn between the
-    # cells' centres (the owner's decision of 2 December 2026).
+    # A log-scaled surface's values are cut in their log10, as it is coloured.
+    assert drapes[1]["values"]["space"] == "log10" and "space" not in drapes[0]["values"]
+    # Each surface reaches the page as the run's own grid, a value a cell, drawn from its values
+    # between the cells' centres (the owner's decisions of 2 and 3 December 2026).
     assert drapes[0]["pixels"] == list(expected.shape[1::-1])
     assert drapes[0]["interpolation"] == "linear" and not drapes[0]["classes"]
-    assert drapes[0]["image_kind"] == "surface"
+    assert drapes[0]["image_kind"] == "surface" and "image" not in drapes[0]
     assert "Drawn between the cell centres" in drapes[0]["legend"]["note"]
-    # The package's contours lie on the ground as outlines, hidden when the page opens.
+    # Each is contoured on the page at the package's levels, in its palette's colours over a
+    # dark edge, the highest heavier.
+    index_levels = [level for level, _rule in zonation_sheets.index_levels(population)]
+    contours = drapes[0]["value_drape"]["contours"]
+    assert contours["levels"] == pytest.approx(sorted(index_levels))
+    assert contours["colouring"] == "scale" and contours["halo"] == [32 / 255] * 3
+    assert contours["heavier"] == [level == max(index_levels) for level in contours["levels"]]
+    surface = read_zonation_run(run).mapped[0][1]
+    assert drapes[1]["value_drape"]["contours"]["levels"] == pytest.approx(
+        sorted(level for level, _rule in zonation_sheets.surface_levels(surface))
+    )
+    # The package's contours lie on the ground as outlines, hidden when the page opens, each
+    # naming the surface the page draws them on.
     outlines = zonation_outlines(run, "zon-r1")
     assert [layer["name"] for layer in outlines] == [
         "Soil, Vanta: proximity index, contours",
@@ -1495,10 +1537,14 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
         "Soil, Vanta: Zn/Pb P50, contours",
     ]
     assert not any(layer["visible_default"] for layer in outlines)
+    assert [layer["contours_of"] for layer in outlines] == [
+        drape["value_drape"]["key"] for drape in drapes
+    ]
     index = [line.key for line in zonation_sheets.index_contours(population)]
     assert [item["key"] for item in outlines[0]["classes"]] == list(dict.fromkeys(index))
     assert outlines[1]["classes"][0]["label"].endswith("(median of the mapped cells)")
     # The index's cells ride with the image, read back within half a step, unmapped cells blank.
+    from mining_pipeline.products.scene_value_drape import drape_summary
     from mining_pipeline.products.scene_values import read_value_grid, value_summary
 
     values = read_value_grid(drapes[0]["values"])
@@ -1523,8 +1569,11 @@ def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
             for key in ("name", "pixels", "cell_m", "image_kind", "interpolation", "classes")
         },
         "values": value_summary(drapes[0]["values"]),
+        "drawn_from_values": drape_summary(drapes[0]),
         "cursor": "value",
     }
+    # The values resolve far finer than the palette's table: a step is a small share of a colour.
+    assert image["drawn_from_values"]["step_share_of_a_colour"] < 0.01
 
 
 def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):

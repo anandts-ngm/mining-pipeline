@@ -33,6 +33,7 @@ from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_compose import ground_image, textured_mesh
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
+from mining_pipeline.products.scene_value_drape import DrapeContours, surface_drape
 
 __all__ = [
     "AREA_OUTLINE_COLOUR",
@@ -263,11 +264,14 @@ def magnetic_field_drapes(
     cells under different metadata tags.
 
     Each image is a surface (``ImageKind.SURFACE``, the owner's decision of 2 December 2026): a
-    magnetic grid is an interpolated continuous surface, so the page magnifies it linearly
-    between its cells' centres. Where ``outlines`` is a list, each drawn grid's contours as the
-    magnetics package draws them (``magnetic_grids.grid_contours``) are appended to it as an
-    outline layer beside its image, (image, layer), for the caller to name once the images'
-    headings are final; the layer is hidden when the page opens."""
+    magnetic grid is an interpolated continuous surface, so the page draws it from its values
+    between its cells' centres, contoured as the magnetics package contours it
+    (:func:`magnetic_contours`, ``scene_value_drape``). Where ``outlines`` is a list, each drawn
+    grid's contours as the magnetics package draws them (``magnetic_grids.grid_contours``) are
+    appended to it as an outline layer beside its image, (image, layer), for the caller to name
+    once the images' headings are final; the layer is hidden when the page opens and names the
+    image whose contours it draws (``contours_of``), so the page leaves it undrawn over that
+    image while it draws the same contours on the image itself."""
 
     import rasterio
     from shapely.geometry import box
@@ -339,21 +343,16 @@ def magnetic_field_drapes(
         seen.add(digest)
         scale = magnetic_grids.scale(product, grid)
         described = grid_product(product)
+        key = f"magnetics:{label}:{product}"
         image = {
             "name": f"{described.title} ({described.unit})",
             "group": survey,
             **({"area": area} if area is not None else {}),
             "run_id": label,
             "extent": extent,
-            # A GeoTIFF band is north-row-first, as the drape's image is, and each cell of
-            # the grid is one pixel of it.
-            **ground_image(
-                color_ramps.colourize(grid, scale),
-                extent,
-                kind=ImageKind.SURFACE,
-                values=grid,
-                unit=described.unit,
-            ),
+            # A GeoTIFF band is north-row-first, as the drape's values are, and each cell of
+            # the grid is one of them.
+            **surface_drape(grid, extent, scale, contours=magnetic_contours(grid, scale), key=key),
             "role": "observation",
             "legend": legend(scale, note=note),
         }
@@ -361,13 +360,36 @@ def magnetic_field_drapes(
         if outlines is not None:
             layer = magnetic_outline(grid, extent, scale, described.unit, transform.a)
             if layer is not None:
-                outlines.append((image, layer))
+                outlines.append((image, layer | {"contours_of": key}))
     return found
 
 
 #: What a magnetic grid's contour classes say: a contour, an index contour, and their spacing.
 CONTOUR_LABEL = "contour every {0}"
 INDEX_LABEL = "index contour every {0}"
+
+
+def magnetic_contours(grid, scale) -> DrapeContours:
+    """A magnetic grid's contours as the page draws them on the grid (``scene_value_drape``): at
+    the levels the magnetics package contours it at (``between_centres.grid_levels`` over its
+    colour stretch, as ``magnetic_grids.grid_contours``), every index contour heavier, in the
+    sheets' dark greys, and below zero dashed where the grid is signed."""
+
+    from mining_pipeline.products import between_centres, magnetic_grids
+
+    levels = between_centres.grid_levels(grid, scale.minimum, scale.maximum)
+    every = between_centres.display_standard().continuous_grids.index_every
+    return DrapeContours(
+        levels.levels,
+        levels.index,
+        colour=magnetic_grids.CONTOUR_COLOUR,
+        heavier_colour=magnetic_grids.INDEX_COLOUR,
+        dashed_below=0.0 if scale.normalization == "symmetric" else None,
+        interval=levels.interval,
+        heavier_interval=levels.interval * every if levels.interval is not None else None,
+        outer_interval=levels.outer_interval,
+        unit=magnetic_grids.unit_text(scale.unit),
+    )
 
 
 def magnetic_outline(grid, extent, scale, unit: str, cell_m: float) -> dict | None:

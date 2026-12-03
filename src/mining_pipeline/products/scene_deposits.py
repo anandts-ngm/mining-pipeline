@@ -21,17 +21,20 @@ deposit model's log10 Bayes factor against the other models and against barren g
 model's relative weight on the limits the run recorded, on the palette the colour standard now
 gives the quantity, and the model ranked first and the number of families of evidence observing
 each cell in the package's class colours. As on the package's pages they are drawn between the
-cell centres (``between_centres``, the owner's decision of 2 December 2026): a map's image is a
-surface (``ImageKind.SURFACE``), magnified linearly between its cells' centres, and the model ranked
-first and the families observing are drawn from the areas the package draws, at an eighth of a
-cell. The package's contours and areas are outline layers (``deposit_map_outlines``), each model's
-Bayes factor against barren ground and relative weight, and the edges of the ground each model
-ranks first, all hidden when the page opens.
+cell centres (``between_centres``, the owner's decision of 2 December 2026): a map is a surface
+(``ImageKind.SURFACE``) the page draws from its values between its cells' centres
+(``scene_value_drape``), a Bayes factor against barren ground and a relative weight contoured on
+it at the package's levels (:func:`map_contour_levels`), and the model ranked first and the
+families observing are drawn from the areas the package draws, at an eighth of a cell. The
+package's contours and areas are also outline layers (``deposit_map_outlines``), each model's
+Bayes factor against barren ground and relative weight together, as its sheets draw them over the
+model's maps, and the edges of the ground each model ranks first, all hidden when the page opens.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -64,6 +67,7 @@ __all__ = [
     "deposit_map_outlines",
     "evidence_band",
     "hole_crossings",
+    "map_contour_levels",
     "ranked_bodies",
 ]
 
@@ -582,32 +586,54 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
     return found
 
 
-def _drape(
-    name: str,
-    group: str,
-    extent,
-    image,
-    legend: dict,
-    *,
-    classes: bool,
-    kind=None,
-    values: np.ndarray | None = None,
-    unit: str = "",
-) -> dict:
-    from mining_pipeline.products.image_kinds import ImageKind
+def _class_drape(name: str, group: str, extent, image, legend: dict) -> dict:
+    """A class map of the deposit maps as a ground image, hidden when the page opens."""
+
     from mining_pipeline.products.scene_compose import ground_image
 
     return {
         "name": name,
         "group": group,
         "extent": extent,
-        **ground_image(
-            image, extent, classes=classes, kind=kind or ImageKind.DATA, values=values, unit=unit
-        ),
+        **ground_image(image, extent, classes=True),
         "role": "interpretation",
         "legend": legend,
         "visible_default": False,
     }
+
+
+#: The edge each Bayes factor contour is drawn over, and each relative weight contour, as the
+#: package's sheets draw them (``deposit_maps._draw_contours``).
+FACTOR_HALO = "#202020"
+WEIGHT_HALO = "#ffffff"
+
+
+def map_contour_levels(quantity: str):
+    """The contours the page draws on a deposit model's map of ``quantity``
+    (``scene_value_drape``), at the levels the package contours its maps at
+    (``map_display.deposit_maps``): a Bayes factor against barren ground at the log10 of each
+    factor level, in the factor scale's colours over a dark edge, the strongest heavier; a
+    relative weight at each weight level in the weight scale's colours, dashed over a white edge;
+    none on the Bayes factor against the other models, which the package does not contour."""
+
+    from mining_pipeline.products import between_centres
+    from mining_pipeline.products.scene_value_drape import DrapeContours
+
+    levels = between_centres.display_standard().deposit_maps
+    if quantity == "against_barren":
+        factors = tuple(math.log10(level) for level in levels.factor_levels)
+        return DrapeContours(
+            factors,
+            tuple(level == max(factors) for level in factors),
+            colouring="scale",
+            halo=FACTOR_HALO,
+        )
+    if quantity == "weight":
+        weights = tuple(float(level) for level in levels.weight_levels)
+        return DrapeContours(
+            weights, (False,) * len(weights), colouring="scale", halo=WEIGHT_HALO, dashed=True
+        )
+    return None
 
 
 #: A model ranked first and a count of families are drawn on squares this many to a cell side,
@@ -657,10 +683,10 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
 
     from mining_pipeline.products import between_centres, color_ramps, mineral_systems
     from mining_pipeline.products.deposit_maps import SUMMARY_FILE, coverage_classes, map_contours
-    from mining_pipeline.products.image_kinds import ImageKind
     from mining_pipeline.products.licence_scene import legend
     from mining_pipeline.products.map_sheets import raster_in_crs
     from mining_pipeline.products.scene_imagery import class_legend
+    from mining_pipeline.products.scene_value_drape import surface_drape
     from mining_pipeline.products.sheet_package import run_folder
 
     folder, run_id = run_folder(Path(run), "interpretation.deposit-maps", SUMMARY_FILE)
@@ -685,17 +711,17 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
                 style, values[0], limits=(recorded["minimum"], recorded["maximum"])
             )
             drapes.append(
-                _drape(
-                    f"{labels[model]} · {name}",
-                    group,
-                    extent,
-                    color_ramps.colourize(values[0], scale),
-                    legend(scale, note=MAP_NOTES[quantity]),
-                    classes=False,
-                    values=values[0],
-                    unit=scale.unit,
-                    kind=ImageKind.SURFACE,
-                )
+                {
+                    "name": f"{labels[model]} · {name}",
+                    "group": group,
+                    "extent": extent,
+                    **surface_drape(
+                        values[0], extent, scale, contours=map_contour_levels(quantity)
+                    ),
+                    "role": "interpretation",
+                    "legend": legend(scale, note=MAP_NOTES[quantity]),
+                    "visible_default": False,
+                }
             )
     coverage = rasters.get("coverage") or {}
     weights = _model_grids(folder, rasters, "weight", epsg)
@@ -738,9 +764,7 @@ def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
         codes, _fine = _area_image(areas[key], values[0].shape, _transform(values[0], extent))
         classes = {int(code): (str(colour), 1.0, str(label)) for code, label, colour in found}
         image = mineral_systems.class_rgba(codes, classes, np.isfinite(codes))
-        drapes.append(
-            _drape(name, group, extent, image, class_legend(classes, note=note), classes=True)
-        )
+        drapes.append(_class_drape(name, group, extent, image, class_legend(classes, note=note)))
     return drapes, run_id
 
 
