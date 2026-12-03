@@ -142,9 +142,8 @@ def programme_hole_line(S: PackageScene, d: dict) -> str:
     target."""
 
     if d["tier"] != TARGET:
-        rank = int(num(d["row"].get("programme_rank", d["index"] + 1)))
         return (
-            f"{d['name']} ({tier_kind(d, rank)}): aimed at {tier_aim(d)}; chance of meeting "
+            f"{d['name']} ({tier_kind(d, d['tier_rank'])}): aimed at {tier_aim(d)}; chance of meeting "
             f"target {chance(d['row']):.2f}."
         )
     volume = d["volume"]

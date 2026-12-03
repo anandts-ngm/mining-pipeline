@@ -1,5 +1,6 @@
-"""The text and table pages of the drill and trench packages, A4 landscape, in a fixed-width font
-so the columns of a summary and of a table line up."""
+"""The text and table pages of the drill and trench packages, A4 landscape within the margins of
+the packages' page frame (``package_frame``), in a fixed-width font so the columns of a summary
+and of a table line up."""
 
 from __future__ import annotations
 
@@ -7,15 +8,21 @@ import textwrap
 
 import matplotlib.pyplot as plt
 
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_sections import A4L
 
 __all__ = ["fitted_text_page", "table_pages", "text_page", "text_pages"]
 
+#: Where a text page's lines start: one line of the heading below the top margin.
+TEXT_TOP = frame.TOP - frame.y_room(frame.HEADING_SIZE * frame.LINE_SPACING / 72) - 0.02
+
 
 def text_page(title: str, lines: list[str], size: float = 7.4):
     fig = plt.figure(figsize=A4L)
-    fig.text(0.04, 0.96, title, fontsize=12, fontweight="bold", va="top")
-    fig.text(0.04, 0.91, "\n".join(lines), fontsize=size, va="top", family="DejaVu Sans Mono")
+    fig.text(frame.LEFT, frame.TOP, title, fontsize=frame.HEADING_SIZE, fontweight="bold",
+             va="top")  # fmt: skip
+    fig.text(frame.LEFT, TEXT_TOP, "\n".join(lines), fontsize=size, va="top",
+             family="DejaVu Sans Mono")  # fmt: skip
     return fig
 
 
@@ -38,12 +45,16 @@ def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7
 
 def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> list:
     """A table drawn as text in columns, each cell wrapped to its column; rows run on to further
-    pages."""
+    pages. The columns' widths are shares of the page's width between its margins, so a table
+    runs from the left margin to the right whatever its widths add up to."""
 
     pages = []
     line_h = size * 1.32 / 72 / figsize[1]
+    across = frame.RIGHT - frame.LEFT
+    total = sum(width for _, width, _ in columns) or 1.0
+    widths = [width * across / total for _, width, _ in columns]
     # DejaVu Sans Mono advances 0.602 em per character; two characters are kept free between columns.
-    chars = [max(4, int(width * figsize[0] * 72 / (size * 0.602)) - 2) for _, width, _ in columns]
+    chars = [max(4, int(width * figsize[0] * 72 / (size * 0.602)) - 2) for width in widths]
 
     def wrapped(row):
         return [
@@ -58,21 +69,21 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
         page += 1
         fig = plt.figure(figsize=figsize)
         fig.text(
-            0.02,
-            0.975,
+            frame.LEFT,
+            frame.TOP,
             title + (f" (page {page})" if page > 1 else ""),
-            fontsize=11,
+            fontsize=frame.HEADING_SIZE,
             fontweight="bold",
             va="top",
         )
-        y, x = 0.925, 0.02
+        y, x = 0.925, frame.LEFT
         if subtitle:
             # About 0.55 em a character, so the subtitle wraps within the page.
-            across = int(0.96 * figsize[0] * 72 / (7 * 0.55))
-            lines = [line for part in subtitle.splitlines() for line in textwrap.wrap(part, across)]
-            fig.text(0.02, 0.952, "\n".join(lines), fontsize=7, va="top")
+            wide = int(across * figsize[0] * 72 / (7 * 0.55))
+            lines = [line for part in subtitle.splitlines() for line in textwrap.wrap(part, wide)]
+            fig.text(frame.LEFT, 0.952, "\n".join(lines), fontsize=7, va="top")
             y = min(y, 0.952 - len(lines) * 7 * 1.25 / 72 / figsize[1] - 0.008)
-        for h_lines, (_, width, _) in zip(header, columns, strict=True):
+        for h_lines, width in zip(header, widths, strict=True):
             fig.text(
                 x,
                 y,
@@ -86,7 +97,7 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
         y -= max(len(h) for h in header) * line_h + 0.006
         fig.add_artist(
             plt.Line2D(
-                [0.02, 0.98],
+                [frame.LEFT, frame.RIGHT],
                 [y + 0.003, y + 0.003],
                 color="black",
                 lw=0.6,
@@ -96,16 +107,16 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
         while queue:
             cells = queue[0]
             height = max(len(c) for c in cells) * line_h + 0.006
-            if y - height < 0.03:
+            if y - height < frame.BOTTOM:
                 break
-            x = 0.02
-            for cell, (_, width, _) in zip(cells, columns, strict=True):
+            x = frame.LEFT
+            for cell, width in zip(cells, widths, strict=True):
                 fig.text(x, y, "\n".join(cell), fontsize=size, va="top", family="DejaVu Sans Mono")
                 x += width
             y -= height
             fig.add_artist(
                 plt.Line2D(
-                    [0.02, 0.98],
+                    [frame.LEFT, frame.RIGHT],
                     [y + 0.003, y + 0.003],
                     color="0.75",
                     lw=0.4,

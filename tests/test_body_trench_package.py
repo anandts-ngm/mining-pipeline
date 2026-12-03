@@ -53,8 +53,30 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
     def wrap(text, indent="  "):
         return [text]
 
-    line = " ".join(trench_package_line(scene, wrap))  # ty: ignore[invalid-argument-type]
-    assert "Deposit-body trenches: TR-DB01 across deposit-hypothesis body IP3D-04" in line
+    # The summary says once what the trenches share, then gives each trench one line: its body
+    # in short, the metres of it the trench exposes, the hole that also drills it and its value;
+    # the body's evidence is the trench package's.
+    assert trench_package_line(scene, wrap) == [  # ty: ignore[invalid-argument-type]
+        "",
+        "TRENCHES (in the area's trench package, BT1_Trench_Package; NOT TARGETS)",
+        "TR-DB01: body IP3D-04 (Greisen Sn-W), 25 m of it exposed; no hole drills it; value of "
+        "information USD 1,250,000: not costed.",
+    ]
+    near = {
+        "name": "TR-NM01",
+        "kind": "near miss",
+        "programme": True,
+        "row": {},
+        "region_id": "NM01",
+    }
+    drilled = _trench(body_hole="BT1DH-DB01")
+    unvalued = SimpleNamespace(trench_designs=[drilled, near], stem="BT1", trench_values=None)
+    assert trench_package_line(unvalued, wrap)[1:] == [  # ty: ignore[invalid-argument-type]
+        "TRENCHES (in the area's trench package, BT1_Trench_Package; deposit-body trenches NOT "
+        "TARGETS; not valued: the package was given no hole-value run)",
+        "TR-DB01: body IP3D-04 (Greisen Sn-W), 25 m of it exposed; also drilled by BT1DH-DB01.",
+        "TR-NM01: near-miss ground NM01.",
+    ]
     # Without the hole-value run its value is not known, and the package says so.
     bare = SimpleNamespace(trench_designs=[_trench(body_hole="BT1DH-DB01")], trench_values=None)
     words = body_words(bare, bare.trench_designs[0])  # ty: ignore[invalid-argument-type]

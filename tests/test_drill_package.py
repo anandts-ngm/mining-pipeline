@@ -460,7 +460,12 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     index = json.loads((package / "Test_Drill_Design_Package_Index.json").read_text("utf-8"))
     assert set(longs) <= {item["file"] for item in index["outputs"]}
     # Each page is A4 landscape and names its quantity in its title; its one panel is drawn
-    # across the page at true scale, over the same ground on both.
+    # across the figure area of the page frame at true scale, over the same ground and in the
+    # same place on both, the notes in the column beside it.
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import long_slots
+
+    ((left, bottom, across, up),) = long_slots(1)
     quantities = ("chargeability", "resistivity")
     shown = set()
     for page, quantity in zip(longs, quantities, strict=True):
@@ -471,7 +476,12 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
             f", {quantity},\nground to at least 350 m below it, true scale (1:1)"
             in (words[page][0])
         )
-        assert not panel.shrunk and panel.drawn[2] > 0.8 * panel.page[0]
+        # The section is long for its depth, so it fills its slot's width, and reaches down to
+        # the foot of the figure area.
+        assert not panel.shrunk
+        assert panel.drawn == pytest.approx(
+            (left * 11.69, bottom * 8.27, across * 11.69, up * 8.27), abs=0.01
+        )
         x0, x1, z0, z1 = panel.limits
         assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
         shown.add(tuple(round(value, 1) for value in panel.limits))
@@ -479,6 +489,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
             f"Scale about 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f}"
         )
     assert len(shown) == 1
+    assert left + across < frame.FIGURE_RIGHT and frame.COLUMN[0] >= frame.FIGURE_RIGHT
     # Every page keys the depth of investigation; only the chargeability page keys the chargeable
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
@@ -488,6 +499,85 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     assert not any(
         key.startswith(("model base", "no model")) for page in longs for key in keys[page]
     )
+
+
+def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, monkeypatch):
+    """Every figure page draws its figure in the page frame's figure area and its key, notes and
+    text in the column beside it (a hole section its key and colours in the slot below panel b.),
+    and nothing it writes runs into anything else or off the page, with a long area name and a
+    long hole label too; a hole section's panels are of one size (the owner's requests of 3
+    December 2026)."""
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_sections import SECTION_KEY, SECTION_PANELS
+    from tests.helpers.sheets import collisions, record, record_parts
+
+    sheets = record_parts(monkeypatch)
+    panels = record(monkeypatch)
+    spec, run = _synthetic_run(tmp_path)
+    label = (
+        "AR-01 (programme hole 1, the run's AR-07 renumbered by its hit fraction, design D-0001)"
+    )
+    execute(
+        spec, run, tmp_path / "package", area="Test Area of the Northern Prospect Group",
+        declination_date="2026-10-28", dpi=30, labels={"AR-01": label},
+    )  # fmt: skip
+    kinds = {"_Plan.png": [], "_Long_Section_": [], "_Section_AR": [], "_Log_": []}
+    for name in sheets:
+        for kind, found in kinds.items():
+            if kind in name:
+                found.append(name)
+    assert all(kinds.values()), kinds
+
+    def inside(box, rect) -> bool:
+        left, bottom, width, height = rect
+        return (
+            box[0] >= left - 0.002
+            and box[1] >= bottom - 0.002
+            and box[2] <= left + width + 0.002
+            and box[3] <= bottom + height + 0.002
+        )
+
+    for name in (name for found in kinds.values() for name in found):
+        parts = sheets[name]
+        assert collisions(parts) == [], name
+        beside = [frame.COLUMN]
+        if "_Section_AR" in name:
+            # The synthetic area has no magnetic model: panel c.'s slot holds a note saying so.
+            beside += [SECTION_KEY, SECTION_PANELS[2]]
+        for part in parts:
+            if part.name == "heading":
+                continue
+            # A panel lies in the figure area; the drilled composites' colour bars, a key or a
+            # note in the column.
+            figure = part.name.startswith("axes") and part.box[2] <= frame.FIGURE_RIGHT + 0.002
+            assert figure or any(inside(part.box, rect) for rect in beside), (name, part)
+    for name in kinds["_Section_AR"]:
+        drawn = [p for p in panels if p.sheet == name and p.title[:3] in ("a. ", "b. ")]
+        assert len(drawn) == 2
+        for panel, slot in zip(drawn, SECTION_PANELS, strict=False):
+            assert not panel.shrunk
+            assert panel.drawn[2:] == pytest.approx((slot[2] * 11.69, slot[3] * 8.27), abs=0.01)
+
+
+def test_a_hole_quotes_the_runs_toe_spread_alike_on_its_design_page_and_by_its_section(tmp_path):
+    """The design page and the text beside the hole's section quote one toe spread, the run's
+    (``toe_lateral_spread_p90_m``), by one name: the package draws its own deviation paths
+    only for the envelope."""
+
+    from mining_pipeline.products.drill_package import interval_lines
+    from mining_pipeline.products.drill_package_hole_section import section_text
+
+    spec, run = _synthetic_run(tmp_path)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    d = scene.designs[0]
+    assert np.isfinite(d["row"]["deviated_hit_fraction"]) and "toe_spread_p90" not in d
+    d["row"]["toe_lateral_spread_p90_m"] = 11.54
+    words = "toe spread p90 11.5 m in plan"
+    for lines in (section_text(d), interval_lines(d)):
+        text = " ".join(" ".join(lines).split())
+        assert text.count("toe spread") == 1 and words in text
 
 
 def test_a_long_section_keys_the_model_base_and_the_hatch_where_its_panel_draws_them():
@@ -1390,6 +1480,106 @@ def test_every_note_on_the_plan_stays_on_the_page(tmp_path):
         plt.close(fig)
 
 
+def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
+    """Holes whose collars lie close together on a long section take rows of labels above the
+    ground. The rows stop at the panel's top, set smaller where more are needed than fit, and
+    a label by the panel's end stays within it (Altan Jim's AJ-1-L4: the fourth row of four
+    labels stood on the panel's top edge)."""
+
+    from types import SimpleNamespace
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_sections import place_long_labels
+
+    fig = plt.figure(figsize=frame.PAGE)
+    try:
+        ax = fig.add_axes((0.1, 0.1, 0.6, 0.4))
+        # One true scale: the panel's height in metres at the metres per inch across it.
+        across = 0.6 * frame.PAGE[0]
+        high = 0.4 * frame.PAGE[1] * 1100.0 / across
+        ax.set_xlim(0.0, 1100.0)
+        ax.set_ylim(1819.0 - high, 1819.0)
+        texts = [f"AJDH-DB0{k} (0-99 m off)" for k in range(1, 5)]
+        labels = [(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)]
+        labels.append((1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
+        sec = SimpleNamespace(labels=labels, ground=np.full(10, 1750.0))
+        place_long_labels(ax, sec)  # ty: ignore[invalid-argument-type]
+        assert sec.labels == []
+        fig.canvas.draw()
+        inside = ax.get_window_extent()
+        drawn = [t for t in ax.texts if t.get_text().startswith("AJDH")]
+        assert len(drawn) == 5
+        sizes = {float(t.get_fontsize()) for t in drawn}
+        assert len(sizes) == 1 and sizes.pop() < 5.8
+        boxes = [t.get_window_extent() for t in drawn]
+        for i, found in enumerate(boxes):
+            assert inside.x0 <= found.x0 and found.x1 <= inside.x1
+            assert found.y1 <= inside.y1
+            assert not any(found.overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
+def test_side_by_side_ip_lines_are_named_apart_within_the_map():
+    """Lines a survey ran side by side start close together, so their names are placed as the
+    plan's other labels are, clear of each other and within the map, rather than each at one
+    offset from its start, where Altan Jim's AJ-2-L1 to AJ-2-L4, 100 m apart, ran together."""
+
+    from types import SimpleNamespace
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_package_plan import ip_line_layer, place_labels
+
+    class NorthLine:
+        def __init__(self, easting):
+            self.easting = easting
+
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return self.easting + 0.0 * stations, 5000.0 + stations
+
+    lines = [
+        SimpleNamespace(
+            line_id=f"AJ-2-L{k + 1}",
+            line=NorthLine(1000.0 + 100.0 * k),
+            electrode_from=0.0,
+            electrode_to=900.0,
+        )
+        for k in range(4)
+    ]
+    fig, ax = plt.subplots(figsize=(8, 6))
+    try:
+        ax.set_xlim(0, 2400)
+        ax.set_ylim(4800, 6600)
+        ax.set_aspect("equal")
+        view = box(0, 4800, 2400, 6600)
+        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
+        assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        place_labels(ax, names)
+        fig.canvas.draw()
+        drawn = [t for t in ax.texts if t.get_text().startswith("AJ-2")]
+        assert len(drawn) == len(lines)
+        boxes = [t.get_window_extent() for t in drawn]
+        inside = ax.get_window_extent()
+        for i, found in enumerate(boxes):
+            assert inside.x0 <= found.x0 and found.x1 <= inside.x1
+            assert inside.y0 <= found.y0 and found.y1 <= inside.y1
+            # Apart by a space, not merely not overlapping: names side by side read as one.
+            assert not any(found.expanded(1.08, 1.0).overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
 def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     from types import SimpleNamespace
 
@@ -1624,10 +1814,13 @@ def test_a_package_of_holes_leaves_its_trenches_to_the_trench_package(tmp_path):
     def wrap(text: str, indent: str = "  ") -> list[str]:
         return [indent + text]
 
-    (line,) = [line for line in trench_package_line(scene, wrap) if line]
-    assert line == "TRENCHES: the run's proposed trench TR-01 is in the area's trench package, " \
-        "Test_Area_Trench_Package."  # fmt: skip
-    words = " ".join(" ".join(summary_lines(drill_view(scene), [line])).split())
+    # A heading says once what the trenches share, then each trench is one line.
+    lines = trench_package_line(scene, wrap)
+    assert [line for line in lines if line] == [
+        "TRENCHES (in the area's trench package, Test_Area_Trench_Package)",
+        "  TR-01: target volume TV01.",
+    ]
+    words = " ".join(" ".join(summary_lines(drill_view(scene), lines)).split())
     assert words.count("Test_Area_Trench_Package") == 1 and "PROPOSED TRENCHES" not in words
     figure = plan_figure(prepare_drawing(drill_view(scene)))
     try:
@@ -2143,6 +2336,7 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
         settings=SimpleNamespace(long_window_m=100.0),
         designs=[hole],
         ground=lambda e, n: np.full(np.shape(e), 1000.0),
+        joint_models=[],
     )
     # The hole passes 40 m off the near line: only that line's long section is drawn.
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
@@ -2324,7 +2518,7 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
     assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text
     # So does the text beside its section, which no longer runs off its block.
-    from mining_pipeline.products.drill_package_sections import section_text
+    from mining_pipeline.products.drill_package_hole_section import section_text
 
     beside = section_text(first)
     assert (
@@ -2405,7 +2599,7 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     and its chance of meeting target, and asks no reader why no target hole was designed."""
 
     from mining_pipeline.core.drilling.package_tiers import BESIDE_PROGRAMME, chance
-    from mining_pipeline.products.drill_package import summary_lines
+    from mining_pipeline.products.drill_package import design_rows, summary_lines
 
     spec, run = _synthetic_run(tmp_path)
     designs = run / "06_designs"
@@ -2437,11 +2631,18 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     )
     assert f"chance of meeting target {chance(first['row']):.2f}. AR-02 (" in held
     assert held.endswith(
-        "AR-NM01 (near-miss hole 3): aimed at near miss NM01; chance of meeting target 0.15."
+        "AR-NM01 (near-miss hole 1): aimed at near miss NM01; chance of meeting target 0.15."
     )
     assert "collar E" not in held
+    # It is numbered within its tier, though two target holes are drilled before it; its place
+    # in the whole programme is its row in the design table, which lists the programme in
+    # drilling order.
     beside = next(d for d in scene.designs if d["name"] == "AR-NM01")
-    assert beside["label"].startswith("AR-NM01 (near-miss hole 3, NOT A TARGET")
+    assert beside["label"].startswith("AR-NM01 (near-miss hole 1, NOT A TARGET")
+    table, _, _ = design_rows(scene)
+    assert list(table.drill_hole_id[table.drill_hole_id != ""]) == ["AR-01", "AR-02", "AR-NM01"]
+    row = table.set_index("drill_hole_id").loc["AR-NM01"]
+    assert row["status"] == "near-miss hole 1 (NOT A TARGET)"
 
 
 #: The deposit-body tier's record as the run writes it into ``Designs_Summary.json``.
@@ -2511,7 +2712,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
     assert body["label"] == (
-        "AR-DB01 (deposit-body hole 3 through IP3D-01, NOT A TARGET; design DB01-0001)"
+        "AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET; design DB01-0001)"
     )
     assert body["purpose"].startswith(
         "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
@@ -2538,7 +2739,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
     # The summary names the body in the hole's one line; the design page describes it.
     assert (
-        "AR-DB01 (deposit-body hole 3): aimed at body IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein); "
+        "AR-DB01 (deposit-body hole 1): aimed at body IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein); "
         "chance of meeting target 0.00." in lines
     )
     text = " ".join(lines)
@@ -2547,7 +2748,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
     table, _, _ = design_rows(scene)
     row = table.set_index("drill_hole_id").loc["AR-DB01"]
-    assert row["status"] == "deposit-body hole 3 through IP3D-01 (NOT A TARGET)"
+    assert row["status"] == "deposit-body hole 1 through IP3D-01 (NOT A TARGET)"
     assert row["body_id"] == "IP3D-01"
 
 

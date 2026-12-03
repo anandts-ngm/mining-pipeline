@@ -62,13 +62,6 @@ PLAN_SCALES = (500, 1000, 1500, 2000, 2500, 5000, 10000)
 PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
-#: How the kind of ground a trench tests is named on its pages.
-GROUND_WORDS = {
-    "target": "target volume",
-    "near miss": "near-miss ground",
-    "deposit body": "deposit-hypothesis body",
-    "shared anomaly": "shared surface anomaly",
-}
 
 
 @dataclass
@@ -393,7 +386,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             if (shown["type"].astype(str) == kind).any()
         ]  # fmt: skip
     soil_layer(ax, D, view, True, labels)
-    ip_line_layer(ax, S, view, True)
+    line_names = ip_line_layer(ax, S, view, True)
     dug_trench_layer(ax, S, view, True, labels)
     drilled_hole_layer(ax, S, view, labels)
     for other in S.trench_designs:
@@ -419,7 +412,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     ax.set_xlim(frame[0], frame[1])
     ax.set_ylim(frame[2], frame[3])
     ax.set_aspect("equal")
-    place_labels(ax, labels)
+    place_labels(ax, labels + line_names)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
     map_sheets.scale_bar(ax, frame)

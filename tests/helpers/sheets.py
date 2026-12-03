@@ -79,3 +79,78 @@ def panels_of(figure, sheet: str = "") -> list[Panel]:
         )
         for axes in figure.axes
     ]
+
+
+@dataclass(frozen=True)
+class Part:
+    """One part of a drawn page: a name to report it by and its drawn box, everything written
+    round it included, (x0, y0, x1, y1) as fractions of the page."""
+
+    name: str
+    box: tuple[float, float, float, float]
+
+
+def parts_of(figure) -> list[Part]:
+    """The parts of a drawn ``figure`` that must not run into one another: its heading, each
+    text and key written on the page, and each axes with its tick labels, titles and the colour
+    bar drawn inside it."""
+
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    page = figure.transFigure.inverted()
+    children = {id(child) for axes in figure.axes for child in axes.child_axes}
+    found = []
+    heading = figure._suptitle
+    if heading is not None and heading.get_text():
+        found.append(("heading", heading))
+    # A page's heading is its suptitle, which matplotlib also lists among its texts.
+    found += [
+        (f"text {text.get_text()[:40]!r}", text)
+        for text in figure.texts
+        if text.get_text() and text is not heading
+    ]
+    found += [(f"key {k}", legend) for k, legend in enumerate(figure.legends)]
+    found += [
+        (f"axes {axes.get_title(loc='left')[:40]!r}", axes)
+        for axes in figure.axes
+        if id(axes) not in children and axes.get_visible()
+    ]
+    parts = []
+    for name, artist in found:
+        box = artist.get_tightbbox(renderer).transformed(page)
+        parts.append(Part(name, (box.x0, box.y0, box.x1, box.y1)))
+    return parts
+
+
+def collisions(parts: list[Part], tolerance: float = 0.001) -> list[tuple[str, str]]:
+    """The pairs of ``parts`` whose boxes overlap by more than ``tolerance`` of the page each
+    way, and each part that runs off the page, paired with ``"page edge"``."""
+
+    out = []
+    for i, a in enumerate(parts):
+        x0, y0, x1, y1 = a.box
+        if x0 < -tolerance or y0 < -tolerance or x1 > 1 + tolerance or y1 > 1 + tolerance:
+            out.append((a.name, "page edge"))
+        for b in parts[i + 1 :]:
+            across = min(x1, b.box[2]) - max(x0, b.box[0])
+            up = min(y1, b.box[3]) - max(y0, b.box[1])
+            if across > tolerance and up > tolerance:
+                out.append((a.name, b.name))
+    return out
+
+
+def record_parts(monkeypatch) -> dict[str, list[Part]]:
+    """The parts (:func:`parts_of`) of every sheet saved through ``sheet_package.save_sheet``
+    from now on, by file name."""
+
+    from mining_pipeline.products import sheet_package
+
+    sheets: dict[str, list[Part]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        sheets[Path(destination).name] = parts_of(figure)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    return sheets

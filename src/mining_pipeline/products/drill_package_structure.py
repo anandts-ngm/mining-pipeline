@@ -5,7 +5,6 @@ of each source's length lies beside each other source against the share chance a
 from __future__ import annotations
 
 import math
-import textwrap
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -20,15 +19,15 @@ from mining_pipeline.products import (
     map_sheets,
     sheet_package,
 )
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_plan import (
+    EASTING_IN,
     SOIL_CLASSES,
-    characters_across,
     draw_polygons,
     draw_relief,
     nice_bar,
     place_labels,
     soil_ratios,
-    wrapped_handles,
 )
 from mining_pipeline.products.drill_package_sections import (
     A4L,
@@ -54,8 +53,14 @@ MODELLED_COLOUR = "#527682"
 #: How deep below ground the sheet draws the run's modelled faults: about where a scout hole
 #: first meets its target, a judgement.
 MODELLED_DEPTH_M = 100.0
-#: Where the structure map lies on its A4 landscape page.
-_MAP = (0.065, 0.05, 0.61, 0.86)
+#: Where the structure map lies on its page: the figure area of the packages' page frame
+#: (``package_frame``) less its northing and easting labels.
+_MAP = (
+    frame.LEFT + frame.x_room(frame.Y_AXIS_IN),
+    frame.BOTTOM + frame.y_room(EASTING_IN),
+    frame.FIGURE_RIGHT - frame.LEFT - frame.x_room(frame.Y_AXIS_IN),
+    frame.CONTENT_TOP - frame.BOTTOM - frame.y_room(EASTING_IN),
+)
 
 
 def structure_bounds(D: PackageDrawing, margin: float = 300.0):
@@ -93,8 +98,8 @@ def structure_figure(D: PackageDrawing):
                               vmin=-90, vmax=90, alpha=0.22, zorder=0.5)  # fmt: skip
     if S.licence is not None:
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
-    for _, frame in S.areas:
-        draw_polygons(ax, frame, color="darkgreen", lw=1.3, ls="--", zorder=3)
+    for _, area in S.areas:
+        draw_polygons(ax, area, color="darkgreen", lw=1.3, ls="--", zorder=3)
     for source, (colour, width, dash) in LINE_STYLES.items():
         rows = M.lines[M.lines.source == source] if len(M.lines) else []
         for geometry in getattr(rows, "geometry", []):
@@ -182,16 +187,13 @@ def structure_figure(D: PackageDrawing):
     ax.annotate("N", (x1 - 0.04 * span, y1 - 0.04 * (y1 - y0)),
                 xytext=(x1 - 0.04 * span, y1 - 0.12 * (y1 - y0)), ha="center", fontsize=9,
                 fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
-    fig.legend(handles=wrapped_handles(_handles(D), fig, 0.70, 6.0), loc="upper left",
-               bbox_to_anchor=(0.70, 0.93), fontsize=6.0, frameon=True)  # fmt: skip
-    across = characters_across(fig, 0.70, 6.2)
-    fig.text(0.70, 0.05, "\n".join(textwrap.fill(n, across) for n in _notes(D, bounds)),
-             fontsize=6.2, va="bottom")  # fmt: skip
+    column = [frame.legend_block(_handles(D), 6.0, frameon=True)]
     if len(shown):
-        _pole_net(fig, shown)
+        column.append(_pole_net(shown))
+    column.append(frame.text_block("\n".join(_notes(D, bounds)), 6.2))
+    frame.stack(fig, frame.COLUMN, column)
     around = "the proposed trenches" if S.trench_designs and not S.designs else "the drawn holes"
-    fig.suptitle(f"{S.title}: structure around {around}{S.at}", fontsize=11,
-                 fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
+    frame.heading(fig, f"{S.title}: structure around {around}{S.at}")
     return fig
 
 
@@ -232,8 +234,28 @@ def pole_positions(dip_direction, dip) -> tuple[np.ndarray, np.ndarray]:
     return radius * np.sin(trend), radius * np.cos(trend)
 
 
-def _pole_net(fig, attitudes) -> None:
-    ax = fig.add_axes((0.76, 0.27, 0.16, 0.23))
+def _pole_net(attitudes) -> frame.Block:
+    """The trench attitudes' poles on a lower-hemisphere equal-area net, for the sheet's column
+    (``package_frame.stack``): the net under its title, each trench's symbol beside it."""
+
+    def draw(fig, left, top, width, share):
+        # A square net of at most 1.5 in, under its title of two lines.
+        side = min(1.5, 0.55 * width * frame.PAGE[0]) * share
+        ax = fig.add_axes(
+            (
+                left + frame.x_room(0.1),
+                top - frame.y_room(0.45 * share + side),
+                frame.x_room(side),
+                frame.y_room(side),
+            )
+        )
+        _draw_net(ax, attitudes, share)
+        return [ax]
+
+    return draw
+
+
+def _draw_net(ax, attitudes, share: float) -> None:
     circle = np.linspace(0.0, 2.0 * np.pi, 361)
     ax.plot(np.cos(circle), np.sin(circle), color="black", lw=0.8)
     ax.plot([0, 0], [1.0, 1.07], color="black", lw=0.8)
@@ -244,10 +266,10 @@ def _pole_net(fig, attitudes) -> None:
         x, y = pole_positions(rows.dip_direction_deg, rows.dip_deg)
         ax.plot(x, y, markers[k % len(markers)], ms=4.5, mfc=TRENCH_COLOUR, mec="black", mew=0.5,
                 ls="", label=f"{trench} ({len(rows)})")  # fmt: skip
-    ax.legend(loc="upper left", bbox_to_anchor=(0.92, 1.0), fontsize=6.5, frameon=False,
+    ax.legend(loc="upper left", bbox_to_anchor=(0.92, 1.0), fontsize=6.5 * share, frameon=False,
               handletextpad=0.2)  # fmt: skip
     ax.set_title("Trench attitudes: poles to planes,\nlower-hemisphere equal-area net",
-                 fontsize=7, pad=14)  # fmt: skip
+                 fontsize=7 * share, pad=14)  # fmt: skip
     ax.set_xlim(-1.12, 1.12)
     ax.set_ylim(-1.12, 1.2)
     ax.set_aspect("equal")

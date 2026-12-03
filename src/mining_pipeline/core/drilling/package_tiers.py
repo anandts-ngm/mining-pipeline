@@ -22,7 +22,13 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS, TARGET
+from mining_pipeline.core.drilling.hole_tiers import (
+    DEPOSIT_BODY,
+    EXPLORATION,
+    NEAR_MISS,
+    TARGET,
+    tier_of,
+)
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
@@ -45,6 +51,7 @@ __all__ = [
     "tier_details",
     "tier_kind",
     "tier_label",
+    "tier_ranks",
     "tier_status",
     "tier_target",
 ]
@@ -170,9 +177,31 @@ def body_words(row: dict[str, Any]) -> str:
     )
 
 
+def tier_ranks(rows) -> dict[int, int]:
+    """Each programme hole's number within its tier, in drilling order (``programme_rank``), by
+    its place in ``rows`` (the drawn rows, each with whether it is in the programme). A hole of
+    a tier other than target is named by this number, so the first near-miss hole is near-miss
+    hole 1 however many target holes are drilled before it; its place in the whole programme is
+    its row in the design table and its line in the summary, which list the programme in
+    drilling order."""
+
+    order = sorted(
+        (num(row.get("programme_rank", i + 1)), i, tier_of(row.get("tier")))
+        for i, (row, in_programme) in enumerate(rows)
+        if in_programme
+    )
+    counts: dict[str, int] = {}
+    ranks = {}
+    for _, i, tier in order:
+        counts[tier] = counts.get(tier, 0) + 1
+        ranks[i] = counts[tier]
+    return ranks
+
+
 def tier_kind(d: dict[str, Any], rank: int) -> str:
-    """What a programme hole of a tier other than target is, by its rank: ``near-miss hole 1``,
-    ``deposit-body hole 2``, ``best exploration hole`` or ``best exploration option 3``."""
+    """What a programme hole of a tier other than target is, by its number within its tier
+    (:func:`tier_ranks`): ``near-miss hole 1``, ``deposit-body hole 2``, ``best exploration
+    hole`` or ``best exploration option 3``."""
 
     if d["tier"] == NEAR_MISS:
         return f"near-miss hole {rank}"
@@ -204,9 +233,9 @@ def tier_aim(d: dict[str, Any]) -> str:
 
 
 def tier_status(d: dict[str, Any]) -> str:
-    """A tier hole's status in the design table."""
+    """A tier hole's status in the design table, numbered within its tier (``tier_rank``)."""
 
-    rank = int(num(d["row"].get("programme_rank", 1)))
+    rank = d["tier_rank"]
     if d["tier"] == NEAR_MISS:
         return f"near-miss hole {rank} (NOT A TARGET)"
     if d["tier"] == DEPOSIT_BODY:

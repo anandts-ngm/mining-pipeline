@@ -20,6 +20,7 @@ import pandas as pd
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Bbox
 
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_sections import A4L
 
 __all__ = ["Backtest", "backtest_figure", "read_backtest"]
@@ -111,10 +112,14 @@ def backtest_figure(found: Backtest, title: str):
 
     summary, curves = found.summary, found.curves
     fig = plt.figure(figsize=A4L)
+    # The page frame's margins and heading (``package_frame``); its charts keep their key inside
+    # them, so they run across the whole page rather than leaving a column for it.
     grid = fig.add_gridspec(
-        2, 2, height_ratios=(2.7, 2.3), left=0.07, right=0.97, top=0.92, bottom=0.03, hspace=0.25
-    )
-    fig.suptitle(title, fontsize=11, x=0.07, ha="left")
+        2, 2, height_ratios=(2.7, 2.3), hspace=0.25,
+        left=frame.LEFT + frame.x_room(0.55), right=frame.RIGHT,
+        top=frame.CONTENT_TOP - frame.title_room(1), bottom=frame.BOTTOM,
+    )  # fmt: skip
+    frame.heading(fig, title)
     panels = (
         (fig.add_subplot(grid[0, 0]), "mineralised_holes", "Mineralised holes found"),
         (fig.add_subplot(grid[0, 1]), "mineralised_share", "Share of the mineralised metres found"),

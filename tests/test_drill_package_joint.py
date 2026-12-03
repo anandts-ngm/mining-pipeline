@@ -13,6 +13,7 @@ import pytest
 
 from mining_pipeline.engine.workflows.drill_package import execute
 from tests.helpers.ip import ELIGIBLE_SUPPORT
+from tests.helpers.sheets import collisions, parts_of
 from tests.test_drill_package import _synthetic_run
 
 pytest.importorskip("pyvista")
@@ -382,4 +383,18 @@ def test_a_long_section_page_draws_the_joint_model_below_the_2_5_d_model_at_one_
             )
             assert z0 <= along.floor + 1e-6
         assert "2.5-D model above the joint 3-D model" in fig.texts[0].get_text()
+        # Nothing on the page runs into anything else or off the page.
+        assert collisions(parts_of(fig)) == []
         plt.close(fig)
+    # A page of one panel (magnetic susceptibility) is at the same scale, its panel as wide and
+    # in the same place across as the stacked ones, so a hole is at the same place on every page
+    # of the section; it reaches deeper, down the whole figure area.
+    (single,) = along.views[1]
+    stacked = along.views[2]
+    for rect, limits in stacked:
+        assert rect[0] == single[0][0] and rect[2] == pytest.approx(single[0][2])
+        assert limits[:2] == single[1][:2] and limits[3] == single[1][3]
+        assert (limits[3] - limits[2]) / rect[3] == pytest.approx(
+            (single[1][3] - single[1][2]) / single[0][3]
+        )
+    assert single[1][2] < stacked[0][1][2] and single[0][3] > 2 * stacked[0][0][3]

@@ -25,8 +25,8 @@ from mining_pipeline.core.interpretation.deposit_bands import factor_text
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES
 from mining_pipeline.products.drill_package_sections import A4L, PackageDrawing
+from mining_pipeline.products.drill_package_trenches import GROUND_WORDS
 from mining_pipeline.products.trench_field_pages import (
-    GROUND_WORDS,
     TRACE_STYLES,
     facts_line,
     soil_class,

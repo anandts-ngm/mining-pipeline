@@ -16,7 +16,6 @@ values along the hole (``core.drilling.package_scene``).
 from __future__ import annotations
 
 import math
-import textwrap
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,11 +40,10 @@ from mining_pipeline.core.drilling.package_scene import (
     fmt_q,
     grid_fields,
     ip_admitted,
-    quantiles,
     rng,
 )
-from mining_pipeline.core.drilling.package_tiers import NO_TARGET_ALONG, meets_no_target
 from mining_pipeline.products import color_ramps, section_interpolation
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.ip_section_display import (
     BASE_LINE,
     CONTOUR_DASHES,
@@ -64,10 +62,41 @@ from mining_pipeline.products.ip_section_display import (
     unmodelled_key,
 )
 
-A4L = (11.69, 8.27)
-#: A hole section's panels on its A4 landscape page: a. and b. on top, c. below a., each narrow
-#: enough that its colour bar's label clears the elevation axis of the panel right of it.
-SECTION_PANELS = ((0.05, 0.51, 0.235, 0.35), (0.405, 0.51, 0.235, 0.35), (0.05, 0.06, 0.235, 0.35))
+A4L = frame.PAGE
+#: The lines kept above each of a hole section's panels for its title.
+SECTION_TITLE_LINES = 3
+
+
+def _section_slots():
+    """Where a hole section's three panels and its key lie on its page: a. and b. side by side
+    on top, c. below a. and the key below b., the panels of one size, across the figure area
+    less the elevation axis of a. and c. (b. shares a.'s elevations and draws none) and each
+    panel's colour bar, and down it less their titles and the distance axes under them."""
+
+    left = frame.LEFT + frame.x_room(frame.Y_AXIS_IN)
+    bar, apart = frame.x_room(frame.BAR_IN), frame.x_room(0.1)
+    width = (frame.FIGURE_RIGHT - left - 2 * bar - apart) / 2
+    second = left + width + bar + apart
+    title, below = frame.title_room(SECTION_TITLE_LINES), frame.y_room(frame.X_AXIS_IN)
+    top, bottom = frame.CONTENT_TOP - title, frame.BOTTOM + below
+    height = (top - bottom - below - title - frame.y_room(0.08)) / 2
+    upper = top - height
+    panels = (
+        (left, upper, width, height),
+        (second, upper, width, height),
+        (left, bottom, width, height),
+    )
+    key = (
+        second,
+        frame.BOTTOM,
+        frame.FIGURE_RIGHT - second,
+        bottom + height + title - frame.BOTTOM,
+    )
+    return panels, key
+
+
+#: A hole section's panels a., b. and c., and the place of its key.
+SECTION_PANELS, SECTION_KEY = _section_slots()
 # The drilled composites are geochemistry, coloured by the shared standard's palette for it.
 COMPOSITE_CMAP = color_ramps.colormap("concentration")
 OPTION_COLOUR = "deepskyblue"
@@ -992,24 +1021,41 @@ def place_long_labels(ax, sec: Section) -> None:
     """Hole labels of a long section, in rows above the ground with a thin leader down to each
     collar.
 
-    Each label is centred over its collar and takes the lowest row in which it clears the labels
-    already placed. At the long section's scale a character of an s-point label is about 1.5 s
-    metres wide.
+    Each label is centred over its collar, moved in where that would run past the panel's side,
+    and takes the lowest row in which it clears the labels already placed, its width measured as
+    the page sets it. The rows stand a line apart from just above the highest ground; where they
+    would rise past the panel's top, every label is set smaller, which narrows them into fewer
+    rows and closes the rows up, down to the page frame's smallest type.
     """
 
-    top = float(np.nanmax(sec.ground)) + 14.0
-    ends: list[float] = []
-    for x0, z0, text, colour, size in sorted(sec.labels, key=lambda label: label[0]):
-        width = 1.5 * size * len(text)
-        left = x0 - width / 2
-        row = next((i for i, end in enumerate(ends) if left > end + 8.0), len(ends))
-        if row == len(ends):
-            ends.append(-math.inf)
-        ends[row] = left + width
-        z_text = top + 17.0 * row
+    labels = sorted(sec.labels, key=lambda label: label[0])
+    sec.labels = []
+    if not labels:
+        return
+    (x_low, x_high), (_, z_high) = ax.get_xlim(), ax.get_ylim()
+    # The panel is at true scale, so a point is as many metres across as up.
+    per_point = (x_high - x_low) / (ax.get_position().width * ax.figure.get_figwidth() * 72.0)
+    base = float(np.nanmax(sec.ground)) + 14.0
+    share = 1.0
+    while True:
+        line = max(size for *_, size in labels) * share * frame.LINE_SPACING * per_point
+        placed, ends = [], []
+        for x0, z0, text, colour, size in labels:
+            width = frame.text_width_in(text, size * share) * 72.0 * per_point
+            centre = min(max(x0, x_low + width / 2), x_high - width / 2)
+            left = centre - width / 2
+            row = next((i for i, end in enumerate(ends) if left > end + 3 * per_point), len(ends))
+            if row == len(ends):
+                ends.append(-math.inf)
+            ends[row] = left + width
+            placed.append((x0, z0, centre, base + line * row, text, colour, size * share))
+        if base + line * len(ends) <= z_high or share <= frame.SMALLEST:
+            break
+        share = max(frame.SMALLEST, share - 0.05)
+    for x0, z0, centre, z_text, text, colour, size in placed:
         ax.plot([x0, x0], [z0 + 2.0, z_text - 1.0], color="0.35", lw=0.5, zorder=12)
         ax.text(
-            x0,
+            centre,
             z_text,
             text,
             fontsize=size,
@@ -1019,7 +1065,6 @@ def place_long_labels(ax, sec: Section) -> None:
             zorder=13,
             path_effects=HALO,
         )
-    sec.labels = []
 
 
 def draw_panel(
@@ -1132,6 +1177,7 @@ def draw_panel(
             bar.ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
         bar.ax.tick_params(labelsize=5.5)
         bar.set_label(unit, fontsize=6)
+        frame.fit_bar_label(bar, ax.get_position(original=True).height * ax.figure.get_figheight())
     ax.set_xlim(*sec.limits[:2])
     ax.set_ylim(*sec.limits[2:])
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
@@ -1198,75 +1244,6 @@ def ip_note(D: PackageDrawing, sec: Section) -> list[str]:
     return notes
 
 
-def section_text(d: dict) -> list[str]:
-    """The text block beside a hole's section: its label, collar and path, its predicted target
-    interval (one line where no plausible model makes a target along it) and what it should
-    cut, wrapped to the block's width."""
-
-    row = d["row"]
-    e, n, z = d["collar"]
-    dip = d["dip"]
-
-    def w(text, indent=""):
-        return textwrap.wrap(
-            text, 66, initial_indent=indent, subsequent_indent=" " * len(indent) + "  "
-        )
-
-    out = [
-        *w(d["label"]),
-        f"  collar E {e:.1f} N {n:.1f} RL {z:.1f}",
-        f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true /",
-        f"          {d['azimuth_magnetic']:.1f} magnetic",
-        f"  dip {dip:.0f}, {d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical)",
-    ]
-    information = f"information {num(row.get('information_gain_nats')):.2f} nats"
-    if meets_no_target(row):
-        # The interval would be all dashes and noughts, so one line says there is none.
-        out += [
-            f"  {information}",
-            "",
-            *w(f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG}"),
-        ]
-    else:
-        out += [
-            f"  hit fraction {num(row.get('hit_fraction')):.2f}; expected {num(row.get('expected_target_m')):.0f} m",
-            f"  in the target; {information}",
-            "",
-            "PREDICTED TARGET INTERVAL   p10 / p50 / p90",
-            f"  entry along  {fmt_q(d['entry'], '.1f')} m",
-            f"  entry vert.  {fmt_q(vertical(d['entry'], dip), '.1f')} m",
-            f"  exit along   {fmt_q(d['exit'], '.1f')} m",
-            f"  exit vert.   {fmt_q(vertical(d['exit'], dip), '.1f')} m",
-            f"  target metres p50/p90 {fmt_q(d['target_m'][1:], '.1f')} m",
-        ]
-        if np.isfinite(num(row.get("deviated_hit_fraction"))):
-            out += [
-                f"  with deviation: hit {num(row['deviated_hit_fraction']):.2f}, entry",
-                f"    {fmt_q(quantiles(row, 'deviated_entry_m'), '.1f')} m, exit "
-                f"{fmt_q(quantiles(row, 'deviated_exit_m'), '.1f')} m",
-            ]
-            if np.isfinite(num(row.get("deviated_true_width_m_p50"))):
-                out.append(
-                    f"    true width {fmt_q(quantiles(row, 'deviated_true_width_m'), '.1f')} m"
-                )
-    out += [
-        f"  toe spread p90 {d['toe_spread_p90']:.1f} m (deviation draws)",
-        "",
-        "WHAT IT SHOULD CUT",
-    ]
-    for line in d["expect"][:5]:
-        out += w(line, "- ")
-    if d["nearest"]:
-        out += ["", "NEAREST DRILLED HOLES"]
-        for item in d["nearest"][:2]:
-            h = item["hole"]
-            out += w(
-                f"{h['hole_id']}, {item['distance']:.0f} m {item['direction']}, {h['length']:.1f} m: {item['best']}",
-                "  ",
-            )
-    return out
-
-
 def palette_name(quantity: str) -> str:
     """The name of the shared standard's palette for ``quantity``, for captions."""
 
@@ -1321,155 +1298,42 @@ def no_model_key(*, based: bool, hatched: bool) -> list[Any]:
     return handles
 
 
-def section_key(
-    ax, D: PackageDrawing, d: dict, *, based: bool = False, hatched: bool = False
-) -> None:
-    """The symbols of a hole section, in the panel slot the three geophysical panels leave free;
-    ``based`` and ``hatched`` say whether any panel draws a model's base or hatches ground no
-    model reaches (:func:`draw_panel`)."""
+def composite_block(D: PackageDrawing, size: float = 5.0):
+    """The colour bars of the drilled holes' composites, for a page's column
+    (``package_frame.stack``): two to a row, each named under it; ``None`` where no drilled hole
+    has composites."""
 
     S = D.scene
-    ax.axis("off")
-    stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
-    handles: list[Any] = [
-        plt.Line2D(
-            [],
-            [],
-            color=design_colour(d),
-            lw=2.0,
-            path_effects=stroke,
-            label=f"{d['name']}, this section: thick = p50 target entry to exit",
-        ),
-        plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="its deviation envelope (p5-p95)"),
-    ]
-    handles += [
-        plt.Line2D(
-            [],
-            [],
-            color=design_colour(o),
-            lw=2.0,
-            ls=(0, (4, 2)),
-            path_effects=stroke,
-            label=f"{o['name']}, projected with its distance off"
-            + (" (best hole, drawn on top)" if o["best"] else ""),
-        )
-        for o in S.designs
-        if o["programme"] and o is not d
-    ]
-    handles += _drilled_key(S, "with its {composites}")
-    handles += [
-        plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}"),
-        plt.Line2D([], [], label="depth of investigation", **DOI_LINE),
-        plt.Line2D(
-            [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
-        ),
-        *no_model_key(based=based, hatched=hatched),
-    ]
-    if S.trenches:
-        handles.append(
-            plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
-        )
-    ax.legend(
-        handles=handles,
-        loc="upper left",
-        fontsize=6.0,
-        frameon=False,
-        title="Key",
-        title_fontsize=6.6,
-        alignment="left",
-    )
-    ax.text(
-        0.0,
-        0.0,
-        textwrap.fill(colour_caption(D), 64),
-        transform=ax.transAxes,
-        fontsize=5.6,
-        va="bottom",
-    )
+    elements = [el for el in S.elements if el in D.composite_norms]
+    if not elements:
+        return None
 
+    def draw(fig, left, top, width, share):
+        value = size * share
+        # A bar, its tick labels and its name under it, in inches; the bars stand in from the
+        # column's left edge so the tick label at a bar's end stays within the column.
+        high, row = 0.08, 0.42
+        inset = frame.x_room(0.12)
+        half = (width - inset) / 2
+        drawn = []
+        for i, el in enumerate(elements):
+            down, across = divmod(i, 2)
+            cax = fig.add_axes(
+                (
+                    left + inset + across * half,
+                    top - frame.y_room(high + down * row),
+                    0.8 * half,
+                    frame.y_room(high),
+                )
+            )
+            bar = plt.colorbar(
+                plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
+                cax=cax,
+                orientation="horizontal",
+            )
+            tidy_log_bar(bar, value)
+            bar.set_label(f"drilled {el} composite (%)", fontsize=value)
+            drawn.append(cax)
+        return drawn
 
-def section_figure(D: PackageDrawing, d: dict, sec: Section):
-    S = D.scene
-    fig = plt.figure(figsize=A4L)
-    # Panels read left to right, then down: a. and b. on top, c. below a.; the slot below b. holds
-    # the key, and the text column on the right reads alongside. Panel b. sits a little left of
-    # centre so its two-line colour-bar label clears the text column.
-    ip_names = (
-        ", ".join(
-            S.ip_lines[k].line_id for k in sorted(set(sec.ip_pick[sec.ip_pick >= 0].tolist()))
-        )
-        or "IP"
-    )
-    titles = {
-        "charge": f"a. Chargeability (mV/V), {ip_names} 2.5-D model; DOI: {S.ip_doi_label}",
-        "rho": f"b. Resistivity (ohm m, log10), {ip_names} 2.5-D model; DOI: DC index",
-        "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
-        "note": "; ".join(ip_note(D, sec)),
-    } | sec.ip_words
-    past = []
-    for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
-        if kind == "chi" and not S.mag_paths:
-            # An area no magnetic survey covers has no susceptibility to draw: its slot says so
-            # rather than holding an empty panel.
-            note = fig.add_axes(position)
-            note.axis("off")
-            note.text(
-                0.0, 0.98, f"c. Magnetic susceptibility: no magnetic survey covers {S.title}.",
-                fontsize=6.4, va="top", ha="left", transform=note.transAxes,
-            )  # fmt: skip
-            continue
-        ax = fig.add_axes(position)
-        cax = ax.inset_axes((1.02, 0.0, 0.035, 1.0))
-        past.append(draw_panel(ax, cax, D, sec, kind, window=S.settings.section_window_m, own=d))
-        title = titles[kind]
-        if kind == "charge":
-            title += "\n" + textwrap.fill(titles["note"], 72)
-        ax.set_title(title, fontsize=6.4, loc="left")
-        ax.set_xlabel(
-            f"distance along azimuth {d['azimuth_grid']:.0f} from the collar (m)", fontsize=6.0
-        )
-        if kind == "charge":
-            charge = [x for x in d["zone_values"] if x.startswith("chargeability")]
-            annotate_value(ax, sec, d, f"target zone {charge[0]}" if charge else "", (0.98, 0.10))
-        elif kind == "rho":
-            annotate_intervals(ax, sec, d)
-        else:
-            chi = [x for x in d["zone_values"] if x.startswith("susceptibility")]
-            annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
-    section_key(
-        fig.add_axes((0.405, 0.06, 0.255, 0.35)), D, d,
-        based=any(based for based, _ in past), hatched=any(hatched for _, hatched in past),
-    )  # fmt: skip
-    text = fig.add_axes((0.727, 0.12, 0.265, 0.76))
-    text.axis("off")
-    text.text(
-        0.0, 1.0, "\n".join(section_text(d)), fontsize=5.6, va="top", family="DejaVu Sans Mono"
-    )
-    bars = [el for el in S.elements if el in D.composite_norms]
-    for i, el in enumerate(bars):
-        cax = fig.add_axes((0.732 + i * 0.088, 0.075, 0.072, 0.010))
-        bar = plt.colorbar(
-            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
-            cax=cax,
-            orientation="horizontal",
-        )
-        tidy_log_bar(bar, 4.8)
-        bar.set_label(f"drilled {el} composite (%)", fontsize=5.0)
-    search = S.spec["designs"]["search"]
-    legend = (
-        f"Grey band = drilling deviation envelope (p5-p95 of {int(search.get('deviation_draws', 64))} paths: "
-        f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, {search.get('sd_dip_deg_per_100m', 1.0)} "
-        f"deg/100 m dip, {search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; black "
-        f"bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume{S.at}. "
-        f"{INTERPOLATED_WORDS}; {doi_caption(D)}; IP within the electrode spread. Colours: see the key."
-    )
-    fig.suptitle(
-        f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); azimuth "
-        f"{d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m\n"
-        + textwrap.fill(legend, 190),
-        fontsize=7.0,
-        x=0.02,
-        ha="left",
-        y=0.985,
-    )
-    return fig
+    return draw
