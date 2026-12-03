@@ -10,15 +10,14 @@ sampling sheet (``products.trench_strip_log``, ``products.trench_field_pages``),
 package names it in one line.
 The drill package's plan outlines the undecided volumes and, in a package of no hole, shades the
 ground that came near a target (the columns whose persistence reaches the package's
-``near_miss_persistence``), so a reader sees how close the area came; such a package also gets a
-page saying why no hole was designed, from ``core.drilling.no_hole``, and a summary of the
-evidence its pages draw.
+``near_miss_persistence``), so a reader sees how close the area came. Its summary says why no
+hole, or no target hole, was designed, from ``core.drilling.no_hole`` (:func:`why_lines`), and a
+package of no hole also summarises the evidence its pages draw.
 """
 
 from __future__ import annotations
 
 import math
-import textwrap
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -38,7 +37,6 @@ __all__ = [
     "draw_trenches",
     "near_miss_classes",
     "near_miss_key",
-    "no_hole_lines",
     "plan_handles",
     "trench_colour",
     "trench_handles",
@@ -47,6 +45,7 @@ __all__ = [
     "trench_table",
     "trench_tables",
     "trench_words",
+    "why_lines",
 ]
 
 #: How the undecided volumes are outlined on the plan.
@@ -433,7 +432,7 @@ def evidence_lines(S: PackageScene, wrap) -> list[str]:
             out += wrap(f"{T['id']}: {T['length']:.0f} m at azimuth {T['azimuth']:.0f} grid{zones}")
     out += ["", "PAGES"]
     out += wrap(
-        "Why no hole was designed; plan on terrain hillshade with the ground that came near a target; "
+        "Plan on terrain hillshade with the ground that came near a target; "
         "a long section along every IP line, on a page of chargeability, one of "
         "resistivity and one of magnetic susceptibility, each with the drilled holes and their composites; logs of "
         "the drilled holes in the analysis extent with their composites."
@@ -441,31 +440,20 @@ def evidence_lines(S: PackageScene, wrap) -> list[str]:
     return out
 
 
-def no_hole_lines(S: PackageScene) -> list[str]:
-    """The page saying why the run designed no hole, in plain words, and what the plan shows of
-    how near the area came."""
+def why_lines(S: PackageScene, heading: str, wrap) -> list[str]:
+    """The summary's section saying why the run designed no hole, or no target hole, under
+    ``heading``: the run's statement, then each of its reasons in plain words (how far the most
+    persistent cell came short of the bar, what became of each target volume, each undecided
+    volume). Whether a target could be reached at all is the summary's own section before it,
+    so it is not said again here. ``wrap`` is the summary's line wrapping."""
 
     record = S.no_hole
-    wrap = _wrapper(100)
-    out = [*wrap(record["statement"], ""), ""]
+    attained = (record.get("attainability") or {}).get("statement")
+    out = ["", heading, *wrap(record["statement"])]
     for reason in record["reasons"]:
-        out += wrap(f"- {reason}", "")
-    out += [""]
-    out += wrap(
-        "On the plan, every column whose persistence reaches "
-        f"{S.near_miss['floor']:g} somewhere down it is shaded by the largest it reaches, in steps "
-        f"of {NEAR_MISS_STEP:g}, so the ground that came closest to the bar of {_bar(S):g} shows; "
-        "undecided volumes are outlined dotted.",
-        "",
-    )
+        if reason != attained:
+            out += wrap(reason)
     return out
-
-
-def _wrapper(width: int):
-    def wrap(text: str, indent: str = "  ") -> list[str]:
-        return textwrap.wrap(text, width, initial_indent=indent, subsequent_indent=indent + "  ")
-
-    return wrap
 
 
 #: What the trench table page says above its rows.

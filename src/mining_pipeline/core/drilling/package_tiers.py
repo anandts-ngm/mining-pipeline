@@ -5,10 +5,12 @@ volumes give none, near-miss holes or a best exploration hole with the options b
 beside any of them a deposit-body hole through each deposit-hypothesis body that glows in the
 3-D view (``hole_tiers``, ``body_holes``). Each drawn hole's tier is its row's (``tier``; a run
 made before the tiers designed target holes only). A near-miss, deposit-body or best exploration
-hole is labelled as such wherever it is named, its purpose says which ground or body it tests and
-how near that ground came or how strongly the body's evidence favours its deposit model, and its
-design page opens with its tier, its chance of meeting target and the interval it tests. The
-grounds are the run's (``Hole_Tier_Grounds.csv``, ``hole_tiers`` in ``Designs_Summary.json``).
+hole is labelled as such wherever it is named, and its purpose says which ground or body it tests
+and how near that ground came or how strongly the body's evidence favours its deposit model. Its
+design page says once that it is no target, in the label it opens with (the owner's rule for drill
+packages, 3 December 2026: a limitation is stated once), and where no plausible model makes a
+target along it, says so in one line in place of an empty interval table (:func:`meets_no_target`).
+The grounds are the run's (``Hole_Tier_Grounds.csv``, ``hole_tiers`` in ``Designs_Summary.json``).
 Nothing is recalculated.
 """
 
@@ -18,7 +20,6 @@ import json
 import math
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS, TARGET
@@ -31,27 +32,23 @@ if TYPE_CHECKING:
 __all__ = [
     "BESIDE_PROGRAMME",
     "NOT_TARGET_NOTE",
-    "TIER_HEADINGS",
+    "NO_TARGET_ALONG",
     "TIER_PROGRAMMES",
+    "body_size_lines",
     "body_words",
     "chance",
+    "meets_no_target",
     "programme_heading",
     "read_tiers",
     "targeted",
+    "tier_aim",
     "tier_details",
+    "tier_kind",
     "tier_label",
-    "tier_lines",
     "tier_status",
     "tier_target",
 ]
 
-#: What a design page opens with for each tier.
-TIER_HEADINGS = {
-    TARGET: "TARGET HOLE",
-    NEAR_MISS: "NEAR-MISS HOLE - NOT A TARGET",
-    DEPOSIT_BODY: "DEPOSIT-BODY HOLE - NOT A TARGET",
-    EXPLORATION: "BEST EXPLORATION HOLE - NOT A TARGET",
-}
 #: How the summary heads a programme of each tier.
 TIER_PROGRAMMES = {
     TARGET: "PROGRAMME HOLES",
@@ -75,6 +72,9 @@ NOT_TARGET_NOTE = (
     " NO TARGET: the near-miss, deposit-body and best exploration holes are not target holes; "
     "the hit fraction is each one's chance of meeting target."
 )
+#: What a design page and a hole's section say in place of the predicted target interval where
+#: no plausible model makes a target along the hole (:func:`meets_no_target`).
+NO_TARGET_ALONG = "no plausible model makes a target along the hole"
 
 
 def read_tiers(S: PackageScene) -> None:
@@ -138,6 +138,15 @@ def chance(row: dict[str, Any]) -> float:
     return deviated if math.isfinite(deviated) else num(row.get("hit_fraction"))
 
 
+def meets_no_target(row: dict[str, Any]) -> bool:
+    """Whether no plausible model makes a target along a hole: its hit fraction on the planned
+    path is nought, and so is that over its deviated paths where the run forecast them. Its
+    predicted target interval is then empty, every quantile a dash and every metre nought."""
+
+    deviated = num(row.get("deviated_hit_fraction"))
+    return num(row.get("hit_fraction")) == 0 and not deviated > 0
+
+
 #: A tier's design options as their labels name them.
 OPTION_KINDS = {NEAR_MISS: "near-miss", DEPOSIT_BODY: "deposit-body", EXPLORATION: "exploration"}
 
@@ -161,20 +170,37 @@ def body_words(row: dict[str, Any]) -> str:
     )
 
 
+def tier_kind(d: dict[str, Any], rank: int) -> str:
+    """What a programme hole of a tier other than target is, by its rank: ``near-miss hole 1``,
+    ``deposit-body hole 2``, ``best exploration hole`` or ``best exploration option 3``."""
+
+    if d["tier"] == NEAR_MISS:
+        return f"near-miss hole {rank}"
+    if d["tier"] == DEPOSIT_BODY:
+        return f"deposit-body hole {rank}"
+    return "best exploration hole" if rank == 1 else f"best exploration option {rank}"
+
+
 def tier_label(d: dict[str, Any], rank: int, *, programme: bool = True) -> str:
     """The label of a near-miss, deposit-body or best exploration hole, or of one of its tier's
     options that the package draws beside it."""
 
-    name, design = d["name"], d["design_id"]
     if not programme:
-        return f"{name} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
-    if d["tier"] == NEAR_MISS:
-        return f"{name} (near-miss hole {rank}, NOT A TARGET; design {design})"
+        return f"{d['name']} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
+    through = f" through {d['row'].get('body_id')}" if d["tier"] == DEPOSIT_BODY else ""
+    return f"{d['name']} ({tier_kind(d, rank)}{through}, NOT A TARGET; design {d['design_id']})"
+
+
+def tier_aim(d: dict[str, Any]) -> str:
+    """What a near-miss, deposit-body or best exploration hole is aimed at, in a few words: the
+    body with its leading deposit model, the near miss, or the ground closest to a target."""
+
+    row = d["row"]
     if d["tier"] == DEPOSIT_BODY:
-        body = d["row"].get("body_id")
-        return f"{name} (deposit-body hole {rank} through {body}, NOT A TARGET; design {design})"
-    which = "best exploration hole" if rank == 1 else f"best exploration option {rank}"
-    return f"{name} ({which}, NOT A TARGET; design {design})"
+        return f"body {row.get('body_id')} ({row.get('body_model_label')})"
+    if d["tier"] == NEAR_MISS:
+        return f"near miss {d['region_id']}"
+    return f"{d['region_id']}, the ground closest to being a target"
 
 
 def tier_status(d: dict[str, Any]) -> str:
@@ -217,7 +243,7 @@ def tier_target(r: dict) -> str:
     return f"none: {r['tier']} ground {r['region_id']}{along}"
 
 
-def _body_purpose(d: dict[str, Any], met: float, met_words: str) -> str:
+def _body_purpose(d: dict[str, Any]) -> str:
     row, dip = d["row"], d["dip"]
     start, end = num(row.get("body_from_m")), num(row.get("body_to_m"))
     crossed = (
@@ -240,30 +266,26 @@ def _body_purpose(d: dict[str, Any], met: float, met_words: str) -> str:
         else ""
     )
     return (
-        f"Deposit-body hole, NOT A TARGET: tests the deposit-hypothesis body {body_words(row)}, "
-        "which glows in the 3-D view; its planned path runs "
+        f"Tests the deposit-hypothesis body {body_words(row)}, which glows in the 3-D view, and is "
+        "aimed at its deposit model's evidence: its planned path runs "
         f"{num(row.get('body_m')):.0f} m through the body's own cells, entering at {start:.0f} m "
         f"and leaving at {end:.0f} m along the hole ({vertical(start, dip):.0f}-"
-        f"{vertical(end, dip):.0f} m vertical){paths}{also}. It is aimed at a deposit model's "
-        "evidence, not at the calculation's target. Chance of meeting target "
-        f"{met:.2f} ({met_words})."
+        f"{vertical(end, dip):.0f} m vertical){paths}{also}."
     )
 
 
 def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
+    """What a near-miss, deposit-body or best exploration hole tests. It says neither that the
+    hole is no target nor its chance of meeting target: on its design page the label says the one
+    and the predicted target interval the other."""
+
     targets = S.spec.get("targets", {})
     bar = num(targets.get("persistence_threshold"))
     cutoff = num(targets.get("belief_threshold"))
     ground = S.tier_grounds.get(d["region_id"], {})
     region = d["region_id"]
-    met = chance(d["row"])
-    met_words = (
-        "no plausible model makes a target along it"
-        if met == 0
-        else "the share of the plausible models in which it crosses target"
-    )
     if d["tier"] == DEPOSIT_BODY:
-        return _body_purpose(d, met, met_words)
+        return _body_purpose(d)
     if d["tier"] == NEAR_MISS:
         holds = ground.get("holds")
         what = (
@@ -272,11 +294,10 @@ def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
             else f"near miss {region}"
         )
         return (
-            f"Near-miss hole, NOT A TARGET: tests {what}, ground whose persistence came "
-            f"near the bar of {bar:g} without clearing it (up to "
-            f"{num(ground.get('persistence_max')):.2f}); "
+            f"Tests {what}, ground whose persistence came near the bar of {bar:g} without "
+            f"clearing it (up to {num(ground.get('persistence_max')):.2f}); "
             + (_ground_words(S, ground) if ground else "its ground")
-            + f". Chance of meeting target {met:.2f} ({met_words})."
+            + "."
         )
     measure = str(ground.get("aim_measure") or (S.tier_record.get("aim") or {}).get("aim_measure"))
     against = (
@@ -285,12 +306,11 @@ def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
         else f"against the belief cutoff of {cutoff:g} that makes a target"
     )
     return (
-        "Best exploration hole, NOT A TARGET: no target volume and no near miss gave a hole, so "
-        f"it is aimed at {region}, the ground closest to being a target by its {measure} (up to "
-        f"{num(ground.get('aim_peak')):.2f} {against}; the ground holds the cells at or above "
-        f"{num(ground.get('aim_floor')):.3f}): "
+        f"No target volume and no near miss gave a hole, so it is aimed at {region}, the ground "
+        f"closest to being a target by its {measure} (up to {num(ground.get('aim_peak')):.2f} "
+        f"{against}; the ground holds the cells at or above {num(ground.get('aim_floor')):.3f}): "
         + (_ground_words(S, ground) if ground else "its ground")
-        + f". Chance of meeting target {met:.2f} ({met_words})."
+        + "."
     )
 
 
@@ -304,6 +324,8 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
     row, dip = d["row"], d["dip"]
     start, end = num(row.get("ground_from_m")), num(row.get("ground_to_m"))
     if not (math.isfinite(start) and math.isfinite(end) and end > start):
+        if d["tier"] != DEPOSIT_BODY:
+            d["purpose"] += f" Its planned path does not pass through {d['region_id']}'s cells."
         return
     measure = str(row.get("aim_measure") or "persistence")
     body = d["tier"] == DEPOSIT_BODY
@@ -317,80 +339,34 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
             "vertical_from_m": round(float(vertical(start, dip)), 1),
             "vertical_to_m": round(float(vertical(end, dip)), 1),
             "kind": "deposit body" if body else "aimed ground",
-            "values": body_words(row)
-            if body
-            else f"{measure} up to {num(row.get('path_aim_peak')):.2f}",
-            "statement": f"{TIER_HEADINGS[d['tier']].lower()}, aimed at "
-            + (f"body {row.get('body_id')} ({d['region_id']})" if body else d["region_id"])
-            + f"; chance of meeting target {chance(row):.2f}",
+            # The body's evidence or the ground's measure, as the other intervals give the
+            # models' values; the hole's purpose describes the body or ground in full.
+            "values": (
+                f"Bayes factor {factor_text(num(row.get('body_bayes_factor')))} against barren "
+                "ground"
+                if body
+                else f"{measure} up to {num(row.get('path_aim_peak')):.2f}"
+            ),
+            "statement": (
+                f"the body it is aimed at, {row.get('body_id')} ({d['region_id']})"
+                if body
+                else f"the ground it is aimed at, {d['region_id']}"
+            ),
         },
     )
 
 
-def tier_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
-    """The opening of a near-miss or best exploration hole's design page: its tier, its chance of
-    meeting target and the interval it tests; nothing for a target hole."""
-
-    if d["tier"] == TARGET:
-        return []
-    row, dip = d["row"], d["dip"]
-    start, end = num(row.get("ground_from_m")), num(row.get("ground_to_m"))
-    through = (
-        f"the deposit-hypothesis body {body_words(row)}"
-        if d["tier"] == DEPOSIT_BODY
-        else d["region_id"]
-    )
-    tested = (
-        f"it passes through {through} from {start:.0f} to {end:.0f} m along the hole "
-        f"({vertical(start, dip):.0f}-{vertical(end, dip):.0f} m vertical)"
-        if math.isfinite(start) and math.isfinite(end)
-        else f"its planned path does not pass through {d['region_id']}'s cells"
-    )
-    entry = num(row.get("entry_m_p50"))
-    target = (
-        f"; where it meets target, the median entry is {entry:.0f} m and exit "
-        f"{num(row.get('exit_m_p50')):.0f} m along the hole"
-        if np.isfinite(entry)
-        else ""
-    )
-    return [
-        f"TIER: {TIER_HEADINGS[d['tier']]}",
-        *wrap(
-            f"Chance of meeting target {chance(row):.2f} (the share of the plausible models in "
-            f"which the hole crosses target); {tested}{target}; planned length "
-            f"{d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical). "
-            + (
-                "It is proposed to test a deposit-hypothesis body that glows in the 3-D view, "
-                "its leading deposit model's evidence against barren ground at least positive; "
-                "it is not a target hole."
-                if d["tier"] == DEPOSIT_BODY
-                else "It is proposed beside the run's target holes, aimed at ground that came "
-                "near a target without becoming one; it is not a target hole."
-                if targeted(S)
-                else "It is proposed because the run found no target a hole can reach; it is "
-                "not a target hole."
-            )
-        ),
-        "",
-        *_body_size_lines(S, d, wrap),
-    ]
-
-
-def _body_size_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
+def body_size_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:
     """How deep the body a deposit-body hole tests lies and how big it is, where the package was
-    given its deposit-hypotheses run's dimensions (``PackageScene.deposit_bodies``)."""
+    given its deposit-hypotheses run's dimensions (``PackageScene.deposit_bodies``); nothing for
+    a hole of another tier. That these are a geophysical anomaly's dimensions, with no tonnage,
+    the package says once, in its Methods (``drill_package_bodies.dimensions_method``)."""
 
-    from mining_pipeline.core.interpretation.body_dimensions import (
-        ANOMALY_STATEMENT,
-        dimension_words,
-    )
+    from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 
     if d["tier"] != DEPOSIT_BODY:
         return []
     found = (getattr(S, "deposit_bodies", None) or {}).get(str(d["row"].get("body_target")))
     if found is None:
         return []
-    return [
-        *wrap(f"THE BODY: {d['row'].get('body_id')}: {dimension_words(found)} {ANOMALY_STATEMENT}"),
-        "",
-    ]
+    return wrap(f"THE BODY: {d['row'].get('body_id')}: {dimension_words(found)}")

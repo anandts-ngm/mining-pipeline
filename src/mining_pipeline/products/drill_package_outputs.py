@@ -1258,7 +1258,11 @@ def methods(D: PackageDrawing) -> list[str]:
         f"composites {palette_name('concentration')}, log10 from the 5th percentile to the "
         "maximum of each element's composites.",
         "Quoted values: every value in the text, tables and GeoPackage is the model's own cell "
-        "value along the planned path, sampled every 2.5 m. IP values come from the cells the "
+        "value along the planned path, sampled every 2.5 m"
+        + (f" (the {S.stem}_Design_Along_Hole.csv table)" if S.designs else "")
+        + ": chargeability and resistivity from the nearest IP section within "
+        f"{S.lateral:.0f} m, susceptibility from the 3-D magnetic model within its depth of "
+        "investigation, persistence and rock from the run. IP values come from the cells the "
         "drill calculation counts, inside the electrode span and clear of the inversion bounds "
         "the base model records (model_support.at_bound); an interval with none reads 'not "
         "resolved'. Rock: the most likely class of the run's weighted geological models.",

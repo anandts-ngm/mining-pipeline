@@ -9,7 +9,7 @@ decided them (``Target_Summary.json``), what the search did with each volume
 tier of the holes it proposes instead is named. Whether the declared sources could reach the
 belief cutoff at all is the run's own record (``Target_Summary.json``'s
 ``target_attainability``, :func:`attainability`), said beside the persistence where no target
-volume was outlined. The drill package's page saying why no hole was
+volume was outlined. The drill package's summary saying why no hole was
 designed, the empty valuation of ``drilling.hole-value`` and the 3-D view's note all say it from
 here, so they say the same thing; the trench package's page saying why no trench was designed
 takes its sentences on the persistence and the undecided volumes from here too. Nothing is

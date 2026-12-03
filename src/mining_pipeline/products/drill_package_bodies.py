@@ -306,6 +306,9 @@ def trench_bodies_page(S, table: pd.DataFrame) -> tuple[str, list, list[dict], s
 
 
 def _page_note(S, where: str) -> str:
+    """What a body table page says above its rows. That the sizes are a geophysical anomaly's,
+    with no tonnage, is said once, in the Methods (:func:`dimensions_method`)."""
+
     source = (
         f"measured on its own cells as the deposit-hypotheses package of {S.deposit_bodies_run} "
         "measures them"
@@ -314,6 +317,5 @@ def _page_note(S, where: str) -> str:
     )
     return (
         f"Each body's depth below ground and size are {source}; {where}. Long-axis bearing "
-        "clockwise from grid north, 'round' where the footprint has no long axis. "
-        + ANOMALY_STATEMENT
+        "clockwise from grid north, 'round' where the footprint has no long axis."
     )
