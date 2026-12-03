@@ -58,7 +58,12 @@ from mining_pipeline.core.drilling.package_models import (
     vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
-from mining_pipeline.core.drilling.package_tiers import read_tiers, tier_details, tier_label
+from mining_pipeline.core.drilling.package_tiers import (
+    read_tiers,
+    tier_details,
+    tier_label,
+    tier_ranks,
+)
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
@@ -1098,6 +1103,7 @@ def _build_designs(S: PackageScene) -> None:
     )  # fmt: skip
     programme = renumbered(S, programme)
     rows = drawn_rows(programme, pareto)
+    tiered = tier_ranks(rows)
     S.designs = []
     for i, (row, in_programme) in enumerate(rows):
         e, n = float(row["easting"]), float(row["northing"])
@@ -1122,6 +1128,7 @@ def _build_designs(S: PackageScene) -> None:
             "best": in_programme and i == 0,
             # A near-miss or best exploration hole is never drawn as a target hole.
             "tier": tier_of(row.get("tier")),
+            "tier_rank": tiered.get(i, 0),
         }
         renamed = in_programme and run_id != name
         rank = int(num(row.get("programme_rank", i + 1)))
@@ -1130,7 +1137,7 @@ def _build_designs(S: PackageScene) -> None:
             + (f", the run's {run_id}" if renamed else "")
             + f", design {d['design_id']})"
             if in_programme and d["tier"] == TARGET
-            else tier_label(d, rank, programme=in_programme)
+            else tier_label(d, d["tier_rank"], programme=in_programme)
             if d["tier"] != TARGET
             else f"{name} (Pareto-optimal option)"
             if d["pareto"]
@@ -1272,8 +1279,6 @@ def deviation_paths(S: PackageScene, d: dict, seed: int):
     collars[:, :2] += generator.normal(0.0, float(search.get("setout_sd_m", 2.0)), (draws, 2))
     depths = np.r_[np.arange(0.0, d["length"], 5.0), d["length"]]
     paths = desurvey(collars, md, azimuth, dip, depths)
-    toe = paths[:, -1, :2]
-    d["toe_spread_p90"] = float(np.percentile(np.linalg.norm(toe - toe.mean(axis=0), axis=1), 90))
     return paths, depths
 
 

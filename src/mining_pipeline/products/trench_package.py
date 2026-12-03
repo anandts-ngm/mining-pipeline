@@ -565,7 +565,7 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
     for t in S.trench_designs:
         if not t["programme"]:
             continue
-        kind = trench_field_pages.GROUND_WORDS.get(t["kind"], t["kind"])
+        kind = drill_package_trenches.GROUND_WORDS.get(t["kind"], t["kind"])
         body = f" ({t['row'].get('body_id')})" if t["kind"] == "deposit body" else ""
         out += _wrap(
             f"{t['rank']}. {t['name']}, across {kind} {t['region_id']}{body}: "

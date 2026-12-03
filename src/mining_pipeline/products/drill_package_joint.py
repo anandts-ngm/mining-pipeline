@@ -213,7 +213,7 @@ def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
         }
         view.fine_pick = np.full(len(view.fxs), -1)
         view.ip_sources, view.labels = [source], []
-        ls.joints.append(LongSection(ls.name, ls.label, ls.axis, view, ls.panel, joint=source))
+        ls.joints.append(LongSection(ls.name, ls.label, ls.axis, view, ls.views, joint=source))
         if len(columns):
             stations = np.asarray(line.display["doi_surface"]["stations"], float)
             jobs.append(_Job(view, k, columns, np.zeros(len(view.fxs), int), stations))

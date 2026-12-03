@@ -7,7 +7,7 @@ programme trench in the shared standard's one proposed-trench colour
 in it, and listed in a trench table and a table of trench ends for the field. The trench package
 (``products.trench_package``) draws them, with each programme trench's strip log, plan and
 sampling sheet (``products.trench_strip_log``, ``products.trench_field_pages``), and the drill
-package names it in one line.
+package's summary names it and gives each programme trench one line.
 The drill package's plan outlines the undecided volumes and, in a package of no hole, shades the
 ground that came near a target (the columns whose persistence reaches the package's
 ``near_miss_persistence``), so a reader sees how close the area came. Its summary says why no
@@ -32,6 +32,7 @@ from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
 
 __all__ = [
+    "GROUND_WORDS",
     "draw_near_miss",
     "evidence_lines",
     "draw_trenches",
@@ -40,6 +41,7 @@ __all__ = [
     "plan_handles",
     "trench_colour",
     "trench_handles",
+    "trench_line",
     "trench_package_line",
     "trench_package_name",
     "trench_table",
@@ -56,6 +58,13 @@ NEAR_MISS_STEP = 0.1
 NEAR_MISS_ALPHA = 0.55
 #: An option whose region has no programme trench of its own.
 OTHER_OPTION_COLOUR = "dimgray"
+#: How the kind of ground a trench tests is named.
+GROUND_WORDS = {
+    "target": "target volume",
+    "near miss": "near-miss ground",
+    "deposit body": "deposit-hypothesis body",
+    "shared anomaly": "shared surface anomaly",
+}
 
 
 def _persistence_colours():
@@ -383,26 +392,59 @@ def trench_package_name(S: PackageScene) -> str:
 
 
 def trench_package_line(S: PackageScene, wrap) -> list[str]:
-    """The drill package's one line on the run's trenches: they are in the area's trench
-    package. ``S`` is the scene as loaded, with its trench designs; nothing where the run
-    designed no trench."""
+    """What the drill package's summary says of the run's trenches: a heading saying once what
+    they share (they are in the area's trench package, a deposit-body trench is no target, and
+    whether the package was given a hole-value run to value them), then one line per programme
+    trench (:func:`trench_line`). ``S`` is the scene as loaded, with its trench designs; nothing
+    where the run designed no trench."""
 
-    names = [t["name"] for t in S.trench_designs if t["programme"]]
-    if not names:
+    trenches = [t for t in S.trench_designs if t["programme"]]
+    if not trenches:
         return []
-    one = len(names) == 1
-    listed = names[0] if one else f"{', '.join(names[:-1])} and {names[-1]}"
-    bodies = [
-        f"{t['name']} across {body_words(S, t)}"
-        for t in S.trench_designs
-        if t["programme"] and t["kind"] == "deposit body"
+    bodies = [t for t in trenches if t["kind"] == "deposit body"]
+    shared = [f"in the area's trench package, {trench_package_name(S)}"]
+    if bodies:
+        shared.append(
+            "NOT TARGETS" if len(bodies) == len(trenches) else "deposit-body trenches NOT TARGETS"
+        )
+        if getattr(S, "trench_values", None) is None:
+            shared.append("not valued: the package was given no hole-value run")
+    out = ["", *wrap(f"TRENCHES ({'; '.join(shared)})", "")]
+    for t in trenches:
+        out += wrap(trench_line(S, t))
+    return out
+
+
+def trench_line(S: PackageScene, t: dict) -> str:
+    """A programme trench in the summary's one line: its id and the ground it tests. A
+    deposit-body trench names its body by its leading deposit model, the metres of the body it
+    exposes, the hole that also drills the body if any, and, where the package was given the
+    hole-value run that valued it, its value of information and class; the body's evidence is
+    the trench package's."""
+
+    row = t["row"]
+    if t["kind"] != "deposit body":
+        return f"{t['name']}: {GROUND_WORDS.get(t['kind'], t['kind'])} {t['region_id']}."
+    hole = row.get("body_hole")
+    words = [
+        f"{t['name']}: body {row.get('body_id')} ({row.get('body_model_label')}), "
+        f"{_fmt(row.get('body_m'), '.0f')} m of it exposed",
+        f"also drilled by {hole}" if isinstance(hole, str) and hole else "no hole drills it",
     ]
-    return [""] + wrap(
-        f"TRENCHES: the run's proposed {'trench' if one else 'trenches'} {listed} "
-        f"{'is' if one else 'are'} in the area's trench package, {trench_package_name(S)}."
-        + (f" Deposit-body trenches: {'; '.join(bodies)}." if bodies else ""),
-        "",
-    )
+    values = getattr(S, "trench_values", None)
+    if values is not None:
+        valued = values[values["trench_id"].astype(str) == str(row.get("trench_id"))]
+        if valued.empty:
+            words.append("not valued")
+        else:
+            found = valued.iloc[0]
+            cost = _number(found, "trench_cost_usd")
+            words.append(
+                f"value of information USD {_number(found, 'value_of_information_usd'):,.0f}"
+                + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
+                + f": {found['trench_class']}"
+            )
+    return "; ".join(words) + "."
 
 
 def evidence_lines(S: PackageScene, wrap) -> list[str]:

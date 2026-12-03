@@ -1,5 +1,6 @@
 """The plan page of a drill design package: an overview of the run's analysis extent on terrain
-relief, and a detail panel for each cluster of target volumes."""
+relief, and a detail panel for each cluster of target volumes, in the packages' page frame
+(``package_frame``)."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from mining_pipeline.products import (
     map_sheets,
     sheet_package,
 )
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -73,11 +75,13 @@ def draw_polygons(ax, frame, **style) -> None:
 
 
 def place_labels(ax, labels) -> None:
-    """Plan labels, each at the first of a ring of offsets around its point where it covers no
-    label placed before."""
+    """Plan labels, each at the first of a ring of offsets around its point where it lies
+    within the map and covers no label placed before; where none does, at the first within the
+    map, so a label never runs out over what lies beside the map."""
 
     ax.apply_aspect()
     renderer = ax.figure.canvas.get_renderer()
+    bounds = ax.get_window_extent(renderer)
     placed = []
     ring = [
         (7, 6),
@@ -97,25 +101,73 @@ def place_labels(ax, labels) -> None:
         (-20, 32),
         (-20, -32),
     ]
+
+    def label(text, x, y, i, style):
+        dx, dy = ring[i]
+        return ax.annotate(
+            text,
+            (x, y),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            ha="left" if dx > 0 else "right" if dx < 0 else "center",
+            va="bottom" if dy > 0 else "top",
+            path_effects=HALO,
+            arrowprops={"arrowstyle": "-", "color": "0.3", "lw": 0.4} if i >= 4 else None,
+            **style,
+        )
+
     for x, y, text, style in labels:
         style = {"zorder": 18, **style}
-        for i, (dx, dy) in enumerate(ring):
-            item = ax.annotate(
-                text,
-                (x, y),
-                xytext=(dx, dy),
-                textcoords="offset points",
-                ha="left" if dx > 0 else "right" if dx < 0 else "center",
-                va="bottom" if dy > 0 else "top",
-                path_effects=HALO,
-                arrowprops={"arrowstyle": "-", "color": "0.3", "lw": 0.4} if i >= 4 else None,
-                **style,
-            )
+        within = None
+        for i in range(len(ring)):
+            item = label(text, x, y, i, style)
             extent = item.get_window_extent(renderer).expanded(1.04, 1.1)
-            if not any(extent.overlaps(other) for other in placed) or i == len(ring) - 1:
+            inside = bounds.x0 <= extent.x0 and extent.x1 <= bounds.x1
+            inside = inside and bounds.y0 <= extent.y0 and extent.y1 <= bounds.y1
+            if inside and not any(extent.overlaps(other) for other in placed):
                 placed.append(extent)
                 break
+            if inside and within is None:
+                within = i
             item.remove()
+        else:
+            item = label(text, x, y, 0 if within is None else within, style)
+            placed.append(item.get_window_extent(renderer).expanded(1.04, 1.1))
+
+
+def option_label(ax, text: str, at: tuple[float, float], angle: float) -> None:
+    """The design numbers of the options sharing a collar, on a leader standing out from the
+    cluster along ``angle`` (radians): as far out as keeps them within the map, else drawn the
+    other way, so they never run out over what lies beside the map."""
+
+    ax.apply_aspect()
+    renderer = ax.figure.canvas.get_renderer()
+    bounds = ax.get_window_extent(renderer)
+    tries = [(reach, turn) for turn in (0.0, math.pi) for reach in (55, 40, 28)]
+    for k, (reach, turn) in enumerate(tries):
+        dx, dy = reach * math.cos(angle + turn), reach * math.sin(angle + turn)
+        item = ax.annotate(
+            text,
+            at,
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=5.4,
+            color="navy",
+            ha="left" if dx >= 0 else "right",
+            va="center",
+            path_effects=HALO,
+            zorder=16,
+            arrowprops={"arrowstyle": "-", "color": "navy", "lw": 0.5},
+        )
+        extent = item.get_window_extent(renderer)
+        if (
+            bounds.x0 <= extent.x0
+            and extent.x1 <= bounds.x1
+            and bounds.y0 <= extent.y0
+            and extent.y1 <= bounds.y1
+        ) or k == len(tries) - 1:
+            return
+        item.remove()
 
 
 def soil_ratios(D: PackageDrawing) -> pd.DataFrame:
@@ -225,15 +277,15 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     view = box(x0, y0, x1, y1)
     labels: list = []
     draw_relief(ax, D, (x0 - 60, x1 + 60, y0 - 60, y1 + 60), alpha=0.6, credit=not detail)
-    for frame in S.coverage:
-        for geometry in frame.geometry:
+    for coverage in S.coverage:
+        for geometry in coverage.geometry:
             for part in getattr(geometry, "geoms", [geometry]):
                 xs, ys = part.exterior.xy
                 ax.fill(xs, ys, color="teal", alpha=0.07, lw=0, zorder=1)
-        draw_polygons(ax, frame, color="teal", lw=1.0, ls="-.", zorder=2)
+        draw_polygons(ax, coverage, color="teal", lw=1.0, ls="-.", zorder=2)
     draw_polygons(ax, S.extent, color="black", lw=0.9, ls=":", zorder=2)
-    for _, frame in S.areas:
-        draw_polygons(ax, frame, color="darkgreen", lw=1.5, ls="--", zorder=3)
+    for _, area in S.areas:
+        draw_polygons(ax, area, color="darkgreen", lw=1.5, ls="--", zorder=3)
     soil_layer(ax, D, view, detail, labels)
     if S.licence is not None:
         draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
@@ -280,6 +332,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         ax.plot(
             d["e"][0], d["n"][0], "o", ms=3.0, mfc=OPTION_COLOUR, mec="black", mew=0.5, zorder=11
         )
+    # The option numbers are placed once the map's extent is set, as they are kept within it.
+    numbered = []
     if detail and options:
         groups: dict = {}
         for d in options:
@@ -301,20 +355,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                 if math.hypot(e - middle[0], n - middle[1]) > 1
                 else math.pi / 2
             )
-            dx, dy = 55 * math.cos(angle), 55 * math.sin(angle)
-            ax.annotate(
-                "\n".join(textwrap.wrap(", ".join(ids), 22)),
-                (e, n),
-                xytext=(dx, dy),
-                textcoords="offset points",
-                fontsize=5.4,
-                color="navy",
-                ha="left" if dx >= 0 else "right",
-                va="center",
-                path_effects=HALO,
-                zorder=16,
-                arrowprops={"arrowstyle": "-", "color": "navy", "lw": 0.5},
-            )
+            numbered.append(("\n".join(textwrap.wrap(", ".join(ids), 22)), (e, n), angle))
     for d in S.designs:
         if not d["programme"]:
             continue
@@ -357,6 +398,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
+    for text, at, angle in numbered:
+        option_label(ax, text, at, angle)
     place_labels(ax, labels)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
@@ -542,34 +585,60 @@ def cluster_bounds(D: PackageDrawing, volumes: list[dict]):
     return (cx - half, cx + half, cy - half, cy + half)
 
 
+#: The plan's notes and the largest size of its key's type: a key of more than twenty entries
+#: (trenches beside the evidence) starts a size smaller.
 NOTE_FONTSIZE = 6.0
-#: The widest a character of the page font is on average, in ems. DejaVu Sans averages about
-#: 0.55 em over running text; the margin keeps a line of capitals and digits on the page.
-AVERAGE_CHARACTER_EM = 0.6
-#: The page's right margin, as a fraction of its width.
-RIGHT_MARGIN = 0.015
+KEY_FONTSIZE = 5.8
+#: The room the easting tick labels take under a map, in inches.
+EASTING_IN = 0.22
 
 
-def characters_across(fig, left: float, fontsize: float) -> int:
-    """How many characters of text at ``fontsize`` fit between ``left`` (a fraction of the
-    figure's width) and the page's right margin."""
+def plan_panels(count: int, wide: bool) -> tuple[tuple, list[tuple]]:
+    """Where the plan's overview and its ``count`` detail panels lie in the figure area
+    (``package_frame.FIGURE``; left, bottom, width, height as fractions of the page), each with
+    room for its northing labels to its left, its easting labels under it and its title above.
+    With no detail panel the overview takes the whole area; over an extent much wider than it is
+    high, the top of it, the detail panels sharing a row beneath; else its left half, the detail
+    panels in the right half, one above the other, or two to a row for three or four."""
 
-    points = (1.0 - RIGHT_MARGIN - left) * fig.get_figwidth() * 72.0
-    return max(20, int(points / (fontsize * AVERAGE_CHARACTER_EM)))
-
-
-def wrapped_handles(handles: list, fig, left: float, fontsize: float, columns: int = 1) -> list:
-    """``handles`` with their labels wrapped to the width each of a legend's ``columns`` has from
-    ``left`` (a fraction of the figure's width) to the page's right margin, less the room the
-    legend's markers take, so the legend stays on the page."""
-
-    across = max(20, characters_across(fig, left, fontsize) // columns - 7)
-    for handle in handles:
-        handle.set_label(textwrap.fill(handle.get_label(), across))
-    return handles
+    across = frame.x_room(frame.Y_AXIS_IN)
+    left, right = frame.LEFT + across, frame.FIGURE_RIGHT
+    ticks = frame.y_room(EASTING_IN)
+    bottom = frame.BOTTOM + ticks
+    top = frame.CONTENT_TOP - frame.title_room(1, 8.0)
+    titled = frame.title_room(2)
+    if not count:
+        return (left, bottom, right - left, top - bottom), []
+    if wide:
+        height = 0.55 * (top - bottom)
+        row = top - height - ticks - titled
+        width = (right - left - across * (count - 1)) / count
+        boxes = [(left + k * (width + across), bottom, width, row - bottom) for k in range(count)]
+        return (left, top - height, right - left, height), boxes
+    half = (right - left - across) / 2
+    start = left + half + across
+    columns = 1 if count <= 2 else 2
+    rows = math.ceil(count / columns)
+    width = (right - start - across * (columns - 1)) / columns
+    upper = frame.CONTENT_TOP - titled
+    height = (upper - bottom - (rows - 1) * (ticks + titled)) / rows
+    boxes = [
+        (
+            start + (k % columns) * (width + across),
+            upper - (k // columns + 1) * height - (k // columns) * (ticks + titled),
+            width,
+            height,
+        )
+        for k in range(count)
+    ]
+    return (left, bottom, half, top - bottom), boxes
 
 
 def plan_figure(D: PackageDrawing):
+    """The plan page in the packages' page frame (``package_frame``): the overview and the
+    detail panels in the figure area (:func:`plan_panels`), the key and the notes in the column
+    beside them."""
+
     S = D.scene
     bx = S.extent.total_bounds
     overview = (bx[0] - 150, bx[2] + 150, bx[1] - 150, bx[3] + 150)
@@ -578,31 +647,7 @@ def plan_figure(D: PackageDrawing):
         clusters = [*clusters[:3], [v for g in clusters[3:] for v in g]]
     fig = plt.figure(figsize=A4L)
     wide = (overview[1] - overview[0]) > 1.3 * (overview[3] - overview[2])
-    if not clusters:
-        # Without target volumes there are no detail panels, so the overview takes the page beside
-        # the legend.
-        first = (0.06, 0.05, 0.66, 0.86)
-        boxes = []
-        legend_at = (0.755, 0.92)
-    elif wide:
-        # A wide extent takes the top of the page and the detail panels share a row beneath it.
-        first = (0.06, 0.50, 0.64, 0.42)
-        width = (0.64 - 0.055 * (len(clusters) - 1)) / len(clusters)
-        boxes = [(0.06 + k * (width + 0.055), 0.05, width, 0.37) for k in range(len(clusters))]
-        legend_at = (0.72, 0.93)
-    elif len(clusters) == 1:
-        first = (0.06, 0.05, 0.47, 0.86)
-        boxes = [(0.595, 0.37, 0.38, 0.54)]
-        legend_at = (0.555, 0.30)
-    else:
-        # The overview narrows so the detail panels, two to a row, keep a useful size.
-        first = (0.06, 0.05, 0.36, 0.86)
-        height = 0.60 / math.ceil(len(clusters) / 2)
-        boxes = [
-            (0.475 + (k % 2) * 0.26, 0.92 - (k // 2 + 1) * height + 0.025, 0.205, height - 0.05)
-            for k in range(len(clusters))
-        ]
-        legend_at = (0.46, 0.31)
+    first, boxes = plan_panels(len(clusters), wide)
     ax1 = fig.add_axes(first)
     plan_layers(ax1, D, sheet_package.to_panel(overview, first, A4L), False)
     ax1.set_title("Overview: the drill calculation's analysis extent", fontsize=8, loc="left")
@@ -633,11 +678,7 @@ def plan_figure(D: PackageDrawing):
             zorder=17,
         )
         names = ", ".join(f"{v['name']} ({v['region_id']})" for v in volumes)
-        ax.set_title(
-            textwrap.fill(f"{chr(65 + k)}. Detail: {names}", 55 if len(clusters) > 1 else 90),
-            fontsize=6.4,
-            loc="left",
-        )
+        frame.fit_title(ax, f"{chr(65 + k)}. Detail: {names}", position[2] * A4L[0], 2)
     notes = (
         [
             "Detail panels: ticks every 50 m down the programme holes; > = p50 target entry, square = p50 exit; option "
@@ -649,16 +690,6 @@ def plan_figure(D: PackageDrawing):
     notes.append(
         f"Relief: terrain hillshade (sun 315/45) shaded on the terrain's own cells and drawn bilinearly, a picture, not data; elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
         + (f", targets and designs at {S.variant_label} ({S.variant})." if S.variant else ".")
-    )
-    narrow = wide or not clusters
-    fig.text(
-        legend_at[0],
-        0.05,
-        "\n".join(
-            textwrap.fill(n, characters_across(fig, legend_at[0], NOTE_FONTSIZE)) for n in notes
-        ),
-        fontsize=NOTE_FONTSIZE,
-        va="bottom",
     )
     handles: list[Any] = [
         plt.Line2D([], [], color="black", lw=1.8, label="licence boundary"),
@@ -743,17 +774,14 @@ def plan_figure(D: PackageDrawing):
         for d in S.designs
         if d["programme"]
     ]
-    columns = 1 if narrow else 2
-    # A key of more than twenty entries (trenches beside the evidence) is set a size smaller, so
-    # it stays clear of the relief note beneath it.
-    size = 5.8 if len(handles) <= 20 else 5.2
-    fig.legend(
-        handles=wrapped_handles(handles, fig, legend_at[0], size, columns),
-        loc="upper left",
-        bbox_to_anchor=legend_at,
-        ncol=columns,
-        fontsize=size,
-        frameon=True,
+    size = KEY_FONTSIZE if len(handles) <= 20 else KEY_FONTSIZE - 0.6
+    frame.stack(
+        fig,
+        frame.COLUMN,
+        [
+            frame.legend_block(handles, size, frameon=True),
+            frame.text_block("\n".join(notes), NOTE_FONTSIZE),
+        ],
     )
     what = (
         "drill design plan"
@@ -762,12 +790,5 @@ def plan_figure(D: PackageDrawing):
         if S.trench_designs
         else "plan of the drilling evidence"
     )
-    fig.suptitle(
-        f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}",
-        fontsize=11,
-        fontweight="bold",
-        x=0.04,
-        ha="left",
-        y=0.975,
-    )
+    frame.heading(fig, f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}")
     return fig

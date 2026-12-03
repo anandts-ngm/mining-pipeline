@@ -62,13 +62,6 @@ PLAN_SCALES = (500, 1000, 1500, 2000, 2500, 5000, 10000)
 PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
-#: How the kind of ground a trench tests is named on its pages.
-GROUND_WORDS = {
-    "target": "target volume",
-    "near miss": "near-miss ground",
-    "deposit body": "deposit-hypothesis body",
-    "shared anomaly": "shared surface anomaly",
-}
 
 
 @dataclass

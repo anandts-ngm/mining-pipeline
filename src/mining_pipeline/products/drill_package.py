@@ -68,6 +68,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_package,
 )
+from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
 from mining_pipeline.products.drill_package_contingent import design_stage
 from mining_pipeline.products.drill_package_ip import (
@@ -88,6 +89,7 @@ from mining_pipeline.products.drill_package_sections import (
     section_figure,
     section_for,
     section_magnetics,
+    toe_spread,
 )
 from mining_pipeline.products.drill_package_tiers import programme_hole_line, tier_summary_lines
 from mining_pipeline.products.package_pages import fitted_text_page, table_pages, text_pages
@@ -691,12 +693,11 @@ def interval_lines(d: dict) -> list[str]:
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
     gain = f"information gain {num(row.get('information_gain_nats')):.2f} nats"
-    spread = num(row.get("toe_lateral_spread_p90_m"))
+    spread = toe_spread(row)
     if meets_no_target(row):
         return _wrap(
             f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG} (chance of meeting target "
-            f"{chance(row):.2f}); {gain}"
-            + (f"; toe spread p90 {spread:.1f} m" if np.isfinite(spread) else ""),
+            f"{chance(row):.2f}); {gain}" + (f"; {spread}" if spread else ""),
             "",
         )
     out = [
@@ -718,7 +719,7 @@ def interval_lines(d: dict) -> list[str]:
                 if np.isfinite(num(row.get("deviated_true_width_m_p50")))
                 else ""
             )
-            + (f"; toe spread p90 {spread:.1f} m" if np.isfinite(spread) else "")
+            + (f"; {spread}" if spread else "")
         )
     return out
 
@@ -743,9 +744,10 @@ def run_lines(S: PackageScene, specification: str = "hole specification") -> lis
 def summary_lines(
     S: PackageScene, trenches: list[str] | tuple[str, ...] = (), tested: dict | None = None
 ) -> list[str]:
-    """The summary page's lines; ``trenches`` is the line naming the area's trench package
-    (``drill_package_trenches.trench_package_line``), and ``tested`` the run's target model
-    against the null (``drill_model_test``), which opens the page where the holes falsify it."""
+    """The summary page's lines; ``trenches`` are the lines naming the area's trench package and
+    its trenches (``drill_package_trenches.trench_package_line``), and ``tested`` the run's
+    target model against the null (``drill_model_test``), which opens the page where the holes
+    falsify it."""
 
     verdict = drill_model_test.summary_lines(tested, _wrap)
     if drill_model_test.falsified(tested):
@@ -892,8 +894,16 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
         present = [w for w in words if texts.str.contains(w[1], regex=True).any()]
         elements = [el for el in S.elements if el in D.composite_norms]
         fig = plt.figure(figsize=A4L)
-        ratios = ([1.6] + [0.62] * len(elements) + [0.25]) * len(chunk)
-        grid = fig.add_gridspec(1, len(ratios), width_ratios=ratios, wspace=0.06)
+        # A narrow empty column parts one hole's logs from the next; none follows the last, so
+        # the logs fill the figure area of the page frame less the depth axis to their left,
+        # the hole's title of three lines above them and the upright tick labels under them.
+        ratios = (([1.6] + [0.62] * len(elements) + [0.25]) * len(chunk))[:-1]
+        grid = fig.add_gridspec(
+            1, len(ratios), width_ratios=ratios, wspace=0.06,
+            left=frame.LEFT + frame.x_room(frame.Y_AXIS_IN), right=frame.FIGURE_RIGHT,
+            top=frame.CONTENT_TOP - frame.title_room(3, 6.5),
+            bottom=frame.BOTTOM + frame.y_room(0.5),
+        )  # fmt: skip
         deepest = max(h["length"] for h, _ in chunk) + 4
         classes_seen: set[str] = set()
         per = len(elements) + 2
@@ -1004,14 +1014,17 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
             plt.Line2D([], [], color="0.2", lw=0.7, ls="--", label="follow-up level of the run"),
             plt.Line2D([], [], marker="|", ls="", color="black", label="single analysis"),
         ]
-        fig.legend(handles=handles, loc="lower center", ncol=7, fontsize=5.8, frameon=False)
+        frame.stack(fig, frame.COLUMN, [frame.legend_block(handles, 5.8, frameon=False)])
         where = "near the target" if S.volumes else "in the analysis extent"
-        fig.suptitle(
-            f"{S.title}: drilled holes {where}\nrock and logged minerals from the register log; {', '.join(elements)} "
-            f"in {composite_words(S)} (bars, {palette_name('concentration')}, log) with the single analyses (ticks)",
-            fontsize=9,
+        frame.heading(
+            fig,
+            [
+                f"{S.title}: drilled holes {where};",
+                f"rock and logged minerals from the register log; {', '.join(elements)} in "
+                f"{composite_words(S)} (bars, {palette_name('concentration')}, log) with the "
+                "single analyses (ticks)",
+            ],
         )
-        fig.subplots_adjust(left=0.05, right=0.99, top=0.83, bottom=0.19)
         pages.append(fig)
     return pages
 
@@ -1177,10 +1190,10 @@ def write_hole_data(
         )
         sheets[f"{name} along hole"[:31]] = readable
         sheets[f"{name} intervals"[:31]] = intervals
-    frame = pd.DataFrame(summary)
-    frame.to_csv(folder / "Summary.csv", index=False, encoding="utf-8-sig")
+    summary_table = pd.DataFrame(summary)
+    summary_table.to_csv(folder / "Summary.csv", index=False, encoding="utf-8-sig")
     with pd.ExcelWriter(folder / f"{S.stem}_Hole_Data.xlsx", engine="openpyxl") as workbook:
-        frame.to_excel(workbook, sheet_name="Summary", index=False)
+        summary_table.to_excel(workbook, sheet_name="Summary", index=False)
         for sheet, rows in sheets.items():
             rows.to_excel(workbook, sheet_name=sheet, index=False)
     return [str(p.relative_to(folder.parent)) for p in sorted(folder.rglob("*")) if p.is_file()]
@@ -1473,7 +1486,7 @@ def package_facts(
                 "target_m": d["target_m"],
                 "hit_fraction": num(d["row"].get("hit_fraction")),
                 "value": drill_package_outputs.value_of(d) or None,
-                "toe_spread_p90": d["toe_spread_p90"],
+                "toe_lateral_spread_p90_m": num(d["row"].get("toe_lateral_spread_p90_m")),
                 "zone_values": d["zone_values"],
                 "soil": d["soil"],
                 "expect": d["expect"],
