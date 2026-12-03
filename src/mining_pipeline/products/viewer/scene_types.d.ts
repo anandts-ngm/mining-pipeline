@@ -291,7 +291,8 @@ type SurfaceLegend = {
 type SceneSurface = EvidenceRecord & {
     name: string;
     extent: Extent;
-    image: string | SceneAssetReference;
+    /** Its picture; a surface drawn from its values (``value_drape``) has none. */
+    image?: string | SceneAssetReference;
     group?: string;
     category?: string;
     /** The sub-area the layer tree lists it under; licence-wide without one. */
@@ -300,8 +301,9 @@ type SceneSurface = EvidenceRecord & {
     legend?: SurfaceLegend;
     /** What the image is (``image_kinds.ImageKind``): ``data`` (the default), drawn close up by
         nearest pixel, each screen pixel the image pixel it falls in; a ``surface`` (the deposit
-        maps, the zonation's surfaces and the magnetic grids), magnified linearly between its pixels, its cells'
-        centres, and edged where its opacity reaches one half; or a ``picture`` of the ground
+        maps, the zonation's surfaces and the magnetic grids), drawn from its values between its
+        cells' centres where it carries a ``value_drape``, else magnified linearly between its
+        pixels, its cells' centres, and edged where its opacity reaches one half; or a ``picture`` of the ground
         (the hillshade, a natural colour), magnified linearly between its pixels. */
     image_kind?: 'data' | 'surface' | 'picture';
     /** How the image is drawn close up, as its ``image_kind`` says: ``nearest`` or ``linear``. */
@@ -314,6 +316,40 @@ type SceneSurface = EvidenceRecord & {
     /** An image of a quantity: its cells' values, one a pixel (scene_values.value_grid), on the
         record or in a file beside the page. */
     values?: SceneValueGrid | SceneAssetReference;
+    /** How the page draws a surface from its ``values`` (scene_value_drape.surface_drape). */
+    value_drape?: SceneValueDrape;
+};
+
+/** A surface the page draws from its values (scene_value_drape.ts): its palette as 256 red,
+    green and blue bytes in base64 from the palette's start to its end, its colour stretch, the
+    contours drawn on it, and the name its contours' outline layer knows it by (``contours_of``). */
+type SceneValueDrape = {
+    palette: string;
+    ramp: string;
+    normalization: 'linear' | 'symmetric' | 'log';
+    minimum: number;
+    maximum: number;
+    contours?: SceneDrapeContours;
+    key?: string;
+};
+
+/** The contours drawn on a surface (scene_value_drape.DrapeContours): its levels in order in the
+    grid's unit, whether each is heavier, their colours (red, green and blue from 0 to 1) or the
+    palette's colour at each level (``scale``), the edge drawn either side of them, which are
+    dashed, and the spacings the legend states. */
+type SceneDrapeContours = {
+    levels: number[];
+    heavier: boolean[];
+    colouring: 'fixed' | 'scale';
+    colour: [number, number, number];
+    heavier_colour: [number, number, number];
+    halo: [number, number, number] | null;
+    dashed_below: number | null;
+    dashed: boolean;
+    interval: number | null;
+    heavier_interval: number | null;
+    outer_interval: number | null;
+    unit: string;
 };
 
 /** A ground image's cell values (scene_values.value_grid): ``width`` by ``height`` 16-bit steps,
@@ -327,6 +363,9 @@ type SceneValueGrid = {
     step: number;
     unit: string;
     data: string;
+    /** ``log10`` where the steps are cut in the log10 of the values (a logarithmic scale's
+        surface), each value 10 to the power of its step's; linear without it. */
+    space?: 'linear' | 'log10';
 };
 
 type TexturedLegend = {
@@ -553,6 +592,9 @@ type SceneOverlay = EvidenceRecord & {
     /** The width of its ribbons as a share of the page's outline width; 1 where not given. The
         contours drawn between a grid's cell centres are narrower. */
     line_width?: number;
+    /** The ``value_drape.key`` of the surface whose contours these are: while that surface is
+        the ground image and the page draws its contours on it, these are left undrawn. */
+    contours_of?: string;
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
 };

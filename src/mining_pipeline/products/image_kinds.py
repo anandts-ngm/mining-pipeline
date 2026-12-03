@@ -11,10 +11,11 @@ interpolated continuous surface already, which the owner agreed on 2 December 20
 between the centres of its cells: the deposit maps, the geochemical zonation's surfaces and the
 magnetic grids (``between_centres``). On a sheet it is drawn by
 ``map_sheets.draw_surface``, which interpolates the values themselves between the centres at
-the page's resolution; in the 3-D view the image of its cells is magnified linearly between its
-pixels, which are the cells' centres, and its edge is drawn where its opacity falls to one half,
-the edge of the mapped cells. Its raster stays data: moved between coordinate systems by cell
-and drawn in QGIS by nearest cell, the values every number is quoted from.
+the page's resolution; the 3-D view does the same at every screen pixel from the cells' values,
+colouring the interpolated value and contouring it there (``scene_value_drape``), its edge where
+the cells' validity interpolated alike falls to one half. Its raster stays data: moved between
+coordinate systems by cell and drawn in QGIS by nearest cell, the values every number is quoted
+from.
 
 A picture is context the data are read against, never read itself: the terrain's hillshade and
 the satellite natural colour beneath the maps and on the 3-D view's ground. Drawn cell for cell
@@ -65,7 +66,8 @@ class ImageKind(StrEnum):
     @property
     def texture_filter(self) -> str:
         """How the 3-D view magnifies the image (``scene_compose.ground_image``): ``linear``
-        between pixels for a picture and for a surface, whose pixels are its cells' centres,
-        ``nearest`` pixel for data."""
+        between pixels for a picture and for a surface, whose pixels are its cells' centres
+        (a surface drawn from its values interpolates them, not colours:
+        ``scene_value_drape``), ``nearest`` pixel for data."""
 
         return "nearest" if self is ImageKind.DATA else "linear"

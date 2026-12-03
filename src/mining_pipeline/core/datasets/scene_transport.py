@@ -24,8 +24,10 @@ _FIELDS = (
     ("textured", "geometry", "layer_geometry"),
 )
 #: The fields of a ground image's value grid (``products.scene_values.value_grid``): its encoding,
-#: cells across and up, least value, step and unit, and the deflated steps as base64 text.
+#: cells across and up, least value, step and unit, and the deflated steps as base64 text; and,
+#: for a grid cut into steps of its log10, its ``space`` (``VALUE_GRID_SPACES``).
 VALUE_GRID_FIELDS = ("encoding", "width", "height", "offset", "step", "unit", "data")
+VALUE_GRID_SPACES = ("linear", "log10")
 #: The record fields a ``layer_geometry`` asset holds, by collection: a shell's surface, its
 #: solid inside the depth of investigation and its faint whole, and a textured mesh's vertices,
 #: triangles and texture coordinates. The asset's reference names the ones it holds (``fields``),
@@ -123,8 +125,10 @@ def _validate_geometry(value):
 
 
 def _validate_values(value):
-    if not isinstance(value, dict) or set(value) != set(VALUE_GRID_FIELDS):
+    if not isinstance(value, dict) or set(value) - {"space"} != set(VALUE_GRID_FIELDS):
         raise ValueError("value grid asset requires exactly a value grid's fields")
+    if value.get("space", "linear") not in VALUE_GRID_SPACES:
+        raise ValueError("value grid asset is cut into steps in an unknown space")
     if value["encoding"] != "deflate_uint16" or not isinstance(value["unit"], str):
         raise ValueError("value grid asset has an unknown encoding or no unit")
     if any(
