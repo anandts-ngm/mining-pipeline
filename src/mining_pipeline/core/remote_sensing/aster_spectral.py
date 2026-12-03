@@ -978,6 +978,10 @@ def process_scene(
             ),
         }
 
+    # Why an index has no pixel left, once the VNIR screen is known: an empty index would
+    # otherwise name only itself, when it is the screen that emptied it.
+    screen_note = ""
+
     def write(
         name,
         array,
@@ -1014,7 +1018,7 @@ def process_scene(
         if not finite.size:
             from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
-            raise NoUsableData(f"ASTER product has no valid pixels: {name}")
+            raise NoUsableData(f"ASTER product has no valid pixels: {name}{screen_note}")
         low, high = np.percentile(finite, [2, 98])
         products.append(
             {
@@ -1307,26 +1311,38 @@ def process_scene(
     )
     # Require all contributing VNIR pixels to pass the screen; no interpolation over exclusions.
     valid = {"VNIR": qa == 0}
+    # Every index is screened by the VNIR flags, so the share of the ground each flag took, among
+    # the pixels with a valid NDVI (those inside the analysis boundary and not fill), says why a
+    # scene has little or nothing to map (a summer scene over green steppe, say).
+    measured = np.isfinite(ndvi)
+    shares = "; ".join(
+        f"{qa_bits[str(bit)]} {100 * np.mean((qa[measured] & bit) > 0):.1f} %"
+        for bit in (2, 4, 8, 16)
+        if measured.any() and ((qa[measured] & bit) > 0).any()
+    )
     if not valid["VNIR"].any():
         from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
-        # Every index is screened by the VNIR flags, so a scene none of whose pixels passes them
-        # has nothing to map (a summer scene over green steppe, say); the reason names how much
-        # of the ground each flag took, among the pixels inside the boundary with a valid NDVI.
-        measured = np.isfinite(ndvi)
-        shares = [
-            f"{qa_bits[str(bit)]} {100 * np.mean((qa[measured] & bit) > 0):.1f} %"
-            for bit in (2, 4, 8, 16)
-            if measured.any() and ((qa[measured] & bit) > 0).any()
-        ]
         raise NoUsableData(
             "no pixel inside the analysis boundary passes the VNIR screen, so the scene has no "
-            "spectral indicator: " + ("; ".join(shares) or "no pixel with a valid NDVI")
+            "spectral indicator: " + (shares or "no pixel with a valid NDVI")
         )
     for telescope in ("SWIR", "TIR"):
         if telescope not in profiles:
             continue
         valid[telescope] = resample((qa == 0).astype("float32"), v, profiles[telescope]) >= 0.999
+    passing = 100 * np.mean(valid["VNIR"][measured]) if measured.any() else 0.0
+    cells = ", ".join(
+        f"{int(valid[telescope].sum())} {telescope} cells"
+        for telescope in ("SWIR", "TIR")
+        if telescope in valid
+    )
+    screen_note = (
+        f"; {passing:.1f} % of the VNIR pixels with a valid NDVI pass the VNIR screen"
+        + (f" ({shares})" if shares else "")
+        + ", and an index is kept only where every VNIR pixel of its cell passes"
+        + (f", which holds in {cells}" if cells else "")
+    )
     source_scene = {
         "acquisition_date": metadata["CALENDARDATE"],
         "solar_direction": metadata["SOLARDIRECTION"],
