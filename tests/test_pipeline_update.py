@@ -29,7 +29,12 @@ from mining_pipeline.engine.chain.runner import materialise, run_chain
 from mining_pipeline.engine.chain.update import plan_update, write_update
 from mining_pipeline.engine.chain.update_record import record_update, repoint
 from mining_pipeline.engine.storage.run_inventory import RunFolder
-from tests.helpers.runs import literal_operation, run_under, write_literal_output_with_bindings
+from tests.helpers.runs import (
+    LITERAL_WORKFLOW,
+    literal_operation,
+    run_under,
+    write_literal_output_with_bindings,
+)
 from tests.test_chain import REPO_ROOT, InProcess
 
 TAG = "base-20261119"
@@ -80,7 +85,7 @@ class Licence:
         return {
             "name": name,
             "config": str(self.config),
-            "workflow": "remote-sensing.review",
+            "workflow": LITERAL_WORKFLOW,
             "spec": str(spec if spec.is_file() else self.literal),
             "work_root": str(self.work / "roots" / name),
             "run_id_stem": f"t-{name}-{TAG}",
@@ -108,7 +113,7 @@ def _step(name: str, stem: str) -> dict:
     return {
         "name": name,
         "config": "config.json",
-        "workflow": "remote-sensing.review",
+        "workflow": LITERAL_WORKFLOW,
         "spec": "spec.json",
         "work_root": "roots",
         "run_id_stem": stem,

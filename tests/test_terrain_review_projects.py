@@ -12,7 +12,7 @@ from shapely.geometry import LineString
 
 from mining_pipeline.core.spatial.raster_writers import read_physical
 from mining_pipeline.core.terrain import processing
-from mining_pipeline.products import qgis_profile, qgis_project, terrain
+from mining_pipeline.products import qgis_project, terrain
 from tests.test_terrain_processing import _source, _spec
 
 
@@ -140,74 +140,3 @@ def _small_project(folder: Path, colour: str) -> Path:
             ),
         ],
     )
-
-
-def test_merged_project_keeps_each_project_apart_with_working_sources(tmp_path):
-    first = _small_project(tmp_path / "runs" / "a" / "scene_1", "255,0,0,255")
-    second = _small_project(tmp_path / "runs" / "b" / "scene_2", "0,0,255,255")
-    target = tmp_path / "review" / "Review.qgz"
-
-    summary = qgis_profile.merge_projects(
-        [("Terrain", first), ("ASTER - scene_2", second)], target, title="Review", epsg=32649
-    )
-
-    layers = qgis_project.read_qgz_layers(target)
-    assert summary["layer_count"] == 4 == len(layers)
-    # Both projects name a layer "Licence boundary" with the same generated id.
-    assert len({layer["id"] for layer in layers}) == 4
-    assert {(layer["group"], layer["name"], layer["checked"]) for layer in layers} == {
-        ("Terrain / Context", "Licence boundary", "Qt::Checked"),
-        ("Terrain / Context", "Hidden copy", "Qt::Unchecked"),
-        ("ASTER - scene_2 / Context", "Licence boundary", "Qt::Checked"),
-        ("ASTER - scene_2 / Context", "Hidden copy", "Qt::Unchecked"),
-    }
-    for layer in layers:
-        assert (target.parent / layer["datasource"].partition("|")[0]).resolve().is_file()
-    _, _, root = qgis_project._read_qgz(target)
-    colours = {
-        node.get("v")
-        for node in root.iter("Option")
-        if node.get("name") == "line_color" and node.get("v")
-    } | {
-        node.get("v")
-        for node in root.iter("prop")
-        if node.get("k") == "line_color" and node.get("v")
-    }
-    assert {"255,0,0,255", "0,0,255,255"} <= colours
-    with pytest.raises(ValueError, match="already exists"):
-        qgis_profile.merge_projects([("Terrain", first)], target, title="Review", epsg=32649)
-    with pytest.raises(ValueError, match="unique"):
-        qgis_profile.merge_projects(
-            [("Same", first), ("Same", second)], tmp_path / "other.qgz", title="R", epsg=32649
-        )
-
-
-def test_review_operation_merges_a_sealed_terrain_run(project):
-    from mining_pipeline.engine.storage.run_manifest import load_run_manifest
-    from mining_pipeline.engine.storage.run_storage import RunLayout
-    from mining_pipeline.pipeline import run_pipeline
-
-    config, register, work = project
-    source = _source(work, "regional", "COPERNICUS_GLO30")
-    native = work / "terrain-native.json"
-    native.write_text(json.dumps(_spec(source)), encoding="utf8")
-    invocation = work / "terrain-operation.json"
-    invocation.write_text(json.dumps({"source_spec": str(native)}), encoding="utf8")
-    terrain_run = run_pipeline(config, register, workflow="terrain.process", spec=invocation)
-    assert not terrain_run.error
-    sealed = load_run_manifest(RunLayout(config.runs_root, terrain_run.run_id)).phases[0]
-    assert any(item.path.endswith(terrain.PROJECT) for item in sealed.sealed_files)
-
-    review_spec = work / "review-operation.json"
-    review_spec.write_text(
-        json.dumps({"inputs": {"terrain_run": terrain_run.run_id}}), encoding="utf8"
-    )
-    review = run_pipeline(config, register, workflow="remote-sensing.review", spec=review_spec)
-
-    assert not review.error
-    stored = load_run_manifest(RunLayout(config.runs_root, review.run_id)).phases[0]
-    project_file = next(
-        item.path for item in stored.sealed_files if item.path.endswith("_Satellite_Review.qgz")
-    )
-    layers = qgis_project.read_qgz_layers(config.runs_root / review.run_id / project_file)
-    assert layers and all(layer["group"].startswith("Terrain / ") for layer in layers)

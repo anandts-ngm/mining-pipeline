@@ -16,7 +16,12 @@ from mining_pipeline.cli import app
 from mining_pipeline.core.datasets import paths
 from mining_pipeline.engine.chain.chain_file import load_chain
 from mining_pipeline.engine.storage.run_pruning import execute_prune, plan_prune
-from tests.helpers.runs import literal_operation, run_under, write_literal_output_with_bindings
+from tests.helpers.runs import (
+    LITERAL_WORKFLOW,
+    literal_operation,
+    run_under,
+    write_literal_output_with_bindings,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -187,7 +192,7 @@ def test_a_chain_keeps_the_latest_successful_run_of_each_step(runs):
     step = {
         "name": "package",
         "config": str(runs.config),
-        "workflow": "remote-sensing.review",
+        "workflow": LITERAL_WORKFLOW,
         "spec": str(names_old),
         "work_root": str(runs.root("a")),
         "run_id_stem": "pkg",

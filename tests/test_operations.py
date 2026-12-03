@@ -114,12 +114,15 @@ def test_an_operations_code_identity_covers_the_code_its_adapter_calls():
     assert "mining_pipeline.engine.workflows.magnetics" not in covered("drilling.package")
 
 
-def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
+def test_operation_invocation_rejects_ignored_inputs_and_fields(project, monkeypatch):
+    from tests.helpers.runs import LITERAL_WORKFLOW, register_literal_operation
+
     cfg, register, work = project
+    register_literal_operation(monkeypatch)
     with pytest.raises(ValidationError, match="Extra inputs"):
-        _invocation(work, "remote-sensing.review", {"render": True}, cfg, register)
+        _invocation(work, LITERAL_WORKFLOW, {"render": True}, cfg, register)
     with pytest.raises(ValueError, match="unknown inputs"):
-        _invocation(work, "remote-sensing.review", {"inputs": {"source": "wrong"}}, cfg, register)
+        _invocation(work, LITERAL_WORKFLOW, {"inputs": {"source": "wrong"}}, cfg, register)
     for retired in ("magnetics.retired-report", "ip.plan"):
         with pytest.raises(ValueError, match="unknown scientific workflow"):
             _invocation(work, retired, {}, cfg, register)

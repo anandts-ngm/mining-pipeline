@@ -6,7 +6,6 @@ import copy
 import hashlib
 import os
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -73,115 +72,6 @@ def _remove_layer_references(root, removed):
                 and child.text in removed
             ):
                 parent.remove(child)
-
-
-def merge_projects(
-    sections: Sequence[tuple[str, Path]],
-    target: Path,
-    *,
-    title: str,
-    epsg: int,
-    initial_extent: qgis_project.QgzExtent | None = None,
-) -> dict:
-    """One project holding every layer of several finished projects, each under its own heading.
-
-    Layers keep their renderers, tree group and visibility. Their sources are rebased so they
-    resolve from ``target``, and their groups gain the section heading, so equally named groups
-    from different projects stay apart. Generated layer ids derive from layer names and can
-    repeat between projects, so each section's ids get their own prefix.
-    """
-    target = Path(target).resolve()
-    if target.exists():
-        raise ValueError(f"merged project already exists: {target}")
-    resolved = [(heading, Path(path).resolve(strict=True)) for heading, path in sections]
-    if not resolved:
-        raise ValueError("a merged project needs at least one source project")
-    if len({heading for heading, _ in resolved}) != len(resolved):
-        raise ValueError("merged project section headings must be unique")
-    if any(path == target for _, path in resolved):
-        raise ValueError("a merged project cannot overwrite one of its sources")
-    qgis_project.write_layered_qgz(
-        target, epsg=epsg, title=title, layers=[], initial_extent=initial_extent
-    )
-    member, members, root = qgis_project._read_qgz(target)
-    registry = root.find("projectlayers")
-    if registry is None:
-        registry = ET.SubElement(root, "projectlayers")
-    tree = root.find("layer-tree-group")
-    if tree is None:
-        tree = ET.SubElement(root, "layer-tree-group")
-    order = root.find("layerorder")
-    if order is None:
-        order = ET.SubElement(root, "layerorder")
-    summary = []
-    for index, (heading, source) in enumerate(resolved):
-        _, source_members, source_root = qgis_project._read_qgz(source)
-        del source_members
-        layers = {layer.findtext("id"): layer for layer in source_root.iter("maplayer")}
-        source_tree = source_root.find("layer-tree-group")
-        placed = []
-        for group_names, entry in _tree_layers(source_tree, ()):
-            old = entry.get("id") or ""
-            if old not in layers:
-                raise ValueError(f"{source.name}: layer tree names an unregistered layer {old!r}")
-            layer = copy.deepcopy(layers[old])
-            new = f"s{index:02d}_{old}"
-            for node in layer.iter():
-                for key, value in node.attrib.items():
-                    if value == old:
-                        node.set(key, new)
-                if node.text == old:
-                    node.text = new
-            datasource = layer.findtext("datasource") or ""
-            if layer.findtext("provider") in {"ogr", "gdal"}:
-                datasource = _rebase_source(datasource, source, target)
-                layer.find("datasource").text = datasource
-            registry.append(layer)
-            group_name = " / ".join((heading, *group_names))
-            group = next(
-                (
-                    node
-                    for node in tree.findall("layer-tree-group")
-                    if node.get("name") == group_name
-                ),
-                None,
-            )
-            if group is None:
-                group = ET.SubElement(
-                    tree,
-                    "layer-tree-group",
-                    {"name": group_name, "checked": "Qt::Checked", "expanded": "0"},
-                )
-            ET.SubElement(
-                group,
-                "layer-tree-layer",
-                {
-                    "id": new,
-                    "name": layer.findtext("layername") or "",
-                    "source": datasource,
-                    "providerKey": layer.findtext("provider") or "ogr",
-                    "checked": entry.get("checked") or "Qt::Unchecked",
-                    "expanded": "0",
-                },
-            )
-            ET.SubElement(order, "layer", {"id": new})
-            placed.append(layer.findtext("layername") or "")
-        summary.append(
-            {
-                "heading": heading,
-                "source_project": str(source),
-                "source_project_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-                "layers": placed,
-            }
-        )
-    members[member] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    payload = qgis_project._write_qgz(target, members)
-    return {
-        "project": str(target),
-        "project_sha256": hashlib.sha256(payload).hexdigest(),
-        "layer_count": sum(len(section["layers"]) for section in summary),
-        "sections": summary,
-    }
 
 
 def _tree_layers(node, names):

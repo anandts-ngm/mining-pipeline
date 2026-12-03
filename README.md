@@ -36,7 +36,7 @@ include:
 
 | Area | Operations |
 |---|---|
-| Remote sensing and terrain | `terrain.process`, `remote-sensing.process`, `remote-sensing.review`, `remote-sensing.package`, `interpretation.mineral-systems`, `interpretation.geological-mapping` |
+| Remote sensing and terrain | `terrain.process`, `remote-sensing.process`, `remote-sensing.package`, `interpretation.mineral-systems`, `interpretation.geological-mapping` |
 | Geophysics | `magnetics.process`, `magnetics.package`, `ip.process`, `ip.package`, `ip.volume-package`, `radiometrics.process` |
 | Geochemistry and geology | `pxrf.process`, `assays.process`, `geochemistry.package`, `geology.package`, `interpretation.geochemical-zonation` |
 | Drilling | `drilling.database`, `drilling.calculate`, `drilling.hole-value`, `drilling.package`, `drilling.trench-package`, `drilling.model-check`, `drilling.deposit-check` |

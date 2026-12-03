@@ -10,7 +10,13 @@ from typer.testing import CliRunner
 from mining_pipeline.cli import app
 from mining_pipeline.engine.storage.run_storage import RunLayout, RunStorageError
 from mining_pipeline.engine.workflows.operations import resolve_operation
+from tests.helpers.runs import LITERAL_WORKFLOW, register_literal_operation
 from tests.helpers.terrain_operation import terrain_operation
+
+
+@pytest.fixture(autouse=True)
+def _literal_operation(monkeypatch):
+    register_literal_operation(monkeypatch)
 
 
 def _sealed_terrain_run(cfg, work, run_id="sealed-terrain"):
@@ -36,7 +42,7 @@ def _sealed_terrain_run(cfg, work, run_id="sealed-terrain"):
 def _bound(cfg, register, work, terrain_run):
     path = work / "consumer.json"
     path.write_text(json.dumps({"inputs": {"terrain_run": terrain_run}}))
-    operation = resolve_operation("remote-sensing.review", path)
+    operation = resolve_operation(LITERAL_WORKFLOW, path)
     operation.bind_context(cfg, register)
     return operation
 

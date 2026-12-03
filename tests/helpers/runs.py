@@ -11,11 +11,49 @@ from typing import Any
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.run_context import PhaseResult, RunContext
 from mining_pipeline.engine.workflows import operations
+from mining_pipeline.engine.workflows.operation_support import ScientificOperation
 from mining_pipeline.engine.workflows.operations import OperationPhase
 
-#: The registered operation a literal run stands in for. It takes no native specification and
-#: binds nothing from the project configuration, so its invocation may be empty.
-LITERAL_WORKFLOW = "remote-sensing.review"
+#: The test-only operation a literal run executes. It takes no native specification and binds
+#: nothing from the project configuration, so its invocation may be empty; its run-folder
+#: inputs let one literal run read another.
+LITERAL_WORKFLOW = "test.literal"
+
+
+class _LiteralOperation(ScientificOperation):
+    @property
+    def module(self) -> str:
+        # A run's code identity is seeded from its adapter's module, which must lie inside the
+        # package; a literal run has no adapter, so the operation runner's own module seeds it.
+        return "mining_pipeline.engine.workflows.operations"
+
+
+def _never_run(_operation: OperationPhase, _ctx: RunContext, _output: Path) -> None:
+    raise AssertionError("a literal run's output is written by literal_operation's run")
+
+
+LITERAL_OPERATION = _LiteralOperation(
+    id=LITERAL_WORKFLOW,
+    phase_id="02",
+    run=_never_run,
+    input_keys=("terrain_run", "satellite_run", "geology_run", "boundary"),
+    run_folder_inputs=("terrain_run", "satellite_run", "geology_run"),
+)
+
+
+def register_literal_operation(monkeypatch, phase_id: str | None = None) -> None:
+    """Make ``LITERAL_WORKFLOW`` a registered operation for this test, sealed under
+    ``phase_id`` when given, as older runs recorded the retired phases."""
+
+    registered = operations.operation_spec
+    literal = (
+        LITERAL_OPERATION if phase_id is None else replace(LITERAL_OPERATION, phase_id=phase_id)
+    )
+
+    def declared(workflow: str):
+        return literal if workflow == LITERAL_WORKFLOW else registered(workflow)
+
+    monkeypatch.setattr(operations, "operation_spec", declared)
 
 
 def passing_report(phase: Any, item: str = "Literal fixture", detail: str = "Known output."):
@@ -53,16 +91,7 @@ def literal_operation(
 
     monkeypatch.setattr(OperationPhase, "run", run)
     monkeypatch.setattr(OperationPhase, "qaqc", qaqc or (lambda self, _ctx: passing_report(self)))
-    if phase_id is not None:
-        registered = operations.operation_spec
-
-        def declared(workflow: str):
-            operation = registered(workflow)
-            return (
-                replace(operation, phase_id=phase_id) if workflow == LITERAL_WORKFLOW else operation
-            )
-
-        monkeypatch.setattr(operations, "operation_spec", declared)
+    register_literal_operation(monkeypatch, phase_id)
     spec = work / f"{name}.json"
     spec.write_text(json.dumps({"inputs": inputs or {}}), encoding="utf-8")
     return spec
