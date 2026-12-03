@@ -33,7 +33,8 @@ the spread, ``P(value > threshold) = Phi((value - threshold) / sd)``, in the mod
 parameter. Where the readings see a cell weakly its standard deviation is the prior's, set by the
 trade-off the discrepancy principle chose and by the regularisation's weights, not by knowledge
 of the ground: a chargeability prior can be wider than the chargeability's bounds (the record's
-``prior_wider_than_bounds``; a synthetic section gives 8 to 150 V/V against a ceiling of 0.5).
+``prior_wider_than_bounds``; a synthetic section cooled to a trade-off of 2e-4 gave 8 to 150 V/V
+against a ceiling of 0.5).
 That probability would then sit near one half in every such cell and commit half the
 reliability for the target and half against it where the readings say nothing, which a belief
 function keeps uncommitted instead. The IP source's thresholds are also ranks within each line,

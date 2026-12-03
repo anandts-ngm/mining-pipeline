@@ -99,9 +99,22 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
         return trade_off_at_target(converge, beta, initial, target_phi=observations)
 
     landed = cooled_run.get("trade_off", {})
+    if landed.get("rule") == "l_curve_corner":
+        # A search for the target past the corner would only shrink the trade-off until the
+        # model fits the noise, and a pair off its target makes no reference-model DOI.
+        metadata["trade_off"]["first"] = {
+            "beta": landed["beta"],
+            "reached": False,
+            "fits": landed["fits"],
+        }
+        metadata["reason"] = (
+            "The smooth fit's target lies past the corner of its L-curve, so no trade-off puts "
+            "the pair at it; no DOI field is published."
+        )
+        return {}, metadata
     if landed.get("rule") == "landed_at_target":
-        # The solver has already converged the cooled fit at the trade-off that puts it at
-        # the target (``solvers._landed``).
+        # The solver has already chosen the cooled fit's trade-off among settled fits
+        # (``solvers._landed``).
         first_beta, fitted = landed["beta"], (cooled_run, cooled)
         search = {"reached": landed["reached"], "fits": landed["fits"]}
     else:

@@ -233,6 +233,6 @@ def test_a_prior_wider_than_numpy_bounds_is_recorded_as_a_plain_flag():
     # A NumPy float on the right of a comparison makes the result a NumPy bool, which JSON
     # refuses; the 2.5-D sections pass their bounds as NumPy floats.
     record = prior_scale(np.full(4, 2.0), np.ones(4, bool), np.float64(0.5))
-    assert record["prior_wider_than_bounds"] is True
+    assert record["prior_wider_than_bounds"] is True and "ratio" in record["reading"]
     assert type(record["bounds_span"]) is float
     assert json.loads(json.dumps(record))["prior_wider_than_bounds"] is True

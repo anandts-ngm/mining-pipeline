@@ -17,7 +17,7 @@ from mining_pipeline.core.magnetics.solver_resources import (
     admit_sensitivity_memory,
     solver_resources,
 )
-from mining_pipeline.core.reference_doi import trade_off_at_target
+from mining_pipeline.core.trade_off import Settled, smoothest_at_target
 
 
 def _iterations(settings: CampaignSettings | None, default: int) -> int:
@@ -364,13 +364,13 @@ def _scalar_fit(
             fitted = runner.run(start)
         return _Run(fitted, optimizer, problem, schedule, history, path)
 
-    run = fit_at(
-        beta, np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
-    )
+    start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
+    run = fit_at(beta, start)
     run, trade_off = _landed(
         partial(fit_at, budget=max(50, 2 * iterations)),
         run,
         float(observed.nD),
+        start=start,
         reference_misfit=lambda: float(
             misfit(np.zeros(count) if reference_model is None else np.asarray(reference_model))
         ),
@@ -413,47 +413,53 @@ class _Run:
 
 
 def _landed(
-    fit_at, run: _Run, target: float, *, reference_misfit, fixed=False, sparse=False
+    fit_at, run: _Run, target: float, *, start, reference_misfit, fixed=False, sparse=False
 ) -> tuple[_Run, dict]:
-    """``run`` and the record of how its trade-off was chosen, with a smooth fit that has just
-    cooled past its target replaced by the fit converged at the trade-off that puts it there.
+    """``run`` and the record of how its trade-off was chosen, with a smooth fit that has
+    cooled replaced by the fit chosen among fits settled at fixed trade-offs, searched from the
+    smooth side (``core/trade_off.py``): from the cooling's first trade-off and the model the
+    fit started from (``start``), the smoothest settled fit at the target, or the corner of the
+    settled fits' L-curve where the target lies past it.
 
-    A cooling fit stops at the first iterate under the target, one step into a trade-off it
-    has not settled at, and how far under depends on where the last halving happened to land:
-    the six Nudengiin Khar area models of 12 November 2026 ended between 0.71 and 0.99 of their
-    target, five of the twelve below the misfit floor. ``reference_doi.trade_off_at_target``
-    searches for the trade-off whose converged fit sits at the target, as the reference-model
-    pairs are built. ``fit_at(trade_off, start)`` converges one fit. A fit at a fixed trade-off,
-    a sparse fit and a fit that ended above its target stand as they are, and so does one whose
-    reference model already fits the readings (``reference_misfit()`` is its misfit): however
-    large the trade-off, that fit stays under its target.
+    A cooling fit stops at the first iterate under the target, one step into a trade-off it has
+    not settled at: the six Nudengiin Khar area models of 12 November 2026 ended between 0.71
+    and 0.99 of their target, five of the twelve below the misfit floor. ``fit_at(trade_off,
+    start)`` converges one fit. A fit at a fixed trade-off and a sparse fit stand as they are,
+    and so does one whose reference model already fits the readings (``reference_misfit()`` is
+    its misfit): however large the trade-off, that fit stays under its target.
     """
 
     if fixed or sparse:
         return run, {"rule": "fixed" if fixed else "irls"}
-    if run.path is None or not run.path.phi_d or float(run.problem.phi_d) > target:
+    if run.path is None or not run.path.phi_d:
         return run, {"rule": "cooled_to_target"}
-    if reference_misfit() <= target:
+    if float(run.problem.phi_d) <= target and reference_misfit() <= target:
         return run, {
             "rule": "cooled_to_target",
             "landing": "the reference model already fits the readings within their "
             "uncertainty, so no trade-off puts the fit at its target",
         }
 
-    def converge(trial, start):
-        fitted = fit_at(trial, start)
-        settled = int(fitted.optimizer.iter) < int(fitted.optimizer.maxIter)
-        return fitted, float(fitted.problem.phi_d), fitted.model, settled
+    def settle(trial: float, begin) -> Settled:
+        fitted = fit_at(trial, begin)
+        phi_m = fitted.history_record().get("phi_m") or [float(fitted.problem.phi_m)]
+        return Settled(
+            beta=float(trial),
+            phi_d=float(fitted.problem.phi_d),
+            phi_m=float(phi_m[-1]),
+            settled=int(fitted.optimizer.iter) < int(fitted.optimizer.maxIter),
+            fit=fitted,
+            model=fitted.model,
+        )
 
-    trade_off, fitted, search = trade_off_at_target(
-        converge, run.path.beta[-1], run.model, target_phi=target
+    choice = smoothest_at_target(
+        settle, float(run.path.beta[0]), np.asarray(start, dtype=float), target
     )
-    if fitted is None:
+    if choice is None:
         return run, {"rule": "cooled_to_target", "landing": "no converged fit could be judged"}
-    return fitted, {
-        "rule": "landed_at_target",
-        **search,
-        "beta": trade_off,
+    chosen, record = choice
+    return chosen.fit, {
+        **record,
         "cooled_normalised_rms": float(np.sqrt(run.path.phi_d[-1] / target)),
         "cooled": run.path.record(),
     }
@@ -668,15 +674,18 @@ def _vector_fit(
             fitted = runner.run(start)
         return _Run(fitted, optimizer, problem, schedule, history, path)
 
-    run = fit_at(None, np.full(3 * count, 1e-4))
+    start = np.full(3 * count, 1e-4)
+    run = fit_at(None, start)
     trade_off = {"rule": "cooled_to_target"}
     if irls == 0:
-        # The smooth Cartesian fit is the model, so it is converged at its target. Before a
-        # sparse spherical stage it is only that stage's starting point and stays as cooled.
+        # The smooth Cartesian fit is the model, so its trade-off is chosen among settled fits.
+        # Before a sparse spherical stage it is only that stage's starting point and stays as
+        # cooled.
         run, trade_off = _landed(
             partial(fit_at, budget=max(50, 2 * iterations)),
             run,
             float(observed.nD),
+            start=start,
             reference_misfit=lambda: float(misfit(np.zeros(3 * count))),
         )
     cartesian, optimizer, problem = run.model, run.optimizer, run.problem

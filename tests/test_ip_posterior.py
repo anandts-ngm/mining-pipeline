@@ -112,14 +112,15 @@ def test_each_fits_posterior_is_the_exact_inverse_of_its_hessian(sections):
         assert record[kind]["beta"] == estimated.metadata[kind]["beta"]
 
 
-def test_a_weak_chargeability_prior_is_flagged_and_its_ratio_kept(sections):
+def test_a_prior_within_its_bounds_is_not_flagged_and_its_ratio_kept(sections):
     _plain, estimated, _operators = sections
     record = estimated.metadata["linearised_posterior"]
-    # The chargeability fit's trade-off makes the regularisation, read as a prior, far wider
-    # than the 0 to 500 mV/V the fit may take: the record says so and points to the ratio.
-    assert record["ip"]["prior_wider_than_bounds"]
-    assert "ratio" in record["ip"]["reading"]
-    assert not record["dc"]["prior_wider_than_bounds"]
+    # Cooled to a trade-off of 2e-4, the chargeability fit's regularisation read as a prior was
+    # far wider than the 0 to 500 mV/V the fit may take. Its smoothest fit at the target holds a
+    # prior well within them (``prior_scale`` flags a wider one, test_linearised_posterior).
+    for kind in ("dc", "ip"):
+        assert not record[kind]["prior_wider_than_bounds"] and "reading" not in record[kind]
+    assert record["ip"]["core_prior_sd"]["p90"] < 0.2 * record["ip"]["bounds_span"]
     cells = estimated.cells
     for field in (POSTERIOR_RATIO_CONDUCTIVITY, POSTERIOR_RATIO_CHARGEABILITY):
         ratio = cells[field].to_numpy()

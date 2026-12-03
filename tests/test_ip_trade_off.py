@@ -11,8 +11,9 @@ import pytest
 
 from mining_pipeline.core.ip import section_products
 from mining_pipeline.core.ip.contracts import InversionSettings
-from mining_pipeline.core.ip.solvers import FitResult, _smoothest_at_target, l_curve_corner
+from mining_pipeline.core.ip.solvers import FitResult, _smoothest_at_target
 from mining_pipeline.core.reference_doi import TARGET_NRMS_TOLERANCE
+from mining_pipeline.core.trade_off import l_curve_corner
 
 
 def test_the_corner_is_where_the_misfit_stops_paying_for_the_model():

@@ -136,10 +136,12 @@ def inverted(tmp_path_factory):
 
     The readings carry 2 % noise, so they are fitted to 2 %: at the default 5 % the fit reaches
     its target with the block barely drawn (no core cell under 159 ohm m, against 123 at 2 %).
-    The chargeable threshold is stated, a quarter of the block's 80 mV/V. Left to the model's
+    The chargeable threshold is stated, a fifth of the block's 80 mV/V. Left to the model's
     90th percentile (10 mV/V) it calls more than half of the classed conductive ground
     chargeable, and a shell at a level below its field's median is not drawn
-    (``bodies._level_specs``), so the run would write no class shell.
+    (``bodies._level_specs``), so the run would write no class shell. Only the top layer is
+    inside the DC fit's depth of investigation, and the smoothest chargeability model at its
+    target holds the block's top there at 16 to 19 mV/V, so a quarter of 80 classes none of it.
     """
 
     return _invert(
@@ -152,7 +154,7 @@ def inverted(tmp_path_factory):
         sparse_ip=True,
         slice_depths_m=(30.0,),
         dc_relative_error=0.02,
-        chargeable_min_mv_v=20.0,
+        chargeable_min_mv_v=16.0,
     )
 
 

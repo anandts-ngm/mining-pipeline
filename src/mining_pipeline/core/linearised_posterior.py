@@ -28,7 +28,7 @@ the ``P`` inner product, so their squares sum to the prior variance), which boun
 stopping there.
 
 Conjugate-gradient probing of ``C`` was tried first and abandoned: where the trade-off is small
-beside the data's weight (a synthetic 2.5-D chargeability fit at trade-off 2e-4) ``H + P`` spans
+beside the data's weight (a synthetic 2.5-D chargeability fit cooled to a trade-off of 2e-4) ``H + P`` spans
 ten orders of magnitude, and after 2000 iterations the solves, preconditioned by the diagonal or
 by ``P`` itself, were still wrong by most of their size. The low-rank form needs no solve with
 ``H + P``: only products with ``H`` and solves with ``P``, which is sparse and factorised once.
@@ -55,8 +55,10 @@ The prior is the regularisation, and every record says what that means. Where th
 see a cell weakly its posterior standard deviation is the prior's, which is set by the
 trade-off and the regularisation's weights: a choice made for a stable fit (the discrepancy
 principle picks the trade-off), not knowledge of the ground. A weakly regularised fit then
-gives standard deviations no rock has: the synthetic chargeability fit gives 8 to 150 V/V
-against a ceiling of 0.5, and its record says so (``prior_scale``). The ratio of the posterior to the prior standard deviation
+gives standard deviations no rock has: the synthetic chargeability section cooled to a
+trade-off of 2e-4, as fits were before 3 December 2026, gave 8 to 150 V/V against a ceiling of
+0.5, where its smoothest fit at the target (``core/trade_off.py``) gives 22 to 58 mV/V against
+one of 500. A record says where the prior is wider than the bounds (``prior_scale``). The ratio of the posterior to the prior standard deviation
 (``SpreadEstimate.ratio``) does not carry the prior's scale: 1 where the readings add nothing,
 towards 0 where they fix the cell.
 
@@ -812,8 +814,8 @@ def prior_scale(prior_sd, ground, span: float) -> dict:
 
     A prior wider than the bounds allows values no fit may take, so where the readings see a
     cell weakly its standard deviation describes the trade-off, not the ground: the synthetic
-    2.5-D chargeability fit of the tests, at trade-off 2e-4, allows about 90 V/V a cell against
-    a ceiling of 0.5. The ratio field is then the one to read."""
+    2.5-D chargeability section of the tests, cooled to a trade-off of 2e-4, allowed about 90 V/V
+    a cell against a ceiling of 0.5. The ratio field is then the one to read."""
 
     span = float(span)
     summary = spread_summary(prior_sd, ground)
