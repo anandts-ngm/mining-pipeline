@@ -1574,7 +1574,8 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
         for i, found in enumerate(boxes):
             assert inside.x0 <= found.x0 and found.x1 <= inside.x1
             assert inside.y0 <= found.y0 and found.y1 <= inside.y1
-            assert not any(found.overlaps(other) for other in boxes[i + 1 :])
+            # Apart by a space, not merely not overlapping: names side by side read as one.
+            assert not any(found.expanded(1.08, 1.0).overlaps(other) for other in boxes[i + 1 :])
     finally:
         plt.close(fig)
 

@@ -116,12 +116,15 @@ def place_labels(ax, labels) -> None:
             **style,
         )
 
+    # A label keeps a space of about its own height's tenth above and below it and of a
+    # character beside it from those placed before, so two names side by side never read as one.
+    room = (1.12, 1.1)
     for x, y, text, style in labels:
         style = {"zorder": 18, **style}
         within = None
         for i in range(len(ring)):
             item = label(text, x, y, i, style)
-            extent = item.get_window_extent(renderer).expanded(1.04, 1.1)
+            extent = item.get_window_extent(renderer).expanded(*room)
             inside = bounds.x0 <= extent.x0 and extent.x1 <= bounds.x1
             inside = inside and bounds.y0 <= extent.y0 and extent.y1 <= bounds.y1
             if inside and not any(extent.overlaps(other) for other in placed):
@@ -132,7 +135,7 @@ def place_labels(ax, labels) -> None:
             item.remove()
         else:
             item = label(text, x, y, 0 if within is None else within, style)
-            placed.append(item.get_window_extent(renderer).expanded(1.04, 1.1))
+            placed.append(item.get_window_extent(renderer).expanded(*room))
 
 
 def option_label(ax, text: str, at: tuple[float, float], angle: float) -> None:
