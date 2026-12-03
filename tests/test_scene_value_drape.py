@@ -33,7 +33,8 @@ DRAWN_DELTA_E00 = 1.0
 #: The largest CIEDE2000 between the palette's table, read linearly between its 256 entries as the
 #: page reads it, and the palette itself, over every legend palette: the table's colours are the
 #: palette's to 8 bits, and between them the table is linear where the palette bends at a stop
-#: lying between two entries. Measured 0.62 at most (Geosoft rainbow).
+#: lying between two entries. Measured 0.63 at most on 3 December 2026 (RdBu_r, the
+#: derivatives' palette).
 TABLE_DELTA_E00 = 0.8
 
 EXTENT = (-400.0, -300.0, 400.0, 300.0)
