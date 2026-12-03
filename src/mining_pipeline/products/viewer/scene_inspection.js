@@ -22,12 +22,12 @@ const SceneInspection = (() => {
     function barrenFirst(deposit) { return deposit.barren_first ?? deposit.evidence === "barren"; }
     const weightPercent = (weight) => finite(weight) ? `${Math.round(100 * weight)}%` : "?";
     // A body a deposit-hypotheses run ranked: its rank in its area, its id, its leading deposit
-    // model and that model's relative weight; barren ground and its weight first where the run
-    // ranks it first.
+    // model and that model's relative weight; barren ground's weight after it where the run ranks
+    // barren ground first (the owner's decision of 3 December 2026: the candidate first).
     function depositName(deposit) {
         const lead = deposit.leading, model = lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked");
         if (barrenFirst(deposit) && finite(deposit.barren_weight))
-            return `#${deposit.rank} ${deposit.body} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))} · ${format("next {0}", model)}`;
+            return `#${deposit.rank} ${deposit.body} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
         return `#${deposit.rank} ${deposit.body} · ${model}`;
     }
     // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
@@ -41,13 +41,13 @@ const SceneInspection = (() => {
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
     /** A body's label in the scene: its rank in its area, its leading deposit model's short name
-        and that model's weight as a percentage; barren and barren ground's weight first, the
-        model next, where its run ranks barren ground first. */
+        and that model's weight as a percentage, and barren ground's weight after them where its
+        run ranks barren ground first: the candidate is named first on every body, so a faint
+        body that glows reads by what it may hold (the owner's decision of 3 December 2026). */
     function depositLabel(deposit) {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
-        if (barrenFirst(deposit))
-            return `#${deposit.rank} ${format("barren {0} ({1} next)", weightPercent(deposit.barren_weight), short)}`;
-        return `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
+        const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
+        return barrenFirst(deposit) ? `${named} · ${format("barren {0}", weightPercent(deposit.barren_weight))}` : named;
     }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
@@ -468,7 +468,7 @@ const SceneInspection = (() => {
         const source = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
-        return { title: `${d.body} · ${barrenFirst(d) ? format("barren ({0} next)", named) : named}`, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
+        return { title: `${d.body} · ${named}`, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
             sections: [{ title: "How it is drawn", open: true, rows: drawn }, ranking, { title: "Size and depth", open: true, rows: depositSize(d) }, { title: "Drawn from", open: true, rows: source },
                 { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: locationRows(epsg, bounds) }] };
     }

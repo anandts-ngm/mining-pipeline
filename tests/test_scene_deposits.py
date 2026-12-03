@@ -523,6 +523,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const chargeable=around(top),magnetic=around(other);
   result.opening=[chargeable.map(i=>visible[i]),chargeable.map(bodyOpacity),magnetic.map(bodyOpacity)];
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title]);
+  // A faint body that glows is named at opening, smaller and dimmer (3 December 2026).
+  const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
+  result.faintGlowing=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),l.classList.contains('faint')]);
+  S.bodies[other].deposit.glow=glow;draw();
   // The pointer resting on the faint body names it, smaller and dimmer than the solid body's.
   hoveredBody=other;draw();
   result.hovered=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
@@ -574,8 +578,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["glError"] == 0
     assert result["group"] == "Deposit hypotheses"
     assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68")
-    assert result["rows"][1].startswith("#2 G01-SCALAR-01 · barren ground first, weight 0.")
-    assert "· next Cu(-Au-Mo) skarn · weight 0.03" in result["rows"][1]
+    assert result["rows"][1].startswith("#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03")
+    assert "· barren ground first, weight 0." in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, True] and result["opacity"] == 1
@@ -588,20 +592,20 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["after"] is False and result["magneticAfter"] == [1] * len(magnetic)
     assert result["chargeableAfter"] == [False, [1] * len(chargeable)]
     # Only the solid body carries its label at opening (at all times, the owner's request of
-    # 2 December 2026); the faint one's shows while the pointer rests on it or it is picked
-    # (the owner's choice of the same day), barren ground's weight first and its leading deposit
-    # model next.
+    # 2 December 2026); the faint one, which does not glow, shows its label while the pointer
+    # rests on it or it is picked (the owner's choice of the same day), its leading deposit model
+    # first and barren ground's weight after it (3 December 2026).
     assert result["labels"] == [
         ["#1 Porphyry Cu-Mo · 68%", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68"]
     ], result["labels"]
     for shown in (result["hovered"], result["picked"]):
         faint = [text for text in shown if text.startswith("#2")]
         assert (
-            len(faint) == 1
-            and faint[0].startswith("#2 barren ")
-            and faint[0].endswith("% (Cu skarn next)")
+            len(faint) == 1 and faint[0].startswith("#2 Cu skarn · ") and "% · barren " in faint[0]
         ), shown
     assert result["unhovered"] == 1
+    # Given a glow, the faint body is named at opening too, in its smaller, dimmer letters.
+    assert sorted(result["faintGlowing"]) == [["#1", False], ["#2", True]], result["faintGlowing"]
     # The faint body's name is smaller and dimmer than the solid body's.
     styles = {rank: (faint, size, opacity) for rank, faint, size, opacity in result["labelStyles"]}
     assert styles["#1"][0] is False and styles["#2"][0] is True, result["labelStyles"]

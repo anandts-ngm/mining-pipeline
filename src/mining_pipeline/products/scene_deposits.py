@@ -71,14 +71,16 @@ __all__ = [
 DEPOSIT_METHOD = "deposit hypotheses"
 #: The bodies the view opens with: all of them (the owner's decision of 24 November 2026, "show
 #: all deposit hypotheses on by default"), their evidence told by their glow (``GLOW_RULE``). The
-#: ranks are the bodies' labels, which only the bodies drawn solid carry at opening.
+#: ranks are the bodies' labels, which the bodies drawn solid and the faint bodies that glow carry
+#: at opening (the owner's decision of 3 December 2026).
 OPENING_RULE = (
     "Within each area a deposit-hypotheses run assigned bodies to (the bodies it assigned to no "
     "area form one group of their own), the bodies are ranked by the Bayes factor against barren "
     "ground of their leading deposit model, the model the run ranks highest other than barren "
     "ground, highest first, equal factors sharing a rank. Every body is shown when the page "
-    "opens. A body drawn solid carries its label in the scene; a faint body shows its label when "
-    "the pointer rests on it or it is picked, and carries it once its group draws it solid."
+    "opens. A body drawn solid, or faint and glowing, carries its label in the scene; a faint body "
+    "without glow shows its label when the pointer rests on it or it is picked, and carries it "
+    "once its group draws it solid."
 )
 #: How transparent a body is drawn whose run ranks barren ground above every deposit model: faint,
 #: readable in its deposit model's colour, and clearly behind the solid bodies (the owner's
@@ -120,7 +122,8 @@ DEPOSIT_NOTE = (
     "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
     "Each is labelled with its rank in its area, its leading deposit model and that model's "
     "relative weight as a percentage; a body whose run ranks barren ground first is labelled "
-    "barren with barren ground's weight, its leading deposit model next. In each area the bodies "
+    "the same way, barren ground's weight after its leading deposit model's. In each area the "
+    "bodies "
     "are ranked by their leading deposit model's Bayes factor against barren ground, highest "
     "first, equal factors sharing a rank; the bodies the run assigned to no area are ranked "
     "among themselves. Every body is shown when the page opens. Its colour says its deposit "
@@ -130,9 +133,9 @@ DEPOSIT_NOTE = (
     "150 (strong) and brightest above 150 (very strong). A body the run ranks barren ground "
     "first for, barren ground likelier than every deposit model, is drawn faint, glowing by the "
     "same rule: solid and glowing bodies lead, faint glowing bodies are second-tier candidates, "
-    "and faint bodies without glow have little in their favour. Faint bodies carry their label "
-    "when the pointer rests on them or they are picked; one click in each group draws them "
-    "solid. The glow is presentation only: its white lies on the body and in a halo a few "
+    "and faint bodies without glow have little in their favour. A faint body that glows carries "
+    "its label at all times, smaller and dimmer, and one without glow when the pointer rests on "
+    "it or it is picked; one click in each group draws them solid. The glow is presentation only: its white lies on the body and in a halo a few "
     "pixels wide around it on the screen, and is no part of the data. A Bayes factor "
     "says how many times likelier the body's evidence is under the model than under a barren rock "
     "unit, by the catalogue's drafted likelihoods alone; a relative weight is conditional on "
