@@ -10,7 +10,7 @@ the blind back-test
 where the run made one (``drill_backtest_page``), the plan, the long
 sections (``drill_package_long``: along the IP lines and through the target volumes no line
 passes over), each on a page of chargeability, one of resistivity and one of magnetic
-susceptibility, a vertical section along every drawn hole and Pareto-optimal option, the logs of
+susceptibility, a joint 3-D model's panel below the line's 2.5-D panel on the first two, a vertical section along every drawn hole and Pareto-optimal option, the logs of
 the drilled holes near the targets, and the Methods and Sources sheets. With ``hole_data`` each
 drawn hole also gets a folder of the data it was read from; with a second run, a comparison page
 and table say what changed.
@@ -838,7 +838,8 @@ def programme_lines(S: PackageScene) -> list[str]:
         out += ["", "PAGES"]
         out += _wrap(
             "Design page for each compared hole; design table; plan; long sections along the IP lines the holes lie by, "
-            "each on a page of chargeability, one of resistivity and one of magnetic susceptibility; a "
+            "each on a page of chargeability, one of resistivity and one of magnetic susceptibility (a joint 3-D "
+            "model drawn below the line's 2.5-D model where one holds the line); a "
             "vertical section along every compared "
             "hole (a. chargeability, b. resistivity, c. magnetic susceptibility, with the target volumes and the predicted "
             f"intervals){logs}."
@@ -873,7 +874,8 @@ def programme_lines(S: PackageScene) -> list[str]:
     out += ["", "PAGES"]
     out += _wrap(
         "Design page for each programme hole; design table; plan; long sections along the IP lines the holes lie by, "
-        "each on a page of chargeability, one of resistivity and one of magnetic susceptibility; a "
+        "each on a page of chargeability, one of resistivity and one of magnetic susceptibility (a joint 3-D "
+        "model drawn below the line's 2.5-D model where one holds the line); a "
         "vertical section along every programme hole and every hole a contingent plan names (a. chargeability, b. "
         "resistivity, c. magnetic susceptibility, with the target volumes and the predicted intervals); the "
         f"Pareto-optimal options are listed above and drawn on the plan and long sections{logs}."

@@ -1,9 +1,11 @@
 """The drill design package's long sections: which IP lines and target volumes get one
-(those a drawn hole lies by) and the pages each is drawn on, one per quantity.
+(those a drawn hole lies by) and the pages each is drawn on, one per quantity, each holding a
+panel per model of that quantity, one above the other.
 """
 
 from __future__ import annotations
 
+import copy
 import math
 import textwrap
 from collections.abc import Callable
@@ -44,6 +46,14 @@ from mining_pipeline.products.ip_section_display import (
 #: with the elevation axis to its left and the colour bar and its label to its right. Above it is
 #: room for a title of two lines and notes of eight, below it for the key.
 LONG_PANEL = (0.06, 0.18, 0.81, 0.58)
+#: The height kept between two panels of one page, as a fraction of the page: this much beside
+#: ``LONG_TITLE_LINE`` for each line of the lower panel's title. The upper panel shares the lower
+#: one's stations and draws no station labels of its own.
+LONG_GAP = 0.012
+#: One line of a panel's title (6.4 points, spaced at 1.25), as a fraction of the A4 page's height.
+LONG_TITLE_LINE = 6.4 * 1.25 / 72 / 8.27
+#: The characters a panel's title holds on one line, across the page.
+LONG_TITLE_CHARS = 175
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
 #: Each page's quantity as its title names it.
@@ -61,8 +71,11 @@ class LongSection:
     at the scale its length would fill it at.
 
     A long section along an IP line that a joint 3-D model holds also has the joint model's
-    pages (``joints``, ``drill_package_joint``): the same section, its IP drawn from the joint
-    model (``joint``, the model's chargeability fit as drawn) on the line's own stretch."""
+    panels (``joints``, ``drill_package_joint``): the same section, its IP drawn from the joint
+    model (``joint``, the model's chargeability fit as drawn) on the line's own stretch, drawn
+    below the line's own panel of each IP quantity on that quantity's page. ``floor`` is the
+    elevation the section must reach down to (``LONG_DEPTH_M`` below its lowest ground), which a
+    page of several panels draws it to."""
 
     name: str
     label: str
@@ -71,6 +84,7 @@ class LongSection:
     panel: tuple[float, float, float, float] = LONG_PANEL
     joint: Any = None
     joints: list[LongSection] = field(default_factory=list)
+    floor: float | None = None
 
 
 def long_sections(D: PackageDrawing) -> list[LongSection]:
@@ -127,7 +141,7 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
         ((panel, limits),) = line_views([(xs[0], xs[-1], z0, z1)], [LONG_PANEL], A4L)
         zs = np.arange(z1, limits[2] - 5.0, -5.0)[::-1]
         section = Section(D, name, plane, xs, zs, limits=limits)
-        out.append(LongSection(name, label, axis, section, panel))
+        out.append(LongSection(name, label, axis, section, panel, floor=z0))
     return out
 
 
@@ -150,10 +164,11 @@ def long_section_sheets(
     """How to draw each page of ``longs`` and its file name: per long section a page of
     chargeability, one of resistivity and, where the area has a magnetic model, one of magnetic
     susceptibility (an area no magnetic survey covers gets no empty page), in that order, named
-    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each
-    joint 3-D model page of chargeability or resistivity follows the line's own page of it
-    (``_<Quantity>_Joint_3D.png``, its model's run added where two models hold the line), so
-    the two are seen one after the other on one stretch."""
+    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each page
+    holds a panel per model of its quantity (``panels_of``): where a joint 3-D model holds the
+    line, its chargeability and resistivity are drawn below the line's own 2.5-D panel of each,
+    so the two models are compared on one page at one scale (the owner's request of 3 December
+    2026)."""
 
     pages = []
     for ls in longs:
@@ -162,30 +177,50 @@ def long_section_sheets(
                 continue
             name = f"{stem}_Long_Section_{ls.name}_{quantity.capitalize()}"
             pages.append((lambda ls=ls, kind=kind: long_section_figure(D, ls, kind), f"{name}.png"))
-            for joint in ls.joints if kind != "chi" else ():
-                run = f"_{joint.joint.model.run_id}" if len(ls.joints) > 1 else ""
-                pages.append(
-                    (
-                        lambda joint=joint, kind=kind: long_section_figure(D, joint, kind),
-                        f"{name}_Joint_3D{run}.png",
-                    )
-                )
     return pages
 
 
-def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
-    """The page of ``ls`` for one quantity (``kind``, a key of ``PANEL_QUANTITIES``): its panel
-    across the page at true scale with its colour bar, the notes above it and the key below.
+def panels_of(ls: LongSection, kind: str) -> list[LongSection]:
+    """The panels of ``ls``'s page of ``kind``, top to bottom: the section's own, then each joint
+    3-D model's for chargeability and resistivity (a joint model holds no susceptibility)."""
 
-    The three pages of a long section share its frame, though each quantity's model reaches its
-    own depth and extent: a 2.5-D IP model stops a few hundred metres down and at its line's end
+    return [ls, *(ls.joints if kind != "chi" else ())]
+
+
+def page_views(ls: LongSection, count: int, gap: float = LONG_GAP) -> list[tuple[tuple, tuple]]:
+    """Where each of ``count`` panels of ``ls``'s page lies and what it shows, top to bottom (as
+    ``ip_section_display.line_views``). One panel keeps the section's own panel and frame. Several
+    share ``LONG_PANEL``'s height, ``gap`` between them for the lower one's title, at one
+    true scale, each drawn from above the ground to the section's ``floor``, or deeper where its
+    slot holds more: never deeper than the section's own frame, which fills a slot of the whole
+    height."""
+
+    if count == 1:
+        return [(ls.panel, ls.sec.limits)]
+    left, bottom, across, up = LONG_PANEL
+    height = (up - gap * (count - 1)) / count
+    rects = [
+        (left, bottom + (count - 1 - i) * (height + gap), across, height) for i in range(count)
+    ]
+    x0, x1, _, z1 = ls.sec.limits
+    floor = ls.floor if ls.floor is not None else ls.sec.limits[2]
+    return line_views([(x0, x1, floor, z1)] * count, rects, A4L)
+
+
+def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
+    """The page of ``ls`` for one quantity (``kind``, a key of ``PANEL_QUANTITIES``): a panel per
+    model of the quantity (``panels_of``), one above the other at one true scale with their colour
+    bars and on one stretch of the section, so a hole is at the same place in each; the notes
+    above them and the key below.
+
+    The pages of a long section share its extent, though each quantity's model reaches its own
+    depth and extent: a 2.5-D IP model stops a few hundred metres down and at its line's end
     electrodes, a 3-D magnetic model runs far deeper. Each panel keeps the whole frame, the
     ground past its model hatched over no colour and its model's base dashed
     (``drill_package_sections.draw_panel``), and its key names them where it draws them."""
 
     S = D.scene
-    sec = ls.sec
-    caption = {
+    own = {
         "charge": "Chargeability (mV/V, linear over each line's 2nd-98th percentiles), 2.5-D IP "
         "model within the electrode spread",
         "rho": "Resistivity (ohm m, log10 over each line's 2nd-98th percentiles), 2.5-D IP model "
@@ -193,24 +228,68 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         "chi": f"Magnetic susceptibility (SI, linear 0-{D.chi_top:g}), 3-D model "
         f"{', '.join(S.mag_names)}",
     }[kind]
-    if ls.joint is not None:
-        caption = ls.joint.caption[kind]
+    panels = panels_of(ls, kind)
+    stacked = len(panels) > 1
+    captions = [panel.joint.caption[kind] if panel.joint is not None else own for panel in panels]
+    if stacked:
+        # The depth of investigation's words stay on the first panel; the notes say how each
+        # joint model's own is drawn.
+        captions = [
+            f"{'abcdefgh'[i]}. {caption}" + (f"; {doi_caption(D)}" if i == 0 else "")
+            for i, caption in enumerate(captions)
+        ]
+    else:
+        captions = [f"{captions[0]}; {doi_caption(D)}"]
+
+    # A title runs on past a narrow panel as on a page of one, and wraps at the page's width.
+    titles = [textwrap.fill(caption, LONG_TITLE_CHARS) for caption in captions]
+
+    views = page_views(ls, len(panels))
+    if stacked:
+        below = max(title.count("\n") + 1 for title in titles[1:])
+        views = page_views(ls, len(panels), LONG_GAP + below * LONG_TITLE_LINE)
     fig = plt.figure(figsize=A4L)
-    ax = fig.add_axes(ls.panel)
-    cax = ax.inset_axes((1.01, 0.0, 0.012, 1.0))
-    based, hatched = draw_panel(
-        ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m
-    )
-    ax.set_title(textwrap.fill(f"{caption}; {doi_caption(D)}", 175), fontsize=6.4, loc="left")
-    ax.set_xlabel(ls.axis, fontsize=6.2)
-    L = next((L for L in S.ip_lines if L.line is sec.plane), None)
-    if L is not None:
-        for s in (L.electrode_from, L.electrode_to):
-            ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
+    L = next((L for L in S.ip_lines if L.line is ls.sec.plane), None)
+    based = hatched = False
+    for i, (panel, title, (rect, limits)) in enumerate(zip(panels, titles, views, strict=True)):
+        sec = copy.copy(panel.sec)
+        sec.limits = limits
+        ax = fig.add_axes(rect)
+        # The colour bar is as thick on the page whatever its panel's width.
+        cax = ax.inset_axes((1.01, 0.0, 0.012 * LONG_PANEL[2] / rect[2], 1.0))
+        drew_base, drew_hatch = draw_panel(
+            ax, cax, D, sec, kind, long_section=True, window=S.settings.long_window_m
+        )
+        based, hatched = based or drew_base, hatched or drew_hatch
+        ax.set_title(title, fontsize=6.4, loc="left")
+        if i < len(panels) - 1:
+            ax.tick_params(labelbottom=False)
+        else:
+            ax.set_xlabel(ls.axis, fontsize=6.2)
+        if stacked:
+            # A colour bar's words wrapped to its bar, which is shorter on a page of several.
+            reach = int(rect[3] * A4L[1] * 72 / (0.55 * 6))
+            words = cax.get_ylabel().split("\n")
+            cax.set_ylabel(
+                "\n".join(part for line in words for part in textwrap.wrap(line, reach)),
+                fontsize=6,
+            )
+        if L is not None:
+            for s in (L.electrode_from, L.electrode_to):
+                ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=3)
     # The page holds about 118 characters of the bold title across. A longer title breaks after
-    # the quantity, so a section's three pages break it alike, and the notes start below it.
+    # the quantity, so a section's pages break it alike, and the notes start below it.
     width = 118
-    quantity = LONG_PAGE_WORDS[kind] + (", joint 3-D model" if ls.joint is not None else "")
+    quantity = LONG_PAGE_WORDS[kind]
+    if ls.joint is not None:
+        quantity += ", joint 3-D model"
+    elif stacked:
+        joints = len(panels) - 1
+        quantity += (
+            ", 2.5-D model above the joint 3-D model"
+            if joints == 1
+            else f", 2.5-D model above {joints} joint 3-D models"
+        )
     heading = [
         f"{S.title}: long section {ls.label}, {quantity},",
         f"ground to at least {LONG_DEPTH_M:.0f} m below it, true scale (1:1)"
@@ -220,8 +299,11 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         heading = [" ".join(heading)]
     heading = [line for part in heading for line in textwrap.wrap(part, width)]
     fig.text(0.04, 0.975, "\n".join(heading), fontsize=11, fontweight="bold", va="top")
-    scale = scale_denominator(sec.limits[:2], ls.panel, A4L)
-    notes = _notes(D, scale) + (f" {ls.joint.note}" if ls.joint is not None else "")
+    rect, limits = views[0]
+    scale = scale_denominator(limits[:2], rect, A4L)
+    notes = _notes(D, scale) + "".join(
+        f" {panel.joint.note}" for panel in panels if panel.joint is not None
+    )
     fig.text(0.04, 0.965 - 0.026 * len(heading), notes, fontsize=6.2, va="top", wrap=True)
     fig.legend(
         handles=_key(S, kind, based=based, hatched=hatched),

@@ -254,10 +254,10 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     assert drawn[0].max() < drawn[1].min() and drawn[1].min() >= L2_EAST - 50.0 - 2.5
 
 
-def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchanged(tmp_path):
-    """The joint pages follow L1's own pages of each quantity, in the PDF, the index, the facts
-    and the Methods; the package of the same run without the joint model draws its 2.5-D pages
-    as they were, and says nothing of a joint model."""
+def test_a_joint_model_is_drawn_on_its_line_s_pages_and_named_where_it_is_drawn(tmp_path):
+    """The joint model is drawn on L1's own page of each quantity, in the PDF, the index, the
+    facts and the Methods; the package of the same run without the joint model draws L1's pages
+    with the 2.5-D model alone, and says nothing of a joint model."""
 
     out_joint, out_plain = tmp_path / "joint", tmp_path / "plain"
     execute(
@@ -280,12 +280,8 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
     )
     stem = "Test_Long_Section_L1"
     longs = [page for page in joint["pages"] if page.startswith(stem)]
-    assert longs == [
-        f"{stem}_Chargeability.png",
-        f"{stem}_Chargeability_Joint_3D.png",
-        f"{stem}_Resistivity.png",
-        f"{stem}_Resistivity_Joint_3D.png",
-    ]
+    # The joint model is drawn on L1's own pages, below the 2.5-D model, not on pages of its own.
+    assert longs == [f"{stem}_Chargeability.png", f"{stem}_Resistivity.png"]
     assert longs == sorted(longs) and joint["pdf_pages"] == len(joint["pages"])
     index = json.loads(
         (out_joint / "package" / "Test_Drill_Design_Package_Index.json").read_text("utf-8")
@@ -311,8 +307,10 @@ def test_a_package_with_a_joint_model_adds_its_pages_and_one_without_is_unchange
         f"{stem}_{quantity}.png" for quantity in ("Chargeability", "Resistivity")
     ]
     assert not any("Joint 3-D" in statement for statement in plain["methods"])
+    # Without the joint model L1's pages hold its 2.5-D panel alone; with it, the same pages
+    # also draw the joint model's panel below it.
     for name in (f"{stem}_Chargeability.png", f"{stem}_Resistivity.png"):
-        assert (out_joint / "package" / name).read_bytes() == (
+        assert (out_joint / "package" / name).read_bytes() != (
             out_plain / "package" / name
         ).read_bytes(), name
     # The holes' IP panels draw the joint model only where it is listed.
@@ -334,3 +332,54 @@ def test_the_package_binds_the_joint_model_s_files(tmp_path):
         "IP_Collection.json",
         "L1_Model_v01.parquet",
     } <= found
+
+
+def test_a_long_section_page_draws_the_joint_model_below_the_2_5_d_model_at_one_scale(tmp_path):
+    """L1's chargeability and resistivity pages each hold two panels, the 2.5-D model (a.) above
+    the joint 3-D model (b.): one true scale, one stretch of the line, both reaching the section's
+    floor, so a hole is at the same place in each (the owner's request of 3 December 2026)."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
+    from mining_pipeline.products.drill_package_joint import take_joint_models
+    from mining_pipeline.products.drill_package_long import (
+        long_section_figure,
+        long_sections,
+        panels_of,
+    )
+    from mining_pipeline.products.drill_package_sections import prepare_drawing, section_for
+
+    spec, run = _run(tmp_path, joint=True)
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    S = load_scene(spec, run, settings, tmp_path / "cache")
+    D = prepare_drawing(S)
+    sections = {d["name"]: section_for(D, d) for d in S.designs}
+    longs = long_sections(D)
+    take_joint_models(D, list(sections.values()), longs)
+    (along,) = [ls for ls in longs if ls.name == "L1"]
+    assert along.floor is not None and [p.joint is None for p in panels_of(along, "charge")] == [
+        True,
+        False,
+    ]
+    assert panels_of(along, "chi") == [along]
+    for kind, words in (("charge", "Chargeability"), ("rho", "Resistivity")):
+        fig = long_section_figure(D, along, kind)
+        panels = [ax for ax in fig.axes if ax.get_title(loc="left")[:3] in ("a. ", "b. ")]
+        assert [ax.get_title(loc="left")[:3] for ax in panels] == ["a. ", "b. "]
+        top, bottom = panels
+        assert top.get_title(loc="left").startswith(f"a. {words}")
+        assert "joint 3-D" in bottom.get_title(loc="left")
+        assert top.get_position().y0 > bottom.get_position().y1
+        assert top.get_xlim() == bottom.get_xlim() and top.get_ylim() == bottom.get_ylim()
+        # One true scale: the same metres per inch along the line and in elevation, on both.
+        size = fig.get_size_inches()
+        for ax in panels:
+            box = ax.get_position()
+            (x0, x1), (z0, z1) = ax.get_xlim(), ax.get_ylim()
+            assert (x1 - x0) / (box.width * size[0]) == pytest.approx(
+                (z1 - z0) / (box.height * size[1]), rel=1e-6
+            )
+            assert z0 <= along.floor + 1e-6
+        assert "2.5-D model above the joint 3-D model" in fig.texts[0].get_text()
+        plt.close(fig)

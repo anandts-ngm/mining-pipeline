@@ -1,9 +1,10 @@
 """The joint 3-D DC/IP models of a drill design package, drawn where the drill calculation reads
 them (``core.drilling.package_volumes``).
 
-A long section along an IP line that a joint model holds gets the joint model's chargeability
-and resistivity on pages of their own, each after the line's own 2.5-D page of it, on the line's
-own colour stretch, so one colour is one value in both. A hole section draws a joint model in
+A long section along an IP line that a joint model holds draws the joint model's chargeability
+and resistivity below the line's own 2.5-D panel of each, on the same page at one scale
+(``drill_package_long.panels_of``), on the line's own colour stretch, so one colour is one value
+in both. A hole section draws a joint model in
 its IP panels where the model's lines reach it and no 2.5-D line's electrode spread does, beside
 the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a long section through
 a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
@@ -349,7 +350,8 @@ def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> 
 
 
 def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str, str], str]:
-    """A joint page's captions by quantity, and the sentence its notes add."""
+    """A joint model's panel captions by quantity, below the line's 2.5-D panel of each, and the
+    sentence its page's notes add."""
 
     S = D.scene
     volume, model = source.volume, source.model
@@ -358,10 +360,10 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         f"calculation reads it: within {S.lateral:.0f} m of {line.line_id}'s electrodes"
     )
     caption = {
-        "charge": f"Chargeability (mV/V, linear over {line.line_id}'s 2nd-98th percentiles as on "
-        f"its 2.5-D page), {where}",
-        "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as on its "
-        f"2.5-D page), {where}",
+        "charge": f"Chargeability (mV/V, linear over {line.line_id}'s 2nd-98th percentiles as the "
+        f"2.5-D model above), {where}",
+        "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as the "
+        f"2.5-D model above), {where}",
     }
     note = (
         f"The joint 3-D model on the vertical plane through {line.line_id}'s stations, "
@@ -393,9 +395,9 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "fit holds and between the perpendiculars at its first and last, interpolated linearly "
         "between the centres of the cells each section cuts (resistivity in log10), the ground "
         "past their last cells hatched over no colour as on every panel. A long section along a "
-        "line the model holds has a page of the model's chargeability after the line's 2.5-D "
-        "chargeability and one of its resistivity after the line's resistivity, on the line's "
-        "own stretch; a hole's section draws the model in its IP panels where the model's lines "
+        "line the model holds draws the model's chargeability below the line's 2.5-D "
+        "chargeability and its resistivity below the line's resistivity, on one page at one "
+        "scale and on the line's own stretch; a hole's section draws the model in its IP panels where the model's lines "
         "reach it and no 2.5-D line's electrode spread does, beside the 2.5-D lines elsewhere, "
         "and a long section through a target volume where no 2.5-D line reaches it, each fit on "
         "one stretch over the 2nd to 98th percentiles of the cells the package draws inside its "
