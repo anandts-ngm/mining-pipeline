@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products
 from mining_pipeline.core.remote_sensing.aster_spectral import VEGETATION_NDVI, process_scene
+from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
 
 INVENTORY = "Geological_Campaign.json"
@@ -174,22 +176,39 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
     scene_hashes = {scene["id"]: sources[str(resolve(scene["path"]))]["sha256"] for scene in scenes}
     _refuse_incompatible_output(output, scenes, scene_hashes)
     output.mkdir(parents=True, exist_ok=True)
-    results = []
+    results, unavailable = [], []
     for scene in scenes:
         source = resolve(scene["path"])
         destination = output / scene["id"]
-        rasters, alterations, spectral = process_scene(
-            source,
-            destination / "spectral",
-            aoi,
-            epsg=epsg,
-            percentile=spec.get("spectral_percentile", 95),
-            min_area_m2=spec.get("minimum_polygon_area_m2", 20000),
-            vegetation_ndvi=spec.get("vegetation_ndvi", VEGETATION_NDVI),
-            corrected_products=resolve_products(
-                scene.get("corrected_products", []), resolve, fingerprint
-            ),
-        )
+        try:
+            rasters, alterations, spectral = process_scene(
+                source,
+                destination / "spectral",
+                aoi,
+                epsg=epsg,
+                percentile=spec.get("spectral_percentile", 95),
+                min_area_m2=spec.get("minimum_polygon_area_m2", 20000),
+                vegetation_ndvi=spec.get("vegetation_ndvi", VEGETATION_NDVI),
+                corrected_products=resolve_products(
+                    scene.get("corrected_products", []), resolve, fingerprint
+                ),
+            )
+        except NoUsableData as error:
+            # A scene with nothing to map (every pixel screened out, say) is left out and said
+            # to be, as the satellite processing leaves one out, rather than stopping the
+            # campaign; its partial folder goes, so no reader takes it for a mapped scene.
+            if destination.exists():
+                shutil.rmtree(destination)
+            unavailable.append(
+                {
+                    "id": scene["id"],
+                    "source": str(source),
+                    "source_sha256": scene_hashes[scene["id"]],
+                    "reason": str(error),
+                }
+            )
+            print(f"ASTER acquisition {scene['id']} left out: {error}", flush=True)
+            continue
         products, frames, geology = build_mapping(
             rasters,
             destination / "mapping",
@@ -236,6 +255,11 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
             }
         )
         print(f"Completed ASTER acquisition {scene['id']}", flush=True)
+    if not results:
+        raise NoUsableData(
+            "no ASTER acquisition has anything to map: "
+            + "; ".join(f"{item['id']}: {item['reason']}" for item in unavailable)
+        )
     inventory = {
         "project": spec["project"],
         "epsg": epsg,
@@ -243,6 +267,7 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
         "output_profile": profile.value,
         "sources": list(sources.values()),
         "scenes": results,
+        "unavailable_scenes": unavailable,
         "evidence_family": "remote_sensing",
         "comparison_rule": "Overlapping scenes are temporal comparisons within one evidence family.",
     }

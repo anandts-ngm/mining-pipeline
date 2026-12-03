@@ -1,4 +1,6 @@
-"""Scene identifiers name output directories, on file systems that ignore case (GEOL-05)."""
+"""Scene identifiers name output directories, on file systems that ignore case (GEOL-05), and a
+scene with nothing to map is left out of the campaign with its reason, its folder not left behind,
+rather than stopping the other scenes (2 December 2026)."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 from mining_pipeline.engine.workflows import geological_mapping
 
 
@@ -116,3 +119,57 @@ def test_a_folder_no_inventory_records_is_not_written_into(tmp_path, no_processi
     (output / "SceneA").mkdir(parents=True)
     with pytest.raises(ValueError, match="no campaign inventory"):
         geological_mapping.execute(_spec(tmp_path, ["SceneA"]), output, render=False)
+
+
+SCREENED = "no pixel inside the analysis boundary passes the VNIR screen"
+
+
+def _screening_out(scene_id, monkeypatch):
+    """The scene ``scene_id`` writes part of its folder and finds nothing to map."""
+
+    working = geological_mapping.process_scene
+
+    def process(source, destination, *args, **kwargs):
+        if destination.parent.name != scene_id:
+            return working(source, destination, *args, **kwargs)
+        destination.mkdir(parents=True)
+        (destination / "ASTER_VNIR_QA_Bits.tif").write_bytes(b"written before the screen")
+        raise NoUsableData(
+            f"{SCREENED}, so the scene has no spectral indicator: NDVI > 0.3 100.0 %"
+        )
+
+    monkeypatch.setattr(geological_mapping, "process_scene", process)
+
+
+def test_a_scene_with_nothing_to_map_is_left_out_of_the_campaign_with_its_reason(
+    tmp_path, no_processing, monkeypatch
+):
+    _screening_out("Summer", monkeypatch)
+    spec, output = _spec(tmp_path, ["Autumn", "Summer"]), tmp_path / "out"
+
+    inventory = geological_mapping.execute(spec, output, render=False)
+
+    assert [scene["id"] for scene in inventory["scenes"]] == ["Autumn"]
+    [left_out] = inventory["unavailable_scenes"]
+    assert left_out["id"] == "Summer" and left_out["reason"].startswith(SCREENED)
+    assert left_out["source_sha256"] == next(
+        item["sha256"] for item in inventory["sources"] if item["path"] == left_out["source"]
+    )
+    assert (output / "Autumn").is_dir() and not (output / "Summer").exists()
+    written = json.loads((output / geological_mapping.INVENTORY).read_text(encoding="utf-8"))
+    assert written["unavailable_scenes"] == inventory["unavailable_scenes"]
+    # A rerun into the same folder is not refused for the scene that wrote nothing.
+    assert geological_mapping.execute(spec, output, render=False)["unavailable_scenes"]
+
+
+def test_a_campaign_none_of_whose_scenes_has_anything_to_map_stops(
+    tmp_path, no_processing, monkeypatch
+):
+    _screening_out("Summer", monkeypatch)
+    output = tmp_path / "out"
+    with pytest.raises(
+        NoUsableData, match=f"no ASTER acquisition has anything to map: Summer: {SCREENED}"
+    ):
+        geological_mapping.execute(_spec(tmp_path, ["Summer"]), output, render=False)
+    assert not (output / geological_mapping.INVENTORY).exists()
+    assert not (output / "Summer").exists()
