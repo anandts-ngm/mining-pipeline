@@ -133,16 +133,17 @@
  if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
     // A deposit-hypothesis body glows (glow.x, its strength) in one white whatever its colour
     // (GLOW_RGB, color_ramps.DEPOSIT_GLOW_COLOUR), so the glow says only how strong its evidence is:
-    // drawn unlit, its legend's colour where it faces the eye and whiter toward its silhouette, the
-    // more so the stronger it glows, where a surface turns from the eye (toward, the cosine between
-    // its normal and the line of sight; glow.z turns the normals out where a body's faces wind the
-    // other way). Its halo (glow.y 1) is the body again, pushed out along its normals by HALO_PX
-    // pixels (inflate) and added to the picture in the same white, its front faces only, fading out
-    // toward the halo's own silhouette.
+    // lit and shaded as every body is, so its shape reads and it does not lie flat over the scene
+    // like a sticker, and whiter toward its silhouette, the more so the stronger it glows, where a
+    // surface turns from the eye (toward, the cosine between its normal and the line of sight; glow.z
+    // turns the normals out where a body's faces wind the other way). Its halo (glow.y 1) is the body
+    // again, pushed out along its normals by HALO_PX pixels (inflate) and added to the picture in the
+    // same white, its front faces only, fading out toward the halo's own silhouette: narrow and faint
+    // enough to read as light about the body, not as a white rim cut round it.
     const GLOW_RGB = [1, 1, 1];
     const GLOW_VEC = `vec3(${GLOW_RGB.map(v => v.toFixed(3)).join(',')})`;
     const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
- if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,.8),0.,1.);rgb=${GLOW_VEC};}
+ if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,1.2),0.,1.);rgb=${GLOW_VEC};}
  else rgb=mix(rgb,${GLOW_VEC},glow.x*pow(1.-abs(toward),2.));}`;
     // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
     // carries its offset from its own centre as its normal, so its length is the marker's circumradius
@@ -190,9 +191,9 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform float gloss;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}
 void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
- if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up,gloss);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+ if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -200,12 +201,13 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     gl.linkProgram(prog);
     gl.useProgram(prog);
     const transparency = SceneTransparency.create(gl), transparencyPass = gl.getUniformLocation(prog, 'transparencyPass');
+    const occlusion = SceneOcclusion.create(gl, transparency);
     const CLIP = SceneTools.clipLocations(gl, prog);
     let clip = { mode: 0 };
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
     const OUTLINES = SceneShading.outlines(gl), backdrop = SceneShading.backdrop(gl);
     gl.useProgram(prog);
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), gloss: gl.getUniformLocation(prog, 'gloss'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate'), marker: gl.getUniformLocation(prog, 'marker') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), mv: gl.getUniformLocation(prog, 'mv'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), lit: gl.getUniformLocation(prog, 'lit'), up: gl.getUniformLocation(prog, 'up'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol'), stripes: gl.getUniformLocation(prog, 'stripes'), box: gl.getUniformLocation(prog, 'box'), pad: gl.getUniformLocation(prog, 'pad'), ground: gl.getUniformLocation(prog, 'ground'), sun: gl.getUniformLocation(prog, 'sun'), dots: gl.getUniformLocation(prog, 'dots'), glow: gl.getUniformLocation(prog, 'glow'), inflate: gl.getUniformLocation(prog, 'inflate'), marker: gl.getUniformLocation(prog, 'marker') };
     const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     const CUT = { cells: gl.getUniformLocation(prog, 'cutCells'), list: gl.getUniformLocation(prog, 'cutList'), segs: gl.getUniformLocation(prog, 'cutSegs'), grid: gl.getUniformLocation(prog, 'cutGrid'), size: gl.getUniformLocation(prog, 'cutSize'), rows: gl.getUniformLocation(prog, 'cutRows') };
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
@@ -259,7 +261,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         const f = meshFaces(r), wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
-        return { vb: positionBuffer(v), nb: buf(normals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cullBox: SceneInspection.vertexBounds(v) };
+        // A shell is shaded smooth over its contouring's stair of faces (SceneShading.smoothNormals);
+        // its vertices are drawn where they are.
+        return { vb: positionBuffer(v), nb: buf(SceneShading.smoothNormals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cullBox: SceneInspection.vertexBounds(v) };
     }
     // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
     // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
@@ -339,7 +343,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // not at all.
     const GLOW = { positive: 0.35, strong: 0.7, 'very strong': 1 };
     // The halo's width on the screen, and how much of its white it adds at its strongest.
-    const HALO_PX = 12, HALO_ALPHA = 0.9;
+    const HALO_PX = 8, HALO_ALPHA = 0.6;
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A body whose run ranks barren ground above every deposit model is drawn solid in its leading
     // deposit model's colour, as every body is (the owner's decision of 3 December 2026): its label
@@ -1828,31 +1832,29 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             gl.drawElements(gl.TRIANGLES, g.count, g.type, 0); }
         const solid = drawnBody;
         // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
-        // linear colour), bodies alone a faint highlight, so a shell's dents and bulges read from any
-        // side, and their quantity's stripes; outlines and grid lines keep the plain light.
-        // A glowing deposit body is drawn unlit in its glow, its pixels marked GLOWING too.
+        // linear colour), matte, and the bodies their quantity's stripes; outlines and grid lines keep
+        // the plain light. The solid bodies drawn are kept, for the ambient occlusion to draw again.
+        const solidsDrawn = [];
+        // A glowing deposit body is lit as every body is and whitened by its glow, its pixels marked
+        // GLOWING too.
         const drawBody = (m, alpha, i) => {
             behind(GROUND_RANK - BODY_RANK[i]);
             const g = alpha >= 1 ? glowOf(i) : 0, opaque = alpha >= 1;
+            gl.uniform1i(U.lit, 1);
             if (g > 0) {
-                gl.uniform1i(U.unlit, 1);
                 gl.uniform3f(U.glow, g, 0, m.outward ?? 1);
                 if (stencil && opaque) {
                     gl.stencilFunc(gl.ALWAYS, MARKED | GLOWING, 0xff);
                     gl.stencilMask(MARKED | GLOWING);
                 }
             }
-            else {
-                gl.uniform1i(U.lit, 1);
-                gl.uniform1f(U.gloss, SceneShading.BODY_GLOSS);
-            }
+            if (opaque && solid(m).count)
+                solidsDrawn.push(m);
             gl.uniform1i(U.stripes, m.stripes ? 1 : 0);
             drawMesh(m, alpha, solid(m));
-            gl.uniform1f(U.gloss, 0);
             gl.uniform1i(U.stripes, 0);
             gl.uniform1i(U.lit, 0);
             if (g > 0) {
-                gl.uniform1i(U.unlit, 0);
                 gl.uniform3f(U.glow, 0, 0, 0);
                 if (opaque)
                     mark();
@@ -1895,6 +1897,13 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             gl.colorMask(true, true, true, true);
             gl.depthMask(true);
             mark();
+        }
+        // The solids' ambient occlusion and outlines (SceneOcclusion), read from the depth they alone
+        // have written so far: no ground, section, hole or line is darkened by it. Their edges are
+        // then smoothed (SceneTransparency antialias), before any line is drawn that it would blur.
+        if (solidsDrawn.length) {
+            occlusion.apply({ proj, near, far, distance: camera.distance, width: w, height: h }, () => solidsDrawn.forEach(m => drawMesh(m, 1, solid(m))));
+            transparency.antialias();
         }
         const drawTextured = (m) => { if (!texturedVisible[m.toggle] || !m.tex || !m.count)
             return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.uniform2f(U.pad, m.pad[0], m.pad[1]); gl.uniform2f(U.marker, m.marker, MARKER_PX); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); gl.uniform2f(U.pad, 0, 0); gl.uniform2f(U.marker, 0, 0); };

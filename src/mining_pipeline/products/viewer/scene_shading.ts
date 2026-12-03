@@ -5,12 +5,20 @@
    so they equal their legends; none of this touches them. Everything here is presentation: it
    changes how a surface looks, never where it is or what value it carries. */
 const SceneShading = (() => {
-    // Three lights, as a body is lit on a cloudy day with the sun behind the reader: a key light
-    // from the viewer's upper right (it turns with the camera, so the side the reader looks at is
-    // always lit), and a sky above and the ground below (a hemisphere light), so a face turned up
-    // reads lighter than one turned down from any side. Sky and ground are neutral grey: a tinted
-    // sky would shift every legend colour's hue on the faces it lights.
-    const KEY = 1.0, SKY = 0.35, GROUND = 0.08;
+    // Three lights, as a body is lit on an overcast day with the sun behind the reader: a key
+    // light from the viewer's upper right (it turns with the camera, so the side the reader looks
+    // at is always lit), and a sky above and the ground below (a hemisphere light), so a face
+    // turned up reads lighter than one turned down from any side. Sky and ground are neutral grey:
+    // a tinted sky would shift every legend colour's hue on the faces it lights.
+    // The light is soft and even, as Leapfrog Geo, GOCAD and ParaView light geological solids:
+    // the key gives about 60 % of the light of a face lit head-on and the sky and ground the rest,
+    // so a face turned from the key keeps at least a quarter of its colour's light (it kept 6 %
+    // under a key of 1.0 and a ground of 0.08, nearly black), and the shape is read from the
+    // ambient occlusion (SceneOcclusion) instead of a hard shadow side. The sky's lead over the
+    // ground sets how far a face lit head-on drifts from its legend colour between a level and a
+    // plan view, so as a share of the light under EXPOSURE it is kept below the 0.21 it had under
+    // the harder light (0.20 here).
+    const KEY = 0.6, SKY = 0.45, GROUND = 0.25;
     // A face square to the key light gets the key's full strength and the sky's share by how far
     // it faces up, which turns with the camera: 0.65 in a level view, 0.93 in a plan view and at
     // most 0.96 looking steeply down. The exposure makes such a face exactly as bright as its
@@ -30,10 +38,9 @@ const SceneShading = (() => {
     // CIEDE2000 of its swatch and a categorical one within 1.7, 0.7 on average, from level to
     // plan view (tests/test_scene_lighting.py).
     const SHOULDER = 0.9, DESATURATION = 0.15;
-    // A body's faint highlight, light from the key reflected back at the viewer (Blinn-Phong).
-    // The exponent keeps it a small spot near where a face turns halfway between the key and the
-    // viewer, adding 0.002 to a face lit head-on, so that face keeps its legend colour.
-    const BODY_GLOSS = 0.15, HIGHLIGHT_POWER = 128;
+    // Every surface is matte (Lambertian): no highlight. A specular spot, however faint, makes a
+    // body read as glazed plastic, and on a surface contoured from a block model it picks out
+    // every facet the contouring left.
     // The page's background, behind everything drawn: a vertical gradient from a slate grey at
     // the top of the view to a dark one at its foot (``backdrop``), so the scene stands out from
     // it without sitting in a black void.
@@ -45,9 +52,8 @@ const SceneShading = (() => {
 vec3 toLinear(vec3 c){return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));}
 vec3 toSrgb(vec3 c){c=clamp(c,0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-0.055,step(vec3(0.0031308),c));}
 vec3 shoulder(vec3 c){float peak=max(c.r,max(c.g,c.b));if(peak<=${number(SHOULDER)})return c;float d=${number(1 - SHOULDER)};float top=1.-d*d/(peak+d-${number(SHOULDER)});c*=top/peak;return mix(c,vec3(top),1.-1./(${number(DESATURATION)}*(peak-top)+1.));}
-vec3 shaded(vec3 colour,vec3 n,vec3 up,float gloss){float key=max(dot(n,KEY_LIGHT),0.),sky=0.5+0.5*dot(n,up);
+vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0.5+0.5*dot(n,up);
  vec3 light=toLinear(colour)*(${number(KEY)}*key+mix(${number(GROUND)},${number(SKY)},sky))*${number(EXPOSURE)};
- if(gloss>0.)light+=gloss*pow(max(dot(n,normalize(KEY_LIGHT+vec3(0.,0.,1.))),0.),${number(HIGHLIGHT_POWER)});
  return toSrgb(shoulder(light));}`;
 
     // The backdrop drawn over the whole view before anything else, the gradient's top at the top
@@ -74,6 +80,52 @@ vec3 shaded(vec3 colour,vec3 n,vec3 up,float gloss){float key=max(dot(n,KEY_LIGH
             gl.disableVertexAttribArray(attribute); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.useProgram(previous);
         }
         return {draw};
+    }
+
+    // A body's shading normals. A shell is contoured on its model's block of cells (on a grid two
+    // times finer, bodies.refine_grid), so a fixed level of the model as inverted, which takes no
+    // surface smoothing (a Taubin pass would shrink a body one cell wide to nothing), is a stair of
+    // flat faces at 45 and 90 degrees whose every edge the light picks out. Each vertex's normal,
+    // first the mean of its triangles' normals weighed by their areas, is averaged with its
+    // neighbours' NORMAL_PASSES times (a Laplacian diffusion of the normal field over the mesh,
+    // the low-pass filtering of Taubin's signal processing approach, SIGGRAPH 1995, applied to the
+    // normals alone), so the stair is shaded as the smooth surface it approximates, over about two
+    // refined samples (25 m at a 25 m model cell). Only the shading changes: no vertex moves, the
+    // silhouette is the contoured surface's own and every volume and depth is as computed.
+    const NORMAL_PASSES = 2;
+    /** Unit shading normals for a surface (``positions`` three per vertex, ``faces`` three per
+        triangle, wound alike), smoothed over ``passes`` rings of neighbours. */
+    function smoothNormals(positions: ArrayLike<number>, faces: ArrayLike<number>, passes = NORMAL_PASSES) {
+        let normals: Float32Array<ArrayBuffer> = new Float32Array(positions.length);
+        for (let i = 0; i < faces.length; i += 3) {
+            const a = faces[i] * 3, b = faces[i + 1] * 3, c = faces[i + 2] * 3;
+            const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+            const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+            const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            for (const k of [a, b, c]) { normals[k] += nx; normals[k + 1] += ny; normals[k + 2] += nz; }
+        }
+        // A vertex whose normals cancel (no area, or triangles wound against each other) keeps the
+        // normal it had, or straight up where it had none.
+        const unit = (sum: Float32Array<ArrayBuffer>, previous: Float32Array<ArrayBuffer> | null): Float32Array<ArrayBuffer> => {
+            for (let k = 0; k < sum.length; k += 3) {
+                const length = Math.hypot(sum[k], sum[k + 1], sum[k + 2]);
+                if (length > 1e-12) { sum[k] /= length; sum[k + 1] /= length; sum[k + 2] /= length; }
+                else if (previous) { sum[k] = previous[k]; sum[k + 1] = previous[k + 1]; sum[k + 2] = previous[k + 2]; }
+                else { sum[k] = 0; sum[k + 1] = 0; sum[k + 2] = 1; }
+            }
+            return sum;
+        };
+        normals = unit(normals, null);
+        for (let pass = 0; pass < passes; pass++) {
+            const next = new Float32Array(normals.length);
+            for (let i = 0; i < faces.length; i += 3) {
+                const a = faces[i] * 3, b = faces[i + 1] * 3, c = faces[i + 2] * 3;
+                const sx = normals[a] + normals[b] + normals[c], sy = normals[a + 1] + normals[b + 1] + normals[c + 1], sz = normals[a + 2] + normals[b + 2] + normals[c + 2];
+                for (const k of [a, b, c]) { next[k] += sx; next[k + 1] += sy; next[k + 2] += sz; }
+            }
+            normals = unit(next, normals);
+        }
+        return normals;
     }
 
     // A body's outline: its feature edges, computed once per surface the first time it is drawn
@@ -166,5 +218,5 @@ void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
         }
         return {build, draw};
     }
-    return {GLSL, BODY_GLOSS, CREASE_DEGREES, BACKDROP_TOP, BACKDROP_BOTTOM, backdrop, featureEdges, outlines};
+    return {GLSL, KEY, SKY, GROUND, EXPOSURE, CREASE_DEGREES, NORMAL_PASSES, BACKDROP_TOP, BACKDROP_BOTTOM, backdrop, smoothNormals, featureEdges, outlines};
 })();

@@ -25,7 +25,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const drawn=(p,i)=>Math.abs(p[i]-empty[i])+Math.abs(p[i+1]-empty[i+1])+Math.abs(p[i+2]-empty[i+2])>60;
   // A pixel where A shows alone, one where B lies over A, and one where B lies over nothing.
   const find=test=>{for(let i=4*(W*20+20);i<W*H*4-4*W*20;i+=4)if(test(i))return i;return -1;};
-  const aOnly=find(i=>drawn(a,i)&&!drawn(b,i)),overlap=find(i=>drawn(a,i)&&drawn(b,i)),bOnly=find(i=>!drawn(a,i)&&drawn(b,i));
+  // Each is read away from the shells' edges, whose pixels take the outline and antialiasing of
+  // what lies beside them, which isolating a shell changes.
+  const inside=test=>i=>[-2,0,2].every(dy=>[-2,0,2].every(dx=>test(i+4*(dy*W+dx))));
+  const aOnly=find(inside(i=>drawn(a,i)&&!drawn(b,i))),overlap=find(inside(i=>drawn(a,i)&&drawn(b,i))),bOnly=find(inside(i=>!drawn(a,i)&&drawn(b,i)));
   const rgb=(p,i)=>[p[i],p[i+1],p[i+2]],client=i=>[(i/4)%W+0.5,H-1-Math.floor(i/4/W)+0.5];
   result.found=[aOnly,overlap,bOnly].every(i=>i>=0);
   isolate('body',0);const iso=pixels();
