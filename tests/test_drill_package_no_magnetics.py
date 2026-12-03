@@ -14,12 +14,14 @@ def _drawing(mag_paths):
 
 def test_an_area_with_no_magnetic_model_gets_no_susceptibility_long_section():
     line = SimpleNamespace(name="BT-1B-03", joints=[])
-    without = [name for _, name in long_section_sheets(_drawing([]), [line], "BT-1")]
+    sheets = long_section_sheets(_drawing([]), [line], "BT-1")  # ty: ignore[invalid-argument-type]
+    without = [name for _, name in sheets]
     assert without == [
         "BT-1_Long_Section_BT-1B-03_Chargeability.png",
         "BT-1_Long_Section_BT-1B-03_Resistivity.png",
     ]
-    with_model = [name for _, name in long_section_sheets(_drawing(["block.vtu"]), [line], "BT-1")]
+    sheets = long_section_sheets(_drawing(["block.vtu"]), [line], "BT-1")  # ty: ignore[invalid-argument-type]
+    with_model = [name for _, name in sheets]
     assert with_model[-1] == "BT-1_Long_Section_BT-1B-03_Susceptibility.png"
 
 
