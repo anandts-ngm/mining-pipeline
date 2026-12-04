@@ -297,6 +297,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "coincidence",
                 "deposit",
                 "description",
+                "solid_pieces",
             )
             if key in body
         },
