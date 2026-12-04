@@ -36,6 +36,14 @@ from mining_pipeline.core.magnetics.contour_levels import (
     level_specs,
 )
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.isosurfaces import (
+    CROP_MARGIN_CELLS,
+    contour_refine,
+    contour_samples,
+    crop_to_finite,
+    extract_isosurface,
+    smooth_grid,
+)
 from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.sensitivity_doi import sensitivity_floor
 from mining_pipeline.core.spatial.model_surfaces import (
@@ -47,12 +55,6 @@ if TYPE_CHECKING:
     import pandas as pd
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
-MAX_TRIANGLES = 40_000
-#: The surface pass a shell contoured on a smoothed model takes (:func:`_tidy_surface`): this
-#: many iterations of a Taubin filter with this pass band, which the 3-D view states beside the
-#: shell.
-TAUBIN_ITERATIONS = 20
-TAUBIN_PASS_BAND = 0.1
 #: The unit a quantity's cutoff is stated in; anything unlisted is a magnetic property in SI.
 QUANTITY_UNITS: dict[str, str] = {
     "chargeability": "mV/V",
@@ -190,6 +192,9 @@ class IsoBody:
     #: ``volume_m3`` times ``doi_constrained_fraction``: how much of the body the data
     #: constrain, stated beside its volume. ``nan`` where either is unknown.
     volume_inside_doi_m3: float = float("nan")
+    #: How many times finer than the model's cells the shell was contoured (``contour_refine``).
+    #: Older manifests lack it; their shells were contoured on the cells themselves.
+    contour_refine: int = 1
 
 
 def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> float:
@@ -377,168 +382,6 @@ def body_surface_geometry(points: np.ndarray, faces: np.ndarray):
     return surface_geometry(points, faces)
 
 
-def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
-    """Normalised Gaussian smoothing that ignores NaN cells and leaves them NaN."""
-
-    from scipy import ndimage
-
-    if sigma_cells <= 0:
-        return grid
-    finite = np.isfinite(grid)
-    filled = np.where(finite, grid, 0.0)
-    numerator = ndimage.gaussian_filter(filled, sigma_cells, mode="nearest")
-    weight = ndimage.gaussian_filter(finite.astype(float), sigma_cells, mode="nearest")
-    with np.errstate(invalid="ignore", divide="ignore"):
-        smoothed = numerator / weight
-    smoothed[~finite] = np.nan
-    return smoothed
-
-
-def crop_to_finite(grid: np.ndarray, origin, cell: float, *others: np.ndarray, margin: int):
-    """``grid``, and ``others`` of its shape, cut to the box of its finite cells widened by
-    ``margin`` cells on every side (as far as the grid reaches), with the cut grid's origin.
-
-    A model painted whole spans its padding, kilometres of cells its masks then blank. Cut to
-    the cells left, the same surface is contoured from a small part of the samples. A margin at
-    least as wide as a smoothing's reach leaves the smoothing unchanged, since every cell it
-    reads beyond the box is blank either way. A grid with no finite cell is returned whole.
-    """
-
-    finite = np.isfinite(grid)
-    if not finite.any():
-        return grid, tuple(float(value) for value in origin), others
-    box = []
-    for axis in range(grid.ndim):
-        present = np.flatnonzero(finite.any(axis=tuple(a for a in range(grid.ndim) if a != axis)))
-        box.append(
-            slice(
-                max(int(present[0]) - margin, 0),
-                min(int(present[-1]) + 1 + margin, grid.shape[axis]),
-            )
-        )
-    # The grid's axes run (z, y, x); its origin is (x, y, z).
-    shifted = (
-        float(origin[0]) + box[2].start * cell,
-        float(origin[1]) + box[1].start * cell,
-        float(origin[2]) + box[0].start * cell,
-    )
-    window = tuple(box)
-    return grid[window], shifted, tuple(other[window] for other in others)
-
-
-def refine_grid(
-    grid: np.ndarray, origin, cell: float, refine: int
-) -> tuple[np.ndarray, tuple[float, ...], float]:
-    """``grid`` sampled ``refine`` times finer for contouring a display, with the finer grid's
-    origin and cell: a sample at every cell centre and ``refine - 1`` between each pair of
-    neighbouring centres.
-
-    Values are interpolated linearly between the cell centres, so a surface follows the field
-    between cells instead of cutting each cell corner. Every centre is itself a sample, so a
-    cell keeps its own value. Sampled only between the centres a lone cell loses to its
-    neighbours: twice as fine, its eight nearest samples each take 27/64 of it, and a cell at
-    twice a level falls below it.
-
-    A sample is read only from those of its cells that hold a value, each keeping its share of
-    the interpolation and the shares scaled to sum to one, and is blank only where all of them
-    are blank. So a sample beside blank cells (below a sensitivity floor, outside a footprint,
-    above the ground) is neither dragged towards a fill value nor lent a value from beyond them,
-    and a surface closes at the face of the last cell it wraps: the samples on the face between
-    a cell and a blank one take that cell's value, so a level the cell does not reach is not
-    reached there either.
-    """
-
-    finite = np.isfinite(grid)
-    if refine <= 1 or not finite.any():
-        return grid, tuple(float(value) for value in origin), cell
-    total = np.where(finite, grid, 0.0)
-    weight = finite.astype(float)
-    for axis, size in enumerate(grid.shape):
-        sample = np.arange((size - 1) * refine + 1)
-        below, above = sample // refine, -(-sample // refine)
-        share = ((sample % refine) / refine).reshape(
-            [-1 if other == axis else 1 for other in range(grid.ndim)]
-        )
-        total = np.take(total, below, axis) * (1.0 - share) + np.take(total, above, axis) * share
-        weight = np.take(weight, below, axis) * (1.0 - share) + np.take(weight, above, axis) * share
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fine = np.where(weight > 0.0, total / weight, np.nan)
-    # The first sample is the first cell's centre, so the finer grid starts short of the grid's
-    # corner by the difference of their half cells.
-    shift = (cell - cell / refine) / 2.0
-    return fine, tuple(float(value) + shift for value in origin), cell / refine
-
-
-def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, smooth: bool = True):
-    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
-
-    The surface crosses between the centre of each cell above the level and the centre of its
-    neighbour below, so it lies within half a cell of the faces of the cells it wraps. With
-    ``smooth`` it then takes the surface pass (:func:`_tidy_surface`), which is for a model
-    already smoothed: the surface of a model as inverted is left as contoured.
-    """
-
-    from skimage import measure
-
-    finite = np.isfinite(grid)
-    if not finite.any() or np.nanmax(grid) <= level:
-        return None
-    floor = min(float(np.nanmin(grid)), level) - abs(level) - 1.0
-    volume = np.where(finite, grid, floor)
-    volume = np.pad(volume, 1, mode="constant", constant_values=floor)
-    try:
-        vertices, faces, _normals, _values = measure.marching_cubes(
-            volume, level=level, spacing=(cell, cell, cell), allow_degenerate=False
-        )
-    except ValueError, RuntimeError:
-        return None
-    if not len(faces):
-        return None
-    # Samples lie at cell centres; remove the padding and retain the half-cell offset.
-    world = np.column_stack(
-        (
-            origin[0] + vertices[:, 2] - cell / 2,
-            origin[1] + vertices[:, 1] - cell / 2,
-            origin[2] + vertices[:, 0] - cell / 2,
-        )
-    )
-    return _tidy_surface(world, faces, smooth=smooth)
-
-
-def _tidy_surface(vertices: np.ndarray, faces: np.ndarray, *, smooth: bool = True):
-    """The contoured triangles as one clean surface, thinned to ``MAX_TRIANGLES`` and, with
-    ``smooth``, passed through a Taubin filter.
-
-    The filter is a low-pass several cells wide, so it also shrinks whatever is as narrow as the
-    cells. Measured on blocks of cells contoured as inverted, it leaves a single cell 0.00 of
-    its contoured volume, a rod one cell wide 0.13, a cube two cells wide 0.76 and a cube three
-    cells wide 0.97. A narrow strong body is what a fixed level exists to show, so the surface
-    of a model as inverted is not filtered; a model already smoothed holds nothing that narrow.
-    """
-
-    import pyvista as pv
-
-    cells = np.column_stack((np.full(len(faces), 3), faces)).ravel()
-    surface = pv.PolyData(vertices, cells).clean()
-    # Cleaning merges coincident points, which can collapse a sliver triangle into a line or a
-    # vertex cell; keep polygon cells only, then make sure every polygon is a triangle.
-    surface = pv.PolyData(surface.points, faces=surface.faces).clean().triangulate()
-    if surface.n_cells == 0 or not surface.is_all_triangles:
-        return None
-    try:
-        if surface.n_cells > MAX_TRIANGLES:
-            surface = surface.decimate_pro(
-                1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
-            )
-        if smooth:
-            surface = surface.smooth_taubin(n_iter=TAUBIN_ITERATIONS, pass_band=TAUBIN_PASS_BAND)
-    except ValueError, RuntimeError:
-        # Decimation or smoothing is cosmetic; a body that resists them is still a body.
-        pass
-    surface = surface.compute_normals(consistent_normals=True, auto_orient_normals=True)
-    return surface
-
-
 #: A part smaller than this is a speck of the isosurface, not a body worth measuring.
 MIN_PART_CELLS = 8
 #: Strike only means something for an elongated part. Below this length-to-width ratio the long
@@ -553,6 +396,7 @@ def part_metrics(
     *,
     min_cells: int = MIN_PART_CELLS,
     voxels=None,
+    refine: int = 1,
     vector_grids=None,
     field=None,
 ) -> list[dict]:
@@ -564,12 +408,16 @@ def part_metrics(
     along horizontal principal axes of the surface vertices. The legacy ``strike_*`` field
     names describe geometric long-axis orientation and extents, not measured geological
     strike, dip or true width. Centroid coordinates are an unweighted surface-vertex mean,
-    whose sampling basis is separate from the enclosed-volume calculation.
+    whose sampling basis is separate from the enclosed-volume calculation. A part's top is read
+    no higher than the ground: the ground mask keeps a cell whose centre is below the ground,
+    and a surface closing at that cell's top face can stand up to half a cell above it.
 
-    ``voxels`` is ``(grid, origin, cell, level)``, the regular grid the surface was contoured
-    from. With it, a part whose mesh is not watertight (decimated, or cut by the model floor or
-    the survey edge) still gets a volume: the connected voxel region above the threshold under
-    its vertices, flagged in ``volume_basis`` as a lower bound. ``vector_grids`` are the three
+    ``voxels`` is ``(grid, origin, cell, level)``, the model's regular grid the surface was
+    contoured from, on its samples ``refine`` times finer (:func:`contour_samples`; 1 where it
+    was contoured on the cells themselves). With it, a part whose mesh is not watertight
+    (decimated, or cut by the model floor or the survey edge) still gets a volume: the model
+    cells whose centres lie in the connected region of samples at or above the level under its
+    vertices, flagged in ``volume_basis`` as a lower bound. ``vector_grids`` are the three
     magnetisation components painted on the same grid and ``field`` the inducing field
     ``(amplitude_nt, inclination_deg, declination_deg)``; with both, each part reports its mean
     magnetisation direction, its angle to the field and a transverse-to-parallel ratio.
@@ -581,7 +429,7 @@ def part_metrics(
     if surface is None or surface.n_cells == 0 or not surface.faces.size:
         return []
     surface = pv.PolyData(surface.points, surface.faces).triangulate()
-    regions = _threshold_regions(*voxels) if voxels is not None else None
+    regions = _threshold_regions(*voxels, refine=refine) if voxels is not None else None
     labelled = surface.connectivity("all")
     ids = np.asarray(labelled.point_data["RegionId"], dtype=int)
     parts: list[dict] = []
@@ -619,7 +467,7 @@ def part_metrics(
                 "closed": closed,
                 **direction,
                 "face_count": int(component.n_cells),
-                "depth_to_top_m": float(np.nanmin(depth))
+                "depth_to_top_m": max(float(np.nanmin(depth)), 0.0)
                 if np.isfinite(depth).any()
                 else float("nan"),
                 "depth_to_base_m": float(np.nanmax(depth))
@@ -664,23 +512,57 @@ def part_metrics(
 OPEN_VOLUME_BASIS = "voxels above threshold (surface not watertight; lower bound)"
 
 
-def _threshold_regions(grid, origin, cell: float, level: float):
-    """Connected voxel regions above ``level``: what an open part's volume is counted from."""
+@dataclass(frozen=True)
+class _Regions:
+    """The connected regions of the samples a surface was contoured on that lie at or above its
+    level (numbered from 1, 0 elsewhere), with the samples' origin and spacing, how many samples
+    make a model cell along each axis and the sample of the first model cell's centre, and the
+    model grid's shape."""
+
+    labels: np.ndarray
+    origin: tuple[float, ...]
+    cell: float
+    refine: int
+    first: int
+    shape: tuple[int, ...]
+
+    @property
+    def cells(self) -> np.ndarray:
+        """The region of each model cell, read at the sample on its centre."""
+
+        return self.labels[
+            tuple(
+                slice(self.first, self.first + size * self.refine, self.refine)
+                for size in self.shape
+            )
+        ]
+
+
+def _threshold_regions(grid, origin, cell: float, level: float, *, refine: int = 1) -> _Regions:
+    """Connected regions of the samples a surface of the model ``grid`` at ``level`` is contoured
+    on (:func:`contour_samples`) that lie at or above the level: what an open part's volume is
+    counted from. On samples finer than the model's cells a region follows what the surface
+    wraps, and a vertex at the face of a cell a mask leaves still falls on a sample of it, where
+    on the model's cells it fell in the blank cell beyond."""
 
     from scipy import ndimage
 
-    above = np.isfinite(grid) & (grid >= level)
+    samples, corner, spacing = contour_samples(grid, origin, cell, refine)
+    above = np.isfinite(samples) & (samples >= level)
     labels, _count = ndimage.label(above)
-    return labels, tuple(float(value) for value in origin), float(cell)
+    first = refine if refine > 1 else 0
+    return _Regions(labels, corner, float(spacing), max(int(refine), 1), first, grid.shape)
 
 
-def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
-    """Enclosed mesh volume for a watertight part, else the voxel region it bounds.
+def _part_volume(component, closed: bool, points, regions: _Regions | None) -> tuple[float, str]:
+    """Enclosed mesh volume for a watertight part, else the model cells of the region it bounds.
 
     Decimating a large surface, or cutting it at the core-depth floor or the survey edge, leaves
-    open edges, and an open mesh encloses nothing. The material is still in the grid: the grid
-    points under the part's vertices name the connected region above the threshold, and its
-    voxel count is the volume, a lower bound because a cut region was cut.
+    open edges, and an open mesh encloses nothing. The material is still in the grid: the samples
+    under the part's vertices name the connected region at or above the threshold, and the count
+    of model cells whose centres it holds is the volume, a lower bound because a cut region was
+    cut. Every region of samples holds the centre of a cell at or above the level, since a sample
+    between cells is a mean of theirs.
     """
 
     if closed:
@@ -690,8 +572,8 @@ def _part_volume(component, closed: bool, points, regions) -> tuple[float, str]:
     region = _region_of(points, regions)
     if region is None:
         return float("nan"), "open surface, no voxel region under it"
-    labels, _origin, cell = regions
-    return float((labels == region).sum()) * cell**3, OPEN_VOLUME_BASIS
+    model_cell = regions.cell * regions.refine
+    return float((regions.cells == region).sum()) * model_cell**3, OPEN_VOLUME_BASIS
 
 
 def _grid_indices(points, origin, cell: float, shape):
@@ -719,12 +601,12 @@ def _grid_indices(points, origin, cell: float, shape):
     return indices, inside
 
 
-def _region_of(points, regions) -> int | None:
-    """The labelled voxel region most of a part's vertices sit on, or None."""
+def _region_of(points, regions: _Regions) -> int | None:
+    """The labelled region most of a part's vertices sit on, or None."""
 
-    labels, origin, cell = regions
+    labels = regions.labels
     nz, ny, nx = labels.shape
-    indices, inside = _grid_indices(points, origin, cell, (nx, ny, nz))
+    indices, inside = _grid_indices(points, regions.origin, regions.cell, (nx, ny, nz))
     ix, iy, iz = indices[inside].T
     hits = labels[iz, iy, ix]
     hits = hits[hits > 0]
@@ -742,8 +624,8 @@ _NO_DIRECTION = {
 }
 
 
-def _part_direction(points, regions, vector_grids, field) -> dict:
-    """Mean magnetisation of the voxels a part bounds, read against the inducing field.
+def _part_direction(points, regions: _Regions | None, vector_grids, field) -> dict:
+    """Mean magnetisation of the model cells a part bounds, read against the inducing field.
 
     Inclination is positive down, declination clockwise from north. The angle to the field
     and the across-to-along ratio describe direction, not an induced/remanent decomposition;
@@ -755,8 +637,7 @@ def _part_direction(points, regions, vector_grids, field) -> dict:
     region = _region_of(points, regions)
     if region is None:
         return dict(_NO_DIRECTION)
-    labels = regions[0]
-    mask = labels == region
+    mask = regions.cells == region
     vectors = np.column_stack([np.asarray(grid, dtype=float)[mask] for grid in vector_grids])
     summary = units.mean_direction(vectors)
     if summary is None:
@@ -898,6 +779,15 @@ def write_scope_bodies(
     over ``smoothing_cells``. Each body records which (``level_model``). ``wrap_most`` draws a
     fixed level even where most of the quantity's cells reach it (``contour_levels.level_specs``).
 
+    The masked grid is cut to the cells its masks keep (:func:`crop_to_finite`) and every shell
+    is contoured on samples ``contour_refine`` times finer (:func:`contour_samples`), which each
+    body records (``contour_refine``), so it closes at the face of the last cell it wraps where a
+    mask blanks the next cell or the grid ends, as the view's solid of it does
+    (``scene_solids.doi_solids``). A body's volume is its shell's where the shell is closed and
+    its parts' otherwise, each part's the model cells of the region of samples it wraps; its
+    parts' depths and plan dimensions are read on the shell; its footprint, depth to top and
+    constrained share on the model's cells.
+
     ``vector_components`` with ``inducing_field`` give every part of a magnetisation-amplitude
     body its mean direction. ``doi_index`` with ``doi_threshold`` sets the cells the percentile
     levels are ranked over, those inside the depth of investigation, so a level is a level of
@@ -950,48 +840,36 @@ def write_scope_bodies(
             values = np.where(weak, np.nan, values)
         if np.isfinite(values).sum() < MIN_POPULATION_CELLS:
             continue
-        grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
         quantity_doi = doi_index.get(quantity) if isinstance(doi_index, Mapping) else doi_index
         quantity_basis = (
             str((doi_basis or {}).get(quantity) or "") if quantity_doi is not None else ""
         )
-        doi_grid = (
-            None
-            if quantity_doi is None
-            else build_regular_grid(
-                centres,
-                widths,
-                np.asarray(quantity_doi, dtype=float),
-                cell=cell,
-                lattice=(origin, grid.shape),
-            )[0]
+        vectors = None
+        if quantity == "mvi_amplitude" and vector_components is not None and inducing_field:
+            components = np.asarray(vector_components, dtype=float).reshape(-1, 3)
+            vectors = tuple(components[:, axis] for axis in range(3))
+        prepared = _masked_grids(
+            centres,
+            widths,
+            values,
+            cell=cell,
+            terrain_of=terrain_of,
+            max_depth_m=max_depth_m,
+            footprint=footprint_geometry,
+            doi=quantity_doi,
+            vectors=vectors,
         )
-        grid = mask_above_terrain(grid, origin, spacing, terrain_of)
-        grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint_geometry)
-        if np.isfinite(grid).sum() < MIN_POPULATION_CELLS:
+        if prepared is None:
             continue
+        grid, origin, spacing, doi_grid, vector_grids, grids_meta[quantity] = prepared
         # A fixed level is contoured on the model as painted, a percentile on its smoothed copy.
         models = {"absolute": grid, "percentile": smooth_grid(grid, smoothing_cells)}
-        grids_meta[quantity] = {
-            "origin_easting_m": origin[0],
-            "origin_northing_m": origin[1],
-            "origin_elevation_m": origin[2],
-            "cell_m": spacing,
-            "shape_zyx": list(grid.shape),
-        }
+        refine = contour_refine(grid)
+        samples: dict[str, tuple[np.ndarray, tuple[float, ...], float]] = {}
         resolved = inside_doi(doi_grid, doi_threshold)
         specs, population = level_specs(
             models, resolved, levels, absolute_levels_si, scale, wrap_most=wrap_most
         )
-        vector_grids = None
-        if quantity == "mvi_amplitude" and vector_components is not None and inducing_field:
-            components = np.asarray(vector_components, dtype=float).reshape(-1, 3)
-            vector_grids = tuple(
-                build_regular_grid(
-                    centres, widths, components[:, axis], cell=cell, lattice=(origin, grid.shape)
-                )[0]
-                for axis in range(3)
-            )
         absolute_rank = 0
         for level_kind, percentile, level, contour in specs:
             if level <= 0 and quantity != "susceptibility":
@@ -999,8 +877,10 @@ def write_scope_bodies(
             fixed = level_kind == "absolute"
             model = models[level_kind]
             level_model = UNSMOOTHED_MODEL if fixed else percentile_model
+            if level_kind not in samples:
+                samples[level_kind] = contour_samples(model, origin, spacing, refine)
             surface = extract_isosurface(
-                model, origin, spacing, contour, smooth=level_model == SMOOTHED_MODEL
+                *samples[level_kind], contour, smooth=level_model == SMOOTHED_MODEL
             )
             if surface is None or surface.n_cells == 0:
                 continue
@@ -1015,6 +895,7 @@ def write_scope_bodies(
                 surface,
                 terrain_of,
                 voxels=(model, origin, spacing, contour),
+                refine=refine,
                 vector_grids=vector_grids,
                 field=inducing_field,
             )
@@ -1054,6 +935,7 @@ def write_scope_bodies(
                 contour_scale=scale,
                 held_at_bound_field=held_field if held is not None else "",
                 level_model=level_model,
+                contour_refine=refine,
                 percentile_population="" if fixed else population,
                 centroid_easting_m=float(points[:, 0].mean()),
                 centroid_northing_m=float(points[:, 1].mean()),
@@ -1129,7 +1011,7 @@ def write_scope_bodies(
         json.dumps(
             _json_safe(
                 {
-                    "format_version": "1.4.0",
+                    "format_version": "1.5.0",
                     "surface_method": SURFACE_METHOD,
                     "sample_coordinates": "origin + (index + 0.5) * cell_m",
                     "boundary_closure": "Surfaces close at terrain, survey, depth and sensitivity limits; these caps are display boundaries",
@@ -1213,6 +1095,47 @@ def write_scope_bodies(
     )
     outputs.append(manifest)
     return tuple(outputs)
+
+
+def _masked_grids(
+    centres, widths, values, *, cell: float, terrain_of, max_depth_m, footprint, doi, vectors
+):
+    """``values`` painted on a regular grid (:func:`build_regular_grid`), blanked above the
+    ground and outside the core (:func:`mask_above_terrain`, :func:`mask_outside_core`) and cut
+    to the cells left (:func:`crop_to_finite`), with its origin and cell, the depth-of-
+    investigation index ``doi`` and the magnetisation's components ``vectors`` painted on the
+    same cells (``None`` where not given) and the painted grid as the manifest records it;
+    ``None`` where too few cells are left to contour.
+
+    Painted whole, a model spans its padding. Cut to the cells its masks keep, as the view cuts
+    it for its solids (``scene_solids.doi_solids``), a shell is contoured on the same finer
+    samples as its solid.
+    """
+
+    grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
+    lattice = (origin, grid.shape)
+    fields = ([] if doi is None else [doi]) + list(vectors or ())
+    companions = [
+        build_regular_grid(centres, widths, np.asarray(field, float), cell=cell, lattice=lattice)[0]
+        for field in fields
+    ]
+    grid = mask_above_terrain(grid, origin, spacing, terrain_of)
+    grid = mask_outside_core(grid, origin, spacing, terrain_of, max_depth_m, footprint)
+    if np.isfinite(grid).sum() < MIN_POPULATION_CELLS:
+        return None
+    painted = {
+        "origin_easting_m": origin[0],
+        "origin_northing_m": origin[1],
+        "origin_elevation_m": origin[2],
+        "cell_m": spacing,
+        "shape_zyx": list(grid.shape),
+    }
+    grid, origin, cropped = crop_to_finite(
+        grid, origin, spacing, *companions, margin=CROP_MARGIN_CELLS
+    )
+    doi_grid = None if doi is None else cropped[0]
+    vector_grids = None if vectors is None else tuple(cropped[len(fields) - len(vectors) :])
+    return grid, origin, spacing, doi_grid, vector_grids, painted
 
 
 def _terrain_median(grids_meta: Mapping[str, dict], terrain_of) -> float:

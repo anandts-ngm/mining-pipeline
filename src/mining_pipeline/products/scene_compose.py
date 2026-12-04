@@ -15,13 +15,12 @@ from mining_pipeline.core.magnetics.bodies import (
     BODY_LEVELS,
     MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
-    TAUBIN_ITERATIONS,
-    TAUBIN_PASS_BAND,
     body_label,
     level_tag,
 )
 from mining_pipeline.core.magnetics.contour_levels import UNSMOOTHED_MODEL
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.isosurfaces import TAUBIN_ITERATIONS, TAUBIN_PASS_BAND
 from mining_pipeline.core.spatial.model_surfaces import read_surface
 from mining_pipeline.core.terrain.scene_grid import terrain_grid
 from mining_pipeline.products.image_kinds import ImageKind
@@ -395,7 +394,7 @@ def surface_smoothing(model_sigma_cells: float, *, smoothed_surface: bool, refin
     interpolated linearly between the cell centres), ``model_sigma_cells``, the Gaussian in cells
     the model was smoothed by before contouring (0 for the model as inverted), and
     ``taubin_iterations`` and ``taubin_pass_band``, the Taubin filter the surface then took
-    (``bodies.TAUBIN_ITERATIONS``; none for a surface left as contoured)."""
+    (``isosurfaces.TAUBIN_ITERATIONS``; none for a surface left as contoured)."""
 
     return {
         "refine": int(refine),
@@ -409,20 +408,23 @@ def drawn_surface(body: dict) -> dict:
     """How the surface the page draws for a shell was made (:func:`surface_smoothing`): as a
     surface the view contoured itself records it (``drawn_surface``, a certainty shell or a
     coincidence volume), its solid's where the view redrew it inside the depth of investigation
-    (``doi_solid_surface``), else the run's own. A run contours a level of its model as inverted on the model's cells and
-    leaves the surface as contoured; any other level, and a shell recorded before its run
-    recorded which model its level is of, on the model smoothed by the run's
-    ``smoothing_cells`` (one cell where the run recorded none), its surface Taubin-filtered."""
+    (``doi_solid_surface``), else the run's own. A run contours its shell on samples as many times
+    finer than the model's cells as the shell records (``contour_refine``; on the cells
+    themselves where it records none), a level of its model as inverted with the surface left as
+    contoured; any other level, and a shell recorded before its run recorded which model its
+    level is of, on the model smoothed by the run's ``smoothing_cells`` (one cell where the run
+    recorded none), its surface Taubin-filtered."""
 
     if body.get("drawn_surface"):
         return dict(body["drawn_surface"])
     if body.get("doi_solid") is not None and body.get("doi_solid_surface"):
         return dict(body["doi_solid_surface"])
+    refine = int(optional_finite(body.get("contour_refine")) or 1)
     if body.get("level_model") == UNSMOOTHED_MODEL:
-        return surface_smoothing(0.0, smoothed_surface=False)
+        return surface_smoothing(0.0, smoothed_surface=False, refine=refine)
     sigma = optional_finite(body.get("smoothing_cells"))
     sigma = 1.0 if sigma is None else sigma
-    return surface_smoothing(sigma, smoothed_surface=sigma > 0)
+    return surface_smoothing(sigma, smoothed_surface=sigma > 0, refine=refine)
 
 
 #: Where on its palette in the shared colour standard a shell is drawn: the wider halo and the
