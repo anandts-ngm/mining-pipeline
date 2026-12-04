@@ -373,10 +373,10 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
             return volume < 0 ? -1 : 1;
         }
         // A glowing body's halo: the body pushed out by the halo's pixels, its faces turned to the
-        // eye only, in white at up to the halo's alpha of its glow, fading toward its own
-        // silhouette (the page's GLOW_GLSL with glow.y 1).
-        const HALO_FRAGMENT = `uniform vec3 glow;uniform float alpha;varying vec3 vn;varying vec3 vpos;
-void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0.)discard;gl_FragColor=vec4(1.,1.,1.,clamp(alpha*glow.x*pow(toward,1.2),0.,1.));}`;
+        // eye only, in white at up to the halo's alpha of its glow, soft at its outer edge by the
+        // page's own fade (the page's GLOW_GLSL with glow.y 1, haloFadeGlsl).
+        const HALO_FRAGMENT = `uniform vec3 glow;uniform float alpha;varying vec3 vn;varying vec3 vpos;${o.halo.glsl}
+void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0.)discard;gl_FragColor=vec4(1.,1.,1.,clamp(alpha*glow.x*haloFade(toward),0.,1.));}`;
         function surface(r, cell) {
             const v = o.vertices(r), all = o.faces(r), drawn = o.drawnFaces(v, all, cell);
             if (!drawn.length)

@@ -183,12 +183,29 @@ float stippled(vec3 n){vec3 a=abs(vec3(dot(n,east),dot(n,north),dot(n,up))),e=ve
     // surface turns from the eye (toward, the cosine between its normal and the line of sight; glow.z
     // turns the normals out where a body's faces wind the other way). Its halo (glow.y 1) is the body
     // again, pushed out along its normals by HALO_PX pixels (inflate) and added to the picture in the
-    // same white, its front faces only, fading out toward the halo's own silhouette: narrow and faint
-    // enough to read as light about the body, not as a white rim cut round it.
+    // same white, its front faces only: a band of light round the body, as bright as its glow up to
+    // HALO_ALPHA, soft at its outer edge (haloFade).
     const GLOW_RGB = [1, 1, 1];
     const GLOW_VEC = `vec3(${GLOW_RGB.map(v => v.toFixed(3)).join(',')})`;
+    // The halo's width on the screen, how much of its white it adds at its strongest, and over how
+    // many pixels inward from its outer edge it comes to that.
+    const HALO_PX = 16, HALO_ALPHA = 0.7, HALO_FADE_PX = 12;
+    // How much of its white a halo adds at a point: none at the halo's own silhouette, all of it
+    // HALO_FADE_PX pixels inside, whatever the body's size on the screen. The distance from that
+    // silhouette is read from the cosine between the halo's surface and the line of sight (toward):
+    // near a silhouette the cosine grows as the square root of the distance, so the distance is the
+    // cosine over twice its change per pixel (its screen-space derivatives). A halo faded by the
+    // cosine alone grows faint round a body large on the screen, whose ring lies where its cosine is
+    // small: round a sphere 200 pixels across, a ring 12 pixels wide faded by the cosine to the power
+    // 1.2 adds at most two fifths of its white, at the body's edge. A device without derivatives fades by
+    // the cosine, at the rate of a body a hundred pixels across.
+    function haloFadeGlsl(derivatives) {
+        return derivatives
+            ? `float haloFade(float toward){float slope=length(vec2(dFdx(toward),dFdy(toward)));return smoothstep(0.,${HALO_FADE_PX.toFixed(1)},.5*toward/max(slope,1e-5));}`
+            : 'float haloFade(float toward){return smoothstep(0.,.55,toward);}';
+    }
     const GLOW_GLSL = `if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;
- if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*pow(toward,1.2),0.,1.);rgb=${GLOW_VEC};}
+ if(glow.y>0.){if(toward<=0.)discard;a=clamp(alpha*glow.x*haloFade(toward),0.,1.);rgb=${GLOW_VEC};}
  else rgb=mix(rgb,${GLOW_VEC},glow.x*pow(1.-abs(toward),2.));}`;
     // A sample marker (marker.x its layer's smallest circumradius in metres, 0 for any other mesh)
     // carries its offset from its own centre as its normal, so its length is the marker's circumradius
@@ -216,6 +233,9 @@ float stippled(vec3 n){vec3 a=abs(vec3(dot(n,east),dot(n,north),dot(n,up))),e=ve
     // laptop that was two thirds of a frame at Zuun (65 ms, 23 ms with level 0). The textures are
     // nearest-filtered with one level, so either read gives the same texel and the same picture.
     const CUT_LOD = ownGL && !!gl.getExtension('EXT_shader_texture_lod');
+    // Screen-space derivatives, which the halo's fade (haloFadeGlsl) and a surface drawn from its
+    // values (SceneValueDrape) take; asking for the extension enables it.
+    const DERIVATIVES = ownGL && !!gl.getExtension('OES_standard_derivatives');
     const CUT_READ = CUT_LOD ? '#extension GL_EXT_shader_texture_lod : enable\n#define cutTexel(t,p) texture2DLodEXT(t,p,0.)\n' : '#define cutTexel(t,p) texture2D(t,p)\n';
     const TRENCH_CUT_GLSL = `uniform sampler2D cutCells;uniform sampler2D cutList;uniform sampler2D cutSegs;uniform vec4 cutGrid;uniform vec4 cutSize;uniform float cutRows;
 float cutNumber(vec4 t){t=floor(t*255.+.5);return t.r*65536.+t.g*256.+t.b;}
@@ -231,12 +251,12 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
  return false;}`;
     const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat4 mv;uniform mat3 nm;uniform float vex;uniform vec3 org;uniform vec4 box;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;varying float vd;varying vec3 vpos;uniform float inflate;${SceneDrillLogs.GLSL}${MARKER_GLSL}
 void main(){vec3 q=markerPlace(drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex),nrm,vex);if(inflate!=0.)q+=normalize(vec3(nrm.x,nrm.y,nrm.z/vex))*inflate*length(eye-q)*pxm;wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vpos=(mv*vec4(q,1.0)).xyz;vd=length(vpos);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=box.z>box.x?vec2((q.x-box.x)/(box.z-box.x),1.0-(q.y-box.y)/(box.w-box.y)):uv;vz=p.z;}`;
-    const fsrc = ownWebGL(() => `${SceneValueDrape.extension(gl)}${CUT_READ}#ifdef GL_FRAGMENT_PRECISION_HIGH
+    const fsrc = ownWebGL(() => `${SceneValueDrape.extension(gl) || (DERIVATIVES ? '#extension GL_OES_standard_derivatives : enable\n' : '')}${CUT_READ}#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}${SceneValueDrape.glsl(gl)}${STIPPLE_GLSL}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}${SceneValueDrape.glsl(gl)}${STIPPLE_GLSL}${haloFadeGlsl(DERIVATIVES)}
 void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
  if(ground>0&&vdOn==1)c=valueDrape(c,vuv,wp);
  if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1 - GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(stipple.x>0.)rgb*=mix(1.,.55,stippled(normalize(vn)));if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`);
@@ -404,8 +424,6 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // before 30 November 2026 records no glow band, and glows by its evidence, barren ground first
     // not at all.
     const GLOW = { positive: 0.35, strong: 0.7, 'very strong': 1 };
-    // The halo's width on the screen, and how much of its white it adds at its strongest.
-    const HALO_PX = 8, HALO_ALPHA = 0.6;
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A body whose run ranks barren ground above every deposit model is drawn solid, as every body
     // is (the owner's decision of 3 December 2026): its label says barren ground is first.
@@ -2408,7 +2426,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         return three ??= SceneThree.create({ canvas, context: threeContext, scene: S, holes, drillStyle, vertices: surfaceVertices, faces: meshFaces,
             drawnFaces: (v, f, cell) => hideSmallPieces && cell ? largePieceFaces(v, f, MIN_PIECE_CELLS * cell ** 3, cell) : f,
             ground: GRID && { nx: GRID.nx, ny: GRID.ny, supported: GRID.supported, nodes: () => groundNodes(GRID) }, relief: { colour: GROUND_RELIEF, shadow: GROUND_SHADOW, sun: GROUND_SUN }, groundZ: GZ, groundStep: TSTEP, lift: LIFT, ribbon: RIBBON_M, glow: glowOf,
-            stipple: { glsl: STIPPLE_GLSL, px: STIPPLE_PX }, dotted: { glsl: DOTTED_GLSL, px: DOT_PX, spacing: DOT_SPACING_PX }, halo: { px: HALO_PX, alpha: HALO_ALPHA },
+            stipple: { glsl: STIPPLE_GLSL, px: STIPPLE_PX }, dotted: { glsl: DOTTED_GLSL, px: DOT_PX, spacing: DOT_SPACING_PX }, halo: { px: HALO_PX, alpha: HALO_ALPHA, glsl: haloFadeGlsl(true) },
             rank: { body: i => GROUND_RANK - BODY_RANK[i], beyond: i => 2 * GROUND_RANK - BODY_RANK[i] },
             installed: (i, bounds, source) => { Object.assign(meshes[i], { bounds, geometry: 'ready', outlineSource: source }); }, changed: () => draw() });
     }

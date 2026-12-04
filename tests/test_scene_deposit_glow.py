@@ -127,7 +127,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const mean=(points)=>[0,1,2].map(c=>points.reduce((s,p)=>s+p[c],0)/points.length);
    const around=(c,r)=>mean([...Array(12).keys()].map(k=>{const a=k*Math.PI/6;return at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}));
    return S.bodies.map((_,i)=>{const x=__FIRST__+__SPACING__*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
-    return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
+    return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
@@ -140,6 +140,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.byModel=read().map(s=>s.centre);result.legendByModel=document.getElementById('legend-layers').textContent;
   result.labelDotsByModel=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
   tick.checked=false;tick.dispatchEvent(new Event('change'));result.back=read().map(s=>s.centre);
+  // The strong body's halo, 5 and 11 pixels out, small on the screen and drawn in until it is
+  // about three times as large.
+  const halo=(extent)=>{camera.frame([__FIRST__+__SPACING__-O[0],0-O[1],(__DEPTH__-O[2])*vexag],extent);
+   const on=read()[1];visible[1]=false;const off=read()[1];visible[1]=true;
+   return {r:on.r,ring:on.ring.map((v,c)=>v-off.ring[c]),far:on.far.map((v,c)=>v-off.far[c])};};
+  result.small=halo(1000);result.large=halo(330);
   result.glError=gl.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
@@ -250,6 +256,16 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "Barren ground ranked first, drawn solid as the rest: 2, 1 of them glowing",
     ):
         assert words in result["legend"], (words, result["legend"])
+    # The halo is a broad band whatever the body's size on the screen: drawn in until the body is
+    # about three times as large, its strong body's halo is as bright 5 and 11 pixels out as when
+    # it was small (a halo faded by the cosine to the eye grew faint round a body large on the
+    # screen, whose ring lies where that cosine is small), and 11 pixels out still adds a good
+    # share of its white.
+    small, large = result["small"], result["large"]
+    assert large["r"] > 2.5 * small["r"], (small, large)
+    for at in ("ring", "far"):
+        assert sum(large[at]) > 0.8 * sum(small[at]), (at, small, large)
+    assert sum(small["far"]) > 0.25 * sum(small["ring"]) > 60, small
     glows = [glow for kind, glow in result["swatches"] if "glow" in kind.split()]
     assert glows and all(glow.startswith("rgba(255, 255, 255,") or glow.startswith("rgba(255,255,255,") for glow in glows), result["swatches"]  # fmt: skip
     assert "faint" not in result["legend"].replace("faint glow", ""), result["legend"]

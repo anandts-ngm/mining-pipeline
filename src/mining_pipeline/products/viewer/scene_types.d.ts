@@ -1303,10 +1303,11 @@ type ThreeEngineOptions = {
     glow: (body: number) => number;
     /** The page's own GLSL for what both engines draw alike: a shell's part beyond its depth of
         investigation dotted (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines
-        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA). */
+        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and
+        ``haloFade``, haloFadeGlsl with screen-space derivatives). */
     stipple: {glsl: string; px: number};
     dotted: {glsl: string; px: number; spacing: number};
-    halo: {px: number; alpha: number};
+    halo: {px: number; alpha: number; glsl: string};
     /** The steps of the depth buffer a body, and a shell's part beyond its depth of
         investigation, is drawn behind the others by its rank (scene_page behind), so coincident
         faces of nested shells show in the page's order. */
