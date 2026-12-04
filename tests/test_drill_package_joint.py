@@ -224,8 +224,14 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     assert source.display["charge_norm"] is line.display["charge_norm"]
     assert source.display["rho_norm"] is line.display["rho_norm"]
     sec = joint.sec
+    # The panels run on past L1's ends where the page is wider than the line at its scale; the
+    # models are drawn along the line's own stations and nowhere beyond the lateral reach.
+    stations = line.line.s
+    inside = (sec.fxs >= stations[0]) & (sec.fxs <= stations[-1])
+    beyond = (sec.fxs < stations[0] - S.lateral) | (sec.fxs > stations[-1] + S.lateral)
     drawn = sec.fine_pick >= 0
-    assert drawn.all() and (along.sec.fine_pick >= 0).all()
+    assert drawn[inside].all() and (along.sec.fine_pick[inside] >= 0).all()
+    assert not drawn[beyond].any() and not (along.sec.fine_pick[beyond] >= 0).any()
     column = int(np.argmin(np.abs(sec.fxs - 90.0)))
     charge = sec.fine["chargeability_mv_v_display"][:, column]
 

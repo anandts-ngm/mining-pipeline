@@ -10,7 +10,7 @@ the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a lon
 a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
 own stretch over the cells the package draws inside its depth of investigation. The model is
 drawn as the IP 3-D package draws it (``ip_section_display.volume_fields``): interpolated
-linearly between the centres of the cells the section cuts, resistivity in log10, each column's
+in three dimensions between the centres of the model's cells, resistivity in log10, each column's
 uppermost cell drawn up to the ground, and the ground past its last cells hatched over no colour
 as on every panel (``drill_package_sections.draw_panel``).
 """
@@ -135,11 +135,10 @@ def take_joint_models(D: PackageDrawing, sections: list[Section], longs: list[Lo
         return
     jobs: list[_Job] = []
     for ls in longs:
-        line = next((L for L in S.ip_lines if L.line is ls.sec.plane), None)
-        if line is None:
+        if ls.line is None:
             jobs += _section_jobs(D, ls.sec, beside_lines=False)
         else:
-            jobs += _line_jobs(D, ls, line)
+            jobs += _line_jobs(D, ls, ls.line)
     for sec in sections:
         jobs += _section_jobs(D, sec, beside_lines=True)
     _sample(D, jobs)
@@ -213,7 +212,9 @@ def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
         }
         view.fine_pick = np.full(len(view.fxs), -1)
         view.ip_sources, view.labels = [source], []
-        ls.joints.append(LongSection(ls.name, ls.label, ls.axis, view, ls.views, joint=source))
+        ls.joints.append(
+            LongSection(ls.name, ls.label, ls.axis, view, ls.views, joint=source, line=line)
+        )
         if len(columns):
             stations = np.asarray(line.display["doi_surface"]["stations"], float)
             jobs.append(_Job(view, k, columns, np.zeros(len(view.fxs), int), stations))
@@ -264,7 +265,7 @@ def _draw(D: PackageDrawing, job: _Job, found: dict[str, Any]) -> None:
     S = D.scene
     sec, columns = job.sec, job.columns
     x, ground = sec.fxs[columns], sec.fground[columns]
-    shown, cells = volume_fields(found, x, sec.fzs, ground, job.below, job.points)
+    shown, cells = volume_fields(found, sec.fzs, ground, job.below, job.points)
     for name, values in cells.items():
         sec.fine[PANEL_NAMES[name]][:, columns] = values
     for name in ("chargeability", "resistivity"):
@@ -351,7 +352,7 @@ def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> 
 
 def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str, str], str]:
     """A joint model's panel captions by quantity, below the line's 2.5-D panel of each, and the
-    sentence its page's notes add."""
+    sentence the package's section notes say of it (``drill_package_long.notes_figure``)."""
 
     S = D.scene
     volume, model = source.volume, source.model
@@ -366,10 +367,11 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         f"2.5-D model above), {where}",
     }
     note = (
-        f"The joint 3-D model on the vertical plane through {line.line_id}'s stations, "
-        "interpolated between the centres of the cells the plane cuts, on the line's own colour "
-        "stretch, so one colour is one value in it and the 2.5-D model; its depth of "
-        f"investigation by the 3-D model's own index at {S.ip_doi_level:g}"
+        f"The {_name(model, volume)} is drawn on the vertical plane through each line's "
+        "stations, interpolated in three dimensions between the centres of its cells, on the "
+        "line's own colour stretch, so one colour is one value in it and in the 2.5-D model "
+        f"above it; its depth of investigation by the 3-D model's own index at "
+        f"{S.ip_doi_level:g}"
         + (
             f"; dashed contour at the 3-D fit's chargeable threshold, "
             f"{volume.chargeable_mv_v:.1f} mV/V."
@@ -392,8 +394,8 @@ def joint_methods(D: PackageDrawing) -> list[str]:
     return [
         f"Joint 3-D DC/IP models ({named}): drawn where the drill calculation reads them, "
         f"within {S.lateral:.0f} m of the grounded electrodes of a line whose chargeability a "
-        "fit holds and between the perpendiculars at its first and last, interpolated linearly "
-        "between the centres of the cells each section cuts (resistivity in log10), the ground "
+        "fit holds and between the perpendiculars at its first and last, interpolated in three "
+        "dimensions between the centres of the model's cells (resistivity in log10), the ground "
         "past their last cells hatched over no colour as on every panel. A long section along a "
         "line the model holds draws the model's chargeability below the line's 2.5-D "
         "chargeability and its resistivity below the line's resistivity, on one page at one "

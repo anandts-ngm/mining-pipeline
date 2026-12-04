@@ -5,29 +5,35 @@ section may be interpolated between the centres of its cells: a 2.5-D DC/IP sect
 section cut from a 3-D model (susceptibility, the joint 3-D IP model along a line). Their cells,
 drawn whole, read as blocks the smooth inversion does not hold.
 
-The interpolation is linear on a Delaunay triangulation of the centres in the section's own
-(along, elevation) frame, each point the weighted mean of the three centres around it (its
-barycentric weights), so it passes exactly through every centre's value and never leaves the
-range of the three: every peak and low drawn is a cell's own value at its cell's centre, and only
-the steps between cells are filled. Nothing is smoothed.
+Both are drawn by one rule (:func:`between`), in the model's own dimensions: a 2.5-D section in
+its (along, elevation) plane, a section cut from a 3-D model in three dimensions
+(:func:`cut_cells`). Each cell holding a value stands for a tent over its centre, falling
+linearly along each axis to nought at the centres of the cells across its faces, and cut down to
+nought at the centre of any smaller cell on its edges or corners (:func:`tents`), and a point is
+drawn as the mean of the values of the cells whose tents stand over it, weighed by the tents'
+heights there. Among cells of one size that is bilinear interpolation between the
+four centres around a point of a 2.5-D section, and trilinear between the eight around a point
+of a 3-D model, as a map is drawn bilinearly between its centres (``products.between_centres``);
+where cells change size the tents of both sizes meet without a step. The drawing passes exactly
+through every centre's value and never leaves the range of the cell holding a point and the
+cells touching it: every peak and low drawn is a cell's own value at its cell's centre, and only
+the steps between cells are filled. Nothing is smoothed. Colour stretches, thresholds, depths of
+investigation and every quoted value are still read from the cells.
 
-A triangle is used only where its three cells touch one another in the section, along an edge or
-at a corner (:func:`centre_mesh`). The hull of the centres spans every hollow their outline
-leaves, such as a valley in the ground the cells lie under, and a triangle across one would
-interpolate between cells far apart.
-
-No triangle covers the half-cell between the outermost centres and the model's edge: under the
-ground, above the uppermost centres; at depth, below the deepest, where a model's cells are
-largest; and past the centres at a section's ends. A point there is drawn as the field is level
-with its own cell's centre; else as its own column is drawn nearest it in its cell (above a top
-cell that stands higher than its neighbours, the triangles' edge directly below); else in line
-with its cell's centre (a column wholly past a section's last centres); else at it
-(:class:`Reach`, :func:`edges`, :func:`drawn`). The drawing thus runs on from the edge of the
-triangles to the cell's edge without a step. Drawn in
-its cell's own value instead, each such half-cell read as a block, the widest at depth, where a
-mesh's cells are coarse. Only a point that none of the three reaches keeps its cell's value, and a
-point no cell contains stays blank. Colour stretches, thresholds, depths of investigation and
-every quoted value are still read from the cells.
+The rule is continuous wherever a model holds values, whatever the angle and offset at which a
+section cuts a 3-D model's cells, and needs no rule of its own for the half-cell between the
+outermost centres and a model's edge: there the tents of the edge cells still stand. Only cells
+touching one another are weighed together, and a cell holding no value has no tent, so nothing
+is drawn across air above a valley or between two models. No triangulation of the centres would
+do. The centres of the cells a plane cuts change from one stretch of a section to the next
+where the cells change size, so a triangulation of them in the plane tears the section into
+blocks, stripes and wedges, worst at depth (the owner's report of 4 December 2026 on Altan
+Jim's long sections); a triangulation of a 2.5-D section's centres splits each square of four
+along a diagonal of its own choosing and draws a level as a zigzag across the cells
+(Buduunkhad's resistivity at its inversion's bound, the audit of 4 December 2026); and a 3-D
+Delaunay triangulation of the centres does not tear at a change of size but splits each cube
+of eight centres unlike its neighbours and leaves seams. An octree's own interpolation between
+centres (``discretize``'s) steps where the cells change size.
 
 A model follows the terrain in steps of its cells, while the section's ground line follows the
 terrain itself, so the uppermost cell of a column can stop several metres short of the ground
@@ -42,254 +48,35 @@ it (:func:`carried`, ``ip_section_display.hatch_unmodelled``).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.spatial.model_cells import CellsAround
+
 __all__ = [
+    "AT_CENTRE",
+    "TENT_CHUNK",
     "TOUCH_TOLERANCE_M",
-    "Barycentric",
     "Carried",
-    "CentreMesh",
-    "Reach",
+    "Tents",
+    "between",
     "carried",
-    "centre_mesh",
     "cut_cells",
-    "drawn",
-    "edges",
+    "tents",
     "up_to_ground",
 ]
 
-#: Two cells of a section touch where the gap between their outlines is at most this, in metres,
-#: so cell edges written with rounding still meet.
+#: Two cells touch where the gap between them is at most this, in metres, so cell edges written
+#: with rounding still meet.
 TOUCH_TOLERANCE_M = 1e-3
-#: A point this close to a centre in barycentric weight takes the centre's value exactly, so the
-#: drawing at a cell's centre is its cell's value, not that value less a rounding error.
+#: A point this close to a cell's centre, in a share of its tent's reach, takes the cell's value
+#: exactly, so the drawing at a centre is its cell's value, not that value less a rounding error.
 AT_CENTRE = 1e-9
-
-
-@dataclass(frozen=True)
-class Barycentric:
-    """Where points lie among a :class:`CentreMesh`'s centres: for each point the three centres
-    of the triangle holding it (``nodes``, -1 where no triangle used for drawing holds it) and its
-    weight on each (``weights``, summing to one)."""
-
-    nodes: np.ndarray
-    weights: np.ndarray
-
-    @property
-    def inside(self) -> np.ndarray:
-        return self.nodes[:, 0] >= 0
-
-    def interpolate(self, values, *, log: bool = False) -> np.ndarray:
-        """``values`` (one per centre) at each point, linear between the three centres around it,
-        or between their log10 where ``log``; NaN where no triangle holds the point or a centre
-        around it holds no value (or, under ``log``, none above zero)."""
-
-        values = np.asarray(values, float)
-        out = np.full(len(self.nodes), np.nan)
-        inside = self.inside
-        if not inside.any():
-            return out
-        nodes, weights = self.nodes[inside], self.weights[inside]
-        corner = values[nodes]
-        if log:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                field = np.where(corner > 0, np.log10(corner), np.nan)
-        else:
-            field = corner
-        # The heaviest centre is the reference: three equal values give that value exactly, and a
-        # point at a centre takes it with no rounding error.
-        first = np.argmax(weights, axis=1)
-        rows = np.arange(len(nodes))
-        reference = field[rows, first]
-        mixed = reference + np.sum(weights * (field - reference[:, None]), axis=1)
-        result = 10.0**mixed if log else mixed
-        at_centre = weights[rows, first] >= 1.0 - AT_CENTRE
-        out[inside] = np.where(
-            at_centre & np.isfinite(field[rows, first]), corner[rows, first], result
-        )
-        return out
-
-
-@dataclass(frozen=True)
-class CentreMesh:
-    """The centres of a section's cells, triangulated for linear interpolation between them:
-    ``triangulation`` (``scipy.spatial.Delaunay``, ``None`` where the centres span no area) and
-    ``kept``, the triangles whose three cells touch one another, which alone are drawn."""
-
-    triangulation: Any
-    kept: np.ndarray
-
-    def locate(self, along, elevation) -> Barycentric:
-        """The centres around each point (``along``, ``elevation``) and its weights on them."""
-
-        points = np.c_[np.ravel(np.asarray(along, float)), np.ravel(np.asarray(elevation, float))]
-        nodes = np.full((len(points), 3), -1)
-        weights = np.zeros((len(points), 3))
-        if self.triangulation is None or not len(points):
-            return Barycentric(nodes, weights)
-        finite = np.isfinite(points).all(axis=1)
-        simplex = np.full(len(points), -1)
-        simplex[finite] = self.triangulation.find_simplex(points[finite])
-        held = simplex >= 0
-        held[held] = self.kept[simplex[held]]
-        if not held.any():
-            return Barycentric(nodes, weights)
-        transform = self.triangulation.transform[simplex[held]]
-        first = np.einsum("ijk,ik->ij", transform[:, :2, :], points[held] - transform[:, 2, :])
-        weights[held] = np.c_[first, 1.0 - first.sum(axis=1)]
-        nodes[held] = self.triangulation.simplices[simplex[held]]
-        return Barycentric(nodes, weights)
-
-
-def centre_mesh(along, elevation, outline) -> CentreMesh:
-    """The cells' centres (``along``, ``elevation``, one per cell, in the section's frame)
-    triangulated, keeping the triangles whose three cells touch one another.
-
-    ``outline`` gives each cell's extent in the section, (along from, along to, elevation from,
-    elevation to): its square for a 2-D section's cell, the part of the section a 3-D model's cell
-    is drawn on for a section cut from one. Two cells touch where neither outline lies more than
-    :data:`TOUCH_TOLERANCE_M` beyond the other, along or up."""
-
-    from scipy.spatial import Delaunay, QhullError
-
-    points = np.c_[np.asarray(along, float), np.asarray(elevation, float)]
-    outline = np.asarray(outline, float).reshape(-1, 4)
-    empty = CentreMesh(None, np.zeros(0, bool))
-    if len(points) < 3 or not np.isfinite(points).all():
-        return empty
-    try:
-        triangulation = Delaunay(points)
-    except QhullError:
-        return empty
-    simplices = triangulation.simplices
-    kept = np.ones(len(simplices), bool)
-    for a, b in ((0, 1), (1, 2), (2, 0)):
-        first, second = outline[simplices[:, a]], outline[simplices[:, b]]
-        apart_along = np.maximum(first[:, 0] - second[:, 1], second[:, 0] - first[:, 1])
-        apart_up = np.maximum(first[:, 2] - second[:, 3], second[:, 2] - first[:, 3])
-        kept &= (apart_along <= TOUCH_TOLERANCE_M) & (apart_up <= TOUCH_TOLERANCE_M)
-    return CentreMesh(triangulation, kept)
-
-
-@dataclass(frozen=True)
-class Reach:
-    """Where the points of a section that lie in a cell but that no triangle used for drawing
-    reaches are drawn from (:func:`edges`, :func:`drawn`), in this order:
-
-    - ``level``: the field level with the point's cell's centre;
-    - the drawing at the nearest drawn point of the point's own column in its own cell:
-      ``order`` sorts the points by cell, column and elevation, and ``first`` and ``last`` give,
-      in that order, the bounds of each point's run of its cell and column;
-    - ``in_line``: the field in line with the cell's centre, for a column wholly past a
-      section's last centres;
-    - ``at``: the field at the cell's centre.
-
-    Each of ``level``, ``in_line`` and ``at`` is the indices of the points it moves and where
-    those lie among the centres."""
-
-    level: tuple[np.ndarray, Barycentric]
-    order: np.ndarray
-    first: np.ndarray
-    last: np.ndarray
-    elevation: np.ndarray
-    in_line: tuple[np.ndarray, Barycentric]
-    at: tuple[np.ndarray, Barycentric]
-
-
-def edges(
-    mesh: CentreMesh, located: Barycentric, along, elevation, centre, held, cell
-) -> Reach | None:
-    """Where the points of a section that lie in a cell (``held``) but that no triangle used for
-    drawing reaches (``located``, :meth:`CentreMesh.locate`) are drawn from (:class:`Reach`).
-    ``along`` and ``elevation`` are the points' places in the section (on a grid, so a column's
-    points share their ``along``), ``centre`` their cells' centres there, (along, elevation) per
-    point, and ``cell`` the cell holding each. ``None`` where every point is reached.
-
-    A model's top cells step with the terrain: where one stands above its neighbours, the
-    triangles' upper edge runs down from its centre to theirs, and the points above that edge in
-    its column do not lie level with its centre inside any triangle. The edge directly below
-    them, in their own column, varies along the section as the centres do; their cell's value
-    would be a block, and the field in line with the centre would not join the edge below."""
-
-    along = np.ravel(np.asarray(along, float))
-    elevation = np.ravel(np.asarray(elevation, float))
-    centre = np.asarray(centre, float).reshape(-1, 2)
-    cell = np.ravel(np.asarray(cell))
-    index = np.flatnonzero(np.ravel(np.asarray(held, bool)) & ~located.inside)
-    if not len(index):
-        return None
-    order = np.lexsort((elevation, along, cell))
-    starts = np.flatnonzero(
-        np.r_[True, (cell[order][1:] != cell[order][:-1]) | (along[order][1:] != along[order][:-1])]
-    )
-    run = np.cumsum(np.isin(np.arange(len(order)), starts)) - 1
-    ends = np.r_[starts[1:], len(order)] - 1
-    return Reach(
-        level=(index, mesh.locate(along[index], centre[index, 1])),
-        order=order,
-        first=starts[run],
-        last=ends[run],
-        elevation=elevation[order],
-        in_line=(index, mesh.locate(centre[index, 0], elevation[index])),
-        at=(index, mesh.locate(centre[index, 0], centre[index, 1])),
-    )
-
-
-def _from_column(between: np.ndarray, held: np.ndarray, reach: Reach) -> np.ndarray:
-    """``between`` with each held point it leaves blank given the drawing at the nearest drawn
-    point of its own column in its own cell (:class:`Reach`), where there is one."""
-
-    sorted_values = between[reach.order]
-    drawn_here = np.isfinite(sorted_values)
-    gap = held[reach.order] & ~drawn_here
-    if not gap.any() or not drawn_here.any():
-        return between
-    positions = np.arange(len(sorted_values))
-    below = np.maximum.accumulate(np.where(drawn_here, positions, -1))
-    above = np.minimum.accumulate(np.where(drawn_here, positions, len(positions))[::-1])[::-1]
-    below = np.where(below >= reach.first, below, -1)
-    above = np.where(above <= reach.last, above, -1)
-    z = reach.elevation
-    far = np.inf
-    to_below = np.where(below >= 0, np.abs(z - z[np.maximum(below, 0)]), far)
-    to_above = np.where(above >= 0, np.abs(z[np.maximum(above, 0)] - z), far)
-    nearest = np.where(to_below <= to_above, below, above)
-    taken = gap & (nearest >= 0)
-    out = between.copy()
-    out[reach.order[taken]] = sorted_values[nearest[taken]]
-    return out
-
-
-def drawn(
-    located: Barycentric, values, cell_values, *, log: bool = False, reach: Reach | None = None
-) -> np.ndarray:
-    """A field as drawn at points :func:`CentreMesh.locate` placed: interpolated between the
-    centres around each point (``values``, one per centre; in log10 where ``log``); where no
-    triangle used for drawing holds it, or a centre around it holds no value, as ``reach``
-    (:class:`Reach`, :func:`edges`) draws it: level with its cell's centre, else as its column
-    is drawn nearest it in its cell, else in line with its cell's centre, else at it; and only
-    then the value of the cell that contains it (``cell_values``, one per point). A point no
-    cell contains (NaN in ``cell_values``) stays blank."""
-
-    cell_values = np.ravel(np.asarray(cell_values, float))
-    between = located.interpolate(values, log=log)
-    held = np.isfinite(cell_values)
-
-    def fill(moves: tuple[np.ndarray, Barycentric]) -> None:
-        index, moved = moves
-        empty = ~np.isfinite(between[index])
-        if empty.any():
-            between[index[empty]] = moved.interpolate(values, log=log)[empty]
-
-    if reach is not None:
-        fill(reach.level)
-        between = _from_column(between, held, reach)
-        fill(reach.in_line)
-        fill(reach.at)
-    return np.where(held & np.isfinite(between), between, cell_values)
+#: Points weighed at once in :func:`between`: a point weighs its own cell and every cell touching
+#: it, some thirty in an octree, so a whole section at once would hold hundreds of megabytes.
+TENT_CHUNK = 65536
 
 
 @dataclass(frozen=True)
@@ -388,66 +175,197 @@ def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0)
     return np.where(gap, uppermost, np.where(below, shown, np.nan))
 
 
+@dataclass(frozen=True)
+class Tents:
+    """The tents of a model's cells (:func:`tents`): each cell's centre (``centre``), how far
+    its tent reaches along each axis towards lower values of it (``below``) and towards higher
+    (``above``), the cells touching each (``indptr``, ``indices``, as ``CellsAround.touching``
+    gives them), and for each the cells whose own tents cut its tent down
+    (``cut_indptr``, ``cut_indices``)."""
+
+    centre: np.ndarray
+    below: np.ndarray
+    above: np.ndarray
+    indptr: np.ndarray
+    indices: np.ndarray
+    cut_indptr: np.ndarray
+    cut_indices: np.ndarray
+
+    def heights(self, points, node) -> np.ndarray:
+        """The height of the tent of each cell ``node`` over each of ``points`` (one per node),
+        as it stands before any cut."""
+
+        offset = np.asarray(points, float) - self.centre[node]
+        reach = np.where(offset < 0.0, self.below[node], self.above[node])
+        return np.prod(np.clip(1.0 - np.abs(offset) / reach, 0.0, None), axis=1)
+
+    def weights(self, points, cell) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The height over each point of its own cell's tent and of each touching cell's
+        (``cell`` is the position of the cell holding each point), each cut down by its cutting
+        cells' tents: the point (``row``), the cell (``node``) and the height, for every tent
+        that stands over the point."""
+
+        points = np.asarray(points, float).reshape(len(np.ravel(cell)), -1)
+        cell = np.asarray(cell)
+        count = np.diff(self.indptr)[cell] + 1
+        row = np.repeat(np.arange(len(cell)), count)
+        # Each point's first entry is its own cell, the rest the cells touching it, in order.
+        step = np.arange(len(row)) - (np.cumsum(count) - count)[row]
+        node = cell[row].copy()
+        others = step > 0
+        node[others] = self.indices[self.indptr[node[others]] + step[others] - 1]
+        height = self.heights(points[row], node)
+        some = height > 0.0
+        row, node, height = row[some], node[some], height[some]
+        cuts = np.diff(self.cut_indptr)[node]
+        if cuts.any():
+            entry = np.repeat(np.arange(len(node)), cuts)
+            step = np.arange(len(entry)) - (np.cumsum(cuts) - cuts)[entry]
+            cutting = self.cut_indices[self.cut_indptr[node[entry]] + step]
+            np.multiply.at(height, entry, 1.0 - self.heights(points[row[entry]], cutting))
+            some = height > 0.0
+            row, node, height = row[some], node[some], height[some]
+        return row, node, height
+
+
+def tents(cells: CellsAround) -> Tents:
+    """The tent over each of a model's cells (:class:`Tents`): one on its centre, falling
+    linearly along each axis, on each side, to nought at the centres of the cells across its
+    face on that side, and cut down to nought at the centre of any smaller cell on its edges or
+    corners.
+
+    On each side along each axis, a tent reaches half the cell's own extent and half the
+    smallest extent of the cells across its face on that side (those touching it there and
+    overlapping it along every other axis). Among cells of one size each tent then reaches the
+    next centres, as the weights of bilinear (in three dimensions trilinear) interpolation do,
+    and the tents of a row of cells sum to one between its centres, whatever cells lie beside
+    the row; across a change of size a tent reaches the centres of the cells beyond, so the
+    drawing runs evenly from one centre to the next rather than crowding its change into the
+    smaller cell. A side no cell lies beyond (the mesh's own edge) is reached as if a cell of
+    the same size lay there.
+
+    A cell touching only an edge or a corner of the cell can be smaller than the cells across
+    the faces beside it, so that its centre lies under the tent. Its own tent then cuts the
+    cell's down: the cell's tent is multiplied by one less the smaller cell's, which is nought
+    at the smaller cell's centre and one beyond its reach, so the drawing stays exact at that
+    centre and continuous around it. Shortening the tent on that side instead, to stop at the
+    smaller cell's centre, would shorten it all along the face, and the tents of a row of equal
+    cells beside a change of size would no longer meet: between their centres the cells beyond
+    the row would weigh more than they should, notching a steep edge every cell along it (the
+    trial of Nergui Undur's ZN-L5 line sheet of 4 December 2026).
+
+    A tent so stands only over the cell and the cells touching it: in an octree whose
+    neighbours across a face differ in size by at most half, as an inversion's are, the cells
+    on a cell's edges and corners fill what its tent reaches beyond them. Each cell's neighbours
+    must be among ``cells`` for its tent to be right: ``core.spatial.model_cells.cells_around``
+    reads two rings of cells around the points of a section cut from a 3-D model for that."""
+
+    indptr, indices = cells.touching(TOUCH_TOLERANCE_M)
+    extent = cells.high - cells.low
+    owner = np.repeat(np.arange(len(extent)), np.diff(indptr))
+    low, high = cells.low[indices], cells.high[indices]
+    beyond = low >= cells.high[owner] - TOUCH_TOLERANCE_M
+    behind = high <= cells.low[owner] + TOUCH_TOLERANCE_M
+    overlap = (low < cells.high[owner] - TOUCH_TOLERANCE_M) & (
+        high > cells.low[owner] + TOUCH_TOLERANCE_M
+    )
+    axes = extent.shape[1]
+    across = np.stack(
+        [np.delete(overlap, axis, axis=1).all(axis=1) for axis in range(axes)], axis=1
+    )
+    reach = []
+    for lying in (behind & across, beyond & across):
+        smallest = np.full(extent.shape, np.inf)
+        np.minimum.at(smallest, owner, np.where(lying, extent[indices], np.inf))
+        reach.append((extent + np.where(np.isfinite(smallest), smallest, extent)) / 2.0)
+    uncut = Tents(
+        cells.centre, reach[0], reach[1], indptr, indices,
+        np.zeros(len(extent) + 1, int), np.zeros(0, int),
+    )  # fmt: skip
+    # A touching cell cuts a tent where its centre lies under it, beyond rounding.
+    under = uncut.heights(cells.centre[indices], owner) > AT_CENTRE
+    cut_indptr = np.r_[0, np.cumsum(np.bincount(owner[under], minlength=len(extent)))]
+    return Tents(cells.centre, reach[0], reach[1], indptr, indices, cut_indptr, indices[under])
+
+
+def between(
+    shape: Tents, values: Mapping[str, np.ndarray], cell, points, *, log=frozenset()
+) -> dict[str, np.ndarray]:
+    """Fields drawn between the centres of a model's cells at ``points`` (one coordinate per
+    axis of the cells), each lying in the cell at position ``cell`` among the cells of ``shape``
+    (:func:`tents`); ``values`` holds each field's value of every one of those cells.
+
+    Each cell holding a value stands for its tent, and a point is drawn as the mean of the
+    values of the cells whose tents stand over it, each weighed by its tent's height there: the
+    drawing passes exactly through each cell's value at its centre, where no other tent stands,
+    and never leaves the range of the values of the cell holding a point and the cells touching
+    it. A cell holding no value of a field has no tent in it, and a point whose own cell holds
+    none stays blank. Fields named in ``log`` are weighed in log10."""
+
+    points = np.asarray(points, float).reshape(len(np.ravel(cell)), -1)
+    cell = np.asarray(cell).ravel()
+    weighed = {}
+    for name, field in values.items():
+        raw = np.asarray(field, float)
+        field = raw
+        if name in log:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                field = np.where(raw > 0, np.log10(raw), np.nan)
+        weighed[name] = raw, field
+    out = {name: np.full(len(cell), np.nan) for name in values}
+    for start in range(0, len(cell), TENT_CHUNK):
+        part = slice(start, start + TENT_CHUNK)
+        own = cell[part]
+        row, node, height = shape.weights(points[part], own)
+        # At a cell's centre only its own tent stands; the others' are nought there but for
+        # rounding, so the centre takes its cell's value exactly.
+        centred = np.all(
+            np.abs(points[part] - shape.centre[own]) <= AT_CENTRE * shape.below[own], axis=1
+        )
+        for name, (raw, field) in weighed.items():
+            usable = np.isfinite(field[node])
+            total = np.bincount(row[usable], height[usable], minlength=len(own))
+            summed = np.bincount(
+                row[usable], height[usable] * field[node[usable]], minlength=len(own)
+            )
+            with np.errstate(divide="ignore", invalid="ignore"):
+                drawn = summed / total
+            drawn = 10.0**drawn if name in log else drawn
+            # A centre takes its cell's value as recorded, not as it comes back from log10.
+            drawn = np.where(centred, raw[own], drawn)
+            out[name][part] = np.where(np.isfinite(field[own]), drawn, np.nan)
+    return out
+
+
 def cut_cells(
-    along, elevation, plan, model, cell, centre, fields: dict[str, np.ndarray], *, step: float,
+    points, model, cell, around: Mapping[int, CellsAround], fields: Sequence[str], *,
     log=frozenset(),
 ) -> dict[str, np.ndarray]:  # fmt: skip
-    """Fields of a vertical section cut from 3-D cell models, drawn interpolated between the
-    centres of the cells the section cuts.
+    """Fields of a section cut from 3-D cell models, drawn between the centres of each model's
+    cells in three dimensions (:func:`between`).
 
-    The points are the section's pixels that lie in a cell, on a grid ``step`` metres a side:
-    each its ``along`` and ``elevation`` in the section's frame and its ``plan`` position
-    (easting, northing), the ``model`` and the ``cell`` of that model holding it, that cell's
-    ``centre`` (easting, northing, elevation) and each field's value of that cell (``fields``).
+    The points are the section's pixels that lie in a cell: each its position (``points``:
+    easting, northing, elevation), the ``model`` it lies in and the number of that model's
+    ``cell`` holding it. ``around`` gives each model's cells around the section
+    (``core.spatial.model_cells.cells_around``) with the value of each of ``fields``. Each
+    model's cells are weighed only among their own. Fields named in ``log`` are weighed in
+    log10. Returns each field as drawn at each point."""
 
-    A cell's centre in the section is its centre's elevation, at the point of the section nearest
-    its centre in plan, kept within the stretch of the section the cell is drawn on: a section
-    through the centres of a row of cells has them exactly, and one that only clips a cell's
-    corner puts its centre on the corner it clips, not beside it in another cell's. Its outline
-    in the section is that stretch and the elevations it is drawn over, the outlines
-    :func:`centre_mesh` judges touching by. Each model's cells are interpolated among themselves,
-    never with another model's. Fields named in ``log`` are interpolated in log10. Returns each
-    field as drawn at each point (:func:`drawn`), a point past the triangles drawn from its cell's
-    centre in the section (:func:`edges`)."""
-
-    along = np.asarray(along, float).ravel()
-    elevation = np.asarray(elevation, float).ravel()
-    plan = np.asarray(plan, float).reshape(-1, 2)
+    points = np.asarray(points, float).reshape(-1, 3)
     model = np.asarray(model).ravel()
     cell = np.asarray(cell).ravel()
-    centre = np.asarray(centre, float).reshape(-1, 3)
-    columns = {name: np.asarray(values, float).ravel() for name, values in fields.items()}
-    out = {name: values.copy() for name, values in columns.items()}
-    half = step / 2.0
+    out = {name: np.full(len(points), np.nan) for name in fields}
     for which in np.unique(model):
+        cells = around[int(which)]
         pick = np.flatnonzero(model == which)
-        _, node = np.unique(cell[pick], return_inverse=True)
-        node = node.ravel()
-        # Each cell's pixels by their place along the section: the first and last of each.
-        order = np.lexsort((along[pick], node))
-        breaks = np.flatnonzero(np.diff(node[order])) + 1
-        first = pick[order[np.r_[0, breaks]]]
-        last = pick[order[np.r_[breaks - 1, len(order) - 1]]]
-        bottom = np.full(len(first), np.inf)
-        top = np.full(len(first), -np.inf)
-        np.minimum.at(bottom, node, elevation[pick])
-        np.maximum.at(top, node, elevation[pick])
-        low, high = along[first], along[last]
-        way = plan[last] - plan[first]
-        length = np.einsum("ij,ij->i", way, way)
-        reach = np.einsum("ij,ij->i", centre[first, :2] - plan[first], way)
-        share = np.divide(reach, length, out=np.zeros(len(first)), where=length > 0)
-        place = np.clip(low + share * (high - low), low - half, high + half)
-        mesh = centre_mesh(
-            place, centre[first, 2], np.c_[low - half, high + half, bottom - half, top + half]
-        )
-        located = mesh.locate(along[pick], elevation[pick])
-        reach = edges(
-            mesh, located, along[pick], elevation[pick], np.c_[place, centre[first, 2]][node],
-            np.ones(len(pick), bool), node,
+        local = cells.local(cell[pick])
+        pick, local = pick[local >= 0], local[local >= 0]
+        if not len(pick):
+            continue
+        drawn = between(
+            tents(cells), {name: cells.values[name] for name in fields}, local, points[pick],
+            log=log,
         )  # fmt: skip
-        for name, values in columns.items():
-            out[name][pick] = drawn(
-                located, values[first], values[pick], log=name in log, reach=reach
-            )
+        for name in fields:
+            out[name][pick] = drawn[name]
     return out

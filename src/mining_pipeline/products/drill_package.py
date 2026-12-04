@@ -312,11 +312,11 @@ def write_package(
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
-    makers += long_section_sheets(D, longs, stem)
+    paged = [d for d in S.designs if _paged(S, d)]
+    makers += long_section_sheets(D, longs, stem, holes=bool(paged))
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
-        for d in S.designs
-        if _paged(S, d)
+        for d in paged
     ]
     log_figures = log_pages(D, near)
     sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]
