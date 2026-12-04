@@ -29,7 +29,7 @@ def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp
         },
     ]
     page = render_scene_html(scene)
-    source = page[page.index("const GROUND = ") : page.index("// Ground elevation for")]
+    source = page[page.index("const terrainX = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const TER={extent:[1000,2000,1010,2010],nx:3,ny:3,display_fallback:null};
@@ -38,7 +38,7 @@ let images=0,allocations=0,contextLost=false,textureGeneration=0,groundOpacity=.
 const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,MAX_TEXTURE_SIZE:4,getParameter:()=>4096,getExtension:()=>null,
  createTexture:()=>{allocations++;return {};},deleteTexture:()=>{}};
 const document={getElementById:()=>null};class Image{constructor(){images++;}}
-const buf=x=>x,positionBuffer=x=>x;
+const buf=x=>x,positionBuffer=x=>x,ownGL=true,ownWebGL=make=>make();
 function draw(){}
 """
     checks = r"""
@@ -88,7 +88,7 @@ def test_surface_selection_bounds_resources_and_rejects_cancelled_image_callback
     node = require_node("surface selection bounds resources and rejects cancelled image callbacks")
     scene = _portfolio()
     page = render_scene_html(scene)
-    source = page[page.index("const GROUND = ") : page.index("// Ground elevation for")]
+    source = page[page.index("const terrainX = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const images=[],live=new Set(),uploads=[];let allocated=0,deleted=0,failUpload=false;
@@ -99,7 +99,7 @@ const gl={ELEMENT_ARRAY_BUFFER:1,TEXTURE_2D:2,UNSIGNED_SHORT:3,getParameter:()=>
  texImage2D:(...args)=>{if(failUpload)throw Error('Rejected upload');uploads.push(args.at(-1).src);}};
 class Image{constructor(){images.push(this);this.naturalWidth=this.naturalHeight=2;}removeAttribute(name){assert.equal(name,'src');this.src='';}}
 const document={getElementById:()=>null};
-const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null;
+const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null,ownGL=true,ownWebGL=make=>make();
 let contextLost=false,textureGeneration=0,groundOpacity=.6;function draw(){}
 // The portfolio's surfaces are pictures, which the page draws as images; a surface drawn from its
 // values has its own tests (test_scene_value_drape).

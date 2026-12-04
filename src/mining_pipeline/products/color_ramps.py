@@ -305,8 +305,8 @@ DEPOSIT_GLOW_COLOUR = "#ffffff"
 #: shell, hole, trench, the relief, the licence boundary or the backdrop takes lies 15 or more
 #: from one of them: the rim stands out on every fill, and the line on the dark backdrop and a
 #: trench's dark floor where the rim would not. The mark is read from its shape, so the line's
-#: hue may follow the page's accent without changing the rule. The three.js engine draws the
-#: line alone so far (``scene_three.ts``, ``OUTLINE_RGB``).
+#: hue may follow the page's accent without changing the rule. The three.js engine draws both
+#: (``scene_three.ts``, ``OUTLINE_RIM_RGB`` and ``OUTLINE_RGB``).
 SELECTION_RIM_COLOUR = "#111418"
 SELECTION_ACCENT_COLOUR = "#4c90f0"
 #: The terrain's relief in the 3-D view, where the ground image has no pixel or none is chosen:

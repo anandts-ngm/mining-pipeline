@@ -1,10 +1,12 @@
 """Isolating a shell in the 3-D view: it stays as drawn, every other shell becomes a faint ghost it
 shows through and that cannot be picked, and Show all or Esc gives back every pixel. A shell is
-isolated from its details, by a right-click or by a long press."""
+isolated from its details, by a right-click or by a long press. The page's own WebGL and three.js
+(?engine=three) draw the ghosts alike."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -17,9 +19,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const finish=()=>{const out=document.createElement('pre');out.id='isolation-result';out.textContent=JSON.stringify(result);document.body.append(out);};
  try {
-  showGround=showFloor=false;
-  const W=canvas.width,H=canvas.height;
-  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  showGround=showFloor=false;result.engine=engineName;
+  const W=canvas.width,H=canvas.height,context=engineName==='three'?canvas.getContext('webgl2'):gl;
+  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);context.readPixels(0,0,W,H,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const only=shown=>{shown.forEach((on,i)=>{visible[i]=on;});return pixels();};
   const empty=only([false,false]),a=only([true,false]),b=only([false,true]),both=only([true,true]);
   const drawn=(p,i)=>Math.abs(p[i]-empty[i])+Math.abs(p[i+1]-empty[i+1])+Math.abs(p[i+2]-empty[i+2])>60;
@@ -35,7 +37,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.aOnly=[rgb(both,aOnly),rgb(iso,aOnly)];
   result.overlap=[rgb(both,overlap),rgb(a,overlap),rgb(iso,overlap)];
   result.bOnly=[rgb(both,bOnly),rgb(empty,bOnly),rgb(iso,bOnly)];
-  result.picked=[inspector.pick(...client(aOnly))?.key??null,inspector.pick(...client(bOnly))?.key??null,depthPicker.pick(pickView(),...client(bOnly))];
+  result.picked=[inspector.pick(...client(aOnly))?.key??null,inspector.pick(...client(bOnly))?.key??null,pointAt(...client(bOnly))];
   result.banner=document.getElementById('isolation').hidden?null:document.getElementById('isolation').textContent;
   result.ghostEntries=document.querySelectorAll('#legend .entry.ghost').length;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
@@ -56,13 +58,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // A long press on B isolates it.
   press(bx,by,{button:0,buttons:1,pointerType:'touch'});
   setTimeout(()=>{try{result.longPress=[menu.hidden,[...menu.querySelectorAll('button')].map(b=>b.textContent)];release(bx,by,{button:0,pointerType:'touch'});
-   menu.querySelector('button').click();result.longPress.push(isolated&&isolated.index);result.glError=gl.getError();}catch(e){result.error=String(e&&e.stack||e);}finish();},700);
+   menu.querySelector('button').click();result.longPress.push(isolated&&isolated.index);result.glError=context.getError();}catch(e){result.error=String(e&&e.stack||e);}finish();},700);
  }catch(e){result.error=String(e&&e.stack||e);finish();}
 },300));
 """
 
 
-def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path, engine):
     browser = require_browser("isolating a shell")
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -84,8 +87,13 @@ def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path)
         },
     ]
     page = render_scene_html(scene).replace(FIRST_DRAW, CHECKS + FIRST_DRAW)
-    result = browser_result(browser, tmp_path, page, "isolation-result", budget_ms=5000)
+    path = tmp_path / "isolation.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser, tmp_path, page, "isolation-result", budget_ms=5000, path=path, url=url
+    )
     assert "error" not in result and result["found"] is True and result["glError"] == 0, result
+    assert result["engine"] == engine, result
     # A, isolated, is drawn exactly as before.
     before, isolated = result["aOnly"]
     assert np.abs(np.subtract(before, isolated)).max() <= 1, result
@@ -100,7 +108,7 @@ def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path)
     assert (
         0.1 * (shown - background)[2] < (faint - background)[2] < 0.3 * (shown - background)[2]
     ), result
-    # A ghost is never picked, by a click or by the depth picker under the cursor.
+    # A ghost is never picked, by a click or under the cursor.
     assert result["picked"] == ["body:0", None, None], result
     # The banner names the shell as the legend does, by its quantity and level.
     assert result["banner"] == "Isolated: Chargeability ≥ 12.5 mV/VShow all", result

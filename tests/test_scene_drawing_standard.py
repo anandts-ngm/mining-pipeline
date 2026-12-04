@@ -127,7 +127,8 @@ def seen(first, second, kind: str | None = None) -> float:
 
 def test_each_reserved_colour_is_one_meaning_of_its_own():
     """The meaning table in code names each reserved colour once, for one meaning, and the page
-    draws the glow, the relief, the selection line and the holes in exactly those colours."""
+    draws the glow, the relief, the selection mark's rim and line and the holes in exactly those
+    colours."""
 
     reserved = color_ramps.RESERVED_SCENE_COLOURS
     assert len(set(reserved.values())) == len(reserved)
@@ -140,6 +141,7 @@ def test_each_reserved_colour_is_one_meaning_of_its_own():
     drawn("scene_page.ts", "GLOW_RGB", color_ramps.DEPOSIT_GLOW_COLOUR)
     drawn("scene_page.ts", "GROUND_RELIEF", color_ramps.RELIEF_COLOUR)
     drawn("scene_three.ts", "OUTLINE_RGB", color_ramps.SELECTION_ACCENT_COLOUR)
+    drawn("scene_three.ts", "OUTLINE_RIM_RGB", color_ramps.SELECTION_RIM_COLOUR)
     style = drill_style.drillhole_style({})
     for key, colour in (
         ("actual_color", color_ramps.DRILL_TRACE_COLOUR),
@@ -165,16 +167,15 @@ def test_the_selection_mark_reads_on_every_fill_for_every_reader():
             assert max(seen(tone, colour, kind) for tone in tones) >= floor, (name, kind)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The three.js engine outlines a picked feature in one tone, Blueprint's blue 4 "
-    "(#4c90f0), which lies 3.6 CIEDE2000 from the pyritic silicified replacement's blue "
-    "(#6099fd) and 7 to 13 from some shell colours; the standard's two-tone mark is not drawn "
-    "yet (BACKLOG.md, 3-D view).",
-)
-def test_the_outline_the_page_draws_reads_on_every_body():
-    outline = page_constant("scene_three.ts", "OUTLINE_RGB")
-    near = {name: seen(outline, colour) for name, colour in body_colours().items()}
+def test_the_mark_the_page_draws_reads_on_every_body():
+    """The three.js engine marks a picked feature in both tones, so one of them lies 15 CIEDE2000
+    or more from every body's colour: blue 4 alone lies 3.6 from the pyritic silicified
+    replacement's blue (#6099fd) and 7 to 13 from some shell colours."""
+
+    tones = [page_constant("scene_three.ts", name) for name in ("OUTLINE_RIM_RGB", "OUTLINE_RGB")]
+    near = {
+        name: max(seen(tone, colour) for tone in tones) for name, colour in body_colours().items()
+    }
     assert min(near.values()) >= APART, sorted(near.items(), key=lambda item: item[1])[:3]
 
 

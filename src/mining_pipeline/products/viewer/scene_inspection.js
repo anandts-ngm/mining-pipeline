@@ -727,7 +727,7 @@ const SceneInspection = (() => {
     }
     function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
     function install(options) {
-        const { canvas, gl, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state } = options;
+        const { canvas, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state } = options;
         const entries = [null], keys = new Map();
         const add = (key, mesh, shown, details, priority = false) => {
             const entry = { id: entries.length, key, mesh, shown, details, priority };
@@ -774,7 +774,8 @@ const SceneInspection = (() => {
             return pieceEntries.get(key);
         }
         const staticEntries = entries.slice(1), staticKeys = new Map(keys);
-        let overlayMeshes = overlayBufs.slice(), intervalItems = [];
+        // The view revision the ids were last drawn for; -1 has them drawn again at the next pick.
+        let overlayMeshes = overlayBufs.slice(), intervalItems = [], revision = -1;
         function refreshEntries() {
             // Overlay and log geometry have independent lifetimes. Rebuilding their
             // registrations keeps picking IDs compact without discarding the other
@@ -812,158 +813,168 @@ const SceneInspection = (() => {
             intervalItems = items.slice();
             refreshEntries();
         }
-        function shader(type, source) {
-            const item = gl.createShader(type);
-            gl.shaderSource(item, source);
-            gl.compileShader(item);
-            if (!gl.getShaderParameter(item, gl.COMPILE_STATUS))
-                throw Error(gl.getShaderInfoLog(item));
-            return item;
-        }
-        const program = gl.createProgram();
-        // A slice hides geometry from picking as it hides it from view.
-        const tools = typeof SceneTools !== "undefined" ? SceneTools : null;
-        // Drill symbols are picked where the page draws them: a widened trace, a track beside it.
-        const drill = typeof SceneDrillLogs !== "undefined" ? SceneDrillLogs : null;
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, drill
-            ? "attribute vec3 p; attribute vec3 nrm; attribute vec2 uv; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; " + drill.GLSL + " void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);}"
-            : "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; void main(){wp=p-org;gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; varying vec3 wp; " + (drill ? "varying float vf; varying float vh; " : "") + (tools ? tools.CLIP_GLSL + " void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}" : "void main(){gl_FragColor=vec4(id,1.0);}")));
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS))
-            throw Error(gl.getProgramInfoLog(program));
-        const position = gl.getAttribLocation(program, "p"), matrix = gl.getUniformLocation(program, "mvp"), origin = gl.getUniformLocation(program, "org"), exaggeration = gl.getUniformLocation(program, "vex"), identity = gl.getUniformLocation(program, "id");
-        const clipAt = tools ? tools.clipLocations(gl, program) : null;
-        const drillAt = drill ? drill.drillLocations(gl, program) : null, normal = gl.getAttribLocation(program, "nrm"), across = gl.getAttribLocation(program, "uv");
-        const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
-        let size = "", revision = -1;
-        function renderIds() {
-            const view = state();
-            if (!view.mvp)
-                return false;
-            const requested = `${canvas.width}:${canvas.height}`;
-            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-            if (size !== requested) {
-                gl.bindTexture(gl.TEXTURE_2D, texture);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-                gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-                gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, canvas.width, canvas.height);
-                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-                size = requested;
-                revision = -1;
+        // Without an engine that picks for itself (``options.pick``), the features are picked by
+        // their ids drawn with the page's own WebGL (``options.gl``) into a target of its own; with
+        // one, no program or target is made.
+        function idPicker(gl) {
+            function shader(type, source) {
+                const item = gl.createShader(type);
+                gl.shaderSource(item, source);
+                gl.compileShader(item);
+                if (!gl.getShaderParameter(item, gl.COMPILE_STATUS))
+                    throw Error(gl.getShaderInfoLog(item));
+                return item;
             }
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-                return false;
-            }
-            if (revision !== view.revision) {
-                gl.viewport(0, 0, canvas.width, canvas.height);
-                gl.useProgram(program);
-                gl.disable(gl.BLEND);
-                gl.disable(gl.DITHER);
-                gl.enable(gl.DEPTH_TEST);
-                gl.depthMask(true);
-                gl.clearColor(0, 0, 0, 0);
-                gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-                for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++)
-                    gl.disableVertexAttribArray(i);
-                gl.uniformMatrix4fv(matrix, false, view.mvp);
-                gl.uniform3fv(origin, view.gpuLocal ? [0, 0, 0] : scene.origin);
-                gl.uniform1f(exaggeration, view.vexag);
-                if (clipAt)
-                    tools.applyClip(gl, clipAt, view.clip);
-                if (drillAt)
-                    drill.applyView(gl, drillAt, view.drill);
-                // Thin field features remain selectable through translucent model shells and drapes.
-                // Within each group the nearest visible geometry wins; hidden layers never participate.
-                for (const priority of [false, true]) {
-                    if (priority)
-                        gl.clear(gl.DEPTH_BUFFER_BIT);
-                    for (const entry of entries.slice(1)) {
-                        // A shell shown while its geometry is still loading has nothing to pick yet,
-                        // and a ghost (drawn faint while another layer is isolated) is never picked.
-                        if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count || view.ghost?.(entry.key))
-                            continue;
-                        gl.depthFunc(entry.key.startsWith('interval:') || entry.key.startsWith('point:') ? gl.LEQUAL : gl.LESS);
-                        const mesh = entry.mesh, id = entry.id;
-                        gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
-                        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb);
-                        gl.enableVertexAttribArray(position);
-                        gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
-                        const placed = !!(drillAt && mesh.drill && mesh.nb && mesh.uvb && view.drill);
-                        if (drillAt)
-                            drill.applyMesh(gl, drillAt, mesh, placed ? view.drillStyle ?? null : null);
-                        if (placed) {
-                            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nb);
-                            gl.enableVertexAttribArray(normal);
-                            gl.vertexAttribPointer(normal, 3, gl.FLOAT, false, 0, 0);
-                            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.uvb);
-                            gl.enableVertexAttribArray(across);
-                            gl.vertexAttribPointer(across, 2, gl.FLOAT, false, 0, 0);
-                        }
-                        if (mesh.ib) {
-                            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib);
-                            gl.drawElements(mesh.mode ?? gl.TRIANGLES, mesh.count, mesh.type, 0);
-                        }
-                        else
-                            gl.drawArrays(mesh.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, mesh.count);
-                        if (placed) {
-                            gl.disableVertexAttribArray(normal);
-                            gl.disableVertexAttribArray(across);
+            const program = gl.createProgram();
+            // A slice hides geometry from picking as it hides it from view.
+            const tools = typeof SceneTools !== "undefined" ? SceneTools : null;
+            // Drill symbols are picked where the page draws them: a widened trace, a track beside it.
+            const drill = typeof SceneDrillLogs !== "undefined" ? SceneDrillLogs : null;
+            gl.attachShader(program, shader(gl.VERTEX_SHADER, drill
+                ? "attribute vec3 p; attribute vec3 nrm; attribute vec2 uv; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; " + drill.GLSL + " void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);}"
+                : "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; void main(){wp=p-org;gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
+            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; varying vec3 wp; " + (drill ? "varying float vf; varying float vh; " : "") + (tools ? tools.CLIP_GLSL + " void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}" : "void main(){gl_FragColor=vec4(id,1.0);}")));
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+                throw Error(gl.getProgramInfoLog(program));
+            const position = gl.getAttribLocation(program, "p"), matrix = gl.getUniformLocation(program, "mvp"), origin = gl.getUniformLocation(program, "org"), exaggeration = gl.getUniformLocation(program, "vex"), identity = gl.getUniformLocation(program, "id");
+            const clipAt = tools ? tools.clipLocations(gl, program) : null;
+            const drillAt = drill ? drill.drillLocations(gl, program) : null, normal = gl.getAttribLocation(program, "nrm"), across = gl.getAttribLocation(program, "uv");
+            const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
+            let size = "";
+            function renderIds() {
+                const view = state();
+                if (!view.mvp)
+                    return false;
+                const requested = `${canvas.width}:${canvas.height}`;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+                if (size !== requested) {
+                    gl.bindTexture(gl.TEXTURE_2D, texture);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+                    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+                    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, canvas.width, canvas.height);
+                    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+                    size = requested;
+                    revision = -1;
+                }
+                if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                    return false;
+                }
+                if (revision !== view.revision) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.useProgram(program);
+                    gl.disable(gl.BLEND);
+                    gl.disable(gl.DITHER);
+                    gl.enable(gl.DEPTH_TEST);
+                    gl.depthMask(true);
+                    gl.clearColor(0, 0, 0, 0);
+                    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                    for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++)
+                        gl.disableVertexAttribArray(i);
+                    gl.uniformMatrix4fv(matrix, false, view.mvp);
+                    gl.uniform3fv(origin, view.gpuLocal ? [0, 0, 0] : scene.origin);
+                    gl.uniform1f(exaggeration, view.vexag);
+                    if (clipAt)
+                        tools.applyClip(gl, clipAt, view.clip);
+                    if (drillAt)
+                        drill.applyView(gl, drillAt, view.drill);
+                    // Thin field features remain selectable through translucent model shells and drapes.
+                    // Within each group the nearest visible geometry wins; hidden layers never participate.
+                    for (const priority of [false, true]) {
+                        if (priority)
+                            gl.clear(gl.DEPTH_BUFFER_BIT);
+                        for (const entry of entries.slice(1)) {
+                            // A shell shown while its geometry is still loading has nothing to pick yet,
+                            // and a ghost (drawn faint while another layer is isolated) is never picked.
+                            if (entry.priority !== priority || !entry.shown() || !entry.mesh?.count || view.ghost?.(entry.key))
+                                continue;
+                            gl.depthFunc(entry.key.startsWith('interval:') || entry.key.startsWith('point:') ? gl.LEQUAL : gl.LESS);
+                            const mesh = entry.mesh, id = entry.id;
+                            gl.uniform3f(identity, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
+                            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb);
+                            gl.enableVertexAttribArray(position);
+                            gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
+                            const placed = !!(drillAt && mesh.drill && mesh.nb && mesh.uvb && view.drill);
+                            if (drillAt)
+                                drill.applyMesh(gl, drillAt, mesh, placed ? view.drillStyle ?? null : null);
+                            if (placed) {
+                                gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nb);
+                                gl.enableVertexAttribArray(normal);
+                                gl.vertexAttribPointer(normal, 3, gl.FLOAT, false, 0, 0);
+                                gl.bindBuffer(gl.ARRAY_BUFFER, mesh.uvb);
+                                gl.enableVertexAttribArray(across);
+                                gl.vertexAttribPointer(across, 2, gl.FLOAT, false, 0, 0);
+                            }
+                            if (mesh.ib) {
+                                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib);
+                                gl.drawElements(mesh.mode ?? gl.TRIANGLES, mesh.count, mesh.type, 0);
+                            }
+                            else
+                                gl.drawArrays(mesh.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, mesh.count);
+                            if (placed) {
+                                gl.disableVertexAttribArray(normal);
+                                gl.disableVertexAttribArray(across);
+                            }
                         }
                     }
+                    gl.depthFunc(gl.LESS);
+                    revision = view.revision;
                 }
-                gl.depthFunc(gl.LESS);
-                revision = view.revision;
+                return true;
             }
-            return true;
+            return (x, y, accept) => {
+                const rect = canvas.getBoundingClientRect();
+                if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom)
+                    return null;
+                const previous = gl.getParameter(gl.CURRENT_PROGRAM);
+                try {
+                    if (!renderIds())
+                        return null;
+                    const px = Math.floor((x - rect.left) * canvas.width / rect.width), py = canvas.height - 1 - Math.floor((y - rect.top) * canvas.height / rect.height);
+                    const radius = Math.ceil(4 * canvas.width / rect.width), left = Math.max(0, px - radius), bottom = Math.max(0, py - radius);
+                    const width = Math.min(canvas.width - 1, px + radius) - left + 1, height = Math.min(canvas.height - 1, py + radius) - bottom + 1;
+                    const pixels = new Uint8Array(width * height * 4);
+                    gl.readPixels(left, bottom, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                    let best = null, distance = Infinity;
+                    for (let row = 0; row < height; row++)
+                        for (let col = 0; col < width; col++) {
+                            const d = (left + col - px) ** 2 + (bottom + row - py) ** 2;
+                            if (d > radius ** 2)
+                                continue;
+                            const index = 4 * (row * width + col), entry = entries[decodeId(pixels.subarray(index, index + 4))];
+                            if (!entry || (accept && !accept(entry.key)))
+                                continue;
+                            if (!best || (entry.priority && !best.priority) || (entry.priority === best.priority && d < distance)) {
+                                best = entry;
+                                distance = d;
+                            }
+                        }
+                    return best;
+                }
+                finally {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                    gl.useProgram(previous);
+                    gl.enable(gl.DITHER);
+                }
+            };
         }
+        const pickIds = options.pick ? null : idPicker(options.gl);
         // ``accept`` keeps to the features whose key it accepts (a shell, say), so a nearer hole
         // or outline does not win the pick.
         function pick(x, y, accept) {
-            // An engine that picks for itself is asked for the nearest feature that has details.
+            // An engine that picks for itself is asked for the nearest feature that has details,
+            // passing over ghosts as the page's own picking does.
             if (options.pick) {
-                const key = options.pick(x, y, key => keys.has(key) && (!accept || accept(key)));
+                const ghost = state().ghost, key = options.pick(x, y, key => keys.has(key) && !ghost?.(key) && (!accept || accept(key)));
                 return key ? keys.get(key) ?? null : null;
             }
-            const rect = canvas.getBoundingClientRect();
-            if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom)
-                return null;
-            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
-            try {
-                if (!renderIds())
-                    return null;
-                const px = Math.floor((x - rect.left) * canvas.width / rect.width), py = canvas.height - 1 - Math.floor((y - rect.top) * canvas.height / rect.height);
-                const radius = Math.ceil(4 * canvas.width / rect.width), left = Math.max(0, px - radius), bottom = Math.max(0, py - radius);
-                const width = Math.min(canvas.width - 1, px + radius) - left + 1, height = Math.min(canvas.height - 1, py + radius) - bottom + 1;
-                const pixels = new Uint8Array(width * height * 4);
-                gl.readPixels(left, bottom, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-                let best = null, distance = Infinity;
-                for (let row = 0; row < height; row++)
-                    for (let col = 0; col < width; col++) {
-                        const d = (left + col - px) ** 2 + (bottom + row - py) ** 2;
-                        if (d > radius ** 2)
-                            continue;
-                        const index = 4 * (row * width + col), entry = entries[decodeId(pixels.subarray(index, index + 4))];
-                        if (!entry || (accept && !accept(entry.key)))
-                            continue;
-                        if (!best || (entry.priority && !best.priority) || (entry.priority === best.priority && d < distance)) {
-                            best = entry;
-                            distance = d;
-                        }
-                    }
-                return best;
-            }
-            finally {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-                gl.useProgram(previous);
-                gl.enable(gl.DITHER);
-            }
+            return pickIds(x, y, accept);
         }
         const sidebar = options.sidebar || document.getElementById("panel"), overview = document.createElement("section");
         overview.id = "scene-overview";

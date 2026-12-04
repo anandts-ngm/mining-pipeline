@@ -250,7 +250,9 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     // each naming its hole, so the inspector leaves them out as it leaves out the hole.
     // A view with core pXRF tracks opens on them beside bare traces; the log channels wait in
     // their list.
-    function create(data: DrillLogData, scene: SceneDocument, holeMesh: HoleMeshBuilder, gl: WebGLRenderingContext, pointMesh: ((point: Vec3, colour: Colour) => DrillMesh | null) | null=null, style: DrillholeStyle, shown: (hole: number) => boolean=()=>true, ribbonMesh: RibbonMeshBuilder | null=null) {
+    // ``gl`` is the context the builders' buffers are on, which a rebuilt log frees; null where
+    // the builders build none (a page three.js draws).
+    function create(data: DrillLogData, scene: SceneDocument, holeMesh: HoleMeshBuilder, gl: WebGLRenderingContext | null, pointMesh: ((point: Vec3, colour: Colour) => DrillMesh | null) | null=null, style: DrillholeStyle, shown: (hole: number) => boolean=()=>true, ribbonMesh: RibbonMeshBuilder | null=null) {
         const available=(key: string)=>data.tracks.some(t=>t.channel===key)||(data.point_tracks||[]).some(t=>t.channel===key);
         const scales=data.element_scales||null,elementTracks=data.element_tracks||[];
         // The legend's drilled holes, each campaign in its colour: the current drilling's, and the
@@ -262,7 +264,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const maximum=scales?.maximum_tracks||4;
         let active: string=data.channels.find(c=>c.key===scene.drill_log_channel&&available(c.key))?.key || (order.length?'':data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || ''), meshes: (DrillMesh|null)[]=[], picks: DrillPick[]=[];
         let ticked: string[]=scales?scales.opening.filter(element=>order.includes(element)):[],trackMeshes: (DrillMesh|null)[]=[],trackPicks: DrillPick[]=[];
-        const dispose=(mesh: DrawableMesh|null)=>{if(mesh)for(const k of ['vb','nb','ib','uvb'] as const)if(mesh[k])gl.deleteBuffer(mesh[k]!);};
+        const dispose=(mesh: DrawableMesh|null)=>{if(mesh&&gl)for(const k of ['vb','nb','ib','uvb'] as const)if(mesh[k])gl.deleteBuffer(mesh[k]!);};
         function select(key: string) {
             meshes.forEach(dispose);picks.forEach(p=>dispose(p.mesh));meshes=[];picks=[];active=key;
             const channel=data.channels.find(c=>c.key===key);if(!channel)return;
