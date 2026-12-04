@@ -1454,16 +1454,11 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
         percentile = float(row.get("percentile") or 0.0)
         tightest[quantity] = max(tightest.get(quantity, percentile), percentile)
     result = []
-    absolute_rank: dict[str, int] = {}
     for index, row in enumerate(rows):
         quantity = str(row.get("quantity"))
         level_kind = str(row.get("level_kind") or "percentile")
         percentile = row.get("percentile")
-        rank = 0
-        if level_kind == "absolute":
-            rank = absolute_rank.get(quantity, 0)
-            absolute_rank[quantity] = rank + 1
-        colour = shell_colour(quantity, percentile, index, level_kind=level_kind, rank=rank)
+        colour = shell_colour(quantity, row.get("level"), row.get("unit"), index)
         rgb = ",".join(str(round(channel * 255)) for channel in colour)
         dark = ",".join(str(round(channel * 128)) for channel in colour)
         core = level_kind == "percentile" and float(percentile or 0.0) >= tightest.get(

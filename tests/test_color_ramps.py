@@ -179,7 +179,7 @@ def test_a_colour_record_of_an_earlier_standard_is_refused():
         color_ramps.quantity_style("first_vertical_derivative", unit="nT/m"), [-1.0, 2.0]
     )
     record = scale.as_dict()
-    assert record["version"] == color_ramps.STYLE_VERSION == "5.0.0"
+    assert record["version"] == color_ramps.STYLE_VERSION == "6.0.0"
     assert record["palette_name"] == "RdBu_r"
     assert record["palette_reference"] == color_ramps.COLORBREWER_REFERENCE
     assert "cmcrameri-" in record["palette_version"]
@@ -377,7 +377,9 @@ def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_
     for name, colours in palettes.items():
         assert _nearest(sage, colours) > 14.0, name
     assert _nearest(sage, [hex_rgb(color_ramps.DRILL_TRACE_COLOUR)]) > 55
-    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()]) > 17
+    # 15.3 from the polymetallic vein's sea green: no green of the deposit colours' band lies 17
+    # from the sage while keeping the band's other distances.
+    assert _nearest(sage, [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()]) > 15
     assert _nearest(sage, [hex_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)]) > 20
     assert _nearest(sage, [hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR)]) > 25
     assert _nearest(sage, [hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)]) > 25
@@ -395,7 +397,7 @@ def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_
 
 
 def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
-    assert color_ramps.deposit_colour("porphyry_cu_mo") == "#f38400"
+    assert color_ramps.deposit_colour("porphyry_cu_mo") == "#f58d58"
     assert color_ramps.deposit_colour("porphyry_cu_mo", barren=True) == (
         color_ramps.DEPOSIT_BARREN_COLOUR
     )
@@ -404,36 +406,127 @@ def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
         color_ramps.deposit_colour("unknown_model")
 
 
-def test_gold_is_a_pale_yellow_apart_from_the_white_glow_and_the_ip_yellows():
-    """Intrusion-related gold is a light pale yellow (the owner, 30 November 2026) 24.3 or more
-    from every other deposit colour (15.9 from greisen's sand until greisen became a lavender on 3
-    December 2026) and 18.1 from the white glow its body glows in; the
-    epithermal's mustard keeps 15 from every model colour and 18 from the chargeability shells'
-    yellows, the IP sections' anomalous yellows; every pair of model colours is 15 or more apart;
-    and the yellows lie where the colour comments say."""
+#: Each deposit model's hue window in OKLCH degrees, as the colour comment gives it: the
+#: commodity's colour where a convention gives one (Jmol's gold, copper, iron and molybdenum),
+#: judgement elsewhere.
+DEPOSIT_HUE_WINDOWS = {
+    "intrusion_related_gold": (78, 100),
+    "epithermal_ag_au": (100, 125),
+    "porphyry_cu_mo": (45, 70),
+    "fe_zn_skarn": (25, 48),
+    "buried_intrusion": (340, 375),
+    "cu_zn_vms": (310, 345),
+    "greisen": (275, 315),
+    "pyritic_silicified_replacement": (235, 280),
+    "porphyry_mo": (195, 240),
+    "polymetallic_vein": (165, 200),
+    "cu_au_skarn": (135, 168),
+}
+
+
+def test_the_deposit_colours_are_one_family_each_in_its_commoditys_hue():
+    """Every deposit-model colour lies in one band of OKLab lightness (0.62 to 0.80) and OKLCH
+    chroma (0.12 to 0.16), so none is grey, pastel or dark beside another (the owner's request of
+    4 December 2026 for colours in harmony, bold and clear), each in its commodity's hue window;
+    the gold is the lightest of the warm colours, the epithermal's electrum darker than it and
+    the Fe-Zn skarn's iron red darker than the porphyry's copper."""
+
+    assert set(color_ramps.DEPOSIT_MODEL_COLOURS) == set(DEPOSIT_HUE_WINDOWS)
+    lightness = {}
+    for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items():
+        light, chroma, hue = color_ramps.oklch(colour)
+        lightness[model] = light
+        assert 0.615 <= light <= 0.805 and 0.115 <= chroma <= 0.165, model
+        low, high = DEPOSIT_HUE_WINDOWS[model]
+        assert low - 0.5 <= (hue if hue >= low - 1 else hue + 360) <= high + 0.5, (model, hue)
+    assert lightness["intrusion_related_gold"] >= 0.76
+    assert lightness["epithermal_ag_au"] < lightness["intrusion_related_gold"] - 0.1
+    assert lightness["fe_zn_skarn"] < lightness["porphyry_cu_mo"] - 0.1
+
+
+def test_the_deposit_colours_stay_apart_for_every_reader_and_from_what_they_are_drawn_beside():
+    """The model colours lie 18 CIEDE2000 or more apart, 7.9 or more for protan and deutan
+    readers and 6 for tritan readers (Machado, Oliveira and Fernandes 2009); and they keep clear
+    of what a body is drawn beside: the white glow, the coincidence blue, the holes and trenches,
+    the relief grey and the backdrop. The barren grey, which only the maps draw beside them, lies
+    24.5 or more from each (24.8 from the VMS's magenta: a search holding it to 25 cost the
+    colour-blind readers 0.8 of their nearest pair)."""
 
     from itertools import combinations
 
-    from mining_pipeline.products.scene_compose import SHELL_POSITIONS
+    from mining_pipeline.products import map_sheets
+    from tests.helpers.colour_vision import ciede2000, simulated
 
     hex_rgb = color_ramps.hex_to_rgb
-    models = {key: hex_rgb(value) for key, value in color_ramps.DEPOSIT_MODEL_COLOURS.items()}
-    gold, epithermal = models["intrusion_related_gold"], models["epithermal_ag_au"]
-    pairs = [_nearest(a, [b]) for a, b in combinations(models.values(), 2)]
-    assert min(pairs) >= 15.0
-    others = [colour for key, colour in models.items() if key != "intrusion_related_gold"]
-    assert _nearest(gold, others) == pytest.approx(24.3, abs=0.06)
-    assert _nearest(gold, [hex_rgb(color_ramps.DEPOSIT_GLOW_COLOUR)]) == pytest.approx(
-        18.1, abs=0.06
+    models = [hex_rgb(value) for value in color_ramps.DEPOSIT_MODEL_COLOURS.values()]
+    pairs = list(combinations(models, 2))
+    assert min(ciede2000(a, b) for a, b in pairs) >= 18.0
+    for kind, least in (("protan", 7.9), ("deutan", 7.9), ("tritan", 6.0)):
+        seen = min(ciede2000(simulated(a, kind), simulated(b, kind)) for a, b in pairs)
+        assert seen >= least, (kind, seen)
+    beside = {
+        color_ramps.DEPOSIT_GLOW_COLOUR: 28.0,
+        color_ramps.COINCIDENCE_COLOUR: 15.0,
+        color_ramps.DRILL_TRACE_COLOUR: 15.0,
+        color_ramps.HISTORICAL_HOLE_COLOUR: 15.0,
+        color_ramps.PROPOSED_HOLE_COLOUR: 17.5,
+        color_ramps.TRENCH_COLOUR: 15.0,
+        color_ramps.PROPOSED_TRENCH_COLOUR: 30.0,
+        color_ramps.DEPOSIT_BARREN_COLOUR: 24.5,
+        map_sheets.BOUNDARY_COLOUR: 17.0,
+        "#8f8a80": 22.0,  # the relief grey the page lights the terrain in
+        "#4a5868": 29.0,  # the top of the page's backdrop
+    }
+    for colour, least in beside.items():
+        nearest = min(ciede2000(hex_rgb(colour), model) for model in models)
+        assert nearest >= least, (colour, nearest)
+
+
+def test_a_shell_takes_its_levels_colour_on_its_quantitys_fixed_scale():
+    """A shell's level is placed on its quantity's fixed logarithmic scale: susceptibility and
+    magnetisation amplitude on 10^-5 to 10^-1 SI, chargeability on 1 to 100 mV/V, resistivity on
+    1 to 100,000 ohm m, and a conductor by the resistivity it is (1000 over its mS/m, or 1 over
+    its S/m); a level beyond either end takes that end's colour, and a level in a unit the scale
+    does not know, or no level, is refused."""
+
+    position = color_ramps.shell_scale_position
+    assert position("susceptibility", 0.01, "SI") == pytest.approx(0.75)
+    assert position("mvi_amplitude", 1e-3) == pytest.approx(0.5)
+    assert position("chargeability", 10.0, "mV/V") == pytest.approx(0.5)
+    assert position("resistivity", 1000.0, "ohm m") == pytest.approx(0.6)
+    assert position("conductivity", 1.0, "mS/m") == position("resistivity", 1000.0, "ohm m")
+    assert position("conductivity", 0.001, "S/m") == position("conductivity", 1.0)
+    assert position("susceptibility", 0.5, "SI") == 1.0
+    assert position("chargeability", 0.0, "mV/V") == 0.0
+    assert position("conductivity", 0.0, "mS/m") == 1.0
+    assert color_ramps.shell_scale_colour("chargeability", 100.0) == color_ramps.sample(
+        "chargeability", 1.0
     )
-    lightness, a, b = _lab([gold])[0]
-    assert lightness > 85 and 80 < np.degrees(np.arctan2(b, a)) < 103
-    pair, levels = SHELL_POSITIONS["chargeability"]
-    yellows = [color_ramps.sample("chargeability", p) for p in {*pair, *levels}]
-    assert [
-        matplotlib.colors.to_hex(color_ramps.sample("chargeability", p))
-        for p in sorted({*pair, *levels})
-    ] == ["#fdc727", "#f8e025", "#f0f921"]
-    assert _nearest(epithermal, yellows) == pytest.approx(18.0, abs=0.06)
-    assert _nearest(gold, yellows) == pytest.approx(16.3, abs=0.06)
-    assert _nearest(epithermal, [c for k, c in models.items() if k != "epithermal_ag_au"]) > 15.0
+    with pytest.raises(ValueError, match="mV/V"):
+        position("chargeability", 10.0, "%")
+    with pytest.raises(ValueError, match="finite level"):
+        position("susceptibility", None)
+    with pytest.raises(ValueError, match="no shell scale"):
+        position("deposit_body", 0.01, "SI")
+    for name, scale in color_ramps.SHELL_SCALES.items():
+        assert scale.palette == color_ramps.palette_of(name) and scale.basis
+
+
+def test_a_solid_keeps_its_hue_in_the_band_the_deposit_bodies_share():
+    """``solid_colour`` keeps a colour's hue and brings its lightness and chroma into the band:
+    the ramps' darkest ends lighten, their most saturated colours calm, and a colour already in
+    the band barely moves; OKLCH reads and writes sRGB both ways."""
+
+    for colour in ("#d92121", "#0d0887", "#fdcb26", "#f58d58"):
+        rgb = color_ramps.hex_to_rgb(colour)
+        light, chroma, hue = color_ramps.oklch(color_ramps.from_oklch(*color_ramps.oklch(rgb)))
+        assert (light, chroma, hue) == pytest.approx(color_ramps.oklch(rgb), abs=1e-4)
+        solid = color_ramps.oklch(color_ramps.solid_colour(rgb))
+        assert 0.56 - 1e-6 <= solid[0] <= 0.86 + 1e-6 and solid[1] <= 0.16 + 1e-6
+        assert abs((solid[2] - hue + 180) % 360 - 180) < 1.0
+    deep = color_ramps.oklch(color_ramps.solid_colour(color_ramps.hex_to_rgb("#0d0887")))
+    assert deep[0] == pytest.approx(0.56, abs=1e-3)
+    banded = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    from tests.helpers.colour_vision import ciede2000
+
+    assert ciede2000(banded, color_ramps.solid_colour(banded)) < 2.0

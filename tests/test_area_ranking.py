@@ -17,6 +17,7 @@ from shapely.geometry import box
 from mining_pipeline.core.interpretation import area_ranking as ranking
 from mining_pipeline.core.qaqc import Decision
 from tests.helpers import deposit_runs
+from tests.helpers.colour_vision import MACHADO
 from tests.test_deposit_value import economics_document
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,19 +227,7 @@ def test_an_area_rests_on_its_priors_below_the_standards_share_of_its_ceiling():
     assert not ranking.rests_on_prior(0.1 * ceiling, ceiling, share)
 
 
-#: Machado, Oliveira and Fernandes (2009, IEEE TVCG 15(6)) at full severity, on linear RGB.
-_COLOUR_BLIND = {
-    "protan": [
-        [0.152286, 1.052583, -0.204868],
-        [0.114503, 0.786281, 0.099216],
-        [-0.003882, -0.048116, 1.051998],
-    ],
-    "deutan": [
-        [0.367322, 0.860646, -0.227968],
-        [0.280085, 0.672501, 0.047413],
-        [-0.011820, 0.042940, 0.968881],
-    ],
-}
+_COLOUR_BLIND = {kind: MACHADO[kind] for kind in ("protan", "deutan")}
 
 
 def _seen(colour: str, kind: str) -> np.ndarray:

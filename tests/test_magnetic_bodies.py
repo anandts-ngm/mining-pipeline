@@ -708,36 +708,34 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     assert 'id="action-bar"' in html and 'id="dock-close"' in html and "Close the panel" in html
 
 
-def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
-    """A shell is drawn on its palette in the shared standard, and the four shells of two
-    magnetic quantities at two levels remain four colours."""
+def test_shells_take_their_values_colour_and_stay_apart_by_level():
+    """A shell is drawn in the colour its level has on its quantity's fixed scale, brought into
+    the band the solids share: two levels are two colours, one level is one colour whichever
+    quantity on the scale it bounds, and a quantity without a scale takes a categorical
+    colour."""
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_compose import SHELL_POSITIONS, shell_colour
+    from mining_pipeline.products.scene_compose import shell_colour
 
     surfaces = [
-        ("mvi_amplitude", 90.0),
-        ("mvi_amplitude", 97.0),
-        ("susceptibility", 90.0),
-        ("susceptibility", 97.0),
+        ("mvi_amplitude", 0.01),
+        ("mvi_amplitude", 0.05),
+        ("susceptibility", 0.01),
+        ("susceptibility", 0.05),
     ]
-    colours = [shell_colour(q, p, i) for i, (q, p) in enumerate(surfaces)]
-    assert len(set(colours)) == 4
-    # Magnetic shells are samples of the magnetic field maps' palette, at its anomaly end; the
-    # two quantities' sections still share susceptibility's own palette.
-    assert colours[3] == color_ramps.sample(
-        color_ramps.palette_of("reduced_to_pole"), SHELL_POSITIONS["susceptibility"][0][1]
+    colours = [shell_colour(q, level, "SI", i) for i, (q, level) in enumerate(surfaces)]
+    assert colours[0] == colours[2] and colours[1] == colours[3] and colours[0] != colours[1]
+    assert colours[3] == color_ramps.solid_colour(
+        color_ramps.shell_scale_colour("susceptibility", 0.05, "SI")
     )
-    assert color_ramps.palette_of("mvi_amplitude") == color_ramps.palette_of("susceptibility")
-    assert shell_colour("chargeability", 97.0) == color_ramps.sample(
-        color_ramps.palette_of("chargeability"), SHELL_POSITIONS["chargeability"][0][1]
+    assert shell_colour("chargeability", 60.0, "mV/V") == color_ramps.solid_colour(
+        color_ramps.sample("chargeability", color_ramps.shell_scale_position("chargeability", 60))
     )
-    # Absolute cutoffs climb the palette; an unknown quantity takes a categorical colour.
-    assert shell_colour("mvi_amplitude", None, level_kind="absolute", rank=1) != shell_colour(
-        "mvi_amplitude", 97.0
-    )
-    categorical = {color_ramps.hex_to_rgb(c) for c in color_ramps.categorical_colours(10)}
-    assert shell_colour("something_else", 97.0, 1) in categorical
+    categorical = {
+        color_ramps.solid_colour(color_ramps.hex_to_rgb(c))
+        for c in color_ramps.categorical_colours(10)
+    }
+    assert shell_colour("something_else", 97.0, None, 1) in categorical
 
 
 def test_open_parts_get_a_voxel_counted_volume_from_the_grid():

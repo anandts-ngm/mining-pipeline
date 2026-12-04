@@ -73,9 +73,6 @@ __all__ = [
 #: The two IP packages, by the ``package`` their index names: the 2.5-D sections of the lines,
 #: and the joint 3-D models of some of them, which the licence project files beside each other.
 SECTIONS, VOLUMES = "ip", "ip-3d"
-#: The colour each class of chargeable ground is outlined in, where the 3-D view draws its
-#: shells on the chargeability's palette (``scene_compose.SHELL_POSITIONS``).
-CLASS_POSITIONS = {CHARGEABLE_CONDUCTIVE: 0.18, CHARGEABLE_RESISTIVE: 0.56}
 #: The opacity of the white mask the project offers over a depth slice's cells beyond the model's
 #: depth of investigation. The mask is hidden when the project opens, so every slice is seen in
 #: full colour as the depth sheets draw it, and can be turned on to grey those cells out.
@@ -565,8 +562,8 @@ def _class_style(shells) -> str:
     """Each class's shell outlines in the colour the 3-D view draws its shells in."""
 
     from mining_pipeline.products.qgis_project import categorized_qml, polygon_outline
+    from mining_pipeline.products.scene_compose import shell_colour
 
-    palette = color_ramps.palette_of("chargeability")
     return categorized_qml(
         "quantity",
         [
@@ -574,12 +571,11 @@ def _class_style(shells) -> str:
                 quantity,
                 quantity.replace("_", ", ", 1).capitalize(),
                 polygon_outline(
-                    ",".join(str(round(v * 255)) for v in color_ramps.sample(palette, position))
-                    + ",255",
+                    ",".join(str(round(v * 255)) for v in shell_colour(quantity)) + ",255",
                     0.6,
                 ),
             )
-            for quantity, position in CLASS_POSITIONS.items()
+            for quantity in (CHARGEABLE_CONDUCTIVE, CHARGEABLE_RESISTIVE)
         ],
         geometry_type=2,
     )
