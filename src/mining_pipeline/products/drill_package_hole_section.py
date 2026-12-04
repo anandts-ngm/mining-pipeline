@@ -1,9 +1,10 @@
 """The page of a hole's section in a drill design package: panels a. (chargeability) and b.
-(resistivity) side by side with c. (susceptibility) below a. and the key below b., all at one true
-scale in the figure area of the packages' page frame (``package_frame``,
-``drill_package_sections.SECTION_PANELS`` and ``SECTION_KEY``), and beside them in the column the
-hole's own text (its collar and path, its predicted target interval and toe spread, what it should
-cut), the notes on what the panels draw, and the drilled composites' colour bars."""
+(resistivity) side by side with c. (susceptibility) below a., all at one true scale across the
+page's whole width (``package_frame.SECTION_AREA``, ``drill_package_sections.SECTION_PANELS``),
+and below b. (``SECTION_KEY``) the hole's own text (its collar and path, its predicted target
+interval and toe spread, what it should cut) beside the key, the page's scale and which IP
+lines it draws. What every hole section draws is said once on the package's notes page ahead
+of the sections (:func:`hole_notes`, ``drill_package_long.notes_figure``)."""
 
 from __future__ import annotations
 
@@ -30,15 +31,17 @@ from mining_pipeline.products.drill_package_sections import (
     _drilled_key,
     annotate_intervals,
     annotate_value,
-    colour_caption,
-    composite_block,
     design_colour,
     doi_caption,
     draw_panel,
     ip_note,
     no_model_key,
 )
-from mining_pipeline.products.ip_section_display import CONTOUR_DASHES, DOI_LINE
+from mining_pipeline.products.ip_section_display import (
+    CONTOUR_DASHES,
+    DOI_LINE,
+    scale_denominator,
+)
 
 
 def section_text(d: dict, width: int = 66) -> list[str]:
@@ -170,31 +173,33 @@ def section_key(D: PackageDrawing, d: dict, *, based: bool = False, hatched: boo
 MONO_EM = 0.602
 
 
-def section_notes(D: PackageDrawing, sec: Section, ip: str) -> str:
-    """What a hole section's page says of what it draws beside its key and its colours: the
-    deviation envelope and the marks along the hole, which IP the panels draw (``ip``) and how
-    they show the depth of investigation."""
+def hole_notes(D: PackageDrawing) -> str:
+    """What every hole section draws, for the notes page ahead of the sections: the plane, the
+    deviation envelope and the marks along the hole, where the IP is drawn and how the panels
+    show the depth of investigation. Each page gives its own scale and the IP lines it draws."""
 
     S = D.scene
     search = S.spec["designs"]["search"]
-    shown = f" The IP of panels a. and b.: {ip}; IP within the electrode spread." if ip else ""
     depth = doi_caption(D)
     return (
-        f"Grey band = drilling deviation envelope (p5-p95 of "
-        f"{int(search.get('deviation_draws', 64))} paths: "
+        "Each hole's section is the vertical plane along its azimuth from behind its collar past "
+        "its end, its three panels at one true scale with no vertical exaggeration, each as far "
+        "along and as deep as the panel reaches at that scale. Grey band = drilling deviation "
+        f"envelope (p5-p95 of {int(search.get('deviation_draws', 64))} paths: "
         f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, "
         f"{search.get('sd_dip_deg_per_100m', 1.0)} deg/100 m dip, "
         f"{search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; "
         f"black bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume"
-        f"{S.at}.{shown} {depth[0].upper()}{depth[1:]}."
+        f"{S.at}. Panels a. and b. draw the IP within each line's electrode spread. "
+        f"{depth[0].upper()}{depth[1:]}."
     )
 
 
 def section_figure(D: PackageDrawing, d: dict, sec: Section):
     """A hole's section page in the packages' page frame (``package_frame``): panels a.
-    (chargeability) and b. (resistivity) side by side, c. (susceptibility) below a. and the key
-    and colours below b., all in the figure area at one true scale (``SECTION_PANELS``); the
-    hole's text, the notes and the drilled composites' colour bars in the column."""
+    (chargeability) and b. (resistivity) side by side and c. (susceptibility) below a., all at
+    one true scale across the page's whole width (``SECTION_PANELS``), and below b. the hole's
+    text beside the key, the page's scale and the IP lines its panels draw."""
 
     S = D.scene
     fig = plt.figure(figsize=A4L)
@@ -253,24 +258,24 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     key = section_key(
         D, d, based=any(based for based, _ in past), hatched=any(hatched for _, hatched in past)
     )
-    frame.stack(
-        fig, SECTION_KEY,
-        [
-            frame.legend_block(key, 6.0, title="Key", frameon=False),
-            frame.text_block(colour_caption(D), 5.6),
-        ],
-    )  # fmt: skip
-    across = frame.COLUMN[2] * A4L[0] * 72.0
+    scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
+    page = (
+        f"Scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, elevations "
+        f"{S.vertical_datum}." + (f" IP of a. and b.: {titles['note']}." if titles["note"] else "")
+    )
+    # The slot below b. holds the hole's text on its left and the key on its right.
+    left, bottom, width, height = SECTION_KEY
+    half = (width - frame.x_room(0.15)) / 2
+    across = half * A4L[0] * 72.0
 
     def text(size: float) -> str:
         return "\n".join(section_text(d, int(across / (size * MONO_EM * frame.HINTING_MARGIN))))
 
-    column = [
-        frame.text_block(text, 5.6, family="DejaVu Sans Mono"),
-        frame.text_block(section_notes(D, sec, titles["note"]), 5.8),
-    ]
-    bars = composite_block(D)
-    if bars is not None:
-        column.append(bars)
-    frame.stack(fig, frame.COLUMN, column)
+    frame.stack(
+        fig, (left, bottom, half, height), [frame.text_block(text, 5.6, family="DejaVu Sans Mono")]
+    )
+    frame.stack(
+        fig, (left + width - half, bottom, half, height),
+        [frame.legend_block(key, 6.0, title="Key", frameon=False), frame.text_block(page, 5.8)],
+    )  # fmt: skip
     return fig

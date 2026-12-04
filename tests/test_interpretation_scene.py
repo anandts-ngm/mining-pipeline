@@ -471,7 +471,7 @@ def test_the_flown_residual_field_is_drawn_before_a_walking_grid(tmp_path):
     import rasterio
     from rasterio.transform import from_origin
 
-    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+    from mining_pipeline.products.scene_magnetic_drapes import magnetic_field_drapes
 
     for name, value in (
         ("XV_Phase11_Ground_Magnetic_residual_tmi_v01.tif", -50.0),
@@ -506,7 +506,7 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     from rasterio.transform import from_origin
 
     from mining_pipeline.products import color_ramps, magnetic_grids
-    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+    from mining_pipeline.products.scene_magnetic_drapes import magnetic_field_drapes
 
     rng = np.random.default_rng(3)
     grids = {}
@@ -620,7 +620,7 @@ def test_a_ground_image_keeps_every_cell_of_its_grid_on_the_page_and_in_its_asse
 
     from mining_pipeline.core.datasets import scene_transport
     from mining_pipeline.products import scene_assets, scene_compose
-    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+    from mining_pipeline.products.scene_magnetic_drapes import magnetic_field_drapes
 
     write = scene_assets.write_scene_document
     monkeypatch.setattr(
@@ -704,7 +704,7 @@ def test_a_merged_field_leaves_its_inferred_cells_blank_as_its_sheets_do(tmp_pat
     is refused. A merged field is grouped by what it merges."""
 
     from mining_pipeline.products import magnetic_grids
-    from mining_pipeline.products.licence_scene import magnetic_field_drapes
+    from mining_pipeline.products.scene_magnetic_drapes import magnetic_field_drapes
 
     rng = np.random.default_rng(5)
     grid = rng.normal(0.0, 30.0, (20, 20))
@@ -754,7 +754,8 @@ def test_a_geophysical_grid_is_listed_under_the_one_area_its_cells_cover(tmp_pat
     from rasterio.transform import from_origin
     from shapely.geometry import box
 
-    from mining_pipeline.products.licence_scene import covered_area, magnetic_field_drapes
+    from mining_pipeline.products.licence_scene import covered_area
+    from mining_pipeline.products.scene_magnetic_drapes import magnetic_field_drapes
 
     areas = [
         ("West", box(WEST, SOUTH, WEST + 100, SOUTH + 100)),

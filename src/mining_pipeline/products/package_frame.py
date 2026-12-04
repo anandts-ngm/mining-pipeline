@@ -2,10 +2,15 @@
 of margins and a heading across its top, and on a figure page the figure on the left and what
 explains it on the right.
 
-A figure page (a plan, a structure map, a long section, a hole's section, the drilled holes'
-logs) draws its figure in the figure area, which is as wide on every such page, and its key,
-notes and text in the column beside it, so the figures of one kind are as wide from page to page
-and no key lies under a figure. The column is :data:`COLUMN`, the figure area :data:`FIGURE`.
+A figure page (a plan, a structure map, the drilled holes' logs) draws its figure in the figure
+area, which is as wide on every such page, and its key, notes and text in the column beside it,
+so the figures of one kind are as wide from page to page and no key lies under a figure. The
+column is :data:`COLUMN`, the figure area :data:`FIGURE`.
+
+A true-scale section page (a long section, a hole's section) has no column: its panels take the
+page's whole width (:data:`SECTION_AREA`), so they are drawn at the largest scale the page
+allows, and what they share with the package's other sections is said once, on a notes page
+ahead of them. Its key lies in a row under its panels (:func:`key_row`) or in a slot of its own.
 
 Room is kept beside each panel for what is drawn round it (its axes' tick labels and names, its
 colour bar, its title), as :data:`Y_AXIS_IN`, :data:`X_AXIS_IN`, :data:`BAR_IN` and
@@ -33,9 +38,11 @@ __all__ = [
     "FIGURE",
     "FIGURE_RIGHT",
     "HINTING_MARGIN",
+    "KEY_ROW_IN",
     "LEFT",
     "PAGE",
     "RIGHT",
+    "SECTION_AREA",
     "TITLE_SIZE",
     "TICK_IN",
     "TOP",
@@ -46,6 +53,7 @@ __all__ = [
     "fit_text",
     "fit_title",
     "heading",
+    "key_row",
     "legend_block",
     "stack",
     "text_block",
@@ -74,6 +82,11 @@ CONTENT_TOP = TOP - HEADING_LINES * HEADING_SIZE * LINE_SPACING / 72 / PAGE[1] -
 #: figure area holds the figure with its axes' labels and colour bars.
 FIGURE = (LEFT, BOTTOM, FIGURE_RIGHT - LEFT, CONTENT_TOP - BOTTOM)
 COLUMN = (COLUMN_LEFT, BOTTOM, RIGHT - COLUMN_LEFT, CONTENT_TOP - BOTTOM)
+#: A true-scale section page's area, the whole width between the margins.
+SECTION_AREA = (LEFT, BOTTOM, RIGHT - LEFT, CONTENT_TOP - BOTTOM)
+#: The room a key row under a section's panels takes (:func:`key_row`): three rows of entries
+#: at 6 pt with the space above them; a key needing more is set in smaller type.
+KEY_ROW_IN = 0.42
 
 # The room kept round a panel, in inches, measured on the type the packages draw them in: the
 # elevation or northing tick labels (5.6-5.8 pt, up to seven digits) and the axis name (6.2 pt)
@@ -288,6 +301,34 @@ def legend_block(handles: list, size: float, **kwargs) -> Block:
             handles=handles, loc="upper left", bbox_to_anchor=(left, top),
             bbox_transform=fig.transFigure, borderaxespad=0.0, fontsize=value,
             title_fontsize=value * 1.1, alignment="left", **kwargs,
+        )  # fmt: skip
+        return [legend]
+
+    return draw
+
+
+def key_row(handles: list, size: float) -> Block:
+    """A key across a section page under its panels: its entries in as many columns as the
+    widest of them leaves room for, filled down each column, each label wrapped to its
+    column."""
+
+    labels = [handle.get_label() for handle in handles]
+
+    def draw(fig, left, top, width, share):
+        if not handles:
+            return []
+        value = size * share
+        # A column's symbol, the space after it and the space before the next column, and the
+        # legend's own border, in ems (matplotlib's defaults).
+        entry, border = (2.0 + 0.8 + 2.0) * value / 72.0, 0.8 * value / 72.0
+        room = width * PAGE[0] - border
+        widest = max(text_width_in(label, value) for label in labels) + entry
+        columns = max(1, min(len(labels), int(room // widest)))
+        for handle, label in zip(handles, labels, strict=True):
+            handle.set_label(wrap(label, room / columns - entry, value))
+        legend = fig.legend(
+            handles=handles, loc="upper left", bbox_to_anchor=(left, top), ncol=columns,
+            bbox_transform=fig.transFigure, borderaxespad=0.0, fontsize=value, frameon=False,
         )  # fmt: skip
         return [legend]
 

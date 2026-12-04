@@ -67,8 +67,8 @@ KIND = "line sheets"
 MINIMUM_STRETCH_CELLS = 10
 QUALIFICATION = (
     "Presentation of finished runs along each DC/IP line: the sections are the runs' own models "
-    "(the 2.5-D model and the 3-D magnetic models interpolated linearly between their cell "
-    "centres for display, resistivity in log10, so the values drawn are the models' cells') with "
+    "(the 2.5-D model and the 3-D magnetic models interpolated between their cell centres "
+    "for display, bilinearly and trilinearly, resistivity in log10, so the values drawn are the models' cells') with "
     "their own depths of investigation and thresholds; the soil results, magnetic grids, maps, "
     "drill traces and deposit-hypothesis bodies are those of their runs and files, placed at "
     "their chainage along the line."
@@ -319,8 +319,8 @@ def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
 
 
 def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
-    """The 3-D magnetic models on the section below the line's ground, drawn interpolated between
-    the centres of the cells the section cuts, each model's among its own
+    """The 3-D magnetic models on the section below the line's ground, drawn interpolated in three
+    dimensions between the centres of the models' cells around it, each model's among its own
     (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the ground,
     with their DOI line from each cell's own model and level and their colour stretch over the
     cells, and the labels of the models drawn."""
@@ -345,10 +345,8 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     held = found["model"] >= 0
     shown = np.full(len(points), np.nan)
     shown[held] = section_interpolation.cut_cells(
-        s.x[columns[below]][held], s.z[rows[below]][held], points[held, :2],
-        found["model"][held], found["cell"][held], found["centre"][held],
-        {"value": found["value"][held]}, step=DISPLAY_STEP_M,
-    )["value"]  # fmt: skip
+        points[held], found["model"][held], found["cell"][held], found["around"], ("value",)
+    )["value"]
     drawn = np.full(below.shape, np.nan)
     drawn[below] = shown
     # A model's air cells hold no value, so a column's uppermost cell is the uppermost that
@@ -689,12 +687,12 @@ def methods(c: _Context) -> list[str]:
         "line fills the panels' width, or narrower where the window needs more height than the "
         "panels have. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
         "beside the line's 2.5-D model in the IP 3-D package.",
-        "Sections: on a 2.5 m grid, interpolated linearly for display between the centres of the "
-        "2.5-D model's cells in the line's station and elevation (resistivity in log10), and "
-        "between the centres of the magnetic models' cells the vertical plane through the "
-        "stations cuts (the finest model where they overlap, each among its own cells), so every "
-        "value, peak and low drawn is a cell's; the half-cell beyond the outermost centres takes "
-        "its containing cell's value, each column's uppermost cell is drawn up to the ground "
+        "Sections: on a 2.5 m grid, interpolated for display between the centres of the 2.5-D "
+        "model's cells in the line's station and elevation, bilinearly among cells of one size "
+        "(resistivity in log10), and between the centres of the magnetic models' cells in three "
+        "dimensions, trilinearly (the finest model where they overlap, each among its own "
+        "cells), so every value, peak and low drawn is a cell's and the drawing runs on to a "
+        "model's edge without a step; each column's uppermost cell is drawn up to the ground "
         "(the cells follow the terrain only in steps of a cell) and nothing is smoothed. Each "
         "has its DOI line by its run's "
         "rule, and its colour stretch and threshold are read from its cells.",

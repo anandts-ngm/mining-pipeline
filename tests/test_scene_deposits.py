@@ -820,14 +820,15 @@ def test_a_hole_through_a_body_is_drawn_in_its_colour_where_the_check_finds_it(t
 #: shown, then hidden, the legend line and the hole's details.
 CROSSING_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
+ const result={engine:engineName};
  try{
+  const gl_=engineName==='three'?canvas.getContext('webgl2'):gl;
   const hi=S.drillholes.findIndex(h=>h.id==='DH-3694-3'),hole=S.drillholes[hi],c=hole.deposit_crossings[0];
   const bi=S.bodies.findIndex(b=>b.node_id===c.node_id);
   const middle=(c.from_m+c.to_m)/2,z=hole.z-middle;
   groundOpacity=0;showGround=showFloor=false;camera.orient(0,-35);
   camera.frame([hole.e-O[0],hole.n-O[1],(z-O[2])*vexag],120);
-  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
    const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   result.colour=c.colour;result.shown=read();
   updateLegend();result.legend=document.getElementById('legend-body').textContent;
@@ -836,17 +837,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // With its body hidden the stretch is the hole's trace again, seen once no other shell covers it.
   S.bodies.forEach((_,i)=>{visible[i]=false;});result.hidden=read();
   result.kind=hole.kind;result.trace=(hole.kind==='historical'?drillStyle.historical_color:drillStyle.actual_color).map(v=>Math.round(v*255));
-  result.glError=gl.getError();
+  result.glError=gl_.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='crossing-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
 """
 
 
-def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path, engine):
     """In the page the hole's stretch inside the body is drawn in the body's colour, through the
     body's surface, while the body is shown, with a legend line saying so and the stretch in the
-    hole's details; hidden, the body leaves the hole its ordinary trace there."""
+    hole's details; hidden, the body leaves the hole its ordinary trace there. three.js draws it
+    as the page's own WebGL does."""
 
     from mining_pipeline.products import color_ramps
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -854,10 +857,13 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     browser = require_browser("a hole through a deposit body in the page")
     facts, out = _view(tmp_path, drill_specs=[_drilled(tmp_path)])
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), CROSSING_CHECKS)
+    path = out / f"crossing_{engine}.html"
     result = browser_result(
-        browser, tmp_path, page, "crossing-result", window="1000,800", budget_ms=6000, timeout=90
-    )
+        browser, tmp_path, page, "crossing-result", window="1000,800", budget_ms=6000,
+        timeout=90, path=path, url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+    )  # fmt: skip
     assert "error" not in result, result
+    assert result["engine"] == engine
     assert result["glError"] == 0
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)

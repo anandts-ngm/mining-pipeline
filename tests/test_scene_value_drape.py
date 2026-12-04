@@ -2,7 +2,8 @@
 after its value is interpolated between the cell centres, so a centre takes its cell's colour and
 every colour drawn is the palette's; contoured at its sheets' levels with lines of a constant
 width on the screen, dashed where its sheets dash them, which a switch turns off; edged half way
-between a mapped and an unmapped centre; and read by the status bar as it is drawn."""
+between a mapped and an unmapped centre; and read by the status bar as it is drawn, under the
+page's own WebGL and under three.js alike."""
 
 from __future__ import annotations
 
@@ -149,16 +150,15 @@ DRAWN = r"""
    const column=(data,e,n0,n1)=>{const a=project(e,n0,GZ(e,n0)),b=project(e,n1,GZ(e,n1)),rows=[];
     for(let y=Math.ceil(Math.min(a.y,b.y));y<=Math.floor(Math.max(a.y,b.y));y++){let dark=255;for(let dx=-1;dx<=1;dx++)dark=Math.min(dark,Math.max(...rgb(data,a.x+dx,y)));rows.push(dark);}return rows;};
    const words=()=>[...document.querySelectorAll('#surface-legend .contour-words')].map(item=>item.textContent);
-   // The reddest pixel within a few of where the ribbon runs.
-   const reddest=data=>{const p=project(0,150,GZ(0,150));let best=[0,0,0];
-    for(let dy=-4;dy<=4;dy++){const c=rgb(data,p.x,p.y+dy);if(c[0]-c[1]>best[0]-best[1])best=c;}return best;};
+   // The pixels within a few of where the ribbon runs, across it.
+   const across=data=>{const p=project(0,150,GZ(0,150)),out=[];for(let dy=-4;dy<=4;dy++)out.push(rgb(data,p.x,p.y+dy));return out;};
    const read=()=>{const data=pixels();return {points:sample(data),dashed:column(data,-50,-150,150),solid:column(data,150,-150,150),
-    covered:valueDrape.covers(S.overlays[0],surfaceIndex),words:words(),ribbon:reddest(data),shown:overlayVisible[0]};};
+    covered:valueDrape.covers(S.overlays[0],surfaceIndex),words:words(),ribbon:across(data),shown:overlayVisible[0]};};
    result.on=read();result.supported=valueDrape.supported;
-   // The uniform vectors the ground's shader holds, each matrix a vector a row.
-   const rows={[gl.FLOAT_MAT2]:2,[gl.FLOAT_MAT3]:3,[gl.FLOAT_MAT4]:4};let vectors=0;
-   for(let k=0;k<gl.getProgramParameter(prog,gl.ACTIVE_UNIFORMS);k++){const u=gl.getActiveUniform(prog,k);vectors+=u.size*(rows[u.type]||1);}
-   result.uniformVectors=vectors;
+   // The uniform vectors the page's own ground shader holds, each matrix a vector a row.
+   if(engineName!=='three'){const rows={[gl.FLOAT_MAT2]:2,[gl.FLOAT_MAT3]:3,[gl.FLOAT_MAT4]:4};let vectors=0;
+    for(let k=0;k<gl.getProgramParameter(prog,gl.ACTIVE_UNIFORMS);k++){const u=gl.getActiveUniform(prog,k);vectors+=u.size*(rows[u.type]||1);}
+    result.uniformVectors=vectors;}
    result.metresPerPixel=800/(project(400,0,0).x-project(-400,0,0).x);
    const shown=[...document.querySelectorAll('input[data-contours]')].find(box=>!box.closest('[data-contours-row]').hidden);
    result.switch=shown?shown.closest('label').textContent.trim():null;
@@ -172,7 +172,8 @@ DRAWN = r"""
 """
 
 
-def test_the_page_draws_a_surface_from_its_values(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_the_page_draws_a_surface_from_its_values(tmp_path, engine):
     scale, drape = _drape()
     scene = _licence()
     _terrain(scene)
@@ -193,11 +194,13 @@ def test_the_page_draws_a_surface_from_its_values(tmp_path):
     points = [[key, east, north] for key, (east, north, _value) in centres.items()]
     points += [["between", 0, 200], ["outside", -230, -200], ["inside", -170, -200]]
     script = DRAWN.replace("__POINTS__", json.dumps(points))
-    result = _result(tmp_path, scene, script, "drape-result")
+    result = _result(tmp_path, scene, script, "drape-result", engine=engine)
     assert result["supported"], result
-    # The ground's shader with the levels stays within the uniform vectors a device must offer
-    # before the page draws from values (scene_value_drape.ts, LEAST_UNIFORM_VECTORS).
-    assert result["uniformVectors"] < 128, result["uniformVectors"]
+    # The page's own ground shader with the levels stays within the uniform vectors a device
+    # must offer before the page draws from values (scene_value_drape.ts,
+    # LEAST_UNIFORM_VECTORS); three.js draws from values on every WebGL 2 device.
+    if engine == "webgl":
+        assert result["uniformVectors"] < 128, result["uniformVectors"]
     on, off = result["on"], result["off"]
     # Each cell centre is drawn in its own cell's colour.
     for key, (_east, _north, value) in centres.items():
@@ -231,9 +234,15 @@ def test_the_page_draws_a_surface_from_its_values(tmp_path):
     # While the page draws the grid's contours, the outline layer of the same contours is left
     # undrawn; switched off, it is drawn again.
     assert on["covered"] is True and off["covered"] is False
-    red = lambda rgb: rgb[0] > 200 and rgb[1] < 60 and rgb[2] < 60  # noqa: E731
+    # The ribbon is about a pixel wide, which three.js's multisampling spreads over two pixels
+    # of the ground's colours, so it is found by how much redder it makes the pixels across it.
+    redness = lambda rgb: rgb[0] - rgb[1]  # noqa: E731
     assert on["shown"] and off["shown"]
-    assert not red(on["ribbon"]) and red(off["ribbon"]), (on["ribbon"], off["ribbon"])
+    assert max(map(redness, on["ribbon"])) < 100, on["ribbon"]
+    gain = sum(
+        max(0, redness(a) - redness(b)) for a, b in zip(off["ribbon"], on["ribbon"], strict=True)
+    )
+    assert gain > 200, (on["ribbon"], off["ribbon"])
     # The status bar reads the value drawn at the point, interpolated between the centres, and
     # the value of the cell holding it; where nothing is drawn, nothing.
     probe = result["probe"]
