@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -83,6 +84,7 @@ def write_scene_html(
         encode_display_surface,
         scene_body_context,
     )
+    from mining_pipeline.products import color_ramps
 
     body_records = []
     all_points = []
@@ -216,6 +218,11 @@ def write_scene_html(
             for block in blocks
         ],
         "bodies": body_records,
+        # The fixed scales the shells, and the sections drawn on them, are coloured on, which the
+        # legend draws as colour bars (``color_ramps.shell_scale_legend``).
+        "shell_scales": {
+            name: color_ramps.shell_scale_legend(name) for name in color_ramps.SHELL_SCALES
+        },
         "textured": [dict(record) for record in textured],
         # Geological model unit surfaces (GemPy), drawn solid as every layer is but by the reader's
         # choice (the owner's decision of 3 December 2026).
@@ -271,6 +278,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     colour = body.get("display_colour") or shell_colour(
         body.get("quantity"), body.get("level"), unit, index
     )
+    on_scale = shell_scale_place(body.get("quantity"), body.get("level"), unit)
     pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
     record = {
         "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
@@ -279,6 +287,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "level_tag": body.get("level_tag") or level_tag(body),
         "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
         "colour": list(colour),
+        **on_scale,
         **({"pattern": pattern} if pattern else {}),
         **encode_display_surface(points, faces),
         **_doi_solid(body, elevation_shift),
@@ -291,6 +300,8 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "scope_area",
                 "scope_lines",
                 "scope_method",
+                "licence_wide",
+                "drawn_within_basis",
                 "run_id",
                 "member_agreement",
                 "certainty",
@@ -460,6 +471,31 @@ def shell_colour(
     else:
         colour = color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])
     return color_ramps.solid_colour(colour)
+
+
+def shell_scale_place(quantity=None, level=None, unit: str | None = None) -> dict:
+    """Where a shell's level lies on its quantity's fixed scale, for the legend's colour bar to
+    mark: the scale's name (``color_ramps.SHELL_SCALES``), the level in the scale's unit (a
+    conductor's as its resistivity) and its place along the bar, 0 to 1. Nothing for a shell
+    whose quantity has no scale or whose level is no finite number."""
+
+    from mining_pipeline.products import color_ramps
+
+    key = str(quantity or "").casefold()
+    if key not in color_ramps.SHELL_SCALE_OF or level is None:
+        return {}
+    try:
+        value = color_ramps.shell_scale_value(key, float(level), unit)
+        position = color_ramps.shell_scale_position(key, level, unit)
+    except TypeError, ValueError:
+        return {}
+    if not math.isfinite(value):
+        return {}
+    return {
+        "scale": color_ramps.SHELL_SCALE_OF[key],
+        "scale_value": value,
+        "scale_position": position,
+    }
 
 
 def scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int | None = None) -> dict | None:

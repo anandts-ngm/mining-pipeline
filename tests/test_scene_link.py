@@ -67,7 +67,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // Copy link puts the page's address on the clipboard and says so.
   let copied=null;Object.defineProperty(navigator,'clipboard',{value:{writeText:text=>{copied=text;return Promise.resolve();}},configurable:true});
   document.getElementById('copy-link').click();await sleep(50);
-  result.copied=[copied===location.href,document.getElementById('link-note').textContent,document.getElementById('copy-link').getAttribute('aria-label')];
+  result.copied=[copied===location.href,document.querySelector('#toasts .toast-message').textContent,document.getElementById('copy-link').getAttribute('aria-label')];
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='link-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },500));

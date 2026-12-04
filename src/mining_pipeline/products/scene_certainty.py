@@ -61,6 +61,9 @@ _COPIED = (
     "display_cell_m",
     "core_depth_m",
     "footprint_wkt",
+    "drawn_within_wkt",
+    "drawn_within_basis",
+    "licence_wide",
     "sensitivity_floor",
     "category",
     "scope",
@@ -80,7 +83,8 @@ def _agreement(
 ) -> dict[str, Any]:
     """How many members hold each of the model's cells that its shell's solid can wrap: a value
     at or above the shell's level in a cell inside the model's core and depth core, inside the
-    depth of investigation the shell is judged by and the run's footprint, at or above its
+    depth of investigation the shell is judged by and the run's footprint (a licence-wide
+    model's less the ground the view's area models cover, as its solid is drawn), at or above its
     sensitivity floor, not held at a bound. Volumes and shares are of the cells' own volumes."""
 
     from shapely import contains_xy, wkt
@@ -114,8 +118,9 @@ def _agreement(
     if seen is not None:
         keep &= seen
     centres = np.asarray(mesh.cell_centers().points, float)
-    if shell.get("footprint_wkt"):
-        keep &= contains_xy(wkt.loads(shell["footprint_wkt"]), centres[:, 0], centres[:, 1])
+    outline = shell.get("drawn_within_wkt") or shell.get("footprint_wkt")
+    if outline:
+        keep &= contains_xy(wkt.loads(outline), centres[:, 0], centres[:, 1])
     volume = np.abs(
         np.asarray(mesh.compute_cell_sizes(length=False, area=False, volume=True)["Volume"], float)
     )

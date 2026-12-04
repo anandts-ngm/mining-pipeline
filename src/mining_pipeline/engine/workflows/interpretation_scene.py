@@ -688,11 +688,12 @@ def _notes(
         "logarithmic scale for the whole view (susceptibility and magnetisation amplitude, "
         "striped, on the geophysics rainbow from 0.00001 to 0.1 SI; chargeability on plasma from "
         "1 to 100 mV/V; resistivity, and a conductor by its resistivity, on viridis from 1 to "
-        "100,000 ohm m), in the lightness and strength of colour the deposit bodies share; "
-        "magnetic field maps, sections and slices the geophysics rainbow, magnetic derivatives "
-        "RdBu_r, chargeability plasma, resistivity viridis, and every concentration, the core "
+        "100,000 ohm m), in the lightness and strength of colour the deposit bodies share, and "
+        "so is every IP section, unless Stretch each section, in the legend, draws each on its "
+        "own stretch in its palette's full colour; magnetic field maps, sections and slices the "
+        "geophysics rainbow, magnetic derivatives RdBu_r, and every concentration, the core "
         "pXRF classes too, YlOrRd.",
-        "A section hangs below its line from the view's terrain in full colour, its run's depth "
+        "A section hangs below its line from the view's terrain in its shells' colours, its run's depth "
         "of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
         "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "
         "the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground "
@@ -967,13 +968,16 @@ def _opening_shells(
     demand, the owner's decision of 4 December 2026) and opened or hidden as the view opens
     (``licence_scene.open_shells``), and the declared magnetic levels a model has no shell at.
     An inversion is headed before its magnetic shells are narrowed to the view's levels, so a
-    model that reaches none of them is still headed by its area in the note saying so. Also each
+    model that reaches none of them is still headed by its area in the note saying so; a
+    licence-wide magnetic model is drawn outside the ground the area models cover
+    (``licence_scene.licence_wide_ground``). Also each
     shell's certain core and widest extent, solidified with the shells (``scene_certainty``), and
     the inversions without a complete ensemble."""
 
     from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
     licence_scene.name_scopes(shells, areas)
+    licence_scene.licence_wide_ground(shells)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
     scene_solids.doi_solids(
@@ -1011,7 +1015,7 @@ def _models(
     shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
     shells, absent, certain, without = _opening_shells(shells, spec, modelled, areas, terrain)
-    keys = ("scope_area", "scope_method", "scope_lines")
+    keys = ("scope_area", "scope_method", "scope_lines", "licence_wide")
     headings: dict[str, dict] = {}
     for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
         headings.setdefault(str(scope or ""), {key: heading[key] for key in keys if key in heading})

@@ -102,6 +102,12 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     colour: Colour;
     /** A pattern drawn over the shell (``scene_compose.SHELL_PATTERNS``): ``stripes``. */
     pattern?: string;
+    /** The fixed scale the shell is coloured on (a key of the scene's ``shell_scales``), its
+        level in the scale's unit and its place along the scale's bar, 0 to 1
+        (``scene_compose.shell_scale_place``); none for a shell of no scale. */
+    scale?: string;
+    scale_value?: number;
+    scale_position?: number;
     stem?: string;
     /** The part of the layer tree the shell is listed in: ``magnetics``, ``ip`` or ``coincidence``. */
     category?: string;
@@ -109,6 +115,14 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     scope_area?: string;
     scope_method?: string;
     scope_lines?: string;
+    /** The shell's inversion covers every area of the view: it heads no area, and the tree lists
+        it licence-wide. */
+    licence_wide?: boolean;
+    /** The run the shell's inversion is of. */
+    run_id?: string;
+    /** Why the shell is drawn within less than its run's footprint (a licence-wide magnetic
+        model, left out where the view's area models show the ground). */
+    drawn_within_basis?: string;
     quantity?: string;
     unit?: string;
     level?: number | string | null;
@@ -402,6 +416,25 @@ type TexturedLegend = {
     note?: string;
     /** A class legend: each class's label and its colour, in the mesh's own colours. */
     classes?: {label: string; colour: string}[];
+    /** The shell scale the layer is coloured on (a key of the scene's ``shell_scales``), whose
+        bar the legend draws in place of the layer's own ramp. */
+    scale?: string;
+};
+
+/** A fixed scale shells are coloured on (``color_ramps.shell_scale_legend``): its bar's colours
+    evenly from its minimum to its maximum, as the solids draw them, its unit, limits, palette
+    and basis, and a tick at each decade, placed 0 to 1 along the bar. */
+type ShellScaleLegend = {
+    scale: string;
+    version?: string;
+    palette: string;
+    unit: string;
+    minimum: number;
+    maximum: number;
+    normalization: string;
+    basis: string;
+    colours: string[];
+    decades: {value: number; position: number; text: string}[];
 };
 
 /** A dug trench's depth or width: the range its log records, and the view's default where the
@@ -491,6 +524,11 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     /** Texture coordinates as base64 float32. */
     uv?: string;
     image: string | SceneAssetReference;
+    /** A section's image on its line's own stretch in its palette's full colour, drawn in place
+        of ``image`` (on its shells' fixed scale) while the reader asks for each section's own
+        stretch, and the legend it has then. */
+    stretch_image?: string | SceneAssetReference;
+    stretch_legend?: TexturedLegend;
     interpolation?: string;
     alpha?: number | null;
     visible_default?: boolean;
@@ -730,6 +768,8 @@ type SceneDocument = {
     ground_opacity_over_solids?: number;
     /** The declared magnetic levels an inversion has no shell at. */
     absent_shells?: SceneAbsentShell[];
+    /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
+    shell_scales?: Record<string, ShellScaleLegend>;
 };
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */
@@ -739,6 +779,7 @@ type SceneAbsentShell = {
     run_id?: string;
     scope_area?: string;
     scope_method?: string;
+    licence_wide?: boolean;
     quantity: string;
     level: number;
     unit: string;
@@ -1073,7 +1114,9 @@ type PickView = {
     meshes: () => (DrawableMesh | null)[];
 };
 
-type DetailRow = [label: string, value: unknown];
+/** A row of a feature's details: its label, its value and, for some, a word shown before the
+    value as a tag (a deposit body's band of evidence). */
+type DetailRow = [label: string, value: unknown, extra?: {tag: string}];
 type DetailSection = {
     title: string;
     open?: boolean;
@@ -1087,6 +1130,13 @@ type Details = {
     rows: DetailRow[];
     links?: {label: string; url: string}[];
     sections?: DetailSection[];
+    /** The feature's identifier, which a button beside its heading copies (a hole's, a trench's,
+        a deposit body's). */
+    id?: string;
+    /** Whether the details carry the standing note that the feature is exploration information,
+        not a Mineral Resource (JORC Code 2012): a deposit body's, a shell's and a drill or trench
+        design's. */
+    exploration?: boolean;
 };
 
 /** A drill log interval or point the inspector can pick. */

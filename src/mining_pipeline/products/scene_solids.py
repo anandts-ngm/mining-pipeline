@@ -62,7 +62,8 @@ def doi_solids(
     none; ``bodies.build_regular_grid``), blanked above the ground, below its core depth and
     outside the footprint the run contoured its bodies within (``footprint_wkt``: an IP model's
     lines widened by half their spacing, a magnetic model's survey coverage or its area's own
-    ground), cut to the cells those masks keep (``isosurfaces.crop_to_finite``) and contoured
+    ground; a licence-wide magnetic model's less the ground the view's area models cover,
+    ``drawn_within_wkt``, ``licence_scene.licence_wide_ground``), cut to the cells those masks keep (``isosurfaces.crop_to_finite``) and contoured
     on samples ``isosurfaces.contour_refine`` times finer, interpolated between the cells
     (``isosurfaces.contour_samples``), as the run contoured the shell, so the two close at the
     same face of the last cell a mask leaves; the voxel shares are counted on the cells. The values
@@ -160,7 +161,7 @@ def doi_solids(
                 continue
             cell = optional_finite(shell.get("display_cell_m"))
             depth = optional_finite(shell.get("core_depth_m"))
-            outline = shell.get("footprint_wkt") or None
+            outline = shell.get("drawn_within_wkt") or shell.get("footprint_wkt") or None
             floor = optional_finite(shell.get("sensitivity_floor"))
             key = (values_field, field, cell, depth, outline, scale, held_field, floor)
             if key not in painted:

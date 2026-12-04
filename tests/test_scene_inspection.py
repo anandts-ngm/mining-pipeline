@@ -353,15 +353,17 @@ assert.equal(cut.Status,'Planned, not dug');
 assert.equal(cut['Trench and stepped trench'],'3 m deep, 1 m wide at the floor and 7 m at the ground');
 assert.equal(cut.Pits,'1 m square, 1.5 m deep');
 assert.equal(cut['Dimensions from'],'the run\'s trench settings');
-// A body's label: its rank, its leading model's short name and weight, barren ground's weight
-// after them where its run ranks barren ground first, saying it is first (the candidate first,
-// in the same letters as every other label, 3 December 2026); a body its run ranks a deposit
-// model first for on weak evidence says so (4 December 2026).
+// A body's label: its rank, its leading model's short name and weight, its band of evidence
+// (4 December 2026), and barren ground's weight after them where its run ranks barren ground
+// first, saying it is first (the candidate first, in the same letters as every other label, 3
+// December 2026); a page from before 30 November 2026 records barren ground first as a band.
 const lead={rank:1,model:'porphyry_mo',label:'Porphyry Mo',barren:false,bayes_factor_vs_barren:1.27,factor_text:'1.3',relative_weight:0.31};
 const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ranked:9,method:'electrical',model:'m',level:1,unit:'mV/V',level_basis:'P90',cells:1,cell_m:25,volume_m3:1,depth_from_m:0,depth_to_m:1,leading:lead,top:lead,barren_weight:0.68,models:[lead]};
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · 44% · weak evidence');
-assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · 44%');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · barren 68% first');
+assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · 44% · positive evidence');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · 31% · very strong evidence');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · weak evidence · barren 68% first');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · 31% · strong evidence · barren 68% first');
 assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren 68% first');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
 """
@@ -705,7 +707,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // beside it, so the hole's label is found afresh.
   check(panels.open==='layers','Escape returns to the panel open before the details');
   document.querySelector('#labels [data-inspect="hole:0"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));check(!details.hidden,'label click opens details');
-  details.querySelector('button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
+  details.querySelector('.inspection-header>button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
   fire('pointerdown',point.x,point.y);fire('pointermove',point.x+25,point.y);fire('pointerup',point.x+25,point.y);fire('click',point.x+25,point.y,'MouseEvent');
   check(details.hidden,'drag does not become a click');
   camera.reset();draw();

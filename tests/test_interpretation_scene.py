@@ -148,7 +148,11 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     }
 
 
-def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line():
+def test_a_section_hangs_from_the_view_terrain_on_its_shells_scale_with_its_doi_line():
+    """A section is drawn on the fixed scale its quantity's shells are coloured on, in their
+    colours, with the line's own stretch beside it for the reader who asks for it; both carry
+    the DOI line, and each has its legend."""
+
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.licence_scene import DOI_LINE_RGBA, section_layers
 
@@ -191,20 +195,43 @@ def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line(
 
     from PIL import Image
 
-    image = np.asarray(Image.open(io.BytesIO(base64.b64decode(charge["image"].split(",", 1)[1]))))
+    def decoded(uri):
+        return np.asarray(Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))))
+
+    image, stretched = decoded(charge["image"]), decoded(charge["stretch_image"])
     # Rows are depth below ground at the section's 2.5 m step: the DOI at 40 m is row 16, drawn
     # as a line, and every other cell keeps its whole colour above and below it.
-    assert (image[..., 3] == 255).all()
-    assert (image[16] == DOI_LINE_RGBA).all()
-    assert not (image[:16] == DOI_LINE_RGBA).all(axis=-1).any()
-    assert not (image[17:] == DOI_LINE_RGBA).all(axis=-1).any()
-    assert len(np.unique(image[17:, 0, :3], axis=0)) > 1
+    for picture in (image, stretched):
+        assert (picture[..., 3] == 255).all()
+        assert (picture[16] == DOI_LINE_RGBA).all()
+        assert not (picture[:16] == DOI_LINE_RGBA).all(axis=-1).any()
+        assert not (picture[17:] == DOI_LINE_RGBA).all(axis=-1).any()
+        assert len(np.unique(picture[17:, 0, :3], axis=0)) > 1
     # Each pixel of the curtain is the section pixel holding its centre, 1.25 m below the top of
-    # its row, and the page draws it by nearest pixel: no colour between two cells'.
-    shown = color_ramps.colourize(field, section.scales["chargeability"])
+    # its row, and the page draws it by nearest pixel: no colour between two cells'. On the fixed
+    # scale a value takes the colour a chargeability shell at that level is drawn in.
     rows = [i for i in range(len(image)) if i != 16]
-    assert np.array_equal(image[rows], shown[[39 - i for i in rows]])
+    fixed = color_ramps.shell_scale_rgba(field, "chargeability", "mV/V")
+    assert np.array_equal(image[rows], fixed[[39 - i for i in rows]])
+    shown = color_ramps.colourize(field, section.scales["chargeability"])
+    assert np.array_equal(stretched[rows], shown[[39 - i for i in rows]])
     assert charge["interpolation"] == "nearest"
+    legend = charge["legend"]
+    assert (legend["scale"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
+        "chargeability",
+        1.0,
+        100.0,
+        "log",
+    )
+    assert legend["colours"] == color_ramps.shell_scale_legend("chargeability")["colours"]
+    assert "On the fixed scale its quantity's shells are drawn on (run-l1)" in legend["note"]
+    assert layers[1]["legend"]["scale"] == "resistivity"
+    own = charge["stretch_legend"]
+    assert (own["minimum"], own["maximum"]) == (
+        section.scales["chargeability"].minimum,
+        section.scales["chargeability"].maximum,
+    )
+    assert own["note"].startswith("Each line on its own 2nd-98th percentile stretch (run-l1)")
 
 
 def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
@@ -2113,9 +2140,10 @@ NOTES_ONLY_CHECKS = r"""
  const result={};
  try{
   result.groups=[...document.querySelectorAll('#layers-magnetics details.area-group')].map(d=>({title:d.querySelector(':scope>summary').textContent.trim(),
-   tick:!!d.querySelector(':scope>summary>input'),layers:d.querySelectorAll(LAYER_TICKS).length,notes:[...d.querySelectorAll('.grpnote b')].map(b=>b.textContent)}));
+   tick:!!d.querySelector(':scope>summary>input'),layers:d.querySelectorAll(LAYER_TICKS).length,
+   levels:[...d.querySelectorAll('details.level-group')].map(level=>[level.querySelector(':scope>summary').textContent,!!level.querySelector(':scope>summary>input'),[...level.querySelectorAll('.grpnote')].map(n=>n.textContent)])}));
   // No tick in the tree switches nothing.
-  result.dead=[...document.querySelectorAll('#hud details.area-group')].filter(d=>d.querySelector(':scope>summary>input')&&!d.querySelector(LAYER_TICKS)).map(d=>d.id);
+  result.dead=[...document.querySelectorAll('#hud details.layer-group')].filter(d=>d.querySelector(':scope>summary>input')&&!d.querySelector(LAYER_TICKS)).map(d=>d.id);
   // The area's tick still switches its shell.
   const north=document.querySelector('#layers-magnetics details.area-group>summary>input');
   north.click();result.hidden=!visible[1];north.click();result.shownAgain=visible[1];
@@ -2126,8 +2154,9 @@ NOTES_ONLY_CHECKS = r"""
 
 
 def test_an_area_group_of_notes_alone_has_no_tick_that_switches_nothing(tmp_path):
-    """A magnetic model with no shell at any declared level is listed by its notes alone; the
-    group holding only such notes has no tick, while a group with a shell keeps one that works."""
+    """A magnetic model with no shell at any declared level is listed by its notes alone, each
+    under its level, naming the model; a group holding only such notes has no tick, while a group
+    with a shell keeps one that works."""
 
     from mining_pipeline.products.scene_browser import render_scene_html
     from tests.helpers.scenes import _scene
@@ -2151,10 +2180,16 @@ def test_an_area_group_of_notes_alone_has_no_tick_that_switches_nothing(tmp_path
     page = before_first_draw(render_scene_html(scene), NOTES_ONLY_CHECKS)
     result = browser_result(browser, tmp_path, page, "notes-result", budget_ms=4000)
     assert "error" not in result, result["error"]
+    absent = "Magnetic susceptibility ≥ 0.01 SI (fixed cutoff)"
     assert result["groups"] == [
-        {"title": "North", "tick": True, "layers": 1, "notes": ["North — ground magnetics"]},
-        {"title": "Licence-wide", "tick": False, "layers": 0, "notes": ["magnetics"]},
-    ]
+        {"title": "North", "tick": True, "layers": 1, "levels": [
+            ["Magnetic susceptibility ≥ 0.05 SI (fixed cutoff)", True, []],
+            [absent, False, ["ground magnetics: no shell at this level"]],
+        ]},
+        {"title": "Licence-wide", "tick": False, "layers": 0, "levels": [
+            [absent, False, ["magnetics: no shell at this level"]],
+        ]},
+    ]  # fmt: skip
     assert result["dead"] == []
     assert (result["hidden"], result["shownAgain"]) == (True, True)
 
@@ -2523,7 +2558,8 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
 (() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try{
-  const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,d.querySelector(':scope>summary>input').checked]);
+  const state=tick=>tick.checked?'all':tick.indeterminate?'some':'none';
+  const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,state(d.querySelector(':scope>summary>input'))]);
   result.tree={drilling:groups('drilling'),magnetics:groups('magnetics'),ip:groups('ip'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
   result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
   // Every group, sub-group and list of further thresholds opens closed, the layer tree the panel
@@ -2573,7 +2609,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   check(now()===before,'switching the south IP on changes what it shows');
   // A layer ticked in a group switched off turns the group on, and the group then remembers it.
   geoTick.click();const one=magnetics.querySelector('input[data-i]');one.click();
-  check(geoTick.checked&&visible[+one.dataset.i],'ticking a layer of a group switched off leaves the group off');
+  check(state(geoTick)!=='none'&&visible[+one.dataset.i],'ticking a layer of a group switched off leaves the group off');
   geoTick.click();geoTick.click();
   check(S.bodies.filter((_,i)=>visible[i]).length===1&&visible[+one.dataset.i],'the group forgets the layer ticked in it');
   // The groups keep their names, their state and their opening in Mongolian.
@@ -2592,16 +2628,22 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
         "grouped",
         window="1200,900",
     )
-    assert result.pop("passed", False), result
+    assert result.pop("passed", False), (result.get("error"), result)
     # Each category's areas in the view's order, then the licence-wide group; groups with no
     # layers are left out. Every group opens closed, the south's too though the page opens on it.
+    # A group's tick is on where all its layers are shown, a dash where some are (the south's IP
+    # opens with its chargeability shown and its resistivity hidden), off where none is.
     assert result["tree"] == {
-        "drilling": [["North", False, True], ["South", False, True], ["Licence-wide", False, True]],
-        "magnetics": [["South", False, True]],
-        "ip": [["South", False, True]],
-        "geochemistry": [["North", False, False]],
+        "drilling": [
+            ["North", False, "all"],
+            ["South", False, "all"],
+            ["Licence-wide", False, "all"],
+        ],
+        "magnetics": [["South", False, "all"]],
+        "ip": [["South", False, "some"]],
+        "geochemistry": [["North", False, "none"]],
         "maps": [],
-        "context": [["Licence-wide", False, True]],
+        "context": [["Licence-wide", False, "all"]],
     }
     assert result["closed"] == [[], "layers", True]
     assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
@@ -2610,9 +2652,9 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     # the licence-wide ones last under Licence-wide.
     assert result["ground"] == [["South · Geology", 1], ["Licence-wide · Base map", 1]]
     assert result["mongolian"] == [
-        ["Хойд", False, True],
-        ["South", False, True],
-        ["Тусгай зөвшөөрлийн хэмжээнд", False, True],
+        ["Хойд", False, "all"],
+        ["South", False, "all"],
+        ["Тусгай зөвшөөрлийн хэмжээнд", False, "all"],
     ]
 
 

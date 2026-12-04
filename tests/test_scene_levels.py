@@ -28,7 +28,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   tick(1);result.none=shown();
   // The area's switch, remembering nothing, shows each quantity at its leading level alone.
   const area=document.querySelector('#layers-magnetics details.area-group>summary>input');
-  area.click();result.area=[shown(),area.checked];
+  area.click();result.area=[shown(),area.checked?'all':area.indeterminate?'some':'none'];
   // A geological surface in front of a shell hides it, as a solid does.
   const W=canvas.width,H=canvas.height;
   const pixels=()=>{draw();const data=new Uint8Array(W*H*4);gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
@@ -93,7 +93,8 @@ def test_one_level_of_a_quantity_shows_at_a_time_and_geology_is_solid(tmp_path):
     assert result["higher"] == [[False, True, True], [False, True, True]]
     assert result["other"] == [False, True, True]
     assert result["none"] == [False, False, True]
-    assert result["area"] == [[True, False, True], True]
+    # The area's tick shows a dash: one level of each quantity, not all its layers, is shown.
+    assert result["area"] == [[True, False, True], "some"]
     # Where the surface lies in front of the shell, the shell does not show through it.
     assert result["geology"] is not None, result
     surface, both, body = (np.array(value, float) for value in result["geology"])

@@ -93,7 +93,7 @@ const SceneLink = (() => {
     /** The address of the page with ``hash`` in place of its own. */
     function address(hash) { return window.location.href.split("#")[0] + hash; }
     function install(options) {
-        let timer = 0, noting = 0;
+        let timer = 0;
         function update() {
             clearTimeout(timer);
             timer = 0;
@@ -110,45 +110,9 @@ const SceneLink = (() => {
         // An address typed or pasted over the page's own shows its view at once.
         window.addEventListener("hashchange", () => { const state = decode(window.location.hash); if (state)
             options.apply(state); });
-        async function copy(text) {
-            try {
-                await navigator.clipboard.writeText(text);
-                return true;
-            }
-            catch { /* the clipboard may be closed to the page; the selection is tried instead */ }
-            const area = document.createElement("textarea");
-            area.value = text;
-            area.setAttribute("readonly", "");
-            area.style.position = "fixed";
-            area.style.opacity = "0";
-            document.body.append(area);
-            area.select();
-            let done = false;
-            try {
-                done = document.execCommand("copy");
-            }
-            catch {
-                done = false;
-            }
-            area.remove();
-            return done;
-        }
-        function note(text) {
-            const box = options.note, button = options.button;
-            if (!box || !button)
-                return;
-            box.textContent = text;
-            box.hidden = false;
-            const own = button.getBoundingClientRect();
-            box.style.left = `${Math.round(Math.max(8, Math.min(own.right - box.offsetWidth, window.innerWidth - box.offsetWidth - 8)))}px`;
-            box.style.top = `${Math.round(own.bottom + 6)}px`;
-            clearTimeout(noting);
-            noting = setTimeout(() => { box.hidden = true; }, 2000);
-        }
         options.button?.addEventListener("click", () => {
             update();
-            const link = window.location.href;
-            copy(link).then(copied => note(options.say(copied ? "Link copied" : "The link could not be copied: copy the page's address instead")));
+            options.copy(window.location.href).then(copied => options.notify(options.say(copied ? "Link copied" : "The link could not be copied: copy the page's address instead"), copied));
         });
         return { changed, update, read: () => decode(window.location.hash) };
     }

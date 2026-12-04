@@ -31,7 +31,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.image_kinds import ImageKind
-from mining_pipeline.products.scene_compose import ground_image, textured_mesh
+from mining_pipeline.products.scene_compose import ground_image, png_data_uri, textured_mesh
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
 from mining_pipeline.products.scene_value_drape import DrapeContours, surface_drape
 
@@ -41,6 +41,7 @@ __all__ = [
     "GROUND_OPACITY_OVER_SOLIDS",
     "MAGNETIC_DRAPE_GRIDS",
     "MODEL_CHECK_TABLE",
+    "LICENCE_WIDE_GROUND",
     "ONE_LEVEL_BASIS",
     "area_overlay",
     "assemblage_channels",
@@ -48,6 +49,8 @@ __all__ = [
     "geochemistry_layers",
     "hillshade_drape",
     "layer_area",
+    "licence_wide",
+    "licence_wide_ground",
     "line_overlay",
     "magnetic_field_drapes",
     "magnetic_levels",
@@ -598,8 +601,11 @@ def name_fits(shells: Sequence[dict], run: Path) -> None:
 
 
 def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> None:
-    """Name each inversion by the area nearest its shells' centre and the survey it inverted, so
-    the page can head a run's shells with words rather than its run and block identifiers."""
+    """Name each inversion by the area nearest its shells' centre, or as licence-wide where its
+    footprint covers every area (:func:`licence_wide`), and the survey it inverted, so the page
+    can head a run's shells with words rather than its run and block identifiers."""
+
+    from shapely import wkt
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
@@ -611,9 +617,79 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
             if (easting := optional_finite(shell.get("centroid_easting_m"))) is not None
             and (northing := optional_finite(shell.get("centroid_northing_m"))) is not None
         ]
-        heading = scope_heading(scope, str(group[0].get("quantity") or ""), centres, areas)
+        outline = next(
+            (shell["footprint_wkt"] for shell in group if shell.get("footprint_wkt")), None
+        )
+        heading = scope_heading(
+            scope,
+            str(group[0].get("quantity") or ""),
+            centres,
+            areas,
+            footprint=None if outline is None else wkt.loads(outline),
+        )
         for shell in group:
             shell.update(heading)
+
+
+def licence_wide(footprint, areas: Sequence[tuple[str, Any]]) -> bool:
+    """Whether an inversion whose ``footprint`` this is models the licence rather than one of its
+    areas: the view has at least two areas and the footprint covers more than ``AREA_COVER`` of
+    the ground of every one of them, as a survey's grid is licence-wide by its cover
+    (:func:`covered_area`). A model of a block or an area covers one area, or some, and is that
+    area's or the nearest one's."""
+
+    outlines = [
+        outline
+        for _, outline in areas
+        if outline is not None and not outline.is_empty and outline.area > 0
+    ]
+    if footprint is None or footprint.is_empty or len(outlines) < 2:
+        return False
+    return all(
+        footprint.intersection(outline).area > AREA_COVER * outline.area for outline in outlines
+    )
+
+
+#: How a licence-wide magnetic model is drawn beside the view's area models
+#: (:func:`licence_wide_ground`), recorded on each of its shells as ``drawn_within_basis``.
+LICENCE_WIDE_GROUND = (
+    "A licence-wide model: drawn wherever it was inverted except in the ground the view's area "
+    "models cover, which show that ground at their own detail, so the two are never drawn over "
+    "each other (the owner's decision of 4 December 2026)."
+)
+
+
+def licence_wide_ground(shells: Sequence[dict]) -> None:
+    """Bound the shells of each licence-wide magnetic model (``licence_wide``, given by
+    :func:`name_scopes`) to its footprint less the ground the view's other magnetic models
+    cover (``drawn_within_wkt``, with ``drawn_within_basis``), so the page opens with it shown
+    over the whole licence, beyond the areas too, and leaves it out only where an area's own
+    model shows the ground (the owner's decision of 4 December 2026). The solids and the
+    certainty shells are contoured within that ground (``scene_solids.doi_solids``,
+    ``scene_certainty``); the run's shells and footprint stay as they are. A view with no other
+    magnetic model leaves the licence-wide one whole."""
+
+    from shapely import wkt
+    from shapely.ops import unary_union
+
+    magnetic = [
+        shell
+        for shell in shells
+        if _shell_kind(shell)[0] in MAGNETIC_QUANTITIES and shell.get("footprint_wkt")
+    ]
+    covered = {shell["footprint_wkt"] for shell in magnetic if not shell.get("licence_wide")}
+    if not covered:
+        return
+    areas = unary_union([wkt.loads(outline) for outline in covered])
+    ground: dict[str, str] = {}
+    for shell in magnetic:
+        if not shell.get("licence_wide"):
+            continue
+        outline = shell["footprint_wkt"]
+        if outline not in ground:
+            ground[outline] = wkt.loads(outline).difference(areas).wkt
+        shell["drawn_within_wkt"] = ground[outline]
+        shell["drawn_within_basis"] = LICENCE_WIDE_GROUND
 
 
 #: The magnetic quantities whose shells the view lists only at its declared levels.
@@ -716,7 +792,11 @@ def magnetic_levels(
         # The heading its shells gave an inversion stands before the shells are narrowed.
         headings.setdefault(
             str(shell.get("scope") or ""),
-            {key: shell[key] for key in ("scope_area", "scope_method") if key in shell},
+            {
+                key: shell[key]
+                for key in ("scope_area", "scope_method", "licence_wide")
+                if key in shell
+            },
         )
         quantity = _shell_kind(shell)[0]
         if quantity not in MAGNETIC_QUANTITIES:
@@ -733,7 +813,7 @@ def magnetic_levels(
             **{
                 key: value
                 for key, value in (headings.get(scope) or heading).items()
-                if key in ("scope_area", "scope_method")
+                if key in ("scope_area", "scope_method", "licence_wide")
             },
             "quantity": level.quantity,
             "level": float(level.level_si),
@@ -773,7 +853,9 @@ def magnetic_models(
         found[f"{run_id}: {scope}"] = {
             "quantities": quantities,
             "run_id": run_id,
-            **scope_heading(scope, next(iter(sorted(quantities))), centres, areas),
+            **scope_heading(
+                scope, next(iter(sorted(quantities))), centres, areas, footprint=footprint
+            ),
         }
     return found
 
@@ -795,9 +877,13 @@ def _declared_level(shell: dict, magnetic: Sequence[Any]):
     )
 
 
-def scope_heading(scope: str, quantity: str, centres, areas: Sequence[tuple[str, Any]]) -> dict:
+def scope_heading(
+    scope: str, quantity: str, centres, areas: Sequence[tuple[str, Any]], *, footprint=None
+) -> dict:
     """How the page heads an inversion: the area nearest its ``centres`` (easting, northing
-    points) and the survey or model it inverted, from its first ``quantity`` and its ``scope``."""
+    points), or licence-wide (``licence_wide``, no area) where its ``footprint`` covers every
+    area (:func:`licence_wide`), and the survey or model it inverted, from its first
+    ``quantity`` and its ``scope``."""
 
     from shapely.geometry import Point
 
@@ -819,7 +905,9 @@ def scope_heading(scope: str, quantity: str, centres, areas: Sequence[tuple[str,
     )
     heading: dict[str, Any] = {"scope_method": method}
     centres = [tuple(point) for point in centres]
-    if centres and areas:
+    if licence_wide(footprint, areas):
+        heading["licence_wide"] = True
+    elif centres and areas:
         centre = Point(np.mean(centres, axis=0))
         heading["scope_area"] = min(areas, key=lambda item: item[1].distance(centre))[0]
     return heading
@@ -998,8 +1086,12 @@ def _core_outline(scope_dir: Path, scope: str):
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     """A 2.5-D section hung below its line as two textured curtains, chargeability and
-    resistivity, each on the line's own stretch in full colour with the run's depth of
-    investigation as a black line (:func:`doi_trace`).
+    resistivity, each with the run's depth of investigation as a black line (:func:`doi_trace`).
+    Each is drawn on the fixed scale the view's shells of its quantity are coloured on, in the
+    shells' colours (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour
+    hold the same value; its ``stretch_image`` is the same section on the line's own 2nd-98th
+    percentile stretch in full colour, as the IP packages draw it, which the page draws instead
+    while the reader asks for each section's own stretch (``stretch_legend`` its legend).
 
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
@@ -1039,28 +1131,48 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     for name, title in (("chargeability", "chargeability"), ("resistivity", "resistivity")):
         field = np.asarray(section.fields[name], float)
         values = np.where(inside, field[np.clip(rows, 0, len(z) - 1), columns], np.nan)
-        rgba = color_ramps.colourize(values, section.scales[name])
+        scale = section.scales[name]
         trace = doi_trace(depths, ground - np.asarray(section.doi[name], float))
-        rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
-        layers.append(
-            textured_mesh(
-                f"{line.line_id} {title}",
-                f"IP sections: {title}",
-                points,
-                faces,
-                uv,
-                rgba,
-                legend=legend(
-                    section.scales[name],
-                    note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
+        fixed = color_ramps.shell_scale_rgba(values, name, scale.unit)
+        stretched = color_ramps.colourize(values, scale)
+        for rgba in (fixed, stretched):
+            rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
+        shell_scale = color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[name]]
+        layer = textured_mesh(
+            f"{line.line_id} {title}",
+            f"IP sections: {title}",
+            points,
+            faces,
+            uv,
+            fixed,
+            legend={
+                **legend_record(
+                    shell_scale.palette,
+                    minimum=shell_scale.minimum,
+                    maximum=shell_scale.maximum,
+                    units=shell_scale.unit,
+                    normalization="log",
+                    note=f"On the fixed scale its quantity's shells are drawn on ({line.run_id}); "
                     "the black line is the run's depth of investigation. Interpolated linearly "
-                    "between cell centres for display (resistivity in log10); the values are "
-                    "the model's cells'.",
+                    "between cell centres for display; the values are the model's cells'.",
+                    colours=color_ramps.shell_scale_legend(color_ramps.SHELL_SCALE_OF[name])[
+                        "colours"
+                    ],
                 ),
-                visible=visible and name == "chargeability",
-                nearest=True,
-            )
+                "scale": color_ramps.SHELL_SCALE_OF[name],
+            },
+            visible=visible and name == "chargeability",
+            nearest=True,
         )
+        layer["stretch_image"] = png_data_uri(stretched)
+        layer["stretch_legend"] = legend(
+            scale,
+            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
+            "the black line is the run's depth of investigation. Interpolated linearly "
+            "between cell centres for display (resistivity in log10); the values are "
+            "the model's cells'.",
+        )
+        layers.append(layer)
     return layers
 
 
@@ -1346,7 +1458,8 @@ def layer_area(
 
     - a shell by the area that heads its inversion (``scope_area``, the area nearest its shells,
       given by :func:`name_scopes`), which the page reads from the shell itself, so an inversion
-      of any kind is listed under the area it is headed by;
+      of any kind is listed under the area it is headed by, and an inversion whose footprint
+      covers every area (``licence_wide``) licence-wide;
     - a 2.5-D IP section by its line's ``declared`` area, which the line support records per
       line, where that is one of the view's areas, else by the area its ``trace`` runs furthest
       through;

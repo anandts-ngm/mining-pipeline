@@ -32,12 +32,13 @@ ELEMENTS = [
 #: software the dictionary keeps, the design system the controls follow, its maker and its licence
 #: as About credits them, the palettes' names, and the codes proposed hole and trench ids
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
-#: shared anomaly).
+#: shared anomaly), and the JORC Code's term the exploration note gives in English beside its
+#: Mongolian, so it reads as the Code's.
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA",
-    "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
-    "Blueprint", "Palantir", "Technologies", "Apache",
+    "Esc", "Home", "End", "Enter", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
+    "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
 ]  # fmt: skip
@@ -77,7 +78,9 @@ CHECKS = r"""
   draw();
   result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
   result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
-  result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
+  // Each shell under its level is named by its inversion, in its area's group.
+  result.headings=[...document.querySelectorAll('#layers-geophysics details.area-group')].flatMap(area=>[...area.querySelectorAll('details.level-group label.shell')].map(label=>`${area.querySelector(':scope>summary').textContent} — ${[...label.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('').trim()}`));
+  result.levels=[...document.querySelectorAll('#layers-geophysics details.level-group>summary')].map(s=>s.textContent);
   result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
   // Where each shell's tick is: under its method's heading, or with the deposit hypotheses.
   result.placed=[...new Set([...document.querySelectorAll('#hud input[data-i]')].map(t=>{const bd=S.bodies[+t.dataset.i];return `${bd.deposit?'deposit':bd.category}:${t.closest('details.method-group,#layers-deposits').id}`;}))].sort();
@@ -376,7 +379,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     assert "error" not in result, result
     assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
     # The licence's names in the toolbar's places, the tree's area groups and the inversions'
-    # headings.
+    # names, each of two runs that read alike under one level named with its run as well.
     assert result["goto"] == ["Талбайн тусгай зөвшөөрөл", "Хойд хэсэг", "Өмнөд хэсэг"]
     assert set(result["areas"]) == {"Хойд хэсэг", "Өмнөд хэсэг", "Тусгай зөвшөөрлийн хэмжээнд"}
     assert {
@@ -384,7 +387,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         "Өмнөд хэсэг — 3D ӨТ: дамжуулагч биетүүд",
         "Өмнөд хэсэг — 3D ӨТ: эсэргүүцэл ихтэй биетүүд",
         "Өмнөд хэсэг — явган соронзон хайгуул",
-    } <= set(result["headings"])
+    } <= {heading.split(" · ")[0] for heading in result["headings"]}
     # Geophysics heads each method apart, and lists each shell under its own: the magnetic models
     # under Magnetics, the joint 3-D IP models under IP, their coincidence under its own heading,
     # and the deposit-hypothesis bodies in their own group outside Geophysics.
@@ -461,6 +464,11 @@ VIEWER_WORDS = (
 )
 
 
+#: The keys the shortcuts dialog names as their caps print them, which a Mongolian keyboard
+#: prints in Latin too.
+KEY_NAMES = {"Home", "End", "Enter", "Esc"}
+
+
 def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
     """The words the viewer's scripts write themselves, including those only a local hole log,
     a lost graphics device or an unlocated record shows, which no licence fixture reaches, and
@@ -478,7 +486,7 @@ def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
         }
     )
     markup = (SRC_PRODUCTS / "scene_browser.py").read_text(encoding="utf-8")
-    words = sorted({*words, *re.findall(r'data-(?:say|tip|label)="([^"]+)"', markup)})
+    words = sorted({*words, *re.findall(r'data-(?:say|tip|label)="([^"]+)"', markup)} - KEY_NAMES)
     assert "Conductivity" in words and "Depth along hole" in words
     assert "Back to the opening view" in words and "North arrow" in words
     checks = f"""

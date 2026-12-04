@@ -395,9 +395,11 @@ class ShellScale:
 #:   conductivity in mS/m), so one colour is one resistivity whether its shell bounds a conductor
 #:   or a resistor; the more conductive the darker, as on the resistivity sections.
 #:
-#: Sections, depth slices and map images keep their own stretches; only the shells, which name
-#: their level, are on these fixed scales. A shell is drawn in its value's colour brought into
-#: the band the deposit bodies share (:func:`solid_colour`).
+#: A 3-D view's IP sections are drawn on these scales too, unless the reader asks for each
+#: section's own stretch, so a section's colour and a shell's say the same value; the 2-D
+#: packages, their sections and every map image keep their own stretches. A shell, and a value
+#: on a view's section, is drawn in its value's colour brought into the band the deposit bodies
+#: share (:func:`solid_colour`, :func:`shell_scale_band`).
 SHELL_SCALES = {
     "susceptibility": ShellScale(
         "susceptibility",
@@ -432,7 +434,7 @@ SHELL_SCALE_OF = {
     "conductivity": "resistivity",
 }
 #: The units a level may be stated in for each scale, and the factor that turns it into the
-#: scale's unit. A conductivity is turned into its resistivity (``_scale_value``).
+#: scale's unit. A conductivity is turned into its resistivity (``shell_scale_value``).
 _SHELL_UNITS = {
     "susceptibility": {"si": 1.0},
     "chargeability": {"mv/v": 1.0},
@@ -446,7 +448,7 @@ _CONDUCTIVITY_UNITS = {"ms/m": 1e-3, "s/m": 1.0}
 SHELL_CLASS_POSITIONS = {"chargeable_conductive": 0.18, "chargeable_resistive": 0.56}
 
 
-def _scale_value(quantity: str, level: float, unit: str | None) -> float:
+def shell_scale_value(quantity: str, level: float, unit: str | None) -> float:
     """``level`` in its scale's unit; a conductivity as the resistivity it is. A level that
     names no unit is in its quantity's usual one (mS/m for a conductivity, else its scale's)."""
 
@@ -477,7 +479,7 @@ def shell_scale_position(quantity: str, level, unit: str | None = None) -> float
     if level is None or not math.isfinite(float(level)):
         raise ValueError(f"a {quantity} shell needs a finite level to be coloured by")
     scale = SHELL_SCALES[SHELL_SCALE_OF[key]]
-    value = _scale_value(key, float(level), unit)
+    value = shell_scale_value(key, float(level), unit)
     if value <= 0:
         return 0.0
     if math.isinf(value):
@@ -492,6 +494,101 @@ def shell_scale_colour(quantity: str, level, unit: str | None = None) -> RGB:
 
     scale = SHELL_SCALES[SHELL_SCALE_OF[str(quantity).casefold()]]
     return sample(scale.palette, shell_scale_position(quantity, level, unit))
+
+
+#: How many colours a shell scale's band holds (:func:`shell_scale_band`), as many as the lookup
+#: tables :func:`colourize` paints a stretched image with, so an image on a shell scale is
+#: coloured as finely as one on its own stretch.
+SHELL_BAND_SIZE = 257
+#: How many of those colours a view's legend draws a shell scale's bar with, evenly along it.
+SHELL_BAR_COLOURS = 33
+_SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+@lru_cache(maxsize=8)
+def shell_scale_band(name: str) -> np.ndarray:
+    """The shell scale ``name`` (:data:`SHELL_SCALES`) as the 3-D view draws values on it, a
+    ``(257, 3)`` uint8 table: its palette at evenly spaced positions, each brought into the
+    solids' band (:func:`solid_colour`), so a value on a section or a legend's bar has the colour
+    a shell at that level is drawn in."""
+
+    scale = SHELL_SCALES[name]
+    colours = [solid_colour(colour) for colour in sample_colours(scale.palette, SHELL_BAND_SIZE)]
+    return np.clip(np.round(np.asarray(colours, dtype=float) * 255.0), 0, 255).astype(np.uint8)
+
+
+def shell_scale_positions(values, quantity: str, unit: str | None = None):
+    """Where each of ``values`` (of ``quantity``, in ``unit``) lies on its quantity's shell
+    scale, 0 to 1, as :func:`shell_scale_position` places one level: a value beyond either end
+    at that end, zero and below at the low end (a chargeability of zero lies below the scale's
+    1 mV/V as one of 0.5 does), and a value that is no finite number masked."""
+
+    key = str(quantity).casefold()
+    if key not in SHELL_SCALE_OF:
+        raise ValueError(f"{quantity!r} has no shell scale in color_ramps.SHELL_SCALES")
+    scale = SHELL_SCALES[SHELL_SCALE_OF[key]]
+    array = np.ma.masked_invalid(np.ma.asarray(values, dtype=float))
+    positive = np.ma.where(array > 0, array, 1.0)
+    # A conductivity is drawn at the resistivity it is, the inverse of its value in S/m, so the
+    # unit's factor is read from a level of one and applied before the inversion; a conductivity
+    # of zero is an infinite resistivity, at the scale's high end.
+    if key == "conductivity":
+        scaled = shell_scale_value(key, 1.0, unit) / positive
+    else:
+        scaled = positive * shell_scale_value(key, 1.0, unit)
+    low, high = math.log10(scale.minimum), math.log10(scale.maximum)
+    positions = (np.ma.log10(scaled) - low) / (high - low)
+    positions = np.ma.where(array > 0, positions, 1.0 if key == "conductivity" else 0.0)
+    return np.ma.clip(positions, 0.0, 1.0)
+
+
+def shell_scale_rgba(values, quantity: str, unit: str | None = None) -> np.ndarray:
+    """``values`` (of ``quantity``, in ``unit``) coloured on the quantity's shell scale in the
+    colours the view draws its shells in (:func:`shell_scale_band`), RGBA uint8 of the values'
+    shape plus one axis; a value that is no finite number is transparent."""
+
+    positions = shell_scale_positions(values, quantity, unit)
+    band = shell_scale_band(SHELL_SCALE_OF[str(quantity).casefold()])
+    rgb = band[np.round(positions.filled(0.0) * (SHELL_BAND_SIZE - 1)).astype(int)]
+    alpha = np.where(np.ma.getmaskarray(positions), 0, 255).astype(np.uint8)
+    return np.concatenate((rgb, alpha[..., None]), axis=-1)
+
+
+def _decade_text(power: int) -> str:
+    """A decade as a legend writes it: 1, 10, 100 and 1000 in full, others as a power of ten."""
+
+    return str(10**power) if 0 <= power <= 3 else f"10{str(power).translate(_SUPERSCRIPT)}"
+
+
+def shell_scale_legend(name: str) -> dict:
+    """What a view's legend draws of the shell scale ``name``: its bar's colours as the solids
+    draw them, evenly from its minimum to its maximum, its unit, limits, palette and basis, and a
+    tick at each whole decade between them, with its value, its place along the bar (0 to 1) and
+    its text."""
+
+    scale = SHELL_SCALES[name]
+    band = shell_scale_band(name)
+    picked = np.round(np.linspace(0, SHELL_BAND_SIZE - 1, SHELL_BAR_COLOURS)).astype(int)
+    low, high = math.log10(scale.minimum), math.log10(scale.maximum)
+    return {
+        "scale": name,
+        "version": STYLE_VERSION,
+        "palette": PALETTE_NAMES[scale.palette],
+        "unit": scale.unit,
+        "minimum": scale.minimum,
+        "maximum": scale.maximum,
+        "normalization": "log",
+        "basis": scale.basis,
+        "colours": ["#{:02x}{:02x}{:02x}".format(*band[index]) for index in picked],
+        "decades": [
+            {
+                "value": 10.0**power,
+                "position": (power - low) / (high - low),
+                "text": _decade_text(power),
+            }
+            for power in range(math.ceil(low - 1e-9), math.floor(high + 1e-9) + 1)
+        ],
+    }
 
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
@@ -1165,7 +1262,8 @@ def from_oklch(lightness: float, chroma: float, hue: float) -> RGB:
 #: red, 4 December 2026): at full chroma the rainbow's reds and plasma's violets outshout every
 #: deposit body, and the darkest colours sink into the dark backdrop once shaded. So a shell is
 #: not drawn in the exact colour its value has on a map; no map shares its scale anyway, since
-#: sections and maps keep their own stretches.
+#: maps keep their own stretches, and a view's section drawn on the shell scale takes the band's
+#: colours too (:func:`shell_scale_band`), so its colours match the shells'.
 SOLID_LIGHTNESS_CENTRE = 0.70
 SOLID_LIGHTNESS_PULL = 0.25
 SOLID_LIGHTNESS_RANGE = (0.56, 0.86)

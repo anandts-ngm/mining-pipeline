@@ -40,18 +40,25 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
-    /** A body's label in the scene: its rank in its area, its leading deposit model's short name
-        and that model's weight as a percentage, and barren ground's weight and "first" after them
-        where its run ranks barren ground first: the candidate is named first on every body, so a
-        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). A
-        body whose run ranks a deposit model first on its prior, its evidence too weak to glow,
-        says so, so its label never reads as a target's (the owner's decision of 4 December 2026). */
+    // A body's band of evidence as its label words it. A page written before 30 November 2026
+    // records barren ground ranked first as a band of its own, which its label says in its last
+    // words instead.
+    const EVIDENCE_LABELS = {
+        weak: "weak evidence", positive: "positive evidence", strong: "strong evidence", "very strong": "very strong evidence",
+    };
+    /** A body's label in the scene: its rank in its area, its leading deposit model's short name,
+        that model's weight as a percentage and the band of its evidence, and barren ground's
+        weight and "first" after them where its run ranks barren ground first. The candidate is
+        named first on every body, so a body reads by what it may hold (the owner's decisions of 3
+        December 2026), and every body says how strong its evidence is, so a label never reads as
+        a target's on evidence too weak to glow (the owner's decisions of 4 December 2026). */
     function depositLabel(deposit) {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
-        const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
+        const band = EVIDENCE_LABELS[deposit.glow ?? deposit.evidence ?? ""];
+        const words = [`#${deposit.rank} ${short}`, ...(lead ? [weightPercent(lead.relative_weight)] : []), ...(band ? [say(band)] : [])];
         if (barrenFirst(deposit))
-            return `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}`;
-        return (deposit.glow ?? deposit.evidence) === "weak" ? `${named} · ${say("weak evidence")}` : named;
+            words.push(format("barren {0} first", weightPercent(deposit.barren_weight)));
+        return words.join(" · ");
     }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
@@ -69,6 +76,21 @@ const SceneInspection = (() => {
             return body.name;
         const tag = body.level_kind === "absolute" ? say(key === "chargeability" ? "chargeable threshold" : "fixed cutoff") : (body.percentile != null ? `P${Math.round(body.percentile)}` : "");
         return `${quantity(key)} ≥ ${levelText(body)}${tag ? ` (${tag})` : ""}`;
+    }
+    /** The level a shell is listed under in its area of the layer tree, as the key the tree
+        groups by and the group's name: a fixed level by its quantity and value, which reads alike
+        in every model; a chargeable threshold, which is its own fit's, and a class of chargeable
+        ground, which lies at that threshold, by their quantity alone; a percentile by its
+        quantity and rank, which is relative to its own model. */
+    function levelGroup(body) {
+        const key = String(body.quantity || "").toLowerCase();
+        if (CLASS_NAMES[key])
+            return [key, shellName(body)];
+        if (body.level_kind === "absolute")
+            return key === "chargeability" ? [key, `${quantity(key)} (${say("chargeable threshold")})`] : [`${key}\n${body.level}\n${body.unit || ""}`, shellName(body)];
+        if (body.percentile != null)
+            return [`${key}\nP${body.percentile}`, `${quantity(key)} ≥ P${Math.round(body.percentile)}`];
+        return [`${key}\n${body.name}`, shellName(body)];
     }
     function element(channel) {
         const label = channel.label.replace(" | source label", "").replace(" | chemical", " (chemical)");
@@ -179,7 +201,7 @@ const SceneInspection = (() => {
         if (p.value_run)
             runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
-        return { title: hole.id, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
+        return { title: hole.id, id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
             sections: [...bodySections(p), intervals, ...crossingSections(hole), { title: "Runs", rows: runs }, { title: "Collar details", rows: collar }] };
     }
     // The deposit-hypothesis body a deposit-body hole is aimed through: which body, how its run
@@ -276,7 +298,7 @@ const SceneInspection = (() => {
                 drawn.push(["Dimensions from", say(t.source)]);
         }
         const subtitle = kind === "target" ? "Proposed trench" : body ? "Proposed trench: deposit body, not a target" : "Proposed trench: not a target";
-        return { title: t.id, subtitle, rows: [...drawn, ...rows], sections: [...trenchBodySections(t), { title: "Runs", rows: runs }] };
+        return { title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows], sections: [...trenchBodySections(t), { title: "Runs", rows: runs }] };
     }
     // The deposit-hypothesis body a deposit-body trench is laid across, named as a deposit-body
     // hole's details name the body it is aimed through.
@@ -328,7 +350,7 @@ const SceneInspection = (() => {
             if (register[key] != null && register[key] !== "")
                 collar.push([label, value(register[key])]);
         const models = updated ? [hole.model_intervals.length ? { title: "Updated model intervals", open: true, table: { columns: [["model", "Model"], ["interval", "Downhole depth"]], records: hole.model_intervals.map(r => ({ model: value(r.model).replaceAll("_", " "), interval: interval(r) })) } } : { title: "Updated model intervals", rows: [["Above selected threshold", say("None")]] }] : [];
-        return { title: hole.id || say("Drill hole"), subtitle: proposed ? (hole.stage === 'COMMITTED' ? 'Committed design · Retained drill path' : `${hole.stage || "Proposed"} · Planned drill hole`) : hole.kind === 'current' ? 'Current drill hole' : "Historical drill hole", rows,
+        return { title: hole.id || say("Drill hole"), ...(hole.id ? { id: hole.id } : {}), exploration: proposed, subtitle: proposed ? (hole.stage === 'COMMITTED' ? 'Committed design · Retained drill path' : `${hole.stage || "Proposed"} · Planned drill hole`) : hole.kind === 'current' ? 'Current drill hole' : "Historical drill hole", rows,
             sections: [...crossingSections(hole), ...models, ...(history?.sections || []), { title: "Collar details", rows: collar }, ...evidenceSections(hole)] };
     }
     function partRows(part) {
@@ -406,7 +428,7 @@ const SceneInspection = (() => {
         const side = (item, digits) => [["Body", item.id], ["Inversion", heading(item) || item.model], ["Model", item.model],
             ["Level", number(item.level, digits, item.unit)], ["Level basis", say(item.level_basis)], ["Body volume", number(item.volume_m3, 0, "m³")]];
         const decision = decisionRows(body);
-        return { title: shellName(body), subtitle: "Magnetic and chargeable coincidence", rows,
+        return { title: shellName(body), id: body.name, exploration: true, subtitle: "Magnetic and chargeable coincidence", rows,
             sections: [{ title: "Magnetic body", open: true, rows: side(magnetic, 4) }, { title: "Chargeable body", open: true, rows: side(chargeable, 2) },
                 { title: "How it is drawn", open: true, rows: drawn }, ...(decision.length ? [{ title: "Model and fit", open: true, rows: decision }] : []),
                 { title: "Location", rows: locationRows(epsg, bounds) }] };
@@ -424,11 +446,13 @@ const SceneInspection = (() => {
     const EVIDENCE_SHORT = {
         weak: ["weak", "no glow"], positive: ["positive", "faint glow"], strong: ["strong", "bright glow"], "very strong": ["very strong", "brightest glow"],
     };
-    function evidenceText(deposit) {
+    // The band shows as a tag before its Bayes factor and glow (the owner's decision of 4
+    // December 2026), as Blueprint's tag shows a short state.
+    function evidenceRow(deposit) {
         const band = deposit.glow ?? deposit.evidence, short = band ? EVIDENCE_SHORT[band] : undefined, lead = deposit.leading;
         if (!short)
-            return band ? say(EVIDENCE_WORDS[band] ?? band) : say("Unknown");
-        return lead ? format("{0}, Bayes factor {1} ({2})", say(short[0]), lead.factor_text, say(short[1])) : `${say(short[0])} (${say(short[1])})`;
+            return ["Evidence", band ? say(EVIDENCE_WORDS[band] ?? band) : say("Unknown")];
+        return ["Evidence", lead ? format("Bayes factor {0} ({1})", lead.factor_text, say(short[1])) : say(short[1]), { tag: say(short[0]) }];
     }
     /** What a reader asks of a body first (the owner's request of 4 December 2026), one row
         each: its length and width, the extents of its footprint along the principal axes of its
@@ -454,7 +478,7 @@ const SceneInspection = (() => {
         const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
         const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
         return [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None")],
-            ["Barren ground", barren], ["Evidence", evidenceText(deposit)],
+            ["Barren ground", barren], evidenceRow(deposit),
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
             ...sizeEssentials(depositDimensions(deposit))];
     }
@@ -479,7 +503,7 @@ const SceneInspection = (() => {
         const source = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
-        return { title: `${d.body} · ${named}`, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
+        return { title: `${d.body} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
             sections: [{ title: "How it is drawn", open: true, rows: drawn }, ranking, { title: "Size and depth", open: true, rows: depositSize(d) }, { title: "Drawn from", open: true, rows: source },
                 { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: locationRows(epsg, bounds) }] };
     }
@@ -626,6 +650,8 @@ const SceneInspection = (() => {
             drawn.push(["Display cell", `${number(body.display_cell_m, 1)} m`]);
         if (body.boundary_closure)
             drawn.push(["Surface limits", body.boundary_closure]);
+        if (body.drawn_within_basis)
+            drawn.push(["Drawn within", say(body.drawn_within_basis)]);
         const parts = (body.parts || []).map(p => ({ title: format("Part {0}", p.part), rows: partRows(p) }));
         // A piece's own size in full, and the run's whole shell, of which the parts are pieces of
         // its own surface, not of the solid drawn.
@@ -639,7 +665,7 @@ const SceneInspection = (() => {
         const whole = pieces && size ? [...(size.cells ? [{ title: "Size and depth", open: true, rows: sizeRows(size) }] : []),
             { title: "Whole shell", open: true, rows: [...shell, ["Pieces drawn", String(pieces.faces.length)]] }] : [];
         const named = part ? ` · ${format("Part {0}", part.part)}` : pieces ? ` · ${format("Piece {0} of {1}", piece + 1, pieces.faces.length)}` : "";
-        return { title: (shellName(body) || say("Model body")) + named, subtitle: "Inversion body", rows,
+        return { title: (shellName(body) || say("Model body")) + named, exploration: true, subtitle: "Inversion body", rows,
             sections: [...(body.member_agreement ? [{ title: "How certain the body is", open: true, rows: agreementRows(body.member_agreement) }] : []),
                 ...(part ? [{ title: format("Part {0}", part.part), open: true, rows: shape }] : []), ...whole, { title: "Model and fit", open: true, rows: model },
                 ...(drawn.length ? [{ title: "How it is drawn", open: true, rows: drawn }] : []), { title: "Location", rows: locationRows(epsg, bounds) }, ...(part || pieces ? [] : parts), ...evidenceSections(body)] };
@@ -720,12 +746,66 @@ const SceneInspection = (() => {
         const end = [["Easting", number(trench.end[0], 1, "m")], ["Northing", number(trench.end[1], 1, "m")]];
         const files = { title: "Files", rows: trench.files.map((file) => ["File", file]) };
         if (trench.one_chainage)
-            return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, { title: "Logged panel", rows: start }, files] };
+            return { title: trench.id, id: trench.id, subtitle: "Dug trench", rows, sections: [intervals, { title: "Logged panel", rows: start }, files] };
         if (trench.historical)
-            return { title: trench.id, subtitle: "Historical trench", rows, sections: [intervals, { title: "Start", rows: start }, { title: "End", rows: end }, files] };
-        return { title: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, files] };
+            return { title: trench.id, id: trench.id, subtitle: "Historical trench", rows, sections: [intervals, { title: "Start", rows: start }, { title: "End", rows: end }, files] };
+        return { title: trench.id, id: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, { title: "Start", rows: start }, { title: "End", rows: end }, files] };
     }
     function decodeId(pixel) { return pixel[0] + pixel[1] * 256 + pixel[2] * 65536; }
+    // The standing note on a deposit body's, a shell's and a drill or trench design's details (the
+    // owner's decision of 4 December 2026): the company reports under the JORC Code, and a body or
+    // a score the pipeline draws is exploration information, never a Mineral Resource, an Ore
+    // Reserve or an Exploration Target.
+    const EXPLORATION_NOTE = "Exploration information, not a Mineral Resource";
+    // A value's units are drawn muted after its figures, which every value and table cell of the
+    // details sets in tabular figures (the page's CSS), so the figures of rows one above another
+    // line up; the text read is unchanged. A unit is one of these after a figure, before the end,
+    // a space or a mark, in a value that starts with a figure. A value that starts with a word is
+    // a sentence, most often one quoted from the records (a hole's path basis, a grade's basis),
+    // and is left whole as it was written.
+    const UNITS = /(\d)(\s?)(m³|m²|km²|km|mV\/V|ohm m|SI|nT|g\/t|ppm|ppb|wt\.?%|ms|mV|%|°|m)(?=$|[\s,;:·)\]–\/-])/g;
+    const FIGURE_FIRST = /^[~≈<>±+−-]?\s?\d/;
+    function withUnits(parent, text) {
+        if (!FIGURE_FIRST.test(text)) {
+            parent.append(text);
+            return;
+        }
+        let at = 0;
+        for (const match of text.matchAll(UNITS)) {
+            const start = match.index + match[1].length + match[2].length, unit = document.createElement("span");
+            unit.className = "unit";
+            unit.textContent = match[3];
+            parent.append(text.slice(at, start), unit);
+            at = start + match[3].length;
+        }
+        parent.append(text.slice(at));
+    }
+    // What a row's copy button copies: an identifier as written; a coordinate of a point (a hole's
+    // collar) as its bare figures, without the thousands' commas or the unit, so it pastes into a
+    // spreadsheet or a GIS as a number. A range (a box's extent) has no button.
+    const IDENTIFIERS = new Set(["Body", "Model", "Drill run", "Design", "Hole-value run", "Deposit-hypotheses run", "Target", "Deposit-hypothesis body", "Deposit-body hole through it"]);
+    const COORDINATES = new Set(["Easting", "Northing", "Elevation", "Local X", "Local Y"]);
+    function copyText(label, text) {
+        if (text === say("Unknown"))
+            return null;
+        if (IDENTIFIERS.has(label))
+            return text;
+        const figures = /^(-?[\d,]+(?:\.\d+)?)(?: m)?$/.exec(text);
+        return COORDINATES.has(label) && figures ? figures[1].replaceAll(",", "") : null;
+    }
+    // A minimal icon button that copies ``text``; the page puts it on the clipboard and says so
+    // (scene_page, SceneToast), and names it as its tooltip in the page's language.
+    function copyButton(text, tip) {
+        const button = document.createElement("button"), icon = document.createElement("scene-icon");
+        button.type = "button";
+        button.className = "icon copy";
+        button.dataset.copy = text;
+        button.dataset.tip = tip;
+        button.setAttribute("aria-label", say(tip));
+        icon.setAttribute("name", "duplicate");
+        button.append(icon);
+        return button;
+    }
     function install(options) {
         const { canvas, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state } = options;
         const entries = [null], keys = new Map();
@@ -1012,6 +1092,8 @@ const SceneInspection = (() => {
             heading.textContent = value(content.title);
             header.append(heading);
             panel.append(header);
+            if (content.id)
+                heading.append(copyButton(content.id, "Copy the identifier"));
             if (content.subtitle) {
                 const subtitle = document.createElement("div");
                 subtitle.className = "note";
@@ -1024,6 +1106,15 @@ const SceneInspection = (() => {
             close.setAttribute("aria-label", say("Back to overview"));
             close.addEventListener("click", clear);
             header.append(close);
+            if (content.exploration) {
+                const note = document.createElement("div"), mark = document.createElement("scene-icon"), words = document.createElement("span");
+                note.className = "callout";
+                note.setAttribute("role", "note");
+                mark.setAttribute("name", "info-sign");
+                words.textContent = say(EXPLORATION_NOTE);
+                note.append(mark, words);
+                panel.append(note);
+            }
             // What the page offers to do with the feature (isolating a shell), under its heading.
             const actions = options.actions?.(entry.key) || [];
             if (actions.length) {
@@ -1040,10 +1131,19 @@ const SceneInspection = (() => {
             }
             function rows(items, parent) {
                 const list = document.createElement("dl");
-                for (const [label, item] of items) {
-                    const term = document.createElement("dt"), detail = document.createElement("dd");
+                for (const [label, item, extra] of items) {
+                    const term = document.createElement("dt"), detail = document.createElement("dd"), text = value(item);
                     term.textContent = say(value(label));
-                    detail.textContent = value(item);
+                    if (extra?.tag) {
+                        const tag = document.createElement("span");
+                        tag.className = "tag";
+                        tag.textContent = extra.tag;
+                        detail.append(tag, " ");
+                    }
+                    withUnits(detail, text);
+                    const copied = copyText(label, text);
+                    if (copied)
+                        detail.append(copyButton(copied, COORDINATES.has(label) ? "Copy the coordinate" : "Copy the identifier"));
                     list.append(term, detail);
                 }
                 parent.append(list);
@@ -1101,7 +1201,7 @@ const SceneInspection = (() => {
                                 cell.append(expanded);
                             }
                             else
-                                cell.textContent = value(record[key]);
+                                withUnits(cell, value(record[key]));
                             if (key === "description")
                                 cell.className = "description";
                             row.append(cell);
@@ -1181,5 +1281,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install };
+    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install };
 })();

@@ -611,23 +611,25 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.shellOn=[visible[shell],bodyOpacity(shell),visible[top]];
   document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
   result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
-  // A barren-first body that glows is named at opening, in the same style (3 December 2026).
-  const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
-  result.barrenGlowing=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),l.className]);
-  S.bodies[other].deposit.glow=glow;draw();
-  // The pointer resting on the barren-first body names it, in the same letters as the other.
-  hoveredBody=other;draw();
-  result.hovered=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
-  hoveredBody=-1;draw();
-  result.unhovered=[...document.querySelectorAll('#labels .deposit')].length;
+  // A barren-first body that glows is named in the same style, its band in its label.
+  const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
+  result.barrenGlowing=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.className]);
+  S.bodies[other].deposit.glow=glow;draw();
+  // Which names are written over others where they find no clear place (SceneLabels.place's
+  // ``always``): not the barren-first body's while it does not glow; given a glow, it is.
+  const place=SceneLabels.place;let asked=[];
+  SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
+  const always=()=>asked.filter(c=>c.kind==='deposit').map(c=>[c.text.slice(0,2),!!c.always]).sort();
+  draw();result.crowd=always();
+  S.bodies[other].deposit.glow='positive';draw();result.crowdGlowing=always();
+  S.bodies[other].deposit.glow=glow;SceneLabels.place=place;draw();
   result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#layers-deposits .sw')].map(s=>[s.className,getComputedStyle(s).opacity]);
   result.barrenSwitch=document.querySelectorAll('#layers-deposits input[data-barren-solid]').length;
   // Picking the barren-first body opens its details and names it.
   inspector.inspect('body:'+other);
   result.barrenDetails=document.getElementById('feature-inspector').textContent;
-  result.picked=[...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent);
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
@@ -645,9 +647,10 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     rank with their leading model and weight; every body is shown when the page opens, solid, and
     the shells of their inversions hidden, a tick away and solid when switched on (the owner's
     decision of 3 December 2026). The one whose run ranks a deposit model first is labelled by its
-    rank, its leading model's short name and weight (the full name its label's hover); the
-    barren-first one, solid too, in the same style with barren ground's weight and "first" after
-    it, at all times where it glows, on hover or pick where it does not. Nothing in the tree, the
+    rank, its leading model's short name, weight and band of evidence (the full name its label's
+    hover); the barren-first one, solid too, in the same style with barren ground's weight and
+    "first" after them, whether it glows or not (the owner's decision of 4 December 2026), though
+    where the names crowd it gives way unless it glows. Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
     is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
@@ -672,19 +675,25 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
-    # Both bodies are named alike: the one a deposit model leads at all times, the barren-first
-    # one, which does not glow, while the pointer rests on it or it is picked, its leading
-    # deposit model first and barren ground's weight and "first" after it.
-    assert result["labels"] == [
-        ["#1 Porphyry Cu-Mo · 68%", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"]
-    ], result["labels"]  # fmt: skip
-    for shown in (result["hovered"], result["picked"]):
-        barren = [text for text in shown if text.startswith("#2")]
-        assert len(barren) == 1 and barren[0].startswith("#2 Cu skarn · "), shown
-        assert barren[0].endswith("% first") and " · barren " in barren[0], shown
-    assert result["unhovered"] == 1
-    # Given a glow, the barren-first body is named at opening too, in the same style.
-    assert sorted(result["barrenGlowing"]) == [["#1", "deposit"], ["#2", "deposit"]]
+    # Both bodies are named alike at opening: the one a deposit model leads by its band of
+    # evidence, the barren-first one, which does not glow, as weak evidence, its leading deposit
+    # model first and barren ground's weight and "first" after them.
+    labels = sorted(result["labels"])
+    assert labels[0] == [
+        "#1 Porphyry Cu-Mo · 68% · positive evidence", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
+    ], labels  # fmt: skip
+    barren, _, kind = labels[1]
+    assert barren.startswith("#2 Cu skarn · ") and kind == "deposit", labels
+    assert barren.endswith("% first") and " · weak evidence · barren " in barren, labels
+    # Given a glow, the barren-first body is named in the same style, its band in its label.
+    glowing = sorted(result["barrenGlowing"])
+    assert [kind for _, kind in glowing] == ["deposit", "deposit"]
+    assert " · positive evidence · barren " in glowing[1][0], glowing
+    # Where the names crowd, the barren-first body's gives way while it does not glow, and is
+    # written over the others given a glow (a label not written always gives way where it finds
+    # no clear place: tests/test_scene_labels.py).
+    assert result["crowd"] == [["#1", True], ["#2", False]]
+    assert result["crowdGlowing"] == [["#1", True], ["#2", True]]
     styles = {rank: (size, opacity) for rank, size, opacity in result["labelStyles"]}
     assert styles["#1"] == styles["#2"] and styles["#1"][1] == 1, result["labelStyles"]
     # No switch draws faint bodies solid, for none is faint, and no swatch is dimmed.
