@@ -78,10 +78,12 @@ class NaturalColourScene:
 
     @property
     def date(self) -> str:
-        """The acquisition date to print, or words saying it is not recorded: never the scene id
-        in its place."""
+        """The acquisition date, or the scene's id where none is recorded. The 3-D view names the
+        picture by it (``scene_imagery``): the view shows a run's id as recorded, but English
+        words in its place would be shown untranslated. A sheet's title prints ``acquired``, or
+        says the date is not recorded."""
 
-        return self.acquired or "date not recorded"
+        return self.acquired or self.scene
 
     def selection(self) -> dict[str, Any]:
         return {
@@ -265,7 +267,7 @@ class Background:
 
     @property
     def title(self) -> str:
-        return f"Sentinel-2 natural colour, {self.scene.date}"
+        return f"Sentinel-2 natural colour, {self.scene.acquired or 'date not recorded'}"
 
     @property
     def attribution(self) -> str:

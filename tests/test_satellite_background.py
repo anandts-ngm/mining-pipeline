@@ -104,7 +104,8 @@ def test_the_attribution_year_is_the_scene_s_and_never_part_of_its_id(tmp_path):
         "Contains modified Copernicus Sentinel data 2025",
     ]
     assert undated.attribution == "Contains modified Copernicus Sentinel data"
-    assert "S2_L" not in undated.credit and "S2_L" not in undated.title
+    assert undated.title == "Sentinel-2 natural colour, date not recorded"
+    assert "S2_L" not in undated.credit
     assert "an unrecorded date" in undated.statement
 
 
