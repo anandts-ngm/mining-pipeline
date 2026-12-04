@@ -456,6 +456,13 @@ const SceneInspection = (() => {
                 ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),{title:"Model and fit",open:true,rows:model},
                 ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part?[]:parts),...evidenceSections(body)]};
     }
+    // A magnetic shell's part beyond its depth of investigation, picked while it is drawn: the
+    // shell's own details, saying which part of it was picked and how it is drawn.
+    function beyondDetails(body: SceneBody,epsg: number | null | undefined,bounds: number[] | null=null): Details {
+        const details=bodyDetails(body,epsg,null,bounds);
+        details.rows.splice(2,0,["Drawn",format("Dotted, below the depth of investigation ({0}): the model holds the shell's level there, but the readings constrain it too weakly to draw as a body",body.beyond_doi_basis||"")]);
+        return {...details,title:`${details.title} · ${say("below the depth of investigation")}`};
+    }
     function featureDetails(overlay: SceneOverlay,feature: OverlayRing,epsg: number | null | undefined): Details {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
         if(feature.proposed_trench)return proposedTrenchDetails(feature.proposed_trench);
@@ -533,6 +540,7 @@ const SceneInspection = (() => {
             entries.push(entry); keys.set(key, entry); return entry;
         };
         meshes.forEach((mesh, i) => add(`body:${i}`, mesh, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
+        for (const part of options.beyond || []) add(`beyond:${part.body}`, part.mesh, part.shown, () => beyondDetails(scene.bodies[part.body], scene.epsg, meshes[part.body].bounds));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, mesh, () => state().geoVisible[i], () => ({title: mesh.name, rows: [["Type", say("Geological surface")], ["CRS", `EPSG:${scene.epsg}`]]})));
         // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
         const holeShown = (index: number | undefined) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
@@ -769,5 +777,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();

@@ -80,6 +80,7 @@ type SceneLayerGeometry = {
     faces?: string;
     uv?: string;
     doi_solid?: SceneMeshRecord;
+    beyond_doi?: SceneMeshRecord;
     display_shell?: SceneMeshRecord;
 };
 
@@ -93,8 +94,8 @@ type SceneSurfaceSmoothing = {
     taubin_pass_band: number;
 };
 
-/** A shell's vertices, faces, solid and faint whole are on the record, or in the file its
-    ``geometry`` names until the shell is first shown. */
+/** A shell's vertices, faces, solid, part beyond the depth of investigation and faint whole are
+    on the record, or in the file its ``geometry`` names until the shell is first shown. */
 type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     geometry?: SceneAssetReference;
     name: string;
@@ -121,6 +122,10 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     exclusion_reason?: string;
     planning_use?: string;
     doi_solid?: SceneMeshRecord;
+    /** A magnetic shell's part beyond its depth of investigation, drawn dotted on demand, and the
+        index and level it lies beyond, which the record keeps while the part waits in a file. */
+    beyond_doi?: SceneMeshRecord;
+    beyond_doi_basis?: string;
     display_shell?: SceneMeshRecord;
     inside_doi_fraction?: number | null;
     inside_doi_basis?: string;
@@ -1102,6 +1107,9 @@ type InspectionOptions = {
     /** The dug trenches' channels, by their index among the scene's textured meshes, with
         whether each is shown. */
     trenches?: {index: number; mesh: DrawableMesh; shown: () => boolean}[];
+    /** Each magnetic shell's part beyond its depth of investigation, by the shell's index among
+        the scene's bodies, with whether it is drawn. */
+    beyond?: {body: number; mesh: DrawableMesh; shown: () => boolean}[];
     state: () => InspectionState;
     sidebar?: HTMLElement;
     active?: () => boolean;
