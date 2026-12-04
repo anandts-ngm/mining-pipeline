@@ -369,7 +369,7 @@ def test_a_trench_plan_writes_every_name_apart_and_its_north_arrow_beside_the_ma
     from matplotlib.text import Text
     from shapely.geometry import box
 
-    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products import sheet_labels
     from mining_pipeline.products.drill_package_sections import prepare_drawing
     from mining_pipeline.products.trench_field_pages import trench_plan_figure
     from mining_pipeline.products.trench_package import read_field
@@ -393,7 +393,7 @@ def test_a_trench_plan_writes_every_name_apart_and_its_north_arrow_beside_the_ma
         renderer = figure.canvas.get_renderer()
 
         def furnishing(child) -> bool:
-            return child.get_visible() and child.get_gid() == map_sheets.FURNITURE
+            return child.get_visible() and child.get_gid() == sheet_labels.FURNITURE
 
         furniture = [c.get_window_extent(renderer) for c in axes.get_children() if furnishing(c)]
         words = [

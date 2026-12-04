@@ -20,7 +20,13 @@ import numpy as np
 from mining_pipeline.core.geology import orientation_statistics as stats
 from mining_pipeline.core.geology.structural_analysis import LICENCE, StructuralAnalysis
 from mining_pipeline.core.geology.structures import FABRIC_TYPES, TYPES
-from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    geology_map,
+    map_sheets,
+    sheet_labels,
+    sheet_package,
+)
 
 __all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "sheets"]
 
@@ -44,6 +50,9 @@ LINE_WORDS = {
     "terrain lineament": "terrain lineament (machine draft from the hillshades, not reviewed)",
     "magnetic edge": "magnetic edge (zero line of the tilt derivative)",
 }
+#: The line sets drawn across the whole licence by machine, which the areas' names are written
+#: over rather than kept off (:data:`sheet_labels.WRITTEN_OVER`).
+BACKGROUND_LINES = frozenset({"terrain lineament", "magnetic edge"})
 BEND_COLOURS = {"dextral": "#e41a1c", "sinistral": "#377eb8"}
 DENSITY_QUANTITY = "crossing_density"
 _MAP = (0.05, 0.08, 0.56, 0.80)
@@ -165,6 +174,8 @@ def _draw_lines(axes, lines, frame) -> list:
         for geometry in part.geometry:
             xs, ys = geometry.xy
             line = axes.plot(xs, ys, color=colour, lw=width, zorder=4)[0]
+            if source in BACKGROUND_LINES:
+                line.set_gid(sheet_labels.WRITTEN_OVER)
             if dashes:
                 line.set_dashes(dashes)
         handle = Line2D(
@@ -176,25 +187,27 @@ def _draw_lines(axes, lines, frame) -> list:
     return handles
 
 
-def _draw_attitudes(axes, measurements, frame, elsewhere=()) -> tuple[list, int]:
-    """Each measurement as a strike line with a tick towards its dip, in its type's colour; the
-    dips are written where few enough are drawn to read them, each beside its symbol towards its
-    dip, or further out on a leader where that would cover an area's name or another dip. A
-    measurement within one of the frames ``elsewhere`` (the areas drawn on their own structure
-    maps) has its dip written on that map alone: on the licence's map a cluster a few millimetres
-    across would fan its dips out on leaders too long to tell which symbol each belongs to.
-    Returns the legend entries and how many dips were left to those maps."""
+def _draw_attitudes(
+    axes, measurements, frame, elsewhere=()
+) -> tuple[list, list[sheet_labels.Label], int]:
+    """Each measurement as a strike line with a tick towards its dip, in its type's colour, and
+    its dip as a label to write beside its symbol towards its dip where few enough are drawn to
+    read them. A measurement within one of the frames ``elsewhere`` (the areas drawn on their
+    own structure maps) has its dip written on that map alone: on the licence's map a cluster a
+    few millimetres across would fan its dips out on leaders too long to tell which symbol each
+    belongs to. Returns the legend entries, the dips to write and how many were left to those
+    maps."""
 
     from matplotlib.collections import LineCollection
     from matplotlib.lines import Line2D
 
     shown = _in_frame(frame, measurements)
     if not len(shown):
-        return [], 0
+        return [], [], 0
     span = max(frame[1] - frame[0], frame[3] - frame[2])
     half, tick = span * 0.007, span * 0.0035
     handles = []
-    dips: list[map_sheets.Label] = []
+    dips: list[sheet_labels.Label] = []
     deferred = 0
     for kind in TYPES:
         part = shown[shown["type"] == kind]
@@ -218,7 +231,7 @@ def _draw_attitudes(axes, measurements, frame, elsewhere=()) -> tuple[list, int]
                 mapped |= (x >= west) & (x <= east) & (y >= south) & (y <= north)
             deferred += int(mapped.sum())
             dips += [
-                map_sheets.Label(xi, yi, f"{dip:.0f}", {"color": colour},
+                sheet_labels.Label(xi, yi, f"{dip:.0f}", {"color": colour},
                                  toward=(math.sin(t), math.cos(t)))
                 for xi, yi, t, dip, there in zip(x, y, toward, part["dip_deg"], mapped, strict=True)
                 if not there
@@ -234,16 +247,14 @@ def _draw_attitudes(axes, measurements, frame, elsewhere=()) -> tuple[list, int]
                 label=f"{kind}: strike, tick to the dip ({len(part)})",
             )  # fmt: skip
         )
-    # A symbol's strike line reaches about three points either side of its centre on the sheet.
-    map_sheets.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
-    return handles, deferred
+    return handles, dips, deferred
 
 
 def _base(figure, d: Drawing, frame, area: str | None):
     rect = _MAP
     return map_sheets.base_map(
         figure, rect, frame, epsg=d.epsg, relief=d.shade(frame),
-        boundary=list(d.boundary.geometry), areas=d.areas, labels=area is None,
+        boundary=list(d.boundary.geometry), areas=d.areas, labels=False,
         geology=geology_map.for_sheet(d.geology, area),
     )  # fmt: skip
 
@@ -256,8 +267,14 @@ def _map_sheet(d: Drawing, area: str | None):
     axes = _base(figure, d, frame, area)
     handles = _draw_lines(axes, d.lines, frame)
     elsewhere = [] if area is not None else [d.frame(n) for n, _ in d.areas if _has_data(d, n)]
-    attitudes, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere)
+    attitudes, dips, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere)
     handles += attitudes
+    # The areas' names are written once the traces and symbols are drawn, so they keep off
+    # them, and before the dips, which then keep off the names.
+    if area is None:
+        sheet_labels.name_areas(axes, d.areas, colour=map_sheets.AREA_COLOUR)
+    # A symbol's strike line reaches about three points either side of its centre on the sheet.
+    sheet_labels.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
     map_sheets.north_arrow(figure, x=0.655, y=0.80)
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.78), fontsize=6.4,
                   frameon=False, title="Structures", title_fontsize=7.2, alignment="left")  # fmt: skip

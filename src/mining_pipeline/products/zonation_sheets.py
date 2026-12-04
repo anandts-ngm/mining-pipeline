@@ -35,7 +35,13 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
-from mining_pipeline.products import between_centres, color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    between_centres,
+    color_ramps,
+    map_sheets,
+    sheet_labels,
+    sheet_package,
+)
 
 __all__ = [
     "BETWEEN_CENTRES_NOTE",
@@ -955,7 +961,7 @@ def hole_median_figure(
                     edgecolors="black", linewidths=0.5, zorder=6,
                 )  # fmt: skip
         known_holes = table.hole_id[known].astype(str).str.replace("DH-3694-", "", regex=False)
-        map_sheets.place_labels(
+        sheet_labels.place_labels(
             axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy(), size=5
         )
         axes.set_title(quantity.label, fontsize=8.5, loc="left")

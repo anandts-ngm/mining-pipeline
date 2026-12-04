@@ -27,7 +27,7 @@ from mining_pipeline.core.drilling.trench_strip import (
     StripLog,
 )
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
-from mining_pipeline.products import color_ramps, geology_map, map_sheets
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_labels
 from mining_pipeline.products.drill_package_plan import (
     SOIL_CLASSES,
     draw_relief,
@@ -62,7 +62,7 @@ PLAN_SCALES = (500, 1000, 1500, 2000, 2500, 5000, 10000)
 PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
-#: The order the plan's names are placed in (``map_sheets.Label.rank``): the trench's start,
+#: The order the plan's names are placed in (``sheet_labels.Label.rank``): the trench's start,
 #: its chainage, the stations, holes and trenches named, the IP lines, the geological units.
 START, CHAINAGE, NAMED, IP_LINES, UNITS = range(5)
 
@@ -261,7 +261,7 @@ def plan_scale(width_m: float, height_m: float, panel_in: tuple[float, float]) -
     return PLAN_SCALES[-1]
 
 
-def _draw_trench(ax, log: StripLog) -> list[map_sheets.Label]:
+def _draw_trench(ax, log: StripLog) -> list[sheet_labels.Label]:
     """The trench on its plan: its dug stretches, stepped ones dashed, its pits, the ground left
     undug dotted, and a tick across it every :data:`CHAINAGE_STEP_M`. Returns each tick's
     chainage as a label at its end, to be placed beyond it with the plan's other names."""
@@ -296,7 +296,7 @@ def _draw_trench(ax, log: StripLog) -> list[map_sheets.Label]:
         )
         tip = (float(e + normal[0] * size), float(n + normal[1] * size))
         labels.append(
-            map_sheets.Label(*tip, f"{at:.0f}", {"zorder": 15}, mark_pt=0.0, rank=CHAINAGE,
+            sheet_labels.Label(*tip, f"{at:.0f}", {"zorder": 15}, mark_pt=0.0, rank=CHAINAGE,
                              toward=(float(normal[0]), float(normal[1])))
         )  # fmt: skip
     return labels
@@ -326,7 +326,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     draw_relief(ax, D, frame, alpha=0.6)
     # Drawn before the names are placed, so that they keep clear of it.
     map_sheets.scale_bar(ax, frame)
-    units: list[map_sheets.Label] = []
+    units: list[sheet_labels.Label] = []
     labels: list = []
     handles: list[Any] = []
     classes: dict[str, str] = {}
@@ -345,7 +345,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
                 if piece.area > 0.01 * view.area:
                     point = piece.representative_point()
                     units.append(
-                        map_sheets.Label(point.x, point.y, geology_map.unit_label(str(row.code)),
+                        sheet_labels.Label(point.x, point.y, geology_map.unit_label(str(row.code)),
                                          {"color": "0.2", "zorder": 2}, mark_pt=0.0, rank=UNITS)
                     )  # fmt: skip
         handles += [
@@ -420,13 +420,13 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     ax.set_aspect("equal")
     begin = (float(start[0]), float(start[1]), f"{t['name']} start")
     named = [
-        map_sheets.Label(float(x), float(y), str(text), dict(style), rank=rank)
+        sheet_labels.Label(float(x), float(y), str(text), dict(style), rank=rank)
         for rank, group in ((NAMED, labels), (IP_LINES, line_names))
         for x, y, text, style in group
     ]
-    map_sheets.place(
+    sheet_labels.place(
         ax,
-        [map_sheets.Label(*begin, {"fontsize": 7.4, "fontweight": "bold"}, rank=START),
+        [sheet_labels.Label(*begin, {"fontsize": 7.4, "fontweight": "bold"}, rank=START),
          *chainage, *named, *units],
         size=6.0, zorder=18,
     )  # fmt: skip

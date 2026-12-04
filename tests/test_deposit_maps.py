@@ -590,6 +590,65 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     assert a4_landscape(pdf)
 
 
+def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monkeypatch):
+    """Nudengiin Khar's model sheets wrote the colour bar's two-line title over the first lines
+    of the notes beside it, and every area's name across its own outline (documents audit, 5
+    December 2026): on every page the bar's title and values stand clear of the notes, and each
+    area's name keeps off every outline, contour line and symbol drawn."""
+
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_labels, sheet_package
+
+    names = {"Slab", "Soils", "Porphyry"}
+    pages: dict[str, tuple[list, list, int]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        notes = [text for text in figure.texts if text.get_text()]
+        clashes, crossing, named = [], [], 0
+        for axes in figure.axes:
+            if axes.get_title(loc="left").startswith("log10 Bayes factor"):
+                own = [child for child in axes.get_children() if isinstance(child, Text)]
+                for word in [*own, *axes.yaxis.get_ticklabels()]:
+                    if not word.get_text():
+                        continue
+                    extent = word.get_window_extent(renderer)
+                    clashes += [
+                        (word.get_text(), note.get_text()[:30])
+                        for note in notes
+                        if extent.overlaps(note.get_window_extent(renderer))
+                    ]
+            marks = sheet_labels.drawn_marks(axes)
+            for text in axes.texts:
+                if text.get_text() not in names:
+                    continue
+                named += 1
+                extent = Text.get_window_extent(text, renderer)
+                shape = box(extent.x0, extent.y0, extent.x1, extent.y1)
+                crossing += [text.get_text() for mark in marks if shape.intersects(mark)]
+        pages[Path(destination).name] = (clashes, crossing, named)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    spec = _map_specification(
+        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
+    )
+    execute(
+        spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    models = [name for name in pages if "_Model_" in name]
+    assert models and all(pages[name][2] == len(names) for name in models)
+    assert {name: page[:2] for name, page in pages.items() if page[0] or page[1]} == {}
+
+
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.run_context import RunContext

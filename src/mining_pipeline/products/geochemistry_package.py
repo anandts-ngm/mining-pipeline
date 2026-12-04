@@ -36,6 +36,7 @@ from mining_pipeline.products import (
     geology_map,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
     table1,
 )
@@ -1036,10 +1037,10 @@ def _frame(
     return sheet_package.to_panel(sheet_package.padded(frame, share), rect)
 
 
-def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool | Literal["panel"]):
+def _base(c: _Context, figure, rect, frame, *, furniture: bool | Literal["panel"]):
     return map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
-        areas=c.areas, labels=labels, furniture=furniture,
+        areas=c.areas, labels=False, furniture=furniture,
         geology=geology_map.for_sheet(c.geology),
     )  # fmt: skip
 
@@ -1052,7 +1053,7 @@ def _plan_sheet(c: _Context):
     rect = (0.06, 0.08, 0.66, 0.79)
     every = pd.concat([population.samples for population in c.populations], ignore_index=True)
     frame = _frame(c, every, rect, share=0.06)
-    axes = _base(c, figure, rect, frame, labels=True, furniture=True)
+    axes = _base(c, figure, rect, frame, furniture=True)
     handles: list[Any] = []
     for population in c.populations:
         samples = population.samples
@@ -1072,6 +1073,7 @@ def _plan_sheet(c: _Context):
                 + textwrap.fill(population.method, PLAN_KEY_WIDTH),
             )  # fmt: skip
         )
+    sheet_labels.name_areas(axes, c.areas, colour=map_sheets.AREA_COLOUR)
     if c.boundary:
         handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
     if c.areas:
@@ -1111,7 +1113,7 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
     for element, rect in zip(elements, rects, strict=False):
         rows = population.values[population.values.element == element]
         detected = rows[~rows.censored & rows.value_ppm.notna()]
-        axes = _base(c, figure, rect, frame, labels=False, furniture="panel")
+        axes = _base(c, figure, rect, frame, furniture="panel")
         below = rows[rows.censored]
         axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
                   mew=0.5, zorder=5)  # fmt: skip

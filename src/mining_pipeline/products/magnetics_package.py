@@ -42,6 +42,7 @@ from mining_pipeline.products import (
     magnetic_maps,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
     table1,
 )
@@ -1187,7 +1188,7 @@ def _draw_picks(axes, picks) -> None:
             named.append((str(row.get("anomaly_id", "")), point.x, point.y))
     if named:
         names, xs, ys = zip(*named, strict=True)
-        map_sheets.place_labels(axes, names, xs, ys, size=5.8, marker_pt=3.5)
+        sheet_labels.place_labels(axes, names, xs, ys, size=5.8, marker_pt=3.5)
 
 
 def _pick_handles(picks) -> list:

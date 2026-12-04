@@ -13,23 +13,21 @@ import math
 import re
 import textwrap
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, pdf_map, sheet_labels
 from mining_pipeline.products.image_kinds import ImageKind
 
 __all__ = [
     "BACKGROUND",
     "BOUNDARY_COLOUR",
-    "FURNITURE",
     "SHEET_DPI",
     "SHEET_SIZE_IN",
     "Ground",
-    "Label",
     "Relief",
     "cell_pixels",
     "draw_areas",
@@ -51,8 +49,6 @@ __all__ = [
     "new_sheet",
     "north_arrow",
     "panel_furniture",
-    "place",
-    "place_labels",
     "plain_log_ticks",
     "raster_in_crs",
     "raster_to_frame",
@@ -65,7 +61,6 @@ __all__ = [
     "terrain_relief",
     "titles",
     "wrapped",
-    "written_extents",
 ]
 
 #: A4 landscape at 200 dots per inch.
@@ -557,10 +552,10 @@ def label_lines(
     """Write ``text`` along the longest parts of ``geometry`` inside ``frame`` (at most
     ``most``, each at least a twentieth of the frame's width long), turned along each part, on a
     pale ground: at the part's middle, or, where that would cover a text already written (an
-    area's name, another line's label, the furniture: :func:`written_extents`) or run out of the
-    map, at the nearest place along the part that does neither. A part with no such place leaves
-    its label to the next longest; where no part has one, the longest carries it at its middle,
-    so that a line keeps its label. Returns how many labels were written."""
+    area's name, another line's label, the furniture: ``sheet_labels.written_extents``) or run
+    out of the map, at the nearest place along the part that does neither. A part with no such
+    place leaves its label to the next longest; where no part has one, the longest carries it at
+    its middle, so that a line keeps its label. Returns how many labels were written."""
 
     from matplotlib.text import Text
     from shapely.geometry import box
@@ -598,7 +593,7 @@ def label_lines(
     for part in parts:
         if written == most:
             break
-        taken = written_extents(axes, renderer)
+        taken = sheet_labels.written_extents(axes, renderer)
         item = write()
         for share in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9):
             set_along(item, part, share)
@@ -699,7 +694,7 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
         box = {"facecolor": "white", "alpha": 0.8, "edgecolor": "none", "pad": 1.0}
         axes.text(
             x, y, ground.credit, fontsize=4.8, color="#333333", ha="left", va="bottom",
-            zorder=FURNITURE_ZORDER + 0.1, gid=FURNITURE,
+            zorder=FURNITURE_ZORDER + 0.1, gid=sheet_labels.FURNITURE,
             linespacing=1.1, bbox=box,
         )  # fmt: skip
 
@@ -817,10 +812,6 @@ def panel_furniture(axes, frame, epsg: int) -> None:
 #: mark and label of the data, so a pick or sample named in the corner cannot cover the scale or
 #: the attribution the background's licence asks for.
 FURNITURE_ZORDER = 9.0
-#: The ``gid`` a map's furniture is drawn with, so that the names set later keep clear of it
-#: (:func:`written_extents`). Its height cannot tell it: a plan draws its trench and names above
-#: the furniture's height, and those a name may lie beside.
-FURNITURE = "map-furniture"
 
 
 def scale_bar(axes, frame, *, size: float = 7.0) -> None:
@@ -843,7 +834,7 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
             alpha=0.8,
             edgecolor="none",
             zorder=FURNITURE_ZORDER,
-            gid=FURNITURE,
+            gid=sheet_labels.FURNITURE,
         )
     )
     for index in range(4):
@@ -856,12 +847,12 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
                 edgecolor="black",
                 lw=0.6,
                 zorder=FURNITURE_ZORDER + 0.1,
-                gid=FURNITURE,
+                gid=sheet_labels.FURNITURE,
             )
         )
     for offset, text in ((0.0, "0"), (distance, pdf_map.format_distance(distance))):
         axes.text(x0 + offset, y0 - span * 0.004, text, fontsize=size, ha="center", va="top",
-                  zorder=FURNITURE_ZORDER + 0.1, gid=FURNITURE)  # fmt: skip
+                  zorder=FURNITURE_ZORDER + 0.1, gid=sheet_labels.FURNITURE)  # fmt: skip
 
 
 def north_arrow(figure, *, x: float = 0.935, y: float = 0.375, height: float = 0.07) -> None:
@@ -896,160 +887,6 @@ def sheet_credit(figure, credit: str | None, *, x: float, y: float, ha: str = "l
     if credit:
         figure.text(x, y, credit, fontsize=5.2, color="#333333", ha=ha, va="bottom",
                     linespacing=1.15)  # fmt: skip
-
-
-@dataclass(frozen=True)
-class Label:
-    """A name to place beside its point (``x``, ``y`` in data units) by :func:`place`: drawn in
-    ``style`` (matplotlib text keywords: ``fontsize``, ``color``, ``fontweight``, ``zorder``) over
-    the call's own, its point marked ``mark_pt`` points across from the centre (``None`` for the
-    call's ``marker_pt``; 0 where nothing marks it), tried first towards ``toward`` (a direction
-    on the page) where given, and placed before every label of a larger ``rank``."""
-
-    x: float
-    y: float
-    text: str
-    style: dict = field(default_factory=dict)
-    mark_pt: float | None = None
-    toward: tuple[float, float] | None = None
-    rank: int = 0
-
-
-def _label_offsets(toward: tuple[float, float] | None = None):
-    """Where :func:`place` tries a name, in points from its point: beside it first, then on
-    rings further out, eight places on the first ring and more on each wider one; on each ring
-    the places nearest ``toward`` first where it is given."""
-
-    rings = [[(3.5, 3.0), (3.5, -3.0), (-3.5, 3.0), (-3.5, -3.0)]]
-    for ring, radius in enumerate((10.0, 16.0, 23.0, 31.0, 40.0, 50.0)):
-        count = 8 + 4 * ring
-        angles = (math.pi / 4 + 2 * math.pi * step / count for step in range(count))
-        rings.append([(radius * math.cos(angle), radius * math.sin(angle)) for angle in angles])
-    for offsets in rings:
-        if toward is not None:
-            offsets = sorted(
-                offsets, key=lambda o: -(o[0] * toward[0] + o[1] * toward[1]) / math.hypot(*o)
-            )
-        yield from offsets
-
-
-def written_extents(axes, renderer) -> list:
-    """What a name or a line's label written now must keep clear of, in display units: every
-    text already written in ``axes`` (an annotation without its leader line), every legend in
-    them and the map's furniture (:data:`FURNITURE`, its scale bar and background credit)."""
-
-    from matplotlib.legend import Legend
-    from matplotlib.text import Text
-
-    extents = []
-    for child in axes.get_children():
-        if not child.get_visible():
-            continue
-        if isinstance(child, Text):
-            if child.get_text():
-                extents.append(Text.get_window_extent(child, renderer))
-        elif isinstance(child, Legend) or child.get_gid() == FURNITURE:
-            extents.append(child.get_window_extent(renderer))
-    return extents
-
-
-def place_labels(axes, names, xs, ys, *, size: float = 5.0, marker_pt: float = 2.6,
-                 zorder: float = 7.0) -> None:  # fmt: skip
-    """Each name beside its point (``xs``, ``ys`` in data units), placed by :func:`place`."""
-
-    labels = [
-        Label(float(x), float(y), str(name)) for name, x, y in zip(names, xs, ys, strict=True)
-    ]
-    place(axes, labels, size=size, marker_pt=marker_pt, zorder=zorder)
-
-
-def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float = 2.6,
-          zorder: float = 7.0) -> None:  # fmt: skip
-    """Each label beside its point where it is clear of the other points' marks, of every text
-    already written in the axes (:func:`written_extents`: area names, contour labels, the
-    furniture), of the names already placed and of their leader lines, inside the axes; else
-    further out with a thin leader line back to its point, one that crosses no name. Points a
-    few metres apart then do not print their names over each other. Labels are placed by rank,
-    and within a rank those of the most crowded points first, nearest their points. A name with
-    no clear place takes the one where it covers the fewest others: every name is written. Each
-    has a white edge to read on any ground.
-    """
-
-    import matplotlib.patheffects as effects
-    from matplotlib import cbook
-    from matplotlib.font_manager import FontProperties
-    from matplotlib.transforms import Bbox
-
-    if not labels:
-        return
-    axes.apply_aspect()
-    renderer = axes.figure.canvas.get_renderer()
-    pixels = axes.figure.dpi / 72.0
-    inside = axes.get_window_extent(renderer)
-    where = np.array([(label.x, label.y) for label in labels], dtype=float)
-    points = axes.transData.transform(where)
-    halves = [(marker_pt if label.mark_pt is None else label.mark_pt) * pixels for label in labels]
-    marks = [
-        Bbox.from_bounds(px - half, py - half, 2 * half, 2 * half)
-        for (px, py), half in zip(points, halves, strict=True)
-    ]
-    apart = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
-    crowding = (apart < 30 * pixels).sum(axis=1)
-    order = sorted(range(len(points)), key=lambda k: (labels[k].rank, -int(crowding[k])))
-    placed = written_extents(axes, renderer)
-    leaders: list[tuple[np.ndarray, np.ndarray]] = []
-    halo = [effects.withStroke(linewidth=1.6, foreground="white")]
-    along = np.linspace(0.1, 0.95, 12)[:, None]
-
-    def crosses(start, end, box) -> bool:
-        return any(box.contains(x, y) for x, y in start + along * (end - start))
-
-    for index in order:
-        label, point = labels[index], points[index]
-        style = {"fontsize": size, "zorder": zorder, **label.style}
-        font = FontProperties(
-            size=style["fontsize"], weight=label.style.get("fontweight", "normal")
-        )
-        width, height, _descent = renderer.get_text_width_height_descent(
-            label.text, font, cbook.is_math_text(label.text)
-        )
-        # The name's white edge and the line spacing a reader needs between two names.
-        width, height = width + 1.6 * pixels, height + 1.6 * pixels
-        others = [mark for k, mark in enumerate(marks) if k != index and halves[k] > 0]
-        best = None
-        for dx, dy in _label_offsets(label.toward):
-            x0 = point[0] + dx * pixels - (width if dx < 0 else 0.0)
-            box = Bbox.from_bounds(x0, point[1] + dy * pixels - height / 2, width, height)
-            if not inside.contains(box.x0, box.y0) or not inside.contains(box.x1, box.y1):
-                continue
-            anchor = np.array([box.x1 if dx < 0 else box.x0, point[1] + dy * pixels])
-            # A name over another name is the fault to avoid first, then a name over a mark,
-            # then a leader line through a name.
-            covered = 100 * sum(box.overlaps(other) for other in placed)
-            covered += 10 * sum(box.overlaps(other) for other in others)
-            covered += sum(crosses(start, end, box) for start, end in leaders)
-            if math.hypot(dx, dy) > 6.0:
-                covered += sum(crosses(point, anchor, other) for other in placed)
-            if best is None or covered < best[0]:
-                best = (covered, dx, dy, box, anchor)
-            if covered == 0:
-                break
-        if best is None:
-            box = Bbox.from_bounds(point[0], point[1], width, height)
-            best = (0, 3.5, 3.0, box, point)
-        _covered, dx, dy, box, anchor = best
-        far = math.hypot(dx, dy) > 6.0
-        axes.annotate(
-            label.text, (float(where[index][0]), float(where[index][1])),
-            xytext=(dx, dy), textcoords="offset points",
-            ha="right" if dx < 0 else "left", va="center", path_effects=halo,
-            arrowprops={"arrowstyle": "-", "lw": 0.35, "color": "#444444", "shrinkA": 0,
-                        "shrinkB": halves[index] / pixels + 0.5} if far else None,
-            annotation_clip=False, **style,
-        )  # fmt: skip
-        placed.append(box)
-        if far:
-            leaders.append((point, anchor))
 
 
 def ramp_bar(
@@ -1436,8 +1273,10 @@ def base_map(
     """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade, or the
     satellite background over it, ``relief`` (:func:`draw_relief`), where given, the ``geology``
     maps (``geology_map.GeologyLayer``) filled pale under everything else, the licence
-    ``boundary`` dashed and the named ``areas`` (name, geometry) outlined, labelled where
-    ``labels``. Where ``furniture`` it carries the graticule, scale bar, the geology's legend and
+    ``boundary`` dashed and the named ``areas`` (name, geometry) outlined and, where ``labels``,
+    named outside their outlines clear of what the map holds so far
+    (``sheet_labels.name_areas``); a sheet that draws lines or symbols over its areas names them
+    itself once they are drawn, so its names keep clear of them too. Where ``furniture`` it carries the graticule, scale bar, the geology's legend and
     the background's credit; one of several small panels on a sheet (``"panel"``) carries
     small coordinates and a scale bar (:func:`panel_furniture`), since the legend would cover it
     and the sheet draws the north arrow and the credit once. Returns the axes."""
@@ -1465,10 +1304,8 @@ def base_map(
         axes.set_yticks([])
     for geometry in boundary:
         draw_outline(axes, exterior(geometry), colour=BOUNDARY_COLOUR, width=1.0, dashes=(5, 3))
-    for name, geometry in areas:
+    for _name, geometry in areas:
         draw_outline(axes, geometry, colour=AREA_COLOUR, width=1.1)
-        point = geometry.representative_point()
-        if labels and frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
-            axes.text(point.x, point.y, name, fontsize=8, color=AREA_COLOUR, ha="center",
-                      weight="bold", zorder=4)  # fmt: skip
+    if labels:
+        sheet_labels.name_areas(axes, areas, colour=AREA_COLOUR)
     return axes

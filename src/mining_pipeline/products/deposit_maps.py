@@ -53,6 +53,7 @@ from mining_pipeline.products import (
     color_ramps,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
 )
 
@@ -518,16 +519,20 @@ def _map(figure, context, rect):
         axes, map_sheets.exterior(context["boundary"]), colour=map_sheets.BOUNDARY_COLOUR,
         width=1.0, dashes=(5, 3),
     )  # fmt: skip
-    for name, geometry in context["areas"]:
+    for _name, geometry in context["areas"]:
         map_sheets.draw_outline(axes, geometry, colour=map_sheets.AREA_COLOUR, width=0.8)
-        point = geometry.representative_point()
-        axes.text(point.x, point.y, name, fontsize=6.5, color=map_sheets.AREA_COLOUR,
-                  ha="center", weight="bold", zorder=4)  # fmt: skip
     holes = context["holes"]
     if holes is not None and len(holes):
         axes.scatter(holes["easting"], holes["northing"], s=6, c=color_ramps.DRILL_TRACE_COLOUR,
                      edgecolors="black", linewidths=0.3, zorder=5)  # fmt: skip
     return axes
+
+
+def _name_areas(axes, context) -> None:
+    """The areas' names outside their outlines, written once the map is drawn so that they keep
+    off its contour lines and the words along them."""
+
+    sheet_labels.name_areas(axes, context["areas"], colour=map_sheets.AREA_COLOUR, size=6.5)
 
 
 def _model_sheet(context, model: str):
@@ -545,9 +550,10 @@ def _model_sheet(context, model: str):
         frame=context["frame"], alpha=0.85,
     )  # fmt: skip
     handles = _draw_contours(axes, context, model)
+    _name_areas(axes, context)
     map_sheets.north_arrow(figure, x=0.62, y=0.12, height=0.06)
     # Its two-line title ends below the sheet's title, which a long model name runs across.
-    map_sheets.ramp_bar(
+    bar = map_sheets.ramp_bar(
         figure, scale, (0.65, 0.585, 0.015, 0.25),
         title="log10 Bayes factor against\nthe other models",
     )  # fmt: skip
@@ -577,7 +583,10 @@ def _model_sheet(context, model: str):
             notes.append(_test_text(row))
     if not test:
         notes.append(f"Not yet tested on drilled holes: {context['validation_reason']}.")
-    map_sheets.wrapped(figure, notes, x=0.70, y=0.86, width=50, bottom=0.35, size=6.6)
+    # The notes beside the bar start level with its top, below its title, which runs across
+    # their column.
+    top = bar.get_position().y1
+    map_sheets.wrapped(figure, notes, x=0.70, y=top, width=50, bottom=0.35, size=6.6)
     return figure
 
 
@@ -606,6 +615,7 @@ def _summary_sheet(context):
     for model, region in context["contours"].regions.items():
         colour = color_ramps.deposit_colour(model, barren=model == compiled.barren)
         map_sheets.draw_areas(axes, region, colour=colour, edge="#3a3a3a", width=0.3, alpha=0.85)
+    _name_areas(axes, context)
     from matplotlib.patches import Patch
 
     key = figure.legend(
@@ -647,6 +657,7 @@ def _coverage_sheet(context):
         # it: two neighbouring counts meet half-way between their cells' centres.
         area = between_centres.band(count, context["grid"].transform, code - 0.5, code + 0.5)
         map_sheets.draw_areas(axes, area, colour=colour, edge=colour, width=0.2, alpha=0.85)
+    _name_areas(axes, context)
     from matplotlib.patches import Patch
 
     figure.legend(

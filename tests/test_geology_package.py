@@ -222,6 +222,35 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
             "areas.gpkg", "geology.gpkg"} <= bound  # fmt: skip
 
 
+def test_the_structure_map_draws_its_machine_drafted_lines_as_background_to_write_over():
+    """Nudengiin Khar's structure map sent every area's name out on a leader line: its terrain
+    lineaments and magnetic edges cross every place beside the outlines (documents audit, 5
+    December 2026). Those two line sets are drawn as background, which the names are written
+    over; the mapped traces are kept off."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geology_sheets, map_sheets, sheet_labels
+
+    sources = ["mapped fault", "mapped vein", "terrain lineament", "magnetic edge"]
+    lines = _frame(
+        [LineString([(X0 + 100 * n, Y0), (X0 + 100 * n, Y0 + 900)]) for n in range(4)],
+        source=sources,
+    )
+    frame = (X0 - 100.0, X0 + 1000.0, Y0 - 100.0, Y0 + 1000.0)
+    figure = map_sheets.new_sheet()
+    try:
+        axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+        geology_sheets._draw_lines(axes, lines, frame)
+        drawn = {round(line.get_xdata()[0] - X0): line.get_gid() for line in axes.lines}
+        kept_off = len(sheet_labels.drawn_marks(axes))
+    finally:
+        plt.close(figure)
+    assert drawn == {0: None, 100: None, 200: sheet_labels.WRITTEN_OVER,
+                     300: sheet_labels.WRITTEN_OVER}  # fmt: skip
+    assert kept_off == 2
+
+
 def test_the_licence_map_leaves_the_dips_of_an_area_with_its_own_map_to_that_map():
     """Nudengiin Khar's structure map fanned the eighty dips of Altan Jim, a cluster a few
     millimetres across at the licence's scale, out on leader lines centimetres long (documents
@@ -249,11 +278,11 @@ def test_the_licence_map_leaves_the_dips_of_an_area_with_its_own_map_to_that_map
             axes.set_xlim(*frame[:2])
             axes.set_ylim(*frame[2:])
             axes.set_aspect("equal")
-            _, deferred = geology_sheets._draw_attitudes(axes, measurements, frame, elsewhere)
-            written[name] = (deferred, sorted(text.get_text() for text in axes.texts))
+            _, dips, deferred = geology_sheets._draw_attitudes(axes, measurements, frame, elsewhere)
+            written[name] = (deferred, sorted(label.text for label in dips))
         finally:
             plt.close(figure)
     assert written["licence"] == (30, ["70"])
     assert written["alone"][0] == 0 and len(written["alone"][1]) == len(points)
     empty = (X0 + 5000.0, X0 + 6000.0, Y0, Y0 + 1000.0)
-    assert geology_sheets._draw_attitudes(None, measurements, empty, [west]) == ([], 0)
+    assert geology_sheets._draw_attitudes(None, measurements, empty, [west]) == ([], [], 0)
