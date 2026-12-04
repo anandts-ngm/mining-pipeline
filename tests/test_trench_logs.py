@@ -342,6 +342,8 @@ def test_the_structure_declaration_reads_the_trench_planes_flagged_by_georeferen
     assert frame.loc["FR", "identifier"] == "NK26-CH901 at 2 m"
     (source,) = measured.sources
     assert source["kind"] == "trench_logs" and source["undeclared_type_values"] == {"XX": 1}
+    # The geology package's Methods and summary sheet count every source's rows read and kept.
+    assert (source["rows"], source["kept"]) == (3, 2)
     paths = structures.source_paths(spec, tmp_path)
     assert (tmp_path / "log.gpkg") in paths and any(path.name == LAYOUTS for path in paths)
 
