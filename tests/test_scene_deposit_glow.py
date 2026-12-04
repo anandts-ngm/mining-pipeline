@@ -20,7 +20,7 @@ from tests.helpers.browser import before_first_draw, browser_result, require_bro
 #: Each body's leading deposit model, its Bayes factor against barren ground and whether its run
 #: ranks barren ground first, one beside the other under flat ground: very strong, strong,
 #: positive and weak evidence with a deposit model first; positive and weak evidence with barren
-#: ground first; and intrusion-related gold's pale yellow with very strong evidence.
+#: ground first; and intrusion-related gold's gold with very strong evidence.
 BODIES = [
     ("porphyry_cu_mo", 180.0, False),
     ("porphyry_cu_mo", 58.0, False),
@@ -34,6 +34,14 @@ RADIUS = 60.0
 SPACING = 240.0
 FIRST = -720.0
 DEPTH = -120.0
+
+
+def saturation(rgb: np.ndarray) -> np.ndarray:
+    """Each colour's saturation: the spread of its channels over its brightest, which the light's
+    fall across a matte body leaves nearly alone, so a glow's whitening reads in it whatever the
+    body's colour."""
+
+    return (rgb.max(axis=1) - rgb.min(axis=1)) / np.maximum(rgb.max(axis=1), 1)
 
 
 def _sphere(centre, radius, n=24):
@@ -150,17 +158,18 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     # is orange (whose own glow was orange before 30 November 2026).
     for halo in ring[[0, 1, 2, 4, 6]]:
         assert halo.min() > 0.8 * halo.max(), ring
-    # Intrusion-related gold's pale yellow body keeps a white halo outside it as strong as the
+    # Intrusion-related gold's light gold body keeps a white halo outside it as strong as the
     # porphyry's of the same band.
     assert gold > 0.8 * very_strong, ring
     # The body's fill stays its deposit model's colour where it faces the eye, seen through the
-    # ground's 30 %: the porphyry's orange (its green about half its red, its blue near none), as
-    # bright whatever its band, and gold's pale yellow (red and green over blue).
+    # ground's 30 %: the porphyry's copper orange (its green about 0.58 of its red, its blue about
+    # 0.36), as bright whatever its band, and the gold (red and green over blue).
     centre, rim = np.array(result["centre"]), np.array(result["rim"])
-    red, green, _ = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    red, green, blue = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
     for k in (0, 1, 2):
         r, g, b = centre[k]
-        assert r > g > b and b < 0.3 * r and abs(g / r - green / red) < 0.12, (k, centre[k])
+        assert r > g > b and abs(g / r - green / red) < 0.12, (k, centre[k])
+        assert abs(b / r - blue / red) < 0.15, (k, centre[k])
     assert np.ptp(centre[[0, 1, 2], 0]) < 8, centre
     # A body barren ground leads is filled as fully as one a deposit model leads in its band, up
     # to the light's turn across the screen (a faint body, at 30 %, showed the grey ground through
@@ -174,10 +183,12 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     for k in (0, 1, 2, 3, 6):
         toward_key, away = lit[k]
         assert toward_key[0] > away[0] + 10, (k, lit[k])
-    # Toward its silhouette a glowing body turns whiter (its blue rises toward its red), the more
-    # so the stronger its evidence; a body below 3 keeps its colour.
-    whiter = rim[:, 2] - centre[:, 2]
-    assert whiter[0] > whiter[1] > whiter[2] > 20, whiter
+
+    # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
+    # saturation falls; a body below 3 keeps its colour.
+    whiter = saturation(centre) - saturation(rim)
+    assert whiter[0] > whiter[1] > whiter[2] > 0.07, (whiter, centre, rim)
+    assert abs(whiter[3]) < 0.03 and abs(whiter[5]) < 0.03, whiter
     # The legend: the deposit types, the white glow by band and the bodies barren ground leads.
     for words in (
         "Deposit-hypothesis bodies (7)",

@@ -1754,12 +1754,18 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
-    halo, core = (shell_colour("conductivity", percentile) for percentile in (90.0, 97.0))
+    # A conductor is coloured as the resistivity it is (1000 over 12 and 25 mS/m: 83 and 40
+    # ohm m) on the resistivity scale, so the more conductive core is the darker.
+    halo, core = (shell_colour("conductivity", shell["level"], "mS/m") for shell in shells)
     viridis = color_ramps.palette_of("conductivity_ms_m")
-    assert viridis == color_ramps.palette_of("resistivity")
-    assert halo == color_ramps.sample(viridis, 0.3) and core == color_ramps.sample(viridis, 0.12)
-    assert sum(core) < sum(halo)
-    assert halo != shell_colour("chargeability", 90.0)
+    assert viridis == color_ramps.palette_of("resistivity") == "resistivity"
+    for colour, ohm_m in ((halo, 1000 / 12), (core, 1000 / 25)):
+        assert colour == shell_colour("resistivity", ohm_m, "ohm m")
+        assert colour == color_ramps.solid_colour(
+            color_ramps.sample(viridis, color_ramps.shell_scale_position("resistivity", ohm_m))
+        )
+    assert color_ramps.oklch(core)[0] < color_ramps.oklch(halo)[0]
+    assert halo != shell_colour("chargeability", 12.0, "mV/V")
 
 
 def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
@@ -1768,8 +1774,8 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     opens with its shells hidden, as the conductors do, while the chargeability beside it opens
     shown (the owner's decision of 2 December 2026: conductors and resistors are context, not
     deposit candidates); its 90th-percentile shell leads its list. It
-    is drawn at the bright end of the resistivity palette, brighter at its core, as the
-    conductors are drawn at its dark end, and the view's notes say so."""
+    is drawn by its level on the resistivity scale, lighter at its core, as the conductors are
+    drawn darker on the same scale, and the view's notes say so."""
 
     import pyvista as pv
     from shapely.geometry import box
@@ -1844,18 +1850,16 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in resistors} == {"3-D IP resistors"}
 
-    halo, core = (shell_colour("resistivity", percentile) for percentile in (90.0, 97.0))
+    halo, core = (shell_colour("resistivity", shell["level"], "ohm m") for shell in resistors)
     viridis = color_ramps.palette_of("resistivity_ohm_m")
     assert viridis == color_ramps.palette_of("resistivity")
-    assert halo == color_ramps.sample(viridis, 0.7) and core == color_ramps.sample(viridis, 0.88)
-    # The bright end of viridis runs from green to yellow: the core is the brighter and the
-    # yellower, and neither takes a conductor's or a chargeability shell's colour.
-    assert sum(core) > sum(halo) and core[0] > halo[0]
-    others = {
-        shell_colour(quantity, percentile)
-        for quantity in ("conductivity", "chargeability")
-        for percentile in (90.0, 97.0)
-    }
+    assert halo == color_ramps.solid_colour(
+        color_ramps.sample(viridis, color_ramps.shell_scale_position("resistivity", 1200.0))
+    )
+    # Up viridis toward its yellow end: the more resistive core is the lighter and the yellower,
+    # and neither takes the conductor's or the chargeability shell's colour beside it.
+    assert color_ramps.oklch(core)[0] > color_ramps.oklch(halo)[0] and core[0] > halo[0]
+    others = {shell_colour(shell["quantity"], shell["level"], None) for shell in beside}
     assert not {halo, core} & others
 
     notes = " ".join(

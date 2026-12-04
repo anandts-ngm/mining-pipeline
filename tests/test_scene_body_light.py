@@ -1,6 +1,6 @@
-"""Bodies in the 3-D view: magnetic shells in the field maps' anomaly colours, magnetisation
-amplitude striped, and a matte light, without a highlight, so a shell reads as a solid and not
-as glazed plastic."""
+"""Bodies in the 3-D view: magnetic shells in their level's colour on the susceptibility scale,
+magnetisation amplitude striped, and a matte light, without a highlight, so a shell reads as a
+solid and not as glazed plastic."""
 
 from __future__ import annotations
 
@@ -10,46 +10,39 @@ import numpy as np
 
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import SHELL_PATTERNS, SHELL_POSITIONS, shell_colour
+from mining_pipeline.products.scene_compose import SHELL_PATTERNS, shell_colour
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
-def test_magnetic_shells_take_the_field_maps_anomaly_end_and_stay_apart():
-    """Both magnetic quantities draw their shells in the warm end of the TMI and RTP maps' rainbow,
-    the colours a high takes there: susceptibility steps from vermilion (its lowest cutoff,
-    0.01 SI) to crimson, so nested shells read hotter inwards, and magnetisation amplitude takes
-    the magenta side. No magnetic shell passes for a chargeability shell."""
+def test_magnetic_shells_take_their_levels_colour_on_one_scale_hotter_inwards():
+    """Both magnetic quantities draw a shell in the colour its level has on the susceptibility
+    scale (the geophysics rainbow, 10^-5 to 10^-1 SI, logarithmic), brought into the solids'
+    band: 0.01, 0.02 and 0.05 SI step from orange through red to crimson, so nested shells read
+    hotter inwards as the highs they sit under on the field maps, each step 13 or more CIEDE2000
+    from the next. Magnetisation amplitude takes the same colour at the same level and is told
+    apart by its stripes; a level that names no unit is in SI."""
 
-    for quantity in ("susceptibility", "mvi_amplitude"):
-        for position in (*SHELL_POSITIONS[quantity][0], *SHELL_POSITIONS[quantity][1]):
-            assert position >= 0.78
-        red, green, blue = shell_colour(quantity, 97.0)
-        assert red > 0.7 and green < 0.2, (quantity, red, green, blue)
-        assert shell_colour(quantity, 97.0) == color_ramps.sample(
-            color_ramps.palette_of("reduced_to_pole"), SHELL_POSITIONS[quantity][0][1]
-        )
-    susceptibility = [shell_colour("susceptibility", p) for p in (90.0, 97.0)]
-    amplitude = [shell_colour("mvi_amplitude", p) for p in (90.0, 97.0)]
-    # The lowest absolute cutoff is vermilion, the next crimson: each step inwards reads hotter,
-    # the two far enough apart to tell, and neither near the chargeability shells' colours.
     from skimage.color import deltaE_ciede2000, rgb2lab
 
     def lab(rgb):
         return rgb2lab(np.array([[rgb]], float))[0, 0]
 
-    low, high = (shell_colour("susceptibility", level_kind="absolute", rank=r) for r in (0, 1))
-    assert low[1] > high[1] and deltaE_ciede2000(lab(low), lab(high)) > 15
-    chargeable = [
-        color_ramps.sample("chargeability", position)
-        for pair in SHELL_POSITIONS["chargeability"]
-        for position in pair
+    levels = (0.01, 0.02, 0.05)
+    susceptibility = [shell_colour("susceptibility", level, "SI") for level in levels]
+    assert [shell_colour("mvi_amplitude", level, "SI") for level in levels] == susceptibility
+    assert [shell_colour("susceptibility", level) for level in levels] == susceptibility
+    assert [round(color_ramps.shell_scale_position("susceptibility", v), 3) for v in levels] == [
+        0.75,
+        0.825,
+        0.925,
     ]
-    for magnetic in (low, high):
-        assert min(deltaE_ciede2000(lab(magnetic), lab(c)) for c in chargeable) > 20
-    # Amplitude is bluer (more magenta) than any susceptibility shell, so the two stay apart.
-    assert min(c[2] for c in amplitude) > max(c[2] for c in susceptibility)
-    assert color_ramps.palette_of("susceptibility") != color_ramps.palette_of("reduced_to_pole")
+    hues = [color_ramps.oklch(colour)[2] for colour in susceptibility]
+    assert 40 < hues[0] < 55 and 25 < hues[1] < 40 and 0 < hues[2] < 15
+    greens = [colour[1] for colour in susceptibility]
+    assert greens[0] > greens[1] > greens[2]
+    for low, high in zip(susceptibility, susceptibility[1:], strict=False):
+        assert deltaE_ciede2000(lab(low), lab(high)) > 13
     assert SHELL_PATTERNS == {"mvi_amplitude": "stripes"}
 
 

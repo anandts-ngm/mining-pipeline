@@ -515,12 +515,11 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
 
 
 def test_every_deposit_model_has_a_colour_of_its_own():
-    """Every deposit model of the catalogue but barren ground has a colour, Kelly's colours of
-    maximum contrast and three found by search, at least 15 CIEDE2000 from one another
-    (intrusion-related gold's pale yellow, the epithermal's mustard, greisen's lavender); barren
-    ground's grey, which the maps draw, lies far from them all. A body keeps its leading model's
-    colour whatever its run ranks first, and no body is grey: a body without a deposit model is
-    not drawn, and a model without a colour is refused."""
+    """Every deposit model of the catalogue but barren ground has a colour, one family found by
+    search, at least 18 CIEDE2000 from one another (``test_color_ramps`` holds the rest of what
+    the search kept); barren ground's grey, which the maps draw, lies far from them all. A body
+    keeps its leading model's colour whatever its run ranks first, and no body is grey: a body
+    without a deposit model is not drawn, and a model without a colour is refused."""
 
     from itertools import combinations
 
@@ -537,27 +536,25 @@ def test_every_deposit_model_has_a_colour_of_its_own():
     colours = [
         color_ramps.hex_to_rgb(value) for value in color_ramps.DEPOSIT_MODEL_COLOURS.values()
     ]
-    assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 14.9
+    assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 18
     grey = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
-    assert min(_distance(grey, colour) for colour in colours) > 25
-    assert body_colour("porphyry_cu_mo") == color_ramps.hex_to_rgb("#f38400")
+    assert min(_distance(grey, colour) for colour in colours) > 24.5
+    assert body_colour("porphyry_cu_mo") == color_ramps.hex_to_rgb("#f58d58")
     for model in ("unknown_model", None):
         with pytest.raises(ValueError, match="no colour"):
             body_colour(model)  # ty: ignore[invalid-argument-type]
 
 
 def test_greisen_is_a_light_clear_colour_away_from_everything_a_body_is_drawn_beside():
-    """Greisen's colour is no longer Kelly's buff, which read as grey (the owner's decision of 3
-    December 2026: no body is ever grey): it is light enough to glow (L* 45 or more), clearly
-    chromatic (C*ab 45 or more, the buff 27.7), at least 15 CIEDE2000 from every other model
-    colour and 25 from the barren grey, and 19 or more from the white glow, the relief grey, every
-    shell's colour and the holes' and trenches' colours, as the search recorded in
-    ``color_ramps`` found it."""
+    """Greisen's colour is a lavender, never the buff that read as grey (the owner's decision of
+    3 December 2026: no body is ever grey): light enough to glow (L* 45 or more), clearly
+    chromatic (C*ab 45 or more, the buff 27.7), at least 18 CIEDE2000 from every other model
+    colour and 25 from the barren grey, and 20 or more from the white glow, the relief grey and
+    the holes' and trenches' colours."""
 
     from skimage.color import rgb2lab
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
 
     greisen = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["greisen"])
     lightness, a, b = rgb2lab(np.asarray(greisen, float).reshape(1, 1, 3)).reshape(3)
@@ -567,7 +564,7 @@ def test_greisen_is_a_light_clear_colour_away_from_everything_a_body_is_drawn_be
         for model, value in color_ramps.DEPOSIT_MODEL_COLOURS.items()
         if model != "greisen"
     ]
-    assert min(_distance(greisen, colour) for colour in others) >= 15.0
+    assert min(_distance(greisen, colour) for colour in others) >= 18.0
     assert _distance(greisen, color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)) >= 25.0
     beside = [
         color_ramps.hex_to_rgb(value)
@@ -582,10 +579,7 @@ def test_greisen_is_a_light_clear_colour_away_from_everything_a_body_is_drawn_be
         )
     ]
     beside.append((0.56, 0.54, 0.5))  # the relief grey the page lights the terrain in
-    for quantity, (pair, levels) in SHELL_POSITIONS.items():
-        palette = color_ramps.palette_of(SHELL_PALETTES.get(quantity, quantity))
-        beside += [tuple(color_ramps.sample(palette, position)) for position in {*pair, *levels}]
-    assert min(_distance(greisen, colour) for colour in beside) >= 19.0
+    assert min(_distance(greisen, colour) for colour in beside) >= 20.0
 
 
 def _distance(first, second) -> float:

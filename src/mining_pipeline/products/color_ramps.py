@@ -32,7 +32,7 @@ import numpy as np
 RGB = tuple[float, float, float]
 Stop = tuple[float, str]
 
-STYLE_VERSION = "5.0.0"
+STYLE_VERSION = "6.0.0"
 PALETTE_VERSION = (
     f"matplotlib-{matplotlib.__version__}; cmcrameri-{importlib.metadata.version('cmcrameri')}"
 )
@@ -138,14 +138,14 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: the best), it is the colour whose smallest CIEDE2000 distance to everything else a view or a
 #: sheet draws is largest, among the colours light enough to read inside a trace's dark rim and
 #: against the view's dark backdrop: dark olives and browns lie up to 20 from everything but
-#: vanish there. It lies 58 from the current holes' magenta; 18.8 from the nearest deposit-model
-#: colour (the Cu skarn's green, since greisen's sand became a lavender on 3 December 2026; a
-#: hole's stretch inside a deposit body is drawn in that body's colour) and 21 from the barren
-#: grey; 27 from the proposed holes' aquamarine; 50 from the proposed
+#: vanish there. It lies 58 from the current holes' magenta; 15.3 from the nearest deposit-model
+#: colour (the polymetallic vein's sea green; a hole's stretch inside a deposit body is drawn in
+#: that body's colour) and 21 from the barren grey; 27 from the proposed holes' aquamarine; 50 from the proposed
 #: trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence
 #: boundary's red and 30 from the areas' green; and 27 from YlOrRd, 14 from viridis, 32 from
 #: plasma, 15 from the geophysics rainbow, 23 from RdBu_r, 18 from the terrain palette and 14
-#: from the hillshade greys and the nearest geology unit colour (tab20c's grey). Every bright colour lies 11 or less from some palette
+#: from the hillshade greys and the nearest geology unit colour (tab20c's grey), and 14 from the
+#: nearest colour a 3-D shell can take. Every bright colour lies 11 or less from some palette
 #: (neon green 10 from viridis and the rainbow's green); the sage gives up saturation for 14 from
 #: everything, so it reads quieter than the current holes and is never read as a value.
 HISTORICAL_HOLE_COLOUR = "#88a08a"
@@ -163,13 +163,13 @@ TRENCH_COLOUR = "#bf731a"
 #: cube on 1 December 2026, against everything a view draws, found it the bright colour farthest
 #: (CIEDE2000) from all of it: 58 from the current holes' magenta and 27 from the historical
 #: holes' sage; 55 from the trench brown and 66 from a dug trench's unlogged walls and floor; 65
-#: from the proposed trenches' blue; 27 from the coincidence blue, 27 from the nearest
-#: deposit-model colour, 42 from the barren grey and 26 from the white glow; 78 from the licence
+#: from the proposed trenches' blue; 27 from the coincidence blue, 17.8 from the nearest
+#: deposit-model colour (porphyry Mo's teal), 42 from the barren grey and 26 from the white glow; 78 from the licence
 #: boundary's red and 50 from the areas' green; 22 from viridis (resistivity), 37 from plasma
 #: (chargeability), 17 from the geophysics rainbow (magnetic drapes and susceptibility), 22 from
 #: RdBu_r (magnetic derivatives), 28 from YlOrRd (samples and pXRF classes), 35 from cividis, 25
 #: from the hillshade greys, 21 from the terrain palette, 18 from the nearest geology unit colour
-#: and 23 from the nearest 3-D shell colour; the rainbow, which spans nearly every hue, and the
+#: and 17.5 from the nearest colour a 3-D shell can take; the rainbow, which spans nearly every hue, and the
 #: geology colours are its nearest. The amber an unclassed hole took before lay 6 from the
 #: trench brown, and the periwinkle of an exploration hole 10 from the geology colours. The
 #: drill packages' green best hole is not kept here: green lies 12 from viridis; a view draws
@@ -183,14 +183,14 @@ PROPOSED_HOLE_COLOUR = "#00ffea"
 #: farthest (CIEDE2000) from everything else a view or sheet draws: 30 from the current holes'
 #: magenta and 50 from the historical holes' sage; 65 from the proposed holes' aquamarine; 61
 #: from the trench brown that rims a dug trench and 40 from a dug trench's unlogged walls and
-#: floor, so a planned trench never reads as a dug one; 32 from
+#: floor, so a planned trench never reads as a dug one; 33 from
 #: the nearest deposit-model colour, 25 from the barren grey and 60 from the white glow; 46 from
 #: the coincidence blue; 40, 54 and 55 from the maroon, jade and salmon surveys; 46 from the
 #: licence boundary's red and 47 from the areas' green; 37 from YlOrRd, 16 from viridis, 13
 #: from plasma and the geophysics rainbow (their blue ends), 18 from RdBu_r, 20 from cividis, 33
 #: from the hillshade greys, 37 from the terrain palette, 15 from the nearest geology unit colour
-#: and 13 from the nearest 3-D shell colour; 13 from the drill packages' slate blue, their
-#: seventh programme hole. Every saturated colour lies 14 or less from something (crimson, drawn
+#: and 14.7 from the nearest colour a 3-D shell can take; 13 from the drill packages' slate
+#: blue, their seventh programme hole. Every saturated colour lies 14 or less from something (crimson, drawn
 #: before, 8 from YlOrRd, the rainbow, RdBu_r and the geology colours, and for a deuteranope 2 in
 #: OKLab x 100 from the trench brown); a trench is labelled with its id wherever it is drawn, so
 #: it is never read as a value.
@@ -209,10 +209,11 @@ PROPOSED_TRENCH_COLOUR = "#3028ff"
 #: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
-#: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 65 from
-#: the susceptibility shells' red, 61 from the magnetisation amplitude's magenta, 59 from the
-#: chargeability shells' yellow, 61 and 60 from the chargeable ground's violet and
-#: rose, 35 from the conductors' blues and 42 from the resistors' greens; 55 from the current
+#: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 51 or
+#: more from a magnetic shell at any level from 0.001 SI up, 31 from a chargeability shell at
+#: any level of its scale, 43 and 60 from the chargeable ground's violet and rose and 21 from
+#: the nearest conductor or resistor (the scales' teals); 15.0 from the nearest deposit-model
+#: colour (porphyry Mo's teal); 55 from the current
 #: holes' magenta, 31 from the historical holes' sage and 27 from the proposed holes'
 #: aquamarine; 46 from the proposed trenches' blue, 53 from the trench brown and 63 from the
 #: licence boundary's red. It lies nearer the ground images' palettes (8 from RdBu_r's blues, 14
@@ -223,54 +224,63 @@ COINCIDENCE_COLOUR = "#40c8ff"
 #: leading deposit model whatever its evidence (the owner's requests of 24 and 30 November 2026:
 #: the colour says the deposit type, a white glow how strong the evidence is,
 #: ``scene_deposits.GLOW_RULE``), and the model ranked first, favoured or top on the deposit
-#: maps, hypotheses and checks. Eight of Kelly's (1965, Color Engineering 3(6): 26-27) twenty-two
-#: colours of maximum contrast, the light ones (CIELAB L* 45 and above) so that each glows, and
-#: three found by search, at least 15.0 CIEDE2000 apart (15.9 the nearest pair, the porphyry's
-#: orange and the VMS's red orange). Intrusion-related gold is a pale yellow
-#: (the owner, 30 November 2026): Kelly's white, which it took from 27 November, lay 2.5 from the
-#: white glow and vanished in it, and his orange yellow 11.8 from the porphyry's orange. Searched
-#: over the sRGB cube (every 2 levels) among light yellows (L* 85 and above, hue no greener than
-#: the sRGB yellow primary's), it lies farthest from everything a deposit body is drawn beside:
-#: 24.3 or more from every other model colour (the Fe-Zn skarn's the nearest), 18.1 from the white
-#: glow, 16.3 or more from the chargeability shells' yellows, 42.3 from the barren grey, 67.4
-#: from the current holes' magenta, 26.6 from the historical holes' sage, 36.2 from the trench
-#: brown and 59 from the proposed trenches' blue. The epithermal's colour is a dark mustard, not
-#: Kelly's greenish yellow (#dcd300), which lay 6 to 9 from the chargeability shells' yellows
-#: once those took the IP sections' anomalous yellows on 30 November 2026: searched every 3
-#: levels among yellows (hue 70 to 115, L* 45 and above), the smallest move (17.7) that keeps it
-#: 15.0 from every model colour (16.2 from the Fe-Zn skarn, its nearest) and puts it 15.0 or more
-#: from each of those yellows (18.0 from the nearest, plasma's 0.88). Greisen is a lavender, not
-#: Kelly's buff (#c2b280), which read as grey beside the shells and the relief (the owner's
-#: decision of 3 December 2026: no body is ever grey; its chroma C*ab was 27.7). No Kelly colour
-#: left is fit (his purple, red, blue and violet lie below L* 45, his yellow 2.4 and orange yellow
-#: 10.0 from the chargeability shells' yellows). Searched every 3 levels over the sRGB cube, then
-#: every level about the best, among the colours light enough to glow (L* 45 and above), clearly
-#: chromatic (C*ab 45 and above) and keeping 15.0 from every other model colour and 25.5 from the
-#: barren grey, it lies farthest from everything a deposit body is drawn beside: 19.4 from the
-#: buried intrusion's pink, 19.5 from the porphyry Mo's light blue and from the current holes'
-#: magenta, 32.5 or more from every other model colour, 28.4 from the barren grey, 29.3 from the
-#: magnetisation amplitude's magenta shells, 30.0 from the white glow, 34.0 from the relief grey
-#: and 35 or more from every other shell, hole and trench colour. Without the barren grey's 25.5
-#: a violet (#8377ff) lies 21.5 from everything but 21.9 from that grey; the lavender keeps the
-#: grey as far from every model colour as before. No hue is left that
-#: no shell, hole, trench or line of the view takes, so several lie close to a shell colour
-#: (cu_zn_vms 2.9 and the replacement 3.2 from the susceptibility shells' reds, the porphyry 5.1
-#: from the IP lines' orange), and the gold lies 0.6 from YlOrRd's pale end, the faintest
-#: samples on the ground: a deposit body is told from a shell by its glow, its unlit colour and
-#: halo against the shells' matte light and by its label, and the view opens with the shells of
-#: its inversion off.
+#: maps, hypotheses and checks.
+#:
+#: The eleven colours are one family (the owner's request of 4 December 2026 for colours that are
+#: in harmony, bold and clear). All lie in one band of OKLab lightness, 0.62 to 0.80, and of
+#: OKLCH chroma, 0.12 to 0.16 (Ottosson 2020, "A perceptual color space for image processing",
+#: a space in which equal steps look about equally large): no body shouts over another or fades
+#: beside it, each is light enough to read against the view's dark backdrop and to glow, and none
+#: is a pastel or a grey. The shells are drawn in the same band (:func:`solid_colour`). Inside the
+#: band each model's hue lies in a window its commodity suggests where a convention gives one,
+#: and the eleven were searched (simulated annealing over lightness, chroma and hue) to lie as
+#: far apart as possible in CIEDE2000, for normal vision and for protan and deutan vision as
+#: Machado, Oliveira and Fernandes (2009, IEEE Transactions on Visualization and Computer
+#: Graphics 15(6), 1291-1298) simulate it, while keeping clear of everything a body is drawn
+#: beside. The hue windows, in OKLCH degrees, and what each rests on:
+#:
+#: - intrusion-related gold 78 to 100, gold (Jmol's colour for gold, #ffd123), and the lightest
+#:   (0.76 and above). It is a gold of the band, not a pale yellow: a pale yellow leaves the band
+#:   and lies near the white glow;
+#: - epithermal Ag-Au 100 to 125, electrum's greener gold, darker than the gold (judgement);
+#: - porphyry Cu-Mo 45 to 70, copper's orange (Jmol's copper, #c88033);
+#: - Fe-Zn skarn 25 to 48, iron's red-brown (Jmol's iron, #e06633), darker than the copper;
+#: - buried intrusion 340 to 375, the pinks geological maps give intrusive rocks (judgement);
+#: - Cu-Zn VMS 310 to 345, a magenta between the intrusion's pink and the greisen (judgement);
+#: - greisen 275 to 315, a lavender (the owner's lavender of 3 December 2026, near the blues and
+#:   violets of tungsten and bismuth in Jmol, #2194d6 and #9e4fb5);
+#: - pyritic silicified replacement 235 to 280, a blue (judgement);
+#: - porphyry Mo 195 to 240, molybdenum's teal (Jmol's molybdenum, #54b5b5);
+#: - polymetallic vein 165 to 200, a sea green (judgement: lead and zinc have no colour of
+#:   their own by any convention);
+#: - Cu-Au skarn 135 to 168, the green of a skarn's garnet and pyroxene (judgement).
+#:
+#: Measured on sRGB under D65 in CIEDE2000: every pair 18.2 or more apart (the porphyry's copper
+#: and the Fe-Zn skarn's red-brown the nearest); 8.0 or more for protan vision (greisen and the
+#: replacement the nearest) and for deutan vision (porphyry Mo and greisen, the buried intrusion
+#: and the Cu-Au skarn), and 6.2 for tritan vision (the Fe-Zn skarn and the VMS). Each lies 28.4
+#: or more from the white glow, 15.0 from the coincidence blue, 15.1 from the current holes'
+#: magenta, 15.3 from the historical holes' sage, 17.8 from the proposed holes' aquamarine, 15.3
+#: from the trench brown, 32.6 from the proposed trenches' blue, 24.8 from the barren grey, 22.7
+#: from the relief grey, 17.3 from the licence boundary's red, 30.0 from the backdrop's top and
+#: 21.3 from the natural-colour terrain's median. The shells take every hue of their scales
+#: (:data:`SHELL_SCALES`), so some lie near a model's colour as drawn (:func:`solid_colour`):
+#: 0.01 SI 6.2 from the copper and 0.02 SI 6.0 from the Fe-Zn skarn, 60 mV/V 6.9 from the gold,
+#: resistors of 2,000 to 4,400 ohm m 6.5 to 9.0 from the Cu-Au skarn and conductors near 1 mS/m
+#: 4.7 from the polymetallic vein. A deposit body is told from a shell by its label and, where
+#: its evidence is strong enough, by its white glow and halo.
 DEPOSIT_MODEL_COLOURS = {
-    "porphyry_cu_mo": "#f38400",
-    "porphyry_mo": "#a1caf1",
-    "buried_intrusion": "#e68fac",
-    "cu_au_skarn": "#008856",
-    "fe_zn_skarn": "#8db600",
-    "polymetallic_vein": "#b3446c",
-    "epithermal_ag_au": "#a89300",
-    "greisen": "#d0a1fe",
-    "intrusion_related_gold": "#fef6bc",
-    "cu_zn_vms": "#e25822",
-    "pyritic_silicified_replacement": "#f99379",
+    "porphyry_cu_mo": "#f58d58",
+    "porphyry_mo": "#11bdc6",
+    "buried_intrusion": "#fe9aa9",
+    "cu_au_skarn": "#6ed987",
+    "fe_zn_skarn": "#c8645d",
+    "polymetallic_vein": "#029e76",
+    "epithermal_ag_au": "#819820",
+    "greisen": "#dba6f3",
+    "intrusion_related_gold": "#f4ae1e",
+    "cu_zn_vms": "#d263a6",
+    "pyritic_silicified_replacement": "#6099fd",
 }
 #: Barren ground wherever a deposit model's colour is drawn on the maps and checks: barren
 #: ground ranked first, favoured or top on the deposit maps, the hypotheses package's areas and
@@ -306,6 +316,151 @@ def hole_colour(historical: bool) -> str:
     historical campaigns, :data:`DRILL_TRACE_COLOUR` for one of the current drilling."""
 
     return HISTORICAL_HOLE_COLOUR if historical else DRILL_TRACE_COLOUR
+
+
+@dataclass(frozen=True)
+class ShellScale:
+    """The fixed scale an inversion's shells are coloured on by their level: ``palette`` (a key
+    of :data:`PALETTES`) spread logarithmically from ``minimum`` to ``maximum`` in ``unit``, a
+    level beyond either end taking that end's colour."""
+
+    palette: str
+    unit: str
+    minimum: float
+    maximum: float
+    basis: str
+
+
+#: The fixed scales every 3-D view and every QGIS body layer colours an inversion's shells on, by
+#: the value of their level (the owner's decision of 4 December 2026): a 0.01 SI susceptibility
+#: shell takes the colour 0.01 SI has on the susceptibility scale and a 0.05 SI shell that of
+#: 0.05, whichever model, area or licence it comes from, as Seequent's Oasis montaj and Esri's
+#: ArcGIS Pro colour an isosurface by its value on its volume's colour scheme. A shell's colour
+#: therefore says its value, and two shells of one colour hold the same value.
+#:
+#: Each scale is the quantity's own palette in this standard. It is logarithmic because each of
+#: these properties spans decades in rocks and the levels drawn are steps of a factor (the
+#: magnetic levels 0.01, 0.02 and 0.05 SI; percentile levels that differ by a factor between
+#: areas), so equal steps of colour are equal factors of the value, the rule ``_LOG`` already
+#: applies to resistivity and concentrations. It also comes close to what Oasis montaj shows by
+#: default, which spreads a volume's colours over equal areas of its histogram; for a property
+#: distributed log-normally that is nearly a logarithmic scale. The limits are fixed, so no view
+#: stretches them to its own shells:
+#:
+#: - susceptibility, magnetisation amplitude and their certainty shells, in SI, on the geophysics
+#:   rainbow from 10^-5 to 10^-1 SI: from the weakest rocks (quartz, carbonate and most
+#:   sediments lie near 10^-5 SI) to rock with a few per cent of magnetite (Hunt, Moskowitz and
+#:   Banerjee 1995, AGU Reference Shelf 3; Clark and Emerson 1991, Exploration Geophysics 22,
+#:   547-555), so the declared levels 0.01, 0.02 and 0.05 SI lie at 0.75, 0.83 and 0.93 of the
+#:   rainbow, orange to red to crimson, hotter inwards, as the highs they sit under on the field
+#:   maps;
+#: - chargeability, in mV/V, on plasma from 1 to 100 mV/V: from a barely polarisable background
+#:   to strongly sulphidic ground, two decades about the thresholds the IP fits find (5 to 17
+#:   mV/V at Nudengiin Khar, 60 to 73 at Tsagaan Del's strongest), weak ground violet to magenta,
+#:   moderate rose to coral and strong the IP sections' anomalous yellows;
+#: - resistivity, in ohm m, on viridis from 1 to 100,000 ohm m, the span of the rocks in
+#:   Palacky's (1987) chart (Electromagnetic Methods in Applied Geophysics 1, SEG, 53-129), and a
+#:   joint IP model's conductors on the same scale by their resistivity (1000 over their
+#:   conductivity in mS/m), so one colour is one resistivity whether its shell bounds a conductor
+#:   or a resistor; the more conductive the darker, as on the resistivity sections.
+#:
+#: Sections, depth slices and map images keep their own stretches; only the shells, which name
+#: their level, are on these fixed scales. A shell is drawn in its value's colour brought into
+#: the band the deposit bodies share (:func:`solid_colour`).
+SHELL_SCALES = {
+    "susceptibility": ShellScale(
+        "susceptibility",
+        "SI",
+        1e-5,
+        1e-1,
+        "logarithmic, 10^-5 to 10^-1 SI: the weakest rocks to a few per cent magnetite "
+        "(Hunt, Moskowitz and Banerjee 1995; Clark and Emerson 1991)",
+    ),
+    "chargeability": ShellScale(
+        "chargeability",
+        "mV/V",
+        1.0,
+        100.0,
+        "logarithmic, 1 to 100 mV/V: a barely polarisable background to strongly sulphidic "
+        "ground (judgement)",
+    ),
+    "resistivity": ShellScale(
+        "resistivity",
+        "ohm m",
+        1.0,
+        1e5,
+        "logarithmic, 1 to 100,000 ohm m: the span of rock resistivities in Palacky (1987)",
+    ),
+}
+#: The scale each shell quantity takes (:data:`SHELL_SCALES`).
+SHELL_SCALE_OF = {
+    "susceptibility": "susceptibility",
+    "mvi_amplitude": "susceptibility",
+    "chargeability": "chargeability",
+    "resistivity": "resistivity",
+    "conductivity": "resistivity",
+}
+#: The units a level may be stated in for each scale, and the factor that turns it into the
+#: scale's unit. A conductivity is turned into its resistivity (``_scale_value``).
+_SHELL_UNITS = {
+    "susceptibility": {"si": 1.0},
+    "chargeability": {"mv/v": 1.0},
+    "resistivity": {"ohm m": 1.0, "ohm-m": 1.0, "ohm·m": 1.0, "ω·m": 1.0, "ohm_m": 1.0},
+}
+_CONDUCTIVITY_UNITS = {"ms/m": 1e-3, "s/m": 1.0}
+#: Where on the chargeability's palette a joint IP model's two classes of chargeable ground are
+#: drawn: the conductive kind deep violet, the resistive kind rose. They are classes, not values
+#: (their level is one times the fit's chargeable threshold), so they keep these places whatever
+#: the threshold; both are chargeable ground and so stay on the chargeability's palette.
+SHELL_CLASS_POSITIONS = {"chargeable_conductive": 0.18, "chargeable_resistive": 0.56}
+
+
+def _scale_value(quantity: str, level: float, unit: str | None) -> float:
+    """``level`` in its scale's unit; a conductivity as the resistivity it is. A level that
+    names no unit is in its quantity's usual one (mS/m for a conductivity, else its scale's)."""
+
+    key = str(quantity).casefold()
+    if unit is None:
+        unit = "mS/m" if key == "conductivity" else SHELL_SCALES[SHELL_SCALE_OF[key]].unit
+    stated = " ".join(str(unit).strip().casefold().split())
+    if key == "conductivity":
+        if stated not in _CONDUCTIVITY_UNITS:
+            raise ValueError(f"a conductivity shell's level is in mS/m or S/m, not {unit!r}")
+        siemens = float(level) * _CONDUCTIVITY_UNITS[stated]
+        return 1.0 / siemens if siemens > 0 else math.inf
+    units = _SHELL_UNITS[SHELL_SCALE_OF[key]]
+    if stated not in units:
+        scale_unit = SHELL_SCALES[SHELL_SCALE_OF[key]].unit
+        raise ValueError(f"a {quantity} shell's level is in {scale_unit}, not {unit!r}")
+    return float(level) * units[stated]
+
+
+def shell_scale_position(quantity: str, level, unit: str | None = None) -> float:
+    """Where ``level`` (in ``unit``) lies on its quantity's shell scale, 0 to 1, a level beyond
+    either end at that end. A quantity without a shell scale, or a level that is no finite
+    number, is refused."""
+
+    key = str(quantity).casefold()
+    if key not in SHELL_SCALE_OF:
+        raise ValueError(f"{quantity!r} has no shell scale in color_ramps.SHELL_SCALES")
+    if level is None or not math.isfinite(float(level)):
+        raise ValueError(f"a {quantity} shell needs a finite level to be coloured by")
+    scale = SHELL_SCALES[SHELL_SCALE_OF[key]]
+    value = _scale_value(key, float(level), unit)
+    if value <= 0:
+        return 0.0
+    if math.isinf(value):
+        return 1.0
+    low, high = math.log10(scale.minimum), math.log10(scale.maximum)
+    return min(max((math.log10(value) - low) / (high - low), 0.0), 1.0)
+
+
+def shell_scale_colour(quantity: str, level, unit: str | None = None) -> RGB:
+    """The colour ``level`` has on its quantity's shell scale (:data:`SHELL_SCALES`), exactly as
+    the scale's palette gives it."""
+
+    scale = SHELL_SCALES[SHELL_SCALE_OF[str(quantity).casefold()]]
+    return sample(scale.palette, shell_scale_position(quantity, level, unit))
 
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
@@ -907,3 +1062,93 @@ def lut(ramp: str | tuple[Stop, ...], count: int = 256):
 
     colours = sample_colours(ramp, count)
     return np.clip(np.round(np.asarray(colours, dtype=float) * 255.0), 0, 255).astype(np.uint8)
+
+
+#: sRGB (linear) to LMS and LMS (cube-rooted) to OKLab: Ottosson (2020), "A perceptual color
+#: space for image processing", the space the colours of the 3-D view's solids are set in.
+_OKLAB_LMS = np.array(
+    [
+        [0.4122214708, 0.5363325363, 0.0514459929],
+        [0.2119034982, 0.6806995451, 0.1073969566],
+        [0.0883024619, 0.2817188376, 0.6299787005],
+    ]
+)
+_OKLAB_LAB = np.array(
+    [
+        [0.2104542553, 0.7936177850, -0.0040720468],
+        [1.9779984951, -2.4285922050, 0.4505937099],
+        [0.0259040371, 0.7827717662, -0.8086757660],
+    ]
+)
+
+
+def _linear(channel: float) -> float:
+    return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+
+def _encoded(channel: float) -> float:
+    channel = min(max(channel, 0.0), 1.0)
+    return 12.92 * channel if channel <= 0.0031308 else 1.055 * channel ** (1 / 2.4) - 0.055
+
+
+def oklch(colour: str | RGB) -> tuple[float, float, float]:
+    """A colour's OKLCH: OKLab lightness 0 to 1, chroma, and hue in degrees."""
+
+    rgb = hex_to_rgb(colour) if isinstance(colour, str) else colour
+    lms = _OKLAB_LMS @ np.array([_linear(float(channel)) for channel in rgb])
+    lightness, a, b = _OKLAB_LAB @ np.cbrt(lms)
+    return float(lightness), float(math.hypot(a, b)), float(math.degrees(math.atan2(b, a)) % 360)
+
+
+def _oklch_linear(lightness: float, chroma: float, hue: float) -> np.ndarray:
+    radians = math.radians(hue)
+    lab = np.array([lightness, chroma * math.cos(radians), chroma * math.sin(radians)])
+    return np.linalg.solve(_OKLAB_LMS, np.linalg.solve(_OKLAB_LAB, lab) ** 3)
+
+
+def from_oklch(lightness: float, chroma: float, hue: float) -> RGB:
+    """The sRGB colour of an OKLCH one. One beyond sRGB keeps its lightness and hue and takes the
+    most chroma sRGB holds there, so a hue is never shifted to fit."""
+
+    def inside(c: float) -> bool:
+        linear = _oklch_linear(lightness, c, hue)
+        return bool(np.all(linear >= -1e-7) and np.all(linear <= 1 + 1e-7))
+
+    if not inside(chroma):
+        low, high = 0.0, chroma
+        for _ in range(40):
+            middle = (low + high) / 2
+            low, high = (middle, high) if inside(middle) else (low, middle)
+        chroma = low
+    red, green, blue = (_encoded(float(value)) for value in _oklch_linear(lightness, chroma, hue))
+    return red, green, blue
+
+
+#: How a shell's colour is drawn on a solid of the 3-D view and on its QGIS layer
+#: (:func:`solid_colour`): its OKLab lightness pulled a quarter of the way toward 0.70 and held
+#: between 0.56 and 0.86, and its OKLCH chroma held at or below 0.16, the ceiling of the deposit
+#: bodies' band (:data:`DEPOSIT_MODEL_COLOURS`). The hue is kept, so a shell still reads as its
+#: value's colour on its scale, the hues keep the ramp's order and nested levels still step
+#: clearly (0.01 to 0.02 SI 13.7 CIEDE2000, 0.02 to 0.05 SI 16.8). The ramps' darkest and most
+#: saturated ends are what looks jarring on a large lit solid (the owner on the susceptibility's
+#: red, 4 December 2026): at full chroma the rainbow's reds and plasma's violets outshout every
+#: deposit body, and the darkest colours sink into the dark backdrop once shaded. So a shell is
+#: not drawn in the exact colour its value has on a map; no map shares its scale anyway, since
+#: sections and maps keep their own stretches.
+SOLID_LIGHTNESS_CENTRE = 0.70
+SOLID_LIGHTNESS_PULL = 0.25
+SOLID_LIGHTNESS_RANGE = (0.56, 0.86)
+SOLID_CHROMA_CEILING = 0.16
+
+
+def solid_colour(colour: str | RGB) -> RGB:
+    """``colour`` as a large lit solid of the 3-D view draws it: the same hue, its lightness
+    brought toward the band the deposit bodies share and its chroma no higher than theirs
+    (:data:`SOLID_LIGHTNESS_CENTRE`, :data:`SOLID_LIGHTNESS_PULL`, :data:`SOLID_LIGHTNESS_RANGE`,
+    :data:`SOLID_CHROMA_CEILING`), so the order of a ramp's hues, low to high, is kept and its
+    lightness keeps its order where the ramp's does."""
+
+    lightness, chroma, hue = oklch(colour)
+    pulled = lightness + SOLID_LIGHTNESS_PULL * (SOLID_LIGHTNESS_CENTRE - lightness)
+    low, high = SOLID_LIGHTNESS_RANGE
+    return from_oklch(min(max(pulled, low), high), min(chroma, SOLID_CHROMA_CEILING), hue)

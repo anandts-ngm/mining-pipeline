@@ -10,7 +10,15 @@ import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_deposit_glow import BODIES, DEPTH, FIRST, RADIUS, SPACING, _scene
+from tests.test_scene_deposit_glow import (
+    BODIES,
+    DEPTH,
+    FIRST,
+    RADIUS,
+    SPACING,
+    _scene,
+    saturation,
+)
 from tests.test_scene_solid_pieces import _pieces_view
 
 #: The outline round the feature whose details are open: Blueprint's blue 4.
@@ -93,8 +101,8 @@ def test_three_draws_the_deposit_bodies_and_their_glow_as_the_pages_own_webgl_do
         for halo in ring[[0, 1, 2, 4, 6]]:
             assert halo.min() > 0.8 * halo.max(), (engine, ring)
         assert gold > 0.8 * very_strong, (engine, ring)
-        whiter = np.array(result["rim"])[:, 2] - np.array(result["centre"])[:, 2]
-        assert whiter[0] > whiter[1] > whiter[2] > 20, (engine, whiter)
+        whiter = saturation(np.array(result["centre"])) - saturation(np.array(result["rim"]))
+        assert whiter[0] > whiter[1] > whiter[2] > 0.07, (engine, whiter)
     # Seen through the same ground, each body's fill is its colour in both engines, to within
     # the page's own WebGL's ambient occlusion and the two engines' different antialiasing.
     centre = {engine: np.array(result["centre"]) for engine, result in drawn.items()}

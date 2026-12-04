@@ -12,7 +12,7 @@ import pytest
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
+from mining_pipeline.products.scene_compose import shell_colour
 from tests.helpers.browser import (
     FIRST_DRAW,
     browser_result,
@@ -33,16 +33,16 @@ KEY_LIGHT = np.array([0.4, 0.3, 0.85]) / math.hypot(0.4, 0.3, 0.85)
 
 
 def legend_colours() -> dict[str, tuple[float, float, float]]:
-    """Every colour a shell's swatch can take: each quantity's palette positions (a shell's
-    certain core and widest extent take its own), the coincidence colour, the deposit models' and
-    the categorical palette."""
+    """Every colour a shell's swatch can take: levels across each quantity's fixed scale and the
+    chargeable classes (a shell's certain core and widest extent take its own), the coincidence
+    colour, the deposit models' and the categorical palette."""
 
     colours = {}
-    for quantity, (pair, levels) in SHELL_POSITIONS.items():
-        palette = color_ramps.palette_of(SHELL_PALETTES.get(quantity, quantity))
-        for position in (*pair, *levels):
-            colour = tuple(color_ramps.sample(palette, position))
-            colours[f"{quantity} {position}"] = colour
+    for quantity, scale in color_ramps.SHELL_SCALES.items():
+        for level in np.geomspace(scale.minimum, scale.maximum, 9):
+            colours[f"{quantity} {level:.3g}"] = tuple(shell_colour(quantity, level))
+    for quantity in color_ramps.SHELL_CLASS_POSITIONS:
+        colours[quantity] = tuple(shell_colour(quantity))
     colours["coincidence"] = tuple(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
     # A deposit-hypothesis body is lit as a shell is, whether it glows or not; its glow whitens it
     # only toward its silhouette.

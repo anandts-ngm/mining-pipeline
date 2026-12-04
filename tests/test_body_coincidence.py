@@ -436,14 +436,16 @@ def test_the_page_draws_one_extent_of_each_certain_shell_and_picks_a_coincidence
 
 
 def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and_trench():
-    """Sky blue lies far (CIEDE2000) from the magnetic shells' red and magenta and the
-    chargeability shells' yellow and orange it joins, from every other shell colour, and from the
-    drilled holes of both campaigns, the proposed holes' colour and every trench colour."""
+    """Sky blue lies far (CIEDE2000) from every colour the shells it joins can take: a magnetic
+    shell at any level from 0.001 SI up (orange to crimson) and a chargeability shell at any
+    level on its scale; 20 or more from every conductor and resistor and from the chargeable
+    classes; and far from the drilled holes of both campaigns, the proposed holes' colour and
+    every trench colour."""
 
     from skimage.color import deltaE_ciede2000, rgb2lab
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
+    from mining_pipeline.products.scene_compose import shell_colour
 
     def distance(colour) -> float:
         lab = [
@@ -452,11 +454,19 @@ def test_the_coincidence_colour_stands_apart_from_both_bodies_and_every_hole_and
         return float(deltaE_ciede2000(*lab))
 
     sky = color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR)
-    for quantity, (pair, fixed) in SHELL_POSITIONS.items():
-        palette = color_ramps.palette_of(SHELL_PALETTES.get(quantity, quantity))
-        nearest = min(distance(color_ramps.sample(palette, t)) for t in (*pair, *fixed))
-        joined = quantity in ("susceptibility", "mvi_amplitude", "chargeability")
-        assert nearest > (45 if joined else 30), (quantity, nearest)
+    for quantity, low, high, least in (
+        ("susceptibility", 1e-3, 1e-1, 45),
+        ("mvi_amplitude", 1e-3, 1e-1, 45),
+        ("chargeability", 1.0, 100.0, 30),
+        ("resistivity", 1.0, 1e5, 20),
+        ("conductivity", 1e-2, 1e3, 20),
+    ):
+        nearest = min(
+            distance(shell_colour(quantity, level)) for level in np.geomspace(low, high, 97)
+        )
+        assert nearest > least, (quantity, nearest)
+    for quantity in color_ramps.SHELL_CLASS_POSITIONS:
+        assert distance(shell_colour(quantity)) > 40, quantity
     others = [
         color_ramps.DRILL_TRACE_COLOUR,
         color_ramps.HISTORICAL_HOLE_COLOUR,

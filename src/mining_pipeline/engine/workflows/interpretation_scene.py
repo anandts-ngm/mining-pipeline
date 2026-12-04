@@ -355,6 +355,9 @@ def execute(
         "title": title,
         "epsg": spec.epsg,
         "colour_standard": color_ramps.STYLE_VERSION,
+        "shell_scales": {
+            name: dict(vars(scale)) for name, scale in color_ramps.SHELL_SCALES.items()
+        },
         "terrain": str(terrain_path),
         "vertical_datum": layers["vertical_datum"],
         "html": html.name,
@@ -681,12 +684,14 @@ def _notes(
         "closes at that cell's centre instead. Each shell's details say how its own surface was "
         "drawn.",
         "Colours follow the shared colour standard "
-        f"{color_ramps.STYLE_VERSION}: magnetic shells in the anomaly colours of the magnetic "
-        "field maps (susceptibility red, magnetisation amplitude magenta and striped), magnetic "
-        "field maps, sections and slices the geophysics rainbow, magnetic derivatives RdBu_r, "
-        "chargeability plasma, resistivity "
-        "viridis, and every "
-        "concentration, the core pXRF classes too, YlOrRd.",
+        f"{color_ramps.STYLE_VERSION}: every shell is coloured by its value on one fixed "
+        "logarithmic scale for the whole view (susceptibility and magnetisation amplitude, "
+        "striped, on the geophysics rainbow from 0.00001 to 0.1 SI; chargeability on plasma from "
+        "1 to 100 mV/V; resistivity, and a conductor by its resistivity, on viridis from 1 to "
+        "100,000 ohm m), in the lightness and strength of colour the deposit bodies share; "
+        "magnetic field maps, sections and slices the geophysics rainbow, magnetic derivatives "
+        "RdBu_r, chargeability plasma, resistivity viridis, and every concentration, the core "
+        "pXRF classes too, YlOrRd.",
         "A section hangs below its line from the view's terrain in full colour, its run's depth "
         "of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
         "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "

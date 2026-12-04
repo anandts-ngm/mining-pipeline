@@ -258,7 +258,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         PROGRAMME_COLOURS,
         REGION_COLOUR,
     )
-    from mining_pipeline.products.scene_compose import SHELL_PALETTES, SHELL_POSITIONS
+    from mining_pipeline.products.scene_compose import shell_colour
 
     def lab(colours):
         return rgb2lab(np.asarray(colours, float).reshape(-1, 1, 3)).reshape(-1, 3)
@@ -278,10 +278,10 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         return [color_ramps.sample(key, t) for t in np.linspace(0, 1, 129)]
 
     shells = [
-        color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(q, q)), position)
-        for q, (pair, levels) in SHELL_POSITIONS.items()
-        for position in (*pair, *levels)
-    ]
+        shell_colour(quantity, level)
+        for quantity, scale in color_ramps.SHELL_SCALES.items()
+        for level in np.geomspace(scale.minimum, scale.maximum, 129)
+    ] + [shell_colour(quantity) for quantity in color_ramps.SHELL_CLASS_POSITIONS]
     geology = [
         matplotlib.colormaps[name](i)[:3]
         for name in color_ramps.GEOLOGY_PALETTES
@@ -296,7 +296,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         "proposed holes": ([color_ramps.PROPOSED_HOLE_COLOUR], 64.8),
         "trench brown": ([color_ramps.TRENCH_COLOUR], 60.8),
         "dug walls": ([dug_trenches.FLOOR_COLOUR, dug_trenches.UNLOGGED_COLOUR], 39.5),
-        "deposit models": (list(color_ramps.DEPOSIT_MODEL_COLOURS.values()), 31.8),
+        "deposit models": (list(color_ramps.DEPOSIT_MODEL_COLOURS.values()), 32.65),
         "barren grey": ([color_ramps.DEPOSIT_BARREN_COLOUR], 25.2),
         "white glow": ([color_ramps.DEPOSIT_GLOW_COLOUR], 59.7),
         "coincidence": ([color_ramps.COINCIDENCE_COLOUR], 46.3),
@@ -313,7 +313,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         "greys": (ramp("hillshade"), 32.6),
         "terrain": (terrain_ramp, 37.1),
         "geology": (geology, 14.7),
-        "shells": (shells, 12.7),
+        "shells": (shells, 14.67),
     }
     for name, (colours, distance) in expected.items():
         assert nearest(colours) == pytest.approx(distance, abs=0.06), name

@@ -468,7 +468,7 @@ def model_shells(
 
     Only fixed levels are contoured, since the view lists no percentile shell of a magnetic
     model (``magnetic_levels``): the metadata's, with any of ``levels_si`` it does not record
-    added, so a level keeps the rank, and so the colour, its run gives it."""
+    added, so a level keeps the rank its run gives it."""
 
     import pyvista as pv
 

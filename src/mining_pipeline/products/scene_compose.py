@@ -12,7 +12,6 @@ import numpy as np
 
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.bodies import (
-    BODY_LEVELS,
     MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
     body_label,
@@ -262,12 +261,15 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     points = points.copy()
     points[:, 2] += elevation_shift
     level_kind = str(body.get("level_kind") or "percentile")
+    unit = (
+        body["unit"]
+        if "unit" in body
+        else (body.get("scientific_metadata") or {}).get(
+            "unit", QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold())
+        )
+    )
     colour = body.get("display_colour") or shell_colour(
-        body.get("quantity"),
-        body.get("percentile"),
-        index,
-        level_kind=level_kind,
-        rank=int(body.get("rank") or 0),
+        body.get("quantity"), body.get("level"), unit, index
     )
     pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
     record = {
@@ -305,11 +307,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "elevation_shift_m": elevation_shift,
         "stem": stem,
         "quantity": body.get("quantity"),
-        "unit": body["unit"]
-        if "unit" in body
-        else (body.get("scientific_metadata") or {}).get(
-            "unit", QUANTITY_UNITS.get(str(body.get("quantity") or "").casefold())
-        ),
+        "unit": unit,
         "percentile": body.get("percentile"),
         "level": body.get("level"),
         "depth_to_top_m": body.get("depth_to_top_m"),
@@ -427,87 +425,41 @@ def drawn_surface(body: dict) -> dict:
     return surface_smoothing(sigma, smoothed_surface=sigma > 0, refine=refine)
 
 
-#: Where on its palette in the shared colour standard a shell is drawn: the wider halo and the
-#: tighter core of a percentile pair, then the absolute cutoffs from low to high. Magnetic shells
-#: are drawn in the anomaly colours of the magnetic field maps (the geophysics rainbow's red to
-#: magenta end, ``SHELL_PALETTES``), the owner's choice of 18 November 2026, so a body reads as the
-#: red high it sits under on the TMI and RTP maps, and their sections and slices are drawn in the
-#: same rainbow. Susceptibility steps from vermilion (0.01 SI) to crimson (0.05 SI), 18.7 CIEDE2000
-#: apart, so nested shells read hotter inwards as a map's highs do (the owner's choice of 19 November
-#: 2026; red and a red 7.5 from it before). Magnetisation amplitude takes the magenta side, so
-#: the two stay apart at the same level even where a reader cannot see the amplitude's stripes
-#: (``SHELL_PATTERNS``, QGIS). Every chargeability shell is one of the anomalous yellows at the
-#: top of its palette, the yellows the IP sections draw their strongest chargeability in (the
-#: owner's request of 30 November 2026; orange to yellow by level before): the highest level, and
-#: a percentile pair's core, the palette's top (#f0f921), the next 0.94 (#f8e025, 8.2 CIEDE2000
-#: below it) and the lowest 0.88 (#fdc727, 9.3 below that). Plasma holds no paler yellow than its
-#: top: below it the yellows turn golden. Each lies 39.8 or more from the vermilion. A joint IP
-#: model's resistors' brightest cores (0.88 and 0.92 of viridis) lie 11 and 7 from the top, as
-#: they lay near the chargeability's bright end before; they are listed and named as resistors.
-#: A joint IP model's conductors are drawn
-#: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
-#: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
-#: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
-#: resistive core the brighter yellow-green, its halo the green below it.
-SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
-    "susceptibility": ((0.8, 0.9), (0.8, 0.9, 0.92)),
-    "mvi_amplitude": ((0.95, 1.0), (0.95, 0.975, 1.0)),
-    "chargeability": ((0.94, 1.0), (0.88, 0.94, 1.0)),
-    "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
-    "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
-    # The chargeable ground split by the resistivity is chargeable ground, so it is drawn on the
-    # chargeability's palette (``SHELL_PALETTES``), away from the chargeability shells' bright
-    # end: the conductive kind deep violet, the resistive kind rose.
-    "chargeable_conductive": ((0.18, 0.18), (0.18,)),
-    "chargeable_resistive": ((0.56, 0.56), (0.56,)),
-}
-#: The palette a quantity's shells are drawn on where it is not the quantity's own.
-SHELL_PALETTES = {
-    "susceptibility": "reduced_to_pole",
-    "mvi_amplitude": "reduced_to_pole",
-    "chargeable_conductive": "chargeability",
-    "chargeable_resistive": "chargeability",
-}
-#: A pattern the 3-D view draws over a quantity's shells, so two quantities of one colour family
-#: stay apart: magnetisation amplitude's shells are striped, susceptibility's plain.
+#: A pattern the 3-D view draws over a quantity's shells, so two quantities on one scale stay
+#: apart at the same level: magnetisation amplitude's shells are striped, susceptibility's plain.
 SHELL_PATTERNS = {"mvi_amplitude": "stripes"}
 #: The quantity a body a deposit-hypotheses run ranks is drawn as (``scene_deposits``).
 DEPOSIT_QUANTITY = "deposit_body"
 
 
 def shell_colour(
-    quantity=None,
-    percentile=None,
-    index: int = 0,
-    *,
-    level_kind: str = "percentile",
-    rank: int = 0,
+    quantity=None, level=None, unit: str | None = None, index: int = 0
 ) -> tuple[float, float, float]:
-    """A shell's colour on its palette in the shared standard (``color_ramps``): susceptibility
-    and magnetisation amplitude the magnetic field maps' anomaly end (``SHELL_PALETTES``), so a
-    body is drawn in the colour of the high it makes, chargeability plasma, conductivity and
-    resistivity viridis. The core of a percentile
-    pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
-    absolute cutoffs step along it by ``rank``. A coincidence of a magnetic and a chargeable body
-    takes ``color_ramps.COINCIDENCE_COLOUR`` (a deposit-hypotheses body brings its own,
-    ``display_colour``). A quantity without a palette position takes the
-    categorical palette by ``index``."""
+    """A shell's colour: the colour its ``level`` (in ``unit``) has on its quantity's fixed
+    scale (``color_ramps.SHELL_SCALES``), so a shell's colour says its value and two shells of
+    one colour hold the same value, wherever they come from (the owner's decision of 4 December
+    2026). Susceptibility and magnetisation amplitude are on the geophysics rainbow, as the
+    magnetic field maps' highs they sit under; chargeability on plasma; resistivity, and a
+    conductor as the resistivity it is, on viridis. A joint IP model's chargeable classes keep
+    their places on the chargeability's palette (``color_ramps.SHELL_CLASS_POSITIONS``), a
+    quantity without a scale takes the categorical palette by ``index``, and each colour is drawn
+    as the view draws a colour on a solid (``color_ramps.solid_colour``), in the lightness and
+    chroma band the deposit bodies share. A coincidence of a magnetic and a chargeable body takes
+    ``color_ramps.COINCIDENCE_COLOUR`` (a deposit-hypotheses body brings its own,
+    ``display_colour``)."""
 
     from mining_pipeline.products import color_ramps
 
     key = str(quantity or "").casefold()
-    fixed = {"coincidence": color_ramps.COINCIDENCE_COLOUR}
-    if key in fixed:
-        return color_ramps.hex_to_rgb(fixed[key])
-    positions = SHELL_POSITIONS.get(key)
-    if positions is None:
-        return color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])
-    if level_kind == "absolute":
-        position = positions[1][int(rank) % len(positions[1])]
+    if key == "coincidence":
+        return color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR)
+    if key in color_ramps.SHELL_CLASS_POSITIONS:
+        colour = color_ramps.sample("chargeability", color_ramps.SHELL_CLASS_POSITIONS[key])
+    elif key in color_ramps.SHELL_SCALE_OF:
+        colour = color_ramps.shell_scale_colour(key, level, unit)
     else:
-        core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
-        position = positions[0][1] if core else positions[0][0]
-    return color_ramps.sample(color_ramps.palette_of(SHELL_PALETTES.get(key, key)), position)
+        colour = color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])
+    return color_ramps.solid_colour(colour)
 
 
 def scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int | None = None) -> dict | None:
