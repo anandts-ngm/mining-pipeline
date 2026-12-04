@@ -39,7 +39,9 @@ from mining_pipeline.products import (
     geology_map,
     ip_package_outputs,
     map_sheets,
+    package_frame,
     package_outputs,
+    section_frame,
     sheet_package,
     table1,
 )
@@ -77,6 +79,7 @@ from mining_pipeline.products.ip_section_display import (
     line_section,
     line_views,
     scale_denominator,
+    unmodelled_key,
     volume_section,
 )
 
@@ -238,6 +241,13 @@ def write_package(
         [("Summary", lambda: _summary_sheet(context), ())] if kind == SECTIONS else []
     )
     makers.append(("Licence_Plan", lambda: _licence_sheet(context), ()))
+    # The notes say once what every line's page draws, ahead of the line pages in the package's
+    # document and in each area's, after its plan.
+    notes = _sections_notes(context) if kind == SECTIONS else _volume_notes(context)
+    for sheet in package_outputs.text_sheets(
+        project, "Notes to the line pages", "Line_Notes", notes
+    ):
+        makers.append((sheet.name, sheet.draw, tuple(name for name, _, _, _ in areas)))
     for line in lines:
         owners = tuple(name for name, _, ids, _ in areas if line.line_id in ids)
         if kind == SECTIONS:
@@ -250,13 +260,17 @@ def write_package(
             )
         for volume in context.volumes:
             if volume.owns(line.line_id):
-                makers.append(
+                makers += [
                     (
-                        f"Line_{sheet_package.safe_name(line.line_id, 'area')}_3D_Model",
-                        lambda line=line, volume=volume: _volume_line_sheet(context, line, volume),
+                        f"Line_{sheet_package.safe_name(line.line_id, 'area')}_3D_"
+                        f"{name.capitalize()}",
+                        lambda line=line, volume=volume, name=name: _volume_line_sheet(
+                            context, line, volume, name
+                        ),
                         owners,
                     )
-                )
+                    for name in QUANTITIES
+                ]
     for volume in context.volumes:
         owners = tuple(
             name for name, _, ids, _ in areas if any(volume.owns(line_id) for line_id in ids)
@@ -339,10 +353,10 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
-#: Where a joint 3-D page's notes start at the lowest, and how far below its lowest panel they
-#: start, in fractions of the page: clear of the panel's station axis and its stated scale.
-NOTES_TOP = 0.15
-NOTES_BELOW_PANEL = 0.075
+#: The key row under a line page's panels: its symbols in at most two rows.
+KEY_IN = section_frame.key_height_in(2)
+#: The quantities a line page draws, with the name its panel gives each.
+QUANTITIES = {"chargeability": "Chargeability (mV/V)", "resistivity": "Resistivity (ohm m)"}
 
 
 def _layout(slots, sections: Sequence[Section]):
@@ -388,30 +402,52 @@ def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     ]
 
 
-def _scale_words(placed) -> str:
-    """A page's true scale in words, from its first placed panel (:func:`_fit`)."""
+def _axis(c: _Context, line, placed) -> str:
+    """The station axis of a line's page: its true scale, from its first placed panel
+    (:func:`_fit`), the package's coordinate system and the datum of the line's elevations."""
 
     rect, _, (x_limits, _) = placed[0]
-    denominator = scale_denominator(x_limits, rect, map_sheets.SHEET_SIZE_IN)
-    return f"true scale 1:{denominator:,.0f}, no vertical exaggeration"
+    meta = line.metadata
+    datum = f"above {meta['vertical_datum']}" if meta.get("vertical_datum") else "as recorded"
+    if meta.get("terrain_source"):
+        datum += f" ({Path(str(meta['terrain_source'])).stem})"
+    return section_frame.axis_words(
+        f"station along {line.line_id} (m)",
+        scale_denominator(x_limits, rect, map_sheets.SHEET_SIZE_IN),
+        c.epsg,
+        datum,
+    )
+
+
+def _contoured(s: Section, name: str, threshold: float) -> bool:
+    """Whether a panel of ``s``'s ``name`` draws ``threshold`` as a contour: the chargeability
+    above its DOI line both reaches it and falls below it."""
+
+    if name != "chargeability" or not math.isfinite(threshold):
+        return False
+    beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
+    values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
+    return bool(values.count() > 10 and values.min() < threshold < values.max())
 
 
 def _draw_section(
-    figure, rect, s: Section, name: str, *, limits, title: str,
-    bar: bool = True, size: float = 6.5, true_scale: str = "",
+    figure, rect, s: Section, name: str, *, limits, title: str, bar: bool = True,
+    size: float = 6.5, axis: str | None = None, bar_label: str = "",
+    threshold: float | None = None,
 ):  # fmt: skip
     """One panel over ``limits`` ((x, z) in metres, :func:`_layout`): the field on its line's
     scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to
-    the right of the panel and the page's ``true_scale`` under its station axis. The ground the
-    model does not reach is hatched over no colour, with the model's base a thin dashed line
-    (``ip_section_display.flush``). The chargeable threshold is a dashed contour on the section
-    and a dashed mark on the bar."""
+    the right of the panel and ``bar_label`` beside the bar's ticks. The ground the model does
+    not reach is hatched over no colour, with the model's base a thin dashed line
+    (``ip_section_display.flush``). The chargeable threshold (the section's line's, unless
+    ``threshold`` is given) is a dashed contour on the section and a dashed mark on the bar.
+    ``axis`` labels the station axis; a panel without it writes no station labels, the panel
+    below writing them for both."""
 
     axes = figure.add_axes(rect)
     scale = s.scales[name]
     half = DISPLAY_STEP_M / 2
     rgba = color_ramps.colourize(s.fields[name], scale)
-    beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
     drawn = [
         map_sheets.draw_cells(
             axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
@@ -421,18 +457,19 @@ def _draw_section(
     unmodelled = (getattr(s, "unmodelled", None) or {}).get(name)
     if unmodelled is not None:
         drawn.append(hatch_unmodelled(axes, s.x, s.z, unmodelled))
-    threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
-    if math.isfinite(threshold):
+    if threshold is None:
+        threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
+    if _contoured(s, name, threshold):
         # Below the DOI line the model is the reference model's, so the threshold is not
         # contoured there.
+        beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
         values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
-        if values.count() > 10 and values.min() < threshold < values.max():
-            drawn.append(
-                axes.contour(
-                    s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
-                    linestyles=[CONTOUR_DASHES], zorder=4,
-                )
-            )  # fmt: skip
+        drawn.append(
+            axes.contour(
+                s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
+                linestyles=[CONTOUR_DASHES], zorder=4,
+            )
+        )  # fmt: skip
     clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
     base = (getattr(s, "base", None) or {}).get(name)
@@ -446,15 +483,19 @@ def _draw_section(
     axes.set_xlim(*limits[0])
     axes.set_ylim(*limits[1])
     axes.set_aspect(1.0, adjustable="box", anchor="NW")
-    axes.set_title(title, fontsize=size + 1, loc="left", pad=3)
-    axes.set_xlabel(f"station (m); {true_scale}" if true_scale else "station (m)", fontsize=size)
+    across = rect[2] * map_sheets.SHEET_SIZE_IN[0] + section_frame.BAR_IN
+    package_frame.fit_title(axes, title, across, 1, size=size + 0.5)
+    if axis is None:
+        axes.tick_params(axis="x", labelbottom=False)
+    else:
+        axes.set_xlabel(axis, fontsize=size, loc="left")
     axes.set_ylabel("elevation (m)", fontsize=size)
     axes.tick_params(labelsize=size - 0.5, length=2.5)
     axes.grid(alpha=0.18, lw=0.4)
     if bar:
         axes.apply_aspect()
         box = axes.get_position()
-        height = box.height * 0.82
+        height = box.height * 0.86
         ramp = map_sheets.ramp_bar(
             figure, scale, (box.x1 + 0.008, box.y0 + (box.height - height) / 2, 0.009, height),
             title=scale.unit, size=size - 0.5,
@@ -462,7 +503,55 @@ def _draw_section(
         decade_ticks(ramp, scale)
         if scale.minimum < threshold < scale.maximum:
             ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
+        if bar_label:
+            section_frame.bar_words(ramp, bar_label, height * map_sheets.SHEET_SIZE_IN[1])
     return axes
+
+
+def _bar_words(s: Section, name: str, *, own: bool = True, threshold: float = math.nan) -> str:
+    """What a panel's colour bar says beside its ticks: its stretch, whose cells set it, and the
+    chargeable threshold where the panel draws it (:func:`_contoured`). ``own`` is false for a
+    joint 3-D panel, drawn on its line's stretch."""
+
+    scale = s.scales[name]
+    kind = "linear" if name == "chargeability" else "logarithmic"
+    words = f"{_palette(name)}, {kind} {_value(scale.minimum)}-{_value(scale.maximum)}: " + (
+        f"the line's 2nd-98th percentiles {_stretch_words(s, name)}"
+        if own
+        else "the line's own stretch, as a."
+    )
+    if _contoured(s, name, threshold):
+        words += f"; dashed: chargeable from {threshold:.1f}"
+    if own and name == "resistivity" and s.held_cells:
+        words += f"; {s.held_cells} cells at a bound of the inversion left out"
+    return words
+
+
+def _key(figure, placed, *, contoured: bool) -> None:
+    """The key row under a line page's panels: the symbols its panels draw."""
+
+    from matplotlib.lines import Line2D
+
+    handles = [
+        Line2D([], [], color="black", lw=0.9, label="ground: the model's surface"),
+        Line2D([], [], ls="none", marker="|", markersize=4, color="black", label="electrodes"),
+        Line2D([], [], **DOI_LINE, label="depth of investigation, by each run's rule"),
+    ]
+    if contoured:
+        handles.append(
+            Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
+        )
+    if any((getattr(s, "unmodelled", None) or {}) for _, s, _ in placed):
+        handles += [
+            Line2D([], [], **BASE_LINE, label="model base: no model below it"),
+            unmodelled_key("no model: hatched, drawn in no colour"),
+        ]
+    height = map_sheets.SHEET_SIZE_IN[1]
+    box = (
+        section_frame.LEFT, section_frame.FOOTER_IN / height,
+        section_frame.RIGHT - section_frame.LEFT, KEY_IN / height,
+    )  # fmt: skip
+    section_frame.key(figure, box, handles)
 
 
 def _line_sheet(c: _Context, line):
@@ -473,32 +562,69 @@ def _line_sheet(c: _Context, line):
         figure, c.project,
         f"Line {line.line_id}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
     )  # fmt: skip
-    placed = _fit(((0.06, 0.85, 0.66, 0.33), (0.06, 0.45, 0.66, 0.33)), (full, full))
-    scale = _scale_words(placed)
-    for (rect, s, limits), name, label in zip(
-        placed, ("chargeability", "resistivity"), ("Chargeability", "Resistivity"), strict=True
-    ):
+    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), (full, full))
+    axis = _axis(c, line, placed)
+    threshold = line.chargeable_mv_v
+    for index, ((rect, s, limits), name) in enumerate(zip(placed, QUANTITIES, strict=True)):
         _draw_section(
             figure, rect, s, name, limits=limits,
-            title=f"{label}, {line.line_id}", size=7.0, true_scale=scale,
+            title=f"{'ab'[index]}. {QUANTITIES[name]}, {line.line_id}, 2.5-D model, run {line.run_id}",
+            axis=axis if index == len(placed) - 1 else None,
+            bar_label=_bar_words(s, name, threshold=threshold),
         )  # fmt: skip
-    _locator(figure, c, (0.80, 0.63, 0.17, 0.25), line.line_id)
-    notes = _line_notes(c, line, full, scale)
-    map_sheets.wrapped(figure, notes, x=0.80, y=0.60, width=43, bottom=0.06, size=6.6)
+    _key(figure, placed, contoured=_contoured(placed[0][1], "chargeability", threshold))
+    _locator(figure, c, line.line_id)
     return figure
 
 
-def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
+def _sections_notes(c: _Context) -> list[str]:
+    """The notes ahead of the line pages: what every page draws, said once, then each line's
+    own record."""
+
+    notes = [
+        "What each line's page draws",
+        "  Two panels at one true scale, no vertical exaggeration: a. the chargeability above b. "
+        "the resistivity of the line's 2.5-D model. They span the line's electrode spread at the "
+        "scale at which it fills the page's width, narrower where its depth needs more height "
+        f"than the page has, and are drawn at least to {DEPTH_MARGIN:.0%} of the section's "
+        "elevation range below its deepest DOI and as deep as the panel then holds, in full "
+        "colour; below the DOI line the model is the inversion's reference model rather than the "
+        f"readings'. {FLUSH_WORDS}. Sections {INTERPOLATED_WORDS}. The station axis states the "
+        "page's true scale, coordinate system and elevation datum.",
+        "  Depth of investigation (black line): each quantity judged by its run's index (the "
+        "reference-model pair where the run found it usable, else the sensitivity index) at or "
+        "below the run's threshold; the base of the deepest such cell at each electrode, running "
+        f"median over {DOI_MEDIAN_STATIONS} stations.",
+        f"  Colours: chargeability {_palette('chargeability')} on a linear scale, resistivity "
+        f"{_palette('resistivity')} on a logarithmic one, each line on its own stretch over the "
+        "2nd-98th percentiles of its cells inside its DOI (across its electrode spread where its "
+        "DOI admits too few), named beside each colour bar; cells held at a resistivity bound of "
+        "the inversion are drawn at their values and left out of the stretch. Dashed contour: "
+        "the run's chargeable threshold, drawn where the chargeability above the DOI line reaches "
+        "it, with a dashed mark on the colour bar where it lies within the bar.",
+        "  Ground: the model's surface; ticks: the electrodes. Top right: the line, black, on the "
+        "licence, with the detail areas and the other lines.",
+        "Each line",
+    ]
+    for line in c.lines:
+        notes.append("  " + " ".join(_line_notes(c, line)))
+    return notes
+
+
+def _line_notes(c: _Context, line) -> list[str]:
+    """What is a line's own: its run and survey, its readings and fits, how its depth of
+    investigation was judged, its ground and the decision use its run records."""
+
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
     doi = meta.get("depth_of_investigation", {})
     bases = doi.get("basis") if isinstance(doi.get("basis"), dict) else {}
-    charge, rho = s.scales["chargeability"], s.scales["resistivity"]
     # The line support names the receiver and the recording time; the section metadata keeps the
     # receiver file's raw header, which for some files is a creation note rather than a name.
     instrument, acquired = support.get("instrument") or "", support.get("acquired_local") or ""
-    notes = [
-        f"Run {line.run_id}.",
+    area = c.area_of(line.line_id)
+    return [
+        f"{line.line_id}{f' ({area})' if area else ''}, run {line.run_id}:",
         f"{line.length_m:,.0f} m along {len(line.stations)} stations; {meta.get('electrodes')} "
         f"electrodes at {meta.get('electrode_spacing_m', 0):g} m, {meta.get('array', '')} array, "
         f"separations to {meta.get('max_separation_m', 0):g} m"
@@ -507,52 +633,30 @@ def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
         + ".",
         reading_words(qc),
         f"DC fit: {fit_words(meta.get('dc', {}))}. IP fit: {fit_words(meta.get('ip', {}))}.",
-        f"Depth of investigation (black line): chargeability by its "
-        f"{DOI_WORDS.get(str(bases.get('ip')), 'judged')} index, resistivity by its "
-        f"{DOI_WORDS.get(str(bases.get('dc')), 'judged')} index, each at or below "
-        f"{line.doi_threshold:g}; the base of the deepest such cell at each electrode, running "
-        f"median over {DOI_MEDIAN_STATIONS} stations.",
-        f"Chargeability: {_palette('chargeability')}, linear {_value(charge.minimum)}-"
-        f"{_value(charge.maximum)} mV/V, the 2nd-98th percentiles of the line's cells "
-        f"{_stretch_words(s, 'chargeability', 'IP')}; dashed contour and dashed mark on the "
-        f"colour bar: {line.chargeable_mv_v:.1f} mV/V, the run's chargeable threshold.",
-        f"Resistivity: {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
-        f"{_value(rho.maximum)} ohm m, the 2nd-98th percentiles of the line's cells "
-        f"{_stretch_words(s, 'resistivity', 'DC')}.",
-    ]
-    if s.held_cells:
-        notes.append(
-            f"{s.held_cells} cells at a resistivity bound of the inversion are drawn at their "
-            "values and left out of the colour stretch."
-        )
-    notes += [
-        f"{scale[:1].upper()}{scale[1:]}: the panels span the line's electrode spread at the "
-        "scale at which it fills their width, narrower where its depth needs more height than "
-        f"they have; drawn at least to {DEPTH_MARGIN:.0%} of the section's elevation range below "
-        "its deepest DOI and as deep as the panel then holds, in full colour; below the DOI line "
-        "the model is the inversion's reference model rather than the readings'. "
-        f"{FLUSH_WORDS}. Ground: the model's surface "
-        f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
-        f"electrodes. Sections {INTERPOLATED_WORDS}.",
-        "Run record: decision use "
+        f"DOI: chargeability by its {DOI_WORDS.get(str(bases.get('ip')), 'judged')} index, "
+        f"resistivity by its {DOI_WORDS.get(str(bases.get('dc')), 'judged')} index, each at or "
+        f"below {line.doi_threshold:g}.",
+        f"Ground: {Path(str(meta.get('terrain_source') or 'station elevations')).stem}.",
+        "Decision use: "
         + str((meta.get("model_support") or {}).get("decision_use", "not recorded")).replace(
             "_", " "
         )
         + ".",
     ]
-    return notes
 
 
-def _stretch_words(s: Section, name: str, label: str) -> str:
+def _stretch_words(s: Section, name: str) -> str:
+    label = "IP" if name == "chargeability" else "DC"
     if s.stretched_in_doi[name]:
         return f"inside its {label} DOI"
     return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
-def _volume_line_sheet(c: _Context, line, volume):
-    """The line's 2.5-D sections beside the joint 3-D model's cells along the same line, at one
-    scale and on the line's own colour stretch."""
+def _volume_line_sheet(c: _Context, line, volume, name: str):
+    """One quantity of a line: a. its 2.5-D section above b. the joint 3-D model's cells along
+    the same line, at one scale and on the line's own colour stretch, as the drill package draws
+    a long section's two models of a quantity (the owner's request of 3 December 2026)."""
 
     s = c.sections[line.line_id]
     key = (volume.key, line.line_id)
@@ -563,96 +667,107 @@ def _volume_line_sheet(c: _Context, line, volume):
     area = c.area_of(line.line_id)
     map_sheets.titles(
         figure, c.project,
-        f"Line {line.line_id}{f' ({area})' if area else ''}: 2.5-D model and joint 3-D model",
+        f"Line {line.line_id}{f' ({area})' if area else ''}: {name}, 2.5-D model above the joint "
+        "3-D model",
     )  # fmt: skip
-    alone = line.line_id in volume.resistivity_only
-    panels = (
-        (s, "chargeability", "Chargeability", "2.5-D model"),
-        (s, "resistivity", "Resistivity", "2.5-D model"),
-        (v, "chargeability", "Chargeability", "joint 3-D model"),
-        (v, "resistivity", "Resistivity", "joint 3-D model"),
+    alone = name == "chargeability" and line.line_id in volume.resistivity_only
+    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), [s, v], joint=True)
+    axis = _axis(c, line, placed)
+    (rect, drawn, limits), (low_rect, low_drawn, low_limits) = placed
+    _draw_section(
+        figure, rect, drawn, name, limits=limits,
+        title=f"a. {QUANTITIES[name]}, {line.line_id}, 2.5-D model, run {line.run_id}",
+        bar_label=_bar_words(s, name, threshold=line.chargeable_mv_v),
+    )  # fmt: skip
+    title = (
+        f"b. {QUANTITIES[name]}, {line.line_id}, joint 3-D model of {', '.join(volume.lines)}, "
+        f"run {volume.run_id}, on the vertical plane through the line's stations"
     )
-    slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
-    slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
-    placed = _fit(slots, [panel[0] for panel in panels], joint=True)
-    scale = _scale_words(placed)
-    for (rect, section, limits), (whole, name, label, kind) in zip(placed, panels, strict=True):
-        if alone and whole is v and name == "chargeability":
-            _resistivity_only_panel(figure, rect, line, volume)
-            continue
+    if alone:
+        _resistivity_only_panel(figure, low_rect, line, volume, title, axis)
+    else:
         _draw_section(
-            figure, rect, section, name, limits=limits,
-            title=f"{label}, {line.line_id}, {kind}", size=6.4, true_scale=scale,
+            figure, low_rect, low_drawn, name, limits=low_limits, title=title, axis=axis,
+            threshold=volume.chargeable_mv_v,
+            bar_label=_bar_words(v, name, own=False, threshold=volume.chargeable_mv_v),
         )  # fmt: skip
-    charge, rho = s.scales["chargeability"], s.scales["resistivity"]
-    meta = volume.metadata
-    notes = [
-        f"Left: the line's 2.5-D model (run {line.run_id}). "
-        f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}) on the "
-        "vertical plane through the line's stations"
-        + (
-            f"; it holds the resistivity of {line.line_id} and the chargeability of "
-            f"{', '.join(volume.chargeability_lines)} alone."
-            if alone
-            else f"; its chargeability is the fit of {', '.join(volume.chargeability_lines)}, "
-            "whose receivers measured it over one decay window."
-            if volume.fits > 1
-            else "."
-        )
-        + f" Both {INTERPOLATED_WORDS}, the 3-D model's between the centres of the cells the "
-        f"plane cuts. {FLUSH_WORDS}.",
-        f"Both on the line's own colour stretch, so one colour is one value in both models: "
-        f"chargeability {_palette('chargeability')}, linear {_value(charge.minimum)}-"
-        f"{_value(charge.maximum)} mV/V; resistivity {_palette('resistivity')}, logarithmic "
-        f"{_value(rho.minimum)}-{_value(rho.maximum)} ohm m.",
-        "Black line: the depth of investigation by each run's rule; in the 3-D model the base of "
-        "the cells from the ground down whose DOI index (IP for chargeability, DC for resistivity) "
-        f"is at most {volume.doi_threshold:g} at each electrode, running median over "
-        f"{DOI_MEDIAN_STATIONS} stations. "
-        + (
-            f"Dashed contour: the 2.5-D run's chargeable threshold, {line.chargeable_mv_v:.1f} mV/V."
-            if alone
-            else f"Dashed contour: each run's chargeable threshold, {line.chargeable_mv_v:.1f} "
-            f"mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D)."
-        ),
-        f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}"
-        + (" (this chargeability fit)" if volume.fits > 1 else "")
-        + ". "
-        f"{scale[:1].upper()}{scale[1:]}: every panel spans the line's electrode spread, filling "
-        "its width or narrower where the depth needs more height, and reaches at least "
-        f"{DEPTH_MARGIN:.0%} of the elevation range below the deeper of the two models' DOI, in "
-        "full colour under each DOI line.",
-    ]
-    # The notes start under the lowest panel, below its station axis and the scale stated
-    # under it, so where the panels are cut short at their models' base the notes have the room
-    # the panels left rather than be cut off at the foot of the page.
-    lowest = min(rect[1] for rect, _, _ in placed)
-    top = max(NOTES_TOP, lowest - NOTES_BELOW_PANEL)
-    map_sheets.wrapped(figure, notes, x=0.05, y=top, width=235, bottom=0.04, size=6.4)
+    contoured = _contoured(s, name, line.chargeable_mv_v) or (
+        not alone and _contoured(v, name, volume.chargeable_mv_v)
+    )
+    _key(figure, placed, contoured=contoured)
     return figure
 
 
-def _resistivity_only_panel(figure, rect, line, volume) -> None:
+def _resistivity_only_panel(figure, rect, line, volume, title: str, axis: str) -> None:
     """In place of the 3-D chargeability of a line the run inverted for resistivity only, why
-    there is none: its chargeability is not the quantity the model's chargeability is."""
+    there is none: its chargeability is not the quantity the model's chargeability is. The panel
+    keeps its slot, title and station axis, so the page reads as every other."""
 
+    axes = figure.add_axes(rect)
+    axes.set_yticks([])
+    axes.set_xticks([])
+    axes.set_xlabel(axis, fontsize=6.5, loc="left")
+    across = rect[2] * map_sheets.SHEET_SIZE_IN[0] + section_frame.BAR_IN
+    package_frame.fit_title(axes, title, across, 1, size=7.0)
     own = volume.chargeability_of(line.line_id) or "a chargeability of its own definition"
     others = sorted({volume.chargeability_of(other) for other in volume.chargeability_lines} - {""})
-    figure.text(
-        rect[0], rect[1] + rect[3], f"Chargeability, {line.line_id}, joint 3-D model",
-        fontsize=7.4, va="bottom", ha="left",
-    )  # fmt: skip
     text = (
         f"Not inverted in 3-D. The run fitted {line.line_id}'s readings for resistivity only; "
-        f"its receiver measures {own}. The chargeability drawn beside it is that of "
+        f"its receiver measures {own}. The model's chargeability is that of "
         f"{', '.join(volume.chargeability_lines)}"
         + (f" ({'; '.join(others)})" if others else "")
         + ", a quantity of its own window."
     )
-    map_sheets.wrapped(
-        figure, [text], x=rect[0], y=rect[1] + rect[3] - 0.02, width=60,
-        bottom=rect[1], size=6.6,
+    width = rect[2] * map_sheets.SHEET_SIZE_IN[0] * 0.6
+    axes.text(
+        0.02, 0.92, package_frame.wrap(text, width, 7.0), transform=axes.transAxes,
+        fontsize=7.0, va="top",
     )  # fmt: skip
+
+
+def _volume_notes(c: _Context) -> list[str]:
+    """The notes ahead of the IP 3-D package's line pages: what every page draws, said once,
+    then each joint 3-D model's own record."""
+
+    notes = [
+        "What each line's pages draw",
+        "  For each line a page of its chargeability and a page of its resistivity: a. the line's "
+        "2.5-D model above b. the joint 3-D model on the vertical plane through the line's "
+        "stations, at one true scale, no vertical exaggeration, both on the line's own colour "
+        "stretch, so one colour is one value in both models. Every panel spans the line's "
+        "electrode spread, filling the page's width or narrower where the depth needs more "
+        f"height, and reaches at least {DEPTH_MARGIN:.0%} of the elevation range below the deeper "
+        f"of the two models' DOI, in full colour under each DOI line. Both {INTERPOLATED_WORDS}, "
+        f"the 3-D model's between the centres of the cells the plane cuts. {FLUSH_WORDS}. The "
+        "station axis states the page's true scale, coordinate system and elevation datum.",
+        "  Black line: the depth of investigation by each run's rule; in the 3-D model the base "
+        "of the cells from the ground down whose DOI index (IP for chargeability, DC for "
+        "resistivity) is at most the model's DOI threshold at each electrode, running median "
+        f"over {DOI_MEDIAN_STATIONS} stations. Dashed contour: each run's chargeable threshold, "
+        "drawn where the chargeability above its DOI line reaches it.",
+        f"  Colours: chargeability {_palette('chargeability')} on a linear scale, resistivity "
+        f"{_palette('resistivity')} on a logarithmic one, over the 2nd-98th percentiles of the "
+        "line's 2.5-D cells inside its DOI, named beside each colour bar. The depth slices keep "
+        "one stretch per model at every depth, over its resolved slice cells.",
+        "Each joint 3-D model",
+    ]
+    for volume in c.volumes:
+        meta = volume.metadata
+        notes.append(
+            f"  {volume.key}: the joint 3-D model of {', '.join(volume.lines)} (run "
+            f"{volume.run_id}); DC {fit_words(meta.get('dc', {}))}, IP "
+            f"{fit_words(meta.get('ip', {}))}"
+            + (" (this chargeability fit)" if volume.fits > 1 else "")
+            + (
+                f"; its chargeability is that of {', '.join(volume.chargeability_lines)}, and "
+                f"{', '.join(volume.resistivity_only)} entered its resistivity alone"
+                if volume.resistivity_only
+                else ""
+            )
+            + f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V; DOI index at most "
+            f"{volume.doi_threshold:g}."
+        )
+    return notes
 
 
 def _read_slice(path: Path, epsg: int):
@@ -899,12 +1014,18 @@ def _map(figure, c: _Context, rect, frame):
     return axes
 
 
-def _locator(figure, c: _Context, rect, line_id: str) -> None:
+def _locator(figure, c: _Context, line_id: str) -> None:
+    """Where the line lies: the licence with its detail areas and every line, this one black, at
+    the top right of the page in the band of its titles (``section_frame.band_rect``)."""
+
+    west, east, south, north = c.frame
+    aspect = (east - west) / max(north - south, 1e-9)
+    rect = section_frame.band_rect(min(section_frame.BAND_IN * aspect, 3.0))
     frame = sheet_package.to_panel(c.frame, rect)
     axes = figure.add_axes(rect)
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="NW")
+    axes.set_aspect("equal", adjustable="box", anchor="NE")
     axes.set_xticks([])
     axes.set_yticks([])
     for geometry in c.boundary:
@@ -916,10 +1037,10 @@ def _locator(figure, c: _Context, rect, line_id: str) -> None:
         map_sheets.draw_outline(axes, map_sheets.exterior(geometry), colour=colour, width=0.5)
     for line in c.lines:
         if line.line_id != line_id:
-            _draw_line(axes, line, FAINT_LINE, width=0.6)
+            _draw_line(axes, line, FAINT_LINE, width=0.5)
     line = next(item for item in c.lines if item.line_id == line_id)
-    _draw_line(axes, line, "black", width=2.0)
-    axes.set_title(f"{line_id} on the licence", fontsize=6.5, loc="left", pad=2)
+    _draw_line(axes, line, "black", width=1.6)
+    axes.set_title(f"{line_id} on the licence", fontsize=6.0, loc="left", pad=2)
 
 
 def _draw_line(axes, line, colour: str, *, width: float) -> None:

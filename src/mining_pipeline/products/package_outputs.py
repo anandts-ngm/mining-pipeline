@@ -59,6 +59,7 @@ __all__ = [
     "raster_style",
     "scale_qml",
     "style_record",
+    "text_sheets",
     "write_index",
     "write_outputs",
     "write_project",
@@ -248,14 +249,7 @@ def provenance_sheets(
     """
 
     notes = _methods_notes(statements, runs, epsg, terrain, background)
-    parts = _methods_pages(notes)
-    sheets = [
-        sheet_package.Sheet(
-            "Methods" if index == 1 else f"Methods_{index}",
-            lambda part=part: _methods_sheet(project, part),
-        )
-        for index, part in enumerate(parts, start=1)
-    ]
+    sheets = text_sheets(project, "Methods", "Methods", notes)
     pages = _source_pages(runs, files)
     for index, rows in enumerate(pages, start=1):
         sheets.append(
@@ -273,9 +267,23 @@ METHODS_SIZE, METHODS_WIDTH, METHODS_TOP, METHODS_FLOOR = 7.4, 190, 0.86, 0.06
 METHODS_SMALLEST = 0.78
 
 
-def _methods_sheet(project, notes):
+def text_sheets(project: str, title: str, name: str, notes: list[str]) -> list[sheet_package.Sheet]:
+    """``notes`` on sheets of text titled ``title``, set as the Methods sheet sets its notes and
+    continued on as many sheets as they need (:func:`_methods_pages`): the first named ``name``,
+    the next ``<name>_2`` and on. A note starting with two spaces is set under the one before it."""
+
+    return [
+        sheet_package.Sheet(
+            name if index == 1 else f"{name}_{index}",
+            lambda part=part: _methods_sheet(project, part, title),
+        )
+        for index, part in enumerate(_methods_pages(notes), start=1)
+    ]
+
+
+def _methods_sheet(project, notes, title: str = "Methods"):
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, project, "Methods")
+    map_sheets.titles(figure, project, title)
     map_sheets.wrapped(
         figure, notes, x=0.05, y=METHODS_TOP, width=METHODS_WIDTH, bottom=METHODS_FLOOR,
         size=METHODS_SIZE,

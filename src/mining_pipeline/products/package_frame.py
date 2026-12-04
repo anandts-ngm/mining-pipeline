@@ -54,6 +54,7 @@ __all__ = [
     "fit_title",
     "heading",
     "key_row",
+    "shrunk",
     "legend_block",
     "stack",
     "text_block",
@@ -176,7 +177,7 @@ def _lines(text: str, width_in: float, size: float, font: dict[str, Any]) -> int
     return wrap(text, width_in, size, **font).count("\n") + 1
 
 
-def _shrunk(size: float):
+def shrunk(size: float):
     """The sizes to try, from ``size`` down to :data:`SMALLEST` of it."""
 
     step = max(0.1, round(size * 0.04, 2))
@@ -195,7 +196,7 @@ def heading(fig, lines: Sequence[str] | str, *, size: float = HEADING_SIZE):
     across = (RIGHT - LEFT) * PAGE[0]
     font = {"weight": "bold"}
     text = " ".join(parts)
-    for value in _shrunk(size):
+    for value in shrunk(size):
         if _lines(text, across, value, font) == 1:
             break
         split = "\n".join(wrap(part, across, value, **font) for part in parts)
@@ -212,7 +213,7 @@ def fit_title(ax, text: str, width_in: float, lines: int, *, size: float = TITLE
     in at most ``lines`` lines, which :func:`title_room` keeps above the panel; in smaller type
     where it would need more."""
 
-    for value in _shrunk(size):
+    for value in shrunk(size):
         if _lines(text, width_in, value, {}) <= lines:
             break
     ax.set_title(wrap(text, width_in, value), fontsize=value, loc="left", pad=TITLE_PAD_PT)
@@ -233,7 +234,7 @@ def fit_bar_label(bar, length_in: float, *, size: float = 6.0) -> None:
 
     text = bar.ax.get_ylabel()
     room = (BAR_IN - BAR_PAD_IN - BAR_WIDTH_IN - BAR_TICKS_IN) * 72.0
-    for value in _shrunk(size):
+    for value in shrunk(size):
         if _lines(text, length_in, value, {}) * value * LINE_SPACING <= room:
             break
     bar.set_label(wrap(text, length_in, value), fontsize=value)
@@ -246,7 +247,7 @@ def fit_text(fig, text: str, box: Sequence[float], *, size: float, **kwargs):
 
     left, bottom, width, height = box
     font = {key: kwargs[key] for key in ("family", "weight") if key in kwargs}
-    for value in _shrunk(size):
+    for value in shrunk(size):
         artist = fig.text(
             left, bottom + height, wrap(text, width * PAGE[0], value, **font),
             fontsize=value, va="top", **kwargs,
