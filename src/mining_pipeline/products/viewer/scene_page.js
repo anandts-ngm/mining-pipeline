@@ -473,7 +473,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // What a feature's details offer: to isolate a shell or surface, or, while one is, to show all.
     function isolationActions(key) {
         const [kind, index] = key.split(':'), i = +index;
-        const target = kind === 'body' || kind === 'beyond' ? { kind: 'body', index: ownerOf(i) } : kind === 'part' ? { kind: 'body', index: ownerOf(parts[i].body) } : kind === 'geology' ? { kind: 'geology', index: i } : null;
+        const target = kind === 'body' || kind === 'beyond' || kind === 'piece' ? { kind: 'body', index: ownerOf(i) } : kind === 'part' ? { kind: 'body', index: ownerOf(parts[i].body) } : kind === 'geology' ? { kind: 'geology', index: i } : null;
         if (target && !(isolated && isolated.kind === target.kind && isolated.index === target.index))
             return [{ label: 'Isolate', run: () => isolate(target.kind, target.index) }, ...(isolated ? [{ label: 'Show all', run: showAll }] : [])];
         return isolated ? [{ label: 'Show all', run: showAll }] : [];
@@ -4008,7 +4008,18 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
-    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })),
+    // A clicked shell drawn in pieces opens the piece under the pointer: the point the shell alone
+    // draws there (a revision no other pick has, so the depth picker renders it afresh) and the piece
+    // whose triangle is nearest it (SceneInspection.pieceAt).
+    function pieceUnder(key, x, y) {
+        const i = key.startsWith('body:') ? +key.slice(5) : -1, m = meshes[i], pieces = S.bodies[i]?.solid_pieces, source = m?.outlineSource;
+        if (!pieces || !source || m.geometry !== 'ready')
+            return null;
+        const p = depthPicker.pick({ ...pickView(), revision: NaN, meshes: () => [m] }, x, y);
+        const k = p && SceneInspection.pieceAt(surfaceVertices(source), meshFaces(source), pieces, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]);
+        return k == null ? null : `piece:${i}:${k}`;
+    }
+    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })),
         beyond: meshes.map((m, i) => ({ body: i, mesh: m.beyond, shown: () => beyondShown(i) })).filter(part => !!S.bodies[part.body].beyond_doi_basis),
         state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
             ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); if (engineName === 'three')

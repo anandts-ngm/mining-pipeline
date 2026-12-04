@@ -53,7 +53,8 @@ def test_section_samples_agree_with_native_vtu_containment(tmp_path):
 )
 def test_body_region_lookup_uses_bounded_cell_support(point, expected):
     labels = np.array([[[1, 2]], [[3, 4]]])
-    assert bodies._region_of(np.array([point], dtype=float), (labels, (0, 0, 0), 10)) == expected
+    regions = bodies._Regions(labels, (0, 0, 0), 10, 1, 0, labels.shape)
+    assert bodies._region_of(np.array([point], dtype=float), regions) == expected
 
 
 @pytest.mark.parametrize("cell", [0.1, 0.3, 24.562969165007418])

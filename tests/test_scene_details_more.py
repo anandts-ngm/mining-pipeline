@@ -1,8 +1,9 @@
 """A picked feature's details in the 3-D view (the owner's request of 3 December 2026): its
 essentials shown at once, everything else behind one More, closed until the reader opens it and
 then kept open from one feature to the next; a deposit-hypothesis body's essentials are its
-leading deposit model and barren ground with their weights, its evidence, rank, depth and size,
-in English and in Mongolian, and nothing its details held before is lost."""
+leading deposit model and barren ground with their weights, its evidence, rank, length, width,
+thickness, depth below ground, height and volume, in English and in Mongolian, and nothing its
+details held before is lost."""
 
 from __future__ import annotations
 
@@ -32,8 +33,12 @@ assert.deepEqual(details.rows,[
  ['Barren ground','44 %, ranked first'],
  ['Evidence','positive, Bayes factor 6.4 (faint glow)'],
  ['Rank','6 of 9 in BT-1'],
- ['Depth below ground','0–76.6 m'],
- ['Size','245 × 166 m in plan, 75 m high, 1,187,500 m³']]);
+ ['Length','245 m'],
+ ['Width','166 m'],
+ ['Thickness','46 m, mean vertical'],
+ ['Depth below ground','0–76.6 m, top to base'],
+ ['Height','75 m'],
+ ['Volume','1,187,500 m³']]);
 assert.deepEqual(SceneInspection.depositEssentials(deposit),details.rows);
 // The rest, behind More: how it is drawn, the run's ranking, its size and depth in full, what
 // it was drawn from, its runs and where it is.
@@ -58,7 +63,7 @@ assert.equal(rows['Leading deposit model'],'Porphyry Cu-Mo(-Au) stockwork, 70 %'
 assert.equal(rows['Barren ground'],'10 %');
 assert.equal(rows.Evidence,'strong, Bayes factor 58 (bright glow)');
 assert.equal(rows.Rank,'6 of 9 outside the detail areas');
-assert.equal(rows.Size,'1,187,500 m³');
+assert.deepEqual([rows['Depth below ground'],rows.Volume,rows.Length,rows.Size],['0–76.6 m, top to base','1,187,500 m³',undefined,undefined]);
 // An inversion shell: what it is, its threshold, the warning that it is left out of planning,
 // its volume and top depth at once; its model and fit, and how its surface is drawn, behind More.
 const shellBody={name:'ip',quantity:'chargeability',level:12,unit:'mV/V',scope:'ip-3d: IP_3D',fit_status:'FIT_TARGET_REACHED',
@@ -152,7 +157,17 @@ DEPOSIT_SECTIONS = [
 
 def test_the_details_show_the_essentials_and_keep_the_rest_behind_one_more(tmp_path):
     browser = require_browser("the details' More")
-    page = before_first_draw(render_scene_html(_view()), PAGE)
+    view = _view()
+    for body in view["bodies"]:
+        if body.get("deposit", {}).get("body") in {"B0", "B4"}:
+            body["deposit"] |= {
+                "vertical_extent_m": 140.0,
+                "mean_vertical_thickness_m": 64.0,
+                "plan_length_m": 250.0,
+                "plan_width_m": 100.0,
+                "long_axis_bearing_deg": 90.0,
+            }
+    page = before_first_draw(render_scene_html(view), PAGE)
     result = browser_result(
         browser, tmp_path, page, "more-result", window="1400,900", budget_ms=6000, timeout=90
     )
@@ -163,9 +178,15 @@ def test_the_details_show_the_essentials_and_keep_the_rest_behind_one_more(tmp_p
         "Barren ground",
         "Evidence",
         "Rank",
+        "Length",
+        "Width",
+        "Thickness",
         "Depth below ground",
-        "Size",
+        "Height",
+        "Volume",
     ]
+    # A body of a page written before 2 December 2026 has no plan dimensions.
+    assert result["closed"]["essentials"][4:] == ["Depth below ground", "Volume"]
     assert first["shown"] is True
     # Every section is inside the one More, closed when the page opens, each section with its
     # own open or closed state inside it, out of sight until More is opened.

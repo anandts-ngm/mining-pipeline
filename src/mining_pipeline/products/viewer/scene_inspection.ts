@@ -369,24 +369,39 @@ const SceneInspection = (() => {
         if (!short) return band ? say(EVIDENCE_WORDS[band] ?? band) : say("Unknown");
         return lead ? format("{0}, Bayes factor {1} ({2})", say(short[0]), lead.factor_text, say(short[1])) : `${say(short[0])} (${say(short[1])})`;
     }
+    /** The size and depth of a body of model cells, read by body_dimensions.of_cells: a deposit
+        body's, or one piece's of a shell's drawn solid. */
+    type CellDimensions = {depth_to_top_m?: number | null; depth_to_base_m?: number | null; vertical_extent_m?: number | null;
+        mean_vertical_thickness_m?: number | null; plan_length_m?: number | null; plan_width_m?: number | null;
+        long_axis_bearing_deg?: number | null; volume_m3?: number | null; cells?: number | null; cell_m?: number | null};
+    /** What a reader asks of a body first (the owner's request of 4 December 2026), one row
+        each: its length and width, the extents of its footprint along the principal axes of its
+        columns; its thickness, the mean vertical distance through it (its volume over its plan
+        area); and how far below the ground it lies, from its top to its base; then its height
+        and volume. A body measured before 2 December 2026 has no plan dimensions and gives its
+        depth and volume alone. */
+    function sizeEssentials(size: CellDimensions): DetailRow[] {
+        const depth: DetailRow = ["Depth below ground", finite(size.depth_to_top_m) && finite(size.depth_to_base_m)
+            ? format("{0}–{1} m, top to base", number(size.depth_to_top_m), number(size.depth_to_base_m)) : say("Unknown")];
+        const volume: DetailRow = ["Volume", number(size.volume_m3, 0, "m³")];
+        if (!finite(size.plan_length_m)) return [depth, volume];
+        return [["Length", number(size.plan_length_m, 0, "m")], ["Width", number(size.plan_width_m, 0, "m")],
+            ["Thickness", finite(size.mean_vertical_thickness_m) ? format("{0} m, mean vertical", number(size.mean_vertical_thickness_m, 0)) : say("Unknown")],
+            depth, ["Height", number(size.vertical_extent_m, 0, "m")], volume];
+    }
     /** What a reader needs of a deposit-hypothesis body at a glance, in this order: its leading
         deposit model and barren ground with their relative weights, its evidence, its rank in its
-        area, its depth and its size (a page written before 2 December 2026 has no plan
-        dimensions or height). The hover card shows the first two. */
+        area, then its length, width, thickness, depth below ground, height and volume
+        (``sizeEssentials``). The hover card shows the first two. */
     function depositEssentials(deposit: SceneDeposit): DetailRow[] {
         const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
         const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
-        const rows: DetailRow[] = [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None")],
+        return [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None")],
             ["Barren ground", barren], ["Evidence", evidenceText(deposit)],
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
-            ["Depth below ground", interval({from_m: deposit.depth_from_m, to_m: deposit.depth_to_m})]];
-        const size: string[] = [];
-        if (finite(deposit.plan_length_m) && finite(deposit.plan_width_m)) size.push(format("{0} × {1} m in plan", number(deposit.plan_length_m, 0), number(deposit.plan_width_m, 0)));
-        if (finite(deposit.vertical_extent_m)) size.push(format("{0} m high", number(deposit.vertical_extent_m, 0)));
-        if (finite(deposit.volume_m3)) size.push(number(deposit.volume_m3, 0, "m³"));
-        if (size.length) rows.push(["Size", size.join(", ")]);
-        return rows;
+            ...sizeEssentials(depositDimensions(deposit))];
     }
+    const depositDimensions = (d: SceneDeposit): CellDimensions => ({...d, depth_to_top_m: d.depth_from_m, depth_to_base_m: d.depth_to_m});
     // The kind of inventory body a deposit-hypotheses run ranked.
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
     // A body a deposit-hypotheses run ranked: its essentials, then how it is drawn and why, how
@@ -409,20 +424,80 @@ const SceneInspection = (() => {
             sections: [{title: "How it is drawn", open: true, rows: drawn}, ranking, {title: "Size and depth", open: true, rows: depositSize(d)}, {title: "Drawn from", open: true, rows: source},
                 {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
-    // How deep a deposit-hypothesis body lies and how big it is, measured on its own cells
-    // (body_dimensions.of_cells); a page written before 2 December 2026 has no plan dimensions.
-    function depositSize(d: SceneDeposit): DetailRow[] {
-        const rows: DetailRow[] = [["Top depth", number(d.depth_from_m, 1, "m")], ["Base depth", number(d.depth_to_m, 1, "m")]];
-        if (finite(d.vertical_extent_m)) rows.push(["Height", number(d.vertical_extent_m, 0, "m")], ["Mean vertical thickness", number(d.mean_vertical_thickness_m, 0, "m")]);
-        rows.push(["Volume", number(d.volume_m3, 0, "m³")], ["Cells", format("{0} cells of {1} m", d.cells, d.cell_m)]);
-        if (finite(d.plan_length_m)) rows.push(["Plan length", number(d.plan_length_m, 0, "m")], ["Plan width", number(d.plan_width_m, 0, "m")],
-            ["Long-axis bearing", finite(d.long_axis_bearing_deg) ? number(d.long_axis_bearing_deg, 0, "°") : say("None: nearly round in plan")]);
+    // How deep a body of model cells lies and how big it is, in full, measured on its own cells
+    // (body_dimensions.of_cells); a deposit body of a page written before 2 December 2026 has no
+    // plan dimensions.
+    function sizeRows(size: CellDimensions): DetailRow[] {
+        const rows: DetailRow[] = [["Top depth", number(size.depth_to_top_m, 1, "m")], ["Base depth", number(size.depth_to_base_m, 1, "m")]];
+        if (finite(size.vertical_extent_m)) rows.push(["Height", number(size.vertical_extent_m, 0, "m")], ["Mean vertical thickness", number(size.mean_vertical_thickness_m, 0, "m")]);
+        rows.push(["Volume", number(size.volume_m3, 0, "m³")], ["Cells", format("{0} cells of {1} m", size.cells, size.cell_m)]);
+        if (finite(size.plan_length_m)) rows.push(["Plan length", number(size.plan_length_m, 0, "m")], ["Plan width", number(size.plan_width_m, 0, "m")],
+            ["Long-axis bearing", finite(size.long_axis_bearing_deg) ? number(size.long_axis_bearing_deg, 0, "°") : say("None: nearly round in plan")]);
         rows.push(["Reading", say("The size of a geophysical anomaly on the model's cells, not of an orebody; no tonnage is given.")]);
         return rows;
     }
-    function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null): Details {
+    const depositSize = (d: SceneDeposit) => sizeRows(depositDimensions(d));
+    // One piece of a shell's drawn solid (its record's solid_pieces, scene_solids.solid_pieces),
+    // by its place among them.
+    function pieceDimensions(pieces: SceneSolidPieces, k: number): CellDimensions {
+        const cells = pieces.cells[k];
+        return {cells, cell_m: pieces.cell_m, volume_m3: cells * pieces.cell_m ** 3, depth_to_top_m: pieces.depth_to_top_m[k], depth_to_base_m: pieces.depth_to_base_m[k],
+            vertical_extent_m: pieces.vertical_extent_m[k], mean_vertical_thickness_m: pieces.mean_vertical_thickness_m[k], plan_length_m: pieces.plan_length_m[k],
+            plan_width_m: pieces.plan_width_m[k], long_axis_bearing_deg: pieces.long_axis_bearing_deg[k]};
+    }
+    // The square of the distance from ``p`` to the triangle ``a``, ``b``, ``c``: to the nearest
+    // point of it, found by the region of the triangle's plane ``p`` projects into (Ericson,
+    // Real-Time Collision Detection, 2005, 5.1.5).
+    function triangleDistance(a: number[], b: number[], c: number[], p: ArrayLike<number>) {
+        const sub = (u: ArrayLike<number>, v: ArrayLike<number>) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+        const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        const away = (q: number[]) => { const d = sub(p, q); return dot(d, d); };
+        const along = (from: number[], step: number[], share: number) => away([from[0] + step[0] * share, from[1] + step[1] * share, from[2] + step[2] * share]);
+        const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+        if (d1 <= 0 && d2 <= 0) return away(a);
+        const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+        if (d3 >= 0 && d4 <= d3) return away(b);
+        const vc = d1 * d4 - d3 * d2;
+        if (vc <= 0 && d1 >= 0 && d3 <= 0) return along(a, ab, d1 / (d1 - d3));
+        const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+        if (d6 >= 0 && d5 <= d6) return away(c);
+        const vb = d5 * d2 - d1 * d6;
+        if (vb <= 0 && d2 >= 0 && d6 <= 0) return along(a, ac, d2 / (d2 - d6));
+        const va = d3 * d6 - d5 * d4;
+        if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return along(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        const total = va + vb + vc;
+        // A triangle with no area is as near as its nearest corner.
+        if (!(Math.abs(total) > 0)) return Math.min(away(a), away(b), away(c));
+        const v = vb / total, w = vc / total;
+        return away([a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]);
+    }
+    /** The piece of a shell's drawn surface that a point on it lies on: the place among
+        ``pieces`` (its record's solid_pieces) of the piece holding the triangle nearest ``point``.
+        ``vertices`` (three per point) and ``point`` are in one frame and ``faces`` (three per
+        triangle) run as the pieces count them; null where they do not. It reads no graphics
+        state, so whatever draws the shell and finds the point under the pointer names the piece
+        by it. */
+    function pieceAt(vertices: ArrayLike<number>, faces: ArrayLike<number>, pieces: SceneSolidPieces, point: ArrayLike<number>): number | null {
+        const triangles = pieces.faces.reduce((sum, count) => sum + count, 0);
+        if (!triangles || triangles * 3 !== faces.length || point.length < 3) return null;
+        const corner = (index: number) => [vertices[3 * index], vertices[3 * index + 1], vertices[3 * index + 2]];
+        let nearest = -1, distance = Infinity;
+        for (let t = 0; t < triangles; t++) {
+            const d = triangleDistance(corner(faces[3 * t]), corner(faces[3 * t + 1]), corner(faces[3 * t + 2]), point);
+            if (d < distance) { distance = d; nearest = t; }
+        }
+        for (let k = 0, end = 0; k < pieces.faces.length; k++) { end += pieces.faces[k]; if (nearest < end) return k; }
+        return null;
+    }
+    /** A shell's details; with ``part``, one part of its run's whole shell, from the parts table;
+        with ``piece``, the place of one piece of its drawn solid among its record's solid_pieces,
+        picked: that piece's length, width, thickness and depth below ground first, measured on
+        the model cells whose centres it encloses, as drawn inside the depth of investigation,
+        then the whole shell's. */
+    function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null,piece: number | null=null): Details {
         if(body.deposit)return depositDetails(body,epsg,bounds);
         if(body.coincidence)return coincidenceDetails(body,epsg,bounds);
+        const pieces=piece!=null&&piece<(body.solid_pieces?.faces.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
         const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
         const unit=pending?(calibration?.source_unit||say('unit unknown')):(body.unit||'');
         const rows: DetailRow[]=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,unit)]];
@@ -434,6 +509,11 @@ const SceneInspection = (() => {
         // a section of its own, as each part of a whole shell is.
         const shape=part?partRows(part):[];
         if(part)rows.push(...shape.filter(([label])=>label==="Volume"||label==="Top depth"));
+        else if(pieces&&size){
+            if(size.cells)rows.push(...sizeEssentials(size),["Measured on",format("The {0} model cells of {1} m whose centres the piece encloses, as drawn inside the depth of investigation",size.cells,number(pieces.cell_m,1))]);
+            else rows.push(["Size",say("Not measured: the piece is thinner than a model cell and encloses no cell's centre")]);
+            if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of the whole shell's volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
+        }
         else {
             if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
             if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
@@ -454,10 +534,19 @@ const SceneInspection = (() => {
         if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) drawn.push(["Surface limits",body.boundary_closure]);
         const parts: DetailSection[]=(body.parts || []).map(p=>({title:format("Part {0}",p.part),rows:partRows(p)}));
-        return {title:(shellName(body) || say("Model body"))+(part?` · ${format("Part {0}",part.part)}`:""),subtitle:"Inversion body",rows,
+        // A piece's own size in full, and the run's whole shell, of which the parts are pieces of
+        // its own surface, not of the solid drawn.
+        const shell: DetailRow[]=[];
+        if(finite(body.volume_m3))shell.push(["Volume",number(body.volume_m3,0,"m³")]);
+        if(finite(body.depth_to_top_m))shell.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
+        if(body.parts?.length)shell.push(["Components",String(body.parts.length)]);
+        const whole: DetailSection[]=pieces&&size?[...(size.cells?[{title:"Size and depth",open:true,rows:sizeRows(size)}]:[]),
+            {title:"Whole shell",open:true,rows:[...shell,["Pieces drawn",String(pieces.faces.length)]]}]:[];
+        const named=part?` · ${format("Part {0}",part.part)}`:pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.faces.length)}`:"";
+        return {title:(shellName(body) || say("Model body"))+named,subtitle:"Inversion body",rows,
             sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),
-                ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),{title:"Model and fit",open:true,rows:model},
-                ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part?[]:parts),...evidenceSections(body)]};
+                ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),...whole,{title:"Model and fit",open:true,rows:model},
+                ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part||pieces?[]:parts),...evidenceSections(body)]};
     }
     // A magnetic shell's part beyond its depth of investigation, picked while it is drawn: the
     // shell's own details, saying which part of it was picked and how it is drawn.
@@ -560,6 +649,17 @@ const SceneInspection = (() => {
             const record = scene.textured![trench.index].trench!;
             return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg);
         }, true);
+        // A piece of a shell's drawn solid (piece:<shell>:<piece>, its place among the shell's
+        // solid_pieces) is made the first time it is asked for, since a licence's shells hold
+        // thousands of pieces. It is shown while its shell is.
+        const pieceEntries=new Map<string, Entry>();
+        function entryOf(key: string): Entry | undefined {
+            const known=keys.get(key),match=/^piece:(\d+):(\d+)$/.exec(key);if(known||!match)return known;
+            const i=+match[1],k=+match[2],body=scene.bodies[i];
+            if(!body||!(k<(body.solid_pieces?.faces.length??0)))return undefined;
+            if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,null,k)});
+            return pieceEntries.get(key);
+        }
         const staticEntries=entries.slice(1),staticKeys=new Map(keys);
         let overlayMeshes=overlayBufs.slice(),intervalItems: DrillPick[]=[];
         function refreshEntries(){
@@ -571,7 +671,7 @@ const SceneInspection = (() => {
             for(const mesh of overlayMeshes)add(`overlay:${mesh.ov}:${mesh.ri}`,mesh,()=>state().overlayVisible[mesh.ov],()=>featureDetails(scene.overlays![mesh.ov],mesh.feature,scene.epsg),true);
             for(const item of intervalItems)add(item.key,item.mesh,()=>holeShown(item.hole),item.details,true);
             revision=-1;
-            if(pinned){const replacement=keys.get(pinned.key);if(!replacement?.shown())clear();else{pinned=replacement;displayed=null;show(replacement);}}
+            if(pinned){const replacement=entryOf(pinned.key);if(!replacement?.shown())clear();else{pinned=replacement;displayed=null;show(replacement);}}
         }
         function setOverlays(items: OverlayMesh[]){
             overlayMeshes=items.slice();refreshEntries();
@@ -762,7 +862,9 @@ const SceneInspection = (() => {
             if (options.active && !options.active()) return;
             const label = fromLabel(event); if (event.target !== canvas && !label) return;
             if (moved) { moved = false; return; }
-            const entry = label || pick(event.clientX, event.clientY);
+            let entry = label || pick(event.clientX, event.clientY);
+            // A shell drawn in pieces opens the piece under the pointer, where the page finds it.
+            if (entry && !label && options.narrow) entry = entryOf(options.narrow(entry.key, event.clientX, event.clientY) ?? "") ?? entry;
             if (entry?.shown()) show(entry); else clear();
         });
         window.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
@@ -771,7 +873,7 @@ const SceneInspection = (() => {
         // Open details follow the page into another language, and the panel's name for a screen
         // reader with them, whether or not a feature is shown in it.
         if (typeof SceneI18n !== "undefined") SceneI18n.onChange(() => { panel.setAttribute("aria-label", say("Feature details")); if (pinned) { displayed = null; show(pinned, false); } });
-        return {inspect: (key: string) => { const entry = keys.get(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays,
+        return {inspect: (key: string) => { const entry = entryOf(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays,
             // The open details again, after what they offer to do has changed.
             refresh: () => { if (pinned) { displayed = null; show(pinned, false); } }};
     }
@@ -782,5 +884,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();

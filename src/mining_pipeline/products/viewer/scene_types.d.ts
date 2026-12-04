@@ -145,6 +145,9 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     /** How the surface drawn for the shell was made (``scene_compose.drawn_surface``). */
     surface_smoothing?: SceneSurfaceSmoothing | null;
     display_cell_m?: number | null;
+    /** The pieces of the surface the shell is drawn as (its solid, or its own surface where that
+        is the solid), measured where they were made (``scene_solids.solid_pieces``). */
+    solid_pieces?: SceneSolidPieces;
     boundary_closure?: string;
     fit_status?: string;
     doi_state?: string;
@@ -162,6 +165,25 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     coincidence?: SceneCoincidence;
     /** A body a deposit-hypotheses run ranked (``scene_deposits``). */
     deposit?: SceneDeposit;
+};
+
+/** The separate pieces of a shell's drawn surface, as columns, one entry per piece in the order
+    the surface's vertices and triangles run, the piece of the most cells first: its number of
+    triangles and of vertices, the cells of ``cell_m`` metres of the model's grid whose centres
+    it encloses, and its dimensions measured on those cells as a deposit body's are
+    (body_dimensions.of_cells). A piece that encloses no cell's centre has none of them (null). */
+type SceneSolidPieces = {
+    cell_m: number;
+    faces: number[];
+    vertices: number[];
+    cells: number[];
+    depth_to_top_m: (number | null)[];
+    depth_to_base_m: (number | null)[];
+    vertical_extent_m: (number | null)[];
+    mean_vertical_thickness_m: (number | null)[];
+    plan_length_m: (number | null)[];
+    plan_width_m: (number | null)[];
+    long_axis_bearing_deg: (number | null)[];
 };
 
 /** A model as a deposit-hypotheses run ranked it for one body. */
@@ -1121,6 +1143,9 @@ type InspectionOptions = {
     onClose?: () => void;
     /** What a feature's details offer to do, by its key. */
     actions?: (key: string) => DetailAction[];
+    /** The key of the part of a clicked feature under the pointer (a piece of a shell's drawn
+        solid, ``piece:<shell>:<piece>``), where the page can find one; null opens the feature. */
+    narrow?: (key: string, clientX: number, clientY: number) => string | null;
 };
 
 /** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
