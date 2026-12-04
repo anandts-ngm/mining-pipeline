@@ -18,6 +18,10 @@ from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
 )
+from mining_pipeline.core.datasets.value_comparison import (
+    DEFAULT_ABSOLUTE_TOLERANCE,
+    DEFAULT_RELATIVE_TOLERANCE,
+)
 from mining_pipeline.engine.phase_registry import PHASE_SPECS
 from mining_pipeline.engine.publication.deliverables import verify_delivery
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
@@ -306,7 +310,8 @@ def chain_status_command(chain: Path = _CHAIN) -> None:
 
 
 runs_app = typer.Typer(
-    no_args_is_help=True, help="Find the runs under work roots, their locks, and prune them."
+    no_args_is_help=True,
+    help="Find the runs under work roots, their locks, and prune them; compare two runs.",
 )
 app.add_typer(runs_app, name="runs")
 _ROOTS = typer.Argument(
@@ -406,6 +411,61 @@ def runs_locks(
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
     _echo({"locks": locks})
+
+
+@runs_app.command("compare")
+def runs_compare(
+    new: Path = typer.Argument(..., file_okay=False, help="The run folder judged."),
+    old: str = typer.Argument(
+        ..., help="The run folder it is judged against, or a run id in the new run's runs root."
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        file_okay=False,
+        help="A new or empty folder for comparison.md and comparison.csv; by default "
+        "comparisons/<new>_vs_<old>_<UTC time> in the new run's work root.",
+    ),
+    absolute: float = typer.Option(
+        DEFAULT_ABSOLUTE_TOLERANCE,
+        "--absolute-tolerance",
+        min=0.0,
+        help="The difference two values may have.",
+    ),
+    relative: float = typer.Option(
+        DEFAULT_RELATIVE_TOLERANCE,
+        "--relative-tolerance",
+        min=0.0,
+        help="Added to it: this share of the larger of the two values.",
+    ),
+    other_workflow: bool = typer.Option(
+        False, "--other-workflow", help="Compare runs of different operations all the same."
+    ),
+) -> None:
+    """Compare two sealed runs: their settings, inputs, code and software, and every output
+    value by value within the tolerance. Exit status 0: the outputs are the same within the
+    tolerance; 1: an output differs beyond it, could not be read, or is in one run only; 2: no
+    comparison (a run unreadable, unfinished or of another operation, or the output folder in
+    use)."""
+
+    from mining_pipeline.core.datasets.value_comparison import Tolerance
+    from mining_pipeline.engine.storage import run_comparison
+
+    try:
+        comparison = run_comparison.compare_runs(
+            new,
+            run_comparison.run_path(old, new),
+            tolerance=Tolerance(absolute=absolute, relative=relative),
+            other_workflow=other_workflow,
+        )
+        written = run_comparison.write_report(
+            comparison, output or run_comparison.default_output(comparison)
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(run_comparison.report_facts(comparison, written))
+    if comparison.status:
+        raise typer.Exit(comparison.status)
 
 
 site_app = typer.Typer(

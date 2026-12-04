@@ -104,6 +104,7 @@ mining-pipeline chain run <chain.json> [--only "drill-*,scene"] [--dry-run] [--d
 mining-pipeline update <licence> --tag <tag> --changed <step or run>
 mining-pipeline runs prune <work roots>                    list; delete only with --delete
 mining-pipeline runs locks <work roots>
+mining-pipeline runs compare <new run> <old run>          outputs value by value; exit 1 if they differ
 mining-pipeline site publish <run folder>                 a 3-D view to the site
 mining-pipeline site documents <licence, e.g. nudengiin-khar>   its QGIS project and PDFs
 mining-pipeline site status
@@ -160,6 +161,7 @@ src/mining_pipeline/
 config/methodology/      the processing standard and shared scientific tables
 tests/                   the test suite
 tools/git-publish        the publishing script (below)
+tools/git-local-docs     carries the local-only documents into agent worktrees and back
 BACKLOG.md               planned work, open items and known gaps, by area
 ```
 

@@ -1,0 +1,604 @@
+#!/usr/bin/env bash
+# git local-docs: carry a repository's local-only documents into its linked worktrees and back.
+#
+# Some documents are kept on this machine and never committed (by default architecture.md and
+# AGENTS.md), so a worktree made by git starts without them. `pull`, run in a worktree, copies the
+# main checkout's documents in and records each copy as its base, under the worktree's own git
+# directory, which git never tracks and `git worktree remove` deletes. `merge`, run in the main
+# checkout, brings the worktree's edits back by a three-way merge from that base (git merge-file),
+# so whatever main gained since the pull is kept. Documents are copied and merged byte for byte,
+# so each keeps its own line endings, CRLF, LF or mixed.
+#
+# Settings live in the repository's own git config:
+#   localDocs.document   a document's path from the top level, written with /; repeatable.
+#                        Without one, architecture.md and AGENTS.md. Each must be a file git
+#                        ignores and does not track, outside config/.
+#
+# Usage: git local-docs <command>
+#   pull                        in a worktree: copy main's documents in; where the worktree's
+#                               copy is edited, merge main's newer copy into it instead
+#   merge [--dry-run] <worktree>
+#                               in the main checkout: merge the worktree's edits into main's
+#                               documents, each backed up first; on any conflict nothing is written
+#   status [<worktree>...]      what each worktree changed and whether main moved since its pull;
+#                               without one, this worktree, or from main every worktree that pulled
+#   apply [--dry-run] <passages> [<document>]
+#                               apply a passages file of numbered OLD/NEW pairs to a document of
+#                               this checkout (default the first), each OLD exactly once, or nothing
+# A <worktree> is its path or its folder's name. Backups are kept under the git directory's
+# local-docs/backup/.
+#
+# A passages file holds pairs numbered 1, 2, 3 ... from the start of a line, each either inline,
+#   1. OLD: <text>
+#      NEW: <text>
+# where a text runs on over the lines that follow up to the next marker (an inline NEW up to the
+# next pair or the end of the file), or fenced, with the marker alone on its line:
+#   1. OLD:
+#   ```text
+#   <text>
+#   ```
+#      NEW:
+#   ```text
+#   <text>
+#   ```
+# Other lines are notes and are skipped. An insertion is a NEW that repeats its OLD.
+set -euo pipefail
+
+scratch=
+trap '[[ -z $scratch ]] || rm -rf -- "$scratch"' EXIT
+
+fail() { echo "git local-docs: $*" >&2; exit 1; }
+usage_error() { echo "git local-docs: $*" >&2; exit 2; }
+same() { cmp -s -- "$1" "$2"; }
+common_dir() { git rev-parse --path-format=absolute --git-common-dir; }
+store_of() { local dir; dir=$(git -C "$1" rev-parse --absolute-git-dir) && echo "$dir/local-docs"; }
+in_main_checkout() { [[ $(git rev-parse --absolute-git-dir) == "$(common_dir)" ]]; }
+
+# git lists the main worktree first.
+main_checkout() {
+    local listing
+    listing=$(git worktree list --porcelain)
+    [[ $(sed -n 2p <<<"$listing") != bare ]] || fail "the repository is bare, so it has no main checkout"
+    sed -n '1s/^worktree //p' <<<"$listing"
+}
+
+# Sets docs to the documents to carry, refusing any this command must not touch.
+load_documents() {
+    local top doc
+    top=$(git rev-parse --show-toplevel)
+    mapfile -t docs < <(git config --get-all localDocs.document || true)
+    ((${#docs[@]})) || docs=(architecture.md AGENTS.md)
+    for doc in "${docs[@]}"; do
+        case $doc in
+            '' | /* | *\\* | ?:* | . | .. | ./* | ../* | */ | */. | */.. | */./* | */../* | *//*)
+                fail "localDocs.document '$doc' is not a path from the top level written with /" ;;
+        esac
+        # config/ holds the licence configurations, which runs read by path while they run, so
+        # a copy merged back from a worktree could change one under a running run.
+        [[ ${doc,,} != config/* ]] || fail "$doc is under config/, which this command never carries"
+        ! git --literal-pathspecs -C "$top" ls-files --error-unmatch -- "$doc" >/dev/null 2>&1 ||
+            fail "$doc is tracked, so git carries it with the commits"
+        git -C "$top" check-ignore -q --no-index -- "$doc" ||
+            fail "$doc is not ignored by git, so a worktree's copy of it could be committed"
+    done
+}
+
+# Prints the top level of the linked worktree named by $1, a path or a folder name.
+resolve_worktree() {
+    local arg=$1 path top
+    if [[ -d $arg ]]; then
+        path=$arg
+    else
+        path=$(git worktree list --porcelain | sed -n 's/^worktree //p' |
+            awk -v name="$arg" '{ base = $0; sub(/.*\//, "", base); if (base == name) print }')
+        [[ -n $path && $path != *$'\n'* ]] || fail "no worktree of this repository is called $arg"
+    fi
+    top=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) || fail "$arg is not a git worktree"
+    [[ $(git -C "$top" rev-parse --path-format=absolute --git-common-dir) == "$(common_dir)" ]] ||
+        fail "$arg is a worktree of another repository"
+    [[ $(git -C "$top" rev-parse --absolute-git-dir) != "$(common_dir)" ]] ||
+        fail "$arg is the main checkout, not a linked worktree"
+    echo "$top"
+}
+
+# Prints a new folder under $1 for the backups of one command.
+backup_dir() {
+    local root=$1 label=$2 stamp dir count=1
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    dir=$root/$stamp-$label
+    while [[ -e $dir ]]; do
+        count=$((count + 1))
+        dir=$root/$stamp-$label-$count
+    done
+    mkdir -p -- "$dir"
+    echo "$dir"
+}
+
+# Replaces $2 with the bytes of $1 in one rename, through a file under the git directory $3, so
+# the checkout never holds a half-written document or a stray temporary file.
+replace_file() {
+    local incoming=$3/incoming
+    mkdir -p -- "$3"
+    cp -- "$1" "$incoming"
+    mv -f -- "$incoming" "$2"
+}
+
+# The number of conflict-marker lines, as git merge-file writes them, in a file.
+markers() { grep -c -E '^(<<<<<<<|>>>>>>>) ' -- "$1" || true; }
+
+# Describes how $2 differs from $1: the lines added and removed and, unless $3 is "count", where,
+# each place under the Markdown heading it falls in.
+describe_change() {
+    # The diff is read first and always has its first line, so FNR == NR holds for it alone.
+    { echo diff; diff -U0 -- "$1" "$2" || true; } | awk -v mode="${3:-}" '
+        FNR == NR {
+            if ($0 ~ /^@@ /) { hunks = 1; split($3, range, ","); place[++places] = substr(range[1], 2) + 0 }
+            else if (hunks && /^\+/) added++
+            else if (hunks && /^-/) removed++
+            next
+        }
+        /^(```|~~~)/ { fenced = !fenced }
+        !fenced && /^#+ / { sub(/\r$/, ""); heading[FNR] = $0 }
+        END {
+            summary = "+" added + 0 " -" removed + 0 " lines"
+            if (mode == "count") { print summary; exit }
+            print "    " summary ", in " places " place" (places == 1 ? "" : "s") ":"
+            for (i = 1; i <= places && i <= 12; i++) {
+                under = ""
+                for (line = place[i]; line > 0; line--) if (line in heading) { under = " (" heading[line] ")"; break }
+                print "      line " (place[i] > 0 ? place[i] : 1) under
+            }
+            if (places > 12) print "      and " places - 12 " more"
+        }' - "$2"
+}
+
+cmd_pull() {
+    (($# == 0)) || usage_error "pull takes no arguments"
+    ! in_main_checkout || fail "pull runs in a linked worktree; this is the main checkout, which holds the documents"
+    local main top store doc source copy base status conflicts=0
+    main=$(main_checkout)
+    top=$(git rev-parse --show-toplevel)
+    store=$(store_of "$top")
+    load_documents
+    # Every refusal comes before anything is written.
+    for doc in "${docs[@]}"; do
+        source=$main/$doc copy=$top/$doc base=$store/base/$doc
+        if [[ -e $copy && ! -f $base ]] && ! { [[ -f $source ]] && same "$copy" "$source"; }; then
+            fail "$doc is in this worktree but was not pulled, so it has no base to merge from; move it aside and pull again"
+        fi
+    done
+    scratch=$(mktemp -d)
+    for doc in "${docs[@]}"; do
+        source=$main/$doc copy=$top/$doc base=$store/base/$doc
+        if [[ ! -f $source ]]; then
+            echo "$doc: the main checkout has none"
+            continue
+        fi
+        # main's copy is read once, so the base recorded is exactly the copy merged or copied.
+        cp -- "$source" "$scratch/main"
+        mkdir -p -- "$(dirname -- "$copy")" "$(dirname -- "$base")"
+        if [[ ! -e $copy ]]; then
+            cp -- "$scratch/main" "$copy"
+            cp -- "$scratch/main" "$base"
+            echo "$doc: copied from the main checkout"
+        elif [[ ! -f $base ]]; then
+            cp -- "$scratch/main" "$base"
+            echo "$doc: already main's copy; recorded it as the base"
+        elif same "$copy" "$base"; then
+            if same "$scratch/main" "$base"; then
+                echo "$doc: already main's current copy"
+            else
+                cp -- "$scratch/main" "$copy"
+                cp -- "$scratch/main" "$base"
+                echo "$doc: updated to main's current copy"
+            fi
+        elif same "$scratch/main" "$base"; then
+            echo "$doc: edited here; main's copy has not changed since the pull"
+        else
+            status=0
+            git merge-file -p -L "this worktree" -L "base" -L "main checkout" \
+                "$copy" "$base" "$scratch/main" >"$scratch/merged" || status=$?
+            ((status < 128)) || fail "git merge-file could not merge $doc"
+            cp -- "$scratch/merged" "$copy"
+            cp -- "$scratch/main" "$base"
+            if ((status)); then
+                conflicts=1
+                echo "$doc: main's changes merged into the edits here with $status conflict(s), marked in $copy; resolve them before merging"
+            else
+                echo "$doc: main's changes merged into the edits here"
+            fi
+        fi
+    done
+    ((!conflicts)) || exit 1
+}
+
+cmd_merge() {
+    local dry_run=0 args=()
+    while (($#)); do
+        case $1 in
+            --dry-run) dry_run=1 ;;
+            -*) usage_error "unknown option $1" ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    ((${#args[@]} == 1)) || usage_error "merge takes one worktree"
+    in_main_checkout || fail "merge runs in the main checkout, not in a linked worktree"
+    local main worktree name store doc base copy work status k
+    local changed=() conflicted=() how=()
+    main=$(git rev-parse --show-toplevel)
+    worktree=$(resolve_worktree "${args[0]}")
+    name=$(basename -- "$worktree")
+    store=$(store_of "$worktree")
+    load_documents
+    scratch=$(mktemp -d)
+    for k in "${!docs[@]}"; do
+        doc=${docs[k]} work=$scratch/$k
+        base=$store/base/$doc copy=$worktree/$doc
+        if [[ ! -f $base ]]; then
+            [[ ! -e $copy ]] || fail "$doc in $name was not pulled with git local-docs, so it has no base to merge from"
+            continue
+        fi
+        if [[ ! -f $copy ]]; then
+            echo "$doc: not in the worktree; nothing to merge"
+            continue
+        fi
+        [[ -f $main/$doc ]] || fail "$doc: the main checkout has none, though $name pulled it"
+        mkdir -p -- "$work"
+        # Both copies are read once, so main's can be checked unchanged before it is replaced, and
+        # the worktree's copy merged is the one recorded as the next base.
+        cp -- "$copy" "$work/worktree"
+        cp -- "$main/$doc" "$work/main"
+        if same "$work/worktree" "$base"; then
+            echo "$doc: unchanged in the worktree"
+            continue
+        fi
+        (($(markers "$work/worktree") <= $(markers "$base"))) ||
+            fail "$doc in $name holds unresolved conflict markers; resolve them first"
+        if same "$work/main" "$base"; then
+            cp -- "$work/worktree" "$work/merged"
+            how[k]="main's copy has not changed since the pull"
+        else
+            status=0
+            git merge-file -p -L "main checkout" -L "base" -L "$name" \
+                "$work/main" "$base" "$work/worktree" >"$work/merged" || status=$?
+            ((status < 128)) || fail "git merge-file could not merge $doc"
+            if ((status)); then
+                conflicted+=("$k")
+                how[k]=$status
+                continue
+            fi
+            how[k]="merged three-way with main's changes since the pull"
+        fi
+        changed+=("$k")
+    done
+
+    if ((${#conflicted[@]})); then
+        for k in "${conflicted[@]}"; do
+            doc=${docs[k]}
+            if ((dry_run)); then
+                echo "$doc: ${how[k]} conflict(s) between $name's edits and main's since the pull" >&2
+            else
+                mkdir -p -- "$(dirname -- "$store/conflict/$doc")"
+                cp -- "$scratch/$k/merged" "$store/conflict/$doc"
+                echo "$doc: ${how[k]} conflict(s) between $name's edits and main's since the pull; the conflicted merge is $store/conflict/$doc" >&2
+            fi
+        done
+        fail "nothing was merged and main's documents are untouched. To resolve, run \`git local-docs pull\` in $worktree, which merges main's copy into the worktree's and marks the same conflicts there; resolve them and merge again."
+    fi
+    if ((!${#changed[@]})); then
+        echo "Nothing to merge from $name."
+        return 0
+    fi
+    if ((dry_run)); then
+        for k in "${changed[@]}"; do
+            echo "(dry run) ${docs[k]}: would merge from $name; ${how[k]}"
+            describe_change "$scratch/$k/main" "$scratch/$k/merged"
+        done
+        return 0
+    fi
+    for k in "${changed[@]}"; do
+        same "$main/${docs[k]}" "$scratch/$k/main" ||
+            fail "${docs[k]} changed in the main checkout during the merge; nothing was written; merge again"
+    done
+    local backup
+    backup=$(backup_dir "$(common_dir)/local-docs/backup" "$name")
+    for k in "${changed[@]}"; do
+        mkdir -p -- "$(dirname -- "$backup/${docs[k]}")"
+        cp -- "$scratch/$k/main" "$backup/${docs[k]}"
+    done
+    for k in "${changed[@]}"; do
+        doc=${docs[k]}
+        replace_file "$scratch/$k/merged" "$main/$doc" "$store"
+        # The worktree's copy merged becomes the base, since main now holds its edits.
+        cp -- "$scratch/$k/worktree" "$store/base/$doc"
+        rm -f -- "$store/conflict/$doc"
+        echo "$doc: merged from $name; ${how[k]}"
+        describe_change "$scratch/$k/main" "$main/$doc"
+        echo "    main's copy before the merge: $backup/$doc"
+    done
+}
+
+cmd_status() {
+    local arg worktree top store doc base copy here there status
+    local worktrees=()
+    for arg in "$@"; do
+        [[ $arg != -* ]] || usage_error "unknown option $arg"
+    done
+    local main
+    main=$(main_checkout)
+    load_documents
+    if (($#)); then
+        for arg in "$@"; do
+            top=$(resolve_worktree "$arg")
+            worktrees+=("$top")
+        done
+    elif ! in_main_checkout; then
+        worktrees=("$(git rev-parse --show-toplevel)")
+    else
+        while IFS= read -r top; do
+            [[ -d $top ]] || continue
+            store=$(store_of "$top") || continue
+            [[ -d $store/base ]] && worktrees+=("$top")
+        done < <(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2)
+        if ((!${#worktrees[@]})); then
+            echo "No worktree has pulled the documents."
+            return 0
+        fi
+    fi
+    for worktree in "${worktrees[@]}"; do
+        store=$(store_of "$worktree")
+        echo "$worktree:"
+        for doc in "${docs[@]}"; do
+            base=$store/base/$doc copy=$worktree/$doc
+            if [[ ! -f $base ]]; then
+                echo "  $doc: not pulled"
+                continue
+            fi
+            if [[ ! -f $copy ]]; then
+                here="missing from the worktree"
+            elif same "$copy" "$base"; then
+                here="unchanged in the worktree since its last pull or merge"
+            else
+                here="changed in the worktree since its last pull or merge ($(describe_change "$base" "$copy" count))"
+            fi
+            if [[ ! -f $main/$doc ]]; then
+                there="the main checkout has none"
+            elif same "$main/$doc" "$base"; then
+                there="main unchanged since then"
+            else
+                there="main changed since then"
+                if [[ -f $copy ]] && ! same "$copy" "$base"; then
+                    status=0
+                    git merge-file -p -q "$main/$doc" "$base" "$copy" >/dev/null || status=$?
+                    if ((status == 0)); then
+                        there+="; would merge cleanly"
+                    elif ((status < 128)); then
+                        there+="; would conflict in $status place(s)"
+                    fi
+                fi
+            fi
+            if [[ -f $store/conflict/$doc ]]; then
+                there+="; a refused merge left $store/conflict/$doc"
+            fi
+            echo "  $doc: $here; $there"
+        done
+    done
+}
+
+cmd_apply() {
+    local dry_run=0 args=()
+    while (($#)); do
+        case $1 in
+            --dry-run) dry_run=1 ;;
+            -*) usage_error "unknown option $1" ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    ((${#args[@]} == 1 || ${#args[@]} == 2)) || usage_error "apply takes a passages file and, optionally, a document"
+    local passages=${args[0]} doc='' top target status store backup candidate
+    [[ -f $passages ]] || fail "no passages file $passages"
+    command -v perl >/dev/null || fail "apply needs perl, which Git for Windows ships beside its bash"
+    load_documents
+    if ((${#args[@]} == 2)); then
+        for candidate in "${docs[@]}"; do
+            [[ ${candidate,,} != "${args[1],,}" ]] || doc=$candidate
+        done
+        [[ -n $doc ]] || fail "${args[1]} is not one of the documents: ${docs[*]}"
+    else
+        doc=${docs[0]}
+    fi
+    top=$(git rev-parse --show-toplevel)
+    target=$top/$doc
+    [[ -f $target ]] || fail "this checkout has no $doc"
+    scratch=$(mktemp -d)
+    cp -- "$passages" "$scratch/passages"
+    cp -- "$target" "$scratch/before"
+    status=0
+    perl - "$scratch/passages" "$scratch/before" "$scratch/after" "$doc" <<'PERL' || status=$?
+use strict;
+use warnings;
+
+my ($passages_path, $target_path, $result_path, $name) = @ARGV;
+
+sub slurp {
+    my ($path) = @_;
+    open(my $handle, '<:raw', $path) or die "cannot read $path: $!\n";
+    local $/;
+    my $text = <$handle>;
+    close $handle;
+    return defined $text ? $text : '';
+}
+
+my $source = slurp($passages_path);
+$source =~ s/\A\xEF\xBB\xBF//;
+$source =~ s/\r\n/\n/g;
+my @lines = split /\n/, $source, -1;
+
+my $pair_start = qr/^(\d+)\.\s*(?:\([^)]*\)\s*)?OLD(?:\s*\([^)]*\))?:(.*)$/;
+my $new_start = qr/^\s*NEW(?:\s*\([^)]*\))?:(.*)$/;
+my $fence_open = qr/^ {0,3}(`{3,}|~{3,})/;
+
+sub refuse_file { die "the passages file, line $_[0]: $_[1]\n"; }
+
+sub blank { return $_[0] =~ /^\s*$/; }
+
+# Returns the text of the fenced block at or after line $at (after blank lines) and the line after
+# its closing fence, which is at least as long as its opening one.
+sub read_fence {
+    my ($at) = @_;
+    $at++ while $at < @lines && blank($lines[$at]);
+    refuse_file($at + 1, 'a fenced block was expected') unless $at < @lines && $lines[$at] =~ $fence_open;
+    my ($character, $length) = (substr($1, 0, 1), length $1);
+    my $close = qr/^ {0,3}\Q$character\E{$length,}\s*$/;
+    my $end = $at + 1;
+    $end++ while $end < @lines && $lines[$end] !~ $close;
+    refuse_file($at + 1, 'the fenced block is not closed') if $end >= @lines;
+    return (join("\n", @lines[$at + 1 .. $end - 1]), $end + 1);
+}
+
+sub fence_follows {
+    my ($at) = @_;
+    $at++ while $at < @lines && blank($lines[$at]);
+    return $at < @lines && $lines[$at] =~ $fence_open;
+}
+
+# Returns an inline text: $first, the rest of its marker's line, and the lines from $at that $stop
+# does not match, without the blank lines around it, and the line it stopped at.
+sub read_inline {
+    my ($first, $at, $stop) = @_;
+    my @text = blank($first) ? () : ($first =~ s/^ //r);
+    while ($at < @lines && $lines[$at] !~ $stop) {
+        push @text, $lines[$at++];
+    }
+    shift @text while @text && blank($text[0]);
+    pop @text while @text && blank($text[-1]);
+    return (join("\n", @text), $at);
+}
+
+my @pairs;
+my $at = 0;
+while ($at < @lines) {
+    if ($lines[$at] !~ $pair_start) {
+        $at++;
+        next;
+    }
+    my ($number, $rest, $line) = ($1, $2, $at + 1);
+    my ($old, $new);
+    if (blank($rest)) {
+        ($old, $at) = read_fence($at + 1);
+        $at++ while $at < @lines && blank($lines[$at]);
+    } else {
+        ($old, $at) = read_inline($rest, $at + 1, qr/$new_start|$pair_start/);
+    }
+    refuse_file($line, "pair $number has no NEW") unless $at < @lines && $lines[$at] =~ $new_start;
+    $rest = $1;
+    if (blank($rest) && fence_follows($at + 1)) {
+        ($new, $at) = read_fence($at + 1);
+    } else {
+        ($new, $at) = read_inline($rest, $at + 1, $pair_start);
+    }
+    push @pairs, { number => $number, old => $old, new => $new };
+}
+refuse_file(1, 'it holds no OLD/NEW pairs') unless @pairs;
+# A pair whose marker the parser did not recognise would otherwise be skipped without a word.
+for my $index (0 .. $#pairs) {
+    next if $pairs[$index]{number} == $index + 1;
+    die 'the passages file: its pairs are numbered ' . join(', ', map { $_->{number} } @pairs)
+        . ", not 1, 2, 3 ... in order\n";
+}
+
+my $target = slurp($target_path);
+sub line_of { return 1 + (substr($target, 0, $_[0]) =~ tr/\n//); }
+
+my @problems;
+my @found;
+for my $pair (@pairs) {
+    my $number = $pair->{number};
+    if ($pair->{old} eq '') {
+        push @problems, "pair $number: its OLD is empty";
+        next;
+    }
+    # The passages are compared line by line, so either line ending in the document matches.
+    my $pattern = join '\r?\n', map { quotemeta } split /\n/, $pair->{old}, -1;
+    my $regex = qr/$pattern/;
+    my @matches;
+    while ($target =~ /$regex/g) {
+        push @matches, [$-[0], $+[0]];
+        pos($target) = $-[0] + 1;
+    }
+    if (@matches != 1) {
+        my $where = @matches ? ' (lines ' . join(', ', map { line_of($_->[0]) } @matches) . ')' : '';
+        push @problems, "pair $number: its OLD occurs " . scalar(@matches) . " times in $name$where, not once";
+        next;
+    }
+    push @found, { pair => $pair, start => $matches[0][0], end => $matches[0][1] };
+}
+my @ordered = sort { $a->{start} <=> $b->{start} } @found;
+for my $index (1 .. $#ordered) {
+    my ($before, $after) = @ordered[$index - 1, $index];
+    push @problems, "pair $after->{pair}{number}: its OLD overlaps pair $before->{pair}{number}'s"
+        if $after->{start} < $before->{end};
+}
+if (@problems) {
+    print STDERR "$_\n" for @problems;
+    exit 1;
+}
+
+# A NEW takes the line ending of the text it replaces, so CRLF, LF and mixed documents keep theirs.
+sub ending_at {
+    my ($start, $end) = @_;
+    return $1 if substr($target, $start, $end - $start) =~ /(\r?\n)/;
+    my $next = index($target, "\n", $end);
+    my $newline = $next >= 0 ? $next : rindex($target, "\n", $start);
+    return "\n" if $newline < 0;
+    return $newline > 0 && substr($target, $newline - 1, 1) eq "\r" ? "\r\n" : "\n";
+}
+
+my $result = '';
+my $cursor = 0;
+my %report;
+for my $match (@ordered) {
+    my $pair = $match->{pair};
+    my $ending = ending_at($match->{start}, $match->{end});
+    (my $new = $pair->{new}) =~ s/\n/$ending/g;
+    $result .= substr($target, $cursor, $match->{start} - $cursor) . $new;
+    $cursor = $match->{end};
+    my $old_lines = 1 + ($pair->{old} =~ tr/\n//);
+    my $new_lines = $pair->{new} eq '' ? 0 : 1 + ($pair->{new} =~ tr/\n//);
+    my $kind = index($pair->{new}, $pair->{old}) >= 0 ? ', keeping its OLD' : '';
+    $report{$pair->{number}} = sprintf "pair %d, line %d: %d line(s) replaced by %d%s\n",
+        $pair->{number}, line_of($match->{start}), $old_lines, $new_lines, $kind;
+}
+print $report{$_->{number}} for @pairs;
+$result .= substr($target, $cursor);
+open(my $out, '>:raw', $result_path) or die "cannot write $result_path: $!\n";
+print {$out} $result;
+close $out or die "cannot write $result_path: $!\n";
+PERL
+    ((status == 0)) || fail "nothing was written to $doc"
+    if ((dry_run)); then
+        echo "(dry run) $doc: every pair applies; nothing was written"
+        return 0
+    fi
+    same "$target" "$scratch/before" || fail "$doc changed while the passages were applied; nothing was written"
+    store=$(git rev-parse --absolute-git-dir)/local-docs
+    backup=$(backup_dir "$store/backup" apply)
+    mkdir -p -- "$(dirname -- "$backup/$doc")"
+    cp -- "$scratch/before" "$backup/$doc"
+    replace_file "$scratch/after" "$target" "$store"
+    echo "$doc: written; its copy before is $backup/$doc"
+}
+
+(($#)) || usage_error "a command is needed: pull, merge, status or apply (git local-docs -h)"
+subcommand=$1
+shift
+case $subcommand in
+    pull) cmd_pull "$@" ;;
+    merge) cmd_merge "$@" ;;
+    status) cmd_status "$@" ;;
+    apply) cmd_apply "$@" ;;
+    -h | --help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" ;;
+    *) usage_error "unknown command $subcommand (git local-docs -h)" ;;
+esac

@@ -295,6 +295,37 @@ DEPOSIT_BARREN_COLOUR = "#6e7276"
 #: white, lightening the body toward its silhouette and in a halo around it, as strongly as its
 #: band of evidence. The page draws it (``scene_page.ts``, ``GLOW_RGB``).
 DEPOSIT_GLOW_COLOUR = "#ffffff"
+#: The mark the 3-D view draws round the feature whose details are open, and for nothing else
+#: (architecture.md, Drawing standard of the 3-D view): two tones, a dark rim against the
+#: feature's silhouette and a light line outside it. The rim is Blueprint's black, the page's
+#: darkest colour; the line is the page's selection accent, Blueprint's blue 4 (the page's
+#: ``--bp-blue-4``). One tone cannot be read on every fill: blue 4 lies 3.6 CIEDE2000 from the
+#: pyritic silicified replacement's blue and 7 to 13 from some shell colours, and any light
+#: colour lies as near to some body, shell or the backdrop. With two tones every colour a body,
+#: shell, hole, trench, the relief, the licence boundary or the backdrop takes lies 15 or more
+#: from one of them: the rim stands out on every fill, and the line on the dark backdrop and a
+#: trench's dark floor where the rim would not. The mark is read from its shape, so the line's
+#: hue may follow the page's accent without changing the rule. The three.js engine draws both
+#: (``scene_three.ts``, ``OUTLINE_RIM_RGB`` and ``OUTLINE_RGB``).
+SELECTION_RIM_COLOUR = "#111418"
+SELECTION_ACCENT_COLOUR = "#4c90f0"
+#: The terrain's relief in the 3-D view, where the ground image has no pixel or none is chosen:
+#: the only grey the view draws beside its bodies and shells, which are never grey (the page's
+#: ``GROUND_RELIEF``, lit as a hillshade is).
+RELIEF_COLOUR = "#8f8a80"
+#: The colours the 3-D view keeps for one meaning each (architecture.md, Drawing standard of the
+#: 3-D view): no layer draws data in them, and each is kept apart from the others and from what
+#: is drawn beside it (``tests/test_scene_drawing_standard.py``).
+RESERVED_SCENE_COLOURS = {
+    "selected feature, rim": SELECTION_RIM_COLOUR,
+    "selected feature, line": SELECTION_ACCENT_COLOUR,
+    "strength of evidence (glow)": DEPOSIT_GLOW_COLOUR,
+    "barren ground": DEPOSIT_BARREN_COLOUR,
+    "terrain relief": RELIEF_COLOUR,
+    "hole of the current drilling": DRILL_TRACE_COLOUR,
+    "historical hole": HISTORICAL_HOLE_COLOUR,
+    "proposed hole": PROPOSED_HOLE_COLOUR,
+}
 
 
 def deposit_colour(model: str | None, *, barren: bool = False) -> str:

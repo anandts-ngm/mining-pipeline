@@ -1,50 +1,84 @@
 // scene_three.js is generated from scene_three.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* The 3-D view drawn by three.js (the global THREE of vendor_three.js), the first stage of the
-   move the owner decided on 4 December 2026: the ground with its image, the shells and the
-   deposit bodies with their glow, the drill holes, the outlines on the ground, picking, and an
-   outline round the feature whose details are open. The page chooses it by its address
-   (SceneEngine); the page around it, its camera, labels and details are the same as with the
-   page's own WebGL.
+/* The 3-D view drawn by three.js (the global THREE of vendor_three.js), the move the owner decided
+   on 4 December 2026: the ground with its image, the shells and the deposit bodies with their
+   glow, the drill holes, the outlines on the ground, picking, and an outline round the feature
+   whose details are open; the solids lit and shaded as the colour study of that day proposed,
+   with their ambient occlusion and feature outlines, see-through shells and isolation's ghosts,
+   and the ground at any opacity. The page chooses it by its address (SceneEngine); the page
+   around it, its camera, labels and details are the same as with the page's own WebGL, and the
+   page reads no layer's geometry for itself under it (scene_page).
 
-   It draws as the page's own WebGL does, from the page's reading of the scene document and with
-   the same GLSL where both draw alike: a body's light (SceneShading.GLSL), a hole's trace
-   (SceneDrillLogs.GLSL), the dots of a part beyond the depth of investigation and of the areas'
-   outlines (ThreeEngineOptions). Positions are scene-relative and in true metres; one group
-   stretches every height by the vertical exaggeration, so the camera's matrices are the page's
-   own. Every shader works in sRGB, as the legends hold their colours and as the page's own WebGL
-   does, and three.js writes its result to the canvas unconverted (an output colour space of
-   linear sRGB is three.js's "no conversion"); ground images are read as they are stored. So a
+   It draws from the page's reading of the scene document and with the same GLSL where both draw
+   alike: a hole's trace (SceneDrillLogs.GLSL), the dots of a part beyond the depth of
+   investigation and of the areas' outlines (ThreeEngineOptions), the ambient occlusion's taps
+   and blur (SceneOcclusion) and the solids' feature edges (SceneShading.featureEdges).
+   Positions are scene-relative and in true metres; one group stretches every height by the
+   vertical exaggeration, so the camera's matrices are the page's own. The solids are lit in
+   linear light and write sRGB themselves; every other shader works in sRGB, as the legends hold
+   their colours, and three.js writes the result to the canvas unconverted (an output colour space
+   of linear sRGB is three.js's "no conversion"); ground images are read as they are stored. So a
    colour drawn unlit is its legend's colour exactly, and blending happens on the same numbers in
    both engines. Every surface is drawn from both sides, as the page's own WebGL draws them: the
-   faces of a shell contoured from a model turn either way. */
+   faces of a shell contoured from a model turn either way. Edges are smoothed by the canvas's
+   multisampling (WebGL 2), where the page's own WebGL smooths its solids by FXAA. */
 const SceneThree = (() => {
-    // The stencil's bits. MARKED, HALO and GLOWING are the page's own: MARKED where a solid is
-    // drawn, which the ground is laid over at the ground opacity over solids; HALO where a glowing
-    // body's halo faces the eye unhidden by any solid in front of it; GLOWING where the glowing
-    // body itself is drawn, which its halo leaves alone. HOLE where a drill hole is drawn, which
-    // the ground leaves to it, so a hole shows whole through the ground as the page draws it.
-    // SELECTED where the feature whose details are open lies on the screen, which its outline
-    // goes round.
+    // The stencil's bits. MARKED, HALO and GLOWING are the page's own: MARKED where a solid, a
+    // see-through body or a solid's outline is drawn, which the ground is laid over at the ground
+    // opacity over solids; HALO where a glowing body's halo faces the eye unhidden by any solid
+    // in front of it; GLOWING where the glowing body itself is drawn, which its halo leaves
+    // alone. HOLE where a drill hole is drawn, which the ground leaves to it, so a hole shows
+    // whole through the ground as the page draws it. SELECTED where the feature whose details
+    // are open lies on the screen, which its outline goes round.
     const MARKED = 1, HALO = 2, GLOWING = 4, HOLE = 8, SELECTED = 16;
-    // The order things are drawn in. three.js draws every opaque object before any blended one,
-    // each by this order. The halos' stencil is set after the solids and before the ground, so
-    // only a solid hides a halo; the ground over the solids, the halos and the lines are blended
-    // after the opaque ground, the lines after them so nothing fades them, and the outline of
-    // the feature whose details are open last of all.
-    const ORDER = { backdrop: -10, solid: 0, haloMask: 1, ground: 2, groundOver: 3, haloGlow: 4, lines: 5, selectedMask: 6, selectedOutline: 7 };
+    // A frame is drawn in renderings, each drawing the objects of its layer (redraw). ``first``:
+    // the backdrop, the solids, the marks the see-through bodies leave in the stencil, the halos'
+    // marks and the solids' feature outlines. Then the see-through bodies, drawn apart, are laid
+    // over them. ``last``: the holes, the ground, the halos, the lines on the ground, the
+    // see-through ground and the outline of the feature whose details are open. ``solids``: the
+    // solids again, for their depth alone (the ambient occlusion's and the see-through pass's);
+    // ``see``: the see-through bodies, and the ground over the solids while any is shown.
+    const LAYER = { first: 0, last: 1, solids: 2, see: 3 };
+    // The order things are drawn in within a rendering. three.js draws every opaque object
+    // before any blended one, each by this order. The halos' stencil is set after the solids and
+    // before the ground, so only a solid hides a halo; the ground over the solids, the halos and
+    // the lines are blended after the opaque ground, the lines after them so nothing fades them;
+    // below full opacity the ground is laid over the lines and the halos after it, as the page
+    // lays them; the mark round the feature whose details are open last of all, its rim over its
+    // line.
+    const ORDER = { backdrop: -10, solid: 0, mark: 1, haloMask: 2, edges: 3, holes: 4, ground: 5, groundOver: 6, haloGlow: 7, lines: 8,
+        groundDepth: 9, groundSee: 10, haloSee: 11, selectedMask: 12, selectedLine: 13, selectedRim: 14 };
+    // The light of the solids (the colour study of 4 December 2026): matte, as three.js's Lambert
+    // material is (no highlight), lit in linear light by a key light of KEY carried with the camera
+    // from the viewer's upper right (the page's key direction) and a neutral hemisphere light of
+    // SKY above and GROUND below. A face square to the key light whose sky share is 0.8 takes
+    // exactly its colour (0.5 + 0.3 + 0.25 x 0.8 = 1), and a face lit head-on takes its swatch's
+    // colour from a level to a plan view within 1.2 CIEDE2000. The light is written as sRGB with
+    // no tone mapping: three.js's NeutralToneMapping moves a swatch lit head-on by up to 7.6
+    // CIEDE2000 and an unlit colour by up to 7.0, and the page's own shoulder (SceneShading) moves
+    // the brightest swatches by up to 1.3 even under exactly that light. three.js's lights are
+    // physical: a Lambert surface reflects its colour over pi of what falls on it, so each
+    // strength is given times pi.
+    const KEY = 0.5, SKY = 0.55, GROUND = 0.3;
+    const KEY_DIRECTION = [0.4, 0.3, 0.85].map(v => v / Math.hypot(0.4, 0.3, 0.85));
+    // The solids' ambient occlusion is the page's own (SceneOcclusion) mixed into their light at
+    // half the page's share, and without the page's darkening along their silhouettes: their
+    // feature outlines (``edges``) draw them where the reader asks for them.
+    const OCCLUSION_SHARE = SceneOcclusion.SHARE / 2;
     // The pixels a pick reaches beyond a hole's trace or an outline, as the page's own picking
     // reads a disc of 4 pixels about the pointer.
     const PICK_PX = 4;
-    // The outline round the feature whose details are open: OUTLINE_PX pixels wide, outside its
-    // silhouette, in Blueprint's blue 4 (the page's --bp-blue-4), the selection blue of
-    // Blueprint's dark theme. Blue 5, the page's own accent and focus ring, lies 5.5 CIEDE2000
-    // from the porphyry Mo bodies' light blue; blue 4 lies 16.8 from it and further from every
-    // other body colour, 26 from the glow's white, 33 from the proposed holes' aquamarine, 48.5
-    // from the shells' red-orange and 42.8 from the backdrop's dark foot. It is drawn opaque, in
-    // its one colour: an outline added to the picture (three.js's OutlinePass) whitens wherever
+    // The mark round the feature whose details are open, outside its silhouette, in two tones
+    // (the view's drawing standard, color_ramps.SELECTION_RIM_COLOUR and
+    // SELECTION_ACCENT_COLOUR): a rim OUTLINE_RIM_PX pixels wide in Blueprint's black against
+    // the silhouette, and outside it a line OUTLINE_PX pixels wide in Blueprint's blue 4 (the
+    // page's --bp-blue-4). No one colour reads on every fill: blue 4 lies 3.6 CIEDE2000 from the
+    // pyritic silicified replacement's blue and 7 to 13 from some shell colours, where the dark
+    // rim stands out; the light line reads on the dark backdrop, where the rim would not. Both
+    // are drawn opaque: an outline added to the picture (three.js's OutlinePass) whitens wherever
     // it crosses a bright body, and white says glow.
     const OUTLINE_PX = 3, OUTLINE_RGB = [0x4c / 255, 0x90 / 255, 0xf0 / 255];
+    const OUTLINE_RIM_PX = 1.5, OUTLINE_RIM_RGB = [0x11 / 255, 0x14 / 255, 0x18 / 255];
     // The licence boundary's red, as the page draws it.
     const BOUNDARY_RGB = [0.95, 0.2, 0.2];
     // An outline or the licence boundary is lit by how far the view looks down on it, as the page
@@ -52,15 +86,27 @@ const SceneThree = (() => {
     const LINE_FRAGMENT = `uniform vec3 colour;uniform float alpha;uniform vec3 up;
 void main(){float d=abs(dot(up,normalize(vec3(0.4,0.3,0.85))));gl_FragColor=vec4(colour*(0.45+0.55*d),alpha);}`;
     const PLAIN_VERTEX = "void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
-    // A body's light, as the page's: wp the point in true metres, vn the normal in view space
-    // (heights stretched), vpos the point in view space and vd its distance from the eye.
-    const BODY_VERTEX = `uniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
-void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);vec4 seen=viewMatrix*world;vpos=seen.xyz;vd=length(vpos);vn=normalMatrix*normal;gl_Position=projectionMatrix*seen;}`;
     // A surface pushed out along its normals by ``inflate`` pixels: a glowing body's halo and the
     // outline round the feature whose details are open.
     const INFLATED_VERTEX = `uniform float vexag;uniform float pxm;uniform float inflate;varying vec3 vn;varying vec3 vpos;
 void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(normal.xy,normal.z/vexag));vec3 q=world.xyz+n*inflate*length(cameraPosition-world.xyz)*pxm;vec4 seen=viewMatrix*vec4(q,1.);vpos=seen.xyz;vn=mat3(viewMatrix)*n;gl_Position=projectionMatrix*seen;}`;
+    // A full-screen pass: one triangle covering the view, in clip space.
+    const PASS_VERTEX = "attribute vec3 position;void main(){gl_Position=vec4(position.xy,0.,1.);}";
+    // A solid's feature edges (SceneShading.featureEdges), each drawn while it is a crease, a
+    // border or on the silhouette, a little nearer the eye than the faces it borders, as the page
+    // draws them (SceneShading.outlines).
+    const EDGE_VERTEX = `attribute vec3 na;attribute vec3 nb;attribute float always;uniform float vexag;varying float keep;
+void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.xy,na.z/vexag,0.)).xyz,b=(viewMatrix*vec4(nb.xy,nb.z/vexag,0.)).xyz;
+ keep=always>.5||dot(a,e.xyz)*dot(b,e.xyz)<=0.?1.:0.;gl_Position=projectionMatrix*vec4(e.xyz*${(1 - SceneShading.OUTLINE_PULL).toFixed(6)},1.);}`;
+    const toLinear = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
     let patched = false;
+    // The canvas's WebGL 2 context as three.js draws with it, asked for before the page makes any
+    // of its own: multisampled, so the edges of what it draws are smoothed, with a stencil for
+    // the masks above, and opaque, as the backdrop fills every pixel. Null where the browser gives
+    // none, and the page then draws with its own WebGL.
+    function context(canvas) {
+        return canvas.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "high-performance" });
+    }
     function create(o) {
         if (!patched) {
             // Picking reads every surface through its bounding volume hierarchy (three-mesh-bvh).
@@ -70,9 +116,13 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             patched = true;
         }
         const S = o.scene, O = S.origin, canvas = o.canvas;
-        const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: "high-performance" });
+        const renderer = new THREE.WebGLRenderer({ canvas, context: o.context });
         renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
         renderer.setPixelRatio(window.devicePixelRatio || 1);
+        // A frame is several renderings (redraw), cleared once; what it draws is counted over all
+        // of them.
+        renderer.autoClear = false;
+        renderer.info.autoReset = false;
         const scene = new THREE.Scene(), root = new THREE.Group();
         scene.add(root);
         const camera = new THREE.PerspectiveCamera();
@@ -88,6 +138,12 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             up: { value: [0, 0, 1] }, east: { value: [1, 0, 0] }, north: { value: [0, 1, 0] },
             stipple: { value: [1, 0, 1, o.stipple.px] }, dots: { value: [o.dotted.px, o.dotted.spacing, 0] },
         };
+        // The solids' ambient occlusion this frame, which their material reads at each pixel
+        // (occlusionPasses): its half-resolution texture and size, and the near plane and the
+        // logarithmic depth span its depth keys are taken over; ``occlusionOn`` 0 for none.
+        const occlusion = { occlusion: { value: null }, occlusionLow: { value: [1, 1] }, occlusionNear: { value: 1 }, occlusionSpan: { value: 1 }, occlusionOn: { value: 0 } };
+        // The see-through pass in progress (seeThroughPasses): 1 accumulates, 2 reveals, 0 draws.
+        const seePass = { value: 0 };
         function material(vertexShader, fragmentShader, own, settings = {}) {
             const made = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: { ...shared, ...own }, side: THREE.DoubleSide });
             Object.assign(made, settings);
@@ -106,6 +162,26 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
                 made.stencilZPass = THREE.ReplaceStencilOp;
             return made;
         }
+        // Drawn ``steps`` steps of the depth buffer farther from the camera (none at 0), as the
+        // page draws a body by its rank (scene_page behind): the depth slope's share covers a face
+        // seen at a slant, the constant one a face seen square on.
+        function behind(made, steps) {
+            made.polygonOffset = steps > 0;
+            made.polygonOffsetFactor = steps;
+            made.polygonOffsetUnits = steps;
+            return made;
+        }
+        // The materials drawn in the see-through pass, whose blending each of its two passes sets.
+        const seeMaterials = new Set();
+        function seeThrough(made) {
+            Object.assign(made, { transparent: true, depthWrite: false, blending: THREE.CustomBlending });
+            seeMaterials.add(made);
+            return made;
+        }
+        // The colour a see-through pass writes (the page's transparencyPass): its colour times its
+        // opacity and its opacity to accumulate (1), its opacity to reveal by (2), or the colour
+        // itself (0).
+        const SEE_OUTPUT = "gl_FragColor=transparencyPass==1?vec4(rgb*a,a):transparencyPass==2?vec4(a):vec4(rgb,a);";
         const local = (v) => { const out = new Float32Array(v.length); for (let i = 0; i < v.length; i++)
             out[i] = v[i] - O[i % 3]; return out; };
         function geometry(positions, normals, index, uvs) {
@@ -120,17 +196,38 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             made.computeBoundingSphere();
             return made;
         }
-        function keyed(object, key, order) { object.userData.key = key; object.renderOrder = order; root.add(object); return object; }
+        // An object in the scene, in the renderings of ``layers`` (the first by default), keyed by
+        // the details it opens ("" for none) and drawn in its rendering at ``order``.
+        function keyed(object, key, order, ...layers) {
+            object.userData.key = key;
+            object.renderOrder = order;
+            object.layers.disableAll();
+            for (const layer of layers.length ? layers : [LAYER.first])
+                object.layers.enable(layer);
+            root.add(object);
+            return object;
+        }
         const pickable = (key) => !!key && /^(body|beyond|ground)(:|$)/.test(key);
         // The backdrop: the page's gradient from slate at the top of the view to a dark foot,
         // behind everything and writing no depth.
-        const backdrop = new THREE.Mesh(geometry(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), null, [0, 1, 3, 0, 3, 2]), material("varying float t;void main(){t=position.y*.5+.5;gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}", { top: { value: SceneShading.BACKDROP_TOP }, foot: { value: SceneShading.BACKDROP_BOTTOM } }, { depthTest: false, depthWrite: false }));
+        const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
+        const backdrop = new THREE.Mesh(fullScreen(), material("varying float t;void main(){t=position.y*.5+.5;gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}", { top: { value: SceneShading.BACKDROP_TOP }, foot: { value: SceneShading.BACKDROP_BOTTOM } }, { depthTest: false, depthWrite: false }));
         backdrop.frustumCulled = false;
         backdrop.renderOrder = ORDER.backdrop;
         scene.add(backdrop);
+        // The lights. The key light's direction is set from the camera each frame (setCamera); the
+        // hemisphere's sky is the world's up. Both light every rendering's Lambert materials.
+        const keyLight = new THREE.DirectionalLight(0xffffff, KEY * Math.PI), skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, SKY * Math.PI);
+        skyLight.groundColor.setRGB(GROUND / SKY, GROUND / SKY, GROUND / SKY);
+        skyLight.position.set(0, 0, 1);
+        for (const light of [keyLight, skyLight]) {
+            light.layers.enableAll();
+            scene.add(light);
+        }
         // ------------------------------------------------------------------ the ground
         const G = o.ground;
-        let groundShown = true, groundImage = -1, ground = null, loading = 0;
+        let groundShown = true, groundAlpha = 1, groundImage = -1, loading = 0;
+        let ground = null;
         const textures = new Map();
         // The page's ground mesh (its nodes, normals and the cells the terrain covers), each image
         // drawn over its extent and the relief beyond it, as the page draws its ground.
@@ -145,19 +242,27 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
                     const a = j * G.nx + i, b = a + 1, c = a + G.nx, d = c + 1;
                     index.push(a, b, d, a, d, c);
                 }
-            const shape = geometry(local(G.positions), G.normals, index), relief = o.relief;
-            const make = (alpha) => material("uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=normal;gl_Position=projectionMatrix*viewMatrix*world;}", `uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform vec3 relief;uniform vec3 sun;uniform float alpha;varying vec3 wp;varying vec3 gn;
+            const nodes = G.nodes(), shape = geometry(local(nodes.positions), nodes.normals, index), relief = o.relief;
+            const make = (pass = { value: 0 }) => material("uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=normal;gl_Position=projectionMatrix*viewMatrix*world;}", `uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;varying vec3 wp;varying vec3 gn;
 void main(){vec4 c=vec4(0.);if(hasMap==1){vec2 at=vec2((wp.x-box.x)/(box.z-box.x),(wp.y-box.y)/(box.w-box.y));if(at.x>=0.&&at.x<=1.&&at.y>=0.&&at.y<=1.)c=texture2D(map,at);}
  vec3 shade=relief*(${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.));
- gl_FragColor=vec4(mix(shade,c.rgb,c.a),alpha);}`, { map: { value: null }, hasMap: { value: 0 }, box: { value: [0, 0, 1, 1] }, relief: { value: relief.colour }, sun: { value: relief.sun }, alpha: { value: alpha } });
-            // The ground is opaque where nothing is beneath it and laid over the solids beneath it
-            // at the ground opacity over solids, so they show through it (the page's MARKED
-            // pixels); a hole's pixels are left to the hole.
-            const opaque = keyed(new THREE.Mesh(shape, stencil(make(1), 0, 0, THREE.EqualStencilFunc, MARKED | HOLE)), "ground", ORDER.ground);
-            const overMaterial = stencil(make(S.ground_opacity_over_solids ?? 0.4), MARKED, 0, THREE.EqualStencilFunc, MARKED | HOLE);
-            Object.assign(overMaterial, { transparent: true, depthWrite: false });
-            const over = keyed(new THREE.Mesh(shape, overMaterial), "ground", ORDER.groundOver);
-            return { opaque, over, materials: [opaque.material, overMaterial] };
+ vec3 rgb=mix(shade,c.rgb,c.a);float a=alpha;${SEE_OUTPUT}}`, { map: { value: null }, hasMap: { value: 0 }, box: { value: [0, 0, 1, 1] }, relief: { value: relief.colour }, sun: { value: relief.sun }, alpha: { value: 1 }, transparencyPass: pass });
+            // The ground is drawn where nothing is beneath it at the ground opacity, opaque at full
+            // opacity; below it, its depth goes first, alone, so that where a ridge hides a valley
+            // only the ridge is laid over what lies behind, and it is laid over the lines beneath
+            // it, a little behind its own depth so the lines laid on it stay in front. Over the
+            // solids beneath it (the page's MARKED pixels) it is laid at the ground opacity over
+            // solids times the ground opacity, so they show through it: in the see-through pass
+            // while a see-through body is shown, so the two are composed in no order. A hole's
+            // pixels are left to the hole.
+            const open = (made) => behind(stencil(made, 0, 0, THREE.EqualStencilFunc, MARKED | HOLE), 1);
+            const opaque = keyed(new THREE.Mesh(shape, open(make())), "ground", ORDER.ground, LAYER.last);
+            const depth = keyed(new THREE.Mesh(shape, Object.assign(open(make()), { colorWrite: false, transparent: true })), "", ORDER.groundDepth, LAYER.last);
+            const see = keyed(new THREE.Mesh(shape, Object.assign(open(make()), { transparent: true, depthWrite: false })), "ground", ORDER.groundSee, LAYER.last);
+            const overMaterial = Object.assign(stencil(make(), MARKED, 0, THREE.EqualStencilFunc, MARKED | HOLE), { transparent: true, depthWrite: false });
+            const over = keyed(new THREE.Mesh(shape, overMaterial), "", ORDER.groundOver, LAYER.last);
+            const overSee = keyed(new THREE.Mesh(shape, seeThrough(stencil(make(seePass), MARKED, 0, THREE.EqualStencilFunc, MARKED))), "", ORDER.groundOver, LAYER.see);
+            return { opaque, over, overSee, depth, see, materials: [opaque, depth, see, over, overSee].map(mesh => mesh.material) };
         }
         function groundTexture(index) {
             const known = textures.get(index);
@@ -188,21 +293,72 @@ void main(){vec4 c=vec4(0.);if(hasMap==1){vec2 at=vec2((wp.x-box.x)/(box.z-box.x
             }).catch(() => done("error"));
             return null;
         }
-        function syncGround() {
+        // ``seeing``: whether a see-through body is shown, which takes the ground over the solids
+        // into the see-through pass.
+        function syncGround(seeing) {
             if (groundShown && !ground)
                 ground = buildGround();
             if (!ground)
                 return;
-            ground.opaque.visible = ground.over.visible = groundShown;
+            const open = groundAlpha < 1;
+            ground.opaque.visible = groundShown && !open;
+            ground.depth.visible = ground.see.visible = groundShown && open;
+            ground.over.visible = groundShown && !seeing;
+            ground.overSee.visible = groundShown && seeing;
             const texture = groundImage >= 0 ? groundTexture(groundImage) : null, ex = groundImage >= 0 ? S.surfaces[groundImage].extent : null;
+            const over = (S.ground_opacity_over_solids ?? 0.4) * groundAlpha;
             for (const made of ground.materials) {
                 made.uniforms.map.value = texture;
                 made.uniforms.hasMap.value = texture ? 1 : 0;
                 if (ex)
                     made.uniforms.box.value = [ex[0] - O[0], ex[1] - O[1], ex[2] - O[0], ex[3] - O[1]];
             }
+            ground.depth.material.uniforms.alpha.value = ground.see.material.uniforms.alpha.value = groundAlpha;
+            ground.over.material.uniforms.alpha.value = ground.overSee.material.uniforms.alpha.value = over;
         }
-        const bodies = new Map(), bodyShown = new Set(), beyondShown = new Set();
+        function bodyMaterial(look) {
+            const made = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+            made.color.setRGB(toLinear(look.colour[0]), toLinear(look.colour[1]), toLinear(look.colour[2]));
+            const own = { glow: { value: look.glow }, stripes: { value: look.stripes ? 1 : 0 }, alpha: { value: 1 }, transparencyPass: look.see ? seePass : { value: 0 } };
+            made.userData.own = own;
+            made.onBeforeCompile = shader => {
+                Object.assign(shader.uniforms, { vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple }, occlusion, own);
+                shader.vertexShader = shader.vertexShader
+                    .replace("#include <common>", "#include <common>\nuniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;")
+                    .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=modelMatrix*vec4(transformed,1.);wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
+                shader.fragmentShader = shader.fragmentShader
+                    .replace("#include <common>", `#include <common>
+uniform vec3 glow;uniform int stripes;uniform float alpha;uniform int transparencyPass;uniform vec3 up;
+uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;
+varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
+${SceneShading.GLSL}
+${look.dotted ? o.stipple.glsl : ""}
+${SceneOcclusion.UPSAMPLE}
+float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
+ float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
+ return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan),${OCCLUSION_SHARE.toFixed(6)});}`)
+                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight*occluded());float a=alpha;
+ if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,vec3(1.),glow.x*pow(1.-abs(toward),2.));}
+ if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;${look.dotted ? "rgb*=mix(1.,.55,stippled(normalize(vn)));" : ""}
+ ${SEE_OUTPUT}`)
+                    .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
+            };
+            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}`;
+            return look.see ? seeThrough(made) : made;
+        }
+        // A see-through body leaves its mark in the frame's stencil, untested by nothing but the
+        // solids' depth, so the ground over it is laid as over a solid.
+        const markMaterial = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, depthWrite: false }), MARKED, MARKED);
+        // The solids drawn again for their depth alone, without the ranks' steps, and in the
+        // see-through pass marking the stencil as they mark the frame's.
+        const depthOnly = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false });
+        const depthMarked = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false }), MARKED, MARKED);
+        const bodies = new Map(), bodyShown = new Set(), beyondShown = new Set(), edgesShown = new Set();
+        const bodyAlpha = new Map();
+        // The record each shell was installed from, which it is installed from again when the
+        // page's small-pieces switch changes what it draws (reshape), without loading its file
+        // again.
+        const records = new Map();
         // Which way a closed surface's faces turn: 1 where the normals its faces give point out of
         // it, by the sign of the volume they enclose (the page's outwardSign).
         function outward(v, f) {
@@ -213,14 +369,6 @@ void main(){vec4 c=vec4(0.);if(hasMap==1){vec2 at=vec2((wp.x-box.x)/(box.z-box.x
             }
             return volume < 0 ? -1 : 1;
         }
-        // A glowing deposit body is whitened toward its silhouette by its glow (glow.x), the page's
-        // GLOW_GLSL; a striped shell takes its stripes; a part beyond the depth of investigation its
-        // dots (the page's STIPPLE_GLSL, ``dotted``).
-        const bodyFragment = (dotted) => `${SceneShading.GLSL}uniform vec3 colour;uniform vec3 glow;uniform int stripes;uniform vec3 up;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;${dotted ? o.stipple.glsl : ""}
-void main(){vec3 m=normalize(vn);if(m.z<0.)m=-m;vec3 rgb=shaded(colour,m,up);
- if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,vec3(1.),glow.x*pow(1.-abs(toward),2.));}
- if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;${dotted ? "rgb*=mix(1.,.55,stippled(normalize(vn)));" : ""}
- gl_FragColor=vec4(rgb,1.);}`;
         // A glowing body's halo: the body pushed out by the halo's pixels, its faces turned to the
         // eye only, in white at up to the halo's alpha of its glow, fading toward its own
         // silhouette (the page's GLOW_GLSL with glow.y 1).
@@ -232,33 +380,68 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 return null;
             return { v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn) };
         }
+        // A surface solid, see-through and as its mark, in the colours and dots of ``look``, a
+        // number of ``steps`` behind the others; the solid is drawn again for the solids' depth.
+        function drawn(key, shape, look, steps, solidStencil, own) {
+            const solid = behind(stencil(bodyMaterial({ ...look, see: false }), solidStencil[0], solidStencil[1]), steps);
+            const clear = behind(stencil(bodyMaterial({ ...look, glow: [0, 0, 1], see: true }), MARKED, MARKED), steps);
+            const made = { mesh: keyed(new THREE.Mesh(shape, solid), key, ORDER.solid, LAYER.first, LAYER.solids),
+                see: keyed(new THREE.Mesh(shape, clear), key, ORDER.solid, LAYER.see),
+                mark: keyed(new THREE.Mesh(shape, behind(markMaterial.clone(), steps)), "", ORDER.mark) };
+            for (const item of [solid, clear, made.mark.material])
+                own.add(item);
+            own.add(shape);
+            return made;
+        }
         function installBody(i, r) {
+            records.set(i, r);
             const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r, made = surface(source, cell);
             if (!made) {
                 bodies.set(i, "empty");
                 return;
             }
-            const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1;
-            const own = stencil(material(BODY_VERTEX, bodyFragment(false), { colour: { value: bd.colour }, glow: { value: [glow, 0, out] }, stripes: { value: bd.pattern === "stripes" ? 1 : 0 } }), glow > 0 ? MARKED | GLOWING : MARKED, MARKED | GLOWING);
-            const mesh = keyed(new THREE.Mesh(made.shape, own), `body:${i}`, ORDER.solid), halos = [];
+            const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1, own = new Set();
+            const body = drawn(`body:${i}`, made.shape, { colour: bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false }, o.rank.body(i), glow > 0 ? [MARKED | GLOWING, MARKED | GLOWING] : [MARKED, MARKED | GLOWING], own);
+            const halos = [];
             if (glow > 0) {
                 const halo = (alpha) => ({ glow: { value: [glow, 1, out] }, inflate: { value: o.halo.px * out }, alpha: { value: alpha } });
                 const mask = stencil(material(INFLATED_VERTEX, HALO_FRAGMENT, halo(1), { colorWrite: false, depthWrite: false }), HALO, HALO);
                 const lit = stencil(material(INFLATED_VERTEX, HALO_FRAGMENT, halo(o.halo.alpha), { depthTest: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }), HALO, 0, THREE.EqualStencilFunc, HALO | GLOWING);
-                halos.push(keyed(new THREE.Mesh(made.shape, mask), "", ORDER.haloMask), keyed(new THREE.Mesh(made.shape, lit), "", ORDER.haloGlow));
+                halos.push(keyed(new THREE.Mesh(made.shape, mask), "", ORDER.haloMask), keyed(new THREE.Mesh(made.shape, lit), "", ORDER.haloGlow, LAYER.last));
+                own.add(mask);
+                own.add(lit);
             }
-            // A shell's part beyond its depth of investigation: its shell's colour, dotted, a
-            // little behind every solid so a solid wins where they meet.
-            let beyond = null;
+            // A shell's part beyond its depth of investigation: its shell's colour, dotted, behind
+            // every body (two ground ranks less its shell's rank) so a solid wins where they meet.
             const part = r.beyond_doi ? surface(r.beyond_doi, cell) : null;
-            if (part) {
-                const dotted = stencil(material(BODY_VERTEX, bodyFragment(true), { colour: { value: bd.colour }, glow: { value: [0, 0, 1] }, stripes: { value: 0 } }, { polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }), MARKED, MARKED | GLOWING);
-                beyond = keyed(new THREE.Mesh(part.shape, dotted), `beyond:${i}`, ORDER.solid);
-            }
-            bodies.set(i, { mesh, halos, beyond, faces: made.all });
+            const beyond = part ? drawn(`beyond:${i}`, part.shape, { colour: bd.colour, glow: [0, 0, 1], stripes: false, dotted: true }, o.rank.beyond(i), [MARKED, MARKED | GLOWING], own) : null;
+            bodies.set(i, { body, beyond, halos, faces: made.all, edges: undefined, own });
             o.installed(i, SceneInspection.vertexBounds(made.v), source);
         }
+        // A solid's feature outlines (SceneShading.featureEdges), worked out the first time they
+        // are shown, as the page works them out: from the triangles it draws, so a small piece
+        // left out has none.
+        function buildEdges(built) {
+            const shape = built.body.mesh.geometry, positions = shape.attributes.position.array, index = shape.index.array;
+            const lines = SceneShading.featureEdges(positions, index), stride = SceneShading.OUTLINE_STRIDE, count = lines.length / stride;
+            const columns = [3, 3, 3, 1].map(size => new Float32Array(count * size)), offsets = [0, 3, 6, 9];
+            for (let k = 0; k < count; k++)
+                columns.forEach((column, c) => { const size = column.length / count; for (let j = 0; j < size; j++)
+                    column[k * size + j] = lines[k * stride + offsets[c] + j]; });
+            const made = new THREE.BufferGeometry();
+            ["position", "na", "nb", "always"].forEach((name, c) => made.setAttribute(name, new THREE.BufferAttribute(columns[c], c === 3 ? 1 : 3)));
+            made.computeBoundingSphere();
+            const look = stencil(material(EDGE_VERTEX, "uniform vec3 colour;varying float keep;void main(){if(keep<.5)discard;gl_FragColor=vec4(colour,1.);}", { colour: { value: SceneShading.OUTLINE_COLOUR } }, { depthWrite: false }), MARKED, MARKED);
+            const edges = keyed(new THREE.LineSegments(made, look), "", ORDER.edges);
+            edges.frustumCulled = false;
+            built.own.add(made);
+            built.own.add(look);
+            return edges;
+        }
+        // Whether a see-through body is shown this frame.
+        let seeing = false;
         function syncBodies() {
+            seeing = false;
             S.bodies.forEach((bd, i) => {
                 const on = bodyShown.has(i);
                 if (on && !bodies.has(i)) {
@@ -276,12 +459,53 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 const built = bodies.get(i);
                 if (typeof built !== "object")
                     return;
-                built.mesh.visible = on;
+                const alpha = bodyAlpha.get(i) ?? 1, solid = alpha >= 1;
+                const place = (made, shown) => {
+                    if (!made)
+                        return;
+                    made.mesh.visible = shown && solid;
+                    made.see.visible = made.mark.visible = shown && !solid;
+                    made.see.material.userData.own.alpha.value = alpha;
+                    if (shown && !solid)
+                        seeing = true;
+                };
+                place(built.body, on);
+                place(built.beyond, on && beyondShown.has(i));
                 for (const halo of built.halos)
-                    halo.visible = on;
-                if (built.beyond)
-                    built.beyond.visible = on && beyondShown.has(i);
+                    halo.visible = on && solid;
+                if (on && edgesShown.has(i) && built.edges === undefined)
+                    built.edges = buildEdges(built);
+                if (built.edges)
+                    built.edges.visible = on && edgesShown.has(i);
             });
+        }
+        // A shell whose drawn triangles the page changed (the small-pieces switch) is installed
+        // again from its record; one not yet installed takes the switch as it is when it is.
+        function reshape(key) {
+            const match = /^body:(\d+)$/.exec(key), i = match ? +match[1] : -1, record = records.get(i);
+            if (!record)
+                return;
+            const built = bodies.get(i);
+            if (typeof built === "object") {
+                for (const made of [built.body, built.beyond])
+                    if (made)
+                        for (const mesh of [made.mesh, made.see, made.mark])
+                            root.remove(mesh);
+                for (const mesh of [...built.halos, ...(built.edges ? [built.edges] : [])])
+                    root.remove(mesh);
+                for (const item of built.own) {
+                    if (item instanceof THREE.MeshLambertMaterial || item instanceof THREE.ShaderMaterial)
+                        seeMaterials.delete(item);
+                    item.dispose();
+                }
+            }
+            bodies.delete(i);
+            installBody(i, record);
+            if (outlined && new RegExp(`^(body|beyond|piece):${i}(:|$)`).test(outlined)) {
+                const open = outlined;
+                outline(null);
+                outline(open);
+            }
         }
         // ------------------------------------------------------------------ drill holes
         const ds = o.drillStyle;
@@ -298,8 +522,9 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         }
         // Each hole is drawn as the page draws it: a proposed hole in the one planned colour, wider
         // where it is its calculation's best, with a sleeve wider still over its target intervals;
-        // a drilled one in its campaign's colour. A trace is picked by its distance on the screen
-        // from the traced path and its drawn half-width.
+        // a drilled one in its campaign's colour. It is drawn after the see-through bodies, over
+        // them, and before the ground, which leaves its pixels to it. A trace is picked by its
+        // distance on the screen from the traced path and its drawn half-width.
         const holeParts = new Map(), holeShown = new Set();
         o.holes.forEach((hole, i) => {
             if (!hole.path)
@@ -319,7 +544,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                         meshes.push(sleeve);
                 }
             for (const mesh of meshes)
-                keyed(mesh, `hole:${i}`, ORDER.solid);
+                keyed(mesh, `hole:${i}`, ORDER.holes, LAYER.last);
             holeParts.set(i, { meshes, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2) });
         });
         // ------------------------------------------------------------------ outlines on the ground
@@ -374,7 +599,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 const drawn = dotted
                     ? material(DOTTED_VERTEX, DOTTED_FRAGMENT, { colour: { value: colour }, drill: { value: 1 }, drillSize: { value: [half, o.dotted.px, 0, 0] } }, { transparent: true, depthWrite: false })
                     : material(PLAIN_VERTEX, LINE_FRAGMENT, { colour: { value: colour }, alpha: { value: 0.95 } }, { transparent: true, depthWrite: false });
-                const mesh = keyed(new THREE.Mesh(made.shape, drawn), `overlay:${oi}:${ri}`, ORDER.lines);
+                const mesh = keyed(new THREE.Mesh(made.shape, drawn), `overlay:${oi}:${ri}`, ORDER.lines, LAYER.last);
                 mesh.frustumCulled = false;
                 meshes.push(mesh);
                 ringPaths.set(`overlay:${oi}:${ri}`, made.path);
@@ -406,7 +631,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 v.push(p[0], p[1], o.groundZ(p[0], p[1]) + o.lift * 0.5);
             const line = new THREE.Line(geometry(local(v)), material(PLAIN_VERTEX, LINE_FRAGMENT, { colour: { value: BOUNDARY_RGB }, alpha: { value: 1 } }, { transparent: true }));
             line.frustumCulled = false;
-            return keyed(line, "boundary", ORDER.lines);
+            return keyed(line, "boundary", ORDER.lines, LAYER.last);
         });
         let boundaryShown = true;
         // ------------------------------------------------------------------ showing
@@ -420,6 +645,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 set(bodyShown);
             else if (kind === "beyond")
                 set(beyondShown);
+            else if (kind === "edges")
+                set(edgesShown);
             else if (kind === "hole")
                 set(holeShown);
             else if (kind === "overlay")
@@ -435,22 +662,38 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                     groundImage = -1;
             }
         }
+        // A body below full opacity is drawn see-through (an isolation's ghost among them); the
+        // ground below full opacity is laid see-through over what lies beneath it.
+        function opacity(key, alpha) {
+            const match = /^body:(\d+)$/.exec(key);
+            if (match)
+                bodyAlpha.set(+match[1], alpha);
+            else if (key === "ground")
+                groundAlpha = alpha;
+        }
         // ------------------------------------------------------------------ the outline
-        // The feature whose details are open is outlined by its own surface twice more: once to
-        // mark its silhouette in the stencil, untested for depth, and once pushed out by
-        // OUTLINE_PX pixels, drawn only outside that silhouette. So the outline goes round the
-        // whole feature wherever the ground or another body hides part of it.
+        // The feature whose details are open is outlined by its own surface three times more: once
+        // to mark its silhouette in the stencil, untested for depth, then pushed out by the rim's
+        // and the line's pixels together, in the line's colour, and last by the rim's alone, in
+        // the rim's, both drawn only outside that silhouette. So the mark goes round the whole
+        // feature wherever the ground or another body hides part of it.
         const selectedMask = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, depthTest: false, depthWrite: false, transparent: true }), SELECTED, SELECTED);
-        const selectedInflate = { value: OUTLINE_PX };
-        const selectedOutline = stencil(material(INFLATED_VERTEX, "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: OUTLINE_RGB }, inflate: selectedInflate }, { depthTest: false, depthWrite: false, transparent: true }), SELECTED, 0, THREE.NotEqualStencilFunc, SELECTED);
+        const lineInflate = { value: OUTLINE_RIM_PX + OUTLINE_PX }, rimInflate = { value: OUTLINE_RIM_PX };
+        const outside = (colour, inflate) => stencil(material(INFLATED_VERTEX, "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: colour }, inflate }, { depthTest: false, depthWrite: false, transparent: true }), SELECTED, 0, THREE.NotEqualStencilFunc, SELECTED);
+        const selectedLine = outside(OUTLINE_RGB, lineInflate), selectedRim = outside(OUTLINE_RIM_RGB, rimInflate);
+        // ``shown``: whether what is outlined is drawn this frame, solid or see-through.
         let outlined = null, outlineMeshes = [];
-        function outlineBy(source, shape, own) {
+        function outlineBy(shown, shape, own) {
             const index = shape.index;
             // Pushed out of a closed surface, whichever way its faces turn.
-            selectedInflate.value = OUTLINE_PX * (index ? outward(shape.attributes.position.array, index.array) : 1);
-            outlineMeshes.push({ source, own: own ? shape : null,
-                twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask), keyed(new THREE.Mesh(shape, selectedOutline), "", ORDER.selectedOutline)] });
+            const out = index ? outward(shape.attributes.position.array, index.array) : 1;
+            lineInflate.value = (OUTLINE_RIM_PX + OUTLINE_PX) * out;
+            rimInflate.value = OUTLINE_RIM_PX * out;
+            outlineMeshes.push({ shown, own: own ? shape : null,
+                twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask, LAYER.last), keyed(new THREE.Mesh(shape, selectedLine), "", ORDER.selectedLine, LAYER.last),
+                    keyed(new THREE.Mesh(shape, selectedRim), "", ORDER.selectedRim, LAYER.last)] });
         }
+        const drawnNow = (made) => () => made.mesh.visible || made.see.visible;
         // One piece of a shell's drawn surface (piece:<shell>:<piece>): its run of the surface's
         // triangles, with copies of the vertices they use, so it can be let go of when the outline
         // moves without touching the shell's own buffers; null where the pieces do not count the
@@ -461,7 +704,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             if (typeof built !== "object" || !pieces || !(k < pieces.faces.length) || pieces.faces.reduce((sum, count) => sum + count, 0) * 3 !== built.faces.length)
                 return null;
             const start = pieces.faces.slice(0, k).reduce((sum, count) => sum + count, 0) * 3, end = start + pieces.faces[k] * 3;
-            const from = built.mesh.geometry.attributes, renumbered = new Map(), index = [], positions = [], normals = [];
+            const from = built.body.mesh.geometry.attributes, renumbered = new Map(), index = [], positions = [], normals = [];
             for (let n = start; n < end; n++) {
                 const vertex = built.faces[n];
                 let at = renumbered.get(vertex);
@@ -473,7 +716,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 }
                 index.push(at);
             }
-            return { source: built.mesh, shape: geometry(new Float32Array(positions), normals, index) };
+            return { shown: drawnNow(built.body), shape: geometry(new Float32Array(positions), normals, index) };
         }
         function outline(key) {
             if (key === outlined)
@@ -490,16 +733,18 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             if (key.startsWith("piece:")) {
                 const piece = pieceShape(key);
                 if (piece)
-                    outlineBy(piece.source, piece.shape, true);
+                    outlineBy(piece.shown, piece.shape, true);
                 return;
             }
-            if (!/^(body|beyond):/.test(key))
+            const match = /^(body|beyond):(\d+)$/.exec(key), built = match ? bodies.get(+match[2]) : undefined;
+            if (typeof built !== "object")
                 return;
-            root.traverse(child => { if (child.userData.key === key && child.isMesh)
-                outlineBy(child, child.geometry, false); });
+            const made = match[1] === "body" ? built.body : built.beyond;
+            if (made)
+                outlineBy(drawnNow(made), made.mesh.geometry, false);
         }
         // ------------------------------------------------------------------ the camera and drawing
-        const mvp = new THREE.Matrix4(), size = new THREE.Vector2();
+        const mvp = new THREE.Matrix4(), size = new THREE.Vector2(), buffer = new THREE.Vector2();
         function setCamera(next) {
             frame = next;
             camera.matrixWorldInverse.fromArray(next.view);
@@ -520,7 +765,115 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             shared.up.value = [v[8], v[9], v[10]];
             shared.stipple.value = [1, next.pxm, next.vexag, o.stipple.px];
             shared.dots.value = [o.dotted.px, o.dotted.spacing, next.pxm];
+            // The key light turns with the camera: its direction in view space is the page's key
+            // direction, so in the world it is that direction turned back by the view's rotation.
+            const k = KEY_DIRECTION, d = [0, 4, 8].map(c => v[c] * k[0] + v[c + 1] * k[1] + v[c + 2] * k[2]);
+            keyLight.position.set(d[0], d[1], d[2]);
             root.scale.set(1, 1, next.vexag);
+        }
+        // A full-screen pass, drawn into ``target`` with ``made``.
+        const passScene = new THREE.Scene(), passQuad = new THREE.Mesh(fullScreen()), passCamera = new THREE.PerspectiveCamera();
+        passQuad.frustumCulled = false;
+        passScene.add(passQuad);
+        function pass(made, target) {
+            passQuad.material = made;
+            renderer.setRenderTarget(target);
+            renderer.render(passScene, passCamera);
+        }
+        const raw = (fragmentShader, uniforms) => new THREE.RawShaderMaterial({ vertexShader: PASS_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+        const lensUniforms = () => ({ clip: { value: [1, 2] }, lens: { value: [1, 1, 0, 0] }, span: { value: 1 } });
+        const occlusionTaps = raw(SceneOcclusion.OCCLUSION, { ...lensUniforms(), depth: { value: null }, full: { value: [1, 1] }, low: { value: [1, 1] }, reach: { value: 1 }, scale: { value: 1 } });
+        const occlusionBlur = raw(SceneOcclusion.BLUR, { ...lensUniforms(), source: { value: null }, axis: { value: [1, 0] }, size: { value: [1, 1] } });
+        const nearest = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
+        let occlusionTargets = null;
+        // The solids' ambient occlusion (SceneOcclusion's method, at half the frame's resolution):
+        // the solids' depth drawn again without their ranks' steps, the occlusion's taps on it,
+        // and its blur across and up; the solids' material reads it.
+        function occlusionPasses(width, height) {
+            let solids = false;
+            bodies.forEach(built => { if (typeof built === "object")
+                for (const made of [built.body, built.beyond])
+                    if (made?.mesh.visible)
+                        solids = true; });
+            occlusion.occlusionOn.value = solids ? 1 : 0;
+            if (!solids || !frame)
+                return;
+            const w = Math.max(1, Math.ceil(width / 2)), h = Math.max(1, Math.ceil(height / 2));
+            if (!occlusionTargets)
+                occlusionTargets = { depth: new THREE.WebGLRenderTarget(w, h, { ...nearest, depthTexture: new THREE.DepthTexture(w, h) }),
+                    a: new THREE.WebGLRenderTarget(w, h, { ...nearest, depthBuffer: false }), b: new THREE.WebGLRenderTarget(w, h, { ...nearest, depthBuffer: false }) };
+            const t = occlusionTargets;
+            if (t.a.width !== w || t.a.height !== h)
+                for (const target of [t.depth, t.a, t.b])
+                    target.setSize(w, h);
+            renderer.setRenderTarget(t.depth);
+            renderer.setClearColor(0x000000, 1);
+            renderer.clear(true, true, false);
+            camera.layers.set(LAYER.solids);
+            scene.overrideMaterial = depthOnly;
+            renderer.render(scene, camera);
+            scene.overrideMaterial = null;
+            const p = frame.projection, span = Math.log(frame.far / frame.near);
+            const set = (uniforms, values) => { for (const name in values)
+                uniforms[name].value = values[name]; };
+            for (const made of [occlusionTaps, occlusionBlur])
+                set(made.uniforms, { clip: [frame.near, frame.far], span, lens: [1 / p[0], 1 / p[5], p[8], p[9]] });
+            // Pixels per metre at a metre from the eye, across the full frame's height.
+            const scale = 0.5 * height * p[5];
+            set(occlusionTaps.uniforms, { depth: t.depth.depthTexture, full: [width, height], low: [w, h], reach: SceneOcclusion.REACH_SHARE * frame.distance, scale });
+            pass(occlusionTaps, t.a);
+            for (const [from, to, axis] of [[t.a, t.b, [1, 0]], [t.b, t.a, [0, 1]]]) {
+                set(occlusionBlur.uniforms, { source: from.texture, axis, size: [w, h] });
+                pass(occlusionBlur, to);
+            }
+            // The solids' materials hold these very uniforms (bodyMaterial), so their values are
+            // set in place.
+            set(occlusion, { occlusion: t.a.texture, occlusionLow: [w, h], occlusionNear: frame.near, occlusionSpan: span });
+        }
+        // The see-through pass: weighted blended order-independent transparency (McGuire and
+        // Bavoil, JCGT 2(2), 2013), as the page composes it (SceneTransparency), so nested and
+        // crossing shells need no sorting. The solids' depth and marks first, then each
+        // see-through surface's colour times its opacity added up (accumulation) and the share of
+        // the light behind it that each lets through multiplied (revealage), into two targets that
+        // share one depth and stencil; ``compose`` lays the result over the solids.
+        let seeTargets = null;
+        const compose = material("void main(){gl_Position=vec4(position.xy,0.,1.);}", "uniform sampler2D accumulation;uniform sampler2D revealage;uniform vec2 size;void main(){vec2 uv=gl_FragCoord.xy/size;vec4 a=texture2D(accumulation,uv);float r=texture2D(revealage,uv).r;gl_FragColor=vec4(a.rgb/max(a.a,0.0001),1.-r);}", { accumulation: { value: null }, revealage: { value: null }, size: { value: [1, 1] } }, { depthTest: false, depthWrite: false, transparent: true });
+        function seeThroughPasses(width, height) {
+            if (!seeTargets) {
+                const depthTexture = new THREE.DepthTexture(width, height);
+                depthTexture.format = THREE.DepthStencilFormat;
+                depthTexture.type = THREE.UnsignedInt248Type;
+                const options = { ...nearest, depthTexture, stencilBuffer: true };
+                seeTargets = { accumulation: new THREE.WebGLRenderTarget(width, height, { ...options, type: THREE.HalfFloatType }), revealage: new THREE.WebGLRenderTarget(width, height, options) };
+            }
+            const t = seeTargets;
+            if (t.accumulation.width !== width || t.accumulation.height !== height) {
+                t.accumulation.setSize(width, height);
+                t.revealage.setSize(width, height);
+            }
+            const blend = (source, destination) => { for (const made of seeMaterials)
+                Object.assign(made, { blendSrc: source, blendDst: destination }); };
+            renderer.setRenderTarget(t.accumulation);
+            renderer.setClearColor(0x000000, 0);
+            renderer.clear(true, true, true);
+            camera.layers.set(LAYER.solids);
+            scene.overrideMaterial = depthMarked;
+            renderer.render(scene, camera);
+            scene.overrideMaterial = null;
+            camera.layers.set(LAYER.see);
+            seePass.value = 1;
+            blend(THREE.OneFactor, THREE.OneFactor);
+            renderer.render(scene, camera);
+            renderer.setRenderTarget(t.revealage);
+            renderer.setClearColor(0xffffff, 1);
+            renderer.clear(true, false, false);
+            seePass.value = 2;
+            blend(THREE.ZeroFactor, THREE.OneMinusSrcAlphaFactor);
+            renderer.render(scene, camera);
+            seePass.value = 0;
+            compose.uniforms.accumulation.value = t.accumulation.texture;
+            compose.uniforms.revealage.value = t.revealage.texture;
+            compose.uniforms.size.value = [width, height];
         }
         function redraw() {
             if (!frame)
@@ -528,21 +881,41 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             renderer.getSize(size);
             if (size.x !== frame.width || size.y !== frame.height)
                 renderer.setSize(frame.width, frame.height, false);
-            syncGround();
             syncBodies();
+            syncGround(seeing);
             syncOverlays();
             holeParts.forEach((part, i) => { for (const mesh of part.meshes)
                 mesh.visible = holeShown.has(i); });
             for (const line of boundary)
                 line.visible = boundaryShown;
-            for (const { source, twins } of outlineMeshes)
+            for (const { shown, twins } of outlineMeshes) {
+                const on = shown();
                 for (const twin of twins)
-                    twin.visible = source.visible;
+                    twin.visible = on;
+            }
+            // Below full ground opacity the halos are laid over the see-through ground, as the page
+            // lays them.
+            bodies.forEach(built => { if (typeof built === "object" && built.halos[1])
+                built.halos[1].renderOrder = groundAlpha < 1 ? ORDER.haloSee : ORDER.haloGlow; });
+            renderer.info.reset();
+            renderer.getDrawingBufferSize(buffer);
+            occlusionPasses(buffer.x, buffer.y);
+            if (seeing)
+                seeThroughPasses(buffer.x, buffer.y);
+            renderer.setRenderTarget(null);
+            renderer.setClearColor(0x000000, 1);
+            renderer.clear(true, true, true);
+            camera.layers.set(LAYER.first);
+            renderer.render(scene, camera);
+            if (seeing)
+                pass(compose, null);
+            camera.layers.set(LAYER.last);
             renderer.render(scene, camera);
         }
         // ------------------------------------------------------------------ picking
         const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
         raycaster.firstHitOnly = true;
+        raycaster.layers.enableAll();
         // A point in the scene's coordinates on the screen: its pixel across and down the canvas
         // and its distance in front of the eye.
         function screen(p, width, height) {
@@ -590,7 +963,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             root.updateMatrixWorld();
             root.traverseVisible(child => {
                 const key = child.userData.key, mesh = child;
-                if (!pickable(key) || !mesh.isMesh || child.renderOrder === ORDER.groundOver || (accept && !accept(key)))
+                if (!pickable(key) || !mesh.isMesh || (accept && !accept(key)))
                     return;
                 found.push(mesh);
             });
@@ -629,13 +1002,15 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             setTimeout(next, 0);
         }
         return {
-            name: "three", show, pick, setCamera, redraw, outline, prepareBounds,
+            name: "three", show, opacity, reshape, pick, setCamera, redraw, outline, prepareBounds,
             /** Loads still in flight: images, geometry and rings in files beside the page. */
             pending: () => loading,
-            /** What the last frame drew and what is on the graphics card, for measuring. */
-            stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, programs: renderer.info.programs?.length ?? 0 }),
+            /** What the last frame drew, over all its renderings, and what is on the graphics card,
+                for measuring; ``samples`` the canvas's multisampling. */
+            stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
+                programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) }),
             outlined: () => outlined,
         };
     }
-    return { create };
+    return { context, create };
 })();

@@ -1078,8 +1078,41 @@ def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):
     changed["seed"] = 8
     other = tmp_path / "other.json"
     other.write_text(json.dumps(changed), encoding="utf-8")
-    with pytest.raises(ValueError, match="not the specification"):
+    with pytest.raises(ValueError, match="not the specification") as refused:
         execute(other, run, tmp_path / "package", area="Test", declination_date="2026-10-28")
+    assert "seed: 7 in the run's specification, 8 in this one" in str(refused.value)
+
+
+def test_a_run_made_on_another_machine_is_drawn_from_the_same_files_where_they_lie_here(tmp_path):
+    """The run read its terrain at the workstation's path, which this machine does not have; a
+    specification naming the same bytes where they lie here is the run's, and is read there."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    spec, run = _synthetic_run(tmp_path)
+    terrain = tmp_path / "terrain.tif"
+    workstation = tmp_path / "workstation" / "terrain.tif"
+    recorded = {**json.loads(spec.read_text(encoding="utf-8")), "terrain": str(workstation)}
+    (run / "Operation_Native_Spec.json").write_text(json.dumps(recorded), encoding="utf-8")
+    entry = {
+        "source_keys": ["native_source"],
+        "configured_path": str(workstation),
+        "status": "consumed",
+        "sha256": sha256_file(terrain),
+        "size_bytes": terrain.stat().st_size,
+    }
+    (run.parents[2] / "run_manifest.json").write_text(
+        json.dumps({"input_snapshots": [{"phase_id": "11", "entries": [entry]}]}),
+        encoding="utf-8",
+    )
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+
+    assert scene.terrain_path == terrain
+    terrain.write_bytes(terrain.read_bytes() + b"\0")
+    with pytest.raises(ValueError, match="terrain: the run read .* holds other bytes"):
+        load_scene(spec, run, settings, tmp_path / "cache2")
 
 
 def test_a_run_without_its_soil_stations_is_drawn_without_soil(tmp_path):

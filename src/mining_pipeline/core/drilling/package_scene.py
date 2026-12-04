@@ -28,6 +28,7 @@ from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_specification
 from mining_pipeline.core.drilling.design_records import (
     design_tables,
     drawn_rows,
@@ -375,8 +376,9 @@ def load_scene(
     """Read a finished drill calculation for drawing.
 
     ``run`` is the run's scientific folder and ``spec_path`` the specification it was made with,
-    whose content must equal the run's own record of it (``Operation_Native_Spec.json``); relative
-    paths resolve beside it. The magnetics along each design are sampled here, so the
+    which must be the run's own (``run_specification``: its values, and the bytes of each file
+    it names, wherever on this machine the file now lies); its paths are read, relative ones
+    beside it. The magnetics along each design are sampled here, so the
     expectations quote each model's own cells. ``magnetics_run``, ``terrain_run`` and
     ``geology_run``, sealed runs of the area, add a structure sheet (:func:`_read_structure`).
     ``hole_values``, the table of a ``drilling.hole-value`` run of this run with its facts
@@ -390,13 +392,7 @@ def load_scene(
         raise ValueError("hole values are those of the run's own designs, not a variant's")
     S.settings, S.run, S.spec_path, S.cache = settings, Path(run), Path(spec_path), Path(cache)
     S.inputs, S.notes = [], []
-    S.spec = json.loads((S.run / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
-    given = json.loads(S.spec_path.read_text(encoding="utf-8"))
-    if given != S.spec:
-        raise ValueError(
-            f"{S.spec_path} is not the specification run {S.run} was made with "
-            "(Operation_Native_Spec.json)"
-        )
+    S.spec = run_specification(S.spec_path, S.run)
     S.stem = re.sub(r"[^A-Za-z0-9-]+", "_", settings.area).strip("_")
     S.epsg = int(S.spec.get("epsg", 0))
     if not S.epsg:
@@ -419,8 +415,8 @@ def load_scene(
         ("hole specification", S.spec_path, True),
         ("drill calculation run", S.run, False),
         (
-            "run settings as read (Operation_Native_Spec.json)",
-            S.run / "Operation_Native_Spec.json",
+            f"run settings as read ({NATIVE_SPEC})",
+            S.run / NATIVE_SPEC,
             True,
         ),
         ("terrain", S.terrain_path, True),
