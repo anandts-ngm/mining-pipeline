@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     ip_package_outputs,
     magnetics_package_layers,
@@ -948,8 +949,8 @@ def ip(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[Row]:
         text += f" {line.length_m:,.0f} m"
         if line.support.get("instrument"):
             text += f"; receiver {line.support['instrument']}"
-        if line.support.get("acquired_local"):
-            text += f", recorded {line.support['acquired_local']}"
+        if dated := file_time(line.support.get("acquired_local") or ""):
+            text += f", receiver file dated {dated}"
         rows.append(fact(SAMPLING, text + ".", source))
         quality = [words.reading_words(qc)] if qc else []
         labels = [item.get("label") for item in meta.get("chargeability_definition") or []]

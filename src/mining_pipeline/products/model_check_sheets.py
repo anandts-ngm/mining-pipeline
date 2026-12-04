@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.datasets.values import finite_float, natural_key
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
 from mining_pipeline.products.drill_database_package import (
     level_colours,
@@ -105,7 +105,9 @@ def write_package(
         for start in range(0, max(len(rows), 1), SUMMARY_ROWS)
     ]
     samples = tables["samples"]
-    for collar in collars.to_dict("records"):
+    # The holes' pages in area and number order, not the register's.
+    ordered = sorted(collars.to_dict("records"), key=lambda row: natural_key(str(row["hole_id"])))
+    for collar in ordered:
         hole = str(collar["hole_id"])
         if samples.empty or not (samples.hole_id == hole).any():
             continue
@@ -658,6 +660,10 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
     lithology.set_ylim(length, 0.0)
     names = lithology_names(rows)
     legend = lithology_column(lithology, rows, names, length) if len(rows) else []
+    if not len(rows):
+        _not_logged(lithology, length)
+        lithology.set_xticks([])
+        lithology.set_title("Logged lithology", fontsize=7)
     lithology.set_ylabel("down-hole depth (m)", fontsize=7)
     lithology.tick_params(labelsize=6)
     colours = level_colours(log_top)
@@ -665,8 +671,7 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
         strip = figure.add_subplot(grid[0, 1 + 2 * k], sharey=lithology)
         written = logged[logged.feature.isin(comparison.features)]
         if written.empty:
-            strip.fill_between([0, 1], 0.0, length, facecolor="none", edgecolor="#bbbbbb",
-                               hatch="////", lw=0)  # fmt: skip
+            _not_logged(strip, length)
         for start, end, level in zip(written.from_m, written.to_m, written.intensity, strict=True):
             strip.fill_between([0, 1], start, end, color=colours.get(int(level), "#eeeeee"), lw=0)
         strip.set_xticks([])
@@ -679,9 +684,36 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
         for verdict, colour in VERDICT_COLOURS.items()
     ]
     legend += [Patch(fc="none", ec="#bbbbbb", hatch="////", label="not logged in this hole")]
-    figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=5,
-                  fontsize=6, frameon=False)  # fmt: skip
+    map_sheets.key_under(figure, legend, grid, x=0.07)
     return figure
+
+
+def _not_logged(axes, length: float) -> None:
+    """A column of a hole the log does not write, hatched over its whole length."""
+
+    axes.fill_between([0, 1], 0.0, length, facecolor="none", edgecolor="#bbbbbb", hatch="////",
+                      lw=0)  # fmt: skip
+
+
+def composite_steps(rows: pd.DataFrame, *, gap_m: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
+    """A hole's composites (``from_m``, ``to_m``, ``value_ppm``) as a stepped trace down the
+    hole: each value over its own interval, broken where the next interval starts more than
+    ``gap_m`` below the end of the last, so no line is drawn across depths nothing measured.
+    Returns the values and depths, NaN at each break."""
+
+    rows = rows.sort_values("from_m")
+    values: list[float] = []
+    depths: list[float] = []
+    end = None
+    for start, stop, value in zip(rows.from_m.astype(float), rows.to_m.astype(float),
+                                  rows.value_ppm.astype(float), strict=True):  # fmt: skip
+        if end is not None and start - end > gap_m:
+            values.append(np.nan)
+            depths.append(np.nan)
+        values += [value, value]
+        depths += [start, stop]
+        end = stop
+    return np.asarray(values, float), np.asarray(depths, float)
 
 
 def _model_panel(axes, comparison, samples, crossings, composites, settings) -> None:
@@ -720,9 +752,8 @@ def _model_panel(axes, comparison, samples, crossings, composites, settings) -> 
         if rows.empty:
             continue
         twin = axes.twiny()
-        middle = (rows.from_m.to_numpy(float) + rows.to_m.to_numpy(float)) / 2
-        values = rows.value_ppm.to_numpy(float)
-        twin.plot(values, middle, color=ELEMENT_COLOUR, lw=0.6, alpha=0.9)
+        values, depths = composite_steps(rows)
+        twin.plot(values, depths, color=ELEMENT_COLOUR, lw=0.6, alpha=0.9)
         _log_axis(twin.xaxis, values)
         twin.tick_params(axis="x", labelsize=5, labelrotation=90, colors=ELEMENT_COLOUR)
         twin.set_xlabel(f"core pXRF {element} (ppm)", fontsize=5.5, color=ELEMENT_COLOUR)
@@ -738,4 +769,5 @@ def _log_axis(axis, values: np.ndarray) -> None:
     low, high = float(positive.min()), float(positive.max())
     if high <= low:
         low, high = low / 2, high * 2
-    map_sheets.plain_log_ticks(axis, low, high)
+    # The labels are turned upright at 5 points (``_model_panel``).
+    map_sheets.plain_log_ticks(axis, low, high, size=5.0)

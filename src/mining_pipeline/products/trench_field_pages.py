@@ -40,6 +40,7 @@ from mining_pipeline.products.drill_package_plan import (
 )
 from mining_pipeline.products.drill_package_sections import A4L, HALO, PackageDrawing
 from mining_pipeline.products.drill_package_structure import LINE_STYLES
+from mining_pipeline.products.hole_value import NO_CHOICE_CHANGED
 
 __all__ = [
     "FieldContext",
@@ -80,6 +81,14 @@ def _number(value) -> float:
     except TypeError, ValueError:
         return math.nan
     return number if math.isfinite(number) else math.nan
+
+
+def _given(words: str, value) -> str:
+    """``words`` with ``value`` set in its one field, or nothing where the run recorded no
+    number, so a missing value drops its clause rather than printing ``nan``."""
+
+    number = _number(value)
+    return words.format(number) if math.isfinite(number) else ""
 
 
 def _count(value) -> int:
@@ -169,6 +178,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
                 "Worth: what its samples would tell about the body is worth "
                 + (
                     f"{usd(high)} at both the low and the high deposit density"
+                    + (f" ({NO_CHOICE_CHANGED})" if usd(high) == usd(0.0) else "")
                     if usd(high) == usd(low)
                     else f"{usd(high)} at the high deposit density and {usd(low)} at the low"
                 )
@@ -222,6 +232,7 @@ def facts_line(t: dict) -> str:
     """Where a trench runs and how it is dug, in one line."""
 
     row = t["row"]
+    volume = _number(row.get("volume_m3"))
     return (
         f"{float(row['length_m']):.0f} m at azimuth {t['azimuth_grid']:.0f} grid "
         f"({t['azimuth_true']:.1f} true, {t['azimuth_magnetic']:.1f} magnetic) from E "
@@ -232,8 +243,8 @@ def facts_line(t: dict) -> str:
             if isinstance(row.get("slope_handling"), str)
             else ""
         )
-        + f"{_number(row.get('volume_m3')):,.0f} m3; {_count(row.get('samples'))} "
-        "channel samples."
+        + (f"{volume:,.0f} m3; " if math.isfinite(volume) else "")
+        + f"{_count(row.get('samples'))} channel samples."
     )
 
 
@@ -527,22 +538,35 @@ def sheet_lines(
     out = [
         "SETTING OUT AND DIGGING",
         *wrap.wrap(
-            f"  {t['name']}: {float(row['length_m']):.1f} m long (along the ground "
-            f"{_number(row.get('ground_length_m')):.0f} m) at azimuth {t['azimuth_grid']:.1f} "
-            f"grid, {t['azimuth_true']:.1f} true, {t['azimuth_magnetic']:.1f} magnetic "
-            f"(declination of {S.settings.declination_date.isoformat()})."
+            f"  {t['name']}: {float(row['length_m']):.1f} m long"
+            + _given(" (along the ground {:.0f} m)", row.get("ground_length_m"))
+            + f" at azimuth {t['azimuth_grid']:.1f} grid, {t['azimuth_true']:.1f} true, "
+            f"{t['azimuth_magnetic']:.1f} magnetic (declination of "
+            f"{S.settings.declination_date.isoformat()})."
         ),
         *wrap.wrap(
-            f"  Depth {reach:g} m (the trench's reach), {_number(settings.get('width_m')):g} m "
-            f"wide at its floor, walls sloped {_number(settings.get('wall_slope_h_per_v')):g} to "
-            f"1 below 1.52 m; pits {_number(settings.get('pit_width_m')):g} m square and "
-            f"{_number(settings.get('pit_depth_m')):g} m deep. Volume "
-            f"{_number(row.get('volume_m3')):,.0f} m3."
+            "  "
+            + "; ".join(
+                part
+                for part in (
+                    _given("Depth {:g} m (the trench's reach)", reach)
+                    + _given(", {:g} m wide at its floor", settings.get("width_m"))
+                    + _given(
+                        ", walls sloped {:g} to 1 below 1.52 m", settings.get("wall_slope_h_per_v")
+                    ),  # fmt: skip
+                    _given("pits {:g} m square", settings.get("pit_width_m"))
+                    + _given(" and {:g} m deep", settings.get("pit_depth_m")),
+                )
+                if part
+            )
+            + _given(". Volume {:,.0f} m3", row.get("volume_m3"))
+            + "."
         ),
         *wrap.wrap(
             f"  Dug: {dug}"
             + (f"; pits at {', '.join(f'{at:.1f}' for at in log.pits)} m" if log.pits else "")
-            + f". Steepest ground {_number(row.get('slope_max_deg')):.0f} degrees."
+            + _given(". Steepest ground {:.0f} degrees", row.get("slope_max_deg"))
+            + "."
         ),
         *wrap.wrap(f"  Access: {_access_words(row)}."),
         *wrap.wrap(f"  Cost: {_cost_words(row)}"),

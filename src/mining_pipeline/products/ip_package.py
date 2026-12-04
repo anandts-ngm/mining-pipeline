@@ -34,6 +34,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -52,6 +53,7 @@ from mining_pipeline.products.ip_package_outputs import (
     declared_notes,
     fit_short,
     fit_words,
+    line_title,
     reading_words,
     reason_count,
     repeat_notes,
@@ -86,6 +88,7 @@ FOLDER = "package"
 OTHER_LINES = "#2b2b2b"
 FAINT_LINE = "#8c8c8c"
 _MAP = (0.05, 0.10, 0.60, 0.78)
+CHARGEABLE_WORDS = "the run's chargeable threshold"
 
 
 class DetailArea(sheet_package.AreaOutline):
@@ -422,17 +425,17 @@ def _draw_section(
     if unmodelled is not None:
         drawn.append(hatch_unmodelled(axes, s.x, s.z, unmodelled))
     threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
-    if math.isfinite(threshold):
+    marks = _threshold_marks(s) if name == "chargeability" else ThresholdMarks()
+    if marks.contour:
         # Below the DOI line the model is the reference model's, so the threshold is not
         # contoured there.
         values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
-        if values.count() > 10 and values.min() < threshold < values.max():
-            drawn.append(
-                axes.contour(
-                    s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
-                    linestyles=[CONTOUR_DASHES], zorder=4,
-                )
-            )  # fmt: skip
+        drawn.append(
+            axes.contour(
+                s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
+                linestyles=[CONTOUR_DASHES], zorder=4,
+            )
+        )  # fmt: skip
     clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
     base = (getattr(s, "base", None) or {}).get(name)
@@ -460,9 +463,58 @@ def _draw_section(
             title=scale.unit, size=size - 0.5,
         )  # fmt: skip
         decade_ticks(ramp, scale)
-        if scale.minimum < threshold < scale.maximum:
+        if marks.mark:
             ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
     return axes
+
+
+@dataclass(frozen=True)
+class ThresholdMarks:
+    """How a chargeability map or section shows its run's chargeable threshold: as a dashed
+    ``contour`` where its values above the DOI line cross it, as a dashed ``mark`` on the colour
+    bar where it lies inside the stretch; ``above`` where it lies above every value drawn."""
+
+    contour: bool = False
+    mark: bool = False
+    above: bool = False
+
+
+def _marks(threshold: float, values, scale: color_ramps.ColorScale) -> ThresholdMarks:
+    """How ``values`` (masked where not drawn above the DOI) on ``scale`` show ``threshold``."""
+
+    if not math.isfinite(threshold):
+        return ThresholdMarks()
+    contour = bool(values.count() > 10 and values.min() < threshold < values.max())
+    above = bool(values.count() and threshold >= values.max())
+    return ThresholdMarks(contour, scale.minimum < threshold < scale.maximum, above)
+
+
+def _threshold_marks(s: Section) -> ThresholdMarks:
+    """How the chargeability of section ``s`` shows the threshold of its line's run, so its
+    notes name only the marks drawn."""
+
+    beyond = s.z[:, None] < np.asarray(s.doi["chargeability"], float)[None, :]
+    values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields["chargeability"]))
+    return _marks(s.line.chargeable_mv_v, values, s.scales["chargeability"])
+
+
+def threshold_words(
+    threshold: float, marks: ThresholdMarks, what: str, *, values: str = "every value drawn"
+) -> str:
+    """The chargeable threshold as the notes name it: the marks drawn for it, or why none is
+    (it lies beyond the ``values`` drawn)."""
+
+    if not math.isfinite(threshold):
+        return f"{what} is not recorded, so no contour or mark shows it"
+    level = f"{threshold:.1f} mV/V"
+    if marks.contour and marks.mark:
+        return f"dashed contour and dashed mark on the colour bar: {level}, {what}"
+    if marks.contour:
+        return f"dashed contour: {level}, {what}, beyond the colour stretch"
+    if marks.mark:
+        return f"dashed mark on the colour bar: {level}, {what}; no drawn value crosses it"
+    side = "above" if marks.above else "below"
+    return f"{what}, {level}, lies {side} {values}, so no contour or mark shows it"
 
 
 def _line_sheet(c: _Context, line):
@@ -471,7 +523,7 @@ def _line_sheet(c: _Context, line):
     area = c.area_of(line.line_id)
     map_sheets.titles(
         figure, c.project,
-        f"Line {line.line_id}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
+        f"{line_title(line.line_id)}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
     )  # fmt: skip
     placed = _fit(((0.06, 0.85, 0.66, 0.33), (0.06, 0.45, 0.66, 0.33)), (full, full))
     scale = _scale_words(placed)
@@ -482,13 +534,13 @@ def _line_sheet(c: _Context, line):
             figure, rect, s, name, limits=limits,
             title=f"{label}, {line.line_id}", size=7.0, true_scale=scale,
         )  # fmt: skip
-    _locator(figure, c, (0.80, 0.63, 0.17, 0.25), line.line_id)
-    notes = _line_notes(c, line, full, scale)
-    map_sheets.wrapped(figure, notes, x=0.80, y=0.60, width=43, bottom=0.06, size=6.6)
+    _locator(figure, c, (0.80, 0.68, 0.17, 0.20), line.line_id)
+    notes = _line_notes(c, line, full)
+    map_sheets.wrapped(figure, notes, x=0.80, y=0.65, width=43, bottom=0.06, size=6.6)
     return figure
 
 
-def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
+def _line_notes(c: _Context, line, s: Section) -> list[str]:
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
     doi = meta.get("depth_of_investigation", {})
@@ -496,14 +548,15 @@ def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
     charge, rho = s.scales["chargeability"], s.scales["resistivity"]
     # The line support names the receiver and the recording time; the section metadata keeps the
     # receiver file's raw header, which for some files is a creation note rather than a name.
-    instrument, acquired = support.get("instrument") or "", support.get("acquired_local") or ""
+    instrument = support.get("instrument") or ""
+    acquired = file_time(support.get("acquired_local") or "")
     notes = [
         f"Run {line.run_id}.",
         f"{line.length_m:,.0f} m along {len(line.stations)} stations; {meta.get('electrodes')} "
         f"electrodes at {meta.get('electrode_spacing_m', 0):g} m, {meta.get('array', '')} array, "
         f"separations to {meta.get('max_separation_m', 0):g} m"
         + (f"; {instrument}" if instrument else "")
-        + (f"; recorded {acquired}" if acquired else "")
+        + (f"; receiver file dated {acquired}" if acquired else "")
         + ".",
         reading_words(qc),
         f"DC fit: {fit_words(meta.get('dc', {}))}. IP fit: {fit_words(meta.get('ip', {}))}.",
@@ -514,8 +567,9 @@ def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
         f"median over {DOI_MEDIAN_STATIONS} stations.",
         f"Chargeability: {_palette('chargeability')}, linear {_value(charge.minimum)}-"
         f"{_value(charge.maximum)} mV/V, the 2nd-98th percentiles of the line's cells "
-        f"{_stretch_words(s, 'chargeability', 'IP')}; dashed contour and dashed mark on the "
-        f"colour bar: {line.chargeable_mv_v:.1f} mV/V, the run's chargeable threshold.",
+        f"{_stretch_words(s, 'chargeability', 'IP')}; "
+        + threshold_words(line.chargeable_mv_v, _threshold_marks(s), CHARGEABLE_WORDS)
+        + ".",
         f"Resistivity: {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
         f"{_value(rho.maximum)} ohm m, the 2nd-98th percentiles of the line's cells "
         f"{_stretch_words(s, 'resistivity', 'DC')}.",
@@ -525,10 +579,12 @@ def _line_notes(c: _Context, line, s: Section, scale: str) -> list[str]:
             f"{s.held_cells} cells at a resistivity bound of the inversion are drawn at their "
             "values and left out of the colour stretch."
         )
+    # The scale is printed under each panel; said again here it pushed the last notes off
+    # the column of a line with many readings set aside.
     notes += [
-        f"{scale[:1].upper()}{scale[1:]}: the panels span the line's electrode spread at the "
-        "scale at which it fills their width, narrower where its depth needs more height than "
-        f"they have; drawn at least to {DEPTH_MARGIN:.0%} of the section's elevation range below "
+        "Panels: the line's electrode spread at the scale at which it fills their width, "
+        "narrower where its depth needs more height than they have; drawn at least to "
+        f"{DEPTH_MARGIN:.0%} of the section's elevation range below "
         "its deepest DOI and as deep as the panel then holds, in full colour; below the DOI line "
         "the model is the inversion's reference model rather than the readings'. "
         f"{FLUSH_WORDS}. Ground: the model's surface "
@@ -563,7 +619,7 @@ def _volume_line_sheet(c: _Context, line, volume):
     area = c.area_of(line.line_id)
     map_sheets.titles(
         figure, c.project,
-        f"Line {line.line_id}{f' ({area})' if area else ''}: 2.5-D model and joint 3-D model",
+        f"{line_title(line.line_id)}{f' ({area})' if area else ''}: 2.5-D model and joint 3-D model",
     )  # fmt: skip
     alone = line.line_id in volume.resistivity_only
     panels = (
@@ -609,12 +665,11 @@ def _volume_line_sheet(c: _Context, line, volume):
         "the cells from the ground down whose DOI index (IP for chargeability, DC for resistivity) "
         f"is at most {volume.doi_threshold:g} at each electrode, running median over "
         f"{DOI_MEDIAN_STATIONS} stations. "
-        + (
-            f"Dashed contour: the 2.5-D run's chargeable threshold, {line.chargeable_mv_v:.1f} mV/V."
-            if alone
-            else f"Dashed contour: each run's chargeable threshold, {line.chargeable_mv_v:.1f} "
-            f"mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D)."
-        ),
+        + " ".join(
+            f"{kind}: {threshold_words(section.line.chargeable_mv_v, _threshold_marks(section), CHARGEABLE_WORDS)}."
+            for section, kind in ((s, "2.5-D"), (v, "Joint 3-D"))
+            if not (alone and section is v)
+        ),  # fmt: skip
         f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}"
         + (" (this chargeability fit)" if volume.fits > 1 else "")
         + ". "
@@ -731,6 +786,7 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
     traces = [line.trace for line in held]
     west, south, east, north = _bounds(traces or list(c.boundary))
     around = sheet_package.padded((west, east, south, north), 0.12)
+    marks = ThresholdMarks()
     for rect, name, label in (
         ((0.04, 0.17, 0.38, 0.68), "chargeability", "Chargeability"),
         ((0.55, 0.17, 0.38, 0.68), "resistivity", "Resistivity"),
@@ -747,9 +803,9 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         xs = np.linspace(extent[0], extent[1], values.shape[1])
         _draw_doi_edge(axes, xs, ys, values, index, volume.doi_threshold)
         threshold = volume.chargeable_mv_v
-        if name == "chargeability" and math.isfinite(threshold):
-            finite = values[np.isfinite(values)]
-            if finite.size > 10 and finite.min() < threshold < finite.max():
+        if name == "chargeability":
+            marks = _marks(threshold, np.ma.masked_invalid(values), scale)
+            if marks.contour:
                 axes.contour(
                     xs, ys, np.ma.masked_invalid(values), levels=[threshold], colors="black",
                     linewidths=0.6, linestyles=[CONTOUR_DASHES], zorder=3,
@@ -770,7 +826,7 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
             title=scale.unit, size=6.2,
         )  # fmt: skip
         decade_ticks(ramp, scale)
-        if name == "chargeability" and scale.minimum < threshold < scale.maximum:
+        if name == "chargeability" and marks.mark:
             ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
     map_sheets.north_arrow(figure, x=0.95, y=0.10, height=0.06)
     charge = c.volume_scales[(volume.key, "chargeability")]
@@ -800,8 +856,12 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         f"of the inversion (those are drawn at their values): chargeability "
         f"{_palette('chargeability')}, linear {_value(charge.minimum)}-{_value(charge.maximum)} "
         f"mV/V; resistivity {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
-        f"{_value(rho.maximum)} ohm m. Dashed contour: the run's chargeable threshold, "
-        f"{volume.chargeable_mv_v:.1f} mV/V.",
+        f"{_value(rho.maximum)} ohm m.",
+        "Chargeability: "
+        + threshold_words(
+            volume.chargeable_mv_v, marks, CHARGEABLE_WORDS, values=f"every value at {depth:g} m"
+        )
+        + ".",
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=0.12, width=200, bottom=0.04, size=6.4)
     return figure

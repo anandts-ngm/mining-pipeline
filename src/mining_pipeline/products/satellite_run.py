@@ -221,8 +221,7 @@ def _scene(row: dict[str, Any], declared: dict[str, Any], products: list[Product
 
     spectral = products[0].spectral if products else None
     acquired = declared.get("acquisition_time") or (spectral.acquisition_time if spectral else None)
-    if not acquired and scene_date(str(row["id"])) != str(row["id"]):
-        acquired = scene_date(str(row["id"]))
+    acquired = acquired or scene_date(str(row["id"]))
     return Scene(
         id=str(row["id"]),
         sensor=str(row.get("sensor") or (products[0].sensor if products else "")),

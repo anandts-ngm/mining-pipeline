@@ -361,19 +361,22 @@ def _input_words(role: str) -> str:
 
 
 def _shown(path: str) -> str:
-    """A file outside the archive, written so that no one's own folder names appear: inside a
-    checkout of the repository (the one running, another, or one of its worktrees) from the
-    checkout's root as ``mining-pipeline/``; inside a home folder from ``~/``; elsewhere from
-    its drive's root."""
+    """A file outside the archive, written so that no folder of the machine that ran it
+    appears: inside a checkout of the repository (the one running, another, one of its
+    worktrees, or the checkout of another machine, named ``mining-pipeline``) from the
+    checkout's root as ``mining-pipeline/``; elsewhere (the work folders, a home folder) by its
+    name alone, which with its SHA-256 identifies it. A work folder's path is of no use to a
+    reader, who cannot open it, and names the machines the pipeline runs on."""
 
     resolved = Path(path).resolve()
     for parent in resolved.parents:
         if (parent / "src" / "mining_pipeline").is_dir() and (parent / "pyproject.toml").is_file():
             return f"mining-pipeline/{resolved.relative_to(parent).as_posix()}"
-    try:
-        return f"~/{resolved.relative_to(Path.home().resolve()).as_posix()}"
-    except ValueError:
-        return resolved.relative_to(resolved.anchor).as_posix()
+    parts = resolved.parts
+    if "mining-pipeline" in parts[:-1]:
+        index = len(parts) - 1 - parts[::-1].index("mining-pipeline")
+        return "/".join(parts[index:])
+    return resolved.name
 
 
 def _archive_folder(archive_path: str) -> str:
@@ -430,14 +433,20 @@ def _sources_sheet(project, rows, sources_name, index, total):
         "Other files",
         "Archive folders read",
     )
+    from mining_pipeline.products import package_frame
+
     y = SOURCE_TOP
     if rows:
+        # A run's id is what names it in the run store, so its column takes the longest id
+        # whole; the archive folders, a summary of the Sources CSV, take what is left.
+        longest = max(package_frame.text_width_in(row[0], SOURCE_SIZE) for row in rows)
+        run = min(0.4, max(0.22, longest / map_sheets.SHEET_SIZE_IN[0] + 0.012))
         y = map_sheets.table(
             figure,
             [header, *rows],
             x=0.05,
             y=y,
-            widths=(0.22, 0.17, 0.06, 0.06, 0.04, 0.05, 0.31),
+            widths=(run, 0.17, 0.06, 0.06, 0.04, 0.05, 0.53 - run),
             size=SOURCE_SIZE,
         )
     notes = [
