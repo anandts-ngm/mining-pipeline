@@ -6,8 +6,8 @@ type VendorThreeNames =
     | "AdditiveBlending" | "BufferAttribute" | "BufferGeometry" | "CustomBlending" | "DataTexture" | "DepthStencilFormat"
     | "DepthTexture" | "DirectionalLight" | "DoubleSide" | "EqualStencilFunc" | "FrontSide" | "Group" | "HalfFloatType"
     | "HemisphereLight" | "Line" | "LineSegments" | "LinearFilter" | "LinearMipmapLinearFilter"
-    | "LinearSRGBColorSpace" | "Matrix4" | "Mesh" | "MeshLambertMaterial" | "NearestFilter" | "NotEqualStencilFunc"
-    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "RawShaderMaterial" | "Raycaster"
+    | "LinearSRGBColorSpace" | "Matrix4" | "Mesh" | "MeshLambertMaterial" | "NearestFilter" | "NoBlending" | "NotEqualStencilFunc"
+    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "RGFormat" | "RawShaderMaterial" | "Raycaster"
     | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "Texture" | "UnsignedInt248Type" | "Vector2"
     | "WebGLRenderTarget" | "WebGLRenderer" | "ZeroFactor";
 type VendorBvhNames = "acceleratedRaycast" | "computeBoundsTree" | "disposeBoundsTree";

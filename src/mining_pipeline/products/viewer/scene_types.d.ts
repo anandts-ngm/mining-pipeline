@@ -1264,29 +1264,44 @@ type SceneCameraFrame = {
 
 /** How the page talks to the engine that draws it (scene_engine.ts): which layers are shown, what
     lies under a point, the camera, and drawing a frame. A layer's key is its details' key, or
-    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
+    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries), ``shade``
+    (the ground shaded by the light, image and all, in place of its relief alone),
     ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``edges:<i>`` (a
     solid's feature outlines), ``textured:<i>`` (a section, a layer of sample markers or a
-    trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown) and
-    ``crossing:<i>`` (a hole's stretch inside a deposit body). */
+    trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown),
+    ``crossing:<i>`` (a hole's stretch inside a deposit body), ``geology:<i>`` (a geological
+    surface), ``grid`` (the ground grid and its RL post), ``floor`` (the floor and the box's
+    upright edges), ``arrows`` (the MVI directions) and ``dropper:<i>`` (a part's depth-to-top
+    dropper). */
 type SceneEngineApi = {
     readonly name: "webgl" | "three";
     show(key: string, on: boolean): void;
     /** The surface a layer draws changed at the page (a shell's small pieces left out or put
         back): the engine reads it again. */
     reshape(key: string): void;
-    /** A body drawn see-through at ``alpha`` below 1 (the shells' opacity, isolation's ghosts),
-        or the ground laid over what lies beneath it at ``alpha``; 1 draws it solid. */
+    /** A body or a geological surface drawn see-through at ``alpha`` below 1 (the shells'
+        opacity, isolation's ghosts), or the ground laid over what lies beneath it at ``alpha``; 1
+        draws it solid. */
     opacity(key: string, alpha: number): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
-    /** Where a layer's geometry is (``body:<i>``, ``textured:<i>``): a layer whose load failed is
-        loaded again when it is next shown after being switched off. */
+    /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``, ``ground:<i>``): a
+        layer whose load failed is loaded again when it is next shown after being switched off. */
     state(key: string): GeometryState;
+    /** The slice (SceneTools: a vertical slab, or everything above an elevation cut away), which
+        nothing beyond is drawn or picked through. */
+    clip(clip: Clip): void;
+    /** The measured line between its two points (scene-relative, in true metres), drawn through
+        whatever lies in front of it; null for none. */
+    measure(points: Vec3[] | null): void;
 };
+
+/** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
+    the scene's coordinates), and their colour and opacity. */
+type SceneLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 
 /** What the page gives the three.js engine (scene_three.ts): the scene, and the page's own
     readers of its encodings, its ground and how it styles each layer, so both engines draw from
@@ -1308,6 +1323,14 @@ type ThreeEngineOptions = {
         and its nodes (east, north and RL, row by row from the south) with their normals, read
         when the ground is first drawn; null without terrain. */
     ground: {nx: number; ny: number; supported: Uint8Array; nodes: () => {positions: Float64Array; normals: Float32Array}} | null;
+    /** The ground's RL without terrain (the page's surface_elevation_m): a ground image then lies
+        flat over its extent there, and with no image chosen no ground is drawn. */
+    flat: number;
+    /** The surfaces the ground draws from their values, with their contours (SceneValueDrape.create). */
+    valueDrape: ReturnType<typeof SceneValueDrape.create>;
+    /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
+        upright edges, the MVI arrows, and the depth-to-top droppers, one pair of points each. */
+    lines: {grid: SceneLines | null; floor: SceneLines | null; arrows: SceneLines | null; droppers: SceneLines | null};
     /** The ground's colour where it carries no image, its share of light on a slope turned
         away, and its sun (the page's GROUND_RELIEF, GROUND_SHADOW and GROUND_SUN). */
     relief: {colour: number[]; shadow: number; sun: Vec3};

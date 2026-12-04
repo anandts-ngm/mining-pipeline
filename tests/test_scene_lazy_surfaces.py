@@ -103,7 +103,7 @@ const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null,ownGL=true,ownWebGL=make=>mak
 let contextLost=false,textureGeneration=0,groundOpacity=.6;function draw(){}
 // The portfolio's surfaces are pictures, which the page draws as images; a surface drawn from its
 // values has its own tests (test_scene_value_drape).
-const valueDrape={drawn:()=>false,release:()=>{}};
+const valueDrape={drawn:()=>false,release:()=>{}},valueDrapeGL={release:()=>{}};
 """
     checks = r"""
 const original=JSON.stringify(S.surfaces);
