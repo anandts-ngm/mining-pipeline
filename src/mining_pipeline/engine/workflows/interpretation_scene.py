@@ -868,7 +868,7 @@ def _magnetics(
     and the view's (``licence_scene.model_shells``)."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products import licence_scene, scene_magnetic_drapes
 
     shells: list[dict] = []
     drapes: list[dict] = []
@@ -878,7 +878,7 @@ def _magnetics(
     levels_si = sorted({level.level_si for level in spec.magnetic_shells})
     for run in runs:
         run_id = _run_id(run)
-        drapes += licence_scene.magnetic_field_drapes(
+        drapes += scene_magnetic_drapes.magnetic_field_drapes(
             Path(run), run_id, grids, areas, outlines=outlines
         )
         written = bodies.load_bodies(Path(run) / "inversion")
