@@ -428,16 +428,20 @@ const SceneInspection = (() => {
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
     // What a deposit body's fill says (color_ramps.BODY_FILL_COLOURS), in the legend's order.
     const FILL_NAMES: Record<string, string> = {chargeability: "Chargeability", magnetic: "Magnetic susceptibility or magnetisation", resistivity: "Resistivity or conductivity"};
-    // How a deposit body is drawn. A page written before 4 December 2026 records no fill, and
-    // fills its bodies in their leading deposit models' colours.
+    // The bands of evidence a deposit body glows in (scene_page.GLOW); in the others it is drawn
+    // see-through.
+    const GLOWING_BANDS: Record<string, boolean> = {positive: true, strong: true, "very strong": true};
+    // How a deposit body is drawn: solid where it glows and see-through where it does not, and
+    // in what colour. A page written before 4 December 2026 records no fill, and fills its
+    // bodies in their leading deposit models' colours.
     function depositDrawn(d: SceneDeposit): string {
-        if (!d.fill) return say(barrenFirst(d)
-            ? "Solid, in its leading deposit model's colour, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same."
-            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.");
-        const what = say(FILL_NAMES[d.fill] ?? d.fill);
-        return barrenFirst(d)
-            ? format("Solid, filled in the colour of what was measured, {0}, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.", what)
-            : format("Solid, filled in the colour of what was measured, {0}; the dot on its label is its leading deposit model's colour, which Colour bodies by deposit model, under Display, fills it in instead.", what);
+        const glows = !!GLOWING_BANDS[d.glow ?? d.evidence ?? ""];
+        const how = say(glows ? "Solid, as every body that glows is." : "See-through, as every body that does not glow is, so what lies inside it shows.");
+        const colour = d.fill
+            ? format("Filled in the colour of what was measured, {0}; the dot on its label is its leading deposit model's colour, which Colour bodies by deposit model, under Display, fills it in instead.", say(FILL_NAMES[d.fill] ?? d.fill))
+            : say("In its leading deposit model's colour.");
+        const barren = barrenFirst(d) ? [say("Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.")] : [];
+        return [how, colour, ...barren].join(" ");
     }
     // A body a deposit-hypotheses run ranked: its essentials, then how it is drawn and why, how
     // the run ranks the deposit models for it, its size and depth in full, and the model and

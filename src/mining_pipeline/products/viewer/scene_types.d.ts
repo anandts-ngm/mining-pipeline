@@ -229,8 +229,8 @@ type SceneDeposit = {
         its run ranks first (deposit_bands.glow_band), which sets its white glow; a page written
         before 30 November 2026 has none, and glows by ``evidence``. */
     glow?: 'weak' | 'positive' | 'strong' | 'very strong';
-    /** Its run ranks barren ground above every deposit model: drawn solid as every body is, its
-        label saying so. */
+    /** Its run ranks barren ground above every deposit model: drawn as every other body is,
+        solid where it glows and see-through where it does not, its label saying so. */
     barren_first?: boolean;
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;

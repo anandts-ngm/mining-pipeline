@@ -94,7 +94,7 @@ OPENING_RULE = (
 #: reader asks for it; glowing white by the band of that model's Bayes factor alone
 #: (``deposit_bands.glow_band``), so the glow says how strong the evidence is.
 GLOW_RULE = (
-    "Each deposit-hypothesis body is drawn solid in the colour of the quantity it was found in: "
+    "Each deposit-hypothesis body is drawn in the colour of the quantity it was found in: "
     "a chargeable body yellow, a magnetic body red (a body of a resistivity model would be "
     "green), so its colour says what was measured, as a shell's does. Its leading deposit model, "
     "the model its run ranks highest other than barren ground, is named on its label after a dot "
@@ -102,9 +102,10 @@ GLOW_RULE = (
     "their models' colours instead. It glows white as strongly as that model's Bayes factor "
     "against barren ground: no glow below 3, a faint glow from 3 to 20 (positive evidence on the "
     "scale of Kass and Raftery, 1995), a bright glow from 20 to 150 (strong) and the brightest "
-    "above 150 (very strong). A body the run ranks barren ground first for (barren ground likelier "
-    "than every deposit model) is drawn solid like the rest and glows by the same rule; its label "
-    "says barren ground is first."
+    "above 150 (very strong). A body that glows is drawn solid, and one that does not "
+    "see-through, so what lies inside it shows. A body the run ranks barren ground first for "
+    "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
+    "same rule; its label says barren ground is first."
 )
 #: How a shown body and the shells it came from are drawn (the owner's decision of 3 December
 #: 2026). A body is the body inventory's base body of its model, at the model's 90th percentile or
@@ -137,7 +138,8 @@ DEPOSIT_NOTE = (
     "words barren ground first and barren ground's weight. In each area the bodies are ranked "
     "by their leading deposit model's Bayes factor against barren ground, highest first, equal "
     "factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
-    "Every body is shown when the page opens, solid. Its colour says what was measured: each is "
+    "Every body is shown when the page opens, solid if it glows and see-through if it does not, "
+    "so what lies inside it shows. Its colour says what was measured: each is "
     "filled in the colour of the quantity of the model it was found in, chargeability yellow and "
     "magnetic susceptibility or magnetisation red (resistivity or conductivity green), one colour "
     "for each quantity and not by value. Its deposit type is the dot on its label, in its leading "
@@ -147,7 +149,7 @@ DEPOSIT_NOTE = (
     "by that model's Bayes factor against barren ground: no glow below 3, a faint glow from 3 to "
     "20 (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from 20 to 150 "
     "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
-    "for, barren ground likelier than every deposit model, is drawn solid like the rest and glows "
+    "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
     "by the same rule; its label says barren ground is first. Every body is labelled; where the "
     "labels crowd, the label of a body whose run ranks barren ground first and that does not glow "
     "gives way to the others, and the card the pointer shows over the body names it. The glow is "
@@ -156,7 +158,7 @@ DEPOSIT_NOTE = (
     "part of the data. A Bayes factor says how many times likelier the body's evidence is under the model "
     "than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative "
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
-    "probability that a deposit exists. The bodies are drawn solid whatever the shell opacity. A "
+    "probability that a deposit exists. The bodies are drawn so whatever the shell opacity. A "
     "body is a piece of a shell of the inversion it was found in, so the two occupy the same "
     "ground: the page opens with the bodies shown and their inversions' shells hidden, and a "
     "shell switched on is drawn solid."
@@ -165,7 +167,8 @@ DEPOSIT_NOTE = (
 CROSSING_NOTE = (
     "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is "
     "drawn thicker, in the body's colour with a dark rim, through the body's surface, while the "
-    "body is shown. A stretch is found as the deposit check finds it: a sample every "
+    "body is shown solid; through a body drawn see-through, one that does not glow, the hole "
+    "itself shows. A stretch is found as the deposit check finds it: a sample every "
     f"{TRACE_STEP_M:g} m down the hole's drawn path is inside the body where it lies in one of the "
     "body's own cells (inside its footprint between its top and base where the run recorded no "
     "cells), and a stretch runs from the top of its first sample inside to the base of its last. "

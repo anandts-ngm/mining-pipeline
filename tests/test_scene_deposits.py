@@ -681,11 +681,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; every body is shown when the page opens, solid, and
-    the shells of their inversions hidden, a tick away and solid when switched on (the owner's
-    decision of 3 December 2026). The one whose run ranks a deposit model first is labelled by its
+    rank with their leading model and weight; every body is shown when the page opens, solid if it
+    glows and see-through if it does not (the owner's trial of 4 December 2026), and the shells
+    of their inversions hidden, a tick away and solid when switched on (the owner's decision of 3
+    December 2026). The one whose run ranks a deposit model first is labelled by its
     rank, its leading model's short name, weight and band of evidence (the full name its label's
-    hover); the barren-first one, solid too, in the same style with "barren ground first" and
+    hover); the barren-first one, which does not glow, in the same style with "barren ground first" and
     barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), though
     where the names crowd it gives way unless it glows. Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
@@ -709,7 +710,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert "· barren ground first, weight 0." in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
-    assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
+    assert result["visible"] == [True, True] and result["opacity"] == [1, 0.45]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
     # Both bodies are named alike at opening: the one a deposit model leads by its band of
@@ -749,14 +750,16 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "Cu(-Au-Mo) skarn (1)",
         "Evidence (white glow)",
         "positive, a Bayes factor of 3 to 20: faint glow (1)",
-        "Barren ground ranked first, drawn solid as the rest: 1,",
+        "below 3: no glow, see-through (1)",
+        "Barren ground ranked first, drawn as the rest: 1,",
         "the shells of their inversions open hidden",
     ):
         assert words in result["legend"], (words, result["legend"])
     assert "Barren more likely" not in result["legend"]
     assert (
-        "Solid, filled in the colour of what was measured, Magnetic susceptibility or "
-        "magnetisation, as every body is" in result["barrenDetails"]
+        "See-through, as every body that does not glow is, so what lies inside it shows. Filled "
+        "in the colour of what was measured, Magnetic susceptibility or magnetisation;"
+        in result["barrenDetails"]
     )
     for words in (
         "Deposit-hypothesis body",
@@ -765,7 +768,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "5.4",
         "0.68",
         "positive, a Bayes factor of 3 to 20: faint glow",
-        "Solid, filled in the colour of what was measured, Chargeability; the dot on its label",
+        "Solid, as every body that glows is. Filled in the colour of what was measured, "
+        "Chargeability; the dot on its label",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",

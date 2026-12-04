@@ -322,7 +322,7 @@ const isDeposit=(i: number)=>!!S.bodies[i].deposit;
 const levelKey=S.bodies.map((bd,i)=>isDeposit(i)||isCoincidence(i)||certaintyOf[i]>=0?'':`${bd.scope||''}\n${String(bd.quantity||'').toLowerCase()}`);
 const levelSiblings=(i: number)=>levelKey[i]?S.bodies.map((_,j)=>j).filter(j=>j!==i&&levelKey[j]===levelKey[i]):[];
 // The evidence row of the bodies that do not glow, their factor below 3.
-const EVIDENCE_NONE='below 3: no glow';
+const EVIDENCE_NONE='below 3: no glow, see-through';
 // How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
 // factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
 // deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
@@ -331,8 +331,9 @@ const EVIDENCE_NONE='below 3: no glow';
 // not at all.
 const GLOW: Record<string, number>={positive:0.35,strong:0.7,'very strong':1};
 function glowOf(i: number){const deposit=S.bodies[i].deposit;return deposit&&!ghostBody(i)?GLOW[deposit.glow??deposit.evidence??'']??0:0;}
-// A body whose run ranks barren ground above every deposit model is drawn solid, as every body
-// is (the owner's decision of 3 December 2026): its label says barren ground is first.
+// A body whose run ranks barren ground above every deposit model is drawn as every other body
+// is, solid where it glows and see-through where it does not: its label says barren ground is
+// first.
 const barrenFirst=(i: number)=>{const d=S.bodies[i].deposit;return !!d&&(d.barren_first??d.evidence==='barren');};
 // A deposit body's leading deposit model's colour, null on a page written before 4 December
 // 2026, whose bodies are filled in it already.
@@ -342,9 +343,14 @@ function depositFill(i: number): Colour{return colourByModel&&modelColour(i)||S.
 function recolourDeposits(){meshes.forEach((m,i)=>{if(S.bodies[i].deposit)m.colour=depositFill(i);});}
 const FILL_NAMES=SceneInspection.FILL_NAMES;
 // Nothing is drawn see-through but by the reader's choice (the owner's decision of 3 December
-// 2026): the shells take the shell opacity, the ground the ground opacity, and isolating a layer
-// ghosts the others. A coincidence volume and a body a deposit-hypotheses run ranked are solid
-// whatever the shell opacity, so lowering it shows them inside the shells around them.
+// 2026), save a deposit body that does not glow: the shells take the shell opacity, the ground
+// the ground opacity, and isolating a layer ghosts the others. A coincidence volume and a
+// glowing deposit body are solid whatever the shell opacity, so lowering it shows them inside
+// the shells around them. A deposit body that does not glow, its evidence too weak to call a
+// target, is drawn at DEPOSIT_SEE_ALPHA whatever the shell opacity (the owner's trial of 4
+// December 2026, which partly reverses that decision), so the holes, sections and bodies
+// inside it show and the solid bodies are the ones the eye goes to.
+const DEPOSIT_SEE_ALPHA=0.45;
 // The stencil bits of a frame (draw).
 const MARKED=1,HALO=2,GLOWING=4;
 // Shells of one inversion share faces: every solid of a model is cut where its resolved ground
@@ -374,9 +380,10 @@ const GROUND_RANK=Math.max(0,...BODY_RANK)+1;
 // share covers a face seen at a slant, the constant one a face seen square on.
 function behind(steps: number){if(steps>0){gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(steps,steps);}else gl.disable(gl.POLYGON_OFFSET_FILL);}
 // A shell's opacity: the shells' opacity under Display times its own, which its row in the
-// tree sets (layerAlpha); deposit bodies and coincidences are drawn solid whatever either is.
+// tree sets (layerAlpha); deposit bodies and coincidences are drawn as they always are whatever
+// either is.
 const layerAlpha: Record<number, number>={};
-function bodyOpacity(i: number){return isDeposit(i)||isCoincidence(i)?1:bodyAlpha*(layerAlpha[i]??1);}
+function bodyOpacity(i: number){return isCoincidence(i)?1:isDeposit(i)?(glowOf(i)>0?1:DEPOSIT_SEE_ALPHA):bodyAlpha*(layerAlpha[i]??1);}
 // Isolating a shell (its certainty shells with it) or a geological surface draws every other
 // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: in the see-through pass, after
 // the solid ones and writing no depth, so it never hides the one isolated, and never
@@ -993,12 +1000,12 @@ let histMeshes=recordedMeshes(),propMeshes=proposedMeshes();const holeBuf=(ownGL
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,ownGL?gl:null,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
 // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
 // sleeve as wide as a proposed hole's target interval, in the body's fill as it is drawn, drawn
-// while the body and the hole are shown (drawCrossings). A stretch whose body the page lacks is
-// not drawn.
+// while the body, solid, and the hole are shown (drawCrossings): through a body drawn
+// see-through the hole itself shows. A stretch whose body the page lacks is not drawn.
 const hexColour=(hex: string): Colour=>[1,3,5].map(k=>parseInt(hex.slice(k,k+2),16)/255) as Colour;
 const crossings=holes.flatMap((o,i)=>(o.h.deposit_crossings||[]).map(c=>{const body=nodeIndex.get(c.node_id),piece=o.path?SceneDrillLogs.along(o.path,c.from_m,c.to_m):null;
  return {c,hole:i,body:body??-1,placed:!!piece&&body!==undefined,mesh:piece&&body!==undefined?holeMesh([{path:piece}],hexColour(c.colour),drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>ownGL?x.mesh:x.placed);
-const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&holeAreaShown(x.hole);
+const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&bodyOpacity(x.body)>=1&&holeAreaShown(x.hole);
 // Where the camera was when the drill symbols were last drawn, which picking places them by.
 let drillView: DrillView | null=null;
 function rebuildHoles(){for(const mesh of [...histMeshes,...propMeshes])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib,mesh.uvb])if(buffer)gl.deleteBuffer(buffer);
@@ -1752,7 +1759,8 @@ function wireHud(){
 // in it, as Blueprint's minimal icon buttons (the owner's decision of 4 December 2026): frame
 // the layer in the view; for a shell or a geological surface isolate it (Isolate as its details
 // give it), show its details and, for a shell, set its own opacity on a slider beneath the row.
-// A deposit body and a coincidence are drawn solid, so they have no opacity of their own. The
+// A deposit body and a coincidence have no opacity of their own (a deposit body is solid where
+// it glows and see-through where it does not, a coincidence solid). The
 // actions are faded out rather than hidden while the row is not in use, since a hidden button
 // cannot take the keyboard's focus and Tab would pass them by; they stay while one is pressed
 // (a layer isolated, a slider open), and on a screen without a pointer that hovers. They lie
@@ -1953,8 +1961,8 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
-   +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn solid as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div>`
+   +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  if(shellExtent!=='shell'&&ensemble.some((has,i)=>has&&!!shellOn[i]))entries.push({key:'certainty',order:legendOrder('certainty',0),

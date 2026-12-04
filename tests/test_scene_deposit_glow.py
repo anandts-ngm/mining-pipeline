@@ -129,7 +129,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    return S.bodies.map((_,i)=>{const x=__FIRST__+__SPACING__*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
     return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
-  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
+  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.behind=hidden.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
@@ -168,8 +168,13 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert "error" not in result, result
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
-    # Every body is solid, whatever its run ranks first.
-    assert result["opacity"] == [1] * len(BODIES)
+    # A body that glows is solid and one that does not see-through, whatever its run ranks first
+    # (the owner's trial of 4 December 2026).
+    assert result["opacity"] == [1, 1, 1, 0.45, 1, 0.45, 1]
+    # What lies behind a see-through body shows through it: its red, the fill's strongest channel,
+    # rises above the grey view behind it by less than three quarters of a solid red body's.
+    lift = np.array(result["centre"], float)[:, 0] - np.array(result["behind"], float)[:, 0]
+    assert max(lift[3], lift[5]) < 0.75 * lift[1], lift
     ring = np.array(result["ring"])
     very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
     # The halo: brightest for very strong evidence, then strong, then positive; none below 3; a
@@ -202,11 +207,11 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert np.abs(centre[4] - centre[2]).max() < 16, centre
     assert np.abs(centre[5] - centre[3]).max() < 16, centre
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
-    # A glowing body is lit as a matte one is, so its shape reads: halfway out toward the key
+    # A glowing body is lit as every solid is, so its shape reads: halfway out toward the key
     # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
     # on the other side.
     lit = np.array(result["lit"], float)
-    for k in (0, 1, 2, 3, 6):
+    for k in (0, 1, 2, 6):
         toward_key, away = lit[k]
         assert toward_key.sum() > away.sum() + 10, (k, lit[k])
 
@@ -250,10 +255,10 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "Evidence (white glow)",
         "very strong, a Bayes factor above 150: brightest glow (2)",
         "positive, a Bayes factor of 3 to 20: faint glow (2)",
-        "below 3: no glow (2)",
+        "below 3: no glow, see-through (2)",
         "Kass and Raftery, 1995",
         "Barren ground ranked first",
-        "Barren ground ranked first, drawn solid as the rest: 2, 1 of them glowing",
+        "Barren ground ranked first, drawn as the rest: 2, 1 of them glowing",
     ):
         assert words in result["legend"], (words, result["legend"])
     # The halo is a broad band whatever the body's size on the screen: drawn in until the body is
