@@ -725,15 +725,13 @@ def interval_lines(d: dict) -> list[str]:
 
 
 def run_lines(S: PackageScene, specification: str = "hole specification") -> list[str]:
-    """The summary's opening: the run drawn by its id, its ``specification``, and the frame of
-    every page. The run's folder on the machine that drew it is in the package's facts, never on
-    a page handed to people."""
+    """The summary's opening: the run drawn by its id (its folder is in the package's facts, not
+    on a page), its ``specification``, and the frame of every page."""
 
     return _wrap(
         f"Drill calculation run {S.run_id}; {specification} {S.spec_path.name}."
         + (
-            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the "
-            "run."
+            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
             if S.variant
             else ""
         )
