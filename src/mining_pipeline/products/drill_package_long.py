@@ -229,9 +229,11 @@ def long_views(window, count: int) -> dict[int, list[View]]:
 
 
 def long_section_sheets(
-    D: PackageDrawing, longs: list[LongSection], stem: str
+    D: PackageDrawing, longs: list[LongSection], stem: str, *, holes: bool = False
 ) -> list[tuple[Callable[[], Any], str]]:
-    """How to draw each page of ``longs`` and its file name: per long section a page of
+    """How to draw each page of ``longs`` and its file name, after the sections' notes page
+    (:func:`notes_figure`, ``<stem>_Sections_Notes.png``), which stands wherever the package
+    draws a long section or, with ``holes``, a hole's section: per long section a page of
     chargeability, one of resistivity and, where the area has a magnetic model, one of magnetic
     susceptibility (an area no magnetic survey covers gets no empty page), in that order, named
     ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each page
@@ -241,6 +243,8 @@ def long_section_sheets(
     2026)."""
 
     pages = []
+    if longs or holes:
+        pages.append((lambda: notes_figure(D, longs, holes=holes), f"{stem}_Sections_Notes.png"))
     for ls in longs:
         for kind, quantity in PANEL_QUANTITIES.items():
             if kind == "chi" and not D.scene.mag_paths:
