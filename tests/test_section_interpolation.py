@@ -118,6 +118,62 @@ def test_across_a_change_of_cell_size_the_drawing_runs_evenly_from_centre_to_cen
     assert _draw(cells, np.c_[np.full(len(z), 10.0), z]) == pytest.approx(z)
 
 
+def test_along_a_row_of_cells_beside_smaller_ones_the_drawing_runs_on_without_notches():
+    """20 m cells under 10 m cells of other values: along the row through the 20 m centres the
+    drawing runs evenly from centre to centre, the smaller cells on the row's diagonals not
+    shortening its tents (which would leave each centre's value alone around it and let the
+    cells above weigh more between the centres, notching a steep edge every cell), and a little
+    above the row it stays between the row and the cells above."""
+
+    coarse = np.c_[np.arange(10.0, 80.0, 20.0), np.full(4, 10.0)]
+    fine = np.c_[np.arange(5.0, 80.0, 10.0), np.full(8, 25.0)]
+    centre = np.r_[coarse, fine]
+    cells = _cells(
+        centre, np.r_[np.full(4, 20.0), np.full(8, 10.0)], v=np.r_[coarse[:, 0], [100.0] * 8]
+    )
+    x = np.arange(10.0, 70.01, 0.5)
+    assert _draw(cells, np.c_[x, np.full(len(x), 10.0)]) == pytest.approx(x)
+    above = _draw(cells, np.c_[x, np.full(len(x), 13.0)])
+    # A fifth of the way to the cells above: four fifths the row's value, one fifth theirs.
+    assert above == pytest.approx(0.8 * x + 0.2 * 100.0)
+
+
+def test_a_smaller_cell_on_a_cell_s_corner_cuts_its_tent_and_keeps_the_drawing_exact():
+    """A 10 m cell on the corner of a 20 m cell, between 20 m cells across both its faces: the
+    20 m cell's tent reaches the centres across its faces, so the small cell's centre lies
+    under it, and the small cell's own tent cuts it down to nought there. The drawing passes
+    through every centre, is continuous (its largest step halves with the pixels) and stays
+    within the range of each pixel's cell and the cells touching it."""
+
+    big = np.c_[[10.0, 30.0, 10.0], [10.0, 10.0, 30.0]]
+    small = np.c_[[25.0, 35.0, 25.0, 35.0], [25.0, 25.0, 35.0, 35.0]]
+    centre = np.r_[big, small]
+    values = np.array([1.0, 5.0, 3.0, 9.0, 2.0, 7.0, 4.0])
+    cells = _cells(centre, [20.0, 20.0, 20.0, 10.0, 10.0, 10.0, 10.0], v=values)
+    shape = tents(cells)
+    assert 3 in shape.cut_indices[shape.cut_indptr[0] : shape.cut_indptr[1]]
+    assert _draw(cells, centre).tolist() == values.tolist()
+
+    def drawn(step: float) -> tuple[np.ndarray, np.ndarray]:
+        a, b = np.meshgrid(np.arange(0.25, 40.0, step), np.arange(0.25, 40.0, step))
+        return np.c_[a.ravel(), b.ravel()], _draw(cells, np.c_[a.ravel(), b.ravel()])
+
+    def largest_step(step: float) -> float:
+        side = len(np.arange(0.25, 40.0, step))
+        field = drawn(step)[1].reshape(side, side)
+        return float(
+            max(np.abs(np.diff(field, axis=0)).max(), np.abs(np.diff(field, axis=1)).max())
+        )
+
+    assert largest_step(0.25) <= 0.6 * largest_step(0.5)
+    points, field = drawn(0.5)
+    indptr, indices = cells.touching()
+    cell = _holding(cells, points)
+    near = [values[np.r_[i, indices[indptr[i] : indptr[i + 1]]]] for i in cell]
+    assert np.all(field >= np.array([v.min() for v in near]) - 1e-12)
+    assert np.all(field <= np.array([v.max() for v in near]) + 1e-12)
+
+
 def test_an_octree_section_is_continuous_exact_at_centres_and_within_its_neighbours():
     """A section across an octree's change of cell size at an angle to its cells: no tear (the
     largest step between neighbouring pixels halves as the pixels do), no block of a cell's own
@@ -147,13 +203,12 @@ def test_an_octree_section_is_continuous_exact_at_centres_and_within_its_neighbo
     own = values[_holding(cells, points)]
     assert np.isfinite(drawn).all()
     # Only in a model's corners, past its outermost centres on every axis, does a cell's own
-    # tent stand alone over an area; among the centres a pixel takes its cell's value only on a
-    # plane through the centre (where smaller cells beside the cell shorten its neighbours'
-    # tents), never over a block.
+    # tent stand alone over an area; among the centres no pixel takes its cell's value but at
+    # the centre itself, not even on a plane through it beside a change of size.
     among = np.all((points >= [10.0, 10.0, 10.0]) & (points <= [70.0, 70.0, 75.0]), axis=1)
-    alone = among & (drawn == own)
-    centred = np.isclose(points, cells.centre[_holding(cells, points)], atol=1e-9).any(axis=1)
-    assert among.mean() > 0.5 and alone.any() and centred[alone].all()
+    alone = among & np.isclose(drawn, own, rtol=0.0, atol=1e-12)
+    centred = np.isclose(points, cells.centre[_holding(cells, points)], atol=1e-9).all(axis=1)
+    assert among.mean() > 0.5 and centred[alone].all()
     assert _draw(cells, cells.centre).tolist() == values.tolist()
     indptr, indices = cells.touching()
     cell = _holding(cells, points)

@@ -8,9 +8,10 @@ drawn whole, read as blocks the smooth inversion does not hold.
 Both are drawn by one rule (:func:`between`), in the model's own dimensions: a 2.5-D section in
 its (along, elevation) plane, a section cut from a 3-D model in three dimensions
 (:func:`cut_cells`). Each cell holding a value stands for a tent over its centre, falling
-linearly along each axis to nought at the centres of the cells touching it (:func:`tents`), and
-a point is drawn as the mean of the values of the cells whose tents stand over it, weighed by
-the tents' heights there. Among cells of one size that is bilinear interpolation between the
+linearly along each axis to nought at the centres of the cells across its faces, and cut down to
+nought at the centre of any smaller cell on its edges or corners (:func:`tents`), and a point is
+drawn as the mean of the values of the cells whose tents stand over it, weighed by the tents'
+heights there. Among cells of one size that is bilinear interpolation between the
 four centres around a point of a 2.5-D section, and trilinear between the eight around a point
 of a 3-D model, as a map is drawn bilinearly between its centres (``products.between_centres``);
 where cells change size the tents of both sizes meet without a step. The drawing passes exactly
@@ -23,17 +24,16 @@ The rule is continuous wherever a model holds values, whatever the angle and off
 section cuts a 3-D model's cells, and needs no rule of its own for the half-cell between the
 outermost centres and a model's edge: there the tents of the edge cells still stand. Only cells
 touching one another are weighed together, and a cell holding no value has no tent, so nothing
-is drawn across air above a valley or between two models. It replaced two drawings that tore.
-A 3-D model's section was drawn on a triangulation of the centres of the cells it cut, laid into
-its plane: those centres changed from one stretch of the section to the next where the cells
-changed size, and the section tore into blocks, stripes and wedges, worst at depth (the owner's
-report of 4 December 2026 on Altan Jim's long sections). A 2.5-D section was drawn on a
-triangulation of its centres, which splits each square of four centres along a diagonal of its
-own choosing and draws a level as a zigzag across the cells (Buduunkhad's resistivity at its
-inversion's bound, the audit of 4 December 2026). A 3-D Delaunay triangulation of the centres
-does not tear at a change of size but splits each cube of eight centres unlike its neighbours
-and leaves seams, and an octree's own interpolation between centres (``discretize``'s) steps
-where the cells change size.
+is drawn across air above a valley or between two models. No triangulation of the centres would
+do. The centres of the cells a plane cuts change from one stretch of a section to the next
+where the cells change size, so a triangulation of them in the plane tears the section into
+blocks, stripes and wedges, worst at depth (the owner's report of 4 December 2026 on Altan
+Jim's long sections); a triangulation of a 2.5-D section's centres splits each square of four
+along a diagonal of its own choosing and draws a level as a zigzag across the cells
+(Buduunkhad's resistivity at its inversion's bound, the audit of 4 December 2026); and a 3-D
+Delaunay triangulation of the centres does not tear at a change of size but splits each cube
+of eight centres unlike its neighbours and leaves seams. An octree's own interpolation between
+centres (``discretize``'s) steps where the cells change size.
 
 A model follows the terrain in steps of its cells, while the section's ground line follows the
 terrain itself, so the uppermost cell of a column can stop several metres short of the ground
@@ -179,19 +179,31 @@ def up_to_ground(shown, cell_values, elevation, ground, held=None, *, reach=0.0)
 class Tents:
     """The tents of a model's cells (:func:`tents`): each cell's centre (``centre``), how far
     its tent reaches along each axis towards lower values of it (``below``) and towards higher
-    (``above``), and the cells touching each (``indptr``, ``indices``, as
-    ``CellsAround.touching`` gives them)."""
+    (``above``), the cells touching each (``indptr``, ``indices``, as ``CellsAround.touching``
+    gives them), and for each the cells whose own tents cut its tent down
+    (``cut_indptr``, ``cut_indices``)."""
 
     centre: np.ndarray
     below: np.ndarray
     above: np.ndarray
     indptr: np.ndarray
     indices: np.ndarray
+    cut_indptr: np.ndarray
+    cut_indices: np.ndarray
+
+    def heights(self, points, node) -> np.ndarray:
+        """The height of the tent of each cell ``node`` over each of ``points`` (one per node),
+        as it stands before any cut."""
+
+        offset = np.asarray(points, float) - self.centre[node]
+        reach = np.where(offset < 0.0, self.below[node], self.above[node])
+        return np.prod(np.clip(1.0 - np.abs(offset) / reach, 0.0, None), axis=1)
 
     def weights(self, points, cell) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The height over each point of its own cell's tent and of each touching cell's
-        (``cell`` is the position of the cell holding each point): the point (``row``), the
-        cell (``node``) and the height, for every tent that stands over the point."""
+        (``cell`` is the position of the cell holding each point), each cut down by its cutting
+        cells' tents: the point (``row``), the cell (``node``) and the height, for every tent
+        that stands over the point."""
 
         points = np.asarray(points, float).reshape(len(np.ravel(cell)), -1)
         cell = np.asarray(cell)
@@ -202,43 +214,78 @@ class Tents:
         node = cell[row].copy()
         others = step > 0
         node[others] = self.indices[self.indptr[node[others]] + step[others] - 1]
-        offset = points[row] - self.centre[node]
-        reach = np.where(offset < 0.0, self.below[node], self.above[node])
-        height = np.prod(np.clip(1.0 - np.abs(offset) / reach, 0.0, None), axis=1)
+        height = self.heights(points[row], node)
         some = height > 0.0
-        return row[some], node[some], height[some]
+        row, node, height = row[some], node[some], height[some]
+        cuts = np.diff(self.cut_indptr)[node]
+        if cuts.any():
+            entry = np.repeat(np.arange(len(node)), cuts)
+            step = np.arange(len(entry)) - (np.cumsum(cuts) - cuts)[entry]
+            cutting = self.cut_indices[self.cut_indptr[node[entry]] + step]
+            np.multiply.at(height, entry, 1.0 - self.heights(points[row[entry]], cutting))
+            some = height > 0.0
+            row, node, height = row[some], node[some], height[some]
+        return row, node, height
 
 
 def tents(cells: CellsAround) -> Tents:
     """The tent over each of a model's cells (:class:`Tents`): one on its centre, falling
-    linearly along each axis, on each side, to nought at the centres of the smallest cells
-    touching it on that side.
+    linearly along each axis, on each side, to nought at the centres of the cells across its
+    face on that side, and cut down to nought at the centre of any smaller cell on its edges or
+    corners.
 
     On each side along each axis, a tent reaches half the cell's own extent and half the
-    smallest extent of the cells touching it that lie beyond it on that side. It is therefore
-    nought at every other cell's centre, whatever their sizes, and it stands only over the cell
-    and the cells touching it: the cells of an octree, or of a 2-D section's mesh, sit on the
-    grid of their own size, so the cells beyond a cell's face, edge or corner start there and
-    reach at least that smallest extent from it. Among cells of one size each tent reaches the
-    next centres, as the weights of bilinear (in three dimensions trilinear) interpolation do;
-    across a change of size a tent reaches the centres of the cells beyond, so the drawing runs
-    evenly from one centre to the next rather than crowding its change into the smaller cell. A
-    side no cell lies beyond (the mesh's own edge) is reached as if a cell of the same size lay
-    there. Each cell's neighbours must be among ``cells`` for its tent to be right:
-    ``core.spatial.model_cells.cells_around`` reads two rings of cells around the points of a
-    section cut from a 3-D model for that."""
+    smallest extent of the cells across its face on that side (those touching it there and
+    overlapping it along every other axis). Among cells of one size each tent then reaches the
+    next centres, as the weights of bilinear (in three dimensions trilinear) interpolation do,
+    and the tents of a row of cells sum to one between its centres, whatever cells lie beside
+    the row; across a change of size a tent reaches the centres of the cells beyond, so the
+    drawing runs evenly from one centre to the next rather than crowding its change into the
+    smaller cell. A side no cell lies beyond (the mesh's own edge) is reached as if a cell of
+    the same size lay there.
+
+    A cell touching only an edge or a corner of the cell can be smaller than the cells across
+    the faces beside it, so that its centre lies under the tent. Its own tent then cuts the
+    cell's down: the cell's tent is multiplied by one less the smaller cell's, which is nought
+    at the smaller cell's centre and one beyond its reach, so the drawing stays exact at that
+    centre and continuous around it. Shortening the tent on that side instead, to stop at the
+    smaller cell's centre, would shorten it all along the face, and the tents of a row of equal
+    cells beside a change of size would no longer meet: between their centres the cells beyond
+    the row would weigh more than they should, notching a steep edge every cell along it (the
+    trial of Nergui Undur's ZN-L5 line sheet of 4 December 2026).
+
+    A tent so stands only over the cell and the cells touching it: in an octree whose
+    neighbours across a face differ in size by at most half, as an inversion's are, the cells
+    on a cell's edges and corners fill what its tent reaches beyond them. Each cell's neighbours
+    must be among ``cells`` for its tent to be right: ``core.spatial.model_cells.cells_around``
+    reads two rings of cells around the points of a section cut from a 3-D model for that."""
 
     indptr, indices = cells.touching(TOUCH_TOLERANCE_M)
     extent = cells.high - cells.low
     owner = np.repeat(np.arange(len(extent)), np.diff(indptr))
-    beyond = cells.low[indices] >= cells.high[owner] - TOUCH_TOLERANCE_M
-    behind = cells.high[indices] <= cells.low[owner] + TOUCH_TOLERANCE_M
+    low, high = cells.low[indices], cells.high[indices]
+    beyond = low >= cells.high[owner] - TOUCH_TOLERANCE_M
+    behind = high <= cells.low[owner] + TOUCH_TOLERANCE_M
+    overlap = (low < cells.high[owner] - TOUCH_TOLERANCE_M) & (
+        high > cells.low[owner] + TOUCH_TOLERANCE_M
+    )
+    axes = extent.shape[1]
+    across = np.stack(
+        [np.delete(overlap, axis, axis=1).all(axis=1) for axis in range(axes)], axis=1
+    )
     reach = []
-    for lying in (behind, beyond):
+    for lying in (behind & across, beyond & across):
         smallest = np.full(extent.shape, np.inf)
         np.minimum.at(smallest, owner, np.where(lying, extent[indices], np.inf))
         reach.append((extent + np.where(np.isfinite(smallest), smallest, extent)) / 2.0)
-    return Tents(cells.centre, reach[0], reach[1], indptr, indices)
+    uncut = Tents(
+        cells.centre, reach[0], reach[1], indptr, indices,
+        np.zeros(len(extent) + 1, int), np.zeros(0, int),
+    )  # fmt: skip
+    # A touching cell cuts a tent where its centre lies under it, beyond rounding.
+    under = uncut.heights(cells.centre[indices], owner) > AT_CENTRE
+    cut_indptr = np.r_[0, np.cumsum(np.bincount(owner[under], minlength=len(extent)))]
+    return Tents(cells.centre, reach[0], reach[1], indptr, indices, cut_indptr, indices[under])
 
 
 def between(
