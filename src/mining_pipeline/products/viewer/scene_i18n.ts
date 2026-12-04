@@ -37,6 +37,8 @@ const SceneI18n = (() => {
         // The action bar (scene_panels.ts) and the panel it opens
         'Panels': 'Самбарууд', 'Layers': 'Давхаргууд', 'Details': 'Дэлгэрэнгүй', 'Close the panel': 'Самбарыг хаах',
         'No layer shown has a legend.': 'Харуулж буй давхаргуудад тэмдэглэгээ байхгүй.',
+        'One layer shown lies outside the view and is not listed.': 'Харуулж буй нэг давхарга харагдацаас гадуур байгаа тул жагсаагүй.',
+        '{0} layers shown lie outside the view and are not listed.': 'Харуулж буй {0} давхарга харагдацаас гадуур байгаа тул жагсаагүй.',
         // What the status bar reads under the pointer (scene_probe.ts), 2 December 2026; drafts.
         'Terrain': 'Газрын гадарга', 'image': 'зураг', 'no value here': 'энд утга алга', 'reading…': 'уншиж байна…',
         'its values could not be read': 'утгыг нь уншиж чадсангүй',

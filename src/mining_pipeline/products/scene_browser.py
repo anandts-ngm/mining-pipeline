@@ -330,7 +330,7 @@ _SCENE_TEMPLATE = r"""<!DOCTYPE html>
 __CREDITS__
 <style>
 :root{color-scheme:dark;
- --bp-black:#111418;--bp-dark-gray-1:#1c2127;--bp-dark-gray-2:#252a31;--bp-dark-gray-3:#2f343c;--bp-dark-gray-5:#404854;
+ --bp-black:#111418;--bp-dark-gray-1:#1c2127;--bp-dark-gray-2:#252a31;--bp-dark-gray-3:#2f343c;--bp-dark-gray-4:#383e47;--bp-dark-gray-5:#404854;
  --bp-gray-1:#5f6b7c;--bp-gray-2:#738091;--bp-gray-3:#8f99a8;--bp-gray-4:#abb3bf;--bp-gray-5:#c5cbd3;--bp-light-gray-3:#e5e8eb;--bp-light-gray-5:#f6f7f9;--bp-white:#fff;
  --bp-blue-1:#184a90;--bp-blue-2:#215db0;--bp-blue-3:#2d72d2;--bp-blue-4:#4c90f0;--bp-blue-5:#8abbff;--bp-red-3:#cd4246;--bp-red-5:#fa999c;--bp-gold-5:#fbd065;
  --font-ui:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Oxygen,Ubuntu,Cantarell,'Open Sans','Helvetica Neue',sans-serif;
@@ -537,9 +537,12 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend table.classes{border-collapse:collapse;margin:4px 0}#legend table.classes th,#legend table.classes td{padding:1px 6px 1px 0;text-align:left;font-weight:400;vertical-align:top}
 #legend table.classes td{white-space:nowrap}#legend table.classes td:nth-child(n+3),#legend table.classes th:nth-child(n+3){text-align:right}#legend table.classes th{color:var(--muted);font-size:var(--fs-note)}
 #legend .entry.ghost{opacity:.45}
-#legend .legend-item{margin:0 -6px;padding:0 6px 3px;border-radius:var(--radius);cursor:pointer}
-#legend .legend-item:hover{background:var(--item-hover)}#legend .legend-item:focus-visible{outline-offset:-2px}
+#legend-layers>:is(.legend-item,.entry){margin:8px 0 0;padding:8px 10px;background:var(--bp-dark-gray-3);border-radius:var(--radius);box-shadow:inset 0 0 0 1px var(--edge)}
+#legend-layers>.legend-item>.entry{margin:0}
+#legend-layers>.legend-item>.entry>b:first-child,#legend-layers>.entry>b:first-child{margin:-8px -10px 8px;padding:7px 10px;border-bottom:1px solid var(--rule);font-size:var(--fs-group)}
+#legend .legend-item{cursor:pointer}#legend .legend-item:hover{background:var(--bp-dark-gray-4)}#legend .legend-item:focus-visible{outline-offset:-2px}
 #legend .legend-item.off>.entry{opacity:.45}#legend .legend-item.off>.entry>b{text-decoration:line-through}
+#legend #legend-away{margin-top:10px}#legend #legend-layers #surface-name{margin-bottom:8px}#legend #legend-layers>.entry{margin-top:8px}
 #legend-actions{margin-top:8px}
 #compass{position:fixed;right:12px;bottom:calc(var(--status-h) + 12px);display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;color:var(--text);font:var(--fs-note)/1.2 var(--font-ui);text-shadow:0 0 2px rgba(9,12,16,.95),0 0 5px rgba(9,12,16,.7)}
 #compass svg{width:44px;height:44px}

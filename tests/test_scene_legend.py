@@ -1,8 +1,8 @@
 """The 3-D view's legend as a switch of its layers: it lists only what is shown, in the layer
-tree's order and words; a press on an entry (or Enter or Space on it) hides its layers in step
-with the tree and keeps the entry, dimmed, to show them again; "Show the hidden entries" shows
-them all again; a layer shown again from the tree is an ordinary entry once more; in English and
-in Mongolian."""
+tree's order and words, each entry a card, and only what lies on the screen; a press on an
+entry (or Enter or Space on it) hides its layers in step with the tree and keeps the entry,
+dimmed, to show them again; "Show the hidden entries" shows them all again; a layer shown again
+from the tree is an ordinary entry once more; in English and in Mongolian."""
 
 from __future__ import annotations
 
@@ -101,3 +101,73 @@ def test_the_legend_switches_the_layers_it_explains(tmp_path):
         "Тэмдэглэгээн дээр дарвал түүний давхаргууд нуугдана; дахин дарвал буцаж харагдана.",
         "Нуусан тэмдэглэгээнүүдийг харуулах (1)",
     ]
+
+
+CARDS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ try{
+  document.querySelector('[data-panel=legend]').click();await sleep(50);
+  const keys=()=>[...document.querySelectorAll('#legend-layers>[data-legend]')].map(e=>e.dataset.legend);
+  const away=()=>{const note=document.getElementById('legend-away');return note&&!note.hidden?note.textContent:null;};
+  // Each entry a card: Blueprint's dark gray 3 with its edge, its title a header over a rule.
+  const card=document.querySelector('#legend-layers>[data-legend="scale:chargeability"]'),style=getComputedStyle(card),head=getComputedStyle(card.querySelector('.entry>b'));
+  result.card=[style.backgroundColor,style.borderRadius,style.boxShadow,head.borderBottomStyle,head.fontSize,!!card.querySelector('.scale-bar')];
+  result.cards=[...document.getElementById('legend-layers').children].every(e=>getComputedStyle(e).backgroundColor==='rgb(47, 52, 60)');
+  result.opening=[keys(),away()];
+  // The view close over the western magnetic shell: the eastern shells and sections are off the
+  // screen and leave the legend once the camera settles, a note saying how many.
+  camera.orient(0,0);camera.frame([-500-O[0],250-O[1],(-150-O[2])*vexag],160);draw();
+  result.moving=keys();await sleep(700);
+  const counted=[...S.bodies.keys()].filter(i=>isOn(i)&&!inView(`body:${i}`)).length+textured.filter(m=>texturedVisible[m.toggle]&&!isTrench(m)&&!inView(`section:${m.index}`)).length;
+  result.close=[keys(),away(),counted,[7,8,9].map(i=>inView(`body:${i}`))];
+  SceneI18n.set('mn');await sleep(50);result.mongolian=away();SceneI18n.set('en');await sleep(50);
+  // Back to the opening view: every shown layer listed again.
+  openingView();draw();await sleep(700);result.back=[keys(),away()];
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='cards-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},500));
+"""
+
+
+def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path):
+    from tests.test_scene_colour_bars import colour_bar_view
+
+    browser = require_browser("the legend's cards")
+    page = before_first_draw(render_scene_html(colour_bar_view()), CARDS)
+    result = browser_result(
+        browser, tmp_path, page, "cards-result", window="1400,900", budget_ms=10000, timeout=120
+    )
+    assert "error" not in result, (result.get("error"), result)
+    # Each entry is a card on Blueprint's dark gray 3 within its edge, its title a header over a
+    # rule, a scale's card holding its colour bar.
+    assert result["card"] == [
+        "rgb(47, 52, 60)",
+        "4px",
+        "rgba(255, 255, 255, 0.2) 0px 0px 0px 1px inset",
+        "solid",
+        "13px",
+        True,
+    ]
+    assert result["cards"] is True
+    shown = [
+        "deposits",
+        "holes",
+        "scale:susceptibility",
+        "scale:chargeability",
+        "group:IP sections: chargeability",
+        "ground",
+    ]
+    assert result["opening"] == [shown, None]
+    # While the camera moves the legend stays; settled close over the western shell, the eastern
+    # shells, the sections and the deposit bodies off the screen leave it, counted in a note.
+    assert result["moving"] == shown
+    keys, note, counted, in_view = result["close"]
+    assert keys == ["holes", "scale:susceptibility", "ground"]
+    assert in_view == [False, False, True]
+    assert note == f"{counted} layers shown lie outside the view and are not listed."
+    assert result["mongolian"] == (
+        f"Харуулж буй {counted} давхарга харагдацаас гадуур байгаа тул жагсаагүй."
+    )
+    assert result["back"] == [shown, None]

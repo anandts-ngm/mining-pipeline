@@ -965,7 +965,7 @@ function viewFrame(){const cssW=canvas.clientWidth,cssH=canvas.clientHeight;
  // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
  const {near,far}=SceneCamera.depthRange(eye,sceneCorners(),camera.distance);
  const proj=persp(camera.fov,cssW/cssH,near,far,camera.shift),mvp=mul(proj,view);
- currentMvp=mvp;viewW=cssW;viewH=cssH;
+ currentMvp=mvp;viewW=cssW;viewH=cssH;followLegendView();
  drillView={eye,right:[view[0],view[4],view[8]],pxm:2*Math.tan(camera.fov/2)/Math.max(1,cssH),vexag};
  return {view,eye,near,far,proj,mvp,drill:drillView};}
 function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThree();return;}if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,density=window.devicePixelRatio||1,w=Math.round(cssW*density),h=Math.round(cssH*density);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
@@ -1764,6 +1764,25 @@ const LEGEND_PLACE: Record<string, number>={proposed:0,deposits:1,drilling:2,mag
 type LegendEntry={key: string; order: number; html: string; ticks?: string[]; own?: {off: ()=>void; on: ()=>void}};
 let legend: ReturnType<typeof SceneLegend.install> | null=null,surfaceEntry: HTMLElement | null=null,groundRemembered=-1;
 const legendOrder=(category: string,rank: number)=>(LEGEND_PLACE[category]??LEGEND_PLACE.other)*1e7+rank;
+// The legend lists what is on the screen (the owner's decision of 4 December 2026): a shell, a
+// deposit body or a section switched on whose box lies wholly outside the view is left out of
+// it while it does, and a note at the legend's foot says how many are. A box is outside the view
+// when all eight of its corners lie beyond one and the same side of it (the camera's clip
+// space), so a box the camera is inside, or one that crosses the view's edge, is on the
+// screen; one whose geometry has not yet loaded counts as on it. The camera's moves rebuild
+// the legend only once they settle with another set of layers in view (followLegendView), so a
+// turn of the view does not rebuild it on every frame.
+function boxOnScreen(points: number[][] | null){if(!currentMvp||!points||!points.length)return true;
+ const lo=[0,1,2].map(k=>Math.min(...points.map(p=>p[k]))),hi=[0,1,2].map(k=>Math.max(...points.map(p=>p[k]))),beyond=[0,0,0,0,0,0];
+ for(const e of [lo[0],hi[0]])for(const n of [lo[1],hi[1]])for(const z of [lo[2],hi[2]]){const c=mulVec(currentMvp,[...displayed(e,n,z),1]);
+  for(let axis=0;axis<3;axis++){if(c[axis]<-c[3])beyond[2*axis]++;if(c[axis]>c[3])beyond[2*axis+1]++;}}
+ return !beyond.some(corners=>corners===8);}
+const inView=(key: string)=>boxOnScreen(featurePoints(key));
+function legendViewKey(){return [...meshes.map((_,i)=>isOn(i)&&!inView(`body:${i}`)?i:-1).filter(i=>i>=0),'|',
+ ...textured.map((m,k)=>texturedVisible[m.toggle]&&!isTrench(m)&&!inView(`section:${m.index}`)?k:-1).filter(k=>k>=0)].join(',');}
+let legendView='',legendViewTimer=0;
+function followLegendView(){if(!legend||legendViewKey()===legendView)return;clearTimeout(legendViewTimer);
+ legendViewTimer=setTimeout(()=>{if(legendViewKey()!==legendView)updateLegend();},300);}
 // The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
 const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip','':'maps'};
 // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
@@ -1796,21 +1815,22 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  // details are open, and a row for each shell. A shell on no scale has an entry of its own.
  const openShell=(()=>{const match=/^(?:body|piece):(\d+)/.exec(openFeature()||'');return match?+match[1]:-1;})();
  const scaled=new Map<string, number[]>();
- meshes.forEach((_,i)=>{const scale=S.bodies[i].scale;if(!scale||!SHELL_SCALES[scale]||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;
+ let offScreen=0;const away=(i: number)=>{if(isOn(i)&&!inView(`body:${i}`)){offScreen++;return true;}return false;};
+ meshes.forEach((_,i)=>{const scale=S.bodies[i].scale;if(!scale||!SHELL_SCALES[scale]||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i)||away(i))return;
   if(isOn(i)||held(`scale:${scale}`,`input[data-i="${i}"]`)){if(!scaled.has(scale))scaled.set(scale,[]);scaled.get(scale)!.push(i);}});
  const barsDrawn=new Set<string>();
  scaled.forEach((members,name)=>{const shown=members.filter(isOn),first=members[0],key=`scale:${name}`;if(shown.length)barsDrawn.add(name);
   const rows=shown.map(i=>{const bd=S.bodies[i];return `<div class="${ghostBody(i)?'ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd)?` <small>${escapeHTML(scopeWhere(bd))}</small>`:''}</div>`;}).join('');
   entries.push({key,order:legendOrder(categoryOf(S.bodies[first],'body'),1000+first),ticks:members.map(i=>`input[data-i="${i}"]`),
    html:`<div class="entry"><b>${escapeHTML(say(SCALE_TITLES[name]||name))}${shown.length?` (${shown.length})`:''}</b>${shown.length?scaleBar(name,shown,shown.includes(openShell)||certaintyOf[openShell]>=0?openShell:-1)+rows:''}</div>`});});
- meshes.forEach((m,i)=>{const key=`body:${i}`;if(!(isOn(i)||hidden.has(key))||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const bd=S.bodies[i];if(bd.scale&&SHELL_SCALES[bd.scale])return;
+ meshes.forEach((m,i)=>{const key=`body:${i}`;if(!(isOn(i)||hidden.has(key))||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const bd=S.bodies[i];if(bd.scale&&SHELL_SCALES[bd.scale]||away(i))return;
   entries.push({key,order:legendOrder(categoryOf(bd,'body'),1000+i),ticks:[`input[data-i="${i}"]`],
    html:`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd)?` <small>${escapeHTML(scopeWhere(bd))}</small>`:''}</div>`});});
  // While a magnetic shell drawn as its solid inside the depth of investigation is switched on, a
  // note after the magnetic shells says the solids stop there and what the model holds below it
  // (the owner's decision of 4 December 2026), with the dotted swatch of the parts beyond it while
  // they are drawn, else how to draw them. It is a note, not a switch.
- const judgedMagnetic=meshes.map((_,i)=>i).filter(i=>certaintyOf[i]<0&&isOn(i)&&!!S.bodies[i].inside_doi_basis&&MAGNETIC_QUANTITIES.has(String(S.bodies[i].quantity||'').toLowerCase()));
+ const judgedMagnetic=meshes.map((_,i)=>i).filter(i=>certaintyOf[i]<0&&isOn(i)&&inView(`body:${i}`)&&!!S.bodies[i].inside_doi_basis&&MAGNETIC_QUANTITIES.has(String(S.bodies[i].quantity||'').toLowerCase()));
  if(judgedMagnetic.length){const dotted=judgedMagnetic.find(beyondShown),offered=S.bodies.some(bd=>bd.beyond_doi_basis);
   entries.push({key:'magnetic-doi',order:legendOrder('magnetics',900000),html:`<div class="entry"><b>${escapeHTML(say('Depth of investigation'))}</b>`
    +`<div><small>${escapeHTML(say("The magnetic solids stop at their model's depth of investigation. Below it the model also holds susceptibility above the shell's level, which the readings constrain too weakly to draw as a body."))}</small></div>`
@@ -1818,14 +1838,14 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
     :offered?`<div><small>${escapeHTML(say('Show the magnetic models below their depth of investigation, under Geophysics, draws it dotted.'))}</small></div>`:'')+'</div>'});}
  // The coincidence volumes share one entry, and the extent drawn of the shells whose models hold
  // their ensembles one more, while it is not the shell.
- const coincident=meshes.map((m,i)=>({m,i})).filter(({i})=>isCoincidence(i)&&(visible[i]||held('coincidence',`input[data-i="${i}"]`)));
+ const coincident=meshes.map((m,i)=>({m,i})).filter(({i})=>isCoincidence(i)&&!(visible[i]&&away(i))&&(visible[i]||held('coincidence',`input[data-i="${i}"]`)));
  if(coincident.length)entries.push({key:'coincidence',order:legendOrder('coincidence',0),ticks:coincident.map(({i})=>`input[data-i="${i}"]`),
   html:`<div class="entry"><span class="sw" style="background:${css(coincident[0].m.colour)}"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>`});
  // The deposit bodies shown share one entry in three groups: the deposit type, a row for each
  // leading deposit model among them in its colour; the evidence, a row for each band of white
  // glow; and how many of them their run ranks barren ground first, drawn solid as the rest. Each
  // body is named by its label above it.
- const deposits=meshes.map((m,i)=>({m,i})).filter(({i})=>visible[i]&&isDeposit(i));
+ const deposits=meshes.map((m,i)=>({m,i})).filter(({i})=>visible[i]&&isDeposit(i)&&!away(i));
  if(deposits.length){const models=new Map<string, {colour: Colour; label: string; count: number}>(),bands=new Map<string, number>();let barren=0,barrenGlowing=0;
   deposits.forEach(({m,i})=>{const deposit=S.bodies[i].deposit!,key=deposit.leading?.model||'',row=models.get(key)||{colour:m.colour,label:deposit.leading?.label||'no deposit model ranked',count:0};row.count++;models.set(key,row);
    const band=glowOf(i)>0?deposit.glow??deposit.evidence??'':'none';bands.set(band,(bands.get(band)||0)+1);if(barrenFirst(i)){barren++;if(glowOf(i)>0)barrenGlowing++;}});
@@ -1844,7 +1864,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  // A group the tree lists under several areas, and an outline layer listed once per area under
  // one name, keep one legend entry each, over the members shown.
  const toggleTick=(m: TexturedMesh)=>`input[data-tx="${CSS.escape(m.toggle)}"]`;
- Object.keys(texturedGroups).forEach(g=>{const key=`group:${g}`,members=texturedGroups[g].filter(i=>!isProposedTrench(textured[i])),shown=members.filter(i=>texturedVisible[textured[i].toggle]);
+ Object.keys(texturedGroups).forEach(g=>{const key=`group:${g}`,members=texturedGroups[g].filter(i=>!isProposedTrench(textured[i])),shown=members.filter(i=>texturedVisible[textured[i].toggle]&&(isTrench(textured[i])||inView(`section:${textured[i].index}`)||(offScreen++,false)));
   const kept=hidden.has(key)?members.filter(i=>held(key,toggleTick(textured[i]))):[];if(!shown.length&&!kept.length)return;
   const first=textured[(shown.length?shown:kept)[0]];
   entries.push({key,order:legendOrder(isTrench(first)?'drilling':categoryOf(S.textured![first.index],'textured'),200000+first.index),ticks:[...new Set((shown.length?shown:kept).map(i=>toggleTick(textured[i])))],
@@ -1876,7 +1896,10 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  document.getElementById('legend-hint')!.textContent=entries.some(entry=>entry.ticks?.length||entry.own)?say('A press on an entry hides its layers; another shows them again.'):'';
  // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
  // has a colour to explain it says so rather than open empty.
- const empty=document.getElementById('legend-empty')!;empty.hidden=!!entries.length||!!prefix;empty.textContent=say('No layer shown has a legend.');}
+ const empty=document.getElementById('legend-empty')!;empty.hidden=!!entries.length||!!prefix||!!offScreen;empty.textContent=say('No layer shown has a legend.');
+ const outside=document.getElementById('legend-away')||document.createElement('div');outside.id='legend-away';outside.className='note';body.append(outside);
+ outside.hidden=!offScreen;outside.textContent=offScreen===1?say('One layer shown lies outside the view and is not listed.'):format('{0} layers shown lie outside the view and are not listed.',offScreen);
+ legendView=legendViewKey();}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
 const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.PI,1.5707],e:[Math.PI/2,1.5707],w:[-Math.PI/2,1.5707],oblique:[0.6,0.9]};

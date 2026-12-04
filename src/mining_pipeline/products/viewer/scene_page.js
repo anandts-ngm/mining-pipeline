@@ -1731,6 +1731,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         currentMvp = mvp;
         viewW = cssW;
         viewH = cssH;
+        followLegendView();
         drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, cssH), vexag };
         return { view, eye, near, far, proj, mvp, drill: drillView };
     }
@@ -3491,6 +3492,44 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     const LEGEND_PLACE = { proposed: 0, deposits: 1, drilling: 2, magnetics: 3, ip: 4, coincidence: 5, certainty: 6, geology: 7, geochemistry: 8, other: 8, remote_sensing: 9, maps: 9, context: 10 };
     let legend = null, surfaceEntry = null, groundRemembered = -1;
     const legendOrder = (category, rank) => (LEGEND_PLACE[category] ?? LEGEND_PLACE.other) * 1e7 + rank;
+    // The legend lists what is on the screen (the owner's decision of 4 December 2026): a shell, a
+    // deposit body or a section switched on whose box lies wholly outside the view is left out of
+    // it while it does, and a note at the legend's foot says how many are. A box is outside the view
+    // when all eight of its corners lie beyond one and the same side of it (the camera's clip
+    // space), so a box the camera is inside, or one that crosses the view's edge, is on the
+    // screen; one whose geometry has not yet loaded counts as on it. The camera's moves rebuild
+    // the legend only once they settle with another set of layers in view (followLegendView), so a
+    // turn of the view does not rebuild it on every frame.
+    function boxOnScreen(points) {
+        if (!currentMvp || !points || !points.length)
+            return true;
+        const lo = [0, 1, 2].map(k => Math.min(...points.map(p => p[k]))), hi = [0, 1, 2].map(k => Math.max(...points.map(p => p[k]))), beyond = [0, 0, 0, 0, 0, 0];
+        for (const e of [lo[0], hi[0]])
+            for (const n of [lo[1], hi[1]])
+                for (const z of [lo[2], hi[2]]) {
+                    const c = mulVec(currentMvp, [...displayed(e, n, z), 1]);
+                    for (let axis = 0; axis < 3; axis++) {
+                        if (c[axis] < -c[3])
+                            beyond[2 * axis]++;
+                        if (c[axis] > c[3])
+                            beyond[2 * axis + 1]++;
+                    }
+                }
+        return !beyond.some(corners => corners === 8);
+    }
+    const inView = (key) => boxOnScreen(featurePoints(key));
+    function legendViewKey() {
+        return [...meshes.map((_, i) => isOn(i) && !inView(`body:${i}`) ? i : -1).filter(i => i >= 0), '|',
+            ...textured.map((m, k) => texturedVisible[m.toggle] && !isTrench(m) && !inView(`section:${m.index}`) ? k : -1).filter(k => k >= 0)].join(',');
+    }
+    let legendView = '', legendViewTimer = 0;
+    function followLegendView() {
+        if (!legend || legendViewKey() === legendView)
+            return;
+        clearTimeout(legendViewTimer);
+        legendViewTimer = setTimeout(() => { if (legendViewKey() !== legendView)
+            updateLegend(); }, 300);
+    }
     // The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
     const DRAPE_PLACES = { magnetics: 'magnetics', ip: 'ip', '': 'maps' };
     // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
@@ -3556,9 +3595,14 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // details are open, and a row for each shell. A shell on no scale has an entry of its own.
         const openShell = (() => { const match = /^(?:body|piece):(\d+)/.exec(openFeature() || ''); return match ? +match[1] : -1; })();
         const scaled = new Map();
+        let offScreen = 0;
+        const away = (i) => { if (isOn(i) && !inView(`body:${i}`)) {
+            offScreen++;
+            return true;
+        } return false; };
         meshes.forEach((_, i) => {
             const scale = S.bodies[i].scale;
-            if (!scale || !SHELL_SCALES[scale] || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
+            if (!scale || !SHELL_SCALES[scale] || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i) || away(i))
                 return;
             if (isOn(i) || held(`scale:${scale}`, `input[data-i="${i}"]`)) {
                 if (!scaled.has(scale))
@@ -3580,7 +3624,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             if (!(isOn(i) || hidden.has(key)) || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
                 return;
             const bd = S.bodies[i];
-            if (bd.scale && SHELL_SCALES[bd.scale])
+            if (bd.scale && SHELL_SCALES[bd.scale] || away(i))
                 return;
             entries.push({ key, order: legendOrder(categoryOf(bd, 'body'), 1000 + i), ticks: [`input[data-i="${i}"]`],
                 html: `<div class="entry${ghostBody(i) ? ' ghost' : ''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour), !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd) ? ` <small>${escapeHTML(scopeWhere(bd))}</small>` : ''}</div>` });
@@ -3589,7 +3633,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // note after the magnetic shells says the solids stop there and what the model holds below it
         // (the owner's decision of 4 December 2026), with the dotted swatch of the parts beyond it while
         // they are drawn, else how to draw them. It is a note, not a switch.
-        const judgedMagnetic = meshes.map((_, i) => i).filter(i => certaintyOf[i] < 0 && isOn(i) && !!S.bodies[i].inside_doi_basis && MAGNETIC_QUANTITIES.has(String(S.bodies[i].quantity || '').toLowerCase()));
+        const judgedMagnetic = meshes.map((_, i) => i).filter(i => certaintyOf[i] < 0 && isOn(i) && inView(`body:${i}`) && !!S.bodies[i].inside_doi_basis && MAGNETIC_QUANTITIES.has(String(S.bodies[i].quantity || '').toLowerCase()));
         if (judgedMagnetic.length) {
             const dotted = judgedMagnetic.find(beyondShown), offered = S.bodies.some(bd => bd.beyond_doi_basis);
             entries.push({ key: 'magnetic-doi', order: legendOrder('magnetics', 900000), html: `<div class="entry"><b>${escapeHTML(say('Depth of investigation'))}</b>`
@@ -3599,7 +3643,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         }
         // The coincidence volumes share one entry, and the extent drawn of the shells whose models hold
         // their ensembles one more, while it is not the shell.
-        const coincident = meshes.map((m, i) => ({ m, i })).filter(({ i }) => isCoincidence(i) && (visible[i] || held('coincidence', `input[data-i="${i}"]`)));
+        const coincident = meshes.map((m, i) => ({ m, i })).filter(({ i }) => isCoincidence(i) && !(visible[i] && away(i)) && (visible[i] || held('coincidence', `input[data-i="${i}"]`)));
         if (coincident.length)
             entries.push({ key: 'coincidence', order: legendOrder('coincidence', 0), ticks: coincident.map(({ i }) => `input[data-i="${i}"]`),
                 html: `<div class="entry"><span class="sw" style="background:${css(coincident[0].m.colour)}"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>` });
@@ -3607,7 +3651,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // leading deposit model among them in its colour; the evidence, a row for each band of white
         // glow; and how many of them their run ranks barren ground first, drawn solid as the rest. Each
         // body is named by its label above it.
-        const deposits = meshes.map((m, i) => ({ m, i })).filter(({ i }) => visible[i] && isDeposit(i));
+        const deposits = meshes.map((m, i) => ({ m, i })).filter(({ i }) => visible[i] && isDeposit(i) && !away(i));
         if (deposits.length) {
             const models = new Map(), bands = new Map();
             let barren = 0, barrenGlowing = 0;
@@ -3642,7 +3686,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // one name, keep one legend entry each, over the members shown.
         const toggleTick = (m) => `input[data-tx="${CSS.escape(m.toggle)}"]`;
         Object.keys(texturedGroups).forEach(g => {
-            const key = `group:${g}`, members = texturedGroups[g].filter(i => !isProposedTrench(textured[i])), shown = members.filter(i => texturedVisible[textured[i].toggle]);
+            const key = `group:${g}`, members = texturedGroups[g].filter(i => !isProposedTrench(textured[i])), shown = members.filter(i => texturedVisible[textured[i].toggle] && (isTrench(textured[i]) || inView(`section:${textured[i].index}`) || (offScreen++, false)));
             const kept = hidden.has(key) ? members.filter(i => held(key, toggleTick(textured[i]))) : [];
             if (!shown.length && !kept.length)
                 return;
@@ -3696,8 +3740,15 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
         // has a colour to explain it says so rather than open empty.
         const empty = document.getElementById('legend-empty');
-        empty.hidden = !!entries.length || !!prefix;
+        empty.hidden = !!entries.length || !!prefix || !!offScreen;
         empty.textContent = say('No layer shown has a legend.');
+        const outside = document.getElementById('legend-away') || document.createElement('div');
+        outside.id = 'legend-away';
+        outside.className = 'note';
+        body.append(outside);
+        outside.hidden = !offScreen;
+        outside.textContent = offScreen === 1 ? say('One layer shown lies outside the view and is not listed.') : format('{0} layers shown lie outside the view and are not listed.', offScreen);
+        legendView = legendViewKey();
     }
     // The toolbar: where to go, which way to look, the tools and the language.
     const openingArea = (() => { let best = -1, size = Infinity; (S.focus_areas || []).forEach((a, i) => { const [w, s, e, n] = a.bounds; if (O[0] >= w && O[0] <= e && O[1] >= s && O[1] <= n && (e - w) * (n - s) < size) {
