@@ -390,14 +390,16 @@ def _docx_text_chunks(path: Path) -> Iterator[str]:
         raise UnicodeError("DOCX package is unreadable or invalid") from exc
 
 
-#: The one npm package the repository depends on: the compiler for the 3-D viewer's TypeScript. It
-#: never ships; the committed JavaScript it compiles does.
-NODE_TOOLCHAIN_PACKAGE = "typescript"
-#: TypeScript 7 delivers its compiler as one native package per platform, which npm installs only
-#: on the matching machine. They are part of the compiler, not dependencies of their own.
-_TYPESCRIPT_PLATFORM_PACKAGE = re.compile(
-    r"node_modules/@typescript/typescript-[a-z0-9]+-[a-z0-9]+"
-)
+#: The npm packages the repository depends on, each pinned exactly; none ever ships. TypeScript
+#: compiles the 3-D viewer's TypeScript, whose committed JavaScript the pages carry. three.js and
+#: three-mesh-bvh are what the viewer's three.js engine draws with, @types/three types it, and
+#: esbuild bundles the two into vendor_three.js (`npm run vendor`), which the pages carry.
+NODE_TOOLCHAIN_PACKAGES = ("typescript", "@types/three", "esbuild", "three", "three-mesh-bvh")
+#: The one package whose install script the lock may record: esbuild's postinstall only checks
+#: that the platform's binary, the optional @esbuild/<platform> package npm installs beside it,
+#: is in place. npm never runs it here (.npmrc), and the build needs none of it: CI installs with
+#: --ignore-scripts and builds vendor_three.js.
+_INSTALL_SCRIPT_KEPT = frozenset({"node_modules/esbuild"})
 _EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+")
 _DEPENDENCY_FIELDS = (
     "dependencies",
@@ -413,10 +415,29 @@ _INSTALL_SCRIPTS = frozenset(
 )
 
 
+def _lock_reach(packages: dict, roots: dict) -> dict[str, bool]:
+    """Each lock entry the root's packages reach through their dependencies, with whether some
+    reach of it is required (True) rather than only through optional dependencies (False)."""
+
+    reach: dict[str, bool] = {}
+    queue = [(f"node_modules/{name}", True) for name in roots]
+    while queue:
+        key, required = queue.pop()
+        if key in reach and (reach[key] or not required):
+            continue
+        reach[key] = required
+        entry = packages.get(key) or {}
+        for field, needed in (("dependencies", True), ("optionalDependencies", False)):
+            for name in entry.get(field) or {}:
+                queue.append((f"node_modules/{name}", required and needed))
+    return reach
+
+
 def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
-    """package.json pins the TypeScript compiler exactly and nothing else; its tracked lockfile
-    resolves only that compiler, each package to its own tarball on the public registry with an
-    integrity hash and no install script; and the tracked .npmrc turns install scripts off."""
+    """package.json pins NODE_TOOLCHAIN_PACKAGES exactly and nothing else; its tracked lockfile
+    resolves only those and what they depend on, each package to its own tarball on the public
+    registry with an integrity hash and no install script but esbuild's; and the tracked .npmrc
+    turns install scripts off."""
 
     manifest_path = repository_root / "package.json"
     lock_path = repository_root / "package-lock.json"
@@ -430,15 +451,13 @@ def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
         if manifest.get(field):
             violations.append(f"package.json declares {field}")
     development = manifest.get("devDependencies") or {}
-    version = development.get(NODE_TOOLCHAIN_PACKAGE, "")
-    if set(development) != {NODE_TOOLCHAIN_PACKAGE}:
+    if set(development) != set(NODE_TOOLCHAIN_PACKAGES):
         violations.append(
-            f"package.json devDependencies must be {NODE_TOOLCHAIN_PACKAGE} alone: {sorted(development)}"
+            f"package.json devDependencies must be {sorted(NODE_TOOLCHAIN_PACKAGES)}: {sorted(development)}"
         )
-    if not _EXACT_VERSION.fullmatch(version):
-        violations.append(
-            f"{NODE_TOOLCHAIN_PACKAGE} must be pinned to an exact version: {version!r}"
-        )
+    for name, version in development.items():
+        if not _EXACT_VERSION.fullmatch(str(version)):
+            violations.append(f"{name} must be pinned to an exact version: {version!r}")
     hooks = sorted(_INSTALL_SCRIPTS & set(manifest.get("scripts") or {}))
     if hooks:
         violations.append(f"package.json declares install scripts: {hooks}")
@@ -453,18 +472,30 @@ def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
     root = packages.get("", {})
     if root.get("devDependencies") != development or any(root.get(f) for f in _DEPENDENCY_FIELDS):
         violations.append("package-lock.json does not match package.json")
-    if f"node_modules/{NODE_TOOLCHAIN_PACKAGE}" not in packages:
-        violations.append(f"package-lock.json does not resolve {NODE_TOOLCHAIN_PACKAGE}")
+    for name in development:
+        if f"node_modules/{name}" not in packages:
+            violations.append(f"package-lock.json does not resolve {name}")
+    reach = _lock_reach(packages, development)
+    # The exact version each entry is asked for, by the root or by the package depending on it
+    # (TypeScript and esbuild ask for their platform packages at their own version).
+    asked = {f"node_modules/{name}": str(version) for name, version in development.items()}
+    for entry in packages.values():
+        for field in ("dependencies", "optionalDependencies"):
+            for name, spec in (entry.get(field) or {}).items():
+                if _EXACT_VERSION.fullmatch(str(spec)):
+                    asked.setdefault(f"node_modules/{name}", str(spec))
     for key, entry in packages.items():
         if not key:
             continue
-        if key != f"node_modules/{NODE_TOOLCHAIN_PACKAGE}" and not (
-            _TYPESCRIPT_PLATFORM_PACKAGE.fullmatch(key) and entry.get("optional") is True
-        ):
+        if key not in reach:
             violations.append(f"package-lock.json resolves another package: {key}")
             continue
-        if entry.get("version") != version or entry.get("dev") is not True:
+        if entry.get("dev") is not True or (key in asked and entry.get("version") != asked[key]):
             violations.append(f"package-lock.json resolves {key} at {entry.get('version')}")
+        # A package reached only through optional dependencies (a compiler's or a bundler's
+        # binary for one platform) is installed only on its platform, and marked so.
+        if not reach[key] and entry.get("optional") is not True:
+            violations.append(f"package-lock.json installs {key} on every platform")
         name = key.removeprefix("node_modules/")
         # An entry naming another package installs that package under this one's name, as an
         # npm alias does.
@@ -478,7 +509,7 @@ def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
         if not str(entry.get("integrity", "")).startswith("sha512-"):
             violations.append(f"package-lock.json records no sha512 integrity for {key}")
     for key, entry in packages.items():
-        if "hasInstallScript" in entry:
+        if "hasInstallScript" in entry and key not in _INSTALL_SCRIPT_KEPT:
             violations.append(
                 f"package-lock.json records an install script for {key or 'the root'}"
             )

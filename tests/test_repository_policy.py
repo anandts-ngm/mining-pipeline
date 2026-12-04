@@ -273,11 +273,13 @@ def test_gitlab_pipeline_copies_licence_configurations_but_not_the_methodology()
 
 
 #: The viewer's TypeScript checks, in the order CI runs them: the pinned compiler, its types, a
-#: rebuild, then any change to the committed JavaScript or a compiled file left uncommitted.
+#: rebuild and a rebuild of the vendored three.js, then any change to the committed JavaScript or
+#: a built file left uncommitted.
 VIEWER_TYPESCRIPT_CHECKS = (
     "npm ci --ignore-scripts",
     "npm run typecheck",
     "npm run build",
+    "npm run vendor",
     "git diff --exit-code -- src/mining_pipeline/products/viewer",
     "git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer",
 )
@@ -300,6 +302,8 @@ def test_gitlab_quick_checks_compare_the_viewer_javascript_with_its_typescript()
     ("files", "unpaired"),
     [
         (("scene_page.ts", "scene_page.js", "globals.d.ts"), None),
+        (("scene_page.ts", "scene_page.js", "vendor_three.js"), None),
+        (("scene_page.ts", "scene_page.js", "vendor_other.js"), "vendor_other.js"),
         (("scene_page.ts", "scene_page.js", "scene_old.js"), "scene_old.js"),
         (("scene_page.ts", "scene_page.js", "scene_new.ts"), "scene_new.ts"),
     ],
@@ -347,7 +351,7 @@ def test_github_ci_compares_the_viewer_javascript_with_its_typescript_before_the
     assert _in_order(job.group(1), (*VIEWER_TYPESCRIPT_CHECKS, "python -m pytest -q -n"))
 
 
-def test_node_toolchain_is_the_pinned_typescript_compiler_alone() -> None:
+def test_node_toolchain_is_the_pinned_packages_alone() -> None:
     assert node_toolchain_violations(REPOSITORY_ROOT) == ()
     assert all(
         artifact_violations(REPOSITORY_ROOT, (PurePosixPath(name),)) == ()
@@ -399,6 +403,16 @@ def _toolchain_change(change: str, manifest: dict, lock: dict) -> None:
         compiler.pop("integrity")
     elif change == "stale lock":
         packages[""]["devDependencies"] = {"typescript": "6.0.3"}
+    elif change == "range on three":
+        manifest["devDependencies"]["three"] = "^0.187.0"
+    elif change == "dependency nothing asks for":
+        packages["node_modules/@types/three"]["dependencies"].pop("meshoptimizer")
+    elif change == "platform binary everywhere":
+        packages["node_modules/@esbuild/win32-x64"].pop("optional")
+    elif change == "platform binary of another version":
+        packages["node_modules/@esbuild/win32-x64"]["version"] = "0.28.1"
+    elif change == "install script beyond esbuild":
+        packages["node_modules/three"]["hasInstallScript"] = True
 
 
 @pytest.mark.parametrize(
@@ -410,6 +424,11 @@ def _toolchain_change(change: str, manifest: dict, lock: dict) -> None:
         "install script",
         "published",
         "other package locked",
+        "range on three",
+        "dependency nothing asks for",
+        "platform binary everywhere",
+        "platform binary of another version",
+        "install script beyond esbuild",
         "other registry",
         "no integrity",
         "stale lock",

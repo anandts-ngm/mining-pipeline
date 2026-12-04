@@ -42,8 +42,13 @@ const ipOnly=S.method==='ip';
 SceneI18n.configure(S);const say=SceneI18n.t,format=SceneI18n.format,letter=SceneI18n.letter;
 function nameThePage(){document.documentElement.lang=SceneI18n.language;document.title=say(localHole?'Illustrative local hole log':(S.title||(ipOnly?'DC/IP inversion 3-D scene':'Magnetic inversion 3-D scene')));}
 nameThePage();
-// Without WebGL the page stops below, before anything uses the context.
-const canvas=document.getElementById('c') as HTMLCanvasElement;const gl=canvas.getContext('webgl',{antialias:true,powerPreference:'high-performance'})!;
+// Without WebGL the page stops below, before anything uses the context. Where its address asks
+// three.js to draw the view (SceneEngine), three.js takes the page's canvas and the page's own
+// WebGL works on a canvas of its own that is never shown and holds none of the layers' geometry
+// (buf), so the code that reads the layers and their controls runs as it does under either
+// engine while the move to three.js lasts.
+const engineName=SceneEngine.chosen();
+const canvas=document.getElementById('c') as HTMLCanvasElement;const gl=(engineName==='three'?document.createElement('canvas'):canvas).getContext('webgl',{antialias:true,powerPreference:'high-performance'})!;
 let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevision=0;
 if(!gl){document.getElementById('warn')!.hidden=false;document.getElementById('warn')!.textContent=say('WebGL is not available in this viewer.');return;}
 let contextLost=false,applyingRestoredState=false,switchingArea=false,textureGeneration=0;
@@ -221,7 +226,7 @@ function positionBuffer(arr: ArrayLike<number>){return buf(localPositions(arr));
 function surfaceVertices(record: SceneMeshRecord){
  if(record.encoding==='quantized_uint16'){const steps=new Uint16Array(b64bytes(record.vertices).buffer),out=new Float64Array(steps.length),o=record.quantization_origin_m!,s=record.quantization_step_m!;for(let i=0;i<steps.length;i++)out[i]=o[i%3]+steps[i]*s[i%3];return out;}
  const local=b64f(record.vertices),out=new Float64Array(local.length),o=record.encoding==='local_float32'?record.render_origin_m!:[0,0,0];for(let i=0;i<local.length;i++)out[i]=local[i]+o[i%3];return out;}
-function buf(arr: BufferSource,target?: number){const b=gl.createBuffer();gl.bindBuffer(target||gl.ARRAY_BUFFER,b);gl.bufferData(target||gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);return b;}
+function buf(arr: BufferSource,target?: number){if(engineName==='three')return null;const b=gl.createBuffer();gl.bindBuffer(target||gl.ARRAY_BUFFER,b);gl.bufferData(target||gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);return b;}
 function normals(v: ArrayLike<number>,f: ArrayLike<number>){const n=new Float32Array(v.length);for(let i=0;i<f.length;i+=3){const a=f[i]*3,b=f[i+1]*3,c=f[i+2]*3;const ux=v[b]-v[a],uy=v[b+1]-v[a+1],uz=v[b+2]-v[a+2];const wx=v[c]-v[a],wy=v[c+1]-v[a+1],wz=v[c+2]-v[a+2];const nx=uy*wz-uz*wy,ny=uz*wx-ux*wz,nz=ux*wy-uy*wx;for(const k of[a,b,c]){n[k]+=nx;n[k+1]+=ny;n[k+2]+=nz;}}return n;}
 const meshes: BodyMesh[]=[];
 // Geological model unit surfaces (GemPy): solid, toggled per unit.
@@ -250,7 +255,7 @@ function installBody(m: BodyMesh,record: SceneMeshRecord & Pick<SceneBody,'doi_s
 // A shell that opens hidden may keep its geometry in a file beside the page (its record's
 // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
 S.bodies.forEach((bd,i)=>{const m={name:bd.name,colour:bd.colour,deposit:!!bd.deposit,bounds:null,vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,visible:true,uint:false,full:{vb:null,count:0},beyond:{vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,cullBox:null},geometry:'idle',stripes:bd.pattern==='stripes',...(bd.display_cell_m!=null&&bd.display_cell_m>0?{cell:bd.display_cell_m}:{})} as BodyMesh;
- if(!bd.geometry)installBody(m,bd as SceneBody & SceneMeshRecord);
+ if(!bd.geometry&&engineName!=='three')installBody(m,bd as SceneBody & SceneMeshRecord);
  meshes.push(m);visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
 // A shell's certain core and widest extent (its record's certainty) are no layers of their own.
 // Where a shell's model holds its sensitivity ensemble (its member_agreement) the reader chooses
@@ -356,7 +361,7 @@ function isolationActions(key: string): DetailAction[]{const [kind,index]=key.sp
 // shown, and stay on the graphics card as the layers drawn from the page do. A load that failed is
 // tried again once its layer has been switched off and on.
 function ensureBody(i: number){const m=meshes[i],bd=S.bodies[i];if(!visible[i]){if(m.geometry==='error')m.geometry='idle';return;}
- if(m.geometry!=='idle'||!bd.geometry||contextLost)return;
+ if(m.geometry!=='idle'||!bd.geometry||contextLost||engineName==='three')return;
  const generation=textureGeneration;m.geometry='loading';
  SceneAssets.load<SceneLayerGeometry>(bd.geometry).then(geometry=>{if(contextLost||generation!==textureGeneration)return;installBody(m,{...bd,...geometry} as SceneBody & SceneMeshRecord);syncPieces();layerLoadStatus();draw();})
   .catch(()=>{if(generation!==textureGeneration)return;m.geometry='error';layerLoadStatus();});}
@@ -402,7 +407,7 @@ function groundMesh(t: SceneTerrain){let step=1;
  for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){let ok=1;
   if(fallback)for(let r=rows[j];ok&&r<=rows[j+1];r++)for(let c=cols[i];c<=cols[i+1];c++)if(fallback[r*t.nx+c]){ok=0;break;}
   supported[j*(nx-1)+i]=ok;}
- return {vb:positionBuffer(v),nb:buf(normal),x:cols.map(X),y:rows.map(Y),nx,ny,supported,wide:nx*ny>65536};}
+ return {vb:positionBuffer(v),nb:buf(normal),positions:v,normals:normal,x:cols.map(X),y:rows.map(Y),nx,ny,supported,wide:nx*ny>65536};}
 // Every ground image is drawn over the whole ground mesh, its own pixels within its extent and
 // the terrain's relief beyond them (the fragment shader's ``ground``), so all images share one
 // set of triangles, which reach the graphics card the first time an image is shown
@@ -940,7 +945,8 @@ function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i
 // The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
 // canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
 // decision of 3 December 2026 that nothing be drawn at a lower resolution).
-function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,density=window.devicePixelRatio||1,w=Math.round(cssW*density),h=Math.round(cssH*density);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
+// The camera of the frame about to be drawn, which picking and the labels then follow.
+function viewFrame(){const cssW=canvas.clientWidth,cssH=canvas.clientHeight;
  // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
  const view=camera.view(),t=[view[12],view[13],view[14]],eye: Vec3=[0,1,2].map(j=>-(view[j*4]*t[0]+view[j*4+1]*t[1]+view[j*4+2]*t[2])) as Vec3;
  // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
@@ -948,6 +954,9 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  const proj=persp(camera.fov,cssW/cssH,near,far,camera.shift),mvp=mul(proj,view);
  currentMvp=mvp;viewW=cssW;viewH=cssH;
  drillView={eye,right:[view[0],view[4],view[8]],pxm:2*Math.tan(camera.fov/2)/Math.max(1,cssH),vexag};
+ return {view,eye,near,far,proj,mvp,drill:drillView};}
+function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThree();return;}if(contextLost||applyingRestoredState||switchingArea||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();syncBodies();trenchCut();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const cssW=canvas.clientWidth,cssH=canvas.clientHeight,density=window.devicePixelRatio||1,w=Math.round(cssW*density),h=Math.round(cssH*density);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}gl.stencilMask(0xff);transparency.begin(w,h);backdrop.draw();gl.useProgram(prog);
+ const {view,near,far,proj,mvp}=viewFrame();
  // Whether a shell's surface lies wholly outside the view: every corner of its box beyond one
  // side of the view, widened by a glow halo's width and two pixels, or beyond its near or far
  // plane. The graphics card would clip every triangle of such a surface and draw no pixel of it,
@@ -1125,6 +1134,35 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
  updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,cssW/cssH));
  transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();linkChanged?.();}
+// The view drawn by three.js (SceneThree), made the first time it is drawn, when every layer the
+// page reads is in place. It draws what the page shows of the ground and its image, the shells,
+// the deposit bodies, the drill holes, the outlines and the licence boundary; the page's other
+// layers and tools are the first stage's open work (BACKLOG.md).
+let three: ReturnType<typeof SceneThree.create> | null=null;
+function threeEngine(){return three??=SceneThree.create({canvas,scene:S,holes,drillStyle,vertices:surfaceVertices,faces:meshFaces,
+ drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
+ ground:GROUND,relief:{colour:GROUND_RELIEF,shadow:GROUND_SHADOW,sun:GROUND_SUN},groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
+ stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},dotted:{glsl:DOTTED_GLSL,px:DOT_PX,spacing:DOT_SPACING_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA},
+ installed:(i,bounds)=>{meshes[i].bounds=bounds;meshes[i].geometry='ready';},changed:()=>draw()});}
+// The key of the feature whose details are open, which three.js outlines.
+function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
+function drawThree(){if(applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
+ const engine=threeEngine(),{view,proj,near,far,drill}=viewFrame();
+ S.bodies.forEach((_,i)=>{const on=!!visible[i]&&!ghostBody(i);engine.show(`body:${i}`,on);engine.show(`beyond:${i}`,on&&showBeyond);});
+ holes.forEach((_,i)=>engine.show(`hole:${i}`,showHoles&&holeAreaShown(i)));
+ (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
+ engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0);engine.show(`ground:${surfaceIndex}`,true);
+ engine.outline(openFeature());
+ engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,width:canvas.clientWidth,height:canvas.clientHeight});
+ engine.redraw();
+ updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,canvas.clientWidth/canvas.clientHeight));
+ drawLabels();linkChanged?.();}
+// What three.js finds drawn under a point on the screen, among the layers ``accept`` takes; for
+// the cursor, the measure and the camera, everything but the outlines on the ground.
+const onSurface=(key: string)=>!key.startsWith('overlay:');
+function threePick(x: number,y: number,accept: (key: string)=>boolean=onSurface){return three?.pick(x,y,accept)??null;}
+// The point drawn under the pointer, in true metres from the scene's origin.
+function pointAt(x: number,y: number): Vec3 | null{if(engineName==='three')return threePick(x,y)?.point??null;return depthPicker.pick(pickView(),x,y);}
 // A shell's outline, its feature edges made the first time it is drawn outlined.
 function outlineOf(m: BodyMesh): OutlineMesh{if(hideSmallPieces&&m.large&&m.largeFaces){if(!m.largeOutline)m.largeOutline=OUTLINES.build(localPositions(surfaceVertices(m.outlineSource!)),m.largeFaces);return m.largeOutline;}
  if(!m.outline){const source=m.outlineSource;m.outline=source?OUTLINES.build(localPositions(surfaceVertices(source)),meshFaces(source)):{vb:null,count:0};}return m.outline;}
@@ -1247,7 +1285,7 @@ function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'trenc
  return (S.focus_areas||[]).some(a=>a.name===ring.label)?'area':'feature';}
 // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
 // camera works in displayed ones, so its height takes the vertical exaggeration.
-SceneCamera.install(camera,canvas,document.getElementById('labels')!,draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
+SceneCamera.install(camera,canvas,document.getElementById('labels')!,draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=pointAt(x,y);return p&&[p[0],p[1],p[2]*vexag];});
 // Which proposed hole tests which part, so a surface and a row can say so.
 const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
 const targetsByBody: Record<string, string[]>={};const targetsByPart: Record<string, string>={};
@@ -1773,6 +1811,7 @@ function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')
 // it moved: the owner's report of 2 December 2026.)
 const CURSOR_MS=60;let cursorRead=0,cursorAt: [number, number] | null=null;
 function readCursor(){cursorTimer=0;if(!cursorAt||!currentMvp||contextLost)return;cursorRead=performance.now();
+ if(engineName==='three'){const hit=threePick(cursorAt[0],cursorAt[1]);cursor=hit?.point??null;cursorLayer=hit?.key??'';updateStatus();return;}
  const layers=pickLayers(),view: PickView={...pickView(),meshes:()=>layers.map(layer=>layer.mesh)};cursor=depthPicker.pick(view,cursorAt[0],cursorAt[1]);
  const index=cursor?layerPicker.pick(view,cursorAt[0],cursorAt[1]):-1;cursorLayer=index>=0&&index<layers.length?layers[index].key:'';
  // The drill holes are drawn as one mesh a campaign, so the hole is found by the inspector's own
@@ -1847,7 +1886,7 @@ function renderMeasure(){const box=document.getElementById('measure-panel')!;box
  if(measurePoints.length===2){const r=SceneTools.measure(measurePoints[0],measurePoints[1]);rows+=row('Slope distance',`${r.slope.toFixed(1)} m`)+row('Horizontal distance',`${r.horizontal.toFixed(1)} m`)+row('Vertical difference',`${r.vertical>=0?'+':''}${r.vertical.toFixed(1)} m`)+row('Azimuth',r.azimuth==null?'—':`${r.azimuth.toFixed(1)}°`)+row('Plunge',`${r.plunge.toFixed(1)}°`);}
  if(rows)html+=`<dl id="measure-result">${rows}</dl>`;box.innerHTML=html;
  document.getElementById('measure-clear')!.addEventListener('click',()=>{measurePoints=[];measureMessage='';updateMeasureLine();renderMeasure();draw();});}
-function measureAt(x: number,y: number){const q=depthPicker.pick(pickView(),x,y);if(!q){measureMessage=say('Nothing drawn under the cursor.');renderMeasure();return null;}
+function measureAt(x: number,y: number){const q=pointAt(x,y);if(!q){measureMessage=say('Nothing drawn under the cursor.');renderMeasure();return null;}
  if(measurePoints.length===2)measurePoints=[];measurePoints.push(q);measureMessage='';updateMeasureLine();renderMeasure();draw();return q;}
 canvas.addEventListener('pointerdown',e=>{press=[e.clientX,e.clientY];});
 canvas.addEventListener('click',e=>{if(!measuring||!press||Math.hypot(e.clientX-press[0],e.clientY-press[1])>4)return;measureAt(e.clientX,e.clientY);});
@@ -1942,7 +1981,8 @@ SceneSite.install(window.location.href);
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),
  beyond:meshes.map((m,i)=>({body:i,mesh:m.beyond,shown:()=>beyondShown(i)})).filter(part=>!!S.bodies[part.body].beyond_doi_basis),
  state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();}});
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();if(engineName==='three')draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();if(engineName==='three')draw();},
+ ...(engineName==='three'?{pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null}:{})});
 // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
 // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
 // shows a card of its name, kind and key values, read through the inspector's pick.
