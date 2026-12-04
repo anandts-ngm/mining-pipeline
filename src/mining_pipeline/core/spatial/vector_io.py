@@ -373,6 +373,28 @@ def to_target_crs(frame, target_epsg: int, *, source_crs=None):
     return frame if frame.crs == CRS.from_epsg(target_epsg) else frame.to_crs(epsg=target_epsg)
 
 
+def _read_only_options(path: Path | str) -> dict[str, str]:
+    """A GeoPackage opened immutable: SQLite then takes no lock and writes no journal or
+    shared-memory file beside it, so reading an archived file or a sealed run's file leaves its
+    folder as it was."""
+
+    return {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
+
+
+def read_layer_as_written(path: Path | str, layer: str):
+    """One layer as its file holds it, in its own CRS or none: a GeoDataFrame, or a DataFrame
+    for a table without geometry. A GeoPackage is opened immutable, as ``read_layer_in`` opens
+    it."""
+
+    import pyogrio
+    from pyogrio.errors import DataLayerError, DataSourceError
+
+    try:
+        return pyogrio.read_dataframe(path, layer=layer, **_read_only_options(path))
+    except (DataSourceError, DataLayerError) as exc:
+        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+
+
 def read_layer_in(
     path: Path | str,
     layer: str | None,
@@ -387,17 +409,19 @@ def read_layer_in(
     counting from 1, where given.
 
     A layer without a declared CRS is refused: stamping the project's on it would draw it, and
-    measure against it, wherever its numbers happen to fall. A GeoPackage is opened immutable:
-    SQLite then takes no lock and writes no journal or shared-memory file beside it, so reading
-    an archived file or a sealed run's file leaves its folder as it was.
+    measure against it, wherever its numbers happen to fall. A GeoPackage is opened immutable
+    (``_read_only_options``).
     """
 
     import pyogrio
 
     named = layer or "first layer"
-    options = {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
     frame = pyogrio.read_dataframe(
-        path, layer=layer, columns=None if columns is None else list(columns), bbox=bbox, **options
+        path,
+        layer=layer,
+        columns=None if columns is None else list(columns),
+        bbox=bbox,
+        **_read_only_options(path),
     )
     if frame.crs is None:
         raise ValueError(f"{path} ({named}) declares no CRS")
