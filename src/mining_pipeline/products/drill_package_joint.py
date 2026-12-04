@@ -28,6 +28,7 @@ from mining_pipeline.products.drill_package_long import LongSection
 from mining_pipeline.products.drill_package_sections import (
     PackageDrawing,
     Section,
+    chargeable_marks,
     doi_ramp,
     ip_norms,
     ip_note,
@@ -36,6 +37,7 @@ from mining_pipeline.products.ip_section_display import (
     resolved_base,
     section_points,
     stretch_cells,
+    threshold_words,
     volume_fields,
 )
 
@@ -143,6 +145,10 @@ def take_joint_models(D: PackageDrawing, sections: list[Section], longs: list[Lo
         jobs += _section_jobs(D, sec, beside_lines=True)
     _sample(D, jobs)
     _shared_norms(D, sections + [ls.sec for ls in longs], list(D.joint_sources.values()))
+    for ls in longs:
+        for joint in ls.joints:
+            if joint.joint is not None:
+                joint.joint.note += _threshold_note(joint)
 
 
 def _plane_xy(sec: Section) -> tuple[np.ndarray, np.ndarray]:
@@ -366,20 +372,32 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as the "
         f"2.5-D model above), {where}",
     }
+    # The chargeable threshold's words follow once the model's cells are drawn into the section
+    # (:func:`_threshold_note`), since they name only the marks its panel draws.
     note = (
         f"The {_name(model, volume)} is drawn on the vertical plane through each line's "
         "stations, interpolated in three dimensions between the centres of its cells, on the "
         "line's own colour stretch, so one colour is one value in it and in the 2.5-D model "
         f"above it; its depth of investigation by the 3-D model's own index at "
         f"{S.ip_doi_level:g}"
-        + (
-            f"; dashed contour at the 3-D fit's chargeable threshold, "
-            f"{volume.chargeable_mv_v:.1f} mV/V."
-            if np.isfinite(volume.chargeable_mv_v)
-            else "."
-        )
     )
     return caption, note
+
+
+def _threshold_note(joint: LongSection) -> str:
+    """The end of a joint model's note on the sections' notes page: how its panel on the long
+    section ``joint`` shows the 3-D fit's chargeable threshold
+    (``drill_package_sections.chargeable_marks``), as the panel draws it."""
+
+    source = joint.joint
+    if source is None or not (np.asarray(joint.sec.fine_pick) >= 0).any():
+        return "."
+    marks = chargeable_marks(joint.sec, 0)
+    words = threshold_words(
+        source.chargeable, marks, "the 3-D fit's chargeable threshold",
+        values=f"every value drawn along {joint.label}",
+    )  # fmt: skip
+    return f"; {words}."
 
 
 def joint_methods(D: PackageDrawing) -> list[str]:

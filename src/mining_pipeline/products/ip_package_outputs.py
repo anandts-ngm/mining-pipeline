@@ -5,9 +5,9 @@ chainage, the stretches where each section reaches its run's chargeable threshol
 depth of investigation, the detail areas and the licence; its tables are the lines, the readings
 set aside, the fits, the colour stretches and the chargeable stretches. The IP 3-D package
 (``VOLUMES``) holds the lines and, of each joint 3-D model, the shell, conductor, resistor and
-class footprints, and in ``rasters/`` the depth slices the sheets draw, each with a layer marking
-the cells beyond the model's depth of investigation, which the sheets fade; its tables are the
-lines, the fits, the colour stretches and the depth slices. A model with more than one
+class footprints, and in ``rasters/`` every depth slice the run wrote, each with a layer marking
+the cells beyond the model's depth of investigation, which the project can grey out; its tables
+are the lines, the fits, the colour stretches and the depth slices. A model with more than one
 chargeability fit gives each fit its own chargeability slices, footprints and rows. Both close
 with the package's Table 1 (``products.table1``). Everything is read from what the package
 drew; nothing is recalculated.
@@ -191,7 +191,8 @@ def _volume_methods(c: _Context) -> list[str]:
         "the line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
         "and chargeability fit over the cells inside the model's depth of investigation (DOI "
         "index at or below its level) and not held at a bound, every cell in full colour and the "
-        "edge of the depth of investigation a black line.",
+        "edge of the depth of investigation a black line; a slice wholly beyond the depth of "
+        "investigation has no page, only its raster.",
         "Shell footprints: the outline in plan of each body the run drew at its chargeability "
         "levels, each fit's apart. Conductor footprints: the same of each conductor shell "
         "(conductivity at its percentile levels, in mS/m), in the colour its resistivity takes "
@@ -677,7 +678,7 @@ def _rgba(colour: str) -> str:
 
 # ---- rasters -------------------------------------------------------------------------------------
 def _write_rasters(c: _Context, folder: Path) -> list[_Slice]:
-    """Each depth slice the sheets draw, copied as its run wrote it, and beside it a mask of its
+    """Each depth slice the run wrote, copied as written, and beside it a mask of its
     cells beyond the model's depth of investigation (1 there, no data elsewhere)."""
 
     found = []

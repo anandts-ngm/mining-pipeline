@@ -26,11 +26,14 @@ from mining_pipeline.products.drill_package_sections import (
     OPTION_COLOUR,
     PANEL_QUANTITIES,
     REGION_COLOUR,
+    TRENCH_COLOUR,
     PackageDrawing,
+    PanelDrawn,
     Section,
     _drilled_key,
     colour_caption,
     composite_block,
+    cuts_volumes,
     design_colour,
     doi_caption,
     draw_panel,
@@ -327,16 +330,15 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"{ls.axis}; scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, "
         f"elevations {S.vertical_datum}"
     )
-    based = hatched = False
+    drawn = PanelDrawn()
     for i, (panel, caption, (rect, limits)) in enumerate(zip(panels, captions, views, strict=True)):
         sec = copy.copy(panel.sec)
         sec.limits = limits
         ax = fig.add_axes(rect)
-        drew_base, drew_hatch = draw_panel(
+        drawn |= draw_panel(
             ax, frame.colour_bar(ax, rect), D, sec, kind, long_section=True,
             window=S.settings.long_window_m,
         )  # fmt: skip
-        based, hatched = based or drew_base, hatched or drew_hatch
         frame.fit_title(ax, caption, titled, LONG_TITLE_LINES)
         if i < len(panels) - 1:
             ax.tick_params(labelbottom=False)
@@ -348,13 +350,13 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     # The key's row lies under the station axis, from the panels' left edge to the margin.
     left = views[-1][0][0]
     row = (left, frame.BOTTOM, frame.RIGHT - left, frame.y_room(frame.KEY_ROW_IN))
-    frame.stack(fig, row, [frame.key_row(_key(S, kind, based=based, hatched=hatched), 6.0)])
+    frame.stack(fig, row, [frame.key_row(_key(S, drawn), 6.0)])
     return fig
 
 
-def long_notes(D: PackageDrawing) -> str:
-    """What every long section's page draws, in words, for the notes page ahead of the
-    sections (:func:`notes_figure`); each page gives its own scale under its station axis."""
+def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
+    """What the pages of ``longs`` draw, in words, for the notes page ahead of the sections
+    (:func:`notes_figure`); each page gives its own scale under its station axis."""
 
     S = D.scene
     programme = any(d["programme"] for d in S.designs)
@@ -379,7 +381,7 @@ def long_notes(D: PackageDrawing) -> str:
             else ""
         )
         + ("Pareto-optimal options thin blue. " if options else "")
-        + ("Magenta = target volume. " if S.volumes else "")
+        + ("Magenta = target volume. " if any(cuts_volumes(ls.sec) for ls in longs) else "")
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
         f"(IP and DC index {S.ip_doi_level}, magnetic sensitivity index {S.mag_doi_level})."
     )
@@ -402,7 +404,7 @@ def notes_figure(D: PackageDrawing, longs: list[LongSection], *, holes: bool):
 
     first: list = []
     if longs:
-        first += said("Long sections", long_notes(D))
+        first += said("Long sections", long_notes(D, longs))
         joint = list(dict.fromkeys(j.joint.note for ls in longs for j in ls.joints))
         if joint:
             first += said("Joint 3-D IP models on the long sections", " ".join(joint))
@@ -420,25 +422,28 @@ def notes_figure(D: PackageDrawing, longs: list[LongSection], *, holes: bool):
     return fig
 
 
-def _key(S: PackageScene, kind: str, *, based: bool = False, hatched: bool = False) -> list[Any]:
-    """The symbols of a long section's page of ``kind``; only the chargeability page draws the
-    chargeable threshold, and the model's base and the hatch over ground no model reaches are
-    keyed where its panel draws them (``based``, ``hatched``,
-    ``drill_package_sections.draw_panel``)."""
+def _key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
+    """The symbols of a long section's page: of what its panels draw (``drawn``,
+    ``drill_package_sections.draw_panel``) alone, so a page names no target volume, chargeable
+    threshold, campaign of drilled holes, trench or designed hole that it does not show."""
 
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
-    handles: list[Any] = _drilled_key(S, "vertical")
-    if S.volumes:
+    handles: list[Any] = _drilled_key(S, "vertical", drawn.campaigns)
+    if drawn.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
-    handles += no_model_key(based=based, hatched=hatched)
-    if kind == "charge":
+    handles += no_model_key(based=drawn.based, hatched=drawn.hatched)
+    if drawn.contour:
         handles.append(
             plt.Line2D(
                 [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold"
             )
         )
-    if any(not d["programme"] for d in S.designs):
+    if drawn.trenches:
+        handles.append(
+            plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
+        )
+    if drawn.options:
         handles.append(
             plt.Line2D(
                 [],
@@ -449,7 +454,7 @@ def _key(S: PackageScene, kind: str, *, based: bool = False, hatched: bool = Fal
                 label="Pareto-optimal design option",
             )
         )
-    if any(d["programme"] for d in S.designs):
+    if drawn.envelopes:
         handles.append(
             plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="deviation envelope (p5-p95)")
         )
@@ -463,6 +468,6 @@ def _key(S: PackageScene, kind: str, *, based: bool = False, hatched: bool = Fal
             label=f"{d['name']}: az {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m",
         )
         for d in S.designs
-        if d["programme"]
+        if d["programme"] and d["name"] in drawn.designs
     ]
     return handles

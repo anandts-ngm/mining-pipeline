@@ -334,6 +334,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert sheets == [
         "Summary.png",
         "Licence_Plan.png",
+        "Line_Notes.png",
         "Line_L1_Sections.png",
         "Line_L2_Sections.png",
         "Area_A_Plan.png",
@@ -344,16 +345,17 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
-    # The area's own document opens with its plan, then gives its lines' sheets, one line a
-    # page, and closes with the package's Methods and Sources.
+    # The area's own document opens with its plan, then the notes to the line pages, then its
+    # lines' sheets, one line a page, and closes with the package's Methods and Sources.
     area = [
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     ]
     assert [next(name for name in pages if name in text) for text in area] == [
-        pages[4],
+        pages[5],
         pages[2],
-        *pages[5:],
+        pages[3],
+        *pages[6:],
     ]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
@@ -1006,13 +1008,26 @@ def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet
     assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
 
 
+#: The depth slices of the joint 3-D run of :func:`_volume_run`: each depth with its
+#: chargeability (resistivity 30 times it) and its IP and DC DOI indices, a value or a row of the
+#: slice's 32 columns. The 150 m slice lies wholly beyond the run's DOI threshold of 0.4.
+SLICES = ((25, 30.0, 0.1, 0.1), (150, 5.0, 0.9, 0.9))
+
+
 def _volume_run(
-    root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=(), air_above=None
+    root,
+    line_ids=("L1",),
+    resistivity_only=(),
+    *,
+    resistors=True,
+    second_fit=(),
+    air_above=None,
+    slices=SLICES,
 ):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
-    900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
-    depth slices of each quantity and the footprints of two shells of each body set, all listed in
-    its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
+    900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with the
+    depth slices ``slices`` (:data:`SLICES`) of each quantity and the footprints of two shells of
+    each body set, all listed in its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
     Without ``resistors`` it is a run written before the resistor shells, which has none.
     ``second_fit`` lines measured chargeability over another decay window and are fitted on their
     own (``IP_3D_2``, threshold 9 mV/V, 12 mV/V at 25 m). Cells centred above ``air_above`` are
@@ -1043,12 +1058,12 @@ def _volume_run(
         "driver": "GTiff", "width": 32, "height": 8, "count": 1, "dtype": "float32",
         "crs": f"EPSG:{EPSG}", "transform": from_origin(E0 - 100.0, N0 + 100.0, 25.0, 25.0),
     }  # fmt: skip
-    for depth, charge, doi in ((25, 30.0, 0.1), (150, 5.0, 0.9)):
+    for depth, charge, doi_ip, doi_dc in slices:
         for name, value in (
             ("Chargeability", charge),
             ("Resistivity", charge * 30.0),
-            ("DOI_IP", doi),
-            ("DOI_DC", doi),
+            ("DOI_IP", doi_ip),
+            ("DOI_DC", doi_dc),
         ):
             with rasterio.open(
                 scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
@@ -1058,7 +1073,7 @@ def _volume_run(
                 with rasterio.open(
                     scope / f"IP_3D_2_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
                 ) as out:
-                    out.write(np.full((8, 32), 12.0 if name == "Chargeability" else doi), 1)
+                    out.write(np.full((8, 32), 12.0 if name == "Chargeability" else doi_ip), 1)
     metadata: dict[str, object] = {
         "chargeable_threshold_mv_v": 17.5,
         "depth_of_investigation": {"threshold": 0.4},
@@ -1179,6 +1194,54 @@ def _volume_run(
     return run
 
 
+def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_last_one_drawn_says_so(
+    tmp_path,
+):
+    """Audit L11: a slice whose every cell of both quantities lies beyond the model's depth of
+    investigation draws the same unresolved picture as the slice below it, so it gets no page,
+    and the last slice drawn names the depths left out and why. A slice of which either quantity
+    is partly resolved keeps its page; the package's rasters keep every slice."""
+
+    from mining_pipeline.core.ip.package import read_volumes
+    from mining_pipeline.products.ip_package import _beyond_doi
+
+    west = np.where(np.arange(32) < 16, 0.1, 0.9)
+    line_run = _ip_run(tmp_path, "L1")
+    volume_run = _volume_run(
+        tmp_path,
+        slices=(
+            (25, 30.0, 0.1, 0.1),
+            (100, 5.0, west, 0.9),  # the chargeability resolved over its western half
+            (150, 5.0, 0.9, 0.1),  # the resistivity resolved, the chargeability not
+            (200, 5.0, 0.9, 0.9),
+            (250, 5.0, 0.9, 0.9),
+        ),
+    )
+    volume = read_volumes(volume_run)[0]
+    assert [_beyond_doi(volume, depth) for depth in volume.slices] == [
+        False, False, False, True, True,
+    ]  # fmt: skip
+    out = tmp_path / "out"
+    execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert [page for page in pages if "_3D_Depth_" in page] == [
+        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_150m.png",
+    ]  # fmt: skip
+    assert facts["volumes"][0]["depths_beyond_doi_m"] == [200.0, 250.0]
+    assert (out / "package" / "rasters" / "ip-3d_Chargeability_250m.tif").is_file()
+
+    said = {
+        depth: "".join(page.extract_text().split())
+        for page in PdfReader(out / "package" / facts["pdf"]).pages
+        for depth in ("025m", "100m", "150m")
+        if f"ip-3d_3D_Depth_{depth}" in "".join(page.extract_text().split())
+    }
+    left_out = "Nopagedrawstheslicesat200and250mbelowground:theyliewhollybeyondthemodel's"
+    assert left_out in said["150m"]
+    assert left_out not in said["025m"] and left_out not in said["100m"]
+
+
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
     from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.products.ip_section_display import line_section, volume_section
@@ -1191,12 +1254,20 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert result["package"] == "package/Test_licence_IP_3D_Package.pdf"
     facts = _facts(out, VOLUME_FACTS)
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    # The IP 3-D package draws the 3-D model; the 2.5-D sections are the IP package's.
-    assert pages[:2] == ["Licence_Plan.png", "Line_L1_3D_Model.png"]
+    # The IP 3-D package draws the 3-D model, a page of each quantity of each line; the 2.5-D
+    # sections are the IP package's.
+    assert pages[:4] == [
+        "Licence_Plan.png",
+        "Line_Notes.png",
+        "Line_L1_3D_Chargeability.png",
+        "Line_L1_3D_Resistivity.png",
+    ]
     assert not any("Sections" in page or "Summary" in page for page in pages)
-    assert {"ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_150m.png"} <= set(pages)
+    # The 150 m slice lies wholly beyond the model's DOI, so only the 25 m slice has a page.
+    assert [page for page in pages if "_3D_Depth_" in page] == ["ip-3d_3D_Depth_025m.png"]
     volume = facts["volumes"][0]
     assert volume["lines"] == ["L1"] and volume["depths_m"] == [25.0, 150.0]
+    assert volume["depths_beyond_doi_m"] == [150.0]
     assert volume["chargeable_threshold_mv_v"] == 17.5
     # The depth slices share one stretch over their resolved cells only: the 25 m slice.
     assert volume["colour_scales"]["chargeability"]["minimum"] == pytest.approx(30.0, abs=1e-6)
@@ -1208,7 +1279,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     )
-    assert "Line_L1_3D_Model" in area and "ip-3d_3D_Depth_025m" in area
+    assert "Line_L1_3D_Chargeability" in area and "ip-3d_3D_Depth_025m" in area
 
     # The 3-D panel holds the model along the line on the line's own frame and stretch, with its
     # DOI where the resolved cells end (850 m) and the 3-D run's threshold.
@@ -1302,22 +1373,22 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
 def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, monkeypatch):
     """Every section panel of a line's page, in the IP package and the IP 3-D package, spans the
     line's electrode spread (0 to 500 m, with half a display step either side) and nothing
-    beyond it, and the page states the true scale its panels are drawn at."""
+    beyond it, takes the page's width with no column beside it, and the page states the true
+    scale its panels are drawn at, its coordinate system and its datum under its station axis.
+    What every page draws is said on the notes sheet ahead of them, none of it cut off."""
 
     from mining_pipeline.products import sheet_package
+    from mining_pipeline.products.section_frame import BAR_IN, LEFT, RIGHT
     from tests.helpers.sheets import record
 
     panels = record(monkeypatch)
     labels: dict[str, list[str]] = {}
+    texts: dict[str, list[str]] = {}
     saving = sheet_package.save_sheet
-
-    notes: dict[str, list[tuple[float, str]]] = {}
 
     def keeping_labels(figure, destination, **kwargs):
         labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
-        notes[destination.name] = [
-            (text.get_position()[1], text.get_text()) for text in figure.texts
-        ]
+        texts[destination.name] = [text.get_text() for text in figure.texts]
         return saving(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
@@ -1327,35 +1398,76 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
         _spec(tmp_path), tmp_path / "volumes", ip_runs=[line_run],
         ip_volume_runs=[_volume_run(tmp_path)],
     )  # fmt: skip
-    for suffix, count in (("Line_L1_Sections.png", 2), ("Line_L1_3D_Model.png", 4)):
+    for suffix in (
+        "Line_L1_Sections.png", "Line_L1_3D_Chargeability.png", "Line_L1_3D_Resistivity.png",
+    ):  # fmt: skip
         page = next(name for name in labels if name.endswith(suffix))
         sections = [
             p for p in panels
-            if p.sheet == page and p.title.startswith(("Chargeability", "Resistivity"))
+            if p.sheet == page and re.match(r"[ab]\. (Chargeability|Resistivity)", p.title)
         ]  # fmt: skip
-        assert len(sections) == count
+        assert len(sections) == 2
         for panel in sections:
             x0, x1, z0, z1 = panel.limits
             assert (x0, x1) == pytest.approx((-DISPLAY / 2, 500.0 + DISPLAY / 2))
             assert not panel.shrunk
             assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3])
-            # The page states the scale its panels are drawn at.
-            stated = [
-                float(value.replace(",", ""))
-                for label in labels[page]
-                for value in re.findall(r"true scale 1:([\d,]+),", label)
-            ]
-            denominator = (x1 - x0) / (panel.drawn[2] * 0.0254)
-            assert stated and stated == pytest.approx([denominator] * len(stated), rel=1e-3)
-    # A joint 3-D page's notes start under its lowest panel and none is cut off.
-    from mining_pipeline.products.ip_package import NOTES_BELOW_PANEL, NOTES_TOP
+            # The panel runs from the elevation labels towards the colour bar's room at the
+            # page's right, more than four fifths of the page's width: the 500 m line of the
+            # 2.5-D page fills it, and the deeper window of the joint 3-D pages, which sets
+            # their scale by its height, narrows them to the line.
+            width = panel.page[0]
+            right = (panel.slot[0] + panel.slot[2]) / width
+            assert panel.slot[0] / width < LEFT + 0.05
+            assert RIGHT - BAR_IN / width - panel.slot[0] / width > 0.8
+            if suffix.endswith("Sections.png"):
+                assert right == pytest.approx(RIGHT - BAR_IN / width, abs=1e-3)
+            else:
+                assert right < RIGHT - BAR_IN / width + 1e-3
+        # The lower panel states the scale its panels are drawn at, the page's coordinate
+        # system and its datum; the upper one writes no station axis.
+        stated = [label for label in labels[page] if "true scale" in label]
+        assert len(stated) == 1 and "EPSG:32649, elevations above EGM2008" in stated[0]
+        (value,) = re.findall(r"true scale 1:([\d,]+),", stated[0])
+        x0, x1, _, _ = sections[0].limits
+        denominator = (x1 - x0) / (sections[0].drawn[2] * 0.0254)
+        assert float(value.replace(",", "")) == pytest.approx(denominator, rel=1e-3)
+        # No column of notes beside the panels: nothing is written right of the colour bars.
+        assert not any(len(text) > 200 for text in texts[page])
+    notes = [name for name in texts if name.endswith("Line_Notes.png")]
+    assert len(notes) == 2
+    for name in notes:
+        assert any(text.startswith("What each line's page") for text in texts[name])
+        assert "..." not in texts[name]
 
-    page = next(name for name in labels if name.endswith("Line_L1_3D_Model.png"))
-    lowest = min(p.drawn[1] for p in panels if p.sheet == page and p.title) / panels[0].page[1]
-    body = [(y, text) for y, text in notes[page] if y < lowest]
-    top = max(NOTES_TOP, lowest - NOTES_BELOW_PANEL)
-    assert body and max(y for y, _ in body) <= top + 1e-6
-    assert "..." not in [text for _, text in body]
+
+def test_a_line_page_keys_the_model_base_and_the_hatch_only_where_a_panel_draws_them():
+    from matplotlib.text import Text
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_package import _key
+
+    x, z = np.arange(0.0, 50.0, 2.5), np.arange(900.0, 1000.0, 2.5)
+    clear = np.zeros((len(z), len(x)), bool)
+    hatched = clear.copy()
+    hatched[:4] = True
+    limits = ((0.0, 50.0), (900.0, 1000.0))
+
+    def keyed(*panels) -> set[str]:
+        figure = map_sheets.new_sheet()
+        drawn = [
+            (SimpleNamespace(base={"resistivity": np.full(len(x), base)}, unmodelled={
+                "resistivity": unmodelled}), "resistivity", limits)
+            for base, unmodelled in panels
+        ]  # fmt: skip
+        _key(figure, drawn, contoured=False)
+        return {text.get_text() for text in figure.findobj(Text)}
+
+    base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
+    # A model base below the panel's foot is not drawn, so neither is keyed.
+    assert not {base, hatch} & keyed((890.0, clear), (np.nan, clear))
+    assert {base, hatch} & keyed((910.0, clear)) == {base}
+    assert {base, hatch} & keyed((np.nan, clear), (890.0, hatched)) == {hatch}
 
 
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
@@ -1374,7 +1486,7 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     facts = _facts(out, VOLUME_FACTS)
     assert facts["volumes"][0]["resistivity_only_lines"] == ["L2"]
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+    assert {"Line_L1_3D_Chargeability.png", "Line_L2_3D_Chargeability.png"} <= set(pages)
 
     (volume,) = read_volumes(volume_run)
     assert volume.resistivity_only == ("L2",) and volume.chargeability_lines == ("L1",)
@@ -1447,7 +1559,7 @@ def test_each_chargeability_fit_of_a_model_is_drawn_as_its_own(tmp_path):
         12.0
     )
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+    assert {"Line_L1_3D_Resistivity.png", "Line_L2_3D_Resistivity.png"} <= set(pages)
     assert {"ip-3d_3D_Depth_025m.png", "ip-3d_IP_3D_2_3D_Depth_025m.png"} <= set(pages)
     package = out / "package"
     rasters = {path.name for path in (package / "rasters").glob("*.tif")}
