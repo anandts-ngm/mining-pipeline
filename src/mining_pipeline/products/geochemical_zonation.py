@@ -152,7 +152,7 @@ def _uncertainty_sheet(
         _layout(context),
         population=population,
         surface=surface,
-        notes=lambda facts: [drawing.VARIANCE_NOTE],
+        notes=lambda facts: drawing.variance_notes(surface),
     )
     _footer(figure, destination, context)
     sheet_package.save_sheet(figure, destination)

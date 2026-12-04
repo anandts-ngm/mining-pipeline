@@ -565,7 +565,7 @@ def test_without_drilling_the_satellite_is_not_read_and_the_maps_say_so(tmp_path
     assert summary["satellite_reliabilities"] == dict.fromkeys(
         summary["satellite_reliabilities"], 0.0
     )
-    assert result["validation_reason"] == "no drilling.database run was supplied"
+    assert result["validation_reason"] == "no drilling database was given for this licence"
     assert any("satellite systems are not read" in note for note in result["notes"])
 
 

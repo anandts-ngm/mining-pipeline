@@ -41,6 +41,7 @@ __all__ = [
     "BETWEEN_CENTRES_NOTE",
     "VARIANCE_NOTE",
     "between_centres_note",
+    "variance_notes",
     "ZonationContour",
     "contour_table",
     "grid_transform",
@@ -79,6 +80,25 @@ VARIANCE_NOTE = (
     "the samples fix the value, 1 where they say nothing about it. Drawn on a map the size of "
     "the P50's, so each cell shows as the P50's does."
 )
+
+
+def variance_notes(surface: Surface) -> list[str]:
+    """What a P50's relative kriging variance sheet says beside its map: what the variance is,
+    and what alone shapes it. Two ratios of one population share their samples' places, so
+    their maps differ only by their variograms and look alike where those nearly agree (the
+    Cu/Zn and Zn/Pb maps of Nudengiin Khar's soils, 4 December 2026)."""
+
+    variogram = surface.summary.get("variogram") or {}
+    if "nugget_share" not in variogram or "range_m" not in variogram:
+        return [VARIANCE_NOTE]
+    return [
+        VARIANCE_NOTE,
+        "The map follows the samples' places and the variogram's shape alone, not the values: "
+        f"a {variogram.get('kind', 'spherical')} variogram with a nugget share of "
+        f"{float(variogram['nugget_share']):.2f} and a range of {range_text(variogram)}. A ratio "
+        "of the same samples whose variogram has the same kind, nugget share and range has the "
+        "same map; a larger nugget share raises it at every cell the samples inform.",
+    ]
 
 
 #: What every map of a zonation surface says of how it is drawn.

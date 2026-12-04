@@ -576,7 +576,7 @@ def _model_sheet(context, model: str):
         if row["score"] == "against_others":
             notes.append(_test_text(row))
     if not test:
-        notes.append(f"Not tested on drilled holes: {context['validation_reason']}.")
+        notes.append(f"Not yet tested on drilled holes: {context['validation_reason']}.")
     map_sheets.wrapped(figure, notes, x=0.70, y=0.86, width=50, bottom=0.35, size=6.6)
     return figure
 
@@ -682,7 +682,7 @@ def _validation_sheet(context):
     results = context["validation"].get("results", [])
     if not results:
         map_sheets.wrapped(
-            figure, [f"No map was tested on drilled holes: {context['validation_reason']}."],
+            figure, [f"Not yet tested on drilled holes: {context['validation_reason']}."],
             x=0.04, y=0.85, width=150, bottom=0.07, size=8,
         )  # fmt: skip
         return figure

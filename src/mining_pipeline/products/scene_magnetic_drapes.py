@@ -185,13 +185,15 @@ def magnetic_field_drapes(
             "extent": extent,
             # A GeoTIFF band is north-row-first, as the drape's values are, and each cell of
             # the grid is one of them.
-            **surface_drape(grid, extent, scale, contours=magnetic_contours(grid, scale), key=key),
+            **surface_drape(
+                grid, extent, scale, contours=magnetic_contours(product, grid, scale), key=key
+            ),
             "role": "observation",
             "legend": legend(scale, note=note),
         }
         found.append(image)
         if outlines is not None:
-            layer = magnetic_outline(grid, extent, scale, described.unit, transform.a)
+            layer = magnetic_outline(product, grid, extent, scale, described.unit, transform.a)
             if layer is not None:
                 outlines.append((image, layer | {"contours_of": key}))
     return found
@@ -202,15 +204,16 @@ CONTOUR_LABEL = "contour every {0}"
 INDEX_LABEL = "index contour every {0}"
 
 
-def magnetic_contours(grid, scale) -> DrapeContours:
-    """A magnetic grid's contours as the page draws them on the grid (``scene_value_drape``): at
-    the levels the magnetics package contours it at (``between_centres.grid_levels`` over its
-    colour stretch, as ``magnetic_grids.grid_contours``), every index contour heavier, in the
-    sheets' dark greys, and below zero dashed where the grid is signed."""
+def magnetic_contours(product: str, grid, scale) -> DrapeContours:
+    """Grid ``product``'s contours as the page draws them on the grid (``scene_value_drape``):
+    at the levels the magnetics package contours it at (``magnetic_grids.contour_levels``: its
+    colour stretch's, zero alone for a derivative, none for an edge detector), every index
+    contour heavier, in the sheets' dark greys, and below zero dashed where the grid is
+    signed."""
 
     from mining_pipeline.products import between_centres, magnetic_grids
 
-    levels = between_centres.grid_levels(grid, scale.minimum, scale.maximum)
+    levels = magnetic_grids.contour_levels(product, grid, scale)
     every = between_centres.display_standard().continuous_grids.index_every
     return DrapeContours(
         levels.levels,
@@ -225,20 +228,34 @@ def magnetic_contours(grid, scale) -> DrapeContours:
     )
 
 
-def magnetic_outline(grid, extent, scale, unit: str, cell_m: float) -> dict | None:
-    """A magnetic grid's contours (``magnetic_grids.grid_contours``) as an unnamed outline
+def magnetic_outline(product: str, grid, extent, scale, unit: str, cell_m: float) -> dict | None:
+    """Grid ``product``'s contours (``magnetic_grids.grid_contours``) as an unnamed outline
     layer of the view: the contours and the index contours as two classes in the sheets' colours,
-    each line simplified within the processing standard's share of a cell."""
+    or a derivative's zero contour as one class named by its level, each line simplified within
+    the processing standard's share of a cell; ``None`` where the grid has none."""
 
     from shapely.geometry import MultiLineString
 
     from mining_pipeline.products import between_centres, magnetic_grids
 
     west, south, east, north = extent
-    contours = magnetic_grids.grid_contours(grid, (west, east, south, north), scale)
-    if contours.interval is None or not contours.lines:
+    contours = magnetic_grids.grid_contours(
+        grid, (west, east, south, north), scale, product=product
+    )
+    if not contours.lines:
         return None
     rule = between_centres.display_standard().continuous_grids
+    unit_words = magnetic_grids.unit_text(unit)
+    if contours.interval is None:
+        # A level is a number the page shows as recorded, so the class needs no translation.
+        lines = MultiLineString(
+            [line for *_, geometry in contours.lines for line in geometry.geoms]
+        )
+        return between_centres.outline_layer(
+            "",
+            [("index", f"0{unit_words}", magnetic_grids.INDEX_COLOUR, lines)],
+            simplify_m=abs(float(cell_m)) * rule.scene_simplify_cells,
+        )
     every = contours.interval * rule.index_every
     # The lines are gathered, not merged: they cross nothing, and merging thousands of them would
     # only node them again.
@@ -253,7 +270,6 @@ def magnetic_outline(grid, extent, scale, unit: str, cell_m: float) -> dict | No
         )
         for kind in ("contour", "index")
     }
-    unit_words = magnetic_grids.unit_text(unit)
     return between_centres.outline_layer(
         "",
         [

@@ -563,9 +563,16 @@ def test_dry_vegetation_hides_the_swir_depths_of_its_own_scene(tmp_path):
     assert any("has no EMIT_Cellulose_2p10um" in note for note in summary["notes"])
 
 
-def _package(tmp_path, *, provenance=((), ())):
-    """A mapping of porphyry, greisen and quartz veins drawn as its package, with a terrain, a
-    mapped vein and a detail area; the grid's north-east corner lies outside the area."""
+def _package(
+    tmp_path,
+    *,
+    provenance=((), ()),
+    systems=("porphyry", "greisen", "quartz_veins"),
+    details=(),
+):
+    """A mapping of porphyry, greisen and quartz veins (or ``systems``) drawn as its package,
+    with a terrain, a mapped vein and a detail area over the porphyry block before ``details``;
+    the grid's north-east corner lies outside the area."""
 
     from shapely.geometry import LineString, Polygon
 
@@ -578,7 +585,7 @@ def _package(tmp_path, *, provenance=((), ())):
     area = gpd.GeoDataFrame(geometry=[Polygon(corner)], crs=EPSG)  # ty: ignore[no-matching-overload]
     out = tmp_path / "out"
     summary = ms.map_mineral_systems(
-        _spec(systems=["porphyry", "greisen", "quartz_veins"]),
+        _spec(systems=list(systems)),
         ms.load_library(LIBRARY),
         area,
         _scene(tmp_path),
@@ -602,7 +609,7 @@ def _package(tmp_path, *, provenance=((), ())):
         area=area,
         terrain=terrain,
         structures=[("Mapped quartz vein", [vein])],
-        details=[("Porphyry block", block)],
+        details=[("Porphyry block", block), *details],
         provenance=provenance,
     )
     return summary, out, facts
@@ -646,6 +653,71 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     assert a4_landscape(folder / facts["pdf"])
     maps = [p for p in panels if p.equal and ("_Ranking" in p.sheet or "_Detail_" in p.sheet)]
     assert len({tuple(round(value, 2) for value in p.drawn) for p in maps}) == 1
+
+
+def test_a_system_without_a_candidate_and_an_empty_area_are_said_on_one_page(tmp_path, monkeypatch):
+    """Nergui Undur's systems had no candidate area and two of its detail areas no zone, so
+    their pages showed outlines alone; one page now says why, and their maps stay in the
+    package's rasters. Banded iron needs two of ferric oxide, ferrous iron and silica together;
+    the scene observes no ferrous iron and puts its ferric oxide in the porphyry block and its
+    silica in a strip apart, so the two meet in no patch of a candidate area's size."""
+
+    from mining_pipeline.products import map_sheets
+
+    said: list[str] = []
+    wrapped = map_sheets.wrapped
+
+    def record(figure, notes, **values):
+        said.extend(str(note) for note in notes)
+        return wrapped(figure, notes, **values)
+
+    monkeypatch.setattr(map_sheets, "wrapped", record)
+    empty = box(X0 + 5 * CELL, Y1 - 60 * CELL, X0 + 15 * CELL, Y1 - 50 * CELL)
+    summary, out, facts = _package(
+        tmp_path,
+        systems=("porphyry", "greisen", "quartz_veins", "bif"),
+        details=[("Empty ground", empty)],
+    )
+
+    names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
+    assert summary["systems"]["bif"]["candidates"] == 0
+    assert names[2:8] == [
+        "System_porphyry",
+        "System_greisen",
+        "System_quartz_veins",
+        "Not_mapped",
+        "Silica",
+        "Groups",
+    ]
+    assert "Detail_Porphyry_block" in names and "Detail_Empty_ground" not in names
+    label = summary["systems"]["bif"]["label"]
+    (reason,) = [note for note in said if note.startswith(f"{label}: ")]
+    assert "where at least 2 of its 3 groups are anomalous cover" in reason
+    assert "in connected patches each smaller than the 2 ha a candidate area needs" in reason
+    assert reason.endswith("; no indicator observes ferrous-iron over the area.")
+    assert any(
+        note.startswith("Empty ground holds none of the area's ranked zones") for note in said
+    )
+    assert (out / facts["folder"] / "rasters").is_dir()
+    assert any("bif" in name for name in facts["rasters"])
+
+
+def test_a_system_short_of_its_minimum_everywhere_says_the_most_any_cell_shows():
+    from mining_pipeline.products.mineral_systems_sheets import _no_candidate
+
+    porphyry = {"minimum_groups": 3, "groups": ["a", "b", "c", "d", "e"],
+                "area_ha_by_groups_anomalous": {"1": 516.78, "2": 6.66},
+                "groups_not_observed": []}  # fmt: skip
+    summary = {"minimum_polygon_area_m2": 20000.0}
+
+    assert _no_candidate(porphyry, summary) == (
+        "no cell shows 3 of its 5 groups anomalous together; the most any cell shows is 2, "
+        "over 6.66 ha"
+    )
+    nothing = porphyry | {"area_ha_by_groups_anomalous": {}}
+    assert (
+        _no_candidate(nothing, summary) == "none of its 5 groups is anomalous anywhere in the area"
+    )
 
 
 def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path):

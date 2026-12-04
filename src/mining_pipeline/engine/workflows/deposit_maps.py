@@ -180,9 +180,9 @@ def _drilling(database_run: Path | None, validation: ValidationChoice | None, de
 
     if database_run is None or validation is None:
         why = (
-            "no drilling.database run was supplied"
+            "no drilling database was given for this licence"
             if database_run is None
-            else "the specification declares no validation cuts"
+            else "no grade was declared at which a drilled interval counts as mineralised"
         )
         return pd.DataFrame(), None, {"read": False, "reason": why}
     database = read_run(Path(database_run))

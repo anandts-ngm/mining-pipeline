@@ -327,8 +327,12 @@ def _methods(c: _Context) -> tuple[str, ...]:
         f"{between_centres.display_standard().continuous_grids.most_intervals} intervals, every "
         f"{between_centres.display_standard().continuous_grids.index_every}th an index contour "
         "drawn heavier and labelled, and beyond the stretch only index contours; a signed grid's "
-        "(a derivative's, the tilt's) below zero dashed. Each sheet states its interval. A "
-        "display only: the rasters keep the cells.",
+        "below zero dashed. The vertical derivatives and the tilt derivative are contoured at "
+        "zero alone, near the edges of sources magnetised along the field (Miller and Singh "
+        "1994; Blakely 1995), and the horizontal derivative, the analytic signal, the horizontal "
+        "tilt angle and the theta map, never below zero and marking edges by their highs, not "
+        "at all. Each sheet states how it is contoured. A display only: the rasters keep the "
+        "cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
         "on a flown block, the Euler solutions coloured by depth below ground.",
@@ -555,7 +559,9 @@ def _keep_grid(c: _Context, sheet: str, name: str, path: Path, values, where, co
 
     transform, crs, tags = where
     product = grid_product(name)
-    found = magnetic_grids.grid_contours(values, _extent(transform, values.shape), colour_scale)
+    found = magnetic_grids.grid_contours(
+        values, _extent(transform, values.shape), colour_scale, product=name
+    )
     table = layers.contour_layer(
         sheet, found, crs, unit=product.unit, title=f"{product.title}: contours", group=group
     )
@@ -1330,9 +1336,7 @@ def _setting(c: _Context, key: str):
 def _grid_record(
     scope: str, detail: _Detail | None, name: str, path: Path, colour_scale, values, transform
 ):
-    levels = magnetic_grids.grid_contours(
-        values, _extent(transform, values.shape), colour_scale
-    ).levels
+    levels = magnetic_grids.contour_levels(name, values, colour_scale)
     record = {
         "product": name,
         "title": grid_product(name).title,
@@ -1341,6 +1345,7 @@ def _grid_record(
         "grid": path.name,
         "color_scale": _scale(colour_scale),
         "contours": {
+            "contouring": magnetic_grids.contouring(name),
             "interval": levels.interval,
             "outer_interval": levels.outer_interval,
             "levels": list(levels.levels),
