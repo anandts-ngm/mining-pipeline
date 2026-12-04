@@ -101,16 +101,20 @@ def test_the_finest_cell_gives_a_point_where_magnetic_models_overlap(tmp_path):
     # Each cell's DOI index is read against its own model's level: resolved at or below 1.
     assert found["doi"][:2] == pytest.approx([0.5, 1.5])
     assert np.isnan(found["value"][2])
-    # The cell and its centre come with each point where a drawing asks for them.
+    # The cell holding each point, and each model's cells around the points, come with them
+    # where a drawing asks for them.
     placed = line_profiles.model_section(models, np.array([[25, 25, 25], [75, 75, 75]]), cells=True)
-    assert placed["centre"].tolist() == [[25.0, 25.0, 25.0], [75.0, 75.0, 75.0]]
     assert (placed["cell"] >= 0).all() and placed["value"] == pytest.approx([0.01, 0.05])
+    for index, centre in ((0, [25.0, 25.0, 25.0]), (1, [75.0, 75.0, 75.0])):
+        around = placed["around"][index]
+        own = around.local(placed["cell"][index : index + 1])[0]
+        assert own >= 0 and around.centre[own].tolist() == centre
 
 
 def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_cuts(tmp_path):
-    """The 3-D magnetic model under a line is drawn interpolated between the centres of the
-    cells its vertical plane cuts: the cell's own value at a centre, linear between, each
-    pixel's containing cell past the outermost centres; its stretch is the cells'."""
+    """The 3-D magnetic model under a line is drawn interpolated in three dimensions between the
+    centres of its cells: the cell's own value at a centre, trilinear between, level with the
+    outermost centres past them; its stretch is the cells'."""
 
     from types import SimpleNamespace
 
@@ -152,7 +156,7 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     assert at(62.5, 937.5) == chi(62.5, 937.5)
     assert at(50.0, 925.0) == pytest.approx(chi(50.0, 925.0))
     assert at(100.0, 960.0) == pytest.approx(chi(100.0, 960.0))
-    # Past the top centres (987.5 m) each pixel keeps its cell's value.
+    # Past the top centres (987.5 m) each pixel is drawn level with them.
     assert at(62.5, 997.5) == pytest.approx(chi(62.5, 987.5))
     # The stretch is over the cells, as before.
     assert panel.scale.maximum <= float(np.max(grid.cell_data["susceptibility_si"]))

@@ -10,7 +10,7 @@ the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a lon
 a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
 own stretch over the cells the package draws inside its depth of investigation. The model is
 drawn as the IP 3-D package draws it (``ip_section_display.volume_fields``): interpolated
-linearly between the centres of the cells the section cuts, resistivity in log10, each column's
+in three dimensions between the centres of the model's cells, resistivity in log10, each column's
 uppermost cell drawn up to the ground, and the ground past its last cells hatched over no colour
 as on every panel (``drill_package_sections.draw_panel``).
 """
@@ -264,7 +264,7 @@ def _draw(D: PackageDrawing, job: _Job, found: dict[str, Any]) -> None:
     S = D.scene
     sec, columns = job.sec, job.columns
     x, ground = sec.fxs[columns], sec.fground[columns]
-    shown, cells = volume_fields(found, x, sec.fzs, ground, job.below, job.points)
+    shown, cells = volume_fields(found, sec.fzs, ground, job.below, job.points)
     for name, values in cells.items():
         sec.fine[PANEL_NAMES[name]][:, columns] = values
     for name in ("chargeability", "resistivity"):
@@ -392,8 +392,8 @@ def joint_methods(D: PackageDrawing) -> list[str]:
     return [
         f"Joint 3-D DC/IP models ({named}): drawn where the drill calculation reads them, "
         f"within {S.lateral:.0f} m of the grounded electrodes of a line whose chargeability a "
-        "fit holds and between the perpendiculars at its first and last, interpolated linearly "
-        "between the centres of the cells each section cuts (resistivity in log10), the ground "
+        "fit holds and between the perpendiculars at its first and last, interpolated in three "
+        "dimensions between the centres of the model's cells (resistivity in log10), the ground "
         "past their last cells hatched over no colour as on every panel. A long section along a "
         "line the model holds draws the model's chargeability below the line's 2.5-D "
         "chargeability and its resistivity below the line's resistivity, on one page at one "

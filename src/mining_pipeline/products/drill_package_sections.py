@@ -1,13 +1,12 @@
 """Vertical sections of a drill design package: along every drawn hole and along every IP line.
 
 Each section samples the run's own block grid (targets, grades, geology) at its cells and draws
-the geophysical models on a finer display grid, interpolated linearly between the centres of
-their cells (``products.section_interpolation``): an IP line's 2.5-D cells in its station and
-elevation, resistivity in log10, and the magnetic models' cells the section cuts, so
-chargeability, resistivity and susceptibility are drawn alike, every value, peak and low drawn
-is a cell's, and nothing is smoothed. The half-cell beyond the outermost centres keeps the value
-of the cell that contains it, and each column's uppermost cell is drawn up to the ground
-(``section_interpolation.up_to_ground``). Each pixel's containing cell, read as the drill
+the geophysical models on a finer display grid, interpolated between the centres of their
+cells (``products.section_interpolation``): an IP line's 2.5-D cells in its station and
+elevation, resistivity in log10, and the magnetic and joint 3-D models' cells in three
+dimensions, so chargeability, resistivity and susceptibility are drawn alike, every value,
+peak and low drawn is a cell's, and nothing is smoothed. Each column's uppermost cell is drawn
+up to the ground (``section_interpolation.up_to_ground``). Each pixel's containing cell, read as the drill
 calculation reads the models, is kept beside the drawing for the colour stretches and the depths
 of investigation, and every number quoted beside a section comes from the models' own cell
 values along the hole (``core.drilling.package_scene``).
@@ -123,8 +122,9 @@ CLEAN_STEPS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
 DISPLAY_STEP_M = 2.5  # the pixel of the geophysics on every section
 #: What a section page says of how its geophysics is drawn.
 INTERPOLATED_WORDS = (
-    "IP and magnetics interpolated linearly between cell centres for display (resistivity in "
-    "log10), each column's uppermost cell drawn up to the ground; the values are the models' "
+    "IP and magnetics interpolated between cell centres for display (bilinear in a 2.5-D "
+    "section, trilinear in a 3-D model; resistivity in log10), each column's uppermost cell "
+    "drawn up to the ground; the values are the models' "
     f"cells'. {FLUSH_WORDS}, or wherever no model reaches the section"
 )
 DOI_MEDIAN_MAG_CELLS = (
@@ -336,7 +336,7 @@ IP_DRAWN_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m")
 def ip_section_cells(D: PackageDrawing, e, n, z):
     """The IP fields on a section grid (rows of elevations z under columns at e, n): each pixel
     the value of the model cell that contains it, and the drawn chargeability and resistivity
-    (``<field>_display``) interpolated linearly between the line's cell centres in its station
+    (``<field>_display``) interpolated between the line's cell centres in its station
     and elevation, resistivity in log10 (``ip_section_display.SectionCells``), each column's
     uppermost cell drawn up to the package's ground there, every pixel the ground line crosses
     whole for the panel to clip at the line (``ip_section_display.clip_to_ground``).
@@ -460,8 +460,8 @@ class Section:
     def take_magnetics(self, sampled: dict) -> None:
         """The susceptibility and its DOI index of the section's ground pixels
         (:func:`section_magnetics`): each pixel's containing cell under ``chi`` and ``mag_doi``,
-        and the susceptibility drawn under ``chi_display``, interpolated linearly between the
-        centres of the cells the section cuts, each model's among its own
+        and the susceptibility drawn under ``chi_display``, interpolated in three dimensions
+        between the centres of the models' cells around the section, each model's among its own
         (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the
         ground."""
 
@@ -472,13 +472,11 @@ class Section:
             values[~self.fair] = sampled[source]
             self.fine[key] = values
         assert self.mag_points is not None, "a section takes its magnetics once"
-        FX, FZ = np.meshgrid(self.fxs, self.fzs)
         held = np.asarray(sampled["model"]) >= 0
         shown = np.full(held.shape, np.nan)
         shown[held] = section_interpolation.cut_cells(
-            FX[~self.fair][held], FZ[~self.fair][held], self.mag_points[held, :2],
-            sampled["model"][held], sampled["cell"][held], sampled["centre"][held],
-            {"chi": sampled["chi"][held]}, step=DISPLAY_STEP_M,
+            self.mag_points[held], sampled["model"][held], sampled["cell"][held],
+            sampled["around"], ("chi",),
         )["chi"]  # fmt: skip
         drawn = np.full(self.fair.shape, np.nan)
         drawn[~self.fair] = shown

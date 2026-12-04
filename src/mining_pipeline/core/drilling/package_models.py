@@ -19,6 +19,8 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
 
+from mining_pipeline.core.spatial.model_cells import cell_boxes, cells_around
+
 # Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
 CHI_EDGES = (0.001, 0.005, 0.01)
 
@@ -534,9 +536,10 @@ def sample_cells(
     ``per_model``, given each model's whole fields, says one number of it while it is loaded; the
     numbers are returned with every request's values under ``"per_model"``, in model order.
     With ``cells``, each request also gives the number of the cell holding each point in the
-    model that gave it (``cell``, -1 where none) and that cell's centre (``centre``: easting,
-    northing, elevation), which a drawing that interpolates between the cells' centres needs;
-    the values read are the same either way.
+    model that gave it (``cell``, -1 where none) and, by model, the cells around the points it
+    gave, with their extents and every field's value (``around``,
+    ``core.spatial.model_cells.cells_around``), which a drawing that interpolates between the
+    cells' centres in three dimensions needs; the values read are the same either way.
     """
 
     import pyvista as pv
@@ -546,11 +549,7 @@ def sample_cells(
             **{name: np.full(len(p), np.nan) for name in fields},
             "size": np.full(len(p), np.inf),
             "model": np.full(len(p), -1),
-            **(
-                {"cell": np.full(len(p), -1), "centre": np.full((len(p), 3), np.nan)}
-                if cells
-                else {}
-            ),
+            **({"cell": np.full(len(p), -1), "around": {}} if cells else {}),
         }
         for k, p in requests.items()
     }
@@ -568,7 +567,7 @@ def sample_cells(
         if per_model is not None:
             numbers.append(per_model(values))
         size = cell_volumes(mesh)
-        centres = np.asarray(mesh.cell_centers().points, float) if cells else None
+        boxes = cell_boxes(mesh) if cells else None
         for k, points in requests.items():
             if not len(points):
                 continue
@@ -580,9 +579,12 @@ def sample_cells(
                 out[k][name][better] = values[name][ids[better]]
             out[k]["size"][better] = size[ids[better]]
             out[k]["model"][better] = index
-            if centres is not None:
+            if boxes is not None:
                 out[k]["cell"][better] = ids[better]
-                out[k]["centre"][better] = centres[ids[better]]
+                if better.any():
+                    out[k]["around"][index] = cells_around(
+                        mesh, values, np.asarray(points, float)[better], boxes
+                    )
         del mesh
     for result in out.values():
         result["per_model"] = np.asarray(numbers, float)

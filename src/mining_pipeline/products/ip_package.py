@@ -12,7 +12,7 @@ more than one decay window has one chargeability fit per window
 (``core.ip.package.PackageVolume``); each fit's lines are drawn with their own fit, and each fit
 has its own depth sheets, threshold and colour stretch. Each section is redrawn from the run's
 own model cells with the shared colour standard (``products.ip_section_display``): interpolated
-linearly between the model's cell centres for display, resistivity in log10, so every value drawn
+between the model's cell centres for display, resistivity in log10, so every peak and low drawn
 is a cell's; each line keeps its own colour stretch over its cells, and the depth of
 investigation follows the run's own rule. Every document closes with the package's Table 1
 (``products.table1``) and the Methods and Sources sheets every package ends with, and beside the
@@ -1165,10 +1165,10 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
         "pages": pages,
         "inputs": [{"path": str(path), "sha256": sha256_file(path)} for path in inputs],
         "qualification": "Presentation of finished 2.5-D DC/IP inversions: every section is "
-        "the run's own model, interpolated linearly between its cell centres for display only "
+        "the run's own model, interpolated bilinearly between its cell centres for display only "
         "(resistivity in log10), with the run's own DOI rule, chargeable threshold and fit "
         "records. A joint 3-D model is drawn from its own cells, along a line interpolated "
-        "between the centres of the cells the section cuts and in its depth slices cell for "
+        "trilinearly between the centres of its cells and in its depth slices cell for "
         "cell, with its own DOI index, level, threshold and fit.",
     }
 

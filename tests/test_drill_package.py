@@ -1991,9 +1991,9 @@ def test_the_ip_panels_read_each_pixel_s_cell_on_the_package_ground():
 
 def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_package_ground():
     """The IP panels are drawn interpolated between the line's cell centres in its station and
-    elevation, on the package's ground: at a centre the drawn value is the cell's, between two
-    centres it is linear (resistivity in log10), and beyond the outermost centres each pixel
-    is drawn level with, or in line with, its cell's centre."""
+    elevation, on the package's ground: at a centre the drawn value is the cell's as recorded,
+    between centres it is bilinear (resistivity in log10), and beyond the outermost centres the
+    edge cells' own tents carry it on."""
 
     from mining_pipeline.products.drill_package_sections import ip_section_cells
 
@@ -2011,10 +2011,10 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     assert charge[2, 1] == pytest.approx(4.5)
     assert rho[1, 2] == pytest.approx(np.sqrt(100.0 * 10.0))
     assert rho[2, 1] == pytest.approx(np.sqrt(100.0 * 1000.0))
-    # The square's middle lies on one diagonal or the other, halfway between its two corners.
-    assert charge[2, 2] in (pytest.approx((2.0 + 11.0) / 2), pytest.approx((30.0 + 7.0) / 2))
-    # Half a cell beyond the first centre each pixel is drawn in line with its cell's centre (at
-    # 995 m halfway between its 2 and 7), and above the top centres level with them (at 100 m
+    # The square's middle is bilinear: the mean of its four corners, on no diagonal of its own.
+    assert charge[2, 2] == pytest.approx((2.0 + 30.0 + 7.0 + 11.0) / 4)
+    # Half a cell beyond the first centre each pixel is drawn under its own cells' tents alone
+    # (at 995 m halfway between its 2 and 7), and above the top centres likewise (at 100 m
     # halfway between 2 and 30): nothing beyond the range of the cells around it.
     assert charge[:, 0] == pytest.approx([2.0, 2.0, 4.5, 7.0])
     assert charge[0] == pytest.approx([2.0, 2.0, 16.0, 30.0])

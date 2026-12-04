@@ -669,8 +669,9 @@ def _notes(
         "drawn at their packages' levels, which a switch under the ground image turns off; their "
         "contours are outlines of their own too, hidden when the page opens. The hillshade, shaded on the terrain raster's own cells, and the "
         "satellite natural colour are pictures of the ground, not data, and are drawn "
-        "bilinearly. A section is interpolated linearly between its model's cell centres for "
-        "display (resistivity in log10); the values are the model's cells'. Ground images keep "
+        "bilinearly. A section is interpolated between its model's cell centres for display, "
+        "bilinearly among cells of one size (resistivity in log10); the values are the "
+        "model's cells'. Ground images keep "
         "their legend's colours; Shade drapes by terrain, under Display, darkens them by the "
         "relief.",
         "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
