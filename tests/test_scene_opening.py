@@ -18,24 +18,34 @@ from tests.helpers.browser import before_first_draw, browser_result, require_bro
 from tests.helpers.scenes import _scene
 
 
-def _result(tmp_path, scene, script, name, window="1200,800"):
-    """Run ``script`` in the page once it has loaded; it calls ``done()`` when it has written
-    what it found into ``result``, possibly after waiting for a texture."""
+def _result(tmp_path, scene, script, name, window="1200,800", engine="webgl", head=""):
+    """Run ``script`` in the page once it has loaded, drawn by ``engine`` (the page's own WebGL,
+    or three.js); it calls ``done()`` when it has written what it found into ``result``,
+    possibly after waiting for a texture. ``context`` is the canvas's context under either.
+    ``head`` opens the page's head, ahead of every script of its own."""
 
     browser = require_browser("the view's opening")
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
- const done=()=>{result.glError=gl.getError();const out=document.createElement('pre');out.id='__NAME__';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const context=engineName==='three'?canvas.getContext('webgl2'):gl;
+ const done=()=>{result.glError=context.getError();const out=document.createElement('pre');out.id='__NAME__';out.textContent=JSON.stringify(result);document.body.append(out);};
  const guard=step=>()=>{try{step();}catch(e){result.error=String(e&&e.stack||e);done();}};
- const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+ const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
  const rgb=(data,x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return [data[i],data[i+1],data[i+2]];};
  const at=(data,[e,n,z])=>{const p=project(e,n,z);return rgb(data,p.x,p.y);};
  guard(()=>{__SCRIPT__})();
 },400));
 """.replace("__SCRIPT__", script).replace("__NAME__", name)
     page = before_first_draw(render_scene_html(scene), checks)
-    result = browser_result(browser, tmp_path, page, name, window=window, budget_ms=5000)
+    if head:
+        assert page.count("<head>") == 1
+        page = page.replace("<head>", "<head>" + head)
+    path = tmp_path / f"{name}_{engine}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser, tmp_path, page, name, window=window, budget_ms=5000, path=path, url=url
+    )
     assert "error" not in result and result["glError"] == 0, result
     return result
 

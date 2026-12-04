@@ -1,11 +1,13 @@
 """One level of each quantity of a model at a time in the 3-D view, and nothing see-through but by
 the reader's choice (the owner's decision of 3 December 2026): ticking a level of a quantity
 hides that quantity's other levels in the same model and no other shell, an area's switch shows
-one level of each quantity again, its leading one, and a geological surface is drawn solid."""
+one level of each quantity again, its leading one, and a geological surface is drawn solid, under
+the page's own WebGL and under three.js alike."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -15,7 +17,8 @@ from tests.test_scene_outlines import _cube
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
+ const result={engine:engineName};
+ const context=engineName==='three'?canvas.getContext('webgl2'):gl;
  try{
   showGround=showFloor=false;
   const shown=()=>S.bodies.map((_,i)=>!!visible[i]);
@@ -31,14 +34,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
   area.click();result.area=[shown(),area.checked?'all':area.indeterminate?'some':'none'];
   // A geological surface in front of a shell hides it, as a solid does.
   const W=canvas.width,H=canvas.height;
-  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);context.readPixels(0,0,W,H,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const only=(bodies,geology)=>{S.bodies.forEach((_,i)=>{visible[i]=bodies.includes(i);});geoVisible[0]=geology;return pixels();};
   const empty=only([],false),body=only([0],false),surface=only([],true),both=only([0],true);
   const drawn=(p,i)=>Math.abs(p[i]-empty[i])+Math.abs(p[i+1]-empty[i+1])+Math.abs(p[i+2]-empty[i+2])>60;
   let overlap=-1;for(let i=4*(W*20+20);i<W*H*4-4*W*20;i+=4)if(drawn(body,i)&&drawn(surface,i)){overlap=i;break;}
   const rgb=(p,i)=>[p[i],p[i+1],p[i+2]];
   result.geology=overlap<0?null:[rgb(surface,overlap),rgb(both,overlap),rgb(body,overlap)];
-  result.glError=gl.getError();
+  result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='levels-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
@@ -78,11 +81,17 @@ def _levels_view() -> dict:
     return scene
 
 
-def test_one_level_of_a_quantity_shows_at_a_time_and_geology_is_solid(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_one_level_of_a_quantity_shows_at_a_time_and_geology_is_solid(tmp_path, engine):
     browser = require_browser("one level of a quantity at a time")
     page = before_first_draw(render_scene_html(_levels_view()), CHECKS)
-    result = browser_result(browser, tmp_path, page, "levels-result", budget_ms=5000, timeout=120)
+    path = tmp_path / f"levels_{engine}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser, tmp_path, page, "levels-result", budget_ms=5000, timeout=120, path=path, url=url
+    )
     assert "error" not in result, result["error"]
+    assert result["engine"] == engine
     assert result["glError"] == 0
     assert result["opening"] == [[True, False, True], [True, False, True]]
     assert result["note"] == [
