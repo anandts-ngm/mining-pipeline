@@ -74,11 +74,11 @@ def test_each_piece_of_a_solid_is_measured_on_the_cells_it_encloses(refine, smoo
     inner face to the body around it, an island inside the hollow is a piece of its own. The
     surface keeps every triangle, regrouped so each piece's triangles and points run together."""
 
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics import isosurfaces
 
     grid, cells = _grid()
-    fine, start, step = bodies.refine_grid(grid, ORIGIN, CELL, refine)
-    surface = bodies.extract_isosurface(fine, start, step, 5.0, smooth=smooth)
+    fine, start, step = isosurfaces.contour_samples(grid, ORIGIN, CELL, refine)
+    surface = isosurfaces.extract_isosurface(fine, start, step, 5.0, smooth=smooth)
     points, faces = np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]
     (drawn, triangles), record = solid_pieces(
         (points, faces), (ORIGIN, CELL, grid.shape), _flat_ground
