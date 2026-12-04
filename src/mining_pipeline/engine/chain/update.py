@@ -4,18 +4,22 @@ A change is a step of the run graph (its invocation or code changed), a new seal
 inversion rerun outside the graph, or every run of a chain that has run) or a raw input file or
 folder (a delivery filed in the archive). What each step's last run read is taken from its
 manifest: every file its input snapshot bound, and so every run folder and raw file. Runs are
-one series when they share a producer: their runs root, operation and invocation file. A new run
-replaces the runs of its series that steps read, and a run named as ``<new run>=<earlier run>``
-those of the earlier run's series, for a rerun made from a copy of the invocation; a raw input
-reaches the steps whose last run read a file under it; and a step that reads any run of a rerun
-step's series is rerun after it.
+one series when they share a producer: their runs root, operation and invocation file. A step's
+series is its invocation's and, when the graph holds a run made from a copy of the invocation
+(recorded from an earlier pairing), that copy's too. A new run replaces the runs of its series
+that steps read, and a run named as ``<new run>=<earlier run>`` those of the earlier run's
+series, for a rerun made from a copy of the invocation; a raw input reaches the steps whose last
+run read a file under it; and a step that reads any run of a rerun step's series is rerun after
+it.
 
 Each rerun step reads the steps rerun before it through ``{"step": ...}`` references and every
 other step through the run the graph holds for it. A run folder its invocation or native
 specification names literally is read in the new run of its series through the chain's
 ``rebind``. A step that read a changed series in a file neither names cannot be pointed at the
-new run, and the update is refused, as it is when a step's last run is not sealed or an input
-its rerun needs is missing.
+new run, and the update is refused, as it is when a step read a run no step of the graph makes
+that itself read a run the update replaces (nothing would rerun it, and the step would read it
+beside the new runs), when a step's last run is not sealed, or when an input its rerun needs is
+missing.
 """
 
 from __future__ import annotations
@@ -169,6 +173,29 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
+def _bound_files(manifest: RunManifest) -> Iterator[str]:
+    for snapshot in manifest.input_snapshots:
+        for entry in snapshot.entries:
+            text = entry.configured_path
+            if comparison_key(text) is None and entry.resolved_path:
+                text = entry.resolved_path
+            if comparison_key(text) is not None:
+                yield text
+
+
+def _runs_read(
+    run: RunFolder, manifest: RunManifest, runs: _Runs
+) -> dict[RunFolder, Producer | None]:
+    """The other run folders ``run`` read, each with the producer of its series."""
+
+    reads: dict[RunFolder, Producer | None] = {}
+    for text in _bound_files(manifest):
+        found = runs.named(text)
+        if found is not None and found != run and found not in reads:
+            reads[found] = runs.producer(found)
+    return reads
+
+
 def _read_step(graph_step: GraphStep, runs: _Runs) -> _Step:
     run = graph_step.run.folder
     manifest = runs.manifest(run)
@@ -182,21 +209,8 @@ def _read_step(graph_step: GraphStep, runs: _Runs) -> _Step:
             f"step {graph_step.name}'s last run {run.run_id} in {run.runs_root} {state}; it is "
             "not sealed. Capture the pipeline again from a chain whose runs are sealed."
         )
-    files: list[str] = []
-    reads: dict[RunFolder, Producer | None] = {}
-    for snapshot in manifest.input_snapshots:
-        for entry in snapshot.entries:
-            text = entry.configured_path
-            if comparison_key(text) is None and entry.resolved_path:
-                text = entry.resolved_path
-            key = comparison_key(text)
-            if key is None:
-                continue
-            files.append(key)
-            found = runs.named(text)
-            if found is not None and found != run and found not in reads:
-                reads[found] = runs.producer(found)
-    return _Step(graph_step, step_producer(graph_step), tuple(files), reads)
+    files = tuple(cast(str, comparison_key(text)) for text in _bound_files(manifest))
+    return _Step(graph_step, step_producer(graph_step), files, _runs_read(run, manifest, runs))
 
 
 @dataclass
@@ -478,7 +492,7 @@ class _Binding:
         bound: dict[str, RunValue] = {}
         kept: dict[str, RunValue] = dict(step.graph.rebind)
         for folder, given, producer in folders.values():
-            if producer is None or producer == step.producer:
+            if producer is None or self.series(producer) == step.graph.name:
                 continue
             owner = self.owners.get(producer)
             if owner is not None and owner in self.affected:
@@ -492,24 +506,80 @@ class _Binding:
                 bound[folder] = cast(RunValue, self.value(given))
         return bound, kept
 
+    def series(self, producer: Producer) -> str | Producer:
+        """The step whose runs the producer makes, or the producer itself when no step does."""
+
+        return self.owners.get(producer, producer)
+
+    def changed(self) -> set[str | Producer]:
+        return {*self.affected, *self.replaced, *self.external}
+
+    def superseded(self, run: RunFolder, producer: Producer | None) -> bool:
+        """Whether this update replaces ``run``: a run of a rerun step's series, or an earlier
+        run of a series a changed run replaces."""
+
+        if producer is None:
+            return False
+        series = self.series(producer)
+        if series not in self.changed():
+            return False
+        new = self.replaced.get(series) if isinstance(series, str) else self.external.get(series)
+        return run != new
+
     def check(self, step: _Step, bound: dict[str, RunValue]) -> None:
-        changed = {self.steps[name].producer for name in self.affected | set(self.replaced)}
-        changed |= set(self.external)
-        covered = {self.producer_of(value) for value in bound.values()}
+        changed = self.changed()
+        covered = {
+            self.series(producer)
+            for value in bound.values()
+            if (producer := self.producer_of(value)) is not None
+        }
         covered |= {
-            self.steps[ref.step].producer
+            ref.step
             for ref in step.graph.references()
             if ref.step in self.affected or ref.step in self.replaced
         }
         for run, producer in step.reads.items():
-            if producer is None or producer == step.producer:
+            if producer is None or self.series(producer) == step.graph.name:
                 continue
-            if producer in changed and producer not in covered:
+            if self.series(producer) in changed and self.series(producer) not in covered:
                 self.problems.append(
                     f"step {step.graph.name} read {run.run_id} ({producer.describe()}) through "
                     "a file that neither its invocation nor its native specification names, so "
                     "the update cannot point it at the new run"
                 )
+
+    def stale(self, step: _Step) -> None:
+        """Refuse a run the step read that no step of the pipeline makes when it read, itself or
+        through other such runs, a run this update replaces: no rerun can bring it up to date,
+        and a step that reads it beside the new runs would mix the two."""
+
+        for run, producer in step.reads.items():
+            if producer is None or producer in self.owners or producer in self.external:
+                continue
+            if (through := self._replaced_under(run, set())) is not None:
+                self.problems.append(
+                    f"step {step.graph.name} read {run.run_id} ({producer.describe()}), which "
+                    f"read {through.run_id} that this update replaces, and no step of the "
+                    f"pipeline makes {run.run_id}'s series; capture the chain that made it, or "
+                    f"pair a rerun of it with --changed <new run>={run.path.as_posix()}"
+                )
+
+    def _replaced_under(self, run: RunFolder, seen: set[RunFolder]) -> RunFolder | None:
+        seen.add(run)
+        manifest = self.runs.manifest(run)
+        if manifest is None:
+            return None
+        for read, producer in _runs_read(run, manifest, self.runs).items():
+            if read in seen:
+                continue
+            if self.superseded(read, producer):
+                return read
+            # A run a step makes is that step's to bring up to date; only runs no step makes are
+            # followed further.
+            owned = producer is not None and (producer in self.owners or producer in self.external)
+            if not owned and (found := self._replaced_under(read, seen)) is not None:
+                return found
+        return None
 
     def missing(self, step: GraphStep, inputs: dict[str, Any], bound: dict[str, Any]) -> None:
         for label, value in (("configuration", step.config), ("invocation", step.spec)):
@@ -524,7 +594,7 @@ class _Binding:
                 self.problems.append(f"step {step.name}: its input {text} is missing")
 
 
-def _ordered_owners(steps: dict[str, _Step]) -> dict[Producer, str]:
+def _ordered_owners(steps: dict[str, _Step], runs: _Runs) -> dict[Producer, str]:
     owners: dict[Producer, str] = {}
     for name, step in steps.items():
         if step.producer in owners:
@@ -533,6 +603,14 @@ def _ordered_owners(steps: dict[str, _Step]) -> dict[Producer, str]:
                 "in one runs root, so their runs cannot be told apart; keep one in the graph"
             )
         owners[step.producer] = name
+    # A step's last run may come from a copy of its invocation: recording an update that paired
+    # a rerun made elsewhere (``<new run>=<earlier run>``, a run on another machine) makes that
+    # run the step's. The copy's series is then the step's too, so a step that reads one of its
+    # runs reads this step, and is pointed at the step's rerun.
+    for name, step in steps.items():
+        made_by = runs.producer(step.graph.run.folder)
+        if made_by is not None:
+            owners.setdefault(made_by, name)
     return owners
 
 
@@ -554,7 +632,7 @@ def plan_update(
     for name in reuse:
         if name not in steps:
             raise ValueError(f"--reuse names {name}, which is no step of the pipeline")
-    owners = _ordered_owners(steps)
+    owners = _ordered_owners(steps, runs)
     changes = _resolve_changes(changed, steps, runs)
     if clash := sorted(set(changes.steps) & set(reuse)):
         raise ValueError(f"{', '.join(clash)} cannot be both changed and reused")
@@ -599,6 +677,9 @@ def plan_update(
                 rebind=bound,
             )
         )
+    for name, step in steps.items():
+        if name not in reuse:
+            binding.stale(step)
     if binding.problems:
         raise ValueError("the update is refused:\n- " + "\n- ".join(binding.problems))
     path = chain_path(graph, tag, folder)

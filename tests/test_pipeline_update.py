@@ -20,6 +20,7 @@ from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.engine.chain.chain_file import ChainFile, StepRun, load_chain
 from mining_pipeline.engine.chain.run_graph import (
     RunGraph,
+    SealedRun,
     capture,
     chain_tag,
     load_graph,
@@ -267,6 +268,69 @@ def test_a_run_from_a_copied_invocation_replaces_the_series_it_is_paired_with(li
     assert package.rebind == {licence.external.as_posix(): newer.as_posix()}
     superseded = {item["run"]: item["by"] for item in plan.record["replaced"]}
     assert superseded[licence.external.as_posix()] == {"run": newer.as_posix()}
+
+
+def _a_reader_of_a_copied_model_run(licence: Licence) -> tuple[RunGraph, RunFolder]:
+    """The graph with a step ``reader`` that reads, by its folder, a run of model made from a copy
+    of model's invocation (as on another machine) that read survey's run; and that run."""
+
+    graph = licence.graph()
+    model = licence.run(graph, "model")
+    copy = licence.work / "elsewhere" / "model_copy.json"
+    copy.parent.mkdir()
+    shutil.copyfile(licence.literal, copy)
+    copied = RunFolder(model.runs_root, "t-model-copy-r1")
+    steps = [
+        licence.step("survey", inputs={"boundary": str(licence.raw)}),
+        {
+            **licence.step("model", inputs={"terrain_run": {"step": "survey"}}),
+            "name": "model-copy",
+            "spec": str(copy),
+            "run_id_stem": "t-model-copy",
+        },
+        licence.step("reader", inputs={"terrain_run": copied.path.as_posix()}),
+    ]
+    path = licence.specs / "t_copy_chain.json"
+    document = {"name": "t-copy", "code": {"repository": str(REPO_ROOT)}, "steps": steps}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    for name in ("model-copy", "reader"):
+        summary = run_chain(load_chain(path), only=[name], launcher=InProcess(licence.monkeypatch))
+        assert summary["succeeded"] == 1, summary
+    graph = capture([licence.chain_path, path], licence="test_licence", leave_out=["model-copy"])
+    return graph, copied
+
+
+def test_a_run_no_step_makes_that_read_a_replaced_run_refuses_the_update(licence):
+    graph, copied = _a_reader_of_a_copied_model_run(licence)
+
+    # Rerunning survey would leave reader on a run of model made from survey's earlier run, and
+    # no step of the graph makes that run, so nothing would bring it up to date.
+    with pytest.raises(ValueError, match="step reader read t-model-copy-r1 .*, which read "
+                       "t-survey-base-20261119-r1 that this update replaces, and no step of the "
+                       "pipeline makes t-model-copy-r1's series"):  # fmt: skip
+        licence.plan(["survey"], graph=graph)
+    assert licence.plan(["side"], graph=graph).affected == {"side": "named as changed"}
+
+
+def test_a_step_whose_run_came_from_a_copied_invocation_owns_that_copys_series(licence):
+    graph, copied = _a_reader_of_a_copied_model_run(licence)
+    # Recording an update that paired the copied run with model's earlier run makes it model's.
+    held = SealedRun(run_id=copied.run_id, runs_root=copied.runs_root)
+    graph = graph.model_copy(
+        update={
+            "steps": tuple(
+                step.model_copy(update={"run": held}) if step.name == "model" else step
+                for step in graph.steps
+            )
+        }
+    )
+
+    plan = licence.plan(["model"], graph=graph)
+
+    assert plan.affected["reader"] == "reads step model"
+    reader = next(step for step in plan.chain.steps if step.name == "reader")
+    assert reader.rebind == {copied.path.as_posix(): StepRun(step="model")}
+    assert "reader" in licence.plan(["survey"], graph=graph).affected
 
 
 def test_a_raw_input_reaches_the_steps_whose_runs_read_a_file_under_it(licence):
