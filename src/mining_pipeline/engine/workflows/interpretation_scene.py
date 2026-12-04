@@ -646,9 +646,12 @@ def _notes(
     """The notes the page shows behind About, for what the view draws; ``hillshade`` is the
     view's hillshade drape, whose note is repeated here where it was shaded on blocks of cells."""
 
-    from mining_pipeline.core.magnetics.bodies import TAUBIN_ITERATIONS, TAUBIN_PASS_BAND
+    from mining_pipeline.core.magnetics.isosurfaces import (
+        CONTOUR_REFINE,
+        TAUBIN_ITERATIONS,
+        TAUBIN_PASS_BAND,
+    )
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_solids import SOLID_REFINE
 
     notes = [
         f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
@@ -670,10 +673,13 @@ def _notes(
         "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
         "left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one "
         f"cell, its surface then smoothed by {TAUBIN_ITERATIONS} Taubin iterations (pass band "
-        f"{TAUBIN_PASS_BAND:g}). A shell's solid inside the depth of investigation is contoured "
-        f"on a grid {SOLID_REFINE} times finer than its model's cells, interpolated linearly "
-        "between their centres, and smoothed as its shell is. Each shell's details say how its "
-        "own surface was drawn.",
+        f"{TAUBIN_PASS_BAND:g}). A shell and its solid inside the depth of investigation are "
+        f"contoured on a grid {CONTOUR_REFINE} times finer than their model's cells, interpolated "
+        "linearly between their centres, the solid smoothed as its shell is, so where the ground, "
+        "the footprint, the core depth or the sensitivity floor ends a body both close at the "
+        "face of the last cell they wrap; a shell its run contoured on its model's own cells "
+        "closes at that cell's centre instead. Each shell's details say how its own surface was "
+        "drawn.",
         "Colours follow the shared colour standard "
         f"{color_ramps.STYLE_VERSION}: magnetic shells in the anomaly colours of the magnetic "
         "field maps (susceptibility red, magnetisation amplitude magenta and striped), magnetic "

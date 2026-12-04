@@ -95,7 +95,7 @@ vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0
         return { draw };
     }
     // A body's shading normals. A shell is contoured on its model's block of cells (on a grid two
-    // times finer, bodies.refine_grid), so a fixed level of the model as inverted, which takes no
+    // times finer, isosurfaces.refine_grid), so a fixed level of the model as inverted, which takes no
     // surface smoothing (a Taubin pass would shrink a body one cell wide to nothing), is a stair of
     // flat faces at 45 and 90 degrees whose every edge the light picks out. Each vertex's normal,
     // first the mean of its triangles' normals weighed by their areas, is averaged with its
