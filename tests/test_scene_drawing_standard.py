@@ -216,8 +216,8 @@ def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
         assert seen(a, b) >= APART, (first, second, round(seen(a, b), 1))
         for kind, floor in COLOUR_BLIND_FLOOR.items():
             assert seen(a, b, kind) >= floor, (first, second, kind)
-    kept = {name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()}
-    kept |= {
+    kept: dict[str, tuple[float, ...]] = {
+        **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
         "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
         "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
         "licence boundary": page_constant("scene_three.ts", "BOUNDARY_RGB"),
