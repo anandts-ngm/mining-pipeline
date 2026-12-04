@@ -704,7 +704,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // beside it, so the hole's label is found afresh.
   check(panels.open==='layers','Escape returns to the panel open before the details');
   document.querySelector('#labels [data-inspect="hole:0"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));check(!details.hidden,'label click opens details');
-  details.querySelector('button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
+  details.querySelector('.inspection-header>button').click();check(details.hidden&&!overview.hidden,'Back restores overview');
   fire('pointerdown',point.x,point.y);fire('pointermove',point.x+25,point.y);fire('pointerup',point.x+25,point.y);fire('click',point.x+25,point.y,'MouseEvent');
   check(details.hidden,'drag does not become a click');
   camera.reset();draw();

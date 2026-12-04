@@ -510,6 +510,37 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         const panel = document.getElementById('layer-status');
         if (panel && panel.textContent !== text)
             panel.textContent = text;
+        markLoadingRows();
+    }
+    // Each row of the tree whose layer is switched on and still loading its geometry shows a spinner
+    // after its name, and one whose layer could not be loaded shows its name in the danger colour
+    // (data-load), as the status line at the tree's foot says for all of them together (the owner's
+    // decision of 4 December 2026). This runs as the view is drawn, so the rows are looked at only
+    // when some layer's state has changed (loadMarks), or once the tree is built again.
+    let loadMarks = '';
+    const loadState = (states) => states.includes('error') ? 'error' : states.includes('loading') ? 'loading' : '';
+    function markLoadingRows() {
+        const marks = [...meshes.map((m, i) => visible[i] ? loadState([m.geometry]) : ''), ...Object.keys(texturedToggles).map(t => texturedVisible[t] ? loadState(texturedToggles[t].map(k => textured[k].geometry)) : '')].join(',');
+        if (marks === loadMarks)
+            return;
+        loadMarks = marks;
+        hud.querySelectorAll('input[data-i],input[data-tx]').forEach(tick => {
+            const row = tick.closest('.layer-row,.row');
+            if (!row)
+                return;
+            const i = tick.dataset.i, toggle = tick.dataset.tx ?? '';
+            const state = i != null ? (visible[+i] ? loadState([meshes[+i].geometry]) : '') : (texturedVisible[toggle] ? loadState((texturedToggles[toggle] || []).map(k => textured[k].geometry)) : '');
+            if ((row.dataset.load || '') === state)
+                return;
+            if (state)
+                row.dataset.load = state;
+            else
+                delete row.dataset.load;
+            if (state === 'loading')
+                row.setAttribute('aria-busy', 'true');
+            else
+                row.removeAttribute('aria-busy');
+        });
     }
     const SZ = S.surface_elevation_m;
     // The ground. With a terrain grid every drape, outline and grid line follows the real
@@ -3006,6 +3037,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The layer tree, rebuilt from the view's state whenever the language changes.
     function buildHud() {
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
+        loadMarks = '';
         const filtering = document.activeElement?.id === 'layer-filter';
         // The tree is written in the other language too, so the filter finds a layer by either name.
         const other = SceneI18n.during(SceneI18n.language === 'mn' ? 'en' : 'mn', treeHtml);
@@ -3845,7 +3877,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     function buildAbout() {
         const about = document.getElementById('about');
         about.innerHTML = `<h2>${escapeHTML(say(S.title || S.project || ''))}</h2><div class="grpnote">${escapeHTML(say(S.status || ''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
-            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(say('Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.'))}</div>`
+            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('? lists the keyboard shortcuts.'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(say('Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.'))}</div>`
             + `<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section>`
             + `<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
         document.getElementById('about-close').addEventListener('click', () => about.close());
@@ -3854,6 +3886,34 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         about.showModal();
     else
         about.setAttribute('open', ''); });
+    // The keyboard's shortcuts, listed on ? as Blueprint's hotkeys dialog lists them: each group of
+    // keys where they work, each key a key cap beside what it does. They are the keys the page and
+    // its panels already answer; the list is written in the page's language.
+    const SHORTCUTS = [
+        ['Anywhere in the view', [[['?'], 'Show the keyboard shortcuts'], [['H'], 'Show or hide the panel'], [['R'], 'Back to the opening view'],
+                [['Esc'], 'Close the details, the menu or the isolation, or clear the measured points']]],
+        ['The strip of panels', [[['↑', '↓'], 'Move to the next or last panel'], [['Home', 'End'], 'Move to the first or last panel'], [['Enter'], 'Open or close the panel'], [['Esc'], 'Close the panel']]],
+        ['The layer tree', [[['↓', '↑'], 'Move to the next or last heading or control shown'], [['→'], 'Open a group, or move into it'], [['←'], 'Fold a group, or move out to its heading'],
+                [['Space'], 'Tick or untick'], [['Esc'], 'Clear the filter']]],
+        ['The search box', [[['↓', '↑'], 'Mark the next or last match'], [['Enter'], 'Show the marked match'], [['Esc'], 'Close the list, then empty the box']]],
+        ['The legend', [[['Enter'], 'Hide or show the layers of the entry'], [['Space'], 'Hide or show the layers of the entry']]],
+    ];
+    function buildShortcuts() {
+        const dialog = document.getElementById('shortcuts');
+        dialog.innerHTML = `<h2 id="shortcuts-title">${escapeHTML(say('Keyboard shortcuts'))}</h2>` + SHORTCUTS.map(([group, keys]) => `<div class="grp">${escapeHTML(say(group))}</div>`
+            + keys.map(([caps, does]) => `<div class="hotkey"><span>${escapeHTML(say(does))}</span><span class="combo">${caps.map(cap => `<kbd>${escapeHTML(say(cap))}</kbd>`).join('')}</span></div>`).join('')).join('')
+            + `<button type="button" id="shortcuts-close">${escapeHTML(say('Close'))}</button>`;
+        document.getElementById('shortcuts-close').addEventListener('click', () => dialog.close());
+    }
+    function openShortcuts() {
+        const dialog = document.getElementById('shortcuts');
+        if (dialog.open)
+            return;
+        if (typeof dialog.showModal === 'function')
+            dialog.showModal();
+        else
+            dialog.setAttribute('open', '');
+    }
     // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
     const depthPicker = SceneTools.depthPicker(gl);
     // What is drawn and picked, each with the layer it belongs to (a shell's, a surface's, the
@@ -4337,6 +4397,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             link.download = `${String(S.project || 'view').replace(/[^A-Za-z0-9]+/g, '_')}_3D_View_${new Date().toISOString().slice(0, 10)}.png`;
             link.href = out.toDataURL('image/png');
             link.click();
+            toaster.show(say('Snapshot saved'), 'camera');
         };
         image.src = shot;
     });
@@ -4378,6 +4439,10 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             return;
         if (e.key === 'h' || e.key === 'H')
             panels.toggle();
+        if (e.key === '?') {
+            openShortcuts();
+            e.preventDefault();
+        }
         // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
         if (e.key === 'r' || e.key === 'R') {
             openingView();
@@ -4395,7 +4460,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); buildShortcuts(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); }
     // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
     // details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
     // to the panel open before it, unless the reader opened the details from the bar or the table of
@@ -4423,6 +4488,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     buildToolbar();
     buildHud();
     buildAbout();
+    buildShortcuts();
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
@@ -4453,6 +4519,22 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     const metres = (value) => finite(value) ? `${value.toLocaleString('en-US', { maximumFractionDigits: 1 })} m` : say('Unknown');
     // The tree's row actions show their tooltips as the toolbar's do.
     SceneToolbar.install(hud, document.getElementById('tooltip'));
+    // What the reader's actions did, said in Blueprint's toasts (SceneToast): a link or a value
+    // copied, a snapshot saved.
+    const toaster = SceneToast.install({ host: document.getElementById('toasts'), closeLabel: () => say('Close') });
+    // A copy button of the details copies its identifier or coordinate and says so; its tooltip is
+    // the toolbar's.
+    {
+        const details = document.getElementById('feature-inspector');
+        SceneToolbar.install(details, document.getElementById('tooltip'));
+        details.addEventListener('click', event => {
+            const button = event.target.closest?.('button[data-copy]');
+            if (!button)
+                return;
+            const text = button.dataset.copy;
+            SceneToast.copy(text).then(copied => toaster.show(copied ? format('Copied {0}', text) : say('It could not be copied: select it instead'), copied ? 'tick-circle' : 'info-sign'));
+        });
+    }
     // A feature's card: its id or name, its kind and one or two key values, in the page's language.
     function hoverCard(key) {
         const [kind, first, second] = key.split(':'), index = +first;
@@ -4739,7 +4821,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (state.pose)
             placeCamera(state.pose);
     }
-    const link = SceneLink.install({ read: linkState, apply: state => { applyLink(state); draw(); }, button: document.getElementById('copy-link'), note: document.getElementById('link-note'), say });
+    const link = SceneLink.install({ read: linkState, apply: state => { applyLink(state); draw(); }, button: document.getElementById('copy-link'), copy: SceneToast.copy,
+        notify: (text, copied) => toaster.show(text, copied ? 'tick-circle' : 'info-sign'), say });
     // A page reloaded after a lost graphics context restores its own controls; the link then gives
     // the camera as it last was.
     const linked = link.read();

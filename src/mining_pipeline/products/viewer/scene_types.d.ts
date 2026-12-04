@@ -1114,7 +1114,9 @@ type PickView = {
     meshes: () => (DrawableMesh | null)[];
 };
 
-type DetailRow = [label: string, value: unknown];
+/** A row of a feature's details: its label, its value and, for some, a word shown before the
+    value as a tag (a deposit body's band of evidence). */
+type DetailRow = [label: string, value: unknown, extra?: {tag: string}];
 type DetailSection = {
     title: string;
     open?: boolean;
@@ -1128,6 +1130,13 @@ type Details = {
     rows: DetailRow[];
     links?: {label: string; url: string}[];
     sections?: DetailSection[];
+    /** The feature's identifier, which a button beside its heading copies (a hole's, a trench's,
+        a deposit body's). */
+    id?: string;
+    /** Whether the details carry the standing note that the feature is exploration information,
+        not a Mineral Resource (JORC Code 2012): a deposit body's, a shell's and a drill or trench
+        design's. */
+    exploration?: boolean;
 };
 
 /** A drill log interval or point the inspector can pick. */

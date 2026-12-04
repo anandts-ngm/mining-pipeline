@@ -32,12 +32,13 @@ ELEMENTS = [
 #: software the dictionary keeps, the design system the controls follow, its maker and its licence
 #: as About credits them, the palettes' names, and the codes proposed hole and trench ids
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
-#: shared anomaly).
+#: shared anomaly), and the JORC Code's term the exploration note gives in English beside its
+#: Mongolian, so it reads as the Code's.
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA",
-    "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
-    "Blueprint", "Palantir", "Technologies", "Apache",
+    "Esc", "Home", "End", "Enter", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
+    "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
 ]  # fmt: skip
@@ -463,6 +464,11 @@ VIEWER_WORDS = (
 )
 
 
+#: The keys the shortcuts dialog names as their caps print them, which a Mongolian keyboard
+#: prints in Latin too.
+KEY_NAMES = {"Home", "End", "Enter", "Esc"}
+
+
 def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
     """The words the viewer's scripts write themselves, including those only a local hole log,
     a lost graphics device or an unlocated record shows, which no licence fixture reaches, and
@@ -480,7 +486,7 @@ def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
         }
     )
     markup = (SRC_PRODUCTS / "scene_browser.py").read_text(encoding="utf-8")
-    words = sorted({*words, *re.findall(r'data-(?:say|tip|label)="([^"]+)"', markup)})
+    words = sorted({*words, *re.findall(r'data-(?:say|tip|label)="([^"]+)"', markup)} - KEY_NAMES)
     assert "Conductivity" in words and "Depth along hole" in words
     assert "Back to the opening view" in words and "North arrow" in words
     checks = f"""

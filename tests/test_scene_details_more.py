@@ -31,7 +31,7 @@ const details=SceneInspection.bodyDetails({name:'b',deposit},32648);
 assert.deepEqual(details.rows,[
  ['Leading deposit model','Porphyry Cu-Mo(-Au) stockwork, 20 %'],
  ['Barren ground','44 %, ranked first'],
- ['Evidence','positive, Bayes factor 6.4 (faint glow)'],
+ ['Evidence','Bayes factor 6.4 (faint glow)',{tag:'positive'}],
  ['Rank','6 of 9 in BT-1'],
  ['Length','245 m'],
  ['Width','166 m'],
@@ -61,7 +61,7 @@ for(const key of ['vertical_extent_m','mean_vertical_thickness_m','plan_length_m
 const rows=Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:solid},32648).rows);
 assert.equal(rows['Leading deposit model'],'Porphyry Cu-Mo(-Au) stockwork, 70 %');
 assert.equal(rows['Barren ground'],'10 %');
-assert.equal(rows.Evidence,'strong, Bayes factor 58 (bright glow)');
+assert.equal(rows.Evidence,'Bayes factor 58 (bright glow)');
 assert.equal(rows.Rank,'6 of 9 outside the detail areas');
 assert.deepEqual([rows['Depth below ground'],rows.Volume,rows.Length,rows.Size],['0–76.6 m, top to base','1,187,500 m³',undefined,undefined]);
 // An inversion shell: what it is, its threshold, the warning that it is left out of planning,
@@ -100,8 +100,8 @@ const shown=SceneInspection.bodyDetails({name:'b',deposit},32648);
 for(const text of [SceneI18n.t('More'),...shown.rows.flatMap(([label,item])=>[SceneI18n.t(label),item]),...shown.sections.map(s=>SceneI18n.t(s.title))])
  assert.ok(!english.test(text),`left in English: ${text}`);
 for(const band of ['weak','positive','strong','very strong']){
- const text=Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:{...deposit,glow:band}},32648).rows).Evidence;
- assert.ok(!english.test(text),`left in English: ${text}`);}
+ const [,text,extra]=SceneInspection.bodyDetails({name:'b',deposit:{...deposit,glow:band}},32648).rows.find(row=>row[0]==='Evidence');
+ for(const words of [text,extra.tag])assert.ok(!english.test(words),`left in English: ${words}`);}
 for(const text of Object.values(Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:solid},32648).rows)))assert.ok(!english.test(text),`left in English: ${text}`);
 for(const [label,text] of SceneInspection.bodyDetails(certainBody,32648).rows.filter(r=>r[0]==='Certainty'))for(const words of [SceneI18n.t(label),text])assert.ok(!english.test(words),`left in English: ${words}`);
 for(const title of [shellBody,coincidenceBody].flatMap(body=>SceneInspection.bodyDetails(body,32648).sections).map(s=>SceneI18n.t(s.title)))assert.ok(!english.test(title),`left in English: ${title}`);
