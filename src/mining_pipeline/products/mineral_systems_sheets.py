@@ -717,14 +717,18 @@ def _not_mapped_sheet(c: _Context, systems: Sequence[str], areas: Sequence[str])
                 ],
             )
         )
-    # The systems take the page down to its last quarter where the areas follow them; a library
-    # declares about ten systems, a few lines each.
-    tops = [0.86] if len(sections) == 1 else [0.86, 0.26]
-    bottoms = [0.07] if len(sections) == 1 else [0.30, 0.07]
-    for (heading, notes), top, bottom in zip(sections, tops, bottoms, strict=True):
+    size, width, top = 7.2, 150, 0.86
+    # A line's height as ``map_sheets.wrapped`` sets the notes, with half a line after each note.
+    step = size * 1.45 / (figure.get_figheight() * 72)
+    for index, (heading, notes) in enumerate(sections):
+        height = sum(len(map_sheets.wrap_note(note, width)) + 0.5 for note in notes) * step
+        # The areas follow the systems, on the page's last quarter at the latest.
+        last = index == len(sections) - 1
+        bottom = 0.07 if last else max(0.30, top - 0.035 - height)
         figure.text(0.04, top, heading, fontsize=10, fontweight="bold", va="top")
-        map_sheets.wrapped(figure, notes, x=0.04, y=top - 0.035, width=150, bottom=bottom,
-                           size=7.2)  # fmt: skip
+        map_sheets.wrapped(figure, notes, x=0.04, y=top - 0.035, width=width, bottom=bottom,
+                           size=size)  # fmt: skip
+        top = bottom - 0.04
     return figure
 
 
@@ -737,10 +741,17 @@ def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
     by_count = {int(k): float(v) for k, v in item["area_ha_by_groups_anomalous"].items()}
     reaching = sum(area for count, area in by_count.items() if count >= least)
     if reaching > 0:
+        where = (
+            "its one group is"
+            if declared == 1
+            else f"all {declared} of its groups are"
+            if least >= declared
+            else f"at least {least} of its {declared} groups are"
+        )
         why = (
-            f"the cells where at least {least} of its {declared} groups are anomalous cover "
-            f"{reaching:,.2f} ha in all, in connected patches each smaller than the "
-            f"{_hectares(summary.get('minimum_polygon_area_m2'))} a candidate area needs"
+            f"the cells where {where} anomalous cover {reaching:,.2f} ha in all, in connected "
+            f"patches each smaller than the {_hectares(summary.get('minimum_polygon_area_m2'))} "
+            "a candidate area needs"
         )
     elif by_count:
         most = max(by_count)

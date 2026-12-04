@@ -220,3 +220,40 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
     bound = {path.name for path in source_paths(document, folder)}
     assert {"structures.json", "field.gpkg", "map.gpkg", "dem.tif", "licence.gpkg",
             "areas.gpkg", "geology.gpkg"} <= bound  # fmt: skip
+
+
+def test_the_licence_map_leaves_the_dips_of_an_area_with_its_own_map_to_that_map():
+    """Nudengiin Khar's structure map fanned the eighty dips of Altan Jim, a cluster a few
+    millimetres across at the licence's scale, out on leader lines centimetres long (documents
+    audit, 5 December 2026): those dips are written on the area's own map, beside their
+    symbols, and the licence map writes the others."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geology_sheets, map_sheets
+
+    points = [(X0 + 300 + 20 * n, Y0 + 800) for n in range(30)] + [(X0 + 2200, Y0 + 2200)]
+    measurements = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"easting": [x for x, _ in points], "northing": [y for _, y in points],
+         "type": ["bedding"] * len(points), "strike_deg": 30.0, "dip_direction_deg": 120.0,
+         "dip_deg": [40.0 + n for n in range(len(points))]},
+        geometry=[Point(point) for point in points], crs=EPSG,
+    )  # fmt: skip
+    frame = (X0, X0 + 3000.0, Y0, Y0 + 3000.0)
+    west = (X0 + 200.0, X0 + 1600.0, Y0 + 200.0, Y0 + 1600.0)
+    written = {}
+    for name, elsewhere in (("licence", [west]), ("alone", [])):
+        figure = map_sheets.new_sheet()
+        try:
+            axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+            axes.set_xlim(*frame[:2])
+            axes.set_ylim(*frame[2:])
+            axes.set_aspect("equal")
+            _, deferred = geology_sheets._draw_attitudes(axes, measurements, frame, elsewhere)
+            written[name] = (deferred, sorted(text.get_text() for text in axes.texts))
+        finally:
+            plt.close(figure)
+    assert written["licence"] == (30, ["70"])
+    assert written["alone"][0] == 0 and len(written["alone"][1]) == len(points)
+    empty = (X0 + 5000.0, X0 + 6000.0, Y0, Y0 + 1000.0)
+    assert geology_sheets._draw_attitudes(None, measurements, empty, [west]) == ([], 0)

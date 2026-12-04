@@ -64,7 +64,7 @@ def test_a_name_in_the_corner_is_set_clear_of_the_scale_bar_drawn_over_the_map()
     furniture = [
         child.get_window_extent(renderer)
         for child in axes.get_children()
-        if child.get_zorder() >= map_sheets.FURNITURE_ZORDER
+        if child.get_gid() == map_sheets.FURNITURE
     ]
     # A pick under the scale bar's box, as AN-014 lies under the credit on Nergui Undur's
     # Euler sheet.
@@ -75,6 +75,76 @@ def test_a_name_in_the_corner_is_set_clear_of_the_scale_bar_drawn_over_the_map()
     (name,) = [text for text in axes.texts if text.get_text() == "AN-014"]
     box = Text.get_window_extent(name, renderer)
     assert not [found for found in furniture if box.overlaps(found)]
+
+
+def test_a_name_beside_a_line_drawn_over_the_furniture_stays_beside_its_point():
+    """Altan Jim's trench plans set their chainage numbers far from their ticks on long leader
+    lines: the trench, drawn above the scale bar's height, was kept clear of as if it were the
+    scale bar. Only the furniture itself, and words, push a name away."""
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    frame = (0.0, 400.0, 0.0, 400.0)
+    axes.set_xlim(*frame[:2])
+    axes.set_ylim(*frame[2:])
+    axes.set_aspect("equal")
+    map_sheets.scale_bar(axes, frame)
+    axes.plot([20.0, 380.0], [100.0, 300.0], lw=3.8, zorder=13)
+    ticks = [map_sheets.Label(x, 100.0 + (x - 20.0) * 200.0 / 360.0, f"{x:.0f}", mark_pt=0.0,
+                              toward=(-0.5, 0.9)) for x in (100.0, 200.0, 300.0)]  # fmt: skip
+    map_sheets.place(axes, ticks, size=6.0, zorder=18)
+
+    names = {label.text for label in ticks}
+    offsets = {text.get_text(): text.xyann for text in axes.texts if text.get_text() in names}
+    assert sorted(offsets) == ["100", "200", "300"]
+    assert all(math.hypot(*offset) < 6.0 for offset in offsets.values())
+
+
+def _overlapping(axes) -> list:
+    """The pairs of words written in ``axes`` whose drawn extents overlap, an annotation's
+    without its leader line."""
+
+    from matplotlib.text import Text
+
+    figure = axes.figure
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    boxes = [(text.get_text(), Text.get_window_extent(text, renderer)) for text in axes.texts]
+    return [
+        (first[0], second[0])
+        for first, second in itertools.combinations(boxes, 2)
+        if first[1].overlaps(second[1])
+    ]
+
+
+def test_dips_contour_labels_and_names_on_one_map_are_written_apart():
+    """Nudengiin Khar's structure map wrote its dips over Nogoon Tolgoi's name and its deposit
+    and zonation maps their contour values over Tsagaan Del's (documents audit of 4 December
+    2026): an area's name is written first, and every dip and line label after it is set where
+    it covers no word already written, none dropped."""
+
+    from shapely.geometry import LineString, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    area = box(272_500.0, 5_011_500.0, 273_500.0, 5_012_500.0)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=[("Nogoon Tolgoi", area)])
+    rng = np.random.default_rng(5)
+    xs, ys = 273_000 + rng.normal(0, 120, 40), 5_012_000 + rng.normal(0, 120, 40)
+    dips = [
+        map_sheets.Label(x, y, f"{dip:.0f}", {"color": "#1f77b4"}, toward=(0.6, 0.8))
+        for x, y, dip in zip(xs, ys, rng.uniform(10, 89, 40), strict=True)
+    ]
+    map_sheets.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
+    for level, offset in ((3, 0.0), (20, 150.0), (150, -150.0)):
+        line = LineString([(271_200.0, 5_012_000.0 + offset), (274_800.0, 5_012_000.0 + offset)])
+        assert map_sheets.label_lines(axes, line, f"{level:g}", colour="#202020", frame=frame) == 1
+
+    written = [t.get_text() for t in axes.texts if t.get_zorder() < map_sheets.FURNITURE_ZORDER]
+    assert sorted(written) == sorted(["Nogoon Tolgoi", "3", "20", "150", *(d.text for d in dips)])
+    assert _overlapping(axes) == []
 
 
 def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_and_ticks():

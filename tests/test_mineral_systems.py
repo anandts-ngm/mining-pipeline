@@ -718,6 +718,11 @@ def test_a_system_short_of_its_minimum_everywhere_says_the_most_any_cell_shows()
     assert (
         _no_candidate(nothing, summary) == "none of its 5 groups is anomalous anywhere in the area"
     )
+    veins = {"minimum_groups": 1, "groups": ["silica"], "groups_not_observed": [],
+             "area_ha_by_groups_anomalous": {"1": 18.09}}  # fmt: skip
+    assert _no_candidate(veins, summary).startswith(
+        "the cells where its one group is anomalous cover 18.09 ha in all"
+    )
 
 
 def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path):

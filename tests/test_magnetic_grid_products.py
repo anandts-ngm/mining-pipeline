@@ -567,12 +567,11 @@ def test_a_derivative_is_contoured_at_zero_alone(product):
     contours = magnetic_grids.grid_contours(values, extent, scale, product=product)
 
     assert contours.contouring == "zero" and contours.lines
-    assert {(level, index) for level, index, _ in contours.lines} == {(0.0, True)}
+    assert {(level, index) for level, index, _ in contours.lines} == {(0.0, False)}
     unit = magnetic_grids.unit_text(interpretation.grid_product(product).unit)
-    assert f"Zero contour (0{unit}), near source edges" in legend
+    assert f"Zero contour (0{unit})" in legend
     assert not [text for text in legend if text.startswith(("Contour every", "Index contour"))]
     assert " ".join(magnetic_grids.ZERO_NOTE.split()) in notes
-    assert {text.get_text() for text in axes.texts} >= {"0"}
     drape = scene_magnetic_drapes.magnetic_contours(product, values, scale)
     assert drape.levels == (0.0,) and drape.record(log=False) is not None
     outline = scene_magnetic_drapes.magnetic_outline(
@@ -582,9 +581,8 @@ def test_a_derivative_is_contoured_at_zero_alone(product):
     assert [entry["label"] for entry in outline["classes"]] == ["0 nT"]
     positive = magnetic_grids.grid_contours(values + 1.0, extent, scale, product=product)
     assert not positive.lines
-    assert magnetic_grids.contour_words(positive, "nT").endswith(
-        "The grid does not cross zero here."
-    )
+    words = magnetic_grids.contour_words(positive, "nT")
+    assert words.endswith("The grid does not cross zero here.") and "contours too" not in words
 
 
 @pytest.mark.parametrize(
@@ -605,7 +603,7 @@ def test_an_edge_detector_is_drawn_without_contours(product):
 
     assert contours.contouring == "none" and not contours.lines
     assert not [text for text in legend if "ontour" in text]
-    assert magnetic_grids.UNCONTOURED_NOTE in notes
+    assert magnetic_grids.UNCONTOURED_NOTE in notes and "contours too" not in notes
     assert scene_magnetic_drapes.magnetic_contours(product, values, scale).record(log=False) is None
     assert (
         scene_magnetic_drapes.magnetic_outline(

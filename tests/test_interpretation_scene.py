@@ -548,12 +548,16 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     # Each grid's contours, as the magnetics package draws them, are an outline layer beside its
     # image, hidden when the page opens: its contours and its index contours, in the sheets'
     # dark greys, named after the image once its heading is final, and naming the image whose
-    # contours the page draws on it.
-    assert [image["name"] for image, _layer in outlines] == [d["name"] for d in drapes]
+    # contours the page draws on it. The analytic signal, an edge detector, has none; the
+    # derivatives have their zero contour alone.
+    contoured = drapes[:4]
+    assert [image["name"] for image, _layer in outlines] == [d["name"] for d in contoured]
+    assert "contours" not in drapes[4]["value_drape"]
+    assert [d["value_drape"]["contours"]["levels"] for d in drapes[2:4]] == [[0.0], [0.0]]
     _image_record, layer = outlines[0]
     assert layer["visible_default"] is False and not layer.get("name")
     assert [layer["contours_of"] for _image, layer in outlines] == [
-        drape["value_drape"]["key"] for drape in drapes
+        drape["value_drape"]["key"] for drape in contoured
     ]
     assert len({drape["value_drape"]["key"] for drape in drapes}) == len(drapes)
     assert [item["key"] for item in layer["classes"]] in (["contour", "index"], ["contour"])
@@ -596,7 +600,7 @@ def test_a_magnetics_runs_grids_lie_on_the_ground_as_its_package_draws_them(tmp_
     assert drawn["heavier_colour"] == list(color_ramps.hex_to_rgb(magnetic_grids.INDEX_COLOUR))
     assert drawn["interval"] == pytest.approx(levels.interval) and drawn["unit"] == " nT"
     signed = [drape["value_drape"]["normalization"] == "symmetric" for drape in drapes]
-    assert [drape["value_drape"]["contours"]["dashed_below"] for drape in drapes] == [
+    assert [drape["value_drape"].get("contours", {}).get("dashed_below") for drape in drapes] == [
         0.0 if each else None for each in signed
     ]
     # Each grid's cells ride with its image, in its unit, read back within half a step.

@@ -87,10 +87,13 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
     assert geology_map.unit_label("D₂") == geology_map.unit_label("D₂") == "D₂"
     assert geology_map.legend_label(layer, "D₂") == "D₂: Middle Devonian; Givetian"
     assert geology_map.legend_label(layer, "δπJ [?]") == "δπJ [?] (not described on the source map)"
+    # Wrapped by the width the code is drawn at, not its mathtext's, and never inside the code.
     assert geology_map.legend_label(layer, "Q_IV э", width=12).split("\n") == [
-        r"Q$_{\mathregular{IV}}$",
-        "э: Eolian",
-        "sand",
+        r"Q$_{\mathregular{IV}}$ э:",
+        "Eolian sand",
+    ]
+    assert geology_map.legend_label(layer, "Q_IV э", width=24).split("\n") == [
+        r"Q$_{\mathregular{IV}}$ э: Eolian sand"
     ]
     plain = geology_map.read(item.model_copy(update={"description": None}), path, EPSG)
     assert plain.descriptions is None

@@ -208,11 +208,15 @@ def legend_label(layer: GeologyLayer, unit: str, *, width: int | None = DESCRIPT
     if layer.descriptions is None:
         return label
     words = layer.descriptions.get(unit)
-    text = f"{label}: {words}" if words else f"{label} ({UNDESCRIBED})"
     if width is None:
-        return text
-    # Never inside a word: a code's subscript is one word of mathtext, which a break would cut.
-    return "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
+        return f"{label}: {words}" if words else f"{label} ({UNDESCRIBED})"
+    # Wrapped with the code as recorded, about as wide as it is drawn (its mathtext source is
+    # many times longer), and its spaces made unbreakable so that the code stays on one line and
+    # can be set as drawn afterwards.
+    code = unit.replace(" ", "\xa0")
+    text = f"{code}: {words}" if words else f"{code} ({UNDESCRIBED})"
+    wrapped = "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
+    return wrapped.replace(code, label, 1)
 
 
 def read_all(items: Sequence[GeologyMap], base: Path, epsg: int) -> tuple[GeologyLayer, ...]:

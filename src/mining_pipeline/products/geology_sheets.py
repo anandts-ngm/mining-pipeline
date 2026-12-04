@@ -176,19 +176,26 @@ def _draw_lines(axes, lines, frame) -> list:
     return handles
 
 
-def _draw_attitudes(axes, measurements, frame) -> list:
+def _draw_attitudes(axes, measurements, frame, elsewhere=()) -> tuple[list, int]:
     """Each measurement as a strike line with a tick towards its dip, in its type's colour; the
-    dips are written where few enough are drawn to read them."""
+    dips are written where few enough are drawn to read them, each beside its symbol towards its
+    dip, or further out on a leader where that would cover an area's name or another dip. A
+    measurement within one of the frames ``elsewhere`` (the areas drawn on their own structure
+    maps) has its dip written on that map alone: on the licence's map a cluster a few millimetres
+    across would fan its dips out on leaders too long to tell which symbol each belongs to.
+    Returns the legend entries and how many dips were left to those maps."""
 
     from matplotlib.collections import LineCollection
     from matplotlib.lines import Line2D
 
     shown = _in_frame(frame, measurements)
     if not len(shown):
-        return []
+        return [], 0
     span = max(frame[1] - frame[0], frame[3] - frame[2])
     half, tick = span * 0.007, span * 0.0035
     handles = []
+    dips: list[map_sheets.Label] = []
+    deferred = 0
     for kind in TYPES:
         part = shown[shown["type"] == kind]
         if not len(part):
@@ -206,9 +213,16 @@ def _draw_attitudes(axes, measurements, frame) -> list:
         colour = TYPE_COLOURS[kind]
         axes.add_collection(LineCollection(segments, colors=colour, linewidths=0.9, zorder=6))
         if len(shown) <= 150:
-            for xi, yi, t, dip in zip(x, y, toward, part["dip_deg"], strict=True):
-                axes.text(xi + 2.2 * tick * math.sin(t), yi + 2.2 * tick * math.cos(t), f"{dip:.0f}",
-                          fontsize=4.2, color=colour, ha="center", va="center", zorder=6)  # fmt: skip
+            mapped = np.zeros(len(x), dtype=bool)
+            for west, east, south, north in elsewhere:
+                mapped |= (x >= west) & (x <= east) & (y >= south) & (y <= north)
+            deferred += int(mapped.sum())
+            dips += [
+                map_sheets.Label(xi, yi, f"{dip:.0f}", {"color": colour},
+                                 toward=(math.sin(t), math.cos(t)))
+                for xi, yi, t, dip, there in zip(x, y, toward, part["dip_deg"], mapped, strict=True)
+                if not there
+            ]  # fmt: skip
         handles.append(
             Line2D(
                 [],
@@ -220,7 +234,9 @@ def _draw_attitudes(axes, measurements, frame) -> list:
                 label=f"{kind}: strike, tick to the dip ({len(part)})",
             )  # fmt: skip
         )
-    return handles
+    # A symbol's strike line reaches about three points either side of its centre on the sheet.
+    map_sheets.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
+    return handles, deferred
 
 
 def _base(figure, d: Drawing, frame, area: str | None):
@@ -239,7 +255,9 @@ def _map_sheet(d: Drawing, area: str | None):
     frame = d.frame(area)
     axes = _base(figure, d, frame, area)
     handles = _draw_lines(axes, d.lines, frame)
-    handles += _draw_attitudes(axes, d.measurements, frame)
+    elsewhere = [] if area is not None else [d.frame(n) for n, _ in d.areas if _has_data(d, n)]
+    attitudes, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere)
+    handles += attitudes
     map_sheets.north_arrow(figure, x=0.655, y=0.80)
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.78), fontsize=6.4,
                   frameon=False, title="Structures", title_fontsize=7.2, alignment="left")  # fmt: skip
@@ -249,6 +267,16 @@ def _map_sheet(d: Drawing, area: str | None):
         "Terrain lineaments are machine drafts for geological review; magnetic edges are the "
         "zero lines of the tilt derivative, the edges of magnetised bodies.",
     ]
+    if deferred:
+        which = (
+            "dip of the one measurement within an area that has its own structure map is"
+            if deferred == 1
+            else f"dips of the {deferred} measurements within an area that has its own "
+            "structure map are"
+        )
+        notes.append(
+            f"The {which} written on that map, at a scale where each can be read beside its symbol."
+        )
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
 

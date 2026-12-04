@@ -6,6 +6,7 @@ the pages a field crew takes."""
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import matplotlib
@@ -353,3 +354,63 @@ def test_a_body_trench_is_worth_what_the_hole_value_run_gives_at_both_densities(
     scene.trench_values = None
     words = " ".join(plain_summary(scene, t))
     assert "Worth: given by the drill calculation's hole-value run" in words
+
+
+def test_a_trench_plan_writes_every_name_apart_and_its_north_arrow_beside_the_map(tmp_path):
+    """Altan Jim's trench plans wrote a chainage over a unit's code, the background's credit
+    over another and the north arrow over the ground (documents audit of 4 December 2026): every
+    chainage, unit code and name is now set where it covers no other word or the map's
+    furniture, none dropped, a code's index below the line, and the arrow stands beside the
+    map."""
+
+    from dataclasses import replace
+
+    import geopandas as gpd
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.trench_field_pages import trench_plan_figure
+    from mining_pipeline.products.trench_package import read_field
+
+    S = _scene(tmp_path)
+    field = read_field(S)
+    D = prepare_drawing(S)
+    (t,) = [t for t in S.trench_designs if t["name"] == "TR-DB01"]
+    west, east = 600_150.0, 600_370.0
+    geology = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"rock_class": ["cover", "volcanic"], "code": ["Q_IV", "γ₂C₂b"]},
+        geometry=[box(west, 5_400_150.0, 600_260.0, 5_400_420.0),
+                  box(600_260.0, 5_400_150.0, east, 5_400_420.0)],
+        crs=S.epsg,
+    )  # fmt: skip
+    context = replace(field.context, geology=geology)
+    figure = trench_plan_figure(D, t, field.logs[t["name"]], context)
+    try:
+        axes = figure.axes[0]
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+
+        def furnishing(child) -> bool:
+            return child.get_visible() and child.get_gid() == map_sheets.FURNITURE
+
+        furniture = [c.get_window_extent(renderer) for c in axes.get_children() if furnishing(c)]
+        words = [
+            (text.get_text(), Text.get_window_extent(text, renderer))
+            for text in axes.texts
+            if not furnishing(text)
+        ]
+        shown = [word for word, _ in words]
+        assert {"0", "25", "50", "75", "100", "120", "TR-DB01 start"} <= set(shown)
+        assert r"Q$_{\mathregular{IV}}$" in shown and "Q_IV" not in shown
+        assert not [
+            (first[0], second[0])
+            for first, second in itertools.combinations(words, 2)
+            if first[1].overlaps(second[1])
+        ]
+        assert not [word for word, extent in words for found in furniture if extent.overlaps(found)]
+        (north,) = [text for text in figure.texts if text.get_text() == "N"]
+        assert not axes.get_window_extent(renderer).overlaps(north.get_window_extent(renderer))
+    finally:
+        plt.close(figure)

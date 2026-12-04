@@ -253,7 +253,7 @@ def magnetic_outline(product: str, grid, extent, scale, unit: str, cell_m: float
         )
         return between_centres.outline_layer(
             "",
-            [("index", f"0{unit_words}", magnetic_grids.INDEX_COLOUR, lines)],
+            [("contour", f"0{unit_words}", magnetic_grids.CONTOUR_COLOUR, lines)],
             simplify_m=abs(float(cell_m)) * rule.scene_simplify_cells,
         )
     every = contours.interval * rule.index_every
