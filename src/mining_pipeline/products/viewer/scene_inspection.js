@@ -477,7 +477,8 @@ const SceneInspection = (() => {
     function depositEssentials(deposit) {
         const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
         const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
-        return [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None"), lead && deposit.model_colour ? { swatch: deposit.model_colour } : {}],
+        const model = lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None");
+        return [lead && deposit.model_colour ? ["Leading deposit model", model, { swatch: deposit.model_colour }] : ["Leading deposit model", model],
             ["Barren ground", barren], evidenceRow(deposit),
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
             ...sizeEssentials(depositDimensions(deposit))];
