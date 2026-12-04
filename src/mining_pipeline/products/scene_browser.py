@@ -25,9 +25,13 @@ EARLY_SCRIPTS = (
     "scene_icons.js",
 )
 
-#: The order the page runs the scripts after its data in. Each defines a global (SceneTools,
-#: SceneInspection, ...) that the later ones use, and scene_page.js, last, starts the page.
+#: The order the page runs the scripts after its data in. Each defines a global (THREE,
+#: SceneTools, SceneInspection, ...) that the later ones use, and scene_page.js, last, starts the
+#: page. vendor_three.js is three.js and three-mesh-bvh, built from the pinned packages by
+#: ``npm run vendor``, which the page draws with where its address asks for three.js
+#: (scene_engine.js); every page carries it, since a page is one file that fetches nothing.
 VIEWER_SCRIPTS = (
+    "vendor_three.js",
     "scene_tools.js",
     "scene_inspection.js",
     "scene_camera.js",
@@ -47,11 +51,19 @@ VIEWER_SCRIPTS = (
     "scene_link.js",
     "scene_hover.js",
     "scene_legend.js",
+    "scene_engine.js",
+    "scene_three.js",
     "scene_page.js",
 )
 
+#: The scripts the page inlines that are not compiled from the viewer's TypeScript: three.js and
+#: three-mesh-bvh as ``npm run vendor`` builds them from the pinned packages
+#: (tools/vendor_three_build.mjs), which tests/test_viewer_vendor.py and CI hold equal to a fresh
+#: build.
+VENDORED_SCRIPTS = ("vendor_three.js",)
+
 #: The files every page inlines, bound into the code identity of each run that renders one
-#: (core/datasets/code_identity): the scripts and Blueprint's notice and licence (``CREDITS``).
+#: (core/datasets/code_identity): the scripts and the notices and licences (``CREDITS``).
 #: That scan reads this literal without importing the module, so it repeats the files of
 #: EARLY_SCRIPTS, VIEWER_SCRIPTS and CREDITS, which alone give their order; a test holds them
 #: equal.
@@ -59,6 +71,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_i18n.js",
     "viewer/scene_loading.js",
     "viewer/scene_icons.js",
+    "viewer/vendor_three.js",
     "viewer/scene_tools.js",
     "viewer/scene_inspection.js",
     "viewer/scene_camera.js",
@@ -78,15 +91,25 @@ PROVENANCE_ASSETS = (
     "viewer/scene_link.js",
     "viewer/scene_hover.js",
     "viewer/scene_legend.js",
+    "viewer/scene_engine.js",
+    "viewer/scene_three.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
     "viewer/LICENSE-blueprint.txt",
+    "viewer/LICENSE-three.txt",
+    "viewer/LICENSE-three-mesh-bvh.txt",
 )
 
-#: Blueprint's notice and its licence, the Apache License 2.0, which every page carries in a
-#: comment in its head: the page passes Blueprint's icons and the values of its dark theme on to
-#: whoever opens it, and the licence asks that they be given a copy of it with them.
-CREDITS = ("NOTICE-blueprint.txt", "LICENSE-blueprint.txt")
+#: The notices and licences every page carries in a comment in its head, since the page passes
+#: what they cover on to whoever opens it and each licence asks that its copy go with it:
+#: Blueprint's notice and its licence, the Apache License 2.0, for its icons and the values of its
+#: dark theme; and the MIT licences of three.js and three-mesh-bvh, which vendor_three.js holds.
+CREDITS = (
+    "NOTICE-blueprint.txt",
+    "LICENSE-blueprint.txt",
+    "LICENSE-three.txt",
+    "LICENSE-three-mesh-bvh.txt",
+)
 
 
 #: The most characters one script element of the page's data holds. The scene's JSON and the
@@ -125,9 +148,9 @@ def _inlined(names: tuple[str, ...]) -> str:
 
 
 def _credits() -> str:
-    """Blueprint's notice and licence (``CREDITS``) as one HTML comment.
+    """The notices and licences (``CREDITS``) as one HTML comment.
 
-    A comment ends at the first ``--`` followed by ``>`` and must not hold ``<!--``; neither file
+    A comment ends at the first ``--`` followed by ``>`` and must not hold ``<!--``; no file
     holds two hyphens in a row, and a text that does is refused rather than altered.
     """
 

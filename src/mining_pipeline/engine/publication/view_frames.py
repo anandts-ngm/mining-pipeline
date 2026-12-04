@@ -45,8 +45,9 @@ __all__ = ["VIEWS", "capture", "compare", "with_viewer"]
 VIEWS = ("opening", "area", "shell", "trench", "holes")
 #: The statements the compiled scene_page.js ends its start-up with (tests/helpers/browser.py).
 FIRST_DRAW = "window.addEventListener('resize', draw);\n    draw();"
-#: The first line of each compiled viewer script, which ``with_viewer`` finds them by.
-_GENERATED = re.compile(r"// (scene_[a-z0-9_]+\.js) is generated from")
+#: The first line of each viewer script, compiled or vendored, which ``with_viewer`` finds them
+#: by.
+_GENERATED = re.compile(r"// ((?:scene|vendor)_[a-z0-9_]+\.js) is generated from")
 
 #: Put at the top of the page: collects the errors the page raises, and reports them where the
 #: page never reaches the capture (an error in its start-up) or the capture does not finish.

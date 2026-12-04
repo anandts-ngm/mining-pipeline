@@ -12,7 +12,13 @@ import pytest
 from mining_pipeline.core.datasets.code_identity import asset_path, static_dependency_records
 from mining_pipeline.engine.workflows import drill_logs
 from mining_pipeline.products import scene_browser
-from mining_pipeline.products.scene_browser import CREDITS, EARLY_SCRIPTS, VIEWER, VIEWER_SCRIPTS
+from mining_pipeline.products.scene_browser import (
+    CREDITS,
+    EARLY_SCRIPTS,
+    VENDORED_SCRIPTS,
+    VIEWER,
+    VIEWER_SCRIPTS,
+)
 from tests.helpers.browser import REPOSITORY_ROOT, require_node, require_typescript
 
 SRC = REPOSITORY_ROOT / "src" / "mining_pipeline"
@@ -40,7 +46,7 @@ def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
 
 
 @pytest.mark.parametrize("marker", ["</script>", "</SCRIPT ", "<!--"])
-@pytest.mark.parametrize("cut", ["scene_loading.js", "scene_tools.js"])
+@pytest.mark.parametrize("cut", ["scene_loading.js", "scene_tools.js", "vendor_three.js"])
 def test_a_viewer_script_that_would_cut_its_page_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, cut: str
 ) -> None:
@@ -63,20 +69,27 @@ def _header(script: Path) -> str:
     )
 
 
+def _compiled() -> list[Path]:
+    """The viewer's scripts tsc writes: every .js but the vendored ones (test_viewer_vendor)."""
+
+    return [path for path in VIEWER.glob("*.js") if path.name not in VENDORED_SCRIPTS]
+
+
 def test_every_viewer_script_is_compiled_from_typescript_and_inlined() -> None:
     sources = {path.stem for path in VIEWER.glob("*.ts") if not path.name.endswith(".d.ts")}
-    compiled = {path.stem for path in VIEWER.glob("*.js")}
+    compiled = {path.stem for path in _compiled()}
     assert sources == compiled, (
         "each viewer .ts has its compiled .js beside it, and no .js lacks one"
     )
-    # The page inlines every compiled script, once, and nothing else; a script left out of the
-    # order would be shipped but never run.
-    assert sorted(INLINED) == sorted(f"{stem}.js" for stem in compiled)
+    assert all((VIEWER / name).is_file() for name in VENDORED_SCRIPTS)
+    # The page inlines every compiled and vendored script, once, and nothing else; a script left
+    # out of the order would be shipped but never run.
+    assert sorted(INLINED) == sorted([*(f"{stem}.js" for stem in compiled), *VENDORED_SCRIPTS])
     stray = sorted(
         path.relative_to(SRC).as_posix() for path in SRC.rglob("*.js") if path.parent != VIEWER
     )
     assert not stray, f"hand-written JavaScript outside the compiled viewer: {stray}"
-    for name in INLINED:
+    for name in (name for name in INLINED if name not in VENDORED_SCRIPTS):
         script = VIEWER / name
         text = script.read_text(encoding="utf8")
         assert text.startswith(_header(script)), f"{name} lacks its generated-file header"
@@ -98,7 +111,7 @@ def test_committed_viewer_javascript_is_what_tsc_compiles(tmp_path: Path) -> Non
     )
     assert result.returncode == 0, result.stdout + result.stderr
     built = {path.name: path.read_bytes() for path in tmp_path.glob("*.js")}
-    committed = {path.name: path.read_bytes() for path in VIEWER.glob("*.js")}
+    committed = {path.name: path.read_bytes() for path in _compiled()}
     assert built.keys() == committed.keys()
     stale = sorted(name for name in built if built[name] != committed[name])
     assert not stale, f"run npm run build and commit the result; stale: {stale}"

@@ -13,9 +13,17 @@ from tests.helpers.browser import require_browser
 def test_a_page_takes_another_checkouts_viewer_scripts_in_its_lists_order(tmp_path):
     viewer = tmp_path / "viewer"
     viewer.mkdir()
-    for name in ("scene_i18n.js", "scene_loading.js", "scene_tools.js", "scene_page.js"):
+    names = (
+        "scene_i18n.js",
+        "scene_loading.js",
+        "vendor_three.js",
+        "scene_tools.js",
+        "scene_page.js",
+    )
+    for name in names:
         (viewer / name).write_text(
-            f"// {name} is generated from it\nconst NEW_{name[6:-3]}=1;", encoding="utf-8"
+            f"// {name} is generated from it\nconst NEW_{name.split('_', 1)[1][:-3]}=1;",
+            encoding="utf-8",
         )
     page = (
         "<html><head></head><body>"
@@ -23,7 +31,8 @@ def test_a_page_takes_another_checkouts_viewer_scripts_in_its_lists_order(tmp_pa
         "// scene_loading.js is generated from it\nconst OLD_loading=1;</script>"
         '<script id="scene" type="application/json">{"a": 1}</script>'
         "<script>SceneLoading.read(0.5)</script>"
-        "<script>\n// scene_tools.js is generated from it\nconst OLD_tools=1;\n"
+        "<script>\n// vendor_three.js is generated from it\nconst OLD_three=1;\n"
+        "// scene_tools.js is generated from it\nconst OLD_tools=1;\n"
         "// scene_camera.js is generated from it\nconst OLD_camera=1;\n"
         "// scene_page.js is generated from it\nconst OLD_page=1;</script>"
         "</body></html>"
@@ -32,7 +41,10 @@ def test_a_page_takes_another_checkouts_viewer_scripts_in_its_lists_order(tmp_pa
     assert "OLD_" not in swapped
     # Each element takes the scripts of its list the folder holds, in the list's order; a script
     # the folder lacks (scene_camera.js here) is left out, and the data are untouched.
-    assert swapped.index("NEW_i18n") < swapped.index("NEW_loading") < swapped.index("NEW_tools")
+    assert swapped.index("NEW_i18n") < swapped.index("NEW_loading") < swapped.index("NEW_three")
+    assert swapped.index("NEW_three") < swapped.index("NEW_tools")
+    # The vendored three.js is found as the compiled scripts are, so it is taken once.
+    assert swapped.count("NEW_three") == 1
     assert swapped.index("NEW_tools") < swapped.index("NEW_page")
     assert '{"a": 1}' in swapped and "SceneLoading.read(0.5)" in swapped
 

@@ -17,9 +17,14 @@
     const say = SceneI18n.t, format = SceneI18n.format, letter = SceneI18n.letter;
     function nameThePage() { document.documentElement.lang = SceneI18n.language; document.title = say(localHole ? 'Illustrative local hole log' : (S.title || (ipOnly ? 'DC/IP inversion 3-D scene' : 'Magnetic inversion 3-D scene'))); }
     nameThePage();
-    // Without WebGL the page stops below, before anything uses the context.
+    // Without WebGL the page stops below, before anything uses the context. Where its address asks
+    // three.js to draw the view (SceneEngine), three.js takes the page's canvas and the page's own
+    // WebGL works on a canvas of its own that is never shown and holds none of the layers' geometry
+    // (buf), so the code that reads the layers and their controls runs as it does under either
+    // engine while the move to three.js lasts.
+    const engineName = SceneEngine.chosen();
     const canvas = document.getElementById('c');
-    const gl = canvas.getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
+    const gl = (engineName === 'three' ? document.createElement('canvas') : canvas).getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
     let inspector = null, sceneRevision = 0;
     if (!gl) {
         document.getElementById('warn').hidden = false;
@@ -256,7 +261,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             out[i] = local[i] + o[i % 3];
         return out;
     }
-    function buf(arr, target) { const b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return b; }
+    function buf(arr, target) { if (engineName === 'three')
+        return null; const b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return b; }
     function normals(v, f) { const n = new Float32Array(v.length); for (let i = 0; i < f.length; i += 3) {
         const a = f[i] * 3, b = f[i + 1] * 3, c = f[i + 2] * 3;
         const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2];
@@ -331,7 +337,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
     S.bodies.forEach((bd, i) => {
         const m = { name: bd.name, colour: bd.colour, deposit: !!bd.deposit, bounds: null, vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, visible: true, uint: false, full: { vb: null, count: 0 }, beyond: { vb: null, nb: null, ib: null, count: 0, type: gl.UNSIGNED_SHORT, cullBox: null }, geometry: 'idle', stripes: bd.pattern === 'stripes', ...(bd.display_cell_m != null && bd.display_cell_m > 0 ? { cell: bd.display_cell_m } : {}) };
-        if (!bd.geometry)
+        if (!bd.geometry && engineName !== 'three')
             installBody(m, bd);
         meshes.push(m);
         visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
@@ -482,7 +488,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 m.geometry = 'idle';
             return;
         }
-        if (m.geometry !== 'idle' || !bd.geometry || contextLost)
+        if (m.geometry !== 'idle' || !bd.geometry || contextLost || engineName === 'three')
             return;
         const generation = textureGeneration;
         m.geometry = 'loading';
@@ -568,7 +574,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                             }
                 supported[j * (nx - 1) + i] = ok;
             }
-        return { vb: positionBuffer(v), nb: buf(normal), x: cols.map(X), y: rows.map(Y), nx, ny, supported, wide: nx * ny > 65536 };
+        return { vb: positionBuffer(v), nb: buf(normal), positions: v, normals: normal, x: cols.map(X), y: rows.map(Y), nx, ny, supported, wide: nx * ny > 65536 };
     }
     // Every ground image is drawn over the whole ground mesh, its own pixels within its extent and
     // the terrain's relief beyond them (the fragment shader's ``ground``), so all images share one
@@ -1077,7 +1083,11 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         const faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * cell ** 3, cell);
         return { faces, mesh: { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type, cullBox: own.cullBox ?? null } };
     }
+    // three.js draws a shell's small pieces as they were when it was installed (its buffers are its
+    // own, and the page's are never made).
     function syncPieces() {
+        if (engineName === 'three')
+            return;
         meshes.forEach((m, i) => {
             if (m.geometry !== 'ready')
                 return;
@@ -1688,9 +1698,27 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
     // canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
     // decision of 3 December 2026 that nothing be drawn at a lower resolution).
+    // The camera of the frame about to be drawn, which picking and the labels then follow.
+    function viewFrame() {
+        const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+        // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
+        const view = camera.view(), t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
+        // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
+        const { near, far } = SceneCamera.depthRange(eye, sceneCorners(), camera.distance);
+        const proj = persp(camera.fov, cssW / cssH, near, far, camera.shift), mvp = mul(proj, view);
+        currentMvp = mvp;
+        viewW = cssW;
+        viewH = cssH;
+        drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, cssH), vexag };
+        return { view, eye, near, far, proj, mvp, drill: drillView };
+    }
     function draw() {
         syncCertainty();
         syncIsolation();
+        if (engineName === 'three') {
+            drawThree();
+            return;
+        }
         if (contextLost || applyingRestoredState || switchingArea || gl.isContextLost())
             return;
         syncSurfaceTexture();
@@ -1711,15 +1739,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         transparency.begin(w, h);
         backdrop.draw();
         gl.useProgram(prog);
-        // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
-        const view = camera.view(), t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
-        // Near and far span the drawn scene as seen from the eye (``SceneCamera.depthRange``).
-        const { near, far } = SceneCamera.depthRange(eye, sceneCorners(), camera.distance);
-        const proj = persp(camera.fov, cssW / cssH, near, far, camera.shift), mvp = mul(proj, view);
-        currentMvp = mvp;
-        viewW = cssW;
-        viewH = cssH;
-        drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, cssH), vexag };
+        const { view, near, far, proj, mvp } = viewFrame();
         // Whether a shell's surface lies wholly outside the view: every corner of its box beyond one
         // side of the view, widened by a glow halo's width and two pixels, or beyond its near or far
         // plane. The graphics card would clip every triangle of such a surface and draw no pixel of it,
@@ -2267,6 +2287,50 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         drawLabels();
         linkChanged?.();
     }
+    // The view drawn by three.js (SceneThree), made the first time it is drawn, when every layer the
+    // page reads is in place. It draws what the page shows of the ground and its image, the shells,
+    // the deposit bodies, the drill holes, the outlines and the licence boundary; the page's other
+    // layers and tools are the first stage's open work (BACKLOG.md).
+    let three = null;
+    function threeEngine() {
+        return three ??= SceneThree.create({ canvas, scene: S, holes, drillStyle, vertices: surfaceVertices, faces: meshFaces,
+            drawnFaces: (v, f, cell) => hideSmallPieces && cell ? largePieceFaces(v, f, MIN_PIECE_CELLS * cell ** 3, cell) : f,
+            ground: GROUND, relief: { colour: GROUND_RELIEF, shadow: GROUND_SHADOW, sun: GROUND_SUN }, groundZ: GZ, groundStep: TSTEP, lift: LIFT, ribbon: RIBBON_M, glow: glowOf,
+            stipple: { glsl: STIPPLE_GLSL, px: STIPPLE_PX }, dotted: { glsl: DOTTED_GLSL, px: DOT_PX, spacing: DOT_SPACING_PX }, halo: { px: HALO_PX, alpha: HALO_ALPHA },
+            installed: (i, bounds, source) => { Object.assign(meshes[i], { bounds, geometry: 'ready', outlineSource: source }); }, changed: () => draw() });
+    }
+    // The key of the feature whose details are open, which three.js outlines.
+    function openFeature() { const open = document.getElementById('feature-inspector'); return open && !open.hidden ? open.dataset.feature ?? null : null; }
+    function drawThree() {
+        if (applyingRestoredState || switchingArea)
+            return;
+        sceneRevision++;
+        if (inspector)
+            inspector.changed();
+        const engine = threeEngine(), { view, proj, near, far, drill } = viewFrame();
+        S.bodies.forEach((_, i) => { const on = !!visible[i] && !ghostBody(i); engine.show(`body:${i}`, on); engine.show(`beyond:${i}`, on && showBeyond); });
+        holes.forEach((_, i) => engine.show(`hole:${i}`, showHoles && holeAreaShown(i)));
+        (S.overlays || []).forEach((_, oi) => engine.show(`overlay:${oi}`, !!overlayVisible[oi]));
+        engine.show('boundary', showBoundary);
+        engine.show('ground', groundOpacity > 0);
+        engine.show(`ground:${surfaceIndex}`, true);
+        engine.outline(openFeature());
+        engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, width: canvas.clientWidth, height: canvas.clientHeight });
+        engine.redraw();
+        updateStatus();
+        updateCompass();
+        if (minimap && !minimapHost.hidden)
+            minimap.draw(minimapLines(), minimapCamera(view, canvas.clientWidth / canvas.clientHeight));
+        drawLabels();
+        linkChanged?.();
+    }
+    // What three.js finds drawn under a point on the screen, among the layers ``accept`` takes; for
+    // the cursor, the measure and the camera, everything but the outlines on the ground.
+    const onSurface = (key) => !key.startsWith('overlay:');
+    function threePick(x, y, accept = onSurface) { return three?.pick(x, y, accept) ?? null; }
+    // The point drawn under the pointer, in true metres from the scene's origin.
+    function pointAt(x, y) { if (engineName === 'three')
+        return threePick(x, y)?.point ?? null; return depthPicker.pick(pickView(), x, y); }
     // A shell's outline, its feature edges made the first time it is drawn outlined.
     function outlineOf(m) {
         if (hideSmallPieces && m.large && m.largeFaces) {
@@ -2504,7 +2568,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
     // camera works in displayed ones, so its height takes the vertical exaggeration.
     SceneCamera.install(camera, canvas, document.getElementById('labels'), draw, (x, y) => { if (!currentMvp || contextLost)
-        return null; const p = depthPicker.pick(pickView(), x, y); return p && [p[0], p[1], p[2] * vexag]; });
+        return null; const p = pointAt(x, y); return p && [p[0], p[1], p[2] * vexag]; });
     // Which proposed hole tests which part, so a surface and a row can say so.
     const targets = holes.filter(o => o.kind === 'proposed' && o.h.body);
     const targetsByBody = {};
@@ -3487,6 +3551,13 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (!cursorAt || !currentMvp || contextLost)
             return;
         cursorRead = performance.now();
+        if (engineName === 'three') {
+            const hit = threePick(cursorAt[0], cursorAt[1]);
+            cursor = hit?.point ?? null;
+            cursorLayer = hit?.key ?? '';
+            updateStatus();
+            return;
+        }
         const layers = pickLayers(), view = { ...pickView(), meshes: () => layers.map(layer => layer.mesh) };
         cursor = depthPicker.pick(view, cursorAt[0], cursorAt[1]);
         const index = cursor ? layerPicker.pick(view, cursorAt[0], cursorAt[1]) : -1;
@@ -3657,7 +3728,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         document.getElementById('measure-clear').addEventListener('click', () => { measurePoints = []; measureMessage = ''; updateMeasureLine(); renderMeasure(); draw(); });
     }
     function measureAt(x, y) {
-        const q = depthPicker.pick(pickView(), x, y);
+        const q = pointAt(x, y);
         if (!q) {
             measureMessage = say('Nothing drawn under the cursor.');
             renderMeasure();
@@ -3942,23 +4013,26 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
     // A clicked shell drawn in pieces opens the piece under the pointer: the point the shell alone
-    // draws there (a revision no other pick has, so the depth picker renders it afresh) and the piece
-    // whose triangle is nearest it (SceneInspection.pieceAt).
+    // draws there (a revision no other pick has, so the depth picker renders it afresh; three.js's
+    // ray against that shell alone) and the piece whose triangle is nearest it (SceneInspection.pieceAt).
     function pieceUnder(key, x, y) {
         const i = key.startsWith('body:') ? +key.slice(5) : -1, m = meshes[i], pieces = S.bodies[i]?.solid_pieces, source = m?.outlineSource;
         if (!pieces || !source || m.geometry !== 'ready')
             return null;
-        const p = depthPicker.pick({ ...pickView(), revision: NaN, meshes: () => [m] }, x, y);
+        const p = engineName === 'three' ? threePick(x, y, picked => picked === key)?.point ?? null : depthPicker.pick({ ...pickView(), revision: NaN, meshes: () => [m] }, x, y);
         const k = p && SceneInspection.pieceAt(surfaceVertices(source), meshFaces(source), pieces, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]);
         return k == null ? null : `piece:${i}:${k}`;
     }
     inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })),
         beyond: meshes.map((m, i) => ({ body: i, mesh: m.beyond, shown: () => beyondShown(i) })).filter(part => !!S.bodies[part.body].beyond_doi_basis),
         state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); }, onClose: () => { if (inspecting) {
+            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); if (engineName === 'three')
+            draw(); }, onClose: () => { if (inspecting) {
             inspecting = false;
             closeDetails();
-        } pickedNamedOnHover(); } });
+        } pickedNamedOnHover(); if (engineName === 'three')
+            draw(); },
+        ...(engineName === 'three' ? { pick: (x, y, accept) => threePick(x, y, accept ?? (() => true))?.key ?? null } : {}) });
     // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
     // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
     // shows a card of its name, kind and key values, read through the inspector's pick.

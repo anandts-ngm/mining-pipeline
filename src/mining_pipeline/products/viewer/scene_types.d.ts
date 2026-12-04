@@ -1133,6 +1133,10 @@ type InspectionOptions = {
         the scene's bodies, with whether it is drawn. */
     beyond?: {body: number; mesh: DrawableMesh; shown: () => boolean}[];
     state: () => InspectionState;
+    /** The key of the feature the drawing engine finds at a point on the screen, where the engine
+        picks for itself (SceneEngineApi.pick); without it the details pick from ids drawn with
+        ``gl``. */
+    pick?: (x: number, y: number, accept?: (key: string) => boolean) => string | null;
     sidebar?: HTMLElement;
     active?: () => boolean;
     onOpen?: () => void;
@@ -1153,4 +1157,85 @@ declare var SceneAssets: {
         values for ``value_grid``. An inline value resolves as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
+};
+
+/** What a drawing engine found under a point on the screen: the layer's key, as the details
+    name it (``body:<i>``, ``beyond:<i>``, ``hole:<i>``, ``overlay:<i>:<ring>``, ``ground``), the
+    triangle of the layer's drawn surface it struck (-1 for an outline or a hole's trace, which
+    are found by their distance on the screen) and the point, east, north and RL in true metres
+    from the scene's origin, as the page's own picking gives it. */
+type ScenePick = {key: string; triangle: number; point: Vec3};
+
+/** The camera of one frame as the page works it out (SceneCamera): its view and projection
+    matrices, column by column, for scene-relative positions with heights multiplied by the
+    vertical exaggeration; the eye and the view's right in those coordinates; the metres a pixel
+    spans one metre from the eye; and the canvas's size in CSS pixels. */
+type SceneCameraFrame = {
+    view: ArrayLike<number>;
+    projection: ArrayLike<number>;
+    near: number;
+    far: number;
+    eye: Vec3;
+    right: Vec3;
+    pxm: number;
+    vexag: number;
+    width: number;
+    height: number;
+};
+
+/** How the page talks to the engine that draws it (scene_engine.ts): which layers are shown, what
+    lies under a point, the camera, and drawing a frame. A layer's key is its details' key, or
+    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
+    ``overlay:<i>`` (an outline layer) and ``boundary`` (the licence boundary). */
+type SceneEngineApi = {
+    readonly name: "webgl" | "three";
+    show(key: string, on: boolean): void;
+    pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
+    setCamera(frame: SceneCameraFrame): void;
+    redraw(): void;
+    /** The feature whose details are open, outlined on the screen; null for none. */
+    outline(key: string | null): void;
+};
+
+/** What the page gives the three.js engine (scene_three.ts): the scene, and the page's own
+    readers of its encodings, its ground and how it styles each layer, so both engines draw from
+    one reading of the document. */
+type ThreeEngineOptions = {
+    canvas: HTMLCanvasElement;
+    scene: SceneDocument;
+    holes: SceneHole[];
+    drillStyle: DrillholeStyle;
+    /** A mesh record's vertices in the scene's coordinates, and its triangles. */
+    vertices: (record: SceneMeshRecord) => Float64Array;
+    faces: (record: SceneMeshRecord) => Uint32Array;
+    /** The triangles of a shell's surface the page draws: its small pieces left out while the
+        page leaves them out (``cell`` its model's display cell). */
+    drawnFaces: (vertices: Float64Array, faces: Uint32Array, cell: number | undefined) => Uint32Array;
+    /** The page's ground mesh: its nodes (east, north and RL, row by row from the south), their
+        normals, its nodes across and up, and which of its cells the terrain covers; null without
+        terrain. */
+    ground: {positions: Float64Array; normals: Float32Array; nx: number; ny: number; supported: Uint8Array} | null;
+    /** The ground's colour where it carries no image, its share of light on a slope turned
+        away, and its sun (the page's GROUND_RELIEF, GROUND_SHADOW and GROUND_SUN). */
+    relief: {colour: number[]; shadow: number; sun: Vec3};
+    /** The ground's height at an easting and northing, as outlines are laid on it. */
+    groundZ: (east: number, north: number) => number;
+    /** The step an outline on the ground is densified to (a terrain cell), its lift above the
+        ground and the width of an outline's ribbon, all in metres. */
+    groundStep: number;
+    lift: number;
+    ribbon: number;
+    /** A deposit body's glow, 0 for none. */
+    glow: (body: number) => number;
+    /** The page's own GLSL for what both engines draw alike: a shell's part beyond its depth of
+        investigation dotted (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines
+        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA). */
+    stipple: {glsl: string; px: number};
+    dotted: {glsl: string; px: number; spacing: number};
+    halo: {px: number; alpha: number};
+    /** A shell's drawn surface is in place: its box (west, south, low, east, north, high) and
+        the record it was drawn from (its solid, or its own surface where that is the solid). */
+    installed: (body: number, bounds: number[] | null, source: SceneMeshRecord) => void;
+    /** Geometry or an image arrived after it was asked for: the page draws again. */
+    changed: () => void;
 };
