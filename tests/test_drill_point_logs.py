@@ -256,7 +256,8 @@ def test_open_geological_boundary_is_not_extended_to_end_of_hole():
     assert "to_m" not in data["point_tracks"][0]["points"][0]
 
 
-def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(tmp_path, engine):
     browser = require_browser("actual point picking")
     document = scene(
         [
@@ -296,7 +297,8 @@ def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(t
 window.addEventListener('load',()=>setTimeout(()=>{
 const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
 try {
-draw();check(drillLogs.meshes.length===2&&drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'point observations have isolated marker meshes, never intervals');
+const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+draw();check(drillLogs.meshes.length===2&&drillLogs.meshes.every(m=>own?m.mode===gl.TRIANGLES:!!m.point&&!m.paths),'point observations have isolated marker meshes, never intervals');
 const selector=document.querySelector('#drill-log-channel'),legend=document.querySelector('#drill-log-legend');
 check(legend.textContent.includes('Point observations only')&&legend.textContent.includes('Repeated point'),'point support legend');
 const point=drillLogData.point_tracks[0].points[0].point,screen=project(...point);
@@ -311,7 +313,7 @@ inspector.inspect('hole:0');check(details.textContent.includes('Logged display e
 selector.value='vanta_Cu_ppm';selector.dispatchEvent(new Event('change'));draw();
 check(inspector.pick(screen.x,screen.y)?.key==='point:0','point picking restored after channel change');
 showHoles=false;draw();check(!inspector.pick(screen.x,screen.y)?.key.startsWith('point:'),'hidden point layer cannot be picked');
-check(gl.getError()===0,'point rendering/picking restores GL state');result.passed=true;
+check(context.getError()===0,'point rendering/picking restores GL state');result.passed=engineName;
 }catch(error){result.error=String(error);}
 const out=document.createElement('pre');out.id='point-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },60));
@@ -332,5 +334,6 @@ const out=document.createElement('pre');out.id='point-result';out.textContent=JS
         budget_ms=3000,
         timeout=50,
         headless="--headless",
+        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
     )
-    assert report == {"passed": True}, report
+    assert report == {"passed": engine}, report

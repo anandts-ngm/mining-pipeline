@@ -323,9 +323,12 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
 #: proposed trench, the ground cut open over it close up, given back when it is hidden, and its
 #: blue rim far off.
 CHANNEL_CHECKS = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={engine:engineName};
  try {
+  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+  // Under three.js the engine reads the trenches' pictures itself: drawn once nothing is in flight.
+  for(let k=0;!own&&k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
   const index=(S.textured||[]).findIndex(t=>t.trench&&t.trench.proposed),t=S.textured[index].trench,m=textured.find(x=>x.index===index);
   result.headings=[...document.querySelectorAll('#layers-drilling .grp')].map(g=>g.textContent);
   result.buttons=[...document.querySelectorAll('#layers-drilling button[data-inspect]')].map(b=>b.textContent);
@@ -335,8 +338,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.title=panel.querySelector('h2').textContent;result.details=panel.textContent;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   // Two trenches, each opened at two dug stretches and two pits, with three dashed stretches.
-  trenchCut();result.rims=rims.length;
-  const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  // The page's own WebGL draws the rims it made; three.js draws those the same cut gives it.
+  if(own){trenchCut();result.rims=rims.length;}
+  else result.rims=trenchCutOf(textured.filter(x=>isTrench(x)&&texturedVisible[x.toggle]).map(x=>x.index),4096).rims.length;
+  const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   // Close up, looking straight down into its first dug stretch with the ground opaque: its floor
   // in the trench's blue, the ground 6 m beside it, beyond its lip.
@@ -348,23 +353,26 @@ window.addEventListener('load',()=>setTimeout(()=>{
   texturedVisible[m.toggle]=false;draw();result.hidden=pixel(e,n,z-3);texturedVisible[m.toggle]=true;
   // Far off its rim keeps a few pixels' width in the trench's blue, and not once it is hidden.
   camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
-  const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.outline_rgb.map(v=>Math.round(v*255));let found=0;
    for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);if(Math.abs(data[i]-rim[0])+Math.abs(data[i+1]-rim[1])+Math.abs(data[i+2]-rim[2])<60)found++;}return found;};
   S.textured.forEach((r,k)=>{if(k!==index&&r.trench){const other=textured.find(x=>x.index===k);if(other)texturedVisible[other.toggle]=false;}});
-  result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=gl.getError();
+  result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=context.getError();
  }catch(err){result.error=String(err&&err.stack||err);}
  const out=document.createElement('pre');out.id='channel-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
 """
 
 
-def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_hidden(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_hidden(
+    tmp_path, engine
+):
     """In the page a proposed trench is a row under Drilling, Proposed trenches, labelled with its
     id, one legend entry for every trench, planned and not dug; its details say so and give its
     dimensions. Looking down into it with the ground opaque its floor shows in its blue, the
     ground beside its lip; hiding it gives the ground back; far off its blue rim keeps a few
-    pixels' width."""
+    pixels' width. three.js cuts, lights and rims it as the page's own WebGL does."""
 
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps
@@ -382,11 +390,14 @@ def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_
     )
     facts = execute(spec, tmp_path / "out", drill_runs=[trenched])
     page = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
+    path = tmp_path / "out" / f"channel_{engine}.html"
     result = browser_result(
         browser, tmp_path, before_first_draw(page, CHANNEL_CHECKS), "channel-result",
-        window="900,700", budget_ms=6000, timeout=90,
+        window="900,700", budget_ms=6000, timeout=90, path=path,
+        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
     )  # fmt: skip
     assert "error" not in result, result
+    assert result["engine"] == engine
     assert result["glError"] == 0
     assert "Proposed trenches" in result["headings"]
     assert result["buttons"][:2] == ["TR-01", "TR-02"]
