@@ -78,7 +78,11 @@ from mining_pipeline.products.drill_package_ip import (
     write_joint_cells,
 )
 from mining_pipeline.products.drill_package_joint import joint_facts, take_joint_models
-from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
+from mining_pipeline.products.drill_package_long import (
+    long_section_sheets,
+    long_sections,
+    notes_figure,
+)
 from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
@@ -312,11 +316,17 @@ def write_package(
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
+    paged = [d for d in S.designs if _paged(S, d)]
+    if longs or paged:
+        # What every section page draws is said once here, ahead of them, so the section pages
+        # give their whole width to their panels.
+        makers.append(
+            (lambda: notes_figure(D, longs, holes=bool(paged)), f"{stem}_Sections_Notes.png")
+        )
     makers += long_section_sheets(D, longs, stem)
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
-        for d in S.designs
-        if _paged(S, d)
+        for d in paged
     ]
     log_figures = log_pages(D, near)
     sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]

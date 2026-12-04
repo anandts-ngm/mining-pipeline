@@ -427,6 +427,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     panels = record(monkeypatch)
     words: dict[str, list[str]] = {}
     keys: dict[str, list[str]] = {}
+    axes_names: dict[str, list[str]] = {}
     saving = sheet_package.save_sheet
 
     def keeping_words(figure, destination, **kwargs):
@@ -434,6 +435,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         keys[destination.name] = [
             text.get_text() for legend in figure.legends for text in legend.get_texts()
         ]
+        axes_names[destination.name] = [axes.get_xlabel() for axes in figure.axes]
         return saving(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", keeping_words)
@@ -443,8 +445,9 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     package = out / "package"
     facts = json.loads((package / "Test_Drill_Design_Package_Facts.json").read_text("utf-8"))
     # The one long section, through the target volume, is two pages in a row after the plan and
-    # before the hole sections: chargeability and resistivity, named to sort so. The synthetic
-    # area has no magnetic model, so it gets no susceptibility page (an area with one does:
+    # the notes page that says what every section draws, and before the hole sections:
+    # chargeability and resistivity, named to sort so. The synthetic area has no magnetic model,
+    # so it gets no susceptibility page (an area with one does:
     # tests/test_drill_package_no_magnetics.py).
     pages = facts["pages"]
     longs = [page for page in pages if "_Long_Section_" in page]
@@ -453,15 +456,19 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     assert longs == sorted(longs)
     first = pages.index(longs[0])
     assert pages[first : first + 2] == longs
-    assert pages[first - 1] == "Test_Plan.png" and "_Section_" in pages[first + 2]
+    assert pages[first - 2 : first] == ["Test_Plan.png", "Test_Sections_Notes.png"]
+    assert "_Section_" in pages[first + 2]
+    notes = " ".join(words["Test_Sections_Notes.png"])
+    assert "Long sections" in notes and "Hole sections" in notes and "Colours" in notes
     # The PDF and the index hold them too.
     assert facts["pdf_pages"] == len(pages)
     assert a4_landscape(package / facts["pdf"])
     index = json.loads((package / "Test_Drill_Design_Package_Index.json").read_text("utf-8"))
     assert set(longs) <= {item["file"] for item in index["outputs"]}
     # Each page is A4 landscape and names its quantity in its title; its one panel is drawn
-    # across the figure area of the page frame at true scale, over the same ground and in the
-    # same place on both, the notes in the column beside it.
+    # across the page's whole width at true scale, over the same ground and in the same place
+    # on both, its scale under its station axis and its key in a row under that; the page
+    # writes nothing beside it but its heading.
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_long import long_slots
 
@@ -485,11 +492,14 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         x0, x1, z0, z1 = panel.limits
         assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
         shown.add(tuple(round(value, 1) for value in panel.limits))
-        assert words[page][1].startswith(
-            f"Scale about 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f}"
-        )
+        scale = f"scale 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f} on A4"
+        assert any(scale in name and "EPSG:" in name for name in axes_names[page])
+        assert len(words[page]) == 1
     assert len(shown) == 1
-    assert left + across < frame.FIGURE_RIGHT and frame.COLUMN[0] >= frame.FIGURE_RIGHT
+    # The panel and its colour bar take the page's width between its margins: the panel itself
+    # 84 % of the page's width, where the notes column left it 58 %.
+    assert left + across == pytest.approx(frame.RIGHT - frame.x_room(frame.BAR_IN))
+    assert across > 0.83
     # Every page keys the depth of investigation; only the chargeability page keys the chargeable
     # threshold its panel contours.
     assert all("depth of investigation" in keys[page] for page in longs)
@@ -503,10 +513,11 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
 
 def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, monkeypatch):
     """Every figure page draws its figure in the page frame's figure area and its key, notes and
-    text in the column beside it (a hole section its key and colours in the slot below panel b.),
-    and nothing it writes runs into anything else or off the page, with a long area name and a
-    long hole label too; a hole section's panels are of one size (the owner's requests of 3
-    December 2026)."""
+    text in the column beside it, but a section page, which has no column: a long section draws
+    its panels across the page's whole width and its key in a row under them, a hole section its
+    key and text in the slot below panel b. Nothing a page writes runs into anything else or off
+    the page, with a long area name and a long hole label too; a hole section's panels are of one
+    size (the owner's requests of 3 and 4 December 2026)."""
 
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_sections import SECTION_KEY, SECTION_PANELS
@@ -538,19 +549,25 @@ def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, mon
             and box[3] <= bottom + height + 0.002
         )
 
+    key_row = (
+        frame.LEFT, frame.BOTTOM, frame.RIGHT - frame.LEFT, frame.y_room(frame.KEY_ROW_IN)
+    )  # fmt: skip
     for name in (name for found in kinds.values() for name in found):
         parts = sheets[name]
         assert collisions(parts) == [], name
-        beside = [frame.COLUMN]
-        if "_Section_AR" in name:
+        if "_Long_Section_" in name:
+            right, beside = frame.RIGHT, [key_row]
+        elif "_Section_AR" in name:
             # The synthetic area has no magnetic model: panel c.'s slot holds a note saying so.
-            beside += [SECTION_KEY, SECTION_PANELS[2]]
+            right, beside = frame.RIGHT, [SECTION_KEY, SECTION_PANELS[2]]
+        else:
+            right, beside = frame.FIGURE_RIGHT, [frame.COLUMN]
         for part in parts:
             if part.name == "heading":
                 continue
-            # A panel lies in the figure area; the drilled composites' colour bars, a key or a
-            # note in the column.
-            figure = part.name.startswith("axes") and part.box[2] <= frame.FIGURE_RIGHT + 0.002
+            # A panel lies in the figure area (a section's the page's whole width); a key, a
+            # note or the drilled composites' colour bars in the column, the key's row or slot.
+            figure = part.name.startswith("axes") and part.box[2] <= right + 0.002
             assert figure or any(inside(part.box, rect) for rect in beside), (name, part)
     for name in kinds["_Section_AR"]:
         drawn = [p for p in panels if p.sheet == name and p.title[:3] in ("a. ", "b. ")]
@@ -600,6 +617,52 @@ def test_a_long_section_keys_the_model_base_and_the_hatch_where_its_panel_draws_
         assert both[base].get_color() == BASE_LINE["color"]
         assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
         assert both[hatch].get_facecolor()[3] == 0.0
+
+
+def test_a_long_section_deep_for_its_length_runs_on_past_its_ends_across_the_page():
+    """Where a long section's depth sets its scale, so that it is shorter than its slots at it,
+    its panels still take their slots' whole width (84 % of the page's) at that one scale on
+    every page: the section runs on past both its ends alike."""
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import long_slots, long_views
+    from mining_pipeline.products.ip_section_display import line_views
+
+    window = (0.0, 600.0, 1000.0, 1500.0)
+    views = long_views(window, 2)
+    (rect, _), _ = line_views([window] * 2, long_slots(2), frame.PAGE)
+    assert rect[2] < long_slots(2)[0][2] - 0.1  # the section alone would leave a third blank
+    metres_per_inch = 600.0 / (rect[2] * frame.PAGE[0])
+    for count, slots in ((1, long_slots(1)), (2, long_slots(2))):
+        for (drawn, (x0, x1, z0, z1)), slot in zip(views[count], slots, strict=True):
+            assert drawn == slot and drawn[2] > 0.83
+            assert (x1 - x0) / (drawn[2] * frame.PAGE[0]) == pytest.approx(metres_per_inch)
+            assert (z1 - z0) / (drawn[3] * frame.PAGE[1]) == pytest.approx(metres_per_inch)
+            assert -x0 == pytest.approx(x1 - 600.0) and x0 < 0.0 and z1 == 1500.0
+
+
+def test_a_station_line_reaching_past_its_ends_carries_its_end_legs_on():
+    """A line carried on past its ends lies on its first and last legs continued, and a point
+    there is measured along them; along the surveyed stations the line is unchanged."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+
+    line = StationLine(
+        pd.DataFrame(
+            {
+                "station_m": [0.0, 100.0, 200.0],
+                "easting": [0.0, 100.0, 100.0],
+                "northing": [0.0, 0.0, 100.0],
+            }
+        )
+    )
+    reaching = line.reaching(-50.0, 260.0)
+    assert np.allclose(np.ravel(reaching.xy([-50.0])), [-50.0, 0.0])
+    assert np.allclose(np.ravel(reaching.xy([260.0])), [100.0, 160.0])
+    assert np.allclose(np.ravel(reaching.xy([150.0])), np.ravel(line.xy([150.0])))
+    station, offset = reaching.project(np.array([-30.0, 90.0]), np.array([5.0, 150.0]))
+    assert station == pytest.approx([-30.0, 250.0]) and offset == pytest.approx([5.0, 10.0])
+    assert line.reaching(0.0, 200.0) is line
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -2155,11 +2218,11 @@ def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_pa
 
 
 def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_between(tmp_path):
-    """A section through a 3-D magnetic model draws the susceptibility interpolated between the
-    centres of the cells it cuts: at a cut cell's centre the cell's own value, between two
-    centres linear, past the outermost centres each pixel its containing cell's value. The
-    cells under each pixel, which the stretch and DOI read, and the drill calculation's own
-    reading of the model are unchanged."""
+    """A section through a 3-D magnetic model draws the susceptibility interpolated in three
+    dimensions between the centres of the model's cells: at a cell's centre the cell's own
+    value, between centres trilinear, past the outermost centres carried on by the edge cells'
+    tents. The cells under each pixel, which the stretch and DOI read, and the drill
+    calculation's own reading of the model are unchanged."""
 
     import pyvista as pv
 
@@ -2207,9 +2270,9 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     for x in (13.75, 36.25, 61.25):
         for z in (913.75, 936.25, 961.25):
             assert at(shown, x, z) == pytest.approx(chi(x, z))
-    # Past the first and last centres along (12.5 and 87.5 m) each pixel is drawn in line with
-    # its cell's centre, and above the top centres (962.5 m) level with it: the plane carried on
-    # to the model's edge, not a block of the cell's value.
+    # Past the first and last centres along (12.5 and 87.5 m), and above the top centres (962.5
+    # m), only the edge cells' tents stand, so each pixel is drawn as the field is at the edge
+    # centres beside it: carried on to the model's edge, not a block of the cell's value.
     assert at(shown, 1.25, 936.25) == pytest.approx(chi(12.5, 936.25))
     assert at(shown, 98.75, 913.75) == pytest.approx(chi(87.5, 913.75))
     assert at(shown, 36.25, 973.75) == pytest.approx(chi(36.25, 962.5))

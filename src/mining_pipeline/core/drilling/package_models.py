@@ -63,6 +63,29 @@ class StationLine:
     def xy(self, s):
         return np.interp(s, self.s, self.e), np.interp(s, self.s, self.n)
 
+    def reaching(self, low: float, high: float) -> StationLine:
+        """The line carried on straight past its ends to stations ``low`` and ``high``, each
+        along its end leg, for a section drawn farther along than the line was surveyed: the
+        stations it adds lie on the continued legs and project onto them."""
+
+        stations = pd.DataFrame({"station_m": self.s, "easting": self.e, "northing": self.n})
+        ends = []
+        for station, (inner, outer) in ((low, (1, 0)), (high, (-2, -1))):
+            past = station < self.s[0] if outer == 0 else station > self.s[-1]
+            if not past or len(self.s) < 2:
+                continue
+            share = (station - self.s[outer]) / (self.s[outer] - self.s[inner])
+            ends.append(
+                {
+                    "station_m": station,
+                    "easting": self.e[outer] + share * (self.e[outer] - self.e[inner]),
+                    "northing": self.n[outer] + share * (self.n[outer] - self.n[inner]),
+                }
+            )
+        if not ends:
+            return self
+        return StationLine(pd.concat([stations, pd.DataFrame(ends)], ignore_index=True))
+
     def project(self, e, n):
         """The station of the nearest point of the line and the signed distance to it, for
         every point at once."""
@@ -94,6 +117,11 @@ class StraightPlane:
     def xy(self, x):
         x = np.asarray(x, float)
         return self.e0 + x * self.ue, self.n0 + x * self.un
+
+    def reaching(self, low: float, high: float) -> StraightPlane:
+        """The plane itself, which has no ends (:meth:`StationLine.reaching`)."""
+
+        return self
 
     def project(self, e, n):
         de = np.atleast_1d(np.asarray(e, float)) - self.e0

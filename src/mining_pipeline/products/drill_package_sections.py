@@ -68,13 +68,14 @@ SECTION_TITLE_LINES = 3
 
 def _section_slots():
     """Where a hole section's three panels and its key lie on its page: a. and b. side by side
-    on top, c. below a. and the key below b., the panels of one size, across the figure area
-    less the elevation axis of a. and c. (b. shares a.'s elevations and draws none) and each
-    panel's colour bar, and down it less their titles and the distance axes under them."""
+    on top, c. below a. and the key below b., the panels of one size, across the page's whole
+    width (``package_frame.SECTION_AREA``) less the elevation axis of a. and c. (b. shares a.'s
+    elevations and draws none) and each panel's colour bar, and down it less their titles and
+    the distance axes under them."""
 
     left = frame.LEFT + frame.x_room(frame.Y_AXIS_IN)
     bar, apart = frame.x_room(frame.BAR_IN), frame.x_room(0.1)
-    width = (frame.FIGURE_RIGHT - left - 2 * bar - apart) / 2
+    width = (frame.RIGHT - left - 2 * bar - apart) / 2
     second = left + width + bar + apart
     title, below = frame.title_room(SECTION_TITLE_LINES), frame.y_room(frame.X_AXIS_IN)
     top, bottom = frame.CONTENT_TOP - title, frame.BOTTOM + below
@@ -88,7 +89,7 @@ def _section_slots():
     key = (
         second,
         frame.BOTTOM,
-        frame.FIGURE_RIGHT - second,
+        frame.RIGHT - second,
         bottom + height + title - frame.BOTTOM,
     )
     return panels, key
