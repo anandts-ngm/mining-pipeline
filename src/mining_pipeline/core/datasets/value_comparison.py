@@ -100,6 +100,8 @@ KEY_COLUMNS = 4
 WINDOW_CELLS = 4_000_000
 #: A record value shown longer than this is cut, so one whole subtree cannot fill a report.
 LONGEST_VALUE = 2000
+#: Two shapes whose vertex counts multiply past this are measured through a tree of segments.
+HAUSDORFF_TREE_PAIRS = 1_000_000
 
 _ABSENT = object()
 
@@ -442,6 +444,70 @@ def _is_geometry(series: pd.Series) -> bool:
     return getattr(series.dtype, "name", "") == "geometry"
 
 
+def _linework(geometry: Any) -> np.ndarray:
+    """A shape's points and its lines' and rings' segments, each its own geometry."""
+
+    import shapely
+
+    pieces: list[Any] = []
+    stack = [geometry]
+    while stack:
+        shape = stack.pop()
+        kind = int(shapely.get_type_id(shape))
+        if kind in (4, 5, 6, 7):
+            stack.extend(shapely.get_parts(shape))
+        elif kind == 3:
+            stack.extend(shapely.get_rings(shape))
+        elif shapely.is_empty(shape):
+            continue
+        elif kind == 0:
+            pieces.append(shape)
+        else:
+            xy = shapely.get_coordinates(shape)
+            if len(xy) == 1:
+                pieces.append(shapely.points(xy[0]))
+            else:
+                pieces.extend(shapely.linestrings(np.stack([xy[:-1], xy[1:]], axis=1)))
+    return np.asarray(pieces, dtype=object)
+
+
+def _directed_hausdorff(source: Any, target: Any) -> float:
+    import shapely
+
+    points = shapely.points(shapely.get_coordinates(source))
+    if not len(points):
+        return math.nan
+    tree = shapely.STRtree(_linework(target))
+    _, distances = tree.query_nearest(points, return_distance=True, all_matches=False)
+    return float(np.max(distances)) if len(distances) else math.nan
+
+
+def _hausdorff(
+    left: np.ndarray, right: np.ndarray, tree_pairs: int = HAUSDORFF_TREE_PAIRS
+) -> np.ndarray:
+    """GEOS's discrete Hausdorff distance of each pair: the farthest any vertex of one shape lies
+    from the other's points and segments, the larger of the two ways, in two dimensions.
+
+    GEOS measures every vertex against every segment, so two model shells of 160,000 vertices
+    each would take it some 2.6e10 distance checks. A pair whose vertex counts multiply past
+    ``tree_pairs`` is measured the same way through a tree of the other shape's segments, which
+    finds each vertex's nearest segment in logarithmic time and gives GEOS's distance."""
+
+    import shapely
+
+    sizes = shapely.get_num_coordinates(left).astype(float) * shapely.get_num_coordinates(right)
+    large = sizes > tree_pairs
+    distance = np.empty(len(left))
+    if (~large).any():
+        distance[~large] = shapely.hausdorff_distance(left[~large], right[~large])
+    for index in np.flatnonzero(large):
+        distance[index] = max(
+            _directed_hausdorff(left[index], right[index]),
+            _directed_hausdorff(right[index], left[index]),
+        )
+    return distance
+
+
 def _number_type(series: pd.Series) -> np.dtype | None:
     """The numeric type a column's values are stored in, None for texts, times and the like."""
 
@@ -489,8 +555,9 @@ def _geometries(
     moved = has_old ^ has_new
     if both.any():
         same = shapely.equals_exact(left[both], right[both], tolerance=0.0)
-        apart = np.asarray(shapely.hausdorff_distance(left[both], right[both]), dtype=float)
-        apart = np.where(same, 0.0, apart)
+        apart = np.zeros(len(same))
+        if not same.all():
+            apart[~same] = _hausdorff(left[both][~same], right[both][~same])
         corners = np.abs(
             np.concatenate([shapely.bounds(left[both]), shapely.bounds(right[both])], 1)
         )

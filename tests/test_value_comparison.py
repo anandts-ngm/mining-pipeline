@@ -230,6 +230,80 @@ def test_geopackage_layers_compare_values_and_how_far_geometries_moved(tmp_path)
     assert _listing(folder) == before
 
 
+def test_large_shapes_are_measured_through_a_tree_at_geos_distance() -> None:
+    import shapely
+    from shapely import affinity
+    from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon
+
+    from mining_pipeline.core.datasets.value_comparison import _hausdorff
+
+    ring = Polygon(
+        [(0, 0), (40, 0), (40, 30), (0, 30)], holes=[[(10, 10), (20, 10), (20, 20), (10, 20)]]
+    )
+    pairs = [
+        (ring, affinity.translate(ring, 1.5, -0.5)),
+        (ring, affinity.scale(ring, 1.1, 0.9)),
+        (MultiPolygon([ring, affinity.translate(ring, 100, 0)]), ring),
+        (LineString([(0, 0), (5, 7), (9, 2)]), LineString([(0, 1), (6, 6), (9, 3), (12, 0)])),
+        (MultiPoint([(0, 0), (3, 4)]), LineString([(0, 0), (6, 8)])),
+        (Point(3, 4), ring),
+    ]
+    left = np.array([a for a, _ in pairs], dtype=object)
+    right = np.array([b for _, b in pairs], dtype=object)
+
+    through_tree = _hausdorff(left, right, tree_pairs=0)
+
+    assert through_tree == pytest.approx(shapely.hausdorff_distance(left, right), rel=1e-12)
+
+
+def test_identical_shapes_are_not_measured(tmp_path, monkeypatch) -> None:
+    import geopandas as gpd
+    import shapely
+    from shapely.geometry import Point
+
+    from mining_pipeline.core.datasets import value_comparison
+
+    circle = Point(500000, 5000000).buffer(200, quad_segs=10_000)
+    assert shapely.get_num_coordinates(circle) > 40_000
+    old = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"body": [1, 2]},
+        geometry=[circle, Point(500000, 5000000)],
+        crs="EPSG:32647",
+    )
+    new = old.copy()
+    new["geometry"] = [circle, Point(500003, 5000004)]
+    old.to_file(tmp_path / "old.gpkg", layer="bodies")
+    new.to_file(tmp_path / "new.gpkg", layer="bodies")
+    measured: list[int] = []
+    measure = value_comparison._hausdorff
+
+    def counting(left, right, *args):
+        measured.append(len(left))
+        return measure(left, right, *args)
+
+    monkeypatch.setattr(value_comparison, "_hausdorff", counting)
+
+    result = compare_files(tmp_path / "old.gpkg", tmp_path / "new.gpkg", Rules())
+
+    geometry = _by_name(result.quantities)["geometry"]
+    assert (geometry.changed, geometry.largest_difference) == (1, pytest.approx(5.0))
+    assert measured == [1]
+
+
+def test_a_large_shape_that_moved_is_measured_without_an_all_pairs_scan() -> None:
+    from shapely import affinity
+    from shapely.geometry import Point
+
+    from mining_pipeline.core.datasets.value_comparison import _hausdorff
+
+    circle = Point(0, 0).buffer(500, quad_segs=25_000)
+    moved = affinity.translate(circle, 3, 4)
+
+    distance = _hausdorff(np.array([circle], dtype=object), np.array([moved], dtype=object))
+
+    assert distance[0] == pytest.approx(5.0, abs=1e-3)
+
+
 def test_records_compare_key_by_key_with_named_items_and_lists_of_numbers() -> None:
     old = {
         "lines": [{"id": "L1", "rms": 1.0}, {"id": "L2", "rms": 2.0}],
