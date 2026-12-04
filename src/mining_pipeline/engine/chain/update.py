@@ -263,13 +263,13 @@ def _paired_runs(pairing: str, runs: _Runs) -> tuple[Producer, RunFolder]:
     return replaced, run
 
 
-def _resolve_changes(tokens: Sequence[str], steps: dict[str, _Step], runs: _Runs) -> _Changes:
+def _resolve_changes(named: Sequence[str], steps: dict[str, _Step], runs: _Runs) -> _Changes:
     changes = _Changes()
-    for token in tokens:
-        if token in steps:
-            changes.steps[token] = "named as changed"
+    for change in named:
+        if change in steps:
+            changes.steps[change] = "named as changed"
             continue
-        path = Path(token)
+        path = Path(change)
         if path.suffix.casefold() == ".json" and path.is_file():
             found = _chain_runs(path)
         elif is_run_folder(path):
@@ -277,13 +277,13 @@ def _resolve_changes(tokens: Sequence[str], steps: dict[str, _Step], runs: _Runs
         elif path.exists():
             changes.inputs.append(Path(os.path.abspath(path)))
             continue
-        elif "=" in token:
-            producer, run = _paired_runs(token, runs)
+        elif "=" in change:
+            producer, run = _paired_runs(change, runs)
             changes.runs[producer] = run
             continue
         else:
             raise ValueError(
-                f"{token} names no step of the pipeline, and no run, chain, file or folder "
+                f"{change} names no step of the pipeline, and no run, chain, file or folder "
                 f"that exists; the steps are {', '.join(steps)}"
             )
         for run in found:
