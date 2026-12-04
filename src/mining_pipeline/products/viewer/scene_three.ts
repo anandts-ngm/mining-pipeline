@@ -363,6 +363,9 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
         type Built = {body: Drawn; beyond: Drawn | null; halos: Mesh3[]; faces: ArrayLike<number>; edges: Lines3 | null | undefined; own: Set<{dispose: () => void}>};
         const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>(), edgesShown = new Set<number>();
         const bodyAlpha = new Map<number, number>();
+        // A body's fill where the page has changed it from the one its record gives (a deposit
+        // body while the reader colours the bodies by deposit model).
+        const bodyColour = new Map<number, Colour>();
         // The record each shell was installed from, which it is installed from again when the
         // page's small-pieces switch changes what it draws (reshape), without loading its file
         // again.
@@ -404,7 +407,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r, made = surface(source, cell);
             if (!made) { bodies.set(i, "empty"); return; }
             const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1, own: Built["own"] = new Set();
-            const body = drawn(`body:${i}`, made.shape, {colour: bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false},
+            const body = drawn(`body:${i}`, made.shape, {colour: bodyColour.get(i) ?? bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false},
                 o.rank.body(i), glow > 0 ? [MARKED | GLOWING, MARKED | GLOWING] : [MARKED, MARKED | GLOWING], own);
             const halos: Mesh3[] = [];
             if (glow > 0) {
@@ -616,6 +619,18 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             const match = /^body:(\d+)$/.exec(key);
             if (match) bodyAlpha.set(+match[1], alpha);
             else if (key === "ground") groundAlpha = alpha;
+        }
+        // A body's fill: its solid and see-through materials take it at once; one not yet
+        // installed takes it when it is.
+        function colour(key: string, rgb: Colour) {
+            const match = /^body:(\d+)$/.exec(key);
+            if (!match) return;
+            const i = +match[1], now = bodyColour.get(i) ?? S.bodies[i]?.colour;
+            if (now && now.every((value, k) => value === rgb[k])) return;
+            bodyColour.set(i, rgb);
+            const built = bodies.get(i);
+            if (typeof built !== "object") return;
+            for (const mesh of [built.body.mesh, built.body.see]) (mesh.material as Lambert3).color.setRGB(toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2]));
         }
 
         // ------------------------------------------------------------------ the outline
@@ -873,7 +888,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         }
 
         return {
-            name: "three" as const, show, opacity, reshape, pick, setCamera, redraw, outline, prepareBounds,
+            name: "three" as const, show, opacity, colour, reshape, pick, setCamera, redraw, outline, prepareBounds,
             /** Loads still in flight: images, geometry and rings in files beside the page. */
             pending: () => loading,
             /** What the last frame drew, over all its renderings, and what is on the graphics card,

@@ -1,8 +1,9 @@
 """The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
-shown when the page opens, each in its leading deposit model's colour, glowing in one white as
-strongly as that model's Bayes factor against barren ground, none below 3; a body whose run
-ranks barren ground first is drawn solid in its model's colour like the rest and glows by the
-same rule (the owner's decision of 3 December 2026: nothing turns faint on its own)."""
+shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
+trial of 4 December 2026), its leading deposit model's colour on its label's dot, glowing in one
+white as strongly as that model's Bayes factor against barren ground, none below 3; a body whose
+run ranks barren ground first is filled like the rest and glows by the same rule. Colour bodies by
+deposit model, under Display, fills them in their models' colours."""
 
 from __future__ import annotations
 
@@ -14,22 +15,24 @@ from mining_pipeline.products import color_ramps
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
-from mining_pipeline.products.scene_deposits import body_colour
+from mining_pipeline.products.scene_deposits import body_fill, model_colour
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
-#: Each body's leading deposit model, its Bayes factor against barren ground and whether its run
-#: ranks barren ground first, one beside the other under flat ground: very strong, strong,
-#: positive and weak evidence with a deposit model first; positive and weak evidence with barren
-#: ground first; and intrusion-related gold's gold with very strong evidence.
+#: Each body's leading deposit model, its Bayes factor against barren ground, whether its run
+#: ranks barren ground first and the kind of body, one beside the other under flat ground: magnetic
+#: bodies with very strong, strong, positive and weak evidence and a deposit model first; with
+#: positive and weak evidence and barren ground first; and a chargeable body intrusion-related
+#: gold leads with very strong evidence.
 BODIES = [
-    ("porphyry_cu_mo", 180.0, False),
-    ("porphyry_cu_mo", 58.0, False),
-    ("porphyry_cu_mo", 9.5, False),
-    ("porphyry_cu_mo", 1.8, False),
-    ("porphyry_cu_mo", 9.5, True),
-    ("porphyry_cu_mo", 1.8, True),
-    ("intrusion_related_gold", 180.0, False),
+    ("porphyry_cu_mo", 180.0, False, "magnetic"),
+    ("porphyry_cu_mo", 58.0, False, "magnetic"),
+    ("porphyry_cu_mo", 9.5, False, "magnetic"),
+    ("porphyry_cu_mo", 1.8, False, "magnetic"),
+    ("porphyry_cu_mo", 9.5, True, "magnetic"),
+    ("porphyry_cu_mo", 1.8, True, "magnetic"),
+    ("intrusion_related_gold", 180.0, False, "electrical"),
 ]
+QUANTITIES = {"magnetic": "susceptibility", "electrical": "chargeability"}
 RADIUS = 60.0
 SPACING = 240.0
 FIRST = -720.0
@@ -80,12 +83,14 @@ def _scene() -> dict:
     scene["surfaces"] = [{"name": "Ground", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
     base, bodies = scene["bodies"][0], []
-    for k, (model, factor, barren) in enumerate(BODIES):
+    for k, (model, factor, barren, method) in enumerate(BODIES):
         barren_model = {**_model(model, 1.0, False), "model": "barren_lithology", "label": "Barren rock unit", "barren": True, "rank": 1 if barren else 2}  # fmt: skip
         leading = _model(model, factor, barren)
+        quantity = QUANTITIES[method]
         deposit = {
             "run": "hypotheses", "target": f"mag B{k}", "body": f"B{k}", "area": None,
-            "rank": k + 1, "ranked": len(BODIES), "method": "magnetic", "model": "mag: model",
+            "rank": k + 1, "ranked": len(BODIES), "method": method, "model": "mag: model",
+            "fill": color_ramps.body_fill(quantity), "model_colour": model_colour(model),
             "level": 0.01, "unit": "SI", "level_basis": "P90", "cells": 10, "cell_m": 25.0,
             "volume_m3": 1.0e6, "depth_from_m": 50.0, "depth_to_m": 190.0,
             "evidence": evidence_band(factor, barren), "glow": glow_band(factor),
@@ -97,7 +102,7 @@ def _scene() -> dict:
         bodies.append({
             **{key: value for key, value in base.items() if key not in ("vertices", "faces")},
             "name": f"B{k}", "node_id": f"deposit:{k}", "quantity": "deposit_body",
-            "level_kind": "absolute", "colour": list(body_colour(model)),
+            "level_kind": "absolute", "colour": list(body_fill(quantity)),
             "visible_default": True, "leading": True, "scope": "Deposit hypotheses: hypotheses",
             "scope_method": "deposit hypotheses", "deposit": deposit,
             **encode_display_surface(points, faces),
@@ -127,6 +132,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
+  draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
+  result.treeDots=[...document.querySelectorAll('#layers-deposits .sw')].map(s=>[s.className,s.style.background]);
+  // Colour bodies by deposit model, under Display.
+  const tick=document.getElementById('by-model');result.byModelOff=!!tick&&!tick.checked;
+  tick.checked=true;tick.dispatchEvent(new Event('change'));
+  result.byModel=read().map(s=>s.centre);result.legendByModel=document.getElementById('legend-layers').textContent;
+  result.labelDotsByModel=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
+  tick.checked=false;tick.dispatchEvent(new Event('change'));result.back=read().map(s=>s.centre);
   result.glError=gl.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
@@ -137,7 +150,12 @@ for name, value in (("DEPTH", DEPTH), ("RADIUS", RADIUS), ("FIRST", FIRST), ("SP
     GLOW = GLOW.replace(f"__{name}__", str(value))
 
 
-def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
+def _ratios(colour) -> tuple[float, float]:
+    red, green, blue = colour
+    return green / red, blue / red
+
+
+def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_path):
     browser = require_browser("the deposit bodies' glow")
     page = before_first_draw(render_scene_html(_scene()), GLOW)
     result = browser_result(browser, tmp_path, page, "glow", window="1400,800", budget_ms=6000)
@@ -158,18 +176,19 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     # is orange (whose own glow was orange before 30 November 2026).
     for halo in ring[[0, 1, 2, 4, 6]]:
         assert halo.min() > 0.8 * halo.max(), ring
-    # Intrusion-related gold's light gold body keeps a white halo outside it as strong as the
-    # porphyry's of the same band.
+    # The chargeable body's light yellow keeps a white halo outside it as strong as the magnetic
+    # red's of the same band.
     assert gold > 0.8 * very_strong, ring
-    # The body's fill stays its deposit model's colour where it faces the eye, seen through the
-    # ground's 30 %: the porphyry's copper orange (its green about 0.58 of its red, its blue about
-    # 0.36), as bright whatever its band, and the gold (red and green over blue).
+    # The body's fill is its quantity's colour where it faces the eye, seen through the ground's
+    # 30 %, whatever deposit model leads it: the magnetic bodies' red (green and blue each about
+    # half its red), as bright whatever its band, and the chargeable body's yellow (red and green
+    # over blue).
     centre, rim = np.array(result["centre"]), np.array(result["rim"])
-    red, green, blue = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    green, blue = _ratios(color_ramps.hex_to_rgb(color_ramps.BODY_FILL_COLOURS["magnetic"]))
     for k in (0, 1, 2):
         r, g, b = centre[k]
-        assert r > g > b and abs(g / r - green / red) < 0.12, (k, centre[k])
-        assert abs(b / r - blue / red) < 0.15, (k, centre[k])
+        assert r > b and r > g and abs(g / r - green) < 0.12, (k, centre[k])
+        assert abs(b / r - blue) < 0.15, (k, centre[k])
     assert np.ptp(centre[[0, 1, 2], 0]) < 8, centre
     # A body barren ground leads is filled as fully as one a deposit model leads in its band, up
     # to the light's turn across the screen (a faint body, at 30 %, showed the grey ground through
@@ -178,21 +197,48 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_own_colour(tmp_path):
     assert np.abs(centre[5] - centre[3]).max() < 16, centre
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
     # A glowing body is lit as a matte one is, so its shape reads: halfway out toward the key
-    # light (the viewer's upper right) it is brighter than halfway out on the other side.
+    # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
+    # on the other side.
     lit = np.array(result["lit"], float)
     for k in (0, 1, 2, 3, 6):
         toward_key, away = lit[k]
-        assert toward_key[0] > away[0] + 10, (k, lit[k])
+        assert toward_key.sum() > away.sum() + 10, (k, lit[k])
 
     # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
     # saturation falls; a body below 3 keeps its colour.
     whiter = saturation(centre) - saturation(rim)
     assert whiter[0] > whiter[1] > whiter[2] > 0.07, (whiter, centre, rim)
     assert abs(whiter[3]) < 0.03 and abs(whiter[5]) < 0.03, whiter
-    # The legend: the deposit types, the white glow by band and the bodies barren ground leads.
+    # The deposit model is the dot on each body's label and in the layer tree, in its colour.
+    models = {"rgb(245,141,88)", "rgb(244,174,30)"}
+    dots = {dot.replace(" ", "") for dot in result["labelDots"]}
+    assert len(result["labelDots"]) >= 4 and dots <= models, result["labelDots"]
+    assert all("dot" in kind.split() for kind, _ in result["treeDots"]), result["treeDots"]
+    assert {background.replace(" ", "") for _, background in result["treeDots"]} == models
+    # Colour bodies by deposit model is off when the page opens; on, it fills the bodies in their
+    # models' colours (the porphyry's copper, its green about 0.58 of its red and its blue about
+    # 0.36) and the legend names the deposit types as the fill; off again, the quantities' colours
+    # come back. The labels' dots keep the models' colours throughout.
+    assert result["byModelOff"], result
+    by_model = np.array(result["byModel"])
+    green, blue = _ratios(
+        color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
+    )
+    for k in (0, 1, 2):
+        r, g, b = by_model[k]
+        assert r > g > b and abs(g / r - green) < 0.12 and abs(b / r - blue) < 0.15, by_model[k]
+    assert "Deposit type (colour)" in result["legendByModel"], result["legendByModel"]
+    assert "Measured quantity (fill)" not in result["legendByModel"], result["legendByModel"]
+    assert result["labelDotsByModel"] == result["labelDots"]
+    assert np.abs(np.array(result["back"]) - centre).max() <= 2, (result["back"], centre)
+    # The legend: what was measured, the deposit types, the white glow by band and the bodies
+    # barren ground leads.
     for words in (
         "Deposit-hypothesis bodies (7)",
-        "Deposit type (colour)",
+        "Measured quantity (fill)",
+        "Magnetic susceptibility or magnetisation (6)",
+        "Chargeability (1)",
+        "Deposit type (dot on the label)",
         "Porphyry Cu-Mo(-Au) stockwork (6)",
         "Intrusion-related gold (reduced) (1)",
         "Evidence (white glow)",

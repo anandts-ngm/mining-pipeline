@@ -220,11 +220,12 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: from the geophysics rainbow), which are drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
 #: Each deposit model's colour on every view, sheet and QGIS project (:func:`deposit_colour`):
-#: the bodies a deposit-hypotheses run ranks, in every 3-D view, each in the colour of its
-#: leading deposit model whatever its evidence (the owner's requests of 24 and 30 November 2026:
-#: the colour says the deposit type, a white glow how strong the evidence is,
-#: ``scene_deposits.GLOW_RULE``), and the model ranked first, favoured or top on the deposit
-#: maps, hypotheses and checks.
+#: the model ranked first, favoured or top on the deposit maps, hypotheses and checks, and in
+#: every 3-D view a deposit-hypothesis body's leading deposit model, on its label's dot, its
+#: details, the legend and the layer tree, and as its fill when the reader asks to colour the
+#: bodies by deposit model (a body is otherwise filled in its measured quantity's colour,
+#: :data:`BODY_FILL_COLOURS`; its white glow says how strong the evidence is,
+#: ``scene_deposits.GLOW_RULE``).
 #:
 #: The eleven colours are one family (the owner's request of 4 December 2026 for colours that are
 #: in harmony, bold and clear). All lie in one band of OKLab lightness, 0.62 to 0.80, and of
@@ -287,8 +288,8 @@ DEPOSIT_MODEL_COLOURS = {
 #: bodies and the deposit check's collars. A dim, cool grey, so it never reads as a target; 25.5
 #: CIEDE2000 from every model colour and 12.5 from the terrain's relief grey. The 3-D view draws
 #: no body in it, nor in any grey (the owner's decision of 3 December 2026: grey is the relief's
-#: alone): a body its run ranks barren ground first for keeps its leading deposit model's colour
-#: and is drawn solid like the rest (``scene_deposits.GLOW_RULE``).
+#: alone): a body its run ranks barren ground first for is filled as every body is, and its
+#: label says barren ground is first (``scene_deposits.GLOW_RULE``).
 DEPOSIT_BARREN_COLOUR = "#6e7276"
 #: The glow of a deposit-hypothesis body in the 3-D view, one for every body whatever its colour
 #: (the owner's request of 30 November 2026), so the glow says only how strong the evidence is:
@@ -340,6 +341,84 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
             f"deposit model {model!r} has no colour in color_ramps.DEPOSIT_MODEL_COLOURS"
         )
     return DEPOSIT_MODEL_COLOURS[str(model)]
+
+
+#: The fill of a deposit-hypothesis body in every 3-D view, by the quantity of the model it was
+#: found in, one colour per quantity (the owner's trial of 4 December 2026). A body filled in its
+#: leading deposit model's colour made hue mean two things in one view: on a shell or a section
+#: it says what was measured and how much, on a body which deposit type a run ranks first, so a
+#: chargeable body in a sea green read as anything but chargeability. Filled by its quantity, a
+#: body's hue says what was measured, as a shell's does; its leading deposit model is named in
+#: its colour on the body's label, details, the legend and the layer tree
+#: (:data:`DEPOSIT_MODEL_COLOURS`), and the page fills the bodies in it only when the reader asks.
+#:
+#: The fill says the quantity and not a value: every body is the high ground of its model (its
+#: 90th percentile or the model's floor, ``body_inventory``), so each colour is taken from the
+#: high end of its quantity's palette in this standard, where a strong anomaly of that quantity
+#: lies on its shells and sections:
+#:
+#: - chargeability: plasma's yellow end, the IP sections' anomalous yellow;
+#: - magnetic (susceptibility and magnetisation amplitude): the geophysics rainbow's red,
+#:   softened, so it is no alarm red and stays clear of the licence boundary's red line;
+#: - resistivity and conductivity: viridis's green. No deposit-hypotheses run yet scores a body
+#:   in a resistivity model; the colour is kept for the first one.
+#:
+#: Each was brought into the band the solids share (:func:`solid_colour`) and searched there,
+#: within a hue window that keeps its palette's intent (OKLCH 94 to 114 degrees for the yellow,
+#: 18 to 40 for the red, 128 to 160 for the green), for the largest smallest CIEDE2000 to the
+#: other two, to every colour the view keeps for one meaning (:data:`RESERVED_SCENE_COLOURS`), to
+#: the trench brown, the proposed trenches' blue, the licence boundary's red (the page's
+#: ``BOUNDARY_RGB``, #f23333) and the backdrop's two ends (#4a5868 and #1b222a), for normal
+#: vision and for protan and deutan vision as Machado, Oliveira and Fernandes (2009) simulate it.
+#: The red, the nearest to anything, was then searched again among the sRGB codes about it, since
+#: rounding to a code moves a colour by a few tenths.
+#:
+#: Measured on sRGB under D65 in CIEDE2000: the yellow and the red 52.4 apart, the yellow and the
+#: green 29.3, the red and the green 63.7; for protan vision 41.6, 14.1 and 35.2, for deutan
+#: 33.0, 17.2 and 22.6 and for tritan 31.5, 43.3 and 63.3. Each lies 15 or more from everything
+#: it was searched against: the yellow 29.0 from the trench brown, the red 15.2 from the
+#: boundary's red, the green 17.9 from the proposed holes' aquamarine; for protan and deutan
+#: vision 9.5 or more (the red and the barren grey for protan, the red and the relief for deutan
+#: at 10.6), and for tritan 8.4 or more (the red and the trench brown). Each lies near its own
+#: quantity's high end as a shell or section draws it (the yellow 1.7 from 70 mV/V, the red 5.3
+#: from 0.04 SI), which is the intent, but also near some colours of the other scales, which take
+#: every hue (the yellow 3.6 from 100,000 ohm m and 5.3 from 0.0025 SI, the green 7.0 from
+#: 0.0003 SI and 7.5 from 4,000 ohm m). When the bodies are filled by deposit model, each
+#: model's colour is drawn instead, so the fills and the model colours never share the screen
+#: as fills; as a label's dot beside a fill, the yellow lies 12.4 from intrusion-related gold,
+#: the red 8.4 from the Fe-Zn skarn and the green 3.0 from the Cu-Au skarn.
+BODY_FILL_COLOURS = {
+    "chargeability": "#f0d03c",
+    "magnetic": "#b0545b",
+    "resistivity": "#78d694",
+}
+#: The fill (:data:`BODY_FILL_COLOURS`) each quantity a body may be found in takes: the
+#: quantities of the body inventory's models and of the shells.
+BODY_FILL_OF = {
+    "chargeability": "chargeability",
+    "susceptibility": "magnetic",
+    "magnetisation amplitude": "magnetic",
+    "mvi_amplitude": "magnetic",
+    "resistivity": "resistivity",
+    "conductivity": "resistivity",
+}
+
+
+def body_fill(quantity: str) -> str:
+    """The fill a body found in a model of ``quantity`` takes (a key of
+    :data:`BODY_FILL_COLOURS`). A quantity the standard gives no fill is refused, so a body of a
+    new kind of model is given one before anything draws it."""
+
+    key = " ".join(str(quantity).strip().casefold().split())
+    if key not in BODY_FILL_OF:
+        raise ValueError(f"quantity {quantity!r} has no body fill in color_ramps.BODY_FILL_OF")
+    return BODY_FILL_OF[key]
+
+
+def body_fill_colour(quantity: str) -> str:
+    """The colour a body found in a model of ``quantity`` is filled in (:func:`body_fill`)."""
+
+    return BODY_FILL_COLOURS[body_fill(quantity)]
 
 
 def hole_colour(historical: bool) -> str:

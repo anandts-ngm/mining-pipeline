@@ -417,7 +417,7 @@ const SceneInspection = (() => {
     function depositEssentials(deposit: SceneDeposit): DetailRow[] {
         const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
         const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
-        return [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None")],
+        return [["Leading deposit model", lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None"), lead && deposit.model_colour ? {swatch: deposit.model_colour} : {}],
             ["Barren ground", barren], evidenceRow(deposit),
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
             ...sizeEssentials(depositDimensions(deposit))];
@@ -425,14 +425,25 @@ const SceneInspection = (() => {
     const depositDimensions = (d: SceneDeposit): CellDimensions => ({...d, depth_to_top_m: d.depth_from_m, depth_to_base_m: d.depth_to_m});
     // The kind of inventory body a deposit-hypotheses run ranked.
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
+    // What a deposit body's fill says (color_ramps.BODY_FILL_COLOURS), in the legend's order.
+    const FILL_NAMES: Record<string, string> = {chargeability: "Chargeability", magnetic: "Magnetic susceptibility or magnetisation", resistivity: "Resistivity or conductivity"};
+    // How a deposit body is drawn. A page written before 4 December 2026 records no fill, and
+    // fills its bodies in their leading deposit models' colours.
+    function depositDrawn(d: SceneDeposit): string {
+        if (!d.fill) return say(barrenFirst(d)
+            ? "Solid, in its leading deposit model's colour, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same."
+            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.");
+        const what = say(FILL_NAMES[d.fill] ?? d.fill);
+        return barrenFirst(d)
+            ? format("Solid, filled in the colour of what was measured, {0}, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.", what)
+            : format("Solid, filled in the colour of what was measured, {0}; the dot on its label is its leading deposit model's colour, which Colour bodies by deposit model, under Display, fills it in instead.", what);
+    }
     // A body a deposit-hypotheses run ranked: its essentials, then how it is drawn and why, how
     // the run ranks the deposit models for it, its size and depth in full, and the model and
     // inventory body it was drawn from.
     function depositDetails(body: SceneBody, epsg: number | null | undefined, bounds: number[] | null): Details {
         const d = body.deposit!, lead = d.leading, band = d.glow ?? d.evidence;
-        const drawn: DetailRow[] = [["Drawn", say(barrenFirst(d)
-            ? "Solid, in its leading deposit model's colour, as every body is: its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same."
-            : "Solid, in its leading deposit model's colour, which its run ranks above barren ground.")]];
+        const drawn: DetailRow[] = [["Drawn", depositDrawn(d)]];
         if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
         const ranking: DetailSection = {title: "Deposit models", open: true,
             rows: [["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)]], table: {
@@ -896,6 +907,7 @@ const SceneInspection = (() => {
                 for (const [label, item, extra] of items) {
                     const term = document.createElement("dt"), detail = document.createElement("dd"), text = value(item); term.textContent = say(value(label));
                     if (extra?.tag) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = extra.tag; detail.append(tag, " "); }
+                    if (extra?.swatch && /^#[0-9a-f]{6}$/i.test(extra.swatch)) { const swatch = document.createElement("span"); swatch.className = "sw dot"; swatch.style.background = extra.swatch; detail.append(swatch); }
                     withUnits(detail, text);
                     const copied = copyText(label, text);
                     if (copied) detail.append(copyButton(copied, COORDINATES.has(label) ? "Copy the coordinate" : "Copy the identifier"));
@@ -973,5 +985,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();

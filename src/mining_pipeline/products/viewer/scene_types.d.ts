@@ -235,6 +235,14 @@ type SceneDeposit = {
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;
+    /** The fill its quantity takes (color_ramps.BODY_FILL_COLOURS): ``chargeability``,
+        ``magnetic`` or ``resistivity``. A page written before 4 December 2026 has none, and
+        fills its bodies in their leading deposit models' colours. */
+    fill?: 'chargeability' | 'magnetic' | 'resistivity';
+    /** Its leading deposit model's colour (color_ramps.DEPOSIT_MODEL_COLOURS), on its label's
+        dot, its details, the legend and the layer tree, and its fill while the reader colours
+        the bodies by deposit model. */
+    model_colour?: string;
     level: number;
     unit: string;
     level_basis: string;
@@ -1116,7 +1124,7 @@ type PickView = {
 
 /** A row of a feature's details: its label, its value and, for some, a word shown before the
     value as a tag (a deposit body's band of evidence). */
-type DetailRow = [label: string, value: unknown, extra?: {tag: string}];
+type DetailRow = [label: string, value: unknown, extra?: {tag?: string; swatch?: string}];
 type DetailSection = {
     title: string;
     open?: boolean;
@@ -1251,6 +1259,9 @@ type SceneEngineApi = {
     /** A body drawn see-through at ``alpha`` below 1 (the shells' opacity, isolation's ghosts),
         or the ground laid over what lies beneath it at ``alpha``; 1 draws it solid. */
     opacity(key: string, alpha: number): void;
+    /** A body filled in ``colour`` (a deposit body in its quantity's colour, or in its leading
+        deposit model's while the reader colours the bodies by deposit model). */
+    colour(key: string, colour: Colour): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;

@@ -118,6 +118,12 @@
     // label placer leaves out a name that finds no room (SceneLabels.place).
     let showGround = true, showDepths = false, showBoundary = true, labelHistorical = true;
     let showOutlines = false;
+    // A deposit body is filled in the colour of the quantity it was found in (its record's colour,
+    // color_ramps.BODY_FILL_COLOURS), so its hue says what was measured, as a shell's does; its
+    // leading deposit model's colour is the dot on its label and in the legend and the layer tree.
+    // This switch, under Display and off when the page opens, fills it in that model's colour
+    // instead.
+    let colourByModel = false;
     // A magnetic model's solids stop at its depth of investigation, below which the readings
     // constrain the model too weakly to draw a body (the owner's decision of 4 December 2026). Its
     // shells' parts beyond it, where the model still holds their level, are drawn only while this
@@ -401,10 +407,17 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // The halo's width on the screen, and how much of its white it adds at its strongest.
     const HALO_PX = 8, HALO_ALPHA = 0.6;
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
-    // A body whose run ranks barren ground above every deposit model is drawn solid in its leading
-    // deposit model's colour, as every body is (the owner's decision of 3 December 2026): its label
-    // says barren ground is first.
+    // A body whose run ranks barren ground above every deposit model is drawn solid, as every body
+    // is (the owner's decision of 3 December 2026): its label says barren ground is first.
     const barrenFirst = (i) => { const d = S.bodies[i].deposit; return !!d && (d.barren_first ?? d.evidence === 'barren'); };
+    // A deposit body's leading deposit model's colour, null on a page written before 4 December
+    // 2026, whose bodies are filled in it already.
+    function modelColour(i) { const hex = S.bodies[i].deposit?.model_colour; return hex && /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255) : null; }
+    // A deposit body's fill: its quantity's colour, or its model's while the reader asks for it.
+    function depositFill(i) { return colourByModel && modelColour(i) || S.bodies[i].colour; }
+    function recolourDeposits() { meshes.forEach((m, i) => { if (S.bodies[i].deposit)
+        m.colour = depositFill(i); }); }
+    const FILL_NAMES = SceneInspection.FILL_NAMES;
     // Nothing is drawn see-through but by the reader's choice (the owner's decision of 3 December
     // 2026): the shells take the shell opacity, the ground the ground opacity, and isolating a layer
     // ghosts the others. A coincidence volume and a body a deposit-hypotheses run ranked are solid
@@ -1710,8 +1723,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     let showHoles = true;
     const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, ownGL ? gl : null, pointMesh, drillStyle, holeAreaShown, ribbonMesh);
     // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
-    // sleeve as wide as a proposed hole's target interval, in the body's colour, drawn while the
-    // body and the hole are shown (drawCrossings). A stretch whose body the page lacks is not drawn.
+    // sleeve as wide as a proposed hole's target interval, in the body's fill as it is drawn, drawn
+    // while the body and the hole are shown (drawCrossings). A stretch whose body the page lacks is
+    // not drawn.
     const hexColour = (hex) => [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255);
     const crossings = holes.flatMap((o, i) => (o.h.deposit_crossings || []).map(c => {
         const body = nodeIndex.get(c.node_id), piece = o.path ? SceneDrillLogs.along(o.path, c.from_m, c.to_m) : null;
@@ -1946,10 +1960,10 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             gl.uniform1i(U.rim, 1);
             const halo = drillStyle.trace_halo_color;
             gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
-            for (const { mesh } of shown) {
-                const m = mesh;
+            for (const { mesh, body } of shown) {
+                const m = mesh, c = meshes[body].colour;
                 SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle);
-                gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1);
+                gl.uniform4f(U.col, c[0], c[1], c[2], 1);
                 gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
                 gl.enableVertexAttribArray(A.p);
                 gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
@@ -2413,6 +2427,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             engine.show(`beyond:${i}`, !!visible[i] && showBeyond);
             engine.opacity(`body:${i}`, ghost ? GHOST_ALPHA : bodyOpacity(i));
             engine.show(`edges:${i}`, !!visible[i] && showOutlines && !ghost);
+            if (isDeposit(i))
+                engine.colour(`body:${i}`, meshes[i].colour);
         });
         holes.forEach((_, i) => engine.show(`hole:${i}`, showHoles && holeAreaShown(i)));
         (S.overlays || []).forEach((_, oi) => engine.show(`overlay:${oi}`, !!overlayVisible[oi]));
@@ -2565,13 +2581,14 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // labels there, though never under a panel (SceneLabels.place, ``always``), except the name of
         // a body its run ranks barren ground first that does not glow, which there gives way: on the
         // licence's opening view some sixty names otherwise pile up over one another, none readable.
-        // Closer in, where there is room, it is written; the pointer resting on the body names it.
+        // Closer in, where there is room, it is written; the pointer resting on the body names it. Its
+        // dot is its leading deposit model's colour, whatever the body is filled in.
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (barrenFirst(i) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: !(barrenFirst(i) && !(glowOf(i) > 0)), swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (barrenFirst(i) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: !(barrenFirst(i) && !(glowOf(i) > 0)), swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -3125,12 +3142,14 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
         // first, then by area, each area's in their rank order (the owner's decision of 4 December
         // 2026), every one a tick of its own, every one shown when the page opens
-        // (scene_deposits.OPENING_RULE).
+        // (scene_deposits.OPENING_RULE). Each is marked by a dot in its leading deposit model's colour,
+        // as its label is, beside its name, which names that model; the kind of body after it names
+        // what its fill says.
         const depositRows = (band) => (area) => {
             const own = S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && depositBand(bd.deposit) === band && inArea(bd, area));
             return own.sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
-                const c = bd.colour.map(v => Math.round(v * 255));
-                return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>${rowActions(`body:${i}`)}</div>`;
+                const model = modelColour(i), c = (model ?? bd.colour).map(v => Math.round(v * 255));
+                return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw${model ? ' dot' : ''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>${rowActions(`body:${i}`)}</div>`;
             }).join('');
         };
         if (S.bodies.some(bd => bd.deposit)) {
@@ -3229,6 +3248,8 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             display += `<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces ? 'checked' : ''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells', MIN_PIECE_CELLS))}</label></div>`;
         if (S.bodies.length)
             display += `<div class="row"><label><input id="outl" type="checkbox" ${showOutlines ? 'checked' : ''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
+        if (S.bodies.some((_, i) => modelColour(i)))
+            display += `<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel ? 'checked' : ''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -3248,6 +3269,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         on('body-alpha', 'input', e => { bodyAlpha = parseFloat(e.target.value); draw(); });
         toggleOf('shd', v => { shadeDrapes = v; });
         toggleOf('outl', v => { showOutlines = v; });
+        toggleOf('by-model', v => { colourByModel = v; recolourDeposits(); });
         toggleOf('pieces', v => { hideSmallPieces = v; syncPieces(); if (inspector)
             inspector.refresh(); });
         toggleOf('grd', v => { showGround = v; });
@@ -3571,10 +3593,10 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     // What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
     // of each colour shown.
     function crossingLegend() {
-        const colours = [...new Set(crossings.filter(crossingShown).map(x => x.c.colour))];
+        const colours = [...new Set(crossings.filter(crossingShown).map(x => `rgb(${meshes[x.body].colour.map(v => Math.round(v * 255)).join(',')})`))];
         if (!colours.length)
             return '';
-        return `<div class="entry"><div>${colours.map(c => `<span class="sw" style="background:${escapeHTML(c)}"></span>`).join('')}${escapeHTML(say("Hole interval inside a deposit body, in the body's colour"))}</div></div>`;
+        return `<div class="entry"><div>${colours.map(c => `<span class="sw" style="background:${c}"></span>`).join('')}${escapeHTML(say("Hole interval inside a deposit body, in the body's colour"))}</div></div>`;
     }
     // The legend (SceneLegend): an entry for what each layer shown draws, in the layer tree's order
     // (proposed holes, deposit bodies, drilling, the magnetic, IP and coincidence models with their
@@ -3741,18 +3763,25 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (coincident.length)
             entries.push({ key: 'coincidence', order: legendOrder('coincidence', 0), ticks: coincident.map(({ i }) => `input[data-i="${i}"]`),
                 html: `<div class="entry"><span class="sw" style="background:${css(coincident[0].m.colour)}"></span>${escapeHTML(say('Magnetic and chargeable coincidence'))} (${coincident.length})<div><small>${escapeHTML(say('Drawn solid: lower Shell opacity, under Display, to see them inside the shells.'))}</small></div></div>` });
-        // The deposit bodies shown share one entry in three groups: the deposit type, a row for each
-        // leading deposit model among them in its colour; the evidence, a row for each band of white
-        // glow; and how many of them their run ranks barren ground first, drawn solid as the rest. Each
-        // body is named by its label above it.
+        // The deposit bodies shown share one entry in four groups: what was measured, a row for each
+        // quantity's fill among them while they are filled by quantity; the deposit type, a row for
+        // each leading deposit model among them, a dot in its colour as on the labels (a square while
+        // the reader fills the bodies by deposit model); the evidence, a row for each band of white
+        // glow; and how many of them their run ranks barren ground first. Each body is named by its
+        // label above it.
         const deposits = meshes.map((m, i) => ({ m, i })).filter(({ i }) => visible[i] && isDeposit(i) && !away(i));
         if (deposits.length) {
-            const models = new Map(), bands = new Map();
+            const models = new Map(), fills = new Map(), bands = new Map();
             let barren = 0, barrenGlowing = 0;
             deposits.forEach(({ m, i }) => {
-                const deposit = S.bodies[i].deposit, key = deposit.leading?.model || '', row = models.get(key) || { colour: m.colour, label: deposit.leading?.label || 'no deposit model ranked', count: 0 };
+                const deposit = S.bodies[i].deposit, key = deposit.leading?.model || '', row = models.get(key) || { colour: modelColour(i) ?? m.colour, label: deposit.leading?.label || 'no deposit model ranked', count: 0 };
                 row.count++;
                 models.set(key, row);
+                if (deposit.fill && !colourByModel) {
+                    const fill = fills.get(deposit.fill) || { colour: m.colour, count: 0 };
+                    fill.count++;
+                    fills.set(deposit.fill, fill);
+                }
                 const band = glowOf(i) > 0 ? deposit.glow ?? deposit.evidence ?? '' : 'none';
                 bands.set(band, (bands.get(band) || 0) + 1);
                 if (barrenFirst(i)) {
@@ -3762,14 +3791,18 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 }
             });
             const glowSwatch = (band) => `<span class="sw${band === 'none' ? '' : ' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(GLOW_RGB).join(',')},${band === 'none' ? 0 : GLOW[band]})"></span>`;
+            const dotted = fills.size > 0;
             entries.push({ key: 'deposits', order: legendOrder('deposits', 0), ticks: deposits.map(({ i }) => `input[data-i="${i}"]`), html: `<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
-                    + `<div class="grp">${escapeHTML(say('Deposit type (colour)'))}</div>`
-                    + [...models.values()].map(row => `<div><span class="sw" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
+                    + (dotted ? `<div class="grp">${escapeHTML(say('Measured quantity (fill)'))}</div>`
+                        + Object.keys(FILL_NAMES).filter(fill => fills.has(fill)).map(fill => `<div><span class="sw" style="background:${css(fills.get(fill).colour)}"></span>${escapeHTML(say(FILL_NAMES[fill]))} (${fills.get(fill).count})</div>`).join('') : '')
+                    + `<div class="grp">${escapeHTML(say(dotted ? 'Deposit type (dot on the label)' : 'Deposit type (colour)'))}</div>`
+                    + [...models.values()].map(row => `<div><span class="sw${dotted ? ' dot' : ''}" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
                     + `<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn solid as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground's weight and first after them where the run ranks barren ground first. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>` });
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground's weight and first after them where the run ranks barren ground first. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div>`
+                    + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
         }
         else if (hidden.has('deposits'))
             entries.push({ key: 'deposits', order: legendOrder('deposits', 0), ticks: [], html: title(say('Deposit-hypothesis bodies')) });

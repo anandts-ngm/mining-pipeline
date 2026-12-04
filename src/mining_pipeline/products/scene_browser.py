@@ -622,6 +622,8 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #panel #feature-inspector td[data-field=notes] details{border:0;margin:0;padding:0;width:280px}#panel #feature-inspector td[data-field=notes] details div{white-space:pre-wrap;margin-top:6px}
 #feature-inspector .actions{margin:-2px 0 8px}#feature-inspector .actions button{margin-right:4px}
 #feature-inspector :is(dd,td){font-variant-numeric:tabular-nums}#feature-inspector .unit{color:var(--muted)}
+#feature-inspector .sw{display:inline-block;width:10px;height:10px;margin:0 6px 0 0;border-radius:3px;vertical-align:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+#hud .sw.dot,#legend .sw.dot,#panel .sw.dot,#feature-inspector .sw.dot{border-radius:50%}
 #feature-inspector .tag{display:inline-flex;align-items:center;min-height:20px;box-sizing:border-box;padding:2px 6px;border-radius:var(--radius);background:var(--bp-gray-1);color:var(--bp-light-gray-5);font-size:var(--fs-body);line-height:16px;vertical-align:middle}
 #feature-inspector button.copy{display:inline-flex;width:20px;height:20px;min-height:0;margin:0 0 0 4px;padding:2px;border:0;background:none;box-shadow:none;color:var(--icon);vertical-align:middle}
 #feature-inspector button.copy:hover{background:var(--minimal-hover);color:var(--text)}#feature-inspector .inspection-header h2 button.copy{vertical-align:-3px}
