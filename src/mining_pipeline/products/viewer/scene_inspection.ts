@@ -42,11 +42,14 @@ const SceneInspection = (() => {
     /** A body's label in the scene: its rank in its area, its leading deposit model's short name
         and that model's weight as a percentage, and barren ground's weight and "first" after them
         where its run ranks barren ground first: the candidate is named first on every body, so a
-        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). */
+        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). A
+        body whose run ranks a deposit model first on its prior, its evidence too weak to glow,
+        says so, so its label never reads as a target's (the owner's decision of 4 December 2026). */
     function depositLabel(deposit: SceneDeposit): string {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
         const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
-        return barrenFirst(deposit) ? `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}` : named;
+        if (barrenFirst(deposit)) return `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}`;
+        return (deposit.glow ?? deposit.evidence) === "weak" ? `${named} · ${say("weak evidence")}` : named;
     }
     function shellName(body: SceneBody): string {
         const key = String(body.quantity || "").toLowerCase();
