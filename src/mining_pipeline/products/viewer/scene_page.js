@@ -904,6 +904,21 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             .catch(() => { if (generation !== textureGeneration)
             return; m.geometry = 'error'; layerLoadStatus(); });
     }
+    // Whether the sections are drawn each on its own stretch (their ``stretch_image``) rather than
+    // on the fixed scale of their quantity's shells, the reader's choice in the legend.
+    let sectionStretch = false;
+    function setSectionStretch(on) {
+        if (on === sectionStretch)
+            return;
+        const focused = document.activeElement?.id === 'section-stretch';
+        sectionStretch = on;
+        textured.forEach(m => { if (S.textured[m.index].stretch_image && (m.tex || m.image || m.status !== 'idle'))
+            releaseTexturedTexture(m); });
+        updateLegend();
+        draw();
+        if (focused)
+            document.getElementById('section-stretch')?.focus();
+    }
     const texturedVisible = {};
     Object.keys(texturedToggles).forEach(t => { texturedVisible[t] = texturedToggles[t].some(i => S.textured[i].visible_default !== false); });
     function releaseTexturedTexture(m) { m.loadToken = null; if (m.image) {
@@ -975,7 +990,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 return; image.onload = image.onerror = null; m.image = null; m.status = 'error'; };
             image.src = source;
         }
-        const source = record.image;
+        const source = sectionStretch && record.stretch_image ? record.stretch_image : record.image;
         if (source && typeof source === 'object')
             SceneAssets.load(source).then(loadImage).catch(() => { if (m.loadToken !== token)
                 return; m.loadToken = null; m.status = 'error'; });
@@ -2634,12 +2649,22 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     const GEOPHYSICS = [['magnetics', 'Magnetics'], ['ip', 'IP'], ['coincidence', 'Magnetic and chargeable coincidence']];
     // A group's limits are stated only where its members share one stretch; a line or population on
     // its own stretch says so instead of quoting the first member's numbers for all.
-    function legendHTML(members) {
-        const legends = members.map((i) => S.textured[i].legend || {}), legend = legends[0];
+    // A section on its shells' fixed scale (``legend.scale``) draws that scale's bar, unless the
+    // shells' card above already draws it; while the reader asks for each section's own stretch, its
+    // ``stretch_legend`` is its legend.
+    const texturedLegend = (i) => (sectionStretch ? S.textured[i].stretch_legend : undefined) || S.textured[i].legend || {};
+    function legendHTML(members, barsDrawn = new Set()) {
+        const legends = members.map(texturedLegend), legend = legends[0];
         if (!legend)
             return '';
         const colours = (legend.colours || []).filter(c => /^#[0-9a-f]{6}$/i.test(c));
         let out = '';
+        if (legend.scale && SHELL_SCALES[legend.scale]) {
+            out += barsDrawn.has(legend.scale) ? `<div><small>${escapeHTML(say('On the same scale as the shells above.'))}</small></div>` : scaleBar(legend.scale, [], -1);
+            if (legend.note)
+                out += `<div><small>${escapeHTML(say(legend.note))}</small></div>`;
+            return out;
+        }
         if (legend.classes) {
             const trench = S.textured[members[0]].trench;
             out += legend.classes.filter(c => /^#[0-9a-f]{6}$/i.test(c.colour)).map(c => `<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
@@ -2655,6 +2680,44 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (legend.note)
             out += `<div><small>${escapeHTML(say(legend.note))}</small></div>`;
         return out;
+    }
+    // The fixed scales the shells, and the sections drawn on them, are coloured on
+    // (color_ramps.SHELL_SCALES): each scale's colours, limits and decade ticks as the pipeline wrote
+    // them, and the quantity its bar is headed by.
+    const SHELL_SCALES = S.shell_scales || {};
+    const SCALE_TITLES = { susceptibility: 'Magnetic susceptibility', chargeability: 'Chargeability', resistivity: 'Resistivity' };
+    // A level on a bar, in its scale's unit: three significant figures, and whole numbers from 100.
+    const scaleNumber = (value) => value >= 100 ? String(Math.round(value)) : String(Number(value.toPrecision(3)));
+    // How near (a share of the bar's length) two level labels over a bar may stand before the later
+    // is left a bare tick: about one label's width at the legend's width.
+    const LEVEL_LABEL_GAP = 0.12;
+    /** The bar of the scale ``name``: its colours evenly from its minimum to its maximum, a tick under
+        it at each decade with its value, a tick over it at the level of each shell of ``shells`` with
+        that level's value, and a marker at the level of the shell ``marked`` (whose details are open;
+        -1 for none). A label that would crowd a nearer one is left out, its tick kept; the marked
+        level's label is always written. */
+    function scaleBar(name, shells, marked) {
+        const scale = SHELL_SCALES[name];
+        if (!scale)
+            return '';
+        const at = (position) => { const p = Math.min(Math.max(position, 0), 1); return `left:${(100 * p).toFixed(2)}%`; };
+        const edge = (position) => position < 0.06 ? ' start' : position > 0.94 ? ' end' : '';
+        const levels = new Map();
+        shells.forEach(i => { const bd = S.bodies[i]; if (Number.isFinite(bd.scale_position) && Number.isFinite(bd.scale_value))
+            levels.set(bd.scale_position, bd.scale_value); });
+        const markedAt = marked >= 0 && S.bodies[marked]?.scale === name && Number.isFinite(S.bodies[marked].scale_position) ? S.bodies[marked].scale_position : null;
+        if (markedAt !== null && !levels.has(markedAt))
+            levels.set(markedAt, S.bodies[marked].scale_value);
+        const labelled = markedAt === null ? [] : [markedAt];
+        [...levels.keys()].sort((a, b) => a - b).forEach(p => { if (labelled.every(q => Math.abs(p - q) >= LEVEL_LABEL_GAP))
+            labelled.push(p); });
+        const ticks = [...levels].sort((a, b) => a[0] - b[0]).map(([p, value]) => `<span class="level${p === markedAt ? ' marked' : ''}${edge(p)}" style="${at(p)}">${labelled.includes(p) ? `<span>${escapeHTML(scaleNumber(value))}</span>` : ''}</span>`).join('');
+        const decades = scale.decades.map(d => `<span class="${edge(d.position).trim()}" style="${at(d.position)}">${escapeHTML(d.text)}</span>`).join('');
+        const words = `${format('{0} to {1} {2}', scaleNumber(scale.minimum), scaleNumber(scale.maximum), say(scale.unit))} · ${say('log')} · ${say(scale.palette)}`;
+        return `<div class="scale-bar" data-scale="${escapeHTML(name)}" role="img" aria-label="${escapeHTML(words)}">`
+            + (levels.size ? `<div class="scale-levels">${ticks}</div>` : '')
+            + `<div class="ramp" style="background:linear-gradient(to right,${scale.colours.filter(c => /^#[0-9a-f]{6}$/i.test(c)).join(',')})">${markedAt !== null ? `<span class="scale-marker" style="${at(markedAt)}"></span>` : ''}</div>`
+            + `<div class="scale-decades">${decades}</div><div class="range">${escapeHTML(words)}</div></div>`;
     }
     const texturedByCategory = {};
     Object.keys(texturedToggles).forEach(t => { const c = categoryOf(S.textured[texturedToggles[t][0]], 'textured'); (texturedByCategory[c] = texturedByCategory[c] || []).push(t); });
@@ -3220,11 +3283,37 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (logs || hidden.has('holes'))
             entries.push({ key: 'holes', order: legendOrder('drilling', 1), html: logs || title(say('Drill holes')), ticks: holeTicks });
         // A ghost is not drawn in its swatch's colour, so its entry is dimmed as it is.
+        // The shells on a fixed scale (color_ramps.SHELL_SCALES) share one entry a scale: the scale's
+        // bar, with a tick over it at each level shown and a marker at the level of the shell whose
+        // details are open, and a row for each shell. A shell on no scale has an entry of its own.
+        const openShell = (() => { const match = /^(?:body|piece):(\d+)/.exec(openFeature() || ''); return match ? +match[1] : -1; })();
+        const scaled = new Map();
+        meshes.forEach((_, i) => {
+            const scale = S.bodies[i].scale;
+            if (!scale || !SHELL_SCALES[scale] || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
+                return;
+            if (isOn(i) || held(`scale:${scale}`, `input[data-i="${i}"]`)) {
+                if (!scaled.has(scale))
+                    scaled.set(scale, []);
+                scaled.get(scale).push(i);
+            }
+        });
+        const barsDrawn = new Set();
+        scaled.forEach((members, name) => {
+            const shown = members.filter(isOn), first = members[0], key = `scale:${name}`;
+            if (shown.length)
+                barsDrawn.add(name);
+            const rows = shown.map(i => { const bd = S.bodies[i]; return `<div class="${ghostBody(i) ? 'ghost' : ''}"><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour), !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; }).join('');
+            entries.push({ key, order: legendOrder(categoryOf(S.bodies[first], 'body'), 1000 + first), ticks: members.map(i => `input[data-i="${i}"]`),
+                html: `<div class="entry"><b>${escapeHTML(say(SCALE_TITLES[name] || name))}${shown.length ? ` (${shown.length})` : ''}</b>${shown.length ? scaleBar(name, shown, shown.includes(openShell) || certaintyOf[openShell] >= 0 ? openShell : -1) + rows : ''}</div>` });
+        });
         meshes.forEach((m, i) => {
             const key = `body:${i}`;
             if (!(isOn(i) || hidden.has(key)) || certaintyOf[i] >= 0 || isCoincidence(i) || isDeposit(i))
                 return;
             const bd = S.bodies[i];
+            if (bd.scale && SHELL_SCALES[bd.scale])
+                return;
             entries.push({ key, order: legendOrder(categoryOf(bd, 'body'), 1000 + i), ticks: [`input[data-i="${i}"]`],
                 html: `<div class="entry${ghostBody(i) ? ' ghost' : ''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour), !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>` });
         });
@@ -3291,7 +3380,12 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
                 return;
             const first = textured[(shown.length ? shown : kept)[0]];
             entries.push({ key, order: legendOrder(isTrench(first) ? 'drilling' : categoryOf(S.textured[first.index], 'textured'), 200000 + first.index), ticks: [...new Set((shown.length ? shown : kept).map(i => toggleTick(textured[i])))],
-                html: shown.length ? `<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>` : title(say(g)) });
+                html: shown.length ? `<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown, barsDrawn)}</div>` : title(say(g)) });
+            // Under the first group of sections shown that has each line's own stretch besides, the switch
+            // between that stretch and the shells' fixed scale.
+            if (shown.some(i => S.textured[i].stretch_image) && !entries.some(entry => entry.key === 'section-stretch'))
+                entries.push({ key: 'section-stretch', order: legendOrder(categoryOf(S.textured[first.index], 'textured'), 200000 + first.index) + 0.5,
+                    html: `<div class="entry"><label class="switch"><input type="checkbox" role="switch" id="section-stretch"${sectionStretch ? ' checked' : ''}><span>${escapeHTML(say('Stretch each section'))}</span></label><div><small>${escapeHTML(say(sectionStretch ? "Each section on its own 2nd-98th percentile stretch in its palette's full colour, as the IP packages draw it." : "Off: every section on the fixed scale its quantity's shells are coloured on, in their colours."))}</small></div></div>` });
         });
         // The proposed trenches shown share one entry: one colour, planned and not dug.
         const planned = textured.filter(m => isProposedTrench(m) && (texturedVisible[m.toggle] || held('proposed-trenches', toggleTick(m))));
@@ -3325,6 +3419,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         body.prepend(surfaceEntry);
         surfaceEntry.hidden = !sd;
         legend.render(prefix, entries);
+        document.getElementById('section-stretch')?.addEventListener('change', event => setSectionStretch(event.target.checked));
         if (sd)
             document.getElementById('surface-slot')?.replaceWith(surfaceEntry);
         document.getElementById('surface-name').textContent = sd ? say(sd.name) : '';
@@ -4026,11 +4121,11 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })),
         beyond: meshes.map((m, i) => ({ body: i, mesh: m.beyond, shown: () => beyondShown(i) })).filter(part => !!S.bodies[part.body].beyond_doi_basis),
         state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); if (engineName === 'three')
+            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); updateLegend(); if (engineName === 'three')
             draw(); }, onClose: () => { if (inspecting) {
             inspecting = false;
             closeDetails();
-        } pickedNamedOnHover(); if (engineName === 'three')
+        } pickedNamedOnHover(); updateLegend(); if (engineName === 'three')
             draw(); },
         ...(engineName === 'three' ? { pick: (x, y, accept) => threePick(x, y, accept ?? (() => true))?.key ?? null } : {}) });
     // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),

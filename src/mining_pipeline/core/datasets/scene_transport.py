@@ -19,6 +19,7 @@ _FIELDS = (
     ("surfaces", "image", "raster_image"),
     ("surfaces", "values", "value_grid"),
     ("textured", "image", "raster_image"),
+    ("textured", "stretch_image", "raster_image"),
     ("overlays", "rings", "vector_rings"),
     ("bodies", "geometry", "layer_geometry"),
     ("textured", "geometry", "layer_geometry"),

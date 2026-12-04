@@ -148,7 +148,11 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     }
 
 
-def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line():
+def test_a_section_hangs_from_the_view_terrain_on_its_shells_scale_with_its_doi_line():
+    """A section is drawn on the fixed scale its quantity's shells are coloured on, in their
+    colours, with the line's own stretch beside it for the reader who asks for it; both carry
+    the DOI line, and each has its legend."""
+
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.licence_scene import DOI_LINE_RGBA, section_layers
 
@@ -191,20 +195,43 @@ def test_a_section_hangs_from_the_view_terrain_in_full_colour_with_its_doi_line(
 
     from PIL import Image
 
-    image = np.asarray(Image.open(io.BytesIO(base64.b64decode(charge["image"].split(",", 1)[1]))))
+    def decoded(uri):
+        return np.asarray(Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))))
+
+    image, stretched = decoded(charge["image"]), decoded(charge["stretch_image"])
     # Rows are depth below ground at the section's 2.5 m step: the DOI at 40 m is row 16, drawn
     # as a line, and every other cell keeps its whole colour above and below it.
-    assert (image[..., 3] == 255).all()
-    assert (image[16] == DOI_LINE_RGBA).all()
-    assert not (image[:16] == DOI_LINE_RGBA).all(axis=-1).any()
-    assert not (image[17:] == DOI_LINE_RGBA).all(axis=-1).any()
-    assert len(np.unique(image[17:, 0, :3], axis=0)) > 1
+    for picture in (image, stretched):
+        assert (picture[..., 3] == 255).all()
+        assert (picture[16] == DOI_LINE_RGBA).all()
+        assert not (picture[:16] == DOI_LINE_RGBA).all(axis=-1).any()
+        assert not (picture[17:] == DOI_LINE_RGBA).all(axis=-1).any()
+        assert len(np.unique(picture[17:, 0, :3], axis=0)) > 1
     # Each pixel of the curtain is the section pixel holding its centre, 1.25 m below the top of
-    # its row, and the page draws it by nearest pixel: no colour between two cells'.
-    shown = color_ramps.colourize(field, section.scales["chargeability"])
+    # its row, and the page draws it by nearest pixel: no colour between two cells'. On the fixed
+    # scale a value takes the colour a chargeability shell at that level is drawn in.
     rows = [i for i in range(len(image)) if i != 16]
-    assert np.array_equal(image[rows], shown[[39 - i for i in rows]])
+    fixed = color_ramps.shell_scale_rgba(field, "chargeability", "mV/V")
+    assert np.array_equal(image[rows], fixed[[39 - i for i in rows]])
+    shown = color_ramps.colourize(field, section.scales["chargeability"])
+    assert np.array_equal(stretched[rows], shown[[39 - i for i in rows]])
     assert charge["interpolation"] == "nearest"
+    legend = charge["legend"]
+    assert (legend["scale"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
+        "chargeability",
+        1.0,
+        100.0,
+        "log",
+    )
+    assert legend["colours"] == color_ramps.shell_scale_legend("chargeability")["colours"]
+    assert "On the fixed scale its quantity's shells are drawn on (run-l1)" in legend["note"]
+    assert layers[1]["legend"]["scale"] == "resistivity"
+    own = charge["stretch_legend"]
+    assert (own["minimum"], own["maximum"]) == (
+        section.scales["chargeability"].minimum,
+        section.scales["chargeability"].maximum,
+    )
+    assert own["note"].startswith("Each line on its own 2nd-98th percentile stretch (run-l1)")
 
 
 def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():

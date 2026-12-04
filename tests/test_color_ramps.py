@@ -512,6 +512,77 @@ def test_a_shell_takes_its_levels_colour_on_its_quantitys_fixed_scale():
         assert scale.palette == color_ramps.palette_of(name) and scale.basis
 
 
+def test_a_value_on_a_shell_scale_takes_the_colour_its_shell_is_drawn_in():
+    """A section drawn on a shell scale colours each value as a shell at that level is drawn: the
+    scale's palette brought into the solids' band, a value beyond either end (zero and below
+    too) at that end, a conductor at the resistivity it is, and a value that is no number left
+    transparent; the band keeps every colour in the solids' lightness and chroma."""
+
+    from mining_pipeline.products.scene_compose import shell_colour
+
+    values = np.array([[10.0, 100.0, 0.5, 0.0, -3.0, np.nan]])
+    rgba = color_ramps.shell_scale_rgba(values, "chargeability", "mV/V")
+    band = color_ramps.shell_scale_band("chargeability")
+    assert rgba.shape == (1, 6, 4) and rgba.dtype == np.uint8
+    assert rgba[0, :, 3].tolist() == [255, 255, 255, 255, 255, 0]
+    assert rgba[0, 0, :3].tolist() == band[128].tolist()
+    assert rgba[0, 1, :3].tolist() == band[-1].tolist()
+    assert all(rgba[0, k, :3].tolist() == band[0].tolist() for k in (2, 3, 4))
+    for quantity, level, unit in (
+        ("chargeability", 12.5, "mV/V"),
+        ("susceptibility", 0.02, "SI"),
+        ("resistivity", 3000.0, "ohm m"),
+    ):
+        drawn = np.round(np.asarray(shell_colour(quantity, level, unit)) * 255)
+        assert (
+            np.abs(color_ramps.shell_scale_rgba([level], quantity, unit)[0, :3] - drawn).max() <= 3
+        )
+    conductor = color_ramps.shell_scale_rgba([10.0, 0.0], "conductivity", "mS/m")
+    assert (
+        conductor[:, :3].tolist()
+        == color_ramps.shell_scale_rgba([100.0, 1e9], "resistivity")[:, :3].tolist()
+    )
+    for name in color_ramps.SHELL_SCALES:
+        drawn = np.array(
+            [color_ramps.oklch(tuple(c / 255)) for c in color_ramps.shell_scale_band(name)]
+        )
+        assert drawn[:, 0].min() >= 0.555 and drawn[:, 0].max() <= 0.865
+        assert drawn[:, 1].max() <= 0.165
+
+
+def test_a_shell_scale_legend_gives_the_bar_its_colours_and_decades():
+    """The legend's bar of a shell scale is written whole by the pipeline: its colours as the
+    solids draw them, evenly from the scale's minimum to its maximum, and a tick at each decade
+    with its place along the bar and its text, powers of ten beyond 1000 and below 1."""
+
+    legend = color_ramps.shell_scale_legend("susceptibility")
+    band = color_ramps.shell_scale_band("susceptibility")
+    assert (legend["unit"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
+        "SI",
+        1e-5,
+        0.1,
+        "log",
+    )
+    assert len(legend["colours"]) == color_ramps.SHELL_BAR_COLOURS
+    assert legend["colours"][0] == "#{:02x}{:02x}{:02x}".format(*band[0])
+    assert legend["colours"][-1] == "#{:02x}{:02x}{:02x}".format(*band[-1])
+    assert [(d["text"], d["position"]) for d in legend["decades"]] == [
+        ("10⁻⁵", 0.0),
+        ("10⁻⁴", 0.25),
+        ("10⁻³", 0.5),
+        ("10⁻²", 0.75),
+        ("10⁻¹", 1.0),
+    ]
+    assert [d["text"] for d in color_ramps.shell_scale_legend("chargeability")["decades"]] == [
+        "1",
+        "10",
+        "100",
+    ]
+    resistivity = color_ramps.shell_scale_legend("resistivity")["decades"]
+    assert [d["text"] for d in resistivity] == ["1", "10", "100", "1000", "10⁴", "10⁵"]
+    assert [d["position"] for d in resistivity] == pytest.approx([0, 0.2, 0.4, 0.6, 0.8, 1])
+
+
 def test_a_solid_keeps_its_hue_in_the_band_the_deposit_bodies_share():
     """``solid_colour`` keeps a colour's hue and brings its lightness and chroma into the band:
     the ramps' darkest ends lighten, their most saturated colours calm, and a colour already in

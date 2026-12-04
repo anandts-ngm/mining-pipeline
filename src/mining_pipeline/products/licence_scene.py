@@ -31,7 +31,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.image_kinds import ImageKind
-from mining_pipeline.products.scene_compose import ground_image, textured_mesh
+from mining_pipeline.products.scene_compose import ground_image, png_data_uri, textured_mesh
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
 from mining_pipeline.products.scene_value_drape import DrapeContours, surface_drape
 
@@ -998,8 +998,12 @@ def _core_outline(scope_dir: Path, scope: str):
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     """A 2.5-D section hung below its line as two textured curtains, chargeability and
-    resistivity, each on the line's own stretch in full colour with the run's depth of
-    investigation as a black line (:func:`doi_trace`).
+    resistivity, each with the run's depth of investigation as a black line (:func:`doi_trace`).
+    Each is drawn on the fixed scale the view's shells of its quantity are coloured on, in the
+    shells' colours (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour
+    hold the same value; its ``stretch_image`` is the same section on the line's own 2nd-98th
+    percentile stretch in full colour, as the IP packages draw it, which the page draws instead
+    while the reader asks for each section's own stretch (``stretch_legend`` its legend).
 
     The image is the IP package's display grid read in depth below the inversion's surface, and
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
@@ -1039,28 +1043,48 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     for name, title in (("chargeability", "chargeability"), ("resistivity", "resistivity")):
         field = np.asarray(section.fields[name], float)
         values = np.where(inside, field[np.clip(rows, 0, len(z) - 1), columns], np.nan)
-        rgba = color_ramps.colourize(values, section.scales[name])
+        scale = section.scales[name]
         trace = doi_trace(depths, ground - np.asarray(section.doi[name], float))
-        rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
-        layers.append(
-            textured_mesh(
-                f"{line.line_id} {title}",
-                f"IP sections: {title}",
-                points,
-                faces,
-                uv,
-                rgba,
-                legend=legend(
-                    section.scales[name],
-                    note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
+        fixed = color_ramps.shell_scale_rgba(values, name, scale.unit)
+        stretched = color_ramps.colourize(values, scale)
+        for rgba in (fixed, stretched):
+            rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
+        shell_scale = color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[name]]
+        layer = textured_mesh(
+            f"{line.line_id} {title}",
+            f"IP sections: {title}",
+            points,
+            faces,
+            uv,
+            fixed,
+            legend={
+                **legend_record(
+                    shell_scale.palette,
+                    minimum=shell_scale.minimum,
+                    maximum=shell_scale.maximum,
+                    units=shell_scale.unit,
+                    normalization="log",
+                    note=f"On the fixed scale its quantity's shells are drawn on ({line.run_id}); "
                     "the black line is the run's depth of investigation. Interpolated linearly "
-                    "between cell centres for display (resistivity in log10); the values are "
-                    "the model's cells'.",
+                    "between cell centres for display; the values are the model's cells'.",
+                    colours=color_ramps.shell_scale_legend(color_ramps.SHELL_SCALE_OF[name])[
+                        "colours"
+                    ],
                 ),
-                visible=visible and name == "chargeability",
-                nearest=True,
-            )
+                "scale": color_ramps.SHELL_SCALE_OF[name],
+            },
+            visible=visible and name == "chargeability",
+            nearest=True,
         )
+        layer["stretch_image"] = png_data_uri(stretched)
+        layer["stretch_legend"] = legend(
+            scale,
+            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
+            "the black line is the run's depth of investigation. Interpolated linearly "
+            "between cell centres for display (resistivity in log10); the values are "
+            "the model's cells'.",
+        )
+        layers.append(layer)
     return layers
 
 

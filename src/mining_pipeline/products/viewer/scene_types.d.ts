@@ -102,6 +102,12 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     colour: Colour;
     /** A pattern drawn over the shell (``scene_compose.SHELL_PATTERNS``): ``stripes``. */
     pattern?: string;
+    /** The fixed scale the shell is coloured on (a key of the scene's ``shell_scales``), its
+        level in the scale's unit and its place along the scale's bar, 0 to 1
+        (``scene_compose.shell_scale_place``); none for a shell of no scale. */
+    scale?: string;
+    scale_value?: number;
+    scale_position?: number;
     stem?: string;
     /** The part of the layer tree the shell is listed in: ``magnetics``, ``ip`` or ``coincidence``. */
     category?: string;
@@ -402,6 +408,25 @@ type TexturedLegend = {
     note?: string;
     /** A class legend: each class's label and its colour, in the mesh's own colours. */
     classes?: {label: string; colour: string}[];
+    /** The shell scale the layer is coloured on (a key of the scene's ``shell_scales``), whose
+        bar the legend draws in place of the layer's own ramp. */
+    scale?: string;
+};
+
+/** A fixed scale shells are coloured on (``color_ramps.shell_scale_legend``): its bar's colours
+    evenly from its minimum to its maximum, as the solids draw them, its unit, limits, palette
+    and basis, and a tick at each decade, placed 0 to 1 along the bar. */
+type ShellScaleLegend = {
+    scale: string;
+    version?: string;
+    palette: string;
+    unit: string;
+    minimum: number;
+    maximum: number;
+    normalization: string;
+    basis: string;
+    colours: string[];
+    decades: {value: number; position: number; text: string}[];
 };
 
 /** A dug trench's depth or width: the range its log records, and the view's default where the
@@ -491,6 +516,11 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     /** Texture coordinates as base64 float32. */
     uv?: string;
     image: string | SceneAssetReference;
+    /** A section's image on its line's own stretch in its palette's full colour, drawn in place
+        of ``image`` (on its shells' fixed scale) while the reader asks for each section's own
+        stretch, and the legend it has then. */
+    stretch_image?: string | SceneAssetReference;
+    stretch_legend?: TexturedLegend;
     interpolation?: string;
     alpha?: number | null;
     visible_default?: boolean;
@@ -730,6 +760,8 @@ type SceneDocument = {
     ground_opacity_over_solids?: number;
     /** The declared magnetic levels an inversion has no shell at. */
     absent_shells?: SceneAbsentShell[];
+    /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
+    shell_scales?: Record<string, ShellScaleLegend>;
 };
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */

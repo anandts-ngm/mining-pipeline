@@ -356,6 +356,13 @@ html,body{margin:0;height:100%;background:var(--bp-black);color:var(--text);font
 input[type=checkbox]{appearance:none;flex:none;width:16px;height:16px;margin:0;border-radius:var(--radius);background:transparent center/16px no-repeat;box-shadow:inset 0 0 0 1px var(--check-edge);cursor:pointer;vertical-align:-3px}
 :is(label:hover>input,input:hover)[type=checkbox]{background-color:var(--item-hover)}:is(label:active>input,input:active)[type=checkbox]{background-color:var(--item-down)}
 input[type=checkbox]:checked{background-color:var(--pressed);background-image:var(--icon-tick-pressed,none);box-shadow:inset 0 0 0 1px var(--control-edge)}
+input[type=checkbox]:indeterminate{background-color:var(--pressed);background-image:var(--icon-minus-pressed,none);box-shadow:inset 0 0 0 1px var(--control-edge)}
+:is(label:hover>input,input:hover)[type=checkbox]:indeterminate{background-color:var(--pressed-hover)}
+label.switch{display:flex;align-items:center;gap:8px;min-height:20px;cursor:pointer}
+label.switch>input[type=checkbox]{position:relative;width:28px;height:16px;border-radius:8px;background:var(--track);box-shadow:inset 0 0 0 1px var(--control-edge)}
+label.switch>input[type=checkbox]::before{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--handle);box-shadow:0 1px 2px rgba(17,20,24,.4);transition:left .1s var(--ease)}
+label.switch>input[type=checkbox]:checked{background:var(--pressed)}label.switch>input[type=checkbox]:checked::before{left:14px;background:var(--bp-white)}
+label.switch:hover>input[type=checkbox]:not(:checked){background:var(--item-down)}label.switch:hover>input[type=checkbox]:checked{background:var(--pressed-hover)}
 :is(label:hover>input,input:hover)[type=checkbox]:checked{background-color:var(--pressed-hover)}:is(label:active>input,input:active)[type=checkbox]:checked{background-color:var(--pressed-down)}
 input[type=range]{appearance:none;height:16px;margin:0;background:transparent;cursor:pointer}
 input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:var(--radius);background:linear-gradient(to right,var(--pressed) calc(8px + (100% - 16px) * var(--fill,0)),var(--track) 0)}
@@ -498,6 +505,18 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend :is(.entry,.entry>div,#surface-legend>div):has(>.sw+.sw){display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:6px}
 #legend .sw{margin-right:0}
 #legend .ramp{height:10px;margin:6px 0 4px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15)}
+#legend .scale-bar{margin:4px 0 6px}#legend .scale-bar .ramp{position:relative;margin:2px 0 0}
+#legend .scale-levels{position:relative;height:18px}
+#legend .scale-levels>.level{position:absolute;bottom:0;width:1px;height:5px;margin-left:-.5px;background:var(--text-2)}
+#legend .scale-levels>.level>span{position:absolute;bottom:6px;left:0;transform:translateX(-50%);color:var(--text-2);font-size:var(--fs-note);line-height:12px;white-space:nowrap}
+#legend .scale-levels>.level.start>span{transform:none}#legend .scale-levels>.level.end>span{transform:translateX(-100%)}
+#legend .scale-levels>.level.marked{width:2px;margin-left:-1px;background:var(--text)}#legend .scale-levels>.level.marked>span{color:var(--text);font-weight:600}
+#legend .scale-marker{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--bp-white);box-shadow:0 0 0 1px var(--bp-black)}
+#legend .scale-decades{position:relative;height:16px;margin-top:1px}
+#legend .scale-decades>span{position:absolute;top:4px;transform:translateX(-50%);color:var(--muted);font-size:var(--fs-note);line-height:12px;white-space:nowrap}
+#legend .scale-decades>span::before{content:'';position:absolute;left:50%;top:-4px;width:1px;height:3px;background:var(--muted)}
+#legend .scale-decades>span.start{transform:none}#legend .scale-decades>span.start::before{left:0}
+#legend .scale-decades>span.end{transform:translateX(-100%)}#legend .scale-decades>span.end::before{left:auto;right:0}
 #legend .range,#surface-legend>div:not(.ramp){color:var(--text-2);font-size:var(--fs-note);overflow-wrap:anywhere}
 #legend .terrain-range{color:var(--muted)}
 #legend details{margin-top:4px}#legend details>summary{font-size:var(--fs-note);color:var(--muted)}
