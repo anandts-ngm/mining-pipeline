@@ -558,43 +558,61 @@ def label_lines(
     ``most``, each at least a twentieth of the frame's width long), turned along each part, on a
     pale ground: at the part's middle, or, where that would cover a text already written (an
     area's name, another line's label, the furniture: :func:`written_extents`) or run out of the
-    map, at the nearest place along the part that does neither; at the middle where none does.
-    Returns how many labels were written."""
+    map, at the nearest place along the part that does neither. A part with no such place leaves
+    its label to the next longest; where no part has one, the longest carries it at its middle,
+    so that a line keeps its label. Returns how many labels were written."""
 
     from matplotlib.text import Text
     from shapely.geometry import box
 
     window = box(frame[0], frame[2], frame[1], frame[3])
     least = (frame[1] - frame[0]) / 20.0
+    # A few more parts than labels are tried: each costs ten placements measured.
     parts = sorted(
         (part for part in _line_parts(geometry.intersection(window)) if part.length >= least),
         key=lambda part: -part.length,
-    )[:most]
+    )[: 4 * most]
     if not parts:
         return 0
     axes.apply_aspect()
     renderer = axes.figure.canvas.get_renderer()
     inside = axes.get_window_extent(renderer)
-    for part in parts:
-        taken = written_extents(axes, renderer)
-        item = axes.text(
+
+    def set_along(item, part, share: float) -> None:
+        middle = part.interpolate(share, normalized=True)
+        ahead = part.interpolate(min(part.length, part.project(middle) + least / 4))
+        behind = part.interpolate(max(0.0, part.project(middle) - least / 4))
+        angle = math.degrees(math.atan2(ahead.y - behind.y, ahead.x - behind.x))
+        item.set_position((middle.x, middle.y))
+        item.set_rotation(angle - 180 if angle > 90 else angle + 180 if angle < -90 else angle)
+
+    def write():
+        return axes.text(
             0.0, 0.0, text, fontsize=size, color=colour, rotation_mode="anchor", ha="center",
             va="center", zorder=zorder,
             bbox={"boxstyle": "round,pad=0.12", "facecolor": "white", "edgecolor": "none",
                   "alpha": 0.75},
         )  # fmt: skip
-        for share in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0.5):
-            middle = part.interpolate(share, normalized=True)
-            ahead = part.interpolate(min(part.length, part.project(middle) + least / 4))
-            behind = part.interpolate(max(0.0, part.project(middle) - least / 4))
-            angle = math.degrees(math.atan2(ahead.y - behind.y, ahead.x - behind.x))
-            item.set_position((middle.x, middle.y))
-            item.set_rotation(angle - 180 if angle > 90 else angle + 180 if angle < -90 else angle)
+
+    written = 0
+    for part in parts:
+        if written == most:
+            break
+        taken = written_extents(axes, renderer)
+        item = write()
+        for share in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9):
+            set_along(item, part, share)
             extent = Text.get_window_extent(item, renderer)
             clear = inside.contains(extent.x0, extent.y0) and inside.contains(extent.x1, extent.y1)
             if clear and not any(extent.overlaps(other) for other in taken):
+                written += 1
                 break
-    return len(parts)
+        else:
+            item.remove()
+    if not written:
+        set_along(write(), parts[0], 0.5)
+        written = 1
+    return written
 
 
 def draw_areas(axes, geometry, *, colour, edge, width: float = 0.4, alpha=None, zorder=1.0):

@@ -147,6 +147,36 @@ def test_dips_contour_labels_and_names_on_one_map_are_written_apart():
     assert _overlapping(axes) == []
 
 
+def test_a_line_label_with_no_clear_place_moves_to_another_part_of_its_line():
+    """Nudengiin Khar's deposit map wrote a relative weight's value over Tsagaan Del's name: the
+    line's longest loop lay wholly under the name. The label moves to the line's next part; a
+    line whose every part lies under words still keeps one label."""
+
+    from shapely.geometry import MultiLineString, Point, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    area = box(272_400.0, 5_011_800.0, 273_600.0, 5_012_200.0)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=[("Tsagaan Del", area)])
+    (name,) = [text for text in axes.texts if text.get_text() == "Tsagaan Del"]
+    figure.canvas.draw()
+    extent = name.get_window_extent(figure.canvas.get_renderer())
+    (x0, y0), (x1, y1) = axes.transData.inverted().transform(extent.get_points())
+    under = box(x0 + 20.0, y0 + 5.0, x1 - 20.0, y1 - 5.0).exterior
+    elsewhere = Point(274_000.0, 5_010_800.0).buffer(100.0).exterior
+    line = MultiLineString([under, elsewhere])
+    assert under.length > elsewhere.length
+
+    assert map_sheets.label_lines(axes, line, "w 0.25", colour="#202020", frame=frame, most=1) == 1
+    assert _overlapping(axes) == []
+    (label,) = [text for text in axes.texts if text.get_text() == "w 0.25"]
+    assert elsewhere.distance(Point(*label.get_position())) < 1.0
+    assert map_sheets.label_lines(axes, under, "3", colour="#202020", frame=frame) == 1
+    assert "3" in [text.get_text() for text in axes.texts]
+
+
 def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_and_ticks():
     from matplotlib.patches import Patch
 
