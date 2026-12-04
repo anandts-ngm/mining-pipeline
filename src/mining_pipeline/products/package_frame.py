@@ -18,6 +18,10 @@ colour bar, its title), as :data:`Y_AXIS_IN`, :data:`X_AXIS_IN`, :data:`BAR_IN` 
 by measuring the text with the page's own renderer rather than by counting characters: a title,
 a colour bar's label, a key or a note that would not fit its room is set in smaller type until
 it does, so nothing a page writes runs into anything else.
+
+The map-sheet packages' true-scale section pages (the IP packages' line pages and the line
+sheets) are laid out by ``products.section_frame``, which takes this measuring and fitting
+(:func:`wrap`, :func:`key_row`, :func:`stack`) within those packages' own titles and footer.
 """
 
 from __future__ import annotations
@@ -54,8 +58,8 @@ __all__ = [
     "fit_title",
     "heading",
     "key_row",
-    "shrunk",
     "legend_block",
+    "shrunk",
     "stack",
     "text_block",
     "text_width_in",

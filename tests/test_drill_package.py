@@ -500,14 +500,17 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     # 84 % of the page's width, where the notes column left it 58 %.
     assert left + across == pytest.approx(frame.RIGHT - frame.x_room(frame.BAR_IN))
     assert across > 0.83
-    # Every page keys the depth of investigation; only the chargeability page keys the chargeable
-    # threshold its panel contours.
+    # Every page keys the depth of investigation, and the target volume the section runs
+    # through.
     assert all("depth of investigation" in keys[page] for page in longs)
-    assert ["chargeable threshold" in keys[page] for page in longs] == [True, False]
-    # No model reaches this section, so no page draws a model's base or hatches ground that no
-    # model reaches, and none keys them (the key follows the panel: see the test below).
+    assert all("target volume" in keys[page] for page in longs)
+    # No model reaches this section, so no page contours a chargeable threshold, draws a model's
+    # base or hatches ground that no model reaches, and none keys them (the key follows the
+    # panel: see the test below).
     assert not any(
-        key.startswith(("model base", "no model")) for page in longs for key in keys[page]
+        key.startswith(("model base", "no model", "chargeable threshold"))
+        for page in longs
+        for key in keys[page]
     )
 
 
@@ -597,26 +600,65 @@ def test_a_hole_quotes_the_runs_toe_spread_alike_on_its_design_page_and_by_its_s
         assert text.count("toe spread") == 1 and words in text
 
 
-def test_a_long_section_keys_the_model_base_and_the_hatch_where_its_panel_draws_them():
-    """A long section's key names the dashed line at a model's base and the hatch over ground no
-    model reaches only where its panel draws them, on any quantity's page."""
+def test_a_long_section_keys_only_what_its_panels_draw():
+    """A long section's key names the dashed line at a model's base, the hatch over ground no
+    model reaches, a target volume, the chargeable threshold, a campaign of drilled holes, a
+    trench, a design option, a deviation envelope and each programme hole only where its panels
+    draw them (``drill_package_sections.PanelDrawn``), whatever the package holds."""
 
     from mining_pipeline.products.drill_package_long import _key
+    from mining_pipeline.products.drill_package_sections import PanelDrawn
     from mining_pipeline.products.ip_section_display import BASE_LINE, NO_MODEL_HATCH
 
-    scene = SimpleNamespace(holes=[], spec={}, volumes=[], designs=[])
+    design = {"azimuth_grid": 90.0, "dip": -60.0, "length": 300.0, "index": 0, "best": True}
+    designs = [
+        {**design, "name": "PH-01", "programme": True},
+        {**design, "name": "PH-02", "programme": True, "index": 1},
+        {**design, "name": "OPT-1", "programme": False},
+    ]
+    scene = SimpleNamespace(
+        holes=[{"role": "historical"}, {"role": "current"}], spec={}, volumes=[{"name": "TV01"}],
+        designs=designs, trenches=[{"id": "TR-01"}], composite_length_m=2.0,
+    )  # fmt: skip
 
-    def labels(kind, **drawn):
-        return {item.get_label(): item for item in _key(scene, kind, **drawn)}  # ty: ignore[invalid-argument-type]
+    def labels(**drawn):
+        return {item.get_label(): item for item in _key(scene, PanelDrawn(**drawn))}  # ty: ignore[invalid-argument-type]
 
     base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
-    for kind in ("charge", "rho", "chi"):
-        assert not {base, hatch} & set(labels(kind))
-        assert set(labels(kind, hatched=True)) - set(labels(kind)) == {hatch}
-        both = labels(kind, based=True, hatched=True)
-        assert both[base].get_color() == BASE_LINE["color"]
-        assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
-        assert both[hatch].get_facecolor()[3] == 0.0
+    # A page whose panels draw none of them keys the depth of investigation alone.
+    assert list(labels()) == ["depth of investigation"]
+    assert set(labels(hatched=True)) - set(labels()) == {hatch}
+    both = labels(based=True, hatched=True)
+    assert both[base].get_color() == BASE_LINE["color"]
+    assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
+    assert both[hatch].get_facecolor()[3] == 0.0
+    assert set(labels(volumes=True)) - set(labels()) == {"target volume"}
+    assert set(labels(contour=True)) - set(labels()) == {"chargeable threshold"}
+    assert set(labels(trenches=True)) - set(labels()) == {"trench (logged zones in colour)"}
+    assert set(labels(options=True)) - set(labels()) == {"Pareto-optimal design option"}
+    assert set(labels(envelopes=True)) - set(labels()) == {"deviation envelope (p5-p95)"}
+    # Only the programme hole the page draws, and only the campaign it draws, are keyed.
+    holes = [label for label in labels(designs=frozenset({"PH-02"})) if label.startswith("PH-")]
+    assert len(holes) == 1 and holes[0].startswith("PH-02: az 90 grid")
+    drilled = [label for label in labels(campaigns=frozenset({True})) if "drilled hole" in label]
+    assert len(drilled) == 1 and drilled[0].startswith("historical drilled hole")
+
+
+def test_the_long_sections_notes_name_the_target_volume_only_where_a_section_cuts_one():
+    from mining_pipeline.products.drill_package_long import long_notes
+
+    scene = SimpleNamespace(
+        holes=[], designs=[], volumes=[{"name": "TV01"}], ip_doi_level=1.0, mag_doi_level=0.2,
+        settings=SimpleNamespace(long_window_m=100.0),
+    )  # fmt: skip
+    drawing: Any = SimpleNamespace(scene=scene)
+
+    def section(ranks) -> Any:
+        return SimpleNamespace(sec=SimpleNamespace(fields={"region": np.array(ranks, float)}))
+
+    said = "Magenta = target volume"
+    assert said not in long_notes(drawing, [section([[0.0, 0.0], [0.0, np.nan]])])
+    assert said in long_notes(drawing, [section([[0.0, 0.0]]), section([[0.0, 2.0]])])
 
 
 def test_a_long_section_deep_for_its_length_runs_on_past_its_ends_across_the_page():
@@ -2121,8 +2163,13 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     monkeypatch.setattr(
         sections, "draw_field", lambda ax, sec, values, norm, **kw: drawn.append(values)
     )
-    for name in ("draw_regions", "draw_historical", "draw_trenches"):
-        monkeypatch.setattr(sections, name, lambda *args, **kwargs: None)
+    # They draw nothing, as on a section no volume, hole or trench reaches.
+    for name, none in (
+        ("draw_regions", False),
+        ("draw_historical", set()),
+        ("draw_trenches", False),
+    ):
+        monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
     drawing, _ = _two_by_two_line()
     (line,) = drawing.scene.ip_lines
     line.display.update(charge_norm=Normalize(0.0, 30.0), rho_norm=LogNorm(1.0, 1000.0))
@@ -2172,7 +2219,11 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     assert np.array_equal(inside, np.isnan(charge))
     # Neither model ends above the panel's foot, so neither draws a base; only the chargeability
     # hatches, which its page's key then names.
-    assert chi_past == (False, False) and charge_past == (False, True)
+    assert (chi_past.based, chi_past.hatched) == (False, False)
+    assert (charge_past.based, charge_past.hatched) == (False, True)
+    # The line's threshold (10 mV/V) lies among its values, so only the chargeability panel
+    # contours it.
+    assert charge_past.contour and not chi_past.contour
     # The chargeable contour shows only below the ground line, at 12 m.
     from matplotlib.transforms import TransformedPath
 
@@ -2192,6 +2243,52 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     for elevation, inside_ground in ((11.9, True), (12.1, False)):
         x, y = axes.transData.transform((14.0, elevation))
         assert hatch_outline.contains_point((float(x), float(y))) == inside_ground
+
+
+def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
+    """A drill section's chargeability bar names its line's chargeable threshold as the panel
+    shows it: a dashed contour and mark where the line's values cross it inside the bar's range,
+    and where it lies above every value drawn, that it does, with no contour or mark; on a
+    section of two lines, which line's threshold no value reaches."""
+
+    from matplotlib.colors import Normalize
+
+    from mining_pipeline.products.drill_package_sections import (
+        _threshold_bar_words,
+        chargeable_marks,
+    )
+
+    values = np.tile(np.linspace(2.0, 30.0, 16), (12, 1))
+
+    def section(*thresholds):
+        sources = [
+            SimpleNamespace(
+                line_id=f"L{index + 1}", chargeable=threshold,
+                display={"charge_norm": Normalize(0.0, 30.0)},
+            )
+            for index, threshold in enumerate(thresholds)
+        ]  # fmt: skip
+        pick = np.arange(16) * len(thresholds) // 16
+        return SimpleNamespace(
+            fine={"chargeability_mv_v_display": values}, fine_pick=pick, ip_sources=sources
+        )
+
+    def words(sec):
+        marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
+        return marks, _threshold_bar_words(sec, marks, 0)
+
+    marks, said = words(section(10.0))
+    assert marks[0].contour and marks[0].mark
+    assert said == "dashed: chargeable threshold, 10.0"
+    marks, said = words(section(40.0))
+    assert not marks[0].contour and not marks[0].mark and marks[0].above
+    assert said == "chargeable threshold 40.0, above every value drawn"
+    marks, said = words(section(8.0, 40.0))
+    assert marks[0].contour and not marks[1].contour
+    assert said == (
+        "dashed contours: chargeable thresholds, 8.0 L1; not reached: 40.0 L2; "
+        "dashed mark: L1's threshold"
+    )
 
 
 def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):

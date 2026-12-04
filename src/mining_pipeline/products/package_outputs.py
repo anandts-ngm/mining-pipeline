@@ -292,12 +292,13 @@ def _methods_sheet(project, notes, title: str = "Methods"):
 
 
 def _methods_height(notes: Sequence[str], scale: float) -> float:
-    """The height ``map_sheets.wrapped`` gives ``notes`` on the Methods sheet at ``scale``."""
-
-    import textwrap
+    """The height ``map_sheets.wrapped`` gives ``notes`` on the Methods sheet at ``scale``,
+    wrapped as it wraps them (``map_sheets.wrap_note``), so a sheet never takes a note that
+    ``wrapped`` would then leave off."""
 
     step = METHODS_SIZE * scale * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    lines = sum(len(textwrap.wrap(str(note), round(METHODS_WIDTH / scale))) for note in notes)
+    width = round(METHODS_WIDTH / scale)
+    lines = sum(len(map_sheets.wrap_note(str(note), width)) for note in notes)
     return step * (lines + 0.5 * len(notes)) - step * 0.5
 
 

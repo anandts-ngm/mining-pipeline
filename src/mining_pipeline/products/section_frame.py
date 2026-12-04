@@ -14,7 +14,9 @@ map-sheet package draws (``map_sheets.titles``, ``map_sheets.footer``).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from pathlib import Path
 
 from mining_pipeline.products import map_sheets, package_frame
 
@@ -28,8 +30,10 @@ __all__ = [
     "axis_words",
     "band_rect",
     "bar_words",
+    "datum_words",
     "key",
     "key_height_in",
+    "key_lines",
     "panel_slots",
 ]
 
@@ -41,8 +45,9 @@ LEFT, RIGHT = 0.04, 0.96
 #: From the top of the page to the top of its first panel (or its title): below the project and
 #: the sheet's title, which ``map_sheets.titles`` sets to about 0.87 in.
 TOP_IN = 1.0
-#: The foot of the page kept for its footer, which ``map_sheets.footer`` sets 0.2 in up.
-FOOTER_IN = 0.38
+#: The foot of the page kept for its footer, which ``map_sheets.footer`` sets 0.2 in up in 7 pt
+#: type, its top about 0.31 in up.
+FOOTER_IN = 0.34
 #: The plan in the titles' band: its height, and its top below the page's top.
 BAND_IN, BAND_TOP_IN = 0.74, 0.14
 #: The room right of a panel for its colour bar, the bar's ticks and its label beside them.
@@ -56,9 +61,9 @@ def band_rect(width_in: float, height_in: float = BAND_IN) -> tuple[float, float
     """A plan of ``width_in`` by ``height_in`` inches at the top right of the page, in the band
     of its titles, as (left, bottom, width, height) fractions of the page."""
 
-    width, height = SIZE
-    top = 1.0 - BAND_TOP_IN / height
-    return (RIGHT - width_in / width, top - height_in / height, width_in / width, height_in / height)
+    across, high = width_in / SIZE[0], height_in / SIZE[1]
+    top = 1.0 - BAND_TOP_IN / SIZE[1]
+    return (RIGHT - across, top - high, across, high)
 
 
 def axis_words(along: str, denominator: float, epsg: int, datum: str) -> str:
@@ -71,10 +76,39 @@ def axis_words(along: str, denominator: float, epsg: int, datum: str) -> str:
     )
 
 
+def datum_words(metadata: dict) -> str:
+    """The datum of a DC/IP line's elevations, from its run's record (``vertical_datum``) and
+    the terrain its stations stand on (``terrain_source``), for :func:`axis_words`."""
+
+    datum = metadata.get("vertical_datum")
+    words = f"above {datum}" if datum else "as recorded"
+    if metadata.get("terrain_source"):
+        words += f" ({Path(str(metadata['terrain_source'])).stem})"
+    return words
+
+
 def key_height_in(lines: int, size: float = KEY_SIZE) -> float:
     """The height a key row of ``lines`` lines of ``size`` points takes, with the space above it."""
 
     return 0.06 + lines * size * package_frame.LINE_SPACING / 72.0 if lines else 0.0
+
+
+def key_lines(handles: Sequence, texts: Sequence[str] = (), size: float = KEY_SIZE) -> int:
+    """How many lines :func:`key` sets ``handles`` and ``texts`` on across the page between its
+    margins at ``size`` points: the handles in as many columns as their widest label leaves room
+    for (``package_frame.key_row``), then each text wrapped to the row's width."""
+
+    room = (RIGHT - LEFT) * SIZE[0]
+    lines = 0
+    if handles:
+        # A column's symbol, the space after it and before the next column, and the legend's
+        # border, in ems, as ``package_frame.key_row`` measures them.
+        entry, border = 4.8 * size / 72.0, 0.8 * size / 72.0
+        widest = max(package_frame.text_width_in(h.get_label(), size) for h in handles) + entry
+        columns = max(1, min(len(handles), int((room - border) // widest)))
+        lines += math.ceil(len(handles) / columns)
+    wrapped = [package_frame.wrap(text, room, size) for text in texts if text]
+    return lines + sum(text.count("\n") + 1 for text in wrapped)
 
 
 def key(figure, box: Sequence[float], handles: list, texts: Sequence[str] = ()) -> list:

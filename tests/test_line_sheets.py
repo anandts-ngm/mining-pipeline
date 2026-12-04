@@ -160,6 +160,9 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     assert at(62.5, 997.5) == pytest.approx(chi(62.5, 987.5))
     # The stretch is over the cells, as before.
     assert panel.scale.maximum <= float(np.max(grid.cell_data["susceptibility_si"]))
+    # One model gives every pixel, so no outline marks where it is drawn.
+    assert panel.models is not None
+    assert set(np.unique(panel.models[np.isfinite(panel.models)])) == {0.0}
     # Under a ground 10 m above the model's top (1000 m), each column's uppermost cell is drawn
     # up to the ground, and nothing above it.
     high = np.arange(902.5, 1020.0, DISPLAY_STEP_M)
@@ -171,6 +174,70 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
         column = lifted.field[:, int(np.argmin(abs(x - along)))]
         assert column[gap] == pytest.approx(chi(along // 25.0 * 25.0 + 12.5, 987.5))
         assert np.isnan(column[high > 1010.0]).all() and np.isfinite(column[high <= 1010.0]).all()
+
+
+def test_where_two_magnetic_models_meet_each_is_outlined_lettered_and_keyed(tmp_path):
+    """Where a fine magnetic model lies inside a coarse one under a line, the magnetic section
+    draws each pixel from the finest model there, never a blend, and marks where each model is
+    drawn: a thin outline round each model's pixels, a letter in each part, and the key row
+    naming the models by their letters."""
+
+    from types import SimpleNamespace
+    from typing import Any
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M
+    from mining_pipeline.products.line_sheet_panels import draw_section
+    from mining_pipeline.products.line_sheets import _key, _magnetic_panel, _models_drawn
+
+    # 50 m cells from 800 to 1000 m, and 10 m cells from 50 to 100 m along the line above 900 m.
+    coarse = _cell_model(tmp_path / "coarse.vtu", (E0 - 50, N0 - 50, 800), 50, (5, 2, 4), 0.01, 0.1)
+    fine = _cell_model(tmp_path / "fine.vtu", (E0 + 50, N0 - 20, 900), 10, (5, 4, 10), 0.05, 0.1)
+    models = [
+        line_profiles.SectionModel(name, path, "susceptibility_si", "sensitivity_doi_index", 0.2)
+        for name, path in (("coarse", coarse), ("fine", fine))
+    ]
+    along = np.arange(0.0, 151.0, 50.0)
+    stations = pd.DataFrame({"station_m": along, "easting": E0 + along, "northing": N0})
+    sheet: Any = SimpleNamespace(magnetic_models=models, line=SimpleNamespace(stations=stations))
+    x = np.arange(0.0, 150.1, DISPLAY_STEP_M)
+    z = np.arange(802.5, 1000.0, DISPLAY_STEP_M)
+    s: Any = SimpleNamespace(
+        x=x, z=z, ground=np.full(len(x), 1000.0), stations=along,
+        station_ground=np.full(len(along), 1000.0),
+    )  # fmt: skip
+    panel, used = _magnetic_panel(sheet, s)
+    assert panel is not None and panel.models is not None and used == ["coarse", "fine"]
+    assert panel.title.endswith("3-D magnetic models")
+
+    def at(grid, chainage, elevation):
+        return grid[int(np.argmin(abs(z - elevation))), int(np.argmin(abs(x - chainage)))]
+
+    # Each pixel is the finest model's there, at its own cell's value: no blend at the seam.
+    # Either side of the seam at 50 m, a pixel's width apart, the models' own values.
+    pixels = [(75.0, 950.0, 1, 0.05), (10.0, 850.0, 0, 0.01), (52.5, 950.0, 1, 0.05)]
+    pixels.append((47.5, 950.0, 0, 0.01))
+    for chainage, elevation, model, value in pixels:
+        assert at(panel.models, chainage, elevation) == model
+        assert at(panel.field, chainage, elevation) == pytest.approx(value)
+    assert np.array_equal(np.isfinite(panel.models), np.isfinite(panel.field))
+    figure = map_sheets.new_sheet()
+    axes = draw_section(
+        figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(x[0], x[-1]), window=(800.0, 1000.0),
+        holes=None, bodies=[], label_holes=False,
+    )  # fmt: skip
+    letters = sorted(text.get_text() for text in axes.texts)
+    assert letters == ["A", "B"]
+    # Each model's pixels are outlined: the coarse model's round the fine one's, which it holds.
+    assert len(axes.collections) >= 2
+    drawing: Any = SimpleNamespace(
+        sheet=SimpleNamespace(soils=pd.DataFrame(), populations=(), holes=pd.DataFrame()),
+        panels=[panel], bodies=[], magnetic_used=used,
+    )  # fmt: skip
+    assert _models_drawn(drawing) == [("A", "coarse"), ("B", "fine")]
+    handles, texts = _key(drawing)
+    assert "edge of a magnetic model's cells, lettered" in [h.get_label() for h in handles]
+    assert texts == ["magnetic models: A coarse, B fine"]
 
 
 def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):
@@ -349,6 +416,14 @@ def _record_notes(monkeypatch) -> list[str]:
     return notes
 
 
+def _said(notes: list[str], start: str, end: str) -> str:
+    """What the notes say from the first ``start`` to the end of the first ``end`` after it."""
+
+    text = " ".join(note.strip() for note in notes)
+    begin = text.index(start)
+    return text[begin : text.index(end, begin) + len(end)]
+
+
 @pytest.fixture
 def drawn(tmp_path, monkeypatch):
     from mining_pipeline.engine.workflows.line_sheets import execute
@@ -383,11 +458,18 @@ def test_each_line_stacks_what_every_run_holds_under_it(drawn):
     ]  # fmt: skip
     assert line["joint_3d_model"] == "ip-3d"
     assert not any("IP_3D_Chargeability_Model" in item["path"] for item in facts["inputs"])
-    # The sheet is drawn for the package's PDF and again for its area's.
-    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
-    assert "in the IP 3-D package, not here" in joint
-    assert joint.endswith("its bodies are outlined on the 2.5-D chargeability.")
+    # The notes stand on their own sheets ahead of the line's, drawn for the package's PDF and
+    # again for its area's: what every sheet draws, then each line's record opening with its name.
+    assert facts["pages"][0].endswith("_Notes.png") and line["sheet"].endswith("Line_L1.png")
+    assert {"What each sheet draws", "Each line"} <= set(notes)
+    assert _said(notes, "L1 (Area A): ", "elevation").startswith("L1 (Area A): Sections ")
+    joint = _said(notes, "Joint 3-D model, run ip-3d", "chargeability.")
+    assert joint.endswith(
+        "in the IP 3-D package, not here; its bodies are outlined on the 2.5-D chargeability."
+    )
     assert not any("3-D panels" in note for note in notes)
+    # The line's 2.5-D model names how its chargeable threshold is shown.
+    assert "mV/V, the run's chargeable threshold" in _said(notes, "2.5-D model, run", "threshold")
     assert line["magnetic_models"] == ["mag GROUND_B01 SCALAR"]
     assert set(line["magnetic_grids"]) == {"residual_tmi"}
     # The units under the line from the declared map and the fault crossing it; the contact is
@@ -435,9 +517,10 @@ def test_a_line_the_joint_model_fitted_for_resistivity_only_is_named_so(tmp_path
     facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     (line,) = facts["lines"]
     assert line["joint_3d_model"] == "ip-3d"
-    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
+    joint = _said(notes, "Joint 3-D model, run ip-3d", "not here")
     assert "it fitted L1's readings for resistivity only. It is drawn beside" in joint
-    assert "chargeable threshold" not in joint and joint.endswith("not here.")
+    assert "chargeable threshold" not in joint
+    assert _said(notes, "It is drawn beside", "here.").endswith("IP 3-D package, not here.")
 
 
 def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(drawn):
@@ -462,7 +545,14 @@ def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(
 
 def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window(drawn):
     from mining_pipeline.products.ip_section_display import line_views
-    from mining_pipeline.products.line_sheet_panels import layout
+    from mining_pipeline.products.line_sheet_panels import (
+        AXIS_IN,
+        FOOTER_IN,
+        GAP_IN,
+        RIGHT_IN,
+        layout,
+    )
+    from mining_pipeline.products.section_frame import LEFT, RIGHT
 
     _result, facts, _package, _runs, _notes = drawn
     (line,) = facts["lines"]
@@ -477,8 +567,14 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     # Every slot spans the panels' full width, and the sections share the height left.
     assert {rect[2] for rect in [*place.rects.values(), *place.sections]} == {place.sections[0][2]}
     assert {rect[3] for rect in place.sections} == {place.sections[0][3]}
-    # The plan and notes stand in a column right of the panels' colour bars and keys.
-    assert place.column[0] > place.sections[0][0] + place.sections[0][2]
+    # No column stands beside the panels: they reach the room for their names and colour bars
+    # at the page's right margin. A key row lies across the page under the chainage axis, its
+    # height taken from the sections.
+    assert sum(place.sections[0][::2]) == pytest.approx(RIGHT - RIGHT_IN / size[0])
+    keyed = layout(size, profiles=[("strip", 0.3), ("field", 0.8)], sections=3, key_in=0.4)
+    assert keyed.key == pytest.approx((LEFT, FOOTER_IN / size[1], RIGHT - LEFT, 0.4 / size[1]))
+    assert keyed.sections[-1][1] == pytest.approx((FOOTER_IN + 0.4 + AXIS_IN + GAP_IN) / size[1])
+    assert keyed.sections[0][3] == pytest.approx(place.sections[0][3] - 0.4 / 3 / size[1])
     width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
     # A short deep section and a long shallow one take the same slot, each at its own true
     # scale and each over its own line alone: the short one on a narrower panel, the long one
@@ -498,15 +594,22 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
 @pytest.mark.parametrize("deep", [False, True])
 def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, monkeypatch, deep):
     from mining_pipeline.engine.workflows.line_sheets import execute
-    from mining_pipeline.products.line_sheet_panels import (
-        COLUMN_IN,
-        LEFT_IN,
-        RIGHT_IN,
-        SOILS_MIN_IN,
-    )
+    from mining_pipeline.products import sheet_package
+    from mining_pipeline.products.line_sheet_panels import LEFT_IN, RIGHT_IN, SOILS_MIN_IN
+    from mining_pipeline.products.section_frame import RIGHT
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
+    labels: dict[str, list[str]] = {}
+    texts: dict[str, list[str]] = {}
+    saving = sheet_package.save_sheet
+
+    def keeping_labels(figure, destination, **kwargs):
+        labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
+        texts[destination.name] = [text.get_text() for text in figure.texts]
+        return saving(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
     window = {"depth_m": 400.0} if deep else {}
     spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[], **window)
     out = tmp_path / "out"
@@ -523,7 +626,7 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
     assert stack[1].drawn[3] == pytest.approx(SOILS_MIN_IN)
     # Every panel of a sheet is as wide as its sections, at most as wide as the page allows,
     # every section is one size and none is shrunk to its content.
-    across = 11.69 - LEFT_IN - RIGHT_IN - COLUMN_IN
+    across = 11.69 * RIGHT - LEFT_IN - RIGHT_IN
     assert len({round(p.drawn[2], 2) for p in stack}) == 1 and stack[0].drawn[2] <= across + 0.01
     assert len({round(p.drawn[3], 2) for p in sections}) == 1
     assert not any(p.shrunk for p in stack)
@@ -536,6 +639,14 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
         (round(x0, 2), round(x1, 2))
     }
     assert x1 - x0 == pytest.approx(end - start + DISPLAY)
+    # The chainage axis states the sheet's true scale, coordinate system and datum, and no
+    # paragraph of notes stands on the sheet: they are on the notes sheets ahead of it.
+    page = next(name for name in labels if name.endswith("Line_L1.png"))
+    (stated,) = [label for label in labels[page] if "true scale" in label]
+    assert stated.startswith("chainage along L1 (m); true scale 1:")
+    assert f"EPSG:{EPSG}, elevations above EGM2008" in stated
+    assert f"1:{line['scale_denominator']:,.0f}," in stated
+    assert not any(len(text) > 200 for text in texts[page])
     if not deep:
         # Two sections over a window some 100 m deep: the line fills the page's width, and the
         # panel shows more below the window, under its DOI line.
@@ -562,8 +673,9 @@ def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
         station_ground=np.full(len(x[::4]), 797.5),
     )  # fmt: skip
     panel = SimpleNamespace(
-        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1"
-    )
+        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1",
+        models=None,
+    )  # fmt: skip
     figure = map_sheets.new_sheet()
     axes = draw_section(
         figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(0.0, 100.0),

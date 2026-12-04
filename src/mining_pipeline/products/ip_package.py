@@ -72,6 +72,7 @@ from mining_pipeline.products.ip_section_display import (
     HALO,
     INTERPOLATED_WORDS,
     Section,
+    ThresholdMarks,
     clip_to_ground,
     crop,
     decade_ticks,
@@ -81,6 +82,9 @@ from mining_pipeline.products.ip_section_display import (
     line_section,
     line_views,
     scale_denominator,
+    threshold_bar_words,
+    threshold_marks,
+    threshold_words,
     unmodelled_key,
     volume_section,
 )
@@ -141,6 +145,9 @@ class _Context:
     kind: str = SECTIONS
     volume_sections: dict[tuple[str, str], Section] = field(default_factory=dict)
     volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
+    #: Each joint 3-D model's depth slices that lie wholly beyond its depth of investigation, by
+    #: the volume's key (:func:`_beyond_doi`): they draw on no page.
+    beyond_doi: dict[str, tuple[float, ...]] = field(default_factory=dict)
     #: The declared geological maps (``geology_map.GeologyLayer``).
     geology: tuple = ()
     #: The satellite background under the plans (``satellite_background.Background``), if any.
@@ -238,6 +245,9 @@ def write_package(
     for volume in context.volumes:
         for name in ("chargeability", "resistivity"):
             context.volume_scales[(volume.key, name)] = _volume_scale(volume, name)
+        context.beyond_doi[volume.key] = tuple(
+            depth for depth in volume.slices if _beyond_doi(volume, depth)
+        )
     stem = sheet_package.safe_name(project, "area")
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
     makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = (
@@ -278,11 +288,16 @@ def write_package(
         owners = tuple(
             name for name, _, ids, _ in areas if any(volume.owns(line_id) for line_id in ids)
         )
-        for depth in volume.slices:
+        left_out = context.beyond_doi[volume.key]
+        drawn = [depth for depth in volume.slices if depth not in left_out]
+        for depth in drawn:
+            last = depth == drawn[-1]
             makers.append(
                 (
                     f"{sheet_package.safe_name(volume.key, 'run')}_3D_Depth_{depth:03.0f}m",
-                    lambda volume=volume, depth=depth: _volume_depth_sheet(context, volume, depth),
+                    lambda volume=volume, depth=depth, last=last: _volume_depth_sheet(
+                        context, volume, depth, last=last
+                    ),
                     owners,
                 )
             )
@@ -410,15 +425,11 @@ def _axis(c: _Context, line, placed) -> str:
     (:func:`_fit`), the package's coordinate system and the datum of the line's elevations."""
 
     rect, _, (x_limits, _) = placed[0]
-    meta = line.metadata
-    datum = f"above {meta['vertical_datum']}" if meta.get("vertical_datum") else "as recorded"
-    if meta.get("terrain_source"):
-        datum += f" ({Path(str(meta['terrain_source'])).stem})"
     return section_frame.axis_words(
         f"station along {line.line_id} (m)",
         scale_denominator(x_limits, rect, map_sheets.SHEET_SIZE_IN),
         c.epsg,
-        datum,
+        section_frame.datum_words(line.metadata),
     )
 
 
@@ -463,9 +474,8 @@ def _draw_section(
         )  # fmt: skip
     clip_to_ground(axes, s.x, s.ground, *drawn)
     axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
-    base = (getattr(s, "base", None) or {}).get(name)
-    if base is not None and np.isfinite(base).any() and np.nanmax(base) > limits[1][0]:
-        axes.plot(s.x, base, zorder=4, **BASE_LINE)
+    if _no_model_marks(s, name, limits)[0]:
+        axes.plot(s.x, (s.base or {})[name], zorder=4, **BASE_LINE)
     axes.plot(s.x, s.ground, color="black", lw=0.9, zorder=5)
     axes.plot(
         s.stations, s.station_ground, ls="none", marker="|", markersize=3, color="black",
@@ -499,25 +509,18 @@ def _draw_section(
     return axes
 
 
-@dataclass(frozen=True)
-class ThresholdMarks:
-    """How a chargeability map or section shows its run's chargeable threshold: as a dashed
-    ``contour`` where its values above the DOI line cross it, as a dashed ``mark`` on the colour
-    bar where it lies inside the stretch; ``above`` where it lies above every value drawn."""
+def _no_model_marks(s: Section, name: str, limits) -> tuple[bool, bool]:
+    """Whether a panel of ``name`` drawn from ``s`` over ``limits`` (:func:`_draw_section`)
+    draws its model's base, a dashed line above the panel's foot, and hatches ground no model
+    reaches, so the page keys only what it draws."""
 
-    contour: bool = False
-    mark: bool = False
-    above: bool = False
-
-
-def _marks(threshold: float, values, scale: color_ramps.ColorScale) -> ThresholdMarks:
-    """How ``values`` (masked where not drawn above the DOI) on ``scale`` show ``threshold``."""
-
-    if not math.isfinite(threshold):
-        return ThresholdMarks()
-    contour = bool(values.count() > 10 and values.min() < threshold < values.max())
-    above = bool(values.count() and threshold >= values.max())
-    return ThresholdMarks(contour, scale.minimum < threshold < scale.maximum, above)
+    base = (getattr(s, "base", None) or {}).get(name)
+    unmodelled = (getattr(s, "unmodelled", None) or {}).get(name)
+    based = base is not None and bool(np.isfinite(base).any())
+    return (
+        based and float(np.nanmax(base)) > limits[1][0],
+        unmodelled is not None and bool(np.asarray(unmodelled, bool).any()),
+    )
 
 
 def _threshold_marks(s: Section) -> ThresholdMarks:
@@ -526,42 +529,8 @@ def _threshold_marks(s: Section) -> ThresholdMarks:
 
     beyond = s.z[:, None] < np.asarray(s.doi["chargeability"], float)[None, :]
     values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields["chargeability"]))
-    return _marks(s.line.chargeable_mv_v, values, s.scales["chargeability"])
-
-
-def threshold_words(
-    threshold: float, marks: ThresholdMarks, what: str, *, values: str = "every value drawn"
-) -> str:
-    """The chargeable threshold as the notes name it: the marks drawn for it, or why none is
-    (it lies beyond the ``values`` drawn)."""
-
-    if not math.isfinite(threshold):
-        return f"{what} is not recorded, so no contour or mark shows it"
-    level = f"{threshold:.1f} mV/V"
-    if marks.contour and marks.mark:
-        return f"dashed contour and dashed mark on the colour bar: {level}, {what}"
-    if marks.contour:
-        return f"dashed contour: {level}, {what}, beyond the colour stretch"
-    if marks.mark:
-        return f"dashed mark on the colour bar: {level}, {what}; no drawn value crosses it"
-    side = "above" if marks.above else "below"
-    return f"{what}, {level}, lies {side} {values}, so no contour or mark shows it"
-
-
-def _threshold_bar_words(threshold: float, marks: ThresholdMarks) -> str:
-    """The chargeable threshold as a panel's colour bar names it, in fewer words than the notes
-    (:func:`threshold_words`): the marks drawn for it, or why none is."""
-
-    if not math.isfinite(threshold):
-        return "no chargeable threshold recorded"
-    level = f"{threshold:.1f}"
-    if marks.contour and marks.mark:
-        return f"dashed: chargeable threshold, {level}"
-    if marks.contour:
-        return f"dashed contour: chargeable threshold, {level}, beyond the bar"
-    if marks.mark:
-        return f"dashed mark: chargeable threshold, {level}; no value drawn crosses it"
-    return f"chargeable threshold {level}, {'above' if marks.above else 'below'} every value drawn"
+    scale = s.scales["chargeability"]
+    return threshold_marks(s.line.chargeable_mv_v, values, (scale.minimum, scale.maximum))
 
 
 def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
@@ -574,17 +543,18 @@ def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
     words = f"{_palette(name)}, {kind} {_value(scale.minimum)}-{_value(scale.maximum)}: " + (
         f"the line's 2nd-98th percentiles {_stretch_words(s, name)}"
         if own
-        else "the line's own stretch, as a."
+        else "the line's own stretch, as panel a's"
     )
     if name == "chargeability":
-        words += "; " + _threshold_bar_words(s.line.chargeable_mv_v, _threshold_marks(s))
+        words += "; " + threshold_bar_words(s.line.chargeable_mv_v, _threshold_marks(s))
     if own and name == "resistivity" and s.held_cells:
         words += f"; {s.held_cells} cells at a bound of the inversion left out"
     return words
 
 
-def _key(figure, placed, *, contoured: bool) -> None:
-    """The key row under a line page's panels: the symbols its panels draw."""
+def _key(figure, drawn, *, contoured: bool) -> None:
+    """The key row under a line page's panels: the symbols its panels draw, ``drawn`` holding
+    each panel's section, quantity and limits (:func:`_no_model_marks`)."""
 
     from matplotlib.lines import Line2D
 
@@ -597,11 +567,11 @@ def _key(figure, placed, *, contoured: bool) -> None:
         handles.append(
             Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
         )
-    if any((getattr(s, "unmodelled", None) or {}) for _, s, _ in placed):
-        handles += [
-            Line2D([], [], **BASE_LINE, label="model base: no model below it"),
-            unmodelled_key("no model: hatched, drawn in no colour"),
-        ]
+    marks = [_no_model_marks(s, name, limits) for s, name, limits in drawn]
+    if any(based for based, _ in marks):
+        handles.append(Line2D([], [], **BASE_LINE, label="model base: no model below it"))
+    if any(hatched for _, hatched in marks):
+        handles.append(unmodelled_key("no model: hatched, drawn in no colour"))
     height = map_sheets.SHEET_SIZE_IN[1]
     box = (
         section_frame.LEFT, section_frame.FOOTER_IN / height,
@@ -627,7 +597,8 @@ def _line_sheet(c: _Context, line):
             axis=axis if index == len(placed) - 1 else None,
             bar_label=_bar_words(s, name),
         )  # fmt: skip
-    _key(figure, placed, contoured=_threshold_marks(placed[0][1]).contour)
+    drawn = [(s, name, limits) for (_, s, limits), name in zip(placed, QUANTITIES, strict=True)]
+    _key(figure, drawn, contoured=_threshold_marks(placed[0][1]).contour)
     _locator(figure, c, line.line_id)
     return figure
 
@@ -752,7 +723,8 @@ def _volume_line_sheet(c: _Context, line, volume, name: str):
     contoured = name == "chargeability" and (
         _threshold_marks(s).contour or (not alone and _threshold_marks(v).contour)
     )
-    _key(figure, placed, contoured=contoured)
+    panels = [(drawn, name, limits)] + ([] if alone else [(low_drawn, name, low_limits)])
+    _key(figure, panels, contoured=contoured)
     return figure
 
 
@@ -811,6 +783,9 @@ def _volume_notes(c: _Context) -> list[str]:
     ]
     for volume in c.volumes:
         meta = volume.metadata
+        # The last depth page drawn names the slices left out; with no page drawn, this does.
+        left_out = c.beyond_doi.get(volume.key, ())
+        none_drawn = bool(left_out) and len(left_out) == len(volume.slices)
         notes.append(
             f"  {volume.key}: the joint 3-D model of {', '.join(volume.lines)} (run "
             f"{volume.run_id}); DC {fit_words(meta.get('dc', {}))}, IP "
@@ -824,8 +799,41 @@ def _volume_notes(c: _Context) -> list[str]:
             )
             + f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V; DOI index at most "
             f"{volume.doi_threshold:g}."
+            + (f" {_left_out_words(volume, left_out)}" if none_drawn else "")
         )
     return notes
+
+
+def _beyond_doi(volume, depth: float) -> bool:
+    """Whether the volume's slice at ``depth`` lies wholly beyond its depth of investigation:
+    no cell of its chargeability or of its resistivity holds a value whose DOI index (IP or DC)
+    is at most the model's threshold. Such a slice draws only what the model does not resolve,
+    the same picture at every depth below it, so it gets no page. A slice without the DOI index
+    of a quantity it draws cannot be judged, and keeps its page."""
+
+    held = volume.slices[depth]
+    for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc")):
+        if index not in held:
+            return False
+        values = _read_slice_values(held[name])
+        doi = _read_slice_values(held[index])
+        if (np.isfinite(values) & (doi <= volume.doi_threshold)).any():
+            return False
+    return True
+
+
+def _left_out_words(volume, depths: Sequence[float]) -> str:
+    """The sentence naming a model's depth slices drawn on no page, and why."""
+
+    said = [f"{depth:g}" for depth in depths]
+    listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+    return (
+        f"No page draws the slice{'s' if len(said) > 1 else ''} at {listed} m below ground: "
+        f"{'they lie' if len(said) > 1 else 'it lies'} wholly beyond the model's depth of "
+        f"investigation, every cell's DOI index (IP and DC) above {volume.doi_threshold:g}, so "
+        "a page would show only ground the model does not resolve. The package's rasters hold "
+        f"{'them' if len(said) > 1 else 'it'}."
+    )
 
 
 def _read_slice(path: Path, epsg: int):
@@ -888,9 +896,11 @@ def _draw_doi_edge(axes, xs, ys, values, index, level: float) -> None:
         edge.set_path_effects(DOI_LINE["path_effects"])
 
 
-def _volume_depth_sheet(c: _Context, volume, depth: float):
+def _volume_depth_sheet(c: _Context, volume, depth: float, *, last: bool = False):
     """The joint 3-D model's chargeability and resistivity slices at one depth below ground over
-    its lines in full colour, the edge of the model's depth of investigation a black line."""
+    its lines in full colour, the edge of the model's depth of investigation a black line. The
+    ``last`` slice drawn names those below the model's depth of investigation, which draw on no
+    page (:func:`_beyond_doi`)."""
 
     figure = map_sheets.new_sheet()
     held = [line for line in c.lines if volume.owns(line.line_id)]
@@ -922,7 +932,9 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         _draw_doi_edge(axes, xs, ys, values, index, volume.doi_threshold)
         threshold = volume.chargeable_mv_v
         if name == "chargeability":
-            marks = _marks(threshold, np.ma.masked_invalid(values), scale)
+            marks = threshold_marks(
+                threshold, np.ma.masked_invalid(values), (scale.minimum, scale.maximum)
+            )
             if marks.contour:
                 axes.contour(
                     xs, ys, np.ma.masked_invalid(values), levels=[threshold], colors="black",
@@ -980,6 +992,11 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
             volume.chargeable_mv_v, marks, CHARGEABLE_WORDS, values=f"every value at {depth:g} m"
         )
         + ".",
+        *(
+            [_left_out_words(volume, c.beyond_doi[volume.key])]
+            if last and c.beyond_doi.get(volume.key)
+            else []
+        ),
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=0.12, width=200, bottom=0.04, size=6.4)
     return figure
@@ -1335,6 +1352,7 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "chargeable_threshold_mv_v": volume.chargeable_mv_v,
                 "doi_threshold": volume.doi_threshold,
                 "depths_m": list(volume.slices),
+                "depths_beyond_doi_m": list(c.beyond_doi.get(volume.key, ())),
                 "dc_fit": ip_package_outputs.fit_record(volume.metadata.get("dc", {})),
                 "ip_fit": ip_package_outputs.fit_record(volume.metadata.get("ip", {})),
                 "colour_scales": {
