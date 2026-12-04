@@ -957,19 +957,26 @@ def _ip_volumes(runs: Sequence[Path]) -> list[dict]:
 def _opening_shells(
     shells: list[dict], spec: SceneSpec, modelled, areas, terrain
 ) -> tuple[list[dict], list[dict], list[dict], list[str]]:
-    """The shells the view lists, each with its solid inside its depth of investigation and
-    opened or hidden as the view opens (``licence_scene.open_shells``), and the declared magnetic
-    levels a model has no shell at. An inversion is headed before its magnetic shells are
-    narrowed to the view's levels, so a model that reaches none of them is still headed by its
-    area in the note saying so. Also each shell's certain core and widest extent, solidified
-    with the shells (``scene_certainty``), and the inversions without a complete ensemble."""
+    """The shells the view lists, each with its solid inside its depth of investigation (a
+    magnetic shell also with its part beyond it, which the page draws only on the reader's
+    demand, the owner's decision of 4 December 2026) and opened or hidden as the view opens
+    (``licence_scene.open_shells``), and the declared magnetic levels a model has no shell at.
+    An inversion is headed before its magnetic shells are narrowed to the view's levels, so a
+    model that reaches none of them is still headed by its area in the note saying so. Also each
+    shell's certain core and widest extent, solidified with the shells (``scene_certainty``), and
+    the inversions without a complete ensemble."""
 
     from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
     licence_scene.name_scopes(shells, areas)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
-    scene_solids.doi_solids([*shells, *candidates], terrain, cut=spec.solid_cut)
+    scene_solids.doi_solids(
+        [*shells, *candidates],
+        terrain,
+        cut=spec.solid_cut,
+        beyond=licence_scene.MAGNETIC_QUANTITIES,
+    )
     licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
     return shells, absent, scene_certainty.finish_certainty(candidates), without
 
@@ -1056,6 +1063,7 @@ def _models(
             "deposit_hypotheses": deposit_facts,
         },
         "layers": {
+            "shells_with_part_beyond_doi": sum("beyond_doi" in shell for shell in shells),
             "coincidence_volumes": len(coincident),
             "certainty_shells": len(certain),
             "deposit_bodies": len(deposits),

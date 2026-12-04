@@ -348,7 +348,9 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
     triangles), encoded as the shell is and shifted with it, with the share of the shell it holds
     and the DOI it was judged against; nothing for a shell no one judged. An empty solid (nothing
     above the level resolved) is kept, so the page draws nothing rather than the whole shell and
-    lists the shell as lying wholly beyond the depth of investigation."""
+    lists the shell as lying wholly beyond the depth of investigation. A magnetic shell's part
+    beyond the depth of investigation (``beyond_doi``) is carried alike, with the index and level
+    it lies beyond, for the page to draw only when the reader asks."""
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 
@@ -368,13 +370,20 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
     solid = body.get("doi_solid")
     if solid is None:
         return {}
-    # The page draws a judged shell as its solid alone: the data do not constrain the ground
-    # beyond the depth of investigation, so no part of a shell there is drawn, and the whole
-    # contoured beside the solid (``display_shell``) is not carried.
+    # The page draws a judged shell as its solid: the data do not constrain the ground beyond
+    # the depth of investigation, so no part of a shell there is drawn as a body, and the whole
+    # contoured beside the solid (``display_shell``) is not carried. Only a magnetic shell's part
+    # beyond it is, drawn apart from the solid and only on demand.
+    beyond = body.get("beyond_doi")
     return {
         "doi_solid": encoded(solid),
         "inside_doi_fraction": body.get("inside_doi_fraction"),
         "inside_doi_basis": body.get("inside_doi_basis"),
+        **(
+            {"beyond_doi": encoded(beyond), "beyond_doi_basis": body.get("beyond_doi_basis")}
+            if beyond is not None and len(beyond[1])
+            else {}
+        ),
     }
 
 

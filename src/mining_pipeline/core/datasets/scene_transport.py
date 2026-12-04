@@ -29,14 +29,15 @@ _FIELDS = (
 VALUE_GRID_FIELDS = ("encoding", "width", "height", "offset", "step", "unit", "data")
 VALUE_GRID_SPACES = ("linear", "log10")
 #: The record fields a ``layer_geometry`` asset holds, by collection: a shell's surface, its
-#: solid inside the depth of investigation and its faint whole, and a textured mesh's vertices,
-#: triangles and texture coordinates. The asset's reference names the ones it holds (``fields``),
-#: and reading the scene puts them back on the record in place of the reference.
+#: solid inside the depth of investigation, its part beyond it and its faint whole, and a
+#: textured mesh's vertices, triangles and texture coordinates. The asset's reference names the
+#: ones it holds (``fields``), and reading the scene puts them back on the record in place of the
+#: reference.
 GEOMETRY_FIELDS = {
-    "bodies": ("vertices", "faces", "doi_solid", "display_shell"),
+    "bodies": ("vertices", "faces", "doi_solid", "beyond_doi", "display_shell"),
     "textured": ("vertices", "faces", "uv"),
 }
-_SURFACE_FIELDS = ("doi_solid", "display_shell")
+_SURFACE_FIELDS = ("doi_solid", "beyond_doi", "display_shell")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 #: Every record field that may hold a scene asset reference, for code that rewrites their paths.
 ASSET_FIELDS = tuple(dict.fromkeys(field for _, field, _ in _FIELDS))
@@ -110,8 +111,9 @@ def _validate_geometry(value):
     if not isinstance(value, dict) or not value or not set(value) <= known:
         raise ValueError("layer geometry asset requires a layer's own geometry fields")
     for key, item in value.items():
-        # A solid or a faint whole is a surface of its own: its points and triangles with the
-        # origin they are relative to. An empty solid (nothing resolved) keeps empty arrays.
+        # A solid, a part beyond the depth of investigation or a faint whole is a surface of its
+        # own: its points and triangles with the origin they are relative to. An empty solid
+        # (nothing resolved) keeps empty arrays.
         surface = item if key in _SURFACE_FIELDS else {key: item}
         if not isinstance(surface, dict) or (
             key in _SURFACE_FIELDS and not {"vertices", "faces"} <= set(surface)

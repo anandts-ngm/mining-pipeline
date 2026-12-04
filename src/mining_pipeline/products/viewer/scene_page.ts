@@ -18,8 +18,11 @@ type RestoredState = {
     (idle), on its way (loading), or could not be loaded or verified (error). */
 type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
 /** A shell as the page draws it. Its outline (feature edges) is made from ``outlineSource``, the
-    surface it draws, the first time it is drawn outlined. */
-type BodyMesh = DrawableMesh & {name: string; colour: Colour; deposit?: boolean; outward?: number; nb: WebGLBuffer | null; ib: WebGLBuffer | null; type: number; bounds: number[] | null; visible: boolean; uint: boolean; full: DrawableMesh; solid?: DrawableMesh; judged?: boolean; geometry: GeometryState; stripes?: boolean; outlineSource?: SceneMeshRecord; outline?: OutlineMesh | null; cell?: number; large?: DrawableMesh | null; largeFaces?: Uint32Array; largeOutline?: OutlineMesh | null};
+    surface it draws, the first time it is drawn outlined. A magnetic shell's part beyond its
+    depth of investigation is ``beyond``, the buffers drawn and picked (none until its geometry
+    is installed): ``beyondFull`` whole, or ``beyondLarge``, its large pieces, made from
+    ``beyondSource``. */
+type BodyMesh = DrawableMesh & {name: string; colour: Colour; deposit?: boolean; outward?: number; nb: WebGLBuffer | null; ib: WebGLBuffer | null; type: number; bounds: number[] | null; visible: boolean; uint: boolean; full: DrawableMesh; solid?: DrawableMesh; judged?: boolean; geometry: GeometryState; stripes?: boolean; outlineSource?: SceneMeshRecord; outline?: OutlineMesh | null; cell?: number; large?: DrawableMesh | null; largeFaces?: Uint32Array; largeOutline?: OutlineMesh | null; beyond: DrawableMesh; beyondFull?: DrawableMesh; beyondLarge?: DrawableMesh | null; beyondSource?: SceneMeshRecord};
 type GeoMesh = DrawableMesh & {name: string; colour: Colour};
 type DrapeMesh = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; uvb: WebGLBuffer | null; ib: WebGLBuffer | null; count: number};
 /** The ground an image's extent covers: the ground mesh's buffers (or a flat quad's) and the
@@ -78,12 +81,36 @@ const groundOverSolids=S.ground_opacity_over_solids??0.4;
 // A ground image opens unlit, in its legend's own colours; shading it by the terrain's relief
 // darkens a slope turned from the light by up to 55 %, so a cell no longer reads on its legend.
 let shadeDrapes=false;
-/** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell. */
-function swatchBackground(c: number[],striped: boolean){const rgb=`rgb(${c[0]},${c[1]},${c[2]})`;if(!striped)return rgb;const dark=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;return `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`;}
+/** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell
+    and dotted in it for a magnetic shell's part beyond its depth of investigation. */
+function swatchBackground(c: number[],striped: boolean,dotted=false){const rgb=`rgb(${c[0]},${c[1]},${c[2]})`,dark=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;
+ const base=striped?`repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)`:rgb;
+ return dotted?`radial-gradient(circle,${dark} 0 1.4px,transparent 1.8px) 0 0/5px 5px,${base}`:base;}
 // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
 // label placer leaves out a name that finds no room (SceneLabels.place).
 let showGround=true,showDepths=false,showBoundary=true,labelHistorical=true;
 let showOutlines=false;
+// A magnetic model's solids stop at its depth of investigation, below which the readings
+// constrain the model too weakly to draw a body (the owner's decision of 4 December 2026). Its
+// shells' parts beyond it, where the model still holds their level, are drawn only while this
+// switch (under Geophysics) is on, and it is off when the page opens. They are drawn solid in
+// their shell's colour, as everything is, and dotted in a darker shade (STIPPLE_GLSL), so they
+// are told apart from the plain solids above them: a geological map dots a contact where it can
+// only infer it beneath cover.
+let showBeyond=false;
+// The dots stand on whichever of the planes of east and north, north and up or east and up a
+// face turns most towards, so a face of any slope carries them. As the dotted outlines' do
+// (DOTTED_GLSL), their centres are fixed in the world, a whole power of two metres apart that
+// keeps them between STIPPLE_PX and twice that many pixels apart on the screen, and every other
+// dot fades out as the camera draws back towards the next power of two; each dot is
+// STIPPLE_DOT_PX pixels in radius. stipple.x is 1 while a part beyond is drawn, stipple.y the
+// metres a pixel spans a metre from the eye, stipple.z the vertical exaggeration (so the dots on
+// a steep face stay round) and stipple.w STIPPLE_PX.
+const STIPPLE_PX=7,STIPPLE_DOT_PX=2;
+const STIPPLE_GLSL=`uniform vec4 stipple;uniform vec3 east;uniform vec3 north;
+float stippled(vec3 n){vec3 a=abs(vec3(dot(n,east),dot(n,north),dot(n,up))),e=vec3(wp.xy,wp.z*stipple.z);vec2 s=a.z>=max(a.x,a.y)?e.xy:a.x>=a.y?e.yz:e.xz;
+ float px=max(vd*stipple.y,1e-6),level=log2(px*stipple.w),top=ceil(level),period=exp2(top);vec2 k=floor(s/period+.5);
+ if(length(s-k*period)>${STIPPLE_DOT_PX.toFixed(1)}*px)return 0.;return mod(k.x,2.)+mod(k.y,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return p.major;}
 // A ground image takes its coordinates from where each point lies in the image's extent (box:
@@ -170,10 +197,10 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}${SceneValueDrape.glsl(gl)}
+uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}${SceneValueDrape.glsl(gl)}${STIPPLE_GLSL}
 void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
  if(ground>0&&vdOn==1)c=valueDrape(c,vuv,wp);
- if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1-GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+ if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1-GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(stipple.x>0.)rgb*=mix(1.,.55,stippled(normalize(vn)));if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram()!;gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
 const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
@@ -181,7 +208,7 @@ const occlusion=SceneOcclusion.create(gl,transparency);
 const CLIP=SceneTools.clipLocations(gl,prog);let clip: Clip={mode:0};
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
 const OUTLINES=SceneShading.outlines(gl),backdrop=SceneShading.backdrop(gl);gl.useProgram(prog);
-const U={mvp:gl.getUniformLocation(prog,'mvp'),mv:gl.getUniformLocation(prog,'mv'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),lit:gl.getUniformLocation(prog,'lit'),up:gl.getUniformLocation(prog,'up'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol'),stripes:gl.getUniformLocation(prog,'stripes'),box:gl.getUniformLocation(prog,'box'),pad:gl.getUniformLocation(prog,'pad'),ground:gl.getUniformLocation(prog,'ground'),sun:gl.getUniformLocation(prog,'sun'),dots:gl.getUniformLocation(prog,'dots'),glow:gl.getUniformLocation(prog,'glow'),inflate:gl.getUniformLocation(prog,'inflate'),marker:gl.getUniformLocation(prog,'marker')};
+const U={mvp:gl.getUniformLocation(prog,'mvp'),mv:gl.getUniformLocation(prog,'mv'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),lit:gl.getUniformLocation(prog,'lit'),up:gl.getUniformLocation(prog,'up'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol'),stripes:gl.getUniformLocation(prog,'stripes'),box:gl.getUniformLocation(prog,'box'),pad:gl.getUniformLocation(prog,'pad'),ground:gl.getUniformLocation(prog,'ground'),sun:gl.getUniformLocation(prog,'sun'),dots:gl.getUniformLocation(prog,'dots'),glow:gl.getUniformLocation(prog,'glow'),inflate:gl.getUniformLocation(prog,'inflate'),marker:gl.getUniformLocation(prog,'marker'),stipple:gl.getUniformLocation(prog,'stipple'),east:gl.getUniformLocation(prog,'east'),north:gl.getUniformLocation(prog,'north')};
 const DRILL=SceneDrillLogs.drillLocations(gl,prog);
 // The surfaces the ground draws from their values, with their contours (scene_value_drape.ts).
 const valueDrape=SceneValueDrape.create(gl,prog,{draw:()=>draw(),refresh:()=>updateLegend(),listOf:i=>drapeList(i),shown:()=>groundOpacity>0?surfaceIndex:-1});
@@ -206,20 +233,23 @@ function surfaceMesh(r: SceneMeshRecord,v: Float64Array=surfaceVertices(r)){cons
  // A shell is shaded smooth over its contouring's stair of faces (SceneShading.smoothNormals);
  // its vertices are drawn where they are.
  return {vb:positionBuffer(v),nb:buf(SceneShading.smoothNormals(v,f)),ib:buf(wide?f:new Uint16Array(f),gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,cullBox:SceneInspection.vertexBounds(v)};}
-// A shell's buffers from its geometry: its surface and, where its model's depth of investigation
-// judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
-// shell beyond the depth of investigation is drawn: the data do not constrain that ground.
 // Which way a closed surface's faces turn: 1 where the normals its faces give (normals) point
 // out of it, by the sign of the volume they enclose, -1 where they point in.
 function outwardSign(v: ArrayLike<number>,f: ArrayLike<number>){let volume=0;for(let k=0;k<f.length;k+=3){const a=f[k]*3,b=f[k+1]*3,c=f[k+2]*3;
  volume+=v[a]*(v[b+1]*v[c+2]-v[b+2]*v[c+1])-v[a+1]*(v[b]*v[c+2]-v[b+2]*v[c])+v[a+2]*(v[b]*v[c+1]-v[b+1]*v[c]);}return volume<0?-1:1;}
-function installBody(m: BodyMesh,record: SceneMeshRecord & Pick<SceneBody,'doi_solid'>){const v=surfaceVertices(record),shell=surfaceMesh(record,v);
+// A shell's buffers from its geometry: its surface and, where its model's depth of investigation
+// judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
+// shell beyond the depth of investigation is drawn as a body, since the data do not constrain
+// that ground; a magnetic shell's part there is drawn apart from it, dotted and only on demand
+// (showBeyond).
+function installBody(m: BodyMesh,record: SceneMeshRecord & Pick<SceneBody,'doi_solid'|'beyond_doi'>){const v=surfaceVertices(record),shell=surfaceMesh(record,v);
  Object.assign(m,shell,{bounds:SceneInspection.vertexBounds(v),uint:shell.type===gl.UNSIGNED_INT,full:shell,geometry:'ready',outlineSource:record.doi_solid??record,outline:null});
  if(record.doi_solid){m.solid=surfaceMesh(record.doi_solid);m.judged=true;Object.assign(m,m.solid);}
+ if(record.beyond_doi&&meshFaces(record.beyond_doi).length){m.beyondSource=record.beyond_doi;m.beyondFull=surfaceMesh(record.beyond_doi);delete m.beyondLarge;Object.assign(m.beyond,m.beyondFull);}
  if(m.deposit){const drawn=record.doi_solid??record;m.outward=outwardSign(localPositions(surfaceVertices(drawn)),meshFaces(drawn));}}
 // A shell that opens hidden may keep its geometry in a file beside the page (its record's
 // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
-S.bodies.forEach((bd,i)=>{const m={name:bd.name,colour:bd.colour,deposit:!!bd.deposit,bounds:null,vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,visible:true,uint:false,full:{vb:null,count:0},geometry:'idle',stripes:bd.pattern==='stripes',...(bd.display_cell_m!=null&&bd.display_cell_m>0?{cell:bd.display_cell_m}:{})} as BodyMesh;
+S.bodies.forEach((bd,i)=>{const m={name:bd.name,colour:bd.colour,deposit:!!bd.deposit,bounds:null,vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,visible:true,uint:false,full:{vb:null,count:0},beyond:{vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,cullBox:null},geometry:'idle',stripes:bd.pattern==='stripes',...(bd.display_cell_m!=null&&bd.display_cell_m>0?{cell:bd.display_cell_m}:{})} as BodyMesh;
  if(!bd.geometry)installBody(m,bd as SceneBody & SceneMeshRecord);
  meshes.push(m);visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
 // A shell's certain core and widest extent (its record's certainty) are no layers of their own.
@@ -319,7 +349,7 @@ function renderIsolation(){const bar=document.getElementById('isolation')!;bar.h
  document.getElementById('show-all')!.addEventListener('click',showAll);}
 // What a feature's details offer: to isolate a shell or surface, or, while one is, to show all.
 function isolationActions(key: string): DetailAction[]{const [kind,index]=key.split(':'),i=+index;
- const target: Isolation | null=kind==='body'?{kind:'body',index:ownerOf(i)}:kind==='part'?{kind:'body',index:ownerOf(parts[i].body)}:kind==='geology'?{kind:'geology',index:i}:null;
+ const target: Isolation | null=kind==='body'||kind==='beyond'?{kind:'body',index:ownerOf(i)}:kind==='part'?{kind:'body',index:ownerOf(parts[i].body)}:kind==='geology'?{kind:'geology',index:i}:null;
  if(target&&!(isolated&&isolated.kind===target.kind&&isolated.index===target.index))return [{label:'Isolate',run:()=>isolate(target.kind,target.index)},...(isolated?[{label:'Show all',run:showAll}]:[])];
  return isolated?[{label:'Show all',run:showAll}]:[];}
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
@@ -595,13 +625,21 @@ function largePieceFaces(v: Float64Array,f: Uint32Array,least: number,cell: numb
   if(ok)kept.push(f[k],f[k+1],f[k+2]);}
  return new Uint32Array(kept);}
 // The geometry a shell draws and is picked by: its solid (or whole shell), less its small pieces
-// while the switch is on.
+// while the switch is on; and alike the geometry of its part beyond the depth of investigation.
 function drawnBody(m: BodyMesh): DrawableMesh{const own=m.judged?m.solid!:m.full;return hideSmallPieces&&m.large?m.large:own;}
+function drawnBeyond(m: BodyMesh): DrawableMesh | null{return hideSmallPieces&&m.beyondLarge?m.beyondLarge:m.beyondFull??null;}
+// A surface's pieces of at least MIN_PIECE_CELLS of its model's cells, drawn from its own buffers.
+function largePieces(source: SceneMeshRecord,own: DrawableMesh,cell: number){const faces=largePieceFaces(surfaceVertices(source),meshFaces(source),MIN_PIECE_CELLS*cell**3,cell);
+ return {faces,mesh:{vb:own.vb,nb:own.nb!,ib:buf(own.type===gl.UNSIGNED_INT?faces:new Uint16Array(faces),gl.ELEMENT_ARRAY_BUFFER),count:faces.length,type:own.type!,cullBox:own.cullBox??null}};}
 function syncPieces(){meshes.forEach((m,i)=>{if(m.geometry!=='ready')return;
  if(hideSmallPieces&&m.large===undefined&&visible[i]){const source=m.outlineSource;m.large=null;
-  if(source&&m.cell){const own=m.judged?m.solid!:m.full,faces=largePieceFaces(surfaceVertices(source),meshFaces(source),MIN_PIECE_CELLS*m.cell**3,m.cell);
-   m.largeFaces=faces;m.large={vb:own.vb,nb:own.nb!,ib:buf(own.type===gl.UNSIGNED_INT?faces:new Uint16Array(faces),gl.ELEMENT_ARRAY_BUFFER),count:faces.length,type:own.type!,cullBox:own.cullBox??null};}}
- const drawn=drawnBody(m);if(m.ib!==drawn.ib)Object.assign(m,{vb:drawn.vb,nb:drawn.nb,ib:drawn.ib,count:drawn.count,type:drawn.type});});}
+  if(source&&m.cell){const large=largePieces(source,m.judged?m.solid!:m.full,m.cell);m.largeFaces=large.faces;m.large=large.mesh;}}
+ if(hideSmallPieces&&showBeyond&&m.beyondLarge===undefined&&m.beyondFull&&visible[i])m.beyondLarge=m.beyondSource&&m.cell?largePieces(m.beyondSource,m.beyondFull,m.cell).mesh:null;
+ const drawn=drawnBody(m);if(m.ib!==drawn.ib)Object.assign(m,{vb:drawn.vb,nb:drawn.nb,ib:drawn.ib,count:drawn.count,type:drawn.type});
+ const beyond=drawnBeyond(m);if(beyond&&m.beyond.ib!==beyond.ib)Object.assign(m.beyond,{vb:beyond.vb,nb:beyond.nb,ib:beyond.ib,count:beyond.count,type:beyond.type,cullBox:beyond.cullBox??null});});}
+// Whether a shell's part beyond its depth of investigation is drawn: while the switch is on, its
+// shell is drawn and its geometry is installed.
+function beyondShown(i: number){return showBeyond&&!!visible[i]&&meshes[i].beyond.count>0;}
 // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
 const GZ: (x: number, y: number) => number=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
 // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -920,8 +958,10 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
   return [0,1,2].some(k=>corners.every(c=>c[k]<-reach[k]*c[3])||corners.every(c=>c[k]>reach[k]*c[3]));};
  SceneDrillLogs.applyView(gl,DRILL,drillView);gl.uniform1i(U.rim,0);gl.uniform1i(U.hatch,0);
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,0,0,0);gl.uniform1i(U.unlit,0);gl.uniform1i(U.lit,0);SceneTools.applyClip(gl,CLIP,clip);
- // The world's up in view space (the view's third column), which the sky and ground light by.
- gl.uniform3f(U.up,view[8],view[9],view[10]);
+ // The world's up in view space (the view's third column), which the sky and ground light by,
+ // and its east and north (the first two), which the dots of a part beyond the depth of
+ // investigation are laid out by.
+ gl.uniform3f(U.up,view[8],view[9],view[10]);gl.uniform3f(U.east,view[0],view[1],view[2]);gl.uniform3f(U.north,view[4],view[5],view[6]);
  gl.uniformMatrix4fv(U.mv,false,new Float32Array(view));
  // The relief's sun turned into view space, as the normals are.
  gl.uniform3f(U.sun,...[0,1,2].map(i=>view[i]*GROUND_SUN[0]+view[4+i]*GROUND_SUN[1]+view[8+i]*GROUND_SUN[2]) as Vec3);
@@ -977,14 +1017,20 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  // Bodies and geological surfaces take the shaded light (SceneShading: key, sky and ground in
  // linear colour), matte, and the bodies their quantity's stripes; outlines and grid lines keep
  // the plain light. The solid bodies drawn are kept, for the ambient occlusion to draw again.
- const solidsDrawn: BodyMesh[]=[];
+ const solidsDrawn: [BodyMesh, DrawableMesh][]=[];
+ // A shell's part beyond its depth of investigation, dotted, is drawn after its solid and
+ // behind every body (2 GROUND_RANK less its shell's rank), so where it meets its solid at the
+ // depth of investigation, or another inversion's solid, the solid is drawn there.
+ const stippling=(on: boolean)=>gl.uniform4f(U.stipple,on?1:0,drillView!.pxm,vexag,STIPPLE_PX);
  // A glowing deposit body is lit as every body is and whitened by its glow, its pixels marked
  // GLOWING too.
  const drawBody=(m: BodyMesh,alpha: number,i: number)=>{behind(GROUND_RANK-BODY_RANK[i]);const g=alpha>=1?glowOf(i):0,opaque=alpha>=1;
   gl.uniform1i(U.lit,1);
   if(g>0){gl.uniform3f(U.glow,g,0,m.outward??1);if(stencil&&opaque){gl.stencilFunc(gl.ALWAYS,MARKED|GLOWING,0xff);gl.stencilMask(MARKED|GLOWING);}}
-  if(opaque&&solid(m).count)solidsDrawn.push(m);
-  gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));gl.uniform1i(U.stripes,0);gl.uniform1i(U.lit,0);
+  if(opaque&&solid(m).count)solidsDrawn.push([m,solid(m)]);
+  gl.uniform1i(U.stripes,m.stripes?1:0);drawMesh(m,alpha,solid(m));
+  if(beyondShown(i)){behind(2*GROUND_RANK-BODY_RANK[i]);if(opaque)solidsDrawn.push([m,m.beyond]);stippling(true);drawMesh(m,alpha,m.beyond);stippling(false);}
+  gl.uniform1i(U.stripes,0);gl.uniform1i(U.lit,0);
   if(g>0){gl.uniform3f(U.glow,0,0,0);if(opaque)mark();}behind(0);};
  // The halos of the glowing bodies shown, drawn where the stencil allows (the glow pass below).
  const halos=stencil?meshes.map((m,i)=>({m,i,g:visible[i]&&bodyOpacity(i)>=1?glowOf(i):0})).filter(h=>h.g>0&&h.m.count):[];
@@ -1003,7 +1049,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  // The solids' ambient occlusion and outlines (SceneOcclusion), read from the depth they alone
  // have written so far: no ground, section, hole or line is darkened by it. Their edges are
  // then smoothed (SceneTransparency antialias), before any line is drawn that it would blur.
- if(solidsDrawn.length){occlusion.apply({proj,near,far,distance:camera.distance,width:w,height:h},()=>solidsDrawn.forEach(m=>drawMesh(m,1,solid(m))));
+ if(solidsDrawn.length){occlusion.apply({proj,near,far,distance:camera.distance,width:w,height:h},()=>solidsDrawn.forEach(([m,g])=>drawMesh(m,1,g)));
   transparency.antialias();}
  const drawTextured=(m: TexturedMesh)=>{if(!texturedVisible[m.toggle]||!m.tex||!m.count)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.uniform2f(U.pad,m.pad[0],m.pad[1]);gl.uniform2f(U.marker,m.marker,MARKER_PX);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);gl.uniform2f(U.pad,0,0);gl.uniform2f(U.marker,0,0);};
  // A dug trench is drawn opaque and only from inside, its faces wound to face into the channel:
@@ -1341,7 +1387,9 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note||'Too few lines to invert on their own, so this block has no bodies.'))}</div>`;});
  if(S.bodies.length)html+=note(say('Shells show alternative thresholds of each model, one level of each quantity at a time. Flat caps can mark the terrain or model limits.'));
  const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>say(b.inside_doi_basis!)))];
- if(judgedBases.length)html+=note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; no part of a shell beyond it is drawn, since the data do not constrain that ground, and a shell that lies wholly beyond it says so in its list. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}",judgedBases.join('; '),floorNote()));
+ if(judgedBases.length)html+=note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; no part of a shell beyond it is drawn as a body, since the data do not constrain that ground, and a shell that lies wholly beyond it says so in its list. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}",judgedBases.join('; '),floorNote()));
+ const beyondBases=[...new Set(S.bodies.filter(b=>b.beyond_doi_basis).map(b=>b.beyond_doi_basis!))];
+ if(beyondBases.length)html+=note(format("Show the magnetic models below their depth of investigation, under Geophysics and off when the page opens, draws each magnetic shell's part beyond its model's depth of investigation ({0}), where the model still holds the shell's level: solid in the shell's colour, as everything is, with darker dots, so it is told apart from the plain solid above it, which it meets where the solid is cut. Together they are the shell its run contoured, within the same ground, core depth, footprint and sensitivity floor. It is not a body: the readings constrain that ground too weakly to draw one there, and it is drawn so that a magnetic high over it is not taken for one the inversion missed.",beyondBases.join('; ')));
  if(targets.length){html+=`<div class="grp">${escapeHTML(format('Where this survey says to test ({0})',targets.length))}</div>`;
   targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
    const q=idx>=0?parts[idx].p:null,into=q?format('into {0}: top {1} m below ground, {2} m3',`${shellName(S.bodies[parts[idx].body])} #${q.part}`,fmt(q.depth_to_top_m),vol(q.volume_m3)):'';
@@ -1394,7 +1442,7 @@ function buildHud(){
  // Each inversion lists every level of each of its quantities, one of them shown at a time.
  const shellRow=(i: number)=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
     const facts: string[]=[];
-    if(inside!=null&&isFinite(inside))facts.push(inside>0?`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`:escapeHTML(say('wholly beyond the depth of investigation; not drawn')));
+    if(inside!=null&&isFinite(inside))facts.push(inside>0?`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`:escapeHTML(say(bd.beyond_doi_basis?'wholly beyond the depth of investigation; drawn only dotted':'wholly beyond the depth of investigation; not drawn')));
     else{if(bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m))facts.push(escapeHTML(format('top {0} m below ground',bd.depth_to_top_m.toFixed(0))));if(bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction))facts.push(escapeHTML(format(bd.doi_basis==='sensitivity'?'within sensitivity DOI {0}%':'within DOI {0}%',(100*bd.doi_constrained_fraction).toFixed(0))));}
     if(tested)facts.push(escapeHTML(tested.join(', ')));
     return `<label class="shell"><input type="checkbox" data-i="${i}" ${isOn(i)?'checked':''}><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>`;};
@@ -1415,6 +1463,7 @@ function buildHud(){
  let switches='';
  if(levelKey.some((key,i)=>key&&levelSiblings(i).length))switches+=`<div class="grpnote">${escapeHTML(say('One level of each quantity of a model is shown at a time: ticking a level hides the others.'))}</div>`;
  if(certaintyOf.some(shell=>shell>=0))switches+=`<div class="row"><label>${escapeHTML(say('How certain each body is'))} <select id="certainty">${(Object.keys(EXTENTS) as ShellExtent[]).map(key=>`<option value="${key}"${key===shellExtent?' selected':''}>${escapeHTML(say(EXTENTS[key]))}</option>`).join('')}</select></label></div>`;
+ if(S.bodies.some(bd=>bd.beyond_doi_basis))switches+=`<div class="row"><label><input id="beyond-doi" type="checkbox" ${showBeyond?'checked':''}> ${escapeHTML(say('Show the magnetic models below their depth of investigation (dotted)'))}</label></div>`;
  if(parts.length)switches+=`<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
  const sections=(method: string,area: string | null)=>{const rows=texturedRows(method,area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
  for(const [method,title] of GEOPHYSICS)geo+=group(`layers-${method}`,title,groundImages(method)+areaGroups(`layers-${method}`,area=>models(method,area)+sections(method,area)+overlayRows(method,area)),'method-group');
@@ -1445,6 +1494,7 @@ function buildHud(){
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
+ toggleOf('beyond-doi',v=>{showBeyond=v;});
  on('certainty','change',e=>{const chosen=(e.target as HTMLSelectElement).value;if(chosen in EXTENTS)shellExtent=chosen as ShellExtent;syncCertainty();updateLegend();if(tableOn)renderPartsTable();draw();});
  toggleOf('arw',v=>{showArrows=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
@@ -1535,6 +1585,16 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  meshes.forEach((m,i)=>{const key=`body:${i}`;if(!(isOn(i)||hidden.has(key))||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const bd=S.bodies[i];
   entries.push({key,order:legendOrder(categoryOf(bd,'body'),1000+i),ticks:[`input[data-i="${i}"]`],
    html:`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`});});
+ // While a magnetic shell drawn as its solid inside the depth of investigation is switched on, a
+ // note after the magnetic shells says the solids stop there and what the model holds below it
+ // (the owner's decision of 4 December 2026), with the dotted swatch of the parts beyond it while
+ // they are drawn, else how to draw them. It is a note, not a switch.
+ const judgedMagnetic=meshes.map((_,i)=>i).filter(i=>certaintyOf[i]<0&&isOn(i)&&!!S.bodies[i].inside_doi_basis&&MAGNETIC_QUANTITIES.has(String(S.bodies[i].quantity||'').toLowerCase()));
+ if(judgedMagnetic.length){const dotted=judgedMagnetic.find(beyondShown),offered=S.bodies.some(bd=>bd.beyond_doi_basis);
+  entries.push({key:'magnetic-doi',order:legendOrder('magnetics',900000),html:`<div class="entry"><b>${escapeHTML(say('Depth of investigation'))}</b>`
+   +`<div><small>${escapeHTML(say("The magnetic solids stop at their model's depth of investigation. Below it the model also holds susceptibility above the shell's level, which the readings constrain too weakly to draw as a body."))}</small></div>`
+   +(dotted!==undefined?`<div><span class="sw" style="background:${swatchBackground(rgb(meshes[dotted].colour),!!meshes[dotted].stripes,true)}"></span>${escapeHTML(say("Dotted, in its shell's colour: below the depth of investigation, not a body"))}</div>`
+    :offered?`<div><small>${escapeHTML(say('Show the magnetic models below their depth of investigation, under Geophysics, draws it dotted.'))}</small></div>`:'')+'</div>'});}
  // The coincidence volumes share one entry, and the extent drawn of the shells whose models hold
  // their ensembles one more, while it is not the shell.
  const coincident=meshes.map((m,i)=>({m,i})).filter(({i})=>isCoincidence(i)&&(visible[i]||held('coincidence',`input[data-i="${i}"]`)));
@@ -1556,7 +1616,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn solid as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight, barren ground's weight and first after it where the run ranks barren ground first; a body ranked barren first without glow is named on hover or when picked. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>`});}
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight, barren ground's weight and first after it where the run ranks barren ground first, weak evidence after it where a deposit model is first but the body does not glow; a body ranked barren first without glow is named on hover or when picked. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>`});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  if(shellExtent!=='shell'&&ensemble.some((has,i)=>has&&!!shellOn[i]))entries.push({key:'certainty',order:legendOrder('certainty',0),
   html:`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${escapeHTML(say(EXTENTS[shellExtent]))}</div><div><small>${escapeHTML(say("Drawn solid in its shell's colour in place of each shell switched on whose model holds its ensemble."))}</small></div></div>`});
@@ -1658,7 +1718,7 @@ document.getElementById('about-open')!.addEventListener('click',()=>{const about
 const depthPicker=SceneTools.depthPicker(gl);
 // What is drawn and picked, each with the layer it belongs to (a shell's, a surface's, the
 // ground's, a textured mesh's or the drill holes'), which the status bar names.
-function pickLayers(){const list: {key: string; mesh: DrawableMesh}[]=[];meshes.forEach((m,i)=>{if(visible[i]&&!ghostBody(i))list.push({key:`body:${i}`,mesh:m});});geoMeshes.forEach((m,i)=>{if(geoVisible[i]&&!ghostGeology(i))list.push({key:`geology:${i}`,mesh:m});});
+function pickLayers(){const list: {key: string; mesh: DrawableMesh}[]=[];meshes.forEach((m,i)=>{if(visible[i]&&!ghostBody(i))list.push({key:`body:${i}`,mesh:m});if(beyondShown(i)&&!ghostBody(i))list.push({key:`beyond:${i}`,mesh:m.beyond});});geoMeshes.forEach((m,i)=>{if(geoVisible[i]&&!ghostGeology(i))list.push({key:`geology:${i}`,mesh:m});});
  // The ground is picked where it is drawn: at ground opacity 0 the cursor, the measure and the
  // camera find what lies beneath it.
  const ground=drawnGround();if(ground)list.push({key:'ground',mesh:{vb:ground.shape.vb,ib:ground.shape.ib,count:ground.shape.count,type:ground.shape.type}});
@@ -1697,6 +1757,7 @@ function cursorReading(point: Vec3){const east=point[0]+O[0],north=point[1]+O[1]
   if(r.kind==='class')return `${name}: ${say(r.label)}`;
   return r.kind==='outside'?say('Terrain'):`${name}: ${say(r.kind==='none'?'no value here':r.kind==='image'?'image':r.kind==='loading'?'reading…':'its values could not be read')}`;}
  if(cursorLayer.startsWith('body:')){const bd=S.bodies[+cursorLayer.slice(5)];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'');}
+ if(cursorLayer.startsWith('beyond:')){const bd=S.bodies[+cursorLayer.slice(7)];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'')+` · ${say('below the depth of investigation')}`;}
  if(cursorLayer.startsWith('geology:'))return geoMeshes[+cursorLayer.slice(8)].name;
  if(cursorLayer.startsWith('textured:')){const record=S.textured![+cursorLayer.slice(9)],trench=record.trench;
   if(trench)return `${trench.id} · ${say(trench.proposed?'Proposed trench':trench.historical?'Historical trench':'Dug trench')}`;
@@ -1798,7 +1859,7 @@ const menu=document.getElementById('context-menu')!;
 let secondaryPress: number[] | null=null,longPress: {x: number; y: number; timer: number} | null=null;
 function closeMenu(){menu.hidden=true;menu.replaceChildren();}
 function openMenu(x: number,y: number){if(!inspector||!currentMvp||contextLost)return;
- const entry=inspector.pick(x,y,key=>key.startsWith('body:')||key.startsWith('geology:')),items: DetailAction[]=entry?isolationActions(entry.key):isolated?[{label:'Show all',run:showAll}]:[];
+ const entry=inspector.pick(x,y,key=>key.startsWith('body:')||key.startsWith('beyond:')||key.startsWith('geology:')),items: DetailAction[]=entry?isolationActions(entry.key):isolated?[{label:'Show all',run:showAll}]:[];
  closeMenu();if(!items.length)return;
  if(entry){const [kind,index]=entry.key.split(':'),name=document.createElement('div');name.className='name';name.textContent=kind==='body'?shellName(S.bodies[+index]):geoMeshes[+index].name;menu.append(name);}
  for(const item of items){const button=document.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.textContent=say(item.label);button.addEventListener('click',()=>{closeMenu();item.run();});menu.append(button);}
@@ -1833,6 +1894,11 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
   const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
   let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle=text;ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
+  // The parts beyond the depth of investigation drawn, in one row: the first one's colour, dotted.
+  const dotted=meshes.findIndex((_,i)=>beyondShown(i));
+  if(dotted>=0){const c=meshes[dotted].colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);ctx.fillStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;
+   for(const [dx,dy] of [[2.5,2.5],[7.5,2.5],[2.5,7.5],[7.5,7.5]]){ctx.beginPath();ctx.arc(12+dx,y-9+dy,1.3,0,2*Math.PI);ctx.fill();}
+   ctx.fillStyle=text;ctx.fillText(say("Dotted, in its shell's colour: below the depth of investigation, not a body"),28,y);y+=16;}
   const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();};
  image.src=shot;});
 // The shells' parts, listed on request for the shells shown.
@@ -1873,8 +1939,10 @@ window.addEventListener('resize',freeLeft);
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
-inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();}});
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),
+ beyond:meshes.map((m,i)=>({body:i,mesh:m.beyond,shown:()=>beyondShown(i)})).filter(part=>!!S.bodies[part.body].beyond_doi_basis),
+ state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();}});
 // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
 // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
 // shows a card of its name, kind and key values, read through the inspector's pick.

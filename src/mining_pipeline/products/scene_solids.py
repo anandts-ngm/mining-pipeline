@@ -5,12 +5,14 @@ below the depth the data resolve. The view gives each shell the solid the same m
 same level once every cell beyond the depth of investigation, above the ground, below the core
 depth, outside the footprint or below the run's sensitivity floor is blanked (:func:`doi_solids`),
 contoured by the run's own rules
-(``core.magnetics.contour_levels``) on the model the shell records (``scene_models``).
+(``core.magnetics.contour_levels``) on the model the shell records (``scene_models``). A magnetic
+shell also gains its part beyond the depth of investigation, held by every other limit, which the
+view draws only on the reader's demand.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +44,7 @@ def doi_solids(
     magnetic: float | None = None,
     ip: float | None = None,
     cut: str = "cells",
+    beyond: Collection[str] = (),
 ) -> None:
     """Give each shell the closed solid its model makes inside its depth of investigation.
 
@@ -93,6 +96,14 @@ def doi_solids(
     in cells, the Taubin pass its surface took, none for a model as inverted, and the cut where it
     is ``interpolated``), the share of its voxels above the level that are resolved and the index
     and level it was judged by. A shell whose model is not at hand gains nothing.
+
+    A shell of a quantity in ``beyond`` also gains its part beyond the depth of investigation
+    (``beyond_doi``, where it has one) and the index and level that part lies beyond
+    (``beyond_doi_basis``): the same model at the same level, contoured the same way within the
+    same ground, core depth, footprint and sensitivity floor, on the cells the solid leaves out as
+    unresolved. The two meet where the solid is cut and together make the run's shell within
+    those limits. A certainty shell (``certainty``, ``scene_certainty``) gains none, since its
+    extents are of the ground inside the depth of investigation.
     """
 
     if cut not in SOLID_CUTS:
@@ -199,32 +210,41 @@ def doi_solids(
                 )
             whole, fine_kept, fine_origin, fine = contoured[key, as_inverted]
             above = np.isfinite(whole) & (whole >= contour)
-            if cut == "interpolated":
-                unmasked, index_grid, footprint, depth, judged = limits[key]
-                margin = _cut_margin(
-                    isosurfaces.smooth_grid(unmasked, smoothing),
-                    index_grid,
-                    contour,
-                    judged,
-                    origin,
-                    spacing,
-                    refine,
-                    terrain,
-                    depth,
-                    footprint,
+            sides = (False, True) if quantity in beyond and "certainty" not in shell else (False,)
+            surfaces = {}
+            for outside in sides:
+                if cut == "interpolated":
+                    unmasked, index_grid, footprint, depth, judged = limits[key]
+                    margin = _cut_margin(
+                        isosurfaces.smooth_grid(unmasked, smoothing),
+                        index_grid,
+                        contour,
+                        judged,
+                        origin,
+                        spacing,
+                        refine,
+                        terrain,
+                        depth,
+                        footprint,
+                        beyond=outside,
+                    )
+                    surfaces[outside] = isosurfaces.extract_isosurface(
+                        margin, *margin_frame(origin, spacing, refine), 0.0, smooth=not as_inverted
+                    )
+                    continue
+                if not outside:
+                    samples, start, step = fine_kept, fine_origin, fine
+                else:
+                    if (key, as_inverted, "beyond") not in contoured:
+                        left = np.where(_beyond_cells(grid, resolved, refine), grid, np.nan)
+                        contoured[key, as_inverted, "beyond"] = isosurfaces.contour_samples(
+                            isosurfaces.smooth_grid(left, smoothing), origin, spacing, refine
+                        )
+                    samples, start, step = contoured[key, as_inverted, "beyond"]
+                surfaces[outside] = isosurfaces.extract_isosurface(
+                    samples, start, step, contour, smooth=not as_inverted
                 )
-                surface = isosurfaces.extract_isosurface(
-                    margin, *margin_frame(origin, spacing, refine), 0.0, smooth=not as_inverted
-                )
-            else:
-                surface = isosurfaces.extract_isosurface(
-                    fine_kept, fine_origin, fine, contour, smooth=not as_inverted
-                )
-            shell["doi_solid"] = (
-                (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
-                if surface is not None
-                else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
-            )
+            shell["doi_solid"] = _triangles(surfaces[False])
             shell["doi_solid_surface"] = surface_smoothing(
                 smoothing, smoothed_surface=not as_inverted, refine=refine
             ) | ({"cut": cut} if cut != "cells" else {})
@@ -232,7 +252,35 @@ def doi_solids(
                 float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
             )
             shell["inside_doi_basis"] = f"{field} at most {level:g}"
+            if surfaces.get(True) is not None:
+                shell["beyond_doi"] = _triangles(surfaces[True])
+                shell["beyond_doi_basis"] = f"{field} > {level:g}"
         del mesh
+
+
+def _triangles(surface) -> tuple[np.ndarray, np.ndarray]:
+    """A contoured surface's points and triangles, both empty where there is no surface."""
+
+    if surface is None:
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
+    return np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]
+
+
+def _beyond_cells(grid: np.ndarray, resolved: np.ndarray, refine: int) -> np.ndarray:
+    """The cells holding a value of ``grid`` that a shell's part beyond the depth of
+    investigation is contoured on: those not ``resolved``. Contoured on samples finer than the
+    cells (``refine`` above 1), the solid and the part beyond each close at the face between
+    their last cells, so they meet there. On the cells themselves each would close near the
+    centre of its own last cell, a cell short of the other, so the part beyond also takes in the
+    resolved cells beside it and closes where the solid does."""
+
+    from scipy import ndimage
+
+    present = np.isfinite(grid)
+    outside = present & ~resolved
+    if refine <= 1:
+        outside |= ndimage.binary_dilation(outside) & present
+    return outside
 
 
 def margin_frame(origin, cell: float, refine: int) -> tuple[tuple[float, ...], float]:
@@ -244,11 +292,13 @@ def margin_frame(origin, cell: float, refine: int) -> tuple[tuple[float, ...], f
 
 
 def _cut_margin(
-    values, index, level, judged, origin, cell, refine, terrain, depth, footprint
+    values, index, level, judged, origin, cell, refine, terrain, depth, footprint, *, beyond=False
 ) -> np.ndarray:
     """The least of a solid's five margins at every sample of the grid ``refine`` times finer
     than ``values`` (``doi_solids`` with ``cut`` ``interpolated``), each in samples: positive
-    inside the solid, nil on its surface, blank where the model holds no value.
+    inside the solid, nil on its surface, blank where the model holds no value. With ``beyond``
+    the DOI index's margin is turned about, so the surface is the shell's part beyond the depth
+    of investigation, which meets the solid where the index crosses its judged level.
 
     The value and the DOI index are interpolated between the cell centres and divided by the
     steepest change of each from one sample to the next about the sample (itself and its
@@ -276,7 +326,8 @@ def _cut_margin(
         with np.errstate(divide="ignore", invalid="ignore"):
             return margin / np.maximum(steepest, 1e-12)
 
-    margins = [in_samples(fine_values - level), in_samples(judged - fine_index)]
+    index_margin = fine_index - judged if beyond else judged - fine_index
+    margins = [in_samples(fine_values - level), in_samples(index_margin)]
     nz, ny, nx = fine_values.shape
     # Each sample stands at the middle of its own cell of the finer grid, as the contouring
     # places it (`isosurfaces.extract_isosurface`).

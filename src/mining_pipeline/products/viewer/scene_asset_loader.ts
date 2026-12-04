@@ -14,10 +14,10 @@ window.SceneAssets = (() => {
     const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
     const valueSpaces = ["linear", "log10"];
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
-    // shell's surface, its solid inside the depth of investigation and its faint whole, a
-    // textured mesh's vertices, triangles and texture coordinates.
-    const geometryFields = new Set(["vertices", "faces", "uv", "doi_solid", "display_shell"]);
-    const surfaceFields = new Set(["doi_solid", "display_shell"]);
+    // shell's surface, its solid inside the depth of investigation, its part beyond it and its
+    // faint whole, a textured mesh's vertices, triangles and texture coordinates.
+    const geometryFields = new Set(["vertices", "faces", "uv", "doi_solid", "beyond_doi", "display_shell"]);
+    const surfaceFields = new Set(["doi_solid", "beyond_doi", "display_shell"]);
     const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;
     const maximumPayloadBytes = 16 * 1024 * 1024;

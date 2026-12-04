@@ -43,11 +43,15 @@ const SceneInspection = (() => {
     /** A body's label in the scene: its rank in its area, its leading deposit model's short name
         and that model's weight as a percentage, and barren ground's weight and "first" after them
         where its run ranks barren ground first: the candidate is named first on every body, so a
-        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). */
+        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). A
+        body whose run ranks a deposit model first on its prior, its evidence too weak to glow,
+        says so, so its label never reads as a target's (the owner's decision of 4 December 2026). */
     function depositLabel(deposit) {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
         const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
-        return barrenFirst(deposit) ? `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}` : named;
+        if (barrenFirst(deposit))
+            return `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}`;
+        return (deposit.glow ?? deposit.evidence) === "weak" ? `${named} · ${say("weak evidence")}` : named;
     }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
@@ -538,6 +542,13 @@ const SceneInspection = (() => {
                 ...(part ? [{ title: format("Part {0}", part.part), open: true, rows: shape }] : []), { title: "Model and fit", open: true, rows: model },
                 ...(drawn.length ? [{ title: "How it is drawn", open: true, rows: drawn }] : []), { title: "Location", rows: locationRows(epsg, bounds) }, ...(part ? [] : parts), ...evidenceSections(body)] };
     }
+    // A magnetic shell's part beyond its depth of investigation, picked while it is drawn: the
+    // shell's own details, saying which part of it was picked and how it is drawn.
+    function beyondDetails(body, epsg, bounds = null) {
+        const details = bodyDetails(body, epsg, null, bounds);
+        details.rows.splice(2, 0, ["Drawn", format("Dotted, below the depth of investigation ({0}): the model holds the shell's level there, but the readings constrain it too weakly to draw as a body", body.beyond_doi_basis || "")]);
+        return { ...details, title: `${details.title} · ${say("below the depth of investigation")}` };
+    }
     function featureDetails(overlay, feature, epsg) {
         if (feature.historical_hole)
             return drillDetails(feature.historical_hole, epsg);
@@ -623,6 +634,8 @@ const SceneInspection = (() => {
             return entry;
         };
         meshes.forEach((mesh, i) => add(`body:${i}`, mesh, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
+        for (const part of options.beyond || [])
+            add(`beyond:${part.body}`, part.mesh, part.shown, () => beyondDetails(scene.bodies[part.body], scene.epsg, meshes[part.body].bounds));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, mesh, () => state().geoVisible[i], () => ({ title: mesh.name, rows: [["Type", say("Geological surface")], ["CRS", `EPSG:${scene.epsg}`]] })));
         // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
         const holeShown = (index) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
@@ -1032,5 +1045,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install };
+    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install };
 })();
