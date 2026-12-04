@@ -15,11 +15,16 @@ it.
 Each rerun step reads the steps rerun before it through ``{"step": ...}`` references and every
 other step through the run the graph holds for it. A run folder its invocation or native
 specification names literally is read in the new run of its series through the chain's
-``rebind``. A step that read a changed series in a file neither names cannot be pointed at the
-new run, and the update is refused, as it is when a step read a run no step of the graph makes
-that itself read a run the update replaces (nothing would rerun it, and the step would read it
-beside the new runs), when a step's last run is not sealed, or when an input its rerun needs is
-missing.
+``rebind``, with one exception: a native specification the rerun shares with a step it reads
+whose run the update does not make (a reused step, one the changes do not reach, or one a changed
+run replaces) is read as that step's run read it, each run folder it names in the run of its
+series that run read, because an operation may require the specification to be the one that run
+was made with. A step that read a changed series in a file neither names cannot be pointed at the
+new run, and the update is refused, as it is when a folder the shared specification names is
+named by the invocation too and must be read in two runs, when a step read a run no step of the
+graph makes that itself read a run the update replaces (nothing would rerun it, and the step
+would read it beside the new runs), when a step's last run is not sealed, or when an input its
+rerun needs is missing.
 """
 
 from __future__ import annotations
@@ -410,12 +415,29 @@ def _affected(
     return [(name, reasons[name]) for name in placed], held
 
 
+@dataclass(frozen=True)
+class _Named:
+    """The run folders a step's invocation, with its chain inputs, names and those its native
+    specification names, each by its comparison key, and the comparison key of that
+    specification's file."""
+
+    invocation: dict[str, RunFolder]
+    native: dict[str, RunFolder]
+    native_file: str | None
+
+
+def _native_path(spec: Path, invocation: object) -> Path | None:
+    native = invocation.get("source_spec") if isinstance(invocation, dict) else None
+    return beside(native, spec.parent) if isinstance(native, str) else None
+
+
 @dataclass
 class _Binding:
     """How the reruns read the other steps."""
 
     steps: dict[str, _Step]
     owners: dict[Producer, str]
+    edges: dict[str, set[str]]
     affected: set[str]
     replaced: dict[str, RunFolder]
     external: dict[Producer, RunFolder]
@@ -450,48 +472,97 @@ class _Binding:
                 return producer
         return self.runs.producer(run)
 
-    def named_runs(self, step: GraphStep) -> set[RunFolder]:
+    def named_runs(self, step: GraphStep) -> _Named:
         """The run folders the step's invocation, with its chain inputs, and its native
         specification name, as the chain runner will hand them to the run."""
 
+        nothing = _Named({}, {}, None)
         spec = beside(step.spec, self.repository)
         if not spec.is_file():
-            return set()
+            return nothing
         try:
             invocation = load_json(spec, label="invocation")
         except StrictJSONError as exc:
             self.problems.append(f"step {step.name}: its invocation cannot be read: {exc}")
-            return set()
+            return nothing
         current = invocation.get("inputs", {}) if isinstance(invocation, dict) else None
         if not isinstance(current, dict):
             self.problems.append(f"step {step.name}: its invocation {spec} is no JSON object")
-            return set()
+            return nothing
         given = step.model_dump(mode="json")["inputs"]
         merged = {**cast(dict[str, Any], invocation), "inputs": {**current, **given}}
-        documents: list[object] = [merged]
-        native = merged.get("source_spec")
-        if isinstance(native, str):
+        native_path = _native_path(spec, merged)
+        native: object = None
+        if native_path is not None:
             try:
-                documents.append(load_json(beside(native, spec.parent), label="native spec"))
+                native = load_json(native_path, label="native spec")
             except StrictJSONError as exc:
                 self.problems.append(f"step {step.name}: its native specification: {exc}")
-        named = {self.runs.named(text) for document in documents for text in _strings(document)}
-        return {run for run in named if run is not None}
+        return _Named(
+            self._folders(merged),
+            self._folders(native),
+            comparison_key(str(native_path)) if native_path is not None else None,
+        )
+
+    def _folders(self, document: object) -> dict[str, RunFolder]:
+        named = (self.runs.named(text) for text in _strings(document))
+        return {cast(str, comparison_key(str(run.path))): run for run in named if run is not None}
+
+    def native_file(self, step: GraphStep) -> str | None:
+        """The comparison key of the native specification the step's invocation names; None
+        when it names none or cannot be read."""
+
+        spec = beside(step.spec, self.repository)
+        try:
+            path = _native_path(spec, load_json(spec, label="invocation"))
+        except StrictJSONError:
+            return None
+        return comparison_key(str(path)) if path is not None else None
+
+    def reads_of(self, name: str) -> dict[RunFolder, Producer | None]:
+        """What the run the reruns read for step ``name`` read: its changed run's, else its
+        sealed run's."""
+
+        run = self.replaced.get(name)
+        if run is None:
+            return self.steps[name].reads
+        return _runs_read(run, cast(RunManifest, self.runs.manifest(run)), self.runs)
+
+    def sharing(self, step: _Step, native_file: str | None) -> list[str]:
+        """The steps ``step`` reads that share its native specification and whose runs this
+        update does not make."""
+
+        if native_file is None:
+            return []
+        return [
+            name
+            for name in self.steps
+            if name in self.edges[step.graph.name]
+            and name not in self.affected
+            and self.native_file(self.steps[name].graph) == native_file
+        ]
 
     def rebind(self, step: _Step) -> tuple[dict[str, RunValue], dict[str, RunValue]]:
         """The run folders the rerun reads in place of those its invocation names, as the chain
         binds them and as the graph keeps them."""
 
+        named = self.named_runs(step.graph)
         folders: dict[str, tuple[str, RunValue | None, Producer | None]] = {}
-        for run in self.named_runs(step.graph):
-            key = cast(str, comparison_key(str(run.path)))
+        for key, run in (named.invocation | named.native).items():
             folders[key] = (run.path.as_posix(), None, self.runs.producer(run))
         for folder, given in step.graph.rebind.items():
             key = cast(str, comparison_key(folder))
             folders[key] = (folder, given, self.producer_of(given))
+        sharing = self.sharing(step, named.native_file)
+        read: dict[str | Producer, dict[str, RunFolder]] = {}
+        for name in sharing:
+            for run, producer in self.reads_of(name).items():
+                if producer is not None:
+                    key = cast(str, comparison_key(str(run.path)))
+                    read.setdefault(self.series(producer), {})[key] = run
         bound: dict[str, RunValue] = {}
         kept: dict[str, RunValue] = dict(step.graph.rebind)
-        for folder, given, producer in folders.values():
+        for key, (folder, given, producer) in folders.items():
             if producer is None or self.series(producer) == step.graph.name:
                 continue
             owner = self.owners.get(producer)
@@ -504,7 +575,45 @@ class _Binding:
                 bound[folder] = kept[folder] = self.external[producer].path.as_posix()
             elif given is not None:
                 bound[folder] = cast(RunValue, self.value(given))
+            if key in named.native and (runs := read.get(self.series(producer))):
+                # The graph keeps the binding above: once the sharing steps rerun too, they
+                # read the series' new run again, as the step does.
+                self.as_shared(step, folder, key in named.invocation, sharing, runs, bound)
         return bound, kept
+
+    def as_shared(
+        self,
+        step: _Step,
+        folder: str,
+        in_invocation: bool,
+        sharing: list[str],
+        runs: dict[str, RunFolder],
+        bound: dict[str, RunValue],
+    ) -> None:
+        """Bind ``folder``, named in the native specification the step shares with the steps
+        ``sharing``, to the run of its series their runs read in its place. An operation may
+        require that one specification be the one a run it reads was made with (a drill
+        package and its drill calculation), so the specification is read as those runs read
+        it even where its folder's series is rerun."""
+
+        current = bound.get(folder, folder)
+        reads = self.runs.named(current) if isinstance(current, str) else None
+        if reads is not None and comparison_key(str(reads.path)) in runs:
+            return
+        if len(runs) != 1:
+            return
+        (run,) = runs.values()
+        if in_invocation:
+            names = ", ".join(sharing)
+            self.problems.append(
+                f"step {step.graph.name} names {Path(folder).name} in its invocation and in the "
+                f"native specification it shares with step {names}, whose run read "
+                f"{run.run_id} in its place; one rebind serves both files, so the specification "
+                f"cannot be read as that run read it: name {names} as changed too, or name the "
+                "run in one of the two files only"
+            )
+            return
+        bound[folder] = run.path.as_posix()
 
     def series(self, producer: Producer) -> str | Producer:
         """The step whose runs the producer makes, or the producer itself when no step does."""
@@ -648,7 +757,14 @@ def plan_update(
         )
     external = {p: run for p, run in changes.runs.items() if p not in owners}
     binding = _Binding(
-        steps, owners, {name for name, _ in affected}, replaced, external, runs, graph.repository
+        steps,
+        owners,
+        edges,
+        {name for name, _ in affected},
+        replaced,
+        external,
+        runs,
+        graph.repository,
     )
     chain_steps: list[ChainStep] = []
     kept_rebinds: dict[str, dict[str, Any]] = {}
