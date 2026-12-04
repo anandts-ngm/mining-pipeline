@@ -71,12 +71,13 @@ def test_a_magnetic_shells_part_beyond_the_depth_of_investigation_meets_its_soli
     to refine, where each would otherwise close near the middle of its own last cell, a cell
     short of the other) or cut between the samples."""
 
+    from mining_pipeline.core.magnetics import isosurfaces
     from mining_pipeline.core.spatial.model_surfaces import read_surface
     from mining_pipeline.products import scene_solids
     from mining_pipeline.products.licence_scene import MAGNETIC_QUANTITIES
 
     if not refined:
-        monkeypatch.setattr(scene_solids, "REFINED_SAMPLES", 0)
+        monkeypatch.setattr(isosurfaces, "REFINED_SAMPLES", 0)
     shells = _magnetic_shells(tmp_path)
     scene_solids.doi_solids(shells, _ground, magnetic=0.2, cut=cut, beyond=MAGNETIC_QUANTITIES)
     for shell in shells:

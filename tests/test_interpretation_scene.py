@@ -2094,8 +2094,11 @@ def test_an_area_runs_shells_keep_to_the_ground_its_run_judged_its_model_over(tm
         ).read_text(encoding="utf-8")
     )
     assert manifest["footprint_basis"] == licence_scene.CORE_FOOTPRINT
+    # The shell closes at the face of the last cell inside the area, on the area's edge: the
+    # level is crossed between that face and the next, blanked, cell's centre, here within a
+    # metre of the face.
     eastmost = float(np.asarray(pv.read(shell["path"]).points)[:, 0].max())
-    assert WEST + 7 * CELL < eastmost <= WEST + 8 * CELL
+    assert WEST + 8 * CELL <= eastmost <= WEST + 8 * CELL + 1.0
 
     recorded = box(WEST, SOUTH, WEST + 5 * CELL, SOUTH + SHAPE[1] * CELL)
     record |= {"footprint_wkt": recorded.wkt, "footprint_basis": "the declared inversion area"}
@@ -2742,11 +2745,13 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
 
     import pyvista as pv
 
+    from mining_pipeline.core.magnetics import isosurfaces
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
     from mining_pipeline.products import scene_solids
 
     ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
     # The unpadded model's grid fits under the cap; the padded one's whole grid does not.
-    monkeypatch.setattr(scene_solids, "REFINED_SAMPLES", 100_000)
+    monkeypatch.setattr(isosurfaces, "REFINED_SAMPLES", 100_000)
     (plain,) = _chargeability_model(tmp_path / "plain", 0.0)
     (padded,) = _chargeability_model(tmp_path / "padded", 1000.0)
     scene_solids.doi_solids([plain, padded], ground, ip=0.4)
@@ -2765,6 +2770,14 @@ def test_the_view_cuts_an_ip_solid_at_its_judged_doi_and_contours_it_finely_howe
     np.testing.assert_allclose(
         np.unique(np.round(padded_points, 6), axis=0), np.unique(np.round(points, 6), axis=0)
     )
+    # The run cuts its shells' grid the same way, so its shells are contoured on the same finer
+    # samples as their solids, padded or not.
+    assert plain["contour_refine"] == padded["contour_refine"] == isosurfaces.CONTOUR_REFINE
+    plain_shell, plain_faces = read_surface(plain["path"])
+    padded_shell, padded_shell_faces = read_surface(padded["path"])
+    assert len(plain_faces) == len(padded_shell_faces)
+    np.testing.assert_allclose(plain_shell.min(axis=0), padded_shell.min(axis=0), atol=1.0)
+    np.testing.assert_allclose(plain_shell.max(axis=0), padded_shell.max(axis=0), atol=1.0)
 
 
 def test_a_quantity_whose_leading_level_is_declared_hidden_opens_at_its_next_level():

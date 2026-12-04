@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics import bodies, contour_levels
+from mining_pipeline.core.magnetics import bodies, contour_levels, isosurfaces
 from mining_pipeline.core.spatial.model_surfaces import read_surface
 
 EPSG = 32649
@@ -38,6 +38,15 @@ def _block(centres: np.ndarray, width: int, corner: int | None = None) -> np.nda
     first = CELLS // 2 - width // 2 if corner is None else corner
     low = np.array([WEST, SOUTH, BASE]) + first * CELL
     return ((centres >= low) & (centres < low + width * CELL)).all(axis=1)
+
+
+def _column(centres: np.ndarray, size: tuple[int, int, int]) -> np.ndarray:
+    """The cells of a box ``size`` cells along east, north and up, centred in plan and standing
+    on the model's base."""
+
+    first = np.array([CELLS // 2 - size[0] // 2, CELLS // 2 - size[1] // 2, 0])
+    low = np.array([WEST, SOUTH, BASE]) + first * CELL
+    return ((centres >= low) & (centres < low + np.asarray(size) * CELL)).all(axis=1)
 
 
 def _enclosed(points: np.ndarray, faces: np.ndarray, sites: np.ndarray) -> np.ndarray:
@@ -194,11 +203,84 @@ def test_a_solid_leaves_out_the_cells_below_its_runs_sensitivity_floor(tmp_path)
     points, faces = shell["doi_solid"]
     assert _enclosed(points, faces, centres[block & ~weak]).all()
     assert not _enclosed(points, faces, centres[block & weak]).any()
-    # The solid closes at the face of the last cell it wraps, the shell's within half a cell.
+    # The shell and the solid both close at the face of the last cell they wrap.
     run_points, _ = read_surface(shell["path"])
-    assert run_points[:, 0].max() <= WEST + 9 * CELL
-    assert points[:, 0].max() <= WEST + 9 * CELL + 1.0
+    assert WEST + 9 * CELL <= run_points[:, 0].max() <= WEST + 9 * CELL + 1.0
+    assert run_points[:, 0].max() == pytest.approx(points[:, 0].max())
     np.testing.assert_array_equal(above_sensitivity_floor(shell, model.cell_data), ~weak)
+
+
+def test_a_block_cut_by_the_ground_and_the_core_depth_closes_at_its_cells_faces(tmp_path):
+    """A column of cells above the level runs through the whole model, and the run keeps only
+    the five layers whose centres lie between the ground, 5 m below the model's top, and the core
+    depth, 130 m under it. The shell and its solid both close at the faces of the last cells kept:
+    the top faces 5 m above the ground and the base faces 125 m below the model's top. On the
+    model's own cells the shell closed half a cell inside both, at the last cells' centres. Its
+    depth to top is read as nil, the body reaching the ground."""
+
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
+
+    def ground(eastings, northings):
+        return np.full(np.shape(eastings), TOP - 5.0)
+
+    column = (3, 3, CELLS)
+    folder, centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_column(centres, column), 2 * LEVEL, LEVEL / 10),
+        metadata={"depth_core_m": 130.0},
+    )
+    (shell,) = model_shells(folder, tmp_path / "shells", ground, EPSG, levels_si=(LEVEL,))
+    doi_solids([shell], ground, magnetic=0.2)
+    shell_points, _ = read_surface(shell["path"])
+    solid_points, _ = shell["doi_solid"]
+    # A blank cell counts as far below the level, so the surface crosses within a centimetre or
+    # so of the face; the surface file stores single-precision coordinates.
+    for points in (shell_points, solid_points):
+        assert TOP <= points[:, 2].max() <= TOP + 1.0
+        assert TOP - 5 * CELL - 1.0 <= points[:, 2].min() <= TOP - 5 * CELL
+    np.testing.assert_allclose(shell_points.min(axis=0), solid_points.min(axis=0), atol=1.0)
+    np.testing.assert_allclose(shell_points.max(axis=0), solid_points.max(axis=0), atol=1.0)
+    (part,) = shell["parts"]
+    assert part["depth_to_top_m"] == 0.0
+    # Shell and solid hold the same ground, the 45 cells kept: the sides cross between a cell at
+    # twice the level and its neighbour at a tenth of it, 10/19 of a cell out from the outer
+    # centres, and the interpolation rounds the column's vertical edges.
+    assert shell["volume_m3"] == pytest.approx(_volume(*shell["doi_solid"]), rel=1e-3)
+    assert shell["volume_m3"] == pytest.approx(45 * CELL**3, rel=0.05)
+
+
+def test_a_lone_cell_ringed_by_blanked_cells_is_one_cell_in_its_shell_and_its_solid(tmp_path):
+    """One cell above the level whose 26 neighbours fall below the run's sensitivity floor is
+    drawn as one whole cell, by its shell and its solid alike. On the model's own cells its shell
+    was a speck at the cell's centre while its solid was the cube."""
+
+    import pyvista as pv
+
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_solids import doi_solids
+
+    folder, centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_block(centres, 1), 2 * LEVEL, LEVEL / 10),
+        metadata={"display_cutoff": {"min_sensitivity_percentile": 25.0}},
+    )
+    path = folder / f"{SCOPE}_Scalar_Susceptibility_Model_v01.vtu"
+    model = pv.read(path)
+    lone = _block(centres, 1)
+    ring = _block(centres, 3) & ~lone
+    model.cell_data["sensitivity"] = np.where(ring, 0.01, 1.0)
+    model.save(path)
+    (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
+    doi_solids([shell], _ground, magnetic=0.2)
+    shell_points, shell_faces = read_surface(shell["path"])
+    solid_points, solid_faces = shell["doi_solid"]
+    for points, faces in ((shell_points, shell_faces), (solid_points, solid_faces)):
+        assert _enclosed(points, faces, centres[lone]).all()
+        np.testing.assert_allclose(np.ptp(points, axis=0), CELL, atol=1.0)
+        assert _volume(points, faces) == pytest.approx(CELL**3, rel=0.05)
+    np.testing.assert_allclose(shell_points.min(axis=0), solid_points.min(axis=0), atol=1.0)
+    assert shell["volume_m3"] == pytest.approx(CELL**3, rel=0.05)
 
 
 def test_a_shell_recorded_before_its_level_model_is_contoured_on_the_smoothed_model(tmp_path):
@@ -224,28 +306,32 @@ def test_the_view_says_how_each_drawn_surface_was_contoured_and_smoothed(tmp_pat
 
     from mining_pipeline.products.licence_scene import model_shells
     from mining_pipeline.products.scene_compose import drawn_surface
-    from mining_pipeline.products.scene_solids import SOLID_REFINE, doi_solids
+    from mining_pipeline.products.scene_solids import doi_solids
 
     folder, _centres = _scope(
         tmp_path, lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10)
     )
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
-    earlier = {key: value for key, value in shell.items() if key != "level_model"}
+    earlier = {
+        key: value for key, value in shell.items() if key not in ("level_model", "contour_refine")
+    }
     unsmoothed = {"model_sigma_cells": 0.0, "taubin_iterations": 0, "taubin_pass_band": 0.0}
     smoothed = {
         "model_sigma_cells": 1.0,
-        "taubin_iterations": bodies.TAUBIN_ITERATIONS,
-        "taubin_pass_band": bodies.TAUBIN_PASS_BAND,
+        "taubin_iterations": isosurfaces.TAUBIN_ITERATIONS,
+        "taubin_pass_band": isosurfaces.TAUBIN_PASS_BAND,
     }
-    # A fixed level is of the model as inverted, its surface left as contoured; a shell
-    # recorded before its level's model was contoured on the model smoothed by the run's cells.
+    # A fixed level is of the model as inverted, its surface left as contoured, on samples twice
+    # as fine as the cells; a shell recorded before either record existed was contoured on the
+    # cells themselves, on the model smoothed by the run's cells.
     assert shell["smoothing_cells"] == 1.0
-    assert drawn_surface(shell) == {"refine": 1, **unsmoothed}
+    assert shell["contour_refine"] == isosurfaces.CONTOUR_REFINE == 2
+    assert drawn_surface(shell) == {"refine": isosurfaces.CONTOUR_REFINE, **unsmoothed}
     assert drawn_surface(earlier) == {"refine": 1, **smoothed}
     # Judged, each is drawn as its solid, contoured on samples between the cell centres.
     doi_solids([shell, earlier], _ground, magnetic=0.2)
-    assert drawn_surface(shell) == {"refine": SOLID_REFINE, **unsmoothed}
-    assert drawn_surface(earlier) == {"refine": SOLID_REFINE, **smoothed}
+    assert drawn_surface(shell) == {"refine": isosurfaces.CONTOUR_REFINE, **unsmoothed}
+    assert drawn_surface(earlier) == {"refine": isosurfaces.CONTOUR_REFINE, **smoothed}
 
 
 def test_a_shell_that_records_no_display_cell_is_contoured_on_its_models_cells(tmp_path):

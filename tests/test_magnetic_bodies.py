@@ -11,7 +11,7 @@ import pytest
 from affine import Affine
 
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
-from mining_pipeline.core.magnetics import anomalies, bodies
+from mining_pipeline.core.magnetics import anomalies, bodies, isosurfaces
 from mining_pipeline.core.terrain import scene_grid
 from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
@@ -94,9 +94,9 @@ def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
     assert grid.shape == (15, 30, 30) and cell == CELL
     assert np.isfinite(grid).all()
-    smoothed = bodies.smooth_grid(grid, 1.0)
+    smoothed = isosurfaces.smooth_grid(grid, 1.0)
     level = float(np.percentile(amplitude, 97))
-    surface = bodies.extract_isosurface(smoothed, origin, cell, level)
+    surface = isosurfaces.extract_isosurface(smoothed, origin, cell, level)
     assert surface is not None and surface.n_cells > 20 and surface.n_open_edges == 0
     points = np.asarray(surface.points)
     assert abs(points[:, 0].mean() - BODY_CENTRE[0]) < 2 * CELL
@@ -133,7 +133,7 @@ def test_the_regular_grid_stands_on_the_models_own_cells():
     np.testing.assert_allclose(origin, corner, atol=1e-6)
     assert spacing == cell and grid.shape == (12, 12, 12)
     np.testing.assert_array_equal(grid[index[:, 2], index[:, 1], index[:, 0]], values)
-    surface = bodies.extract_isosurface(grid, origin, spacing, 0.5, smooth=False)
+    surface = isosurfaces.extract_isosurface(grid, origin, spacing, 0.5, smooth=False)
     assert surface is not None
     points = np.asarray(surface.points)
     middle = corner + 6.0 * cell
@@ -162,7 +162,7 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     grid, origin, cell = bodies.build_regular_grid(
         centres, np.full_like(centres, CELL), values, cell=CELL
     )
-    surface = bodies.extract_isosurface(grid, origin, cell, 0.5)
+    surface = isosurfaces.extract_isosurface(grid, origin, cell, 0.5)
     assert surface is not None
     points = np.asarray(surface.points)
     # Symmetry fixes the centre independently of interpolation and surface triangulation.
@@ -173,7 +173,7 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
 
     # Contoured on a grid twice as fine, interpolated between the same cells, the sphere keeps
     # its centre and size and comes closer to round: more triangles, less spread of the radius.
-    fine_grid, fine_origin, fine_cell = bodies.refine_grid(grid, origin, cell, 2)
+    fine_grid, fine_origin, fine_cell = isosurfaces.refine_grid(grid, origin, cell, 2)
     assert fine_grid.shape == tuple(2 * n - 1 for n in grid.shape) and fine_cell == cell / 2
     # Every cell centre is a sample of the finer grid and keeps its value; the samples between
     # two centres are their mean.
@@ -182,7 +182,7 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     np.testing.assert_allclose(
         np.asarray(fine_origin) + fine_cell / 2, np.asarray(origin) + cell / 2
     )
-    refined = bodies.extract_isosurface(fine_grid, fine_origin, fine_cell, 0.5)
+    refined = isosurfaces.extract_isosurface(fine_grid, fine_origin, fine_cell, 0.5)
     assert refined is not None and refined.n_open_edges == 0
     fine = np.asarray(refined.points)
     np.testing.assert_allclose((fine.min(0) + fine.max(0)) / 2, centre, atol=0.25)
@@ -198,7 +198,7 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     # rather than a mean with the blanked one's.
     blanked = grid.copy()
     blanked[:, :, blanked.shape[2] // 2 :] = np.nan
-    half_grid, _, _ = bodies.refine_grid(blanked, origin, cell, 2)
+    half_grid, _, _ = isosurfaces.refine_grid(blanked, origin, cell, 2)
     edge = 2 * (blanked.shape[2] // 2)
     assert np.isnan(half_grid[:, :, edge:]).all() and np.isfinite(half_grid[:, :, :edge]).all()
     np.testing.assert_allclose(half_grid[:, :, : edge - 1], fine_grid[:, :, : edge - 1])
@@ -207,7 +207,7 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     # still has something to wrap.
     lone = np.zeros((5, 5, 5))
     lone[2, 2, 2] = 1.0
-    assert bodies.refine_grid(lone, (0.0, 0.0, 0.0), cell, 2)[0][4, 4, 4] == 1.0
+    assert isosurfaces.refine_grid(lone, (0.0, 0.0, 0.0), cell, 2)[0][4, 4, 4] == 1.0
 
 
 def test_a_blank_cell_lends_no_value_to_the_finer_samples_beside_it():
@@ -219,7 +219,7 @@ def test_a_blank_cell_lends_no_value_to_the_finer_samples_beside_it():
     rng = np.random.default_rng(7)
     grid = rng.uniform(0.0, 1.0, (6, 7, 8))
     grid[rng.uniform(size=grid.shape) < 0.35] = np.nan
-    fine = bodies.refine_grid(grid, (0.0, 0.0, 0.0), CELL, 2)[0]
+    fine = isosurfaces.refine_grid(grid, (0.0, 0.0, 0.0), CELL, 2)[0]
     padded = np.pad(grid, ((0, 1), (0, 1), (0, 1)), constant_values=np.nan)
     for index in np.ndindex(fine.shape):
         sources = padded[tuple(slice(i // 2, i // 2 + 1 + i % 2) for i in index)]
@@ -412,7 +412,7 @@ def test_tidy_surface_drops_degenerate_cells_instead_of_failing():
         [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 0.0]]
     )
     faces = np.array([[0, 1, 2], [1, 3, 2], [3, 4, 1]])  # the last face is a degenerate sliver
-    surface = bodies._tidy_surface(vertices, faces)
+    surface = isosurfaces._tidy_surface(vertices, faces)
     assert surface is not None and surface.is_all_triangles and surface.n_cells >= 2
 
 
@@ -577,8 +577,10 @@ def test_part_metrics_measure_each_blob_against_the_ground_above_it():
     )
     amplitude = amplitude + 0.08 * np.exp(-(second**2))
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
-    smoothed = bodies.smooth_grid(grid, 1.0)
-    surface = bodies.extract_isosurface(smoothed, origin, cell, float(np.percentile(amplitude, 98)))
+    smoothed = isosurfaces.smooth_grid(grid, 1.0)
+    surface = isosurfaces.extract_isosurface(
+        smoothed, origin, cell, float(np.percentile(amplitude, 98))
+    )
     parts = bodies.part_metrics(surface, _terrain)
 
     assert len(parts) == 2
@@ -745,9 +747,9 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
 
     centres, widths, amplitude = _voxel_model()
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
-    smoothed = bodies.smooth_grid(grid, 1.0)
+    smoothed = isosurfaces.smooth_grid(grid, 1.0)
     level = float(np.percentile(amplitude, 97))
-    surface = bodies.extract_isosurface(smoothed, origin, cell, level)
+    surface = isosurfaces.extract_isosurface(smoothed, origin, cell, level)
     assert surface is not None and surface.n_open_edges == 0
     closed_volume = float(abs(surface.volume))
 
@@ -770,6 +772,40 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
     intact = bodies.part_metrics(surface, _terrain, voxels=(smoothed, origin, cell, level))
     assert intact[0]["closed"] and intact[0]["volume_basis"] == "closed surface"
     assert intact[0]["volume_m3"] == closed_volume
+
+
+def test_an_open_part_on_finer_samples_counts_the_model_cells_it_wraps():
+    """A block of 3 by 3 by 3 cells ringed by blank cells, contoured on samples twice as fine,
+    closes at its cells' faces, so every vertex lies in a blank cell beyond them. Torn open, the
+    part still finds the region it wraps on the finer samples and counts the model's cells in
+    it: 27 cells, its closed surface about as much."""
+
+    import pyvista as pv
+
+    # Just above the level, in a model whose least value is well below it, the surface crosses
+    # the blank cells' first samples within a few centimetres of the faces. Small coordinates
+    # keep them there in the surface's single-precision points.
+    grid = np.full((7, 7, 7), np.nan)
+    grid[2:5, 2:5, 2:5] = 1.05
+    grid[0, 0, 0] = 0.0
+    origin = (1_000.0, 2_000.0, 1_000.0)
+    samples = isosurfaces.contour_samples(grid, origin, CELL, 2)
+    surface = isosurfaces.extract_isosurface(*samples, 1.0, smooth=False)
+    assert surface is not None and surface.n_open_edges == 0
+    points = np.asarray(surface.points)
+    low, high = np.asarray(origin) + 2 * CELL, np.asarray(origin) + 5 * CELL
+    assert (points.min(axis=0) < low).all() and (points.min(axis=0) > low - 0.5).all()
+    assert (points.max(axis=0) > high).all() and (points.max(axis=0) < high + 0.5).all()
+    assert abs(surface.volume) == pytest.approx(27 * CELL**3, rel=0.05)
+
+    faces = np.asarray(surface.faces).reshape(-1, 4)
+    torn = pv.PolyData(surface.points, faces[12:].ravel())
+    (part,) = bodies.part_metrics(torn, _terrain, voxels=(grid, origin, CELL, 1.0), refine=2)
+    assert not part["closed"] and part["volume_basis"] == bodies.OPEN_VOLUME_BASIS
+    assert part["volume_m3"] == 27 * CELL**3
+    # Looked up on the model's own cells, the vertices beyond the faces found no region.
+    (unfound,) = bodies.part_metrics(torn, _terrain, voxels=(grid, origin, CELL, 1.0))
+    assert np.isnan(unfound["volume_m3"])
 
 
 def test_body_volume_ignores_auxiliary_vertex_cells():
