@@ -197,6 +197,16 @@ class Drawing:
             return None
         return float(np.isfinite(values).all(axis=0)[inside].mean())
 
+    def share_above_zero(self, product: Product) -> float | None:
+        """The share of the licence where a one-band product is above zero: where a band depth
+        found its feature, while a value of zero says it found none."""
+
+        values, extent = self.read(product)
+        inside = self.inside(extent, values.shape[1:])
+        if not inside.any():
+            return None
+        return float((np.nan_to_num(values[0], nan=0.0) > 0)[inside].mean())
+
     def class_shares(self, product: Product) -> dict[int, float]:
         """Each class code of a class raster drawn inside the licence, with its share of the
         licence's cells."""
@@ -641,7 +651,7 @@ def _panel_title(d: Drawing, product: Product, *, band: bool = False) -> str:
     scene = d.run.scene(product.scene)
     if band:
         return product.name.replace("_", " ")
-    return f"{scene.date}  {scene.id}" if scene.acquired else scene.id
+    return f"{scene.date} ({scene.id})" if scene.acquired else scene.id
 
 
 def _panel_label(d: Drawing, product: Product) -> str:
@@ -962,10 +972,17 @@ def _panel_notes(d: Drawing, page: Page) -> list[str]:
                 f"{product.name} ({bands}): {scale.minimum:.3f} to {scale.maximum:.3f}; {held}."
             )
         elif page.kind == "classes" and product is not first:
+            found = d.share_above_zero(product)
             notes.append(
                 f"Beside it, {product.name}, the run's {product.quantity} of the same group. "
                 + _scale_words(d.scales[product.key])
                 + (f" It {held}." if held else "")
+                + (
+                    f" It is above zero, where the group's feature was found, over {found:.1%} "
+                    "of the licence."
+                    if found is not None
+                    else ""
+                )
             )
         elif held:
             notes.append(f"{_panel_label(d, product)}: {held}.")

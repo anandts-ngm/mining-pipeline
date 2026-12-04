@@ -906,8 +906,10 @@ def _coverage_sheet(c: _Context):
         style = color_ramps.quantity_style("reading_count", unit="readings per hectare")
         colour_scale = color_ramps.resolve_scale(style, density)
         map_sheets.draw_cells(right, color_ramps.colourize(density, colour_scale), extent, zorder=1)
+        # Low enough that its title clears the map's easting label above it, and its tick
+        # labels the notes below.
         map_sheets.ramp_bar(
-            figure, colour_scale, (0.56, 0.135, 0.36, 0.018),
+            figure, colour_scale, (0.56, 0.112, 0.36, 0.015),
             title="Readings per hectare (100 m cell), UAV and walking added", horizontal=True,
         )  # fmt: skip
         grid = layers.write_grid(
@@ -931,7 +933,7 @@ def _coverage_sheet(c: _Context):
         "its grid fills. Right: the readings of the run's 10 m reading-count grids summed in "
         "100 m cells."
     ]
-    map_sheets.wrapped(figure, notes, x=0.53, y=0.09, width=110, bottom=0.04, size=6.8)
+    map_sheets.wrapped(figure, notes, x=0.53, y=0.075, width=110, bottom=0.04, size=6.8)
     return figure
 
 
@@ -1058,7 +1060,7 @@ def _euler_sheet(c: _Context, detail: _Detail):
     )  # fmt: skip
     map_sheets.north_arrow(figure, x=0.695, y=0.5, height=0.06)
     notes = _euler_notes(detail, _inside(solutions, detail.geometry))
-    map_sheets.wrapped(figure, notes, x=0.67, y=0.43, width=70, bottom=0.27, size=6.8)
+    map_sheets.wrapped(figure, notes, x=0.67, y=0.44, width=70, bottom=0.29, size=6.8)
     _pick_table(figure, detail, picks, solutions)
     return figure
 
@@ -1093,7 +1095,14 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
             f"N={row['structural_index']:g} {row['depth_median_m']:.0f}"
         )
     rows: list[tuple[str, ...]] = [
-        ("Pick", "Rank", "Strength", "Residual nT", "AS nT/m", "Euler depth m")
+        (
+            "Pick",
+            "Rank",
+            "Strength",
+            "Residual nT",
+            "AS nT/m",
+            "Euler depth (m), median within 200 m",
+        )
     ]
     for row in picks.sort_values("rank").head(14).to_dict("records"):
         rows.append(
@@ -1106,12 +1115,11 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
                 ", ".join(depth.get(str(row.get("anomaly_id", "")), [])),
             )
         )
-    figure.text(
-        0.67, 0.255, "Anomaly picks in the frame (Euler median depth within 200 m)", fontsize=8,
-        fontweight="bold",
-    )  # fmt: skip
+    figure.text(0.67, 0.27, "Anomaly picks in the frame", fontsize=8, fontweight="bold")
+    # The depths column is as wide as three structural indices' depths ('N=1 64, N=2 107,
+    # N=3 120'); the narrow columns' headings wrap.
     map_sheets.table(
-        figure, rows, x=0.67, y=0.24, widths=(0.05, 0.03, 0.045, 0.055, 0.045, 0.1), size=6.2
+        figure, rows, x=0.67, y=0.255, widths=(0.04, 0.025, 0.042, 0.04, 0.038, 0.115), size=6.2
     )
 
 
@@ -1160,6 +1168,8 @@ def _pick_rows(c: _Context) -> list[tuple[str, ...]]:
 def _draw_picks(axes, picks) -> None:
     if not len(picks):
         return
+    (x0, x1), (y0, y1) = axes.get_xlim(), axes.get_ylim()
+    named = []
     for row in picks.to_dict("records"):
         point = row["geometry"]
         marker = "v" if str(row.get("polarity", "")) == "negative" else "^"
@@ -1167,7 +1177,11 @@ def _draw_picks(axes, picks) -> None:
             point.x, point.y, marker=marker, markersize=6, markerfacecolor="white",
             markeredgecolor="black", markeredgewidth=0.8, linestyle="none", zorder=6,
         )  # fmt: skip
-        _label(axes, point, str(row.get("anomaly_id", "")), size=5.8, dy=0.012)
+        if x0 <= point.x <= x1 and y0 <= point.y <= y1:
+            named.append((str(row.get("anomaly_id", "")), point.x, point.y))
+    if named:
+        names, xs, ys = zip(*named, strict=True)
+        map_sheets.place_labels(axes, names, xs, ys, size=5.8, marker_pt=3.5)
 
 
 def _pick_handles(picks) -> list:

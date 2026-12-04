@@ -1,0 +1,331 @@
+"""The words the package sheets print: kept on the page, apart from each other, whole, and in a
+form a reader can take as it stands."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.products import map_sheets
+
+
+def _sheet():
+    return map_sheets.new_sheet()
+
+
+def _texts(figure) -> list:
+    from matplotlib.text import Text
+
+    return [item for item in figure.findobj(Text) if item.get_text().strip()]
+
+
+def test_the_names_of_crowded_points_stand_apart_inside_their_map():
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.25, 0.3))
+    axes.set_xlim(0, 4000)
+    axes.set_ylim(0, 4000)
+    axes.set_aspect("equal")
+    # Twenty holes within 300 m on a 4 km panel, as the drilled cluster of a licence plan.
+    rng = np.random.default_rng(3)
+    xs, ys = 2600 + rng.uniform(0, 300, 20), 2000 + rng.uniform(0, 300, 20)
+    names = [f"DTDH26{index:02d}" for index in range(20)]
+    map_sheets.place_labels(axes, names, xs, ys, size=5)
+    from matplotlib.text import Text
+
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    # The names' own extents: an annotation's would take in its leader line.
+    boxes = [Text.get_window_extent(text, renderer) for text in axes.texts]
+    assert sorted(text.get_text() for text in axes.texts) == sorted(names)
+    inside = axes.get_window_extent(renderer)
+    assert all(inside.contains(box.x0, box.y0) and inside.contains(box.x1, box.y1) for box in boxes)
+    assert not [pair for pair in itertools.combinations(boxes, 2) if pair[0].overlaps(pair[1])]
+
+
+def test_a_name_in_the_corner_is_set_clear_of_the_scale_bar_drawn_over_the_map():
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    # A square panel over a square frame, so the frame is the panel's extent as drawn.
+    height = 0.4
+    axes = figure.add_axes(
+        (0.1, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    )
+    frame = (683000.0, 686000.0, 5450800.0, 5453800.0)
+    axes.set_xlim(*frame[:2])
+    axes.set_ylim(*frame[2:])
+    map_sheets.scale_bar(axes, frame)
+    renderer = figure.canvas.get_renderer()
+    furniture = [
+        child.get_window_extent(renderer)
+        for child in axes.get_children()
+        if child.get_zorder() >= map_sheets.FURNITURE_ZORDER
+    ]
+    # A pick under the scale bar's box, as AN-014 lies under the credit on Nergui Undur's
+    # Euler sheet.
+    point = (683300.0, 5450930.0)
+    assert any(found.contains(*axes.transData.transform(point)) for found in furniture)
+    map_sheets.place_labels(axes, ["AN-014"], [point[0]], [point[1]], size=5.8)
+    figure.canvas.draw()
+    (name,) = [text for text in axes.texts if text.get_text() == "AN-014"]
+    box = Text.get_window_extent(name, renderer)
+    assert not [found for found in furniture if box.overlaps(found)]
+
+
+def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_and_ticks():
+    from matplotlib.patches import Patch
+
+    figure = _sheet()
+    grid = figure.add_gridspec(1, 3, left=0.07, right=0.97, top=0.76, bottom=0.2)
+    panels = [figure.add_subplot(grid[0, index]) for index in range(3)]
+    for axes in panels:
+        axes.set_xlabel("chargeability (mV/V)")
+    # Thirty lithologies of a logged hole, two of them alike in their first forty letters.
+    names = [f"Fresh granodiorite, jointed with local broken zones, unit {i}" for i in range(30)]
+    map_sheets.footer(figure, "21 runs, listed on the summary | generated 2026-12-04")
+    map_sheets.key_under(figure, [Patch(label=name) for name in names], grid, x=0.07)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    to_figure = figure.transFigure.inverted()
+    legend = figure.legends[0]
+    shown = [text.get_text().replace("\n", " ") for text in legend.get_texts()]
+    key = legend.get_window_extent(renderer).transformed(to_figure)
+    assert shown == names
+    assert key.y0 >= map_sheets.KEY_FLOOR - 1e-3
+    assert key.x1 <= map_sheets.RIGHT_MARGIN + 1e-3
+    assert all(axes.get_tightbbox(renderer).transformed(to_figure).y0 > key.y1 for axes in panels)
+
+
+def test_a_logarithmic_bar_labels_only_the_steps_its_length_has_room_for():
+    figure = _sheet()
+    short = map_sheets.ramp_bar(
+        figure, _scale(5.0, 20000.0), (0.1, 0.5, 0.12, 0.012), title="", size=6, horizontal=True
+    )
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    labels = [label for label in short.get_xticklabels() if label.get_text()]
+    boxes = sorted((label.get_window_extent(renderer) for label in labels), key=lambda b: b.x0)
+    assert len(labels) >= 2
+    assert all(left.x1 <= right.x0 for left, right in itertools.pairwise(boxes))
+
+
+def test_a_linear_bar_prints_its_values_with_no_multiplier_set_apart():
+    figure = _sheet()
+    bar = map_sheets.ramp_bar(
+        figure, _scale(0.0, 1e-6, normalization="linear"), (0.1, 0.5, 0.3, 0.012), title="",
+        size=6, horizontal=True,
+    )  # fmt: skip
+    figure.canvas.draw()
+    assert bar.xaxis.get_offset_text().get_text() == ""
+    assert any("e−07" in label.get_text() for label in bar.get_xticklabels())
+
+
+def _scale(low: float, high: float, *, normalization: Literal["linear", "log"] = "log"):
+    from mining_pipeline.products import color_ramps
+
+    style = color_ramps.QuantityStyle("value", "geochemistry", normalization, unit="ppm")
+    return color_ramps.ColorScale(style, low, high, low, high, "test", 2, 0)
+
+
+def test_notes_too_long_for_their_column_are_set_smaller_never_cut_short():
+    figure = _sheet()
+    notes = [
+        f"Note {index}: " + "a caveat that must stay whole on the sheet " * 3 for index in range(9)
+    ]
+    left = map_sheets.wrapped(figure, notes, x=0.1, y=0.6, width=60, bottom=0.3, size=7.5)
+    drawn = " ".join(text.get_text() for text in _texts(figure))
+    assert left == []
+    assert "..." not in drawn
+    assert all(f"Note {index}:" in drawn for index in range(9))
+    assert min(text.get_fontsize() for text in _texts(figure)) >= map_sheets.SMALLEST_NOTE_SIZE
+
+
+def test_notes_that_no_size_can_hold_are_named_and_returned_not_dropped():
+    figure = _sheet()
+    notes = [f"Note {index}: " + "words " * 80 for index in range(12)]
+    left = map_sheets.wrapped(figure, notes, x=0.1, y=0.4, width=50, bottom=0.3, size=7.5)
+    drawn = [text.get_text() for text in _texts(figure)]
+    assert left
+    assert drawn[-1] == f"{len(left)} further notes did not fit here."
+    assert all("..." not in line for line in drawn)
+
+
+def test_a_web_address_breaks_after_a_slash_never_inside_a_word():
+    address = (
+        "https://asterweb.jpl.nasa.gov/content/03_data/04_Documents/ASTER%20QA%20Plan%20v2.0.pdf"
+    )
+    lines = map_sheets.wrap_note(
+        f"Quality screening applied as the QA plan sets out; {address}.", 40
+    )
+    first = next(index for index, line in enumerate(lines) if "https://" in line)
+    assert all(len(line) <= 40 for line in lines)
+    assert address in "".join(lines[first:])
+    assert all(line.endswith("/") for line in lines[first:-1])
+
+
+def test_a_table_heading_too_wide_for_its_column_wraps_rather_than_being_cut():
+    figure = _sheet()
+    rows = [("Logged hole", "Named as logged"), ("DTDH2601", "80%")]
+    map_sheets.table(figure, rows, x=0.04, y=0.6, widths=(0.08, 0.045), size=6.4)
+    printed = [text.get_text() for text in _texts(figure)]
+    assert "..." not in " ".join(printed)
+    assert any(text.replace("\n", " ") == "Named as logged" for text in printed)
+
+
+def test_a_small_panel_carries_its_coordinates_and_a_scale_bar():
+    figure = _sheet()
+    frame = (670000.0, 688000.0, 5443000.0, 5461000.0)
+    axes = map_sheets.base_map(
+        figure, (0.1, 0.1, 0.2, 0.3), frame, epsg=32649, labels=False, furniture="panel"
+    )
+    figure.canvas.draw()
+    eastings = [label.get_text() for label in axes.get_xticklabels() if label.get_text()]
+    assert 2 <= len(eastings) <= 5
+    assert all(text.endswith(" E") for text in eastings)
+    assert axes.get_xlabel() == ""
+    assert any(text.get_text().endswith("km") for text in axes.texts)
+
+
+def test_a_line_whose_id_names_it_a_line_is_not_called_line_twice():
+    from mining_pipeline.products.ip_package_outputs import line_title
+
+    assert line_title("Line-1") == "Line-1"
+    assert line_title("BT-1B-03") == "Line BT-1B-03"
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("11/8/2026 9:16:53 PM", "2026-11-08 21:16"),
+        ("11/20/2026 8:19:56 PM", "2026-11-20 20:19"),
+        ("9/30/2026  12:52:25 PM", "2026-09-30 12:52"),
+        ("2025-08-18T10:53:16", "2025-08-18 10:53"),
+        ("today", ""),
+        ("", ""),
+    ],
+)
+def test_a_receiver_file_s_own_time_reads_as_one_unambiguous_date(written, read):
+    from mining_pipeline.core.ip.survey import file_time
+
+    assert file_time(written) == read
+
+
+def test_the_threshold_note_names_only_the_marks_drawn_for_it():
+    from mining_pipeline.products.ip_package import ThresholdMarks, threshold_words
+
+    what = "the run's chargeable threshold"
+    drawn = threshold_words(8.0, ThresholdMarks(contour=True, mark=True), what)
+    above = threshold_words(8.0, ThresholdMarks(above=True), what)
+    assert drawn.startswith("dashed contour and dashed mark on the colour bar: 8.0 mV/V")
+    assert "dashed" not in above
+    assert "lies above every value drawn" in above
+
+
+def test_hole_pages_follow_the_holes_in_area_and_number_order():
+    from mining_pipeline.core.datasets.values import natural_key
+
+    register = ["ZHDH2601", "DTDH2602", "DTDH2603", "DTDH2601", "DH-3694-10", "DH-3694-9"]
+    assert sorted(register, key=natural_key) == [
+        "DH-3694-9", "DH-3694-10", "DTDH2601", "DTDH2602", "DTDH2603", "ZHDH2601",
+    ]  # fmt: skip
+
+
+def test_core_pxrf_is_drawn_down_the_hole_with_a_break_where_nothing_was_measured():
+    from mining_pipeline.products.model_check_sheets import composite_steps
+
+    rows = pd.DataFrame(
+        {"from_m": [30.0, 32.0, 84.0], "to_m": [32.0, 34.0, 86.0], "value_ppm": [900, 1100, 6000]}
+    )
+    values, depths = composite_steps(rows)
+    gap = int(np.flatnonzero(np.isnan(values))[0])
+    assert list(depths[:gap]) == [30.0, 32.0, 32.0, 34.0]
+    assert list(values[gap + 1 :]) == [6000.0, 6000.0]
+
+
+def test_crossing_marks_shrink_as_their_number_grows():
+    from mining_pipeline.products.geology_sheets import crossing_marker_size
+
+    assert crossing_marker_size(200) == 1.6
+    assert crossing_marker_size(12648) < 0.6
+    assert crossing_marker_size(10**7) == 0.5
+
+
+def test_a_source_outside_the_archive_names_no_folder_of_the_machine_that_drew_it():
+    from mining_pipeline.products.package_outputs import _shown
+
+    for path in (
+        "C:/MINING_PIPELINE_WORK/nergui_undur/specs/nu_deposit_maps.json",
+        "C:/MINING_PIPELINE_REMOTE/mining-pipeline/config/drilling/bt1.json",
+    ):
+        shown = _shown(path)
+        assert "MINING_PIPELINE" not in shown
+        assert ":" not in shown
+    assert _shown("C:/MINING_PIPELINE_REMOTE/mining-pipeline/config/drilling/bt1.json") == (
+        "mining-pipeline/config/drilling/bt1.json"
+    )
+
+
+def test_a_fitted_heading_stays_on_the_page_the_pdf_draws(tmp_path):
+    import pypdfium2 as pdfium
+
+    from mining_pipeline.products.package_pages import table_pages
+
+    title = (
+        "Nudengiin Khar - Nogoon Tolgoi: deposit bodies the deposit-body trenches test (run "
+        "nkh-drill-nogoon-tolgoi-tradeoff2-20261204-r1)"
+    )
+    figure = table_pages(title, [("A", 1, "a")], [{"a": "x"}], size=6.0)[0]
+    figure.savefig(tmp_path / "page.pdf")
+    page = pdfium.PdfDocument(tmp_path / "page.pdf")[0]
+    text = page.get_textpage()
+    width, _height = page.get_size()
+    assert max(text.get_charbox(index)[2] for index in range(text.count_chars())) < width
+
+
+def test_a_threshold_the_run_did_not_record_is_said_to_be_missing_not_printed_as_nan():
+    from mining_pipeline.products.ip_package import ThresholdMarks, threshold_words
+
+    words = threshold_words(math.nan, ThresholdMarks(), "the run's chargeable threshold")
+    assert "nan" not in words
+    assert "not recorded" in words
+
+
+def test_a_value_of_information_of_nothing_says_why_beside_its_zero():
+    from mining_pipeline.products.hole_value import (
+        NO_CHOICE_CHANGED,
+        information_usd,
+        rig_time_words,
+    )
+
+    assert information_usd(0.0) == f"USD 0 ({NO_CHOICE_CHANGED})"
+    assert information_usd(22632.0) == "USD 22,632"
+    assert information_usd(1.0e4, millions=True) == f"USD 0.0 M ({NO_CHOICE_CHANGED})"
+    assert information_usd(None) == "not valued"
+    timed = {"days": 4.0, "days_low": 2.8, "days_high": 4.9, "shifts": 8.1,
+             "move_days": 0.0, "move_days_low": 0.0, "move_days_high": 0.0,
+             "beyond_measured_depth": False}  # fmt: skip
+    words = rig_time_words({"C1300": timed})
+    assert "0.0 (0.0-0.0)" not in words.split("drilling")[1]
+    assert "moving within the shift the move began in" in words
+
+
+def test_a_target_worth_nothing_in_most_outcomes_says_so_rather_than_a_range_of_zeros():
+    from mining_pipeline.products.drill_package_outputs import value_words
+
+    words = value_words(
+        {
+            "target_tested": "IP3D-01",
+            "target_value_mean_usd": 3.7e6,
+            "target_value_p10_usd": 0.0,
+            "target_value_p90_usd": 0.0,
+            "value_of_information_usd": 1.2e5,
+            "hole_cost_usd": 2.0e4,
+        }
+    )
+    assert "0.0-0.0" not in words
+    assert "P10 and P90 both USD 0.0 M" in words

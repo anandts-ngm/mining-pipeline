@@ -66,22 +66,28 @@ PROJECT_MARGIN = 0.5
 @dataclass(frozen=True)
 class NaturalColourScene:
     """The Sentinel-2 natural-colour layer of a satellite run chosen to be drawn: its scene id, its
-    file, every scene's usable share and the basis of the choice."""
+    file, every scene's usable share, the basis of the choice and the date it was acquired
+    (ISO 8601), ``None`` where neither the run nor the scene id records one."""
 
     scene: str
     path: Path
     file: str
     usable_share: dict[str, float | None]
     basis: str
+    acquired: str | None = None
 
     @property
     def date(self) -> str:
-        return scene_date(self.scene)
+        """The acquisition date to print, or words saying it is not recorded: never the scene id
+        in its place."""
+
+        return self.acquired or "date not recorded"
 
     def selection(self) -> dict[str, Any]:
         return {
             "scene": self.scene,
             "file": self.file,
+            "acquired": self.acquired,
             "usable_share": dict(self.usable_share),
             "basis": self.basis,
         }
@@ -140,14 +146,52 @@ def natural_colour_scene(run: Path, within=None) -> NaturalColourScene | None:
         basis="the scene whose usable-pixel mask (bare ground: cloud, shadow, snow, water and green "
         "vegetation screened out) is clearest "
         + ("over the licence" if within is not None else "over the scene"),
+        acquired=_declared_dates(run).get(scene) or scene_date(scene),
     )
 
 
-def scene_date(scene: str) -> str:
-    """The acquisition date in a Sentinel-2 scene id (``S2_L2A_20261004T043231_T46TGR``)."""
+def _declared_dates(run: Path) -> dict[str, str]:
+    """The acquisition date (ISO 8601) the run's specification declares for each scene, by
+    scene id; a scene the run took from a provider's search carries its acquisition time
+    there."""
 
-    found = re.search(r"_(\d{4})(\d{2})(\d{2})T\d{6}", scene)
-    return "-".join(found.groups()) if found else scene
+    from mining_pipeline.core.remote_sensing.processing import MANIFEST
+
+    manifest = Path(run) / MANIFEST
+    if not manifest.is_file():
+        return {}
+    specification = json.loads(manifest.read_text(encoding="utf-8")).get("specification") or {}
+    out = {}
+    for item in specification.get("scenes") or []:
+        found = _iso_date(str(item.get("acquisition_time") or "")[:10].replace("-", ""))
+        if item.get("id") and found:
+            out[str(item["id"])] = found
+    return out
+
+
+def scene_date(scene: str) -> str | None:
+    """The acquisition date (ISO 8601, ``2025-10-11``) a satellite scene id carries: the first
+    valid calendar date written as eight digits, with or without its time of day, as in
+    ``S2_L2A_20261004T043231_T46TGR``, ``S2_L2A_20251011`` or the provider's
+    ``S2B_MSIL2A_20250819T040551_N0511_R047_T47TPN_20250819T075113`` (sensing time first,
+    processing time last). ``None`` where it carries none, so no id is ever printed as a date."""
+
+    for found in re.finditer(r"(?<!\d)(\d{8})(?:T\d{6})?(?!\d)", scene):
+        date = _iso_date(found.group(1))
+        if date is not None:
+            return date
+    return None
+
+
+def _iso_date(digits: str) -> str | None:
+    from datetime import date
+
+    if len(digits) != 8 or not digits.isdigit():
+        return None
+    try:
+        return date(int(digits[:4]), int(digits[4:6]), int(digits[6:])).isoformat()
+    except ValueError:
+        return None
 
 
 def srgb(linear: np.ndarray) -> np.ndarray:
@@ -224,14 +268,20 @@ class Background:
         return f"Sentinel-2 natural colour, {self.scene.date}"
 
     @property
-    def credit(self) -> str:
-        """What a map drawn on the background prints in its corner: the image and the
-        attribution the Copernicus data licence asks of modified Sentinel data."""
+    def attribution(self) -> str:
+        """The attribution the Copernicus data licence asks of modified Sentinel data, with the
+        year the scene was acquired; without a year where its date is not recorded, rather than
+        a year guessed or cut from the scene id."""
 
-        return (
-            f"Background: {self.title}\n"
-            f"Contains modified Copernicus Sentinel data {self.scene.date[:4]}"
-        )
+        year = f" {self.scene.acquired[:4]}" if self.scene.acquired else ""
+        return f"Contains modified Copernicus Sentinel data{year}"
+
+    @property
+    def credit(self) -> str:
+        """What a map drawn on the background prints in its corner: the image and its
+        attribution."""
+
+        return f"Background: {self.title}\n{self.attribution}"
 
     @property
     def statement(self) -> str:
@@ -245,14 +295,14 @@ class Background:
         )
         return (
             f"Background: the Sentinel-2 L2A natural colour (bands B4, B3 and B2) of "
-            f"{self.scene.date}, scene {self.scene.scene} of run {self.run_id}, "
+            f"{self.scene.acquired or 'an unrecorded date'}, scene {self.scene.scene} of run "
+            f"{self.run_id}, "
             f"{self.scene.basis}: reflectance 0 to {NATURAL_COLOUR_MAXIMUM:g} with one sRGB gamma"
             f"{shaded}, its saturation cut to {BACKGROUND_SATURATION:.0%} and drawn at "
             f"{BACKGROUND_OPACITY:.0%} opacity over the hillshade, so it shows the ground without "
             "competing with the data's colours (the saturation and opacity are judgement). It is "
             "context, not evidence: a picture, resampled and drawn bilinearly as the hillshade "
-            "beneath it is, while every data layer is drawn cell for cell. Contains modified "
-            f"Copernicus Sentinel data {self.scene.date[:4]}."
+            f"beneath it is, while every data layer is drawn cell for cell. {self.attribution}."
         )
 
     def record(self) -> dict[str, Any]:
@@ -388,7 +438,7 @@ class Background:
                     reflectance_maximum=f"{NATURAL_COLOUR_MAXIMUM:g}",
                     saturation=f"{BACKGROUND_SATURATION:g}", opacity=f"{BACKGROUND_OPACITY:g}",
                     shaded_by="" if self.terrain is None else self.terrain.name,
-                    attribution=f"Contains modified Copernicus Sentinel data {self.scene.date[:4]}",
+                    attribution=self.attribution,
                 )  # fmt: skip
             write_cog(staging, path, compress="DEFLATE", overview_resampling="AVERAGE")
         finally:

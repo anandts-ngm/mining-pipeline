@@ -37,6 +37,7 @@ from mining_pipeline.core.ip.contracts import (
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
 )
+from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -62,6 +63,7 @@ __all__ = [
     "fit_record",
     "fit_short",
     "fit_words",
+    "line_title",
     "methods",
     "reading_words",
     "reason_count",
@@ -69,6 +71,14 @@ __all__ = [
     "set_aside_words",
     "write_outputs",
 ]
+
+
+def line_title(line_id: str) -> str:
+    """A line as a title names it: 'Line BT-1B-03', but a line whose id already says so as it
+    is ('Line-1'), not 'Line Line-1'."""
+
+    return line_id if line_id.casefold().startswith("line") else f"Line {line_id}"
+
 
 #: The two IP packages, by the ``package`` their index names: the 2.5-D sections of the lines,
 #: and the joint 3-D models of some of them, which the licence project files beside each other.
@@ -792,7 +802,7 @@ def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
                 "array": meta.get("array"), "max_separation_m": meta.get("max_separation_m"),
                 "electrode_from_m": line.electrode_from, "electrode_to_m": line.electrode_to,
                 "instrument": line.support.get("instrument") or "",
-                "recorded": line.support.get("acquired_local") or "",
+                "receiver_file_dated": file_time(line.support.get("acquired_local") or ""),
                 "readings_recorded": qc.get("input_readings"), "readings_dc_fit": qc.get("dc_used"),
                 "readings_ip_fit": qc.get("ip_used"),
                 "readings_downweighted": (qc.get("readings_by_reason") or {}).get(DOWNWEIGHTED, 0),

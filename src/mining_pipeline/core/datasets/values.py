@@ -48,3 +48,12 @@ def optional_finite(value) -> float | None:
 
     number = as_float(value)
     return number if math.isfinite(number) else None
+
+
+def natural_key(text: str) -> tuple:
+    """An id's sort key with its numbers compared as numbers, so DH-9 comes before DH-10 and
+    DTDH2601 before DTDH2603, whatever order a register lists them in."""
+
+    return tuple(
+        int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", text)
+    )

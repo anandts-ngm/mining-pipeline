@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.datasets.values import finite_float, natural_key
 from mining_pipeline.products import (
     color_ramps,
     drill_database_layers,
@@ -224,9 +224,13 @@ def write_package(
         areas=list(areas),
         terrain=terrain,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
+        # Each hole's pages follow the holes in area and number order, not the register's.
         collars={
             str(row["hole_id"]): {str(k): v for k, v in row.items()}
-            for row in run.table("Collars").to_dict("records")
+            for row in sorted(
+                run.table("Collars").to_dict("records"),
+                key=lambda row: natural_key(str(row["hole_id"])),
+            )
         },
         composites=composites,
         element_ranges=element_ranges(composites, spec.elements),
@@ -698,11 +702,9 @@ def _strip_sheet(c: _Context, hole: str):
     columns = _strip_columns(c, hole)
     elements = [kind.split(":", 1)[1] for kind, _ in columns if kind.startswith("element:")]
     names = lithology_names(geology)
-    entries = len(names) + (len(c.class_colours) if len(classified) else 0)
-    bottom = 0.15 + 0.0155 * math.ceil(entries / 4)
     grid = figure.add_gridspec(
         1, len(columns), width_ratios=[w for _, w in columns], left=0.07, right=0.92,
-        top=0.79, bottom=bottom, wspace=0.08,
+        top=0.79, bottom=0.17, wspace=0.08,
     )  # fmt: skip
     first = None
     legend: list[Any] = []
@@ -733,8 +735,8 @@ def _strip_sheet(c: _Context, hole: str):
         Patch(fc=colour, label=name) for name, colour in c.class_colours.items() if len(classified)
     ]
     if legend:
-        figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, bottom - 0.045),
-                      ncol=4, fontsize=6, frameon=False)  # fmt: skip
+        # The key ends above the notes, which start at 0.095.
+        map_sheets.key_under(figure, legend, grid, x=0.07, floor=0.105)
     notes = []
     if elements:
         notes.append(
@@ -879,8 +881,7 @@ def _logged_sheet(c: _Context, hole: str):
             levels.intensity.astype(int).tolist(), levels.level.astype(str).tolist(), strict=True
         )
     ]
-    figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=4,
-                  fontsize=6, frameon=False)  # fmt: skip
+    map_sheets.key_under(figure, legend, grid, x=0.07)
     return figure
 
 

@@ -278,8 +278,11 @@ def _density_sheet(d: Drawing):
     handles = _draw_lines(axes, d.lines[d.lines["source"].isin(sources)], frame)
     crossings = _in_frame(frame, a.intersections)
     if len(crossings):
-        axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=1.6, mfc="white", mec="black",
-                  mew=0.3, ls="", zorder=7)  # fmt: skip
+        # Thousands of crossings drawn at one size covered the density they make and the area
+        # names; the marks shrink with their number and lie under the names.
+        size = crossing_marker_size(len(crossings))
+        axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=size, mfc="white",
+                  mec="black", mew=0.3 * size / 1.6, ls="", zorder=3.5)  # fmt: skip
         handles.append(Line2D([], [], marker="o", ls="", ms=3, mfc="white", mec="black",
                               label=f"crossing ({len(a.intersections)})"))  # fmt: skip
     bends = _in_frame(frame, a.bends)
@@ -291,6 +294,7 @@ def _density_sheet(d: Drawing):
         if len(part):
             handles.append(Line2D([], [], color=colour, lw=3.2, alpha=0.75,
                                   label=f"fault bend opening under {sense} slip ({len(part)})"))  # fmt: skip
+    map_sheets.north_arrow(figure, x=0.655, y=0.80)
     map_sheets.ramp_bar(figure, scale, (0.68, 0.62, 0.22, 0.025), horizontal=True,
                         title=f"Crossings per km² within {density['radius_m']:g} m")  # fmt: skip
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.56), fontsize=6.4,
@@ -309,6 +313,14 @@ def _density_sheet(d: Drawing):
     ]
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
+
+
+def crossing_marker_size(count: int) -> float:
+    """The size, in points, of the mark of each of ``count`` crossings on a map: 1.6 up to 1,500
+    of them, smaller in proportion to the square root of their number beyond, so their marks
+    cover about as much of the map however many there are, and never below 0.5."""
+
+    return float(np.clip(1.6 * math.sqrt(1500 / max(count, 1)), 0.5, 1.6))
 
 
 def density_scale(array) -> color_ramps.ColorScale:

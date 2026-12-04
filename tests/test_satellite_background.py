@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -75,6 +76,46 @@ def test_a_package_draws_the_clearest_scene_of_the_run_it_names(tmp_path):
     (tmp_path / "other").mkdir()
     with pytest.raises(ValueError, match="not a remote-sensing.process run"):
         satellite_background.read_background(tmp_path / "other")
+
+
+@pytest.mark.parametrize(
+    ("scene", "date"),
+    [
+        ("S2_L2A_20261004T043231_T46TGR", "2026-10-04"),
+        # Nergui Undur's scenes are named by their date alone, with no time of day.
+        ("S2_L2A_20251011", "2025-10-11"),
+        ("S2B_MSIL2A_20250819T040551_N0511_R047_T47TPN_20250819T075113", "2025-08-19"),
+        ("S2_L2A_20251311_T49TCM", None),
+        ("S2_L2A", None),
+        ("EMIT_L2B_MIN_001", None),
+    ],
+)
+def test_a_scene_id_gives_its_date_only_where_it_holds_one(scene, date):
+    assert satellite_background.scene_date(scene) == date
+
+
+def test_the_attribution_year_is_the_scene_s_and_never_part_of_its_id(tmp_path):
+    background = _background(tmp_path)
+    undated = replace(background, scene=replace(background.scene, scene="S2_L2A", acquired=None))
+    dated = replace(background, scene=replace(background.scene, scene="S2_L2A_20251011",
+                                               acquired="2025-10-11"))  # fmt: skip
+    assert dated.credit.splitlines() == [
+        "Background: Sentinel-2 natural colour, 2025-10-11",
+        "Contains modified Copernicus Sentinel data 2025",
+    ]
+    assert undated.attribution == "Contains modified Copernicus Sentinel data"
+    assert "S2_L" not in undated.credit and "S2_L" not in undated.title
+    assert "an unrecorded date" in undated.statement
+
+
+def test_a_scene_takes_the_date_its_run_declares_before_its_id(tmp_path):
+    run = satellite_run(tmp_path / "satellite-r1", west=WEST, north=NORTH)
+    manifest = run / "Satellite_Evidence.json"
+    record = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
+    record["specification"] = {"scenes": [{"id": CLEAR, "acquisition_time": "2025-10-12T00:10Z"}]}
+    manifest.write_text(json.dumps(record), encoding="utf-8")
+    scene = satellite_background.natural_colour_scene(run, within=LICENCE)
+    assert scene is not None and scene.acquired == "2025-10-12"
 
 
 def test_the_background_keeps_half_its_saturation_and_is_shaded_as_the_view_shades_it(tmp_path):

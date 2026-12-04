@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.geology.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.interpretation.target_geometry import DEPTH_TO_TOP_MEANING
 from mining_pipeline.core.interpretation.target_table import is_ip3d_target
@@ -32,6 +33,7 @@ from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
 from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
 from mining_pipeline.products import color_ramps, data_marks, map_sheets, pdf_map
+from mining_pipeline.products.ip_package_outputs import line_title
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
@@ -1627,13 +1629,19 @@ def _ip_model_page(
         )
     zones = line.zones if line.zones is not None else None
     support = electrical_model_support(meta)
+    cutoff = optional_finite(meta.get("chargeable_zones", {}).get("threshold_mv_v"))
     notes = [
-        f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); true scale, no "
+        f"{line_title(line.line_id)}: chainage along the line (m) and elevation (m RL); true scale, no "
         f"vertical exaggeration. Resistivity inverted first, then chargeability with resistivity fixed. "
         f"Smooth L2 model regularization; {meta.get('settings', {}).get('data_loss', 'l2').upper()} data loss.",
         f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g}. "
         "DC and IP DOI are separate. Yellow dashed: chargeable zone depth envelopes, cells above "
-        f"{meta.get('chargeable_zones', {}).get('threshold_mv_v', float('nan')):.1f} mV/V; support is unknown when IP DOI is unavailable"
+        + (
+            f"{cutoff:.1f} mV/V"
+            if cutoff is not None
+            else "the run's chargeable threshold (not recorded)"
+        )
+        + "; support is unknown when IP DOI is unavailable"
         + (f" ({len(zones)} zone(s))." if zones is not None and len(zones) else " (none)."),
         "Black: modeled surface reconstructed from saved cell elevation + depth. "
         "Grey squares: survey station elevations, not the modeled electrode positions. "

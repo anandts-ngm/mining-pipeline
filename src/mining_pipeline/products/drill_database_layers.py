@@ -106,7 +106,8 @@ def lithology_colours(names: Sequence[str]) -> dict[str, str]:
 # ---- columns --------------------------------------------------------------------------------
 def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
     """A hole's logged intervals in their lithology's colour, each named where it is long
-    enough; returns the legend's patches."""
+    enough; returns the legend's patches, each with the lithology's whole name, for a key that
+    wraps them (:func:`map_sheets.key_under`): two names cut alike would read as one."""
 
     from matplotlib.patches import Patch
 
@@ -123,8 +124,7 @@ def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: floa
     axes.set_xlim(0, 1)
     axes.set_xticks([])
     axes.set_title("Logged lithology", fontsize=7)
-    return [Patch(fc=colour, ec="black", lw=0.25, label=map_sheets.shortened(name, 40))
-            for name, colour in colours.items()]  # fmt: skip
+    return [Patch(fc=colour, ec="black", lw=0.25, label=name) for name, colour in colours.items()]
 
 
 def rock_class_column(axes, classified: pd.DataFrame, colours: dict[str, str]) -> None:

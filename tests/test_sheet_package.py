@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pytest
 from pypdf import PdfReader
 
@@ -181,6 +182,9 @@ def test_a_failed_save_keeps_the_sheet_that_was_there(tmp_path):
     sheet.write_bytes(b"the earlier sheet")
 
     class Broken:
+        def findobj(self, *args, **kwargs):
+            return []
+
         def savefig(self, *args, **kwargs):
             raise OSError("disk full")
 
@@ -196,6 +200,56 @@ def test_a_missing_value_reads_as_a_dash_on_every_sheet():
     assert map_sheets.format_value(float("nan")) == "-"
     assert magnetics_package._number(float("nan"), 1) == "-"
     assert magnetics_package._number(12.34, 1) == "12.3"
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "BT1TR-DB03 (also drilled by nan)",
+        "mean nan m",
+        "ratio inf",
+        "None",
+        "costs {'per_m_usd': None}, costs basis",
+        "attitude types ['vein', 'fault']",
+        "run r1 (C:\\MINING_PIPELINE_WORK\\nudengiin_khar\\runs\\r1)",
+        "D:/data/run",
+        "\\\\server\\share\\run",
+        "MINING_PIPELINE_WORK/nergui_undur/specs/x.json",
+    ],
+)
+def test_a_sheet_printing_a_value_never_set_or_a_local_folder_is_refused(tmp_path, printed):
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.5, 0.5))
+    axes.set_title(printed)
+    with pytest.raises(ValueError, match="sheet Plan.png prints"):
+        sheet_package.save_sheet(figure, tmp_path / "Plan.png")
+    assert not (tmp_path / "Plan.png").exists()
+    with pytest.raises(ValueError, match="sheet Plan prints"):
+        sheet_package.write_document([Sheet("Plan", _sheet(printed))], tmp_path / "Plan.pdf")
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "None of the holes reaches the body",
+        "Costs: none, as the specification declares no price",
+        "Nanjing, Financial, finance",
+        "EPSG:32649; 1:5,000; https://asterweb.jpl.nasa.gov/",
+        "Line AJ-1-L1 (Altan Jim): 2.5-D model, 10:53",
+        "Өндөр Үүл ө ү",
+    ],
+)
+def test_words_that_only_look_like_them_are_drawn(tmp_path, printed):
+    assert sheet_package.unreadable_text(_sheet(printed)()) == []
+
+
+def test_a_table_cell_with_nothing_in_it_reads_as_no_words():
+    from mining_pipeline.core.drilling.package_models import text
+
+    frame = pd.DataFrame([{"hole": "BT1-01", "trench": "A"}, {"hole": None, "trench": "B"}])
+    assert [text(row["hole"]) for row in frame.to_dict("records")] == ["BT1-01", ""]
+    assert text(float("nan")) == text(pd.NA) == text(None) == ""
+    assert text(" DH-3 ") == "DH-3" and text(12) == "12"
 
 
 def test_names_and_frames():
