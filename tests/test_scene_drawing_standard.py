@@ -1,0 +1,332 @@
+"""The 3-D view's drawing standard (architecture.md, Drawing standard of the 3-D view): each visual
+channel keeps one meaning, and the colours it reserves stay apart from everything drawn beside
+them. A rule the view breaks today is marked xfail with its reason and listed in BACKLOG.md under
+the 3-D view; the mark comes off with the change that settles it."""
+
+from __future__ import annotations
+
+import re
+from itertools import combinations
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mining_pipeline.products import color_ramps, drill_style, dug_trenches, licence_scene
+from mining_pipeline.products.scene_compose import shell_colour
+from tests.helpers.colour_vision import ciede2000, simulated
+
+VIEWER = Path(color_ramps.__file__).parent / "viewer"
+#: The least CIEDE2000 between two meanings drawn beside each other, for normal vision.
+APART = 15.0
+#: The least CIEDE2000 between two meanings told apart by colour alone, for readers with a
+#: colour-vision deficiency as Machado, Oliveira and Fernandes (2009) simulate them: the floor
+#: the deposit colours were searched to (tests/test_color_ramps.py).
+COLOUR_BLIND_FLOOR = {"protan": 7.9, "deutan": 7.9, "tritan": 6.0}
+#: The order in which the kinds of label take their places on the screen, most important first
+#: (scene_labels.ts, RANKS): a measurement, an area, a deposit body, the best proposed hole, the
+#: other proposed holes, a line or trench, a drilled hole, any other feature, a pXRF track's
+#: element, a shell part's depth, a coordinate tick.
+LABEL_ORDER = (
+    "measure",
+    "area",
+    "deposit",
+    "best",
+    "proposed",
+    "line",
+    "hole",
+    "feature",
+    "track",
+    "part",
+    "tick",
+)
+
+hex_rgb = color_ramps.hex_to_rgb
+
+
+def page_constant(script: str, name: str) -> tuple[float, ...]:
+    """The numbers of the array ``name`` is set to in the viewer's ``script``, as the page reads
+    them (a hex byte over 255 included)."""
+
+    text = (VIEWER / script).read_text(encoding="utf-8")
+    match = re.search(rf"\b{name}\b(?:\s*:\s*\w+)?\s*=\s*\[([^\]]*)\]", text)
+    assert match, (script, name)
+
+    def number(term: str) -> float:
+        parts = [part.strip() for part in term.split("/")]
+        value = float(int(parts[0], 16)) if parts[0].lower().startswith("0x") else float(parts[0])
+        for divisor in parts[1:]:
+            value /= float(divisor)
+        return value
+
+    return tuple(number(term) for term in match.group(1).split(","))
+
+
+def shell_colours() -> dict[str, tuple[float, float, float]]:
+    """Every colour a shell can be drawn in: levels across each quantity's fixed scale, and a joint
+    IP model's two classes of chargeable ground."""
+
+    colours = {}
+    for quantity, scale in color_ramps.SHELL_SCALES.items():
+        for level in np.geomspace(scale.minimum, scale.maximum, 129):
+            colours[f"{quantity} {level:.3g} {scale.unit}"] = tuple(shell_colour(quantity, level))
+    for quantity in color_ramps.SHELL_CLASS_POSITIONS:
+        colours[quantity] = tuple(shell_colour(quantity))
+    return colours
+
+
+def body_colours() -> dict[str, tuple[float, float, float]]:
+    """Every colour a solid of the view takes: the deposit bodies, the shells and the coincidence
+    volumes."""
+
+    deposits = {
+        f"deposit {model}": hex_rgb(colour)
+        for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items()
+    }
+    coincidence = {"coincidence": hex_rgb(color_ramps.COINCIDENCE_COLOUR)}
+    return deposits | shell_colours() | coincidence
+
+
+def hole_colours() -> dict[str, tuple[float, float, float]]:
+    return {
+        "current hole": hex_rgb(color_ramps.DRILL_TRACE_COLOUR),
+        "historical hole": hex_rgb(color_ramps.HISTORICAL_HOLE_COLOUR),
+        "proposed hole": hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR),
+    }
+
+
+def fills() -> dict[str, tuple[float, ...]]:
+    """Every colour a picked feature, or the view behind it, can be drawn in: the solids, the
+    holes, the trenches (the dug trench's rim, floor and uncoded walls, its walls' geological
+    units and a proposed trench), the relief, the licence boundary, the Areas outlines and both
+    ends of the backdrop."""
+
+    trenches = {
+        "trench rim": hex_rgb(color_ramps.TRENCH_COLOUR),
+        "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
+        "trench floor": hex_rgb(dug_trenches.FLOOR_COLOUR),
+        "trench wall, not coded": hex_rgb(dug_trenches.UNLOGGED_COLOUR),
+    }
+    units = color_ramps.geology_unit_colours([f"U{index:02d}" for index in range(60)])
+    walls = {f"trench wall {code}": hex_rgb(colour) for code, colour in units.items()}
+    context = {
+        "relief": hex_rgb(color_ramps.RELIEF_COLOUR),
+        "licence boundary": page_constant("scene_three.ts", "BOUNDARY_RGB"),
+        "Areas outlines": hex_rgb(licence_scene.AREA_OUTLINE_COLOUR),
+        "backdrop top": page_constant("scene_shading.ts", "BACKDROP_TOP"),
+        "backdrop bottom": page_constant("scene_shading.ts", "BACKDROP_BOTTOM"),
+    }
+    return body_colours() | hole_colours() | trenches | walls | context
+
+
+def seen(first, second, kind: str | None = None) -> float:
+    if kind is None:
+        return ciede2000(first, second)
+    return ciede2000(simulated(first, kind), simulated(second, kind))
+
+
+def test_each_reserved_colour_is_one_meaning_of_its_own():
+    """The meaning table in code names each reserved colour once, for one meaning, and the page
+    draws the glow, the relief, the selection line and the holes in exactly those colours."""
+
+    reserved = color_ramps.RESERVED_SCENE_COLOURS
+    assert len(set(reserved.values())) == len(reserved)
+    assert reserved["strength of evidence (glow)"] == color_ramps.DEPOSIT_GLOW_COLOUR
+    assert reserved["barren ground"] == color_ramps.deposit_colour(None, barren=True)
+
+    def drawn(script: str, name: str, colour: str) -> None:
+        assert page_constant(script, name) == pytest.approx(hex_rgb(colour), abs=0.51 / 255)
+
+    drawn("scene_page.ts", "GLOW_RGB", color_ramps.DEPOSIT_GLOW_COLOUR)
+    drawn("scene_page.ts", "GROUND_RELIEF", color_ramps.RELIEF_COLOUR)
+    drawn("scene_three.ts", "OUTLINE_RGB", color_ramps.SELECTION_ACCENT_COLOUR)
+    style = drill_style.drillhole_style({})
+    for key, colour in (
+        ("actual_color", color_ramps.DRILL_TRACE_COLOUR),
+        ("historical_color", color_ramps.HISTORICAL_HOLE_COLOUR),
+        ("planned_color", color_ramps.PROPOSED_HOLE_COLOUR),
+    ):
+        assert style[key] == pytest.approx(hex_rgb(colour)), key
+
+
+def test_the_selection_mark_reads_on_every_fill_for_every_reader():
+    """Of the selection mark's two tones, a dark rim and a light line, one lies 15 CIEDE2000 or
+    more from every colour a picked feature or the view behind it can take, and above the
+    colour-blind floor for every reader, so the mark is read from its shape whatever it goes
+    round and whatever hue the page's accent takes."""
+
+    tones = [
+        hex_rgb(color_ramps.SELECTION_RIM_COLOUR),
+        hex_rgb(color_ramps.SELECTION_ACCENT_COLOUR),
+    ]
+    for name, colour in fills().items():
+        assert max(seen(tone, colour) for tone in tones) >= APART, name
+        for kind, floor in COLOUR_BLIND_FLOOR.items():
+            assert max(seen(tone, colour, kind) for tone in tones) >= floor, (name, kind)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The three.js engine outlines a picked feature in one tone, Blueprint's blue 4 "
+    "(#4c90f0), which lies 3.6 CIEDE2000 from the pyritic silicified replacement's blue "
+    "(#6099fd) and 7 to 13 from some shell colours; the standard's two-tone mark is not drawn "
+    "yet (BACKLOG.md, 3-D view).",
+)
+def test_the_outline_the_page_draws_reads_on_every_body():
+    outline = page_constant("scene_three.ts", "OUTLINE_RGB")
+    near = {name: seen(outline, colour) for name, colour in body_colours().items()}
+    assert min(near.values()) >= APART, sorted(near.items(), key=lambda item: item[1])[:3]
+
+
+def test_the_glow_white_stays_apart_from_every_body_for_every_reader():
+    """White is the glow's alone: every solid's colour lies 25 CIEDE2000 or more from it, and
+    every deposit colour above the colour-blind floor, so a glowing rim reads as evidence and
+    never as a body's own colour."""
+
+    white = hex_rgb(color_ramps.DEPOSIT_GLOW_COLOUR)
+    for name, colour in (body_colours() | hole_colours()).items():
+        assert seen(white, colour) >= 25.0, name
+    for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items():
+        for kind, floor in COLOUR_BLIND_FLOOR.items():
+            assert seen(white, hex_rgb(colour), kind) >= floor, (model, kind)
+
+
+def test_no_body_shell_or_hole_is_drawn_in_a_grey():
+    """Grey is kept for barren ground, readings below detection and the relief: no deposit body,
+    shell, coincidence volume or hole takes a colour of OKLCH chroma below 0.03, where the barren
+    grey has 0.008 and the relief 0.016."""
+
+    for name, colour in (body_colours() | hole_colours()).items():
+        assert color_ramps.oklch(colour)[1] >= 0.03, name
+    for grey in (color_ramps.DEPOSIT_BARREN_COLOUR, color_ramps.RELIEF_COLOUR):
+        assert color_ramps.oklch(grey)[1] < 0.03, grey
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A resistivity shell near 50 ohm m, viridis's blue brought into the solids' band, "
+    "lies 14.8 CIEDE2000 from the barren grey (BACKLOG.md, 3-D view).",
+)
+def test_every_body_stands_apart_from_the_barren_grey():
+    barren = hex_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
+    near = {name: seen(barren, colour) for name, colour in body_colours().items()}
+    assert min(near.values()) >= APART, sorted(near.items(), key=lambda item: item[1])[:3]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The barren grey (#6e7276) lies 12.6 CIEDE2000 from the relief grey (#8f8a80), so a "
+    "deposit map's barren cells read as bare relief at the map's edge (BACKLOG.md, 3-D view).",
+)
+def test_barren_ground_stands_apart_from_the_relief():
+    barren, relief = color_ramps.DEPOSIT_BARREN_COLOUR, color_ramps.RELIEF_COLOUR
+    assert seen(hex_rgb(barren), hex_rgb(relief)) >= APART
+
+
+def test_the_hole_statuses_stay_apart_for_every_reader():
+    """A hole's line says its status alone, by colour: the current drilling's magenta, the
+    historical campaigns' sage and the proposed holes' aquamarine lie 15 CIEDE2000 or more apart,
+    and above the colour-blind floor for every reader."""
+
+    for (first, a), (second, b) in combinations(hole_colours().items(), 2):
+        assert seen(a, b) >= APART, (first, second)
+        for kind, floor in COLOUR_BLIND_FLOOR.items():
+            assert seen(a, b, kind) >= floor, (first, second, kind)
+
+
+def _sleeve_palettes() -> dict[str, list[tuple[float, float, float]]]:
+    style = drill_style.drillhole_style({})
+    return {
+        "assays and other numeric channels": [tuple(c) for c in style["numeric_palette"]],
+        "core pXRF classes": list(color_ramps.class_colours("element_classes", 6)),
+        "deposit bodies crossed": [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()],
+        "logged classes": [tuple(c) for c in style["categorical_palette"]],
+        "logged classes, wide": [tuple(c) for c in style["categorical_palette_wide"]],
+    }
+
+
+_CATEGORICAL_PINK = pytest.mark.xfail(
+    strict=True,
+    reason="The categorical palettes' pink (tab10 #e377c2) lies 14.0 CIEDE2000 from the current "
+    "holes' magenta, so a logged class can read as the hole's status (BACKLOG.md, 3-D view).",
+)
+
+
+@pytest.mark.parametrize(
+    "palette",
+    [
+        "assays and other numeric channels",
+        "core pXRF classes",
+        "deposit bodies crossed",
+        pytest.param("logged classes", marks=_CATEGORICAL_PINK),
+        pytest.param("logged classes, wide", marks=_CATEGORICAL_PINK),
+    ],
+)
+def test_a_holes_status_and_its_downhole_data_never_share_a_colour(palette):
+    """Downhole data are drawn as a sleeve round the hole's line in colours that lie 15 CIEDE2000
+    or more from every hole status, so the line's colour is read as status alone."""
+
+    colours = _sleeve_palettes()[palette]
+    for status, colour in hole_colours().items():
+        nearest = min(seen(colour, other) for other in colours)
+        assert nearest >= APART, (status, round(nearest, 1))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Readings below detection are grey #bebebe on the ground samples and #a8adb4 on the "
+    "drill logs and pXRF tracks, where #a8adb4 also means a qualified result and no recorded "
+    "value (BACKLOG.md, 3-D view).",
+)
+def test_below_detection_takes_one_grey_that_means_nothing_else():
+    style = drill_style.drillhole_style({})
+    samples = tuple(v / 255 for v in licence_scene.BELOW_DETECTION_RGB)
+    assert samples == pytest.approx(style["qualified_color"], abs=0.51 / 255)
+    assert style["missing_color"] != style["qualified_color"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The Areas outlines are dotted (the owner's choice of 24 November 2026), where the "
+    "standard keeps dots for ground that is concealed or beyond the depth of investigation; the "
+    "owner to choose (BACKLOG.md, 3-D view).",
+)
+def test_dots_are_kept_for_concealed_ground():
+    assert licence_scene.AREA_OUTLINE_STYLE != "dotted"
+
+
+#: Words with a meaning of their own under the JORC Code (2012), which the view's exploration
+#: information must not borrow; "not of an orebody" denies one, as balanced reporting asks.
+_JORC_WORDS = re.compile(
+    r"\b(mineral resources?|resources?|reserves?|ore ?bod(?:y|ies)|ore|exploration targets?)\b",
+    re.IGNORECASE,
+)
+_DENIALS = ("not of an orebody",)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A proposed hole of the hole-value class 'resource' is named 'Resource hole' in the "
+    "view (BACKLOG.md, 3-D view).",
+)
+def test_the_view_borrows_no_word_the_jorc_code_defines():
+    """Every word the page shows is in its dictionary (tests/test_scene_language.py); none of them
+    names the view's bodies, scores or holes a resource, reserve, ore or Exploration Target."""
+
+    text = (VIEWER / "scene_i18n.ts").read_text(encoding="utf-8")
+    words = "\n".join(line.split("//")[0] for line in text.splitlines())
+    for denial in _DENIALS:
+        words = words.replace(denial, "")
+    found = sorted({match.group(0) for match in _JORC_WORDS.finditer(words)})
+    assert not found, found
+
+
+def test_labels_take_their_places_in_the_standards_order():
+    text = (VIEWER / "scene_labels.ts").read_text(encoding="utf-8")
+    match = re.search(r"const RANKS: Record<string, number> = \{([^}]*)\}", text)
+    assert match
+    ranks = {
+        key.strip(): int(value)
+        for key, value in (item.split(":") for item in match.group(1).split(","))
+    }
+    assert tuple(sorted(ranks, key=ranks.__getitem__)) == LABEL_ORDER
