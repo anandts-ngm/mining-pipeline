@@ -216,7 +216,7 @@ def test_a_receiver_file_s_own_time_reads_as_one_unambiguous_date(written, read)
 
 
 def test_the_threshold_note_names_only_the_marks_drawn_for_it():
-    from mining_pipeline.products.ip_package import ThresholdMarks, threshold_words
+    from mining_pipeline.products.ip_section_display import ThresholdMarks, threshold_words
 
     what = "the run's chargeable threshold"
     drawn = threshold_words(8.0, ThresholdMarks(contour=True, mark=True), what)
@@ -288,7 +288,7 @@ def test_a_fitted_heading_stays_on_the_page_the_pdf_draws(tmp_path):
 
 
 def test_a_threshold_the_run_did_not_record_is_said_to_be_missing_not_printed_as_nan():
-    from mining_pipeline.products.ip_package import ThresholdMarks, threshold_words
+    from mining_pipeline.products.ip_section_display import ThresholdMarks, threshold_words
 
     words = threshold_words(math.nan, ThresholdMarks(), "the run's chargeable threshold")
     assert "nan" not in words

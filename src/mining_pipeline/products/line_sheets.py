@@ -13,8 +13,13 @@ package (``products.ip_package``) draws it beside the line's 2.5-D model, and le
 here gives the sections the page's height. Every section is at one true scale over one elevation
 window (``products.line_sheet_panels``), in full colour with its model's depth of
 investigation as a line. Every panel lies in the same place on every sheet of a package and
-spans its line's electrode spread, at the scale at which the line fills the panels' width, or
-narrower where the window needs more height than the panels have. The workflow
+spans its line's electrode spread, at the scale at which the line fills the page's width, or
+narrower where the window needs more height than the panels have. A sheet keeps the frame of the
+map-sheet section pages (``products.section_frame``): no column beside its panels, its true
+scale, coordinate system and datum under its chainage axis, its key in a row under that and the
+plan of its line in the band of its titles; what every sheet draws, each area's ranking of its
+deposit models and each line's own record are said on the notes sheets ahead of the sheets
+(:func:`_notes`), on as many sheets as they need. The workflow
 (``engine.workflows.line_sheets``) places everything along the line; this module draws it from
 the runs' own values and writes the package's standard outputs (``products.package_outputs``).
 Nothing here computes a scientific quantity.
@@ -40,14 +45,17 @@ from mining_pipeline.products import (
     line_sheet_panels,
     map_sheets,
     package_outputs,
+    section_frame,
     section_interpolation,
     sheet_package,
 )
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.ip_package_outputs import fit_words
 from mining_pipeline.products.ip_section_display import (
+    CONTOUR_DASHES,
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
+    DOI_LINE,
     INTERPOLATED_WORDS,
     Section,
     crop,
@@ -55,6 +63,7 @@ from mining_pipeline.products.ip_section_display import (
     line_section,
     line_views,
     scale_denominator,
+    threshold_words,
     volume_doi,
 )
 
@@ -115,7 +124,9 @@ class LineSheet:
 @dataclass
 class _Panel:
     """One section of a sheet: its field on the 2.5-D display grid of the window, the DOI line
-    (``None`` where the model holds no index), its colour scale and chargeable threshold."""
+    (``None`` where the model holds no index), its colour scale and chargeable threshold and,
+    for the magnetic section, the model each pixel is drawn from (its place among the models
+    drawn, ``_Drawing.magnetic_used``; NaN where none is)."""
 
     key: str
     title: str
@@ -123,6 +134,7 @@ class _Panel:
     doi: np.ndarray | None
     scale: color_ramps.ColorScale
     threshold: float = math.nan
+    models: np.ndarray | None = None
 
 
 @dataclass
@@ -219,6 +231,10 @@ def write_package(
     for sheet in sheets:
         c.drawings[sheet.line.line_id] = _placed(c, c.drawings[sheet.line.line_id])
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Line_Sheets"
+    # The notes stand ahead of the sheets in the package's document and in each area's.
+    notes_sheets = package_outputs.text_sheets(
+        project, "Notes to the line sheets", "Notes", _notes(c, sheets)
+    )
     makers = [
         sheet_package.Sheet(
             f"Line_{sheet_package.safe_name(sheet.line.line_id, 'line')}",
@@ -241,7 +257,7 @@ def write_package(
 
     pdf = folder / f"{stem}.pdf"
     records = sheet_package.write_sheets(
-        [*makers, *closing], folder, pdf, file_name=sheet_package.numbered(stem),
+        [*notes_sheets, *makers, *closing], folder, pdf, file_name=sheet_package.numbered(stem),
         title=f"{project}: line sheets", footer=footer,
     )  # fmt: skip
     files = {record["sheet"]: record["file"] for record in records}
@@ -250,7 +266,7 @@ def write_package(
         own = [m for m, s in zip(makers, sheets, strict=True) if s.area == area]
         path = folder / f"{stem}_{sheet_package.safe_name(area, 'area')}.pdf"
         sheet_package.write_document(
-            [*own, *closing], path, title=f"{project}: line sheets, {area}",
+            [*notes_sheets, *own, *closing], path, title=f"{project}: line sheets, {area}",
             footer=lambda item: footer(files[item.name]),
         )  # fmt: skip
         area_pdfs[area] = path.name
@@ -354,7 +370,18 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     drawn = section_interpolation.up_to_ground(
         drawn, value, s.z, s.ground, reach=DISPLAY_STEP_M / 2
     )
-    used = [sheet.magnetic_models[i].label for i in sorted(set(found["model"]) - {-1})]
+    order = sorted(set(found["model"]) - {-1})
+    used = [sheet.magnetic_models[i].label for i in order]
+    # Each pixel's model, by its place among those drawn, carried up to the ground as its value
+    # is, so the outlines of the models (``line_sheet_panels._draw_models``) follow the drawing.
+    place = np.full(len(points), np.nan)
+    place[held] = np.searchsorted(order, found["model"][held])
+    which = np.full(below.shape, np.nan)
+    which[below] = place
+    which = section_interpolation.up_to_ground(
+        which, which, s.z, s.ground, held=np.isfinite(value), reach=DISPLAY_STEP_M / 2
+    )
+    which = np.where(np.isfinite(drawn), which, np.nan)
     resolved = np.isfinite(index) & (index <= 1.0)
     chosen = value[resolved] if resolved.sum() >= MINIMUM_STRETCH_CELLS else value
     model = sheet.magnetic_models[int(found["model"][found["model"] >= 0][0])]
@@ -362,7 +389,8 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit="SI"), chosen)
     doi = volume_doi(s, index, 1.0) if np.isfinite(index).any() else None
     words = "Susceptibility" if "susceptibility" in model.field else "Magnetisation"
-    return _Panel("magnetic", f"{words}\n3-D magnetic model", drawn, doi, scale), used
+    title = f"{words}\n3-D magnetic model" + ("s" if len(used) > 1 else "")
+    return _Panel("magnetic", title, drawn, doi, scale, models=which), used
 
 
 def _profile(sheet: LineSheet, s: Section):
@@ -409,9 +437,9 @@ def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, 
 
 # ---- the sheet ------------------------------------------------------------------------------------
 def _layout(c: _Context) -> line_sheet_panels.Layout:
-    """The package's one layout: room for the most map rows, soil elements and sections any of
-    its sheets draws, so every sheet's panels lie in the same place, each sheet's as wide as its
-    line at its scale (:func:`_placed`)."""
+    """The package's one layout: room for the most map rows, soil elements, sections and lines
+    of key any of its sheets draws, so every sheet's panels lie in the same place, each sheet's
+    as wide as its line at its scale (:func:`_placed`)."""
 
     panels = line_sheet_panels
     profiles = [
@@ -420,7 +448,11 @@ def _layout(c: _Context) -> line_sheet_panels.Layout:
         ("field", panels.PROFILE_IN),
     ]
     sections = max(1, *(len(d.panels) for d in c.drawings.values()))
-    return panels.layout(map_sheets.SHEET_SIZE_IN, profiles=profiles, sections=sections)
+    lines = max(section_frame.key_lines(*_key(d)) for d in c.drawings.values())
+    return panels.layout(
+        map_sheets.SHEET_SIZE_IN, profiles=profiles, sections=sections,
+        key_in=section_frame.key_height_in(lines),
+    )  # fmt: skip
 
 
 def _placed(c: _Context, d: _Drawing) -> _Drawing:
@@ -476,32 +508,37 @@ def _line_sheet(c: _Context, d: _Drawing):
             holes=sheet.holes, bodies=[b for b in d.bodies if b["panel"] == panel.key],
             label_holes=index == 0,
         )  # fmt: skip
-    scale = f"true scale 1:{d.scale_denominator:,.0f}, no vertical exaggeration"
-    panels.chainage_axis(last, line.line_id, scale)
+    panels.chainage_axis(
+        last,
+        section_frame.axis_words(
+            f"chainage along {line.line_id} (m)", d.scale_denominator, c.epsg,
+            section_frame.datum_words(line.metadata),
+        ),
+    )  # fmt: skip
     stations = line.stations
     bearings = panels.bearing_words(stations.easting.to_numpy(), stations.northing.to_numpy())
     top_axes = figure.axes[0]
     half = DISPLAY_STEP_M / 2
     panels.end_labels(figure, top_axes, bearings, (s.x[0] - half, s.x[-1] + half))
-    _plan_and_notes(c, d, figure, c.layout.column)
+    _plan(c, d, figure)
+    section_frame.key(figure, c.layout.key, *_key(d))
     return figure
 
 
-def _plan_and_notes(c: _Context, d: _Drawing, figure, column) -> None:
-    """The plan of the line's ground, square, at the top of the ``column`` right of the panels,
-    and the sheet's notes under it."""
+def _plan(c: _Context, d: _Drawing, figure) -> None:
+    """The plan of the line's ground at the top right of the sheet, in the band of its titles
+    (``line_sheet_panels.plan_rect``)."""
 
     from mining_pipeline.core.drilling.package_models import StationLine
     from mining_pipeline.core.interpretation.line_profiles import stretch
 
     sheet, s = d.sheet, d.section
-    width_in, height_in = figure.get_figwidth(), figure.get_figheight()
-    side = min(column[2] * width_in, line_sheet_panels.PLAN_IN)
-    top = column[1] + column[3] - 0.15 / height_in
-    rect = (column[0], top - side / height_in, side / width_in, side / height_in)
-    station_line = StationLine(sheet.line.stations)
-    path = stretch(station_line, float(s.x[0]), float(s.x[-1]))
-    frame = line_sheet_panels.plan_frame(path, sheet.corridor, 1.0)
+    path = stretch(StationLine(sheet.line.stations), float(s.x[0]), float(s.x[-1]))
+    rect = line_sheet_panels.plan_rect(path, sheet.corridor)
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    frame = line_sheet_panels.plan_frame(
+        path, sheet.corridor, rect[2] * width_in / (rect[3] * height_in)
+    )
     samples = (
         sheet.soils.drop_duplicates(["population", "sample_id"])
         if len(sheet.soils)
@@ -520,13 +557,68 @@ def _plan_and_notes(c: _Context, d: _Drawing, figure, column) -> None:
         bodies=list({body["target"]: body for body in d.bodies}.values()),
         ends=[(start, f"{s.x[0]:.0f}"), (end, f"{s.x[-1]:.0f}")],
     )  # fmt: skip
-    size = 5.6
-    # A character of the notes' face is a little over half its size wide.
-    characters = int(column[2] * width_in * 72 / (size * 0.56))
-    map_sheets.wrapped(
-        figure, _notes(c, d), x=column[0], y=rect[1] - 0.30 / height_in, width=characters,
-        bottom=column[1] + 0.05 / height_in, size=size,
-    )  # fmt: skip
+
+
+def _models_drawn(d: _Drawing) -> list[tuple[str, str]]:
+    """The magnetic models the sheet's magnetic section draws, each with its letter
+    (``line_sheet_panels.MODEL_LETTERS``), where it draws more than one; none where it draws
+    one or none, which needs no outline."""
+
+    panel = next((panel for panel in d.panels if panel.models is not None), None)
+    if panel is None:
+        return []
+    assert panel.models is not None
+    present = sorted(int(place) for place in np.unique(panel.models[np.isfinite(panel.models)]))
+    if len(present) < 2:
+        return []
+    letters = line_sheet_panels.MODEL_LETTERS
+    return [(letters[place % len(letters)], d.magnetic_used[place]) for place in present]
+
+
+def _key(d: _Drawing) -> tuple[list, list[str]]:
+    """A sheet's key row (``section_frame.key``): the symbols of what its sections and soils
+    draw, then its bodies by number and depth below ground and its magnetic models by letter."""
+
+    from matplotlib.lines import Line2D
+
+    panels = line_sheet_panels
+    sheet = d.sheet
+    drawn = set(sheet.soils.population.astype(str)) if len(sheet.soils) else set()
+    handles = panels.population_handles(sheet.populations, drawn)
+    handles.append(Line2D([], [], label="depth of investigation", **DOI_LINE))
+    if any(panels.chargeable_marks(panel).contour for panel in d.panels):
+        handles.append(
+            Line2D([], [], color="black", lw=0.5, ls=CONTOUR_DASHES, label="chargeable threshold")
+        )
+    if len(sheet.holes):
+        handles.append(
+            Line2D(
+                [], [], color=panels.HOLE_COLOUR, lw=1.1, marker="v", markersize=3.5,
+                markeredgecolor="black", markeredgewidth=0.4,
+                label="drill trace in the corridor (grey outside it), collar",
+            )
+        )  # fmt: skip
+    if d.bodies:
+        handles.append(Line2D([], [], color=panels.BODY_COLOUR, lw=0.9, label="body, numbered"))
+    models = _models_drawn(d)
+    if models:
+        handles.append(panels.model_handle())
+    words = []
+    bodies = {body["number"]: body for body in d.bodies}
+    if bodies:
+        words.append(
+            "Bodies: "
+            + ", ".join(
+                f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
+                f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m below ground)"
+                for number, body in sorted(bodies.items())
+            )
+        )
+    if models:
+        words.append(
+            "magnetic models: " + ", ".join(f"{letter} {label}" for letter, label in models)
+        )
+    return handles, ["; ".join(words)] if words else []
 
 
 def _scale_words(scale: color_ramps.ColorScale) -> str:
@@ -538,24 +630,95 @@ def _scale_words(scale: color_ramps.ColorScale) -> str:
     )
 
 
-def _notes(c: _Context, d: _Drawing) -> list[str]:
+def _notes(c: _Context, sheets: Sequence[LineSheet]) -> list[str]:
+    """The notes ahead of the line sheets (``package_outputs.text_sheets``): what every sheet
+    draws, said once, then each area's ranking of its deposit models and each line's own
+    record, so no sheet carries a column of notes and none is left off for want of room."""
+
+    half = c.corridor[0]
+    window = (
+        f"{c.depth_m:g} m below the line's lowest ground, as declared"
+        if c.depth_m is not None
+        else f"{DEPTH_MARGIN:.0%} of the window below the 2.5-D sections' deepest DOI"
+    )
+    out = [
+        "What each sheet draws",
+        "  From the top, on the line's chainage: the declared geological maps under the line with "
+        f"the mapped structures crossing it; the soil results within {half:g} m either side, one "
+        "row per element; the magnetic field along the line; then the sections: the 3-D "
+        "magnetic model on the vertical plane through the line and the line's 2.5-D "
+        "chargeability and resistivity, with the drill traces entering the corridor projected "
+        "along the line's normal (solid inside the corridor) and the deposit-hypothesis bodies "
+        "the line crosses, numbered along it between their top and base below ground. Every "
+        "section is at one true scale, the same along the line and in elevation, over one "
+        f"elevation window reaching at least {window}, and as deep as the panels then hold, in "
+        "full colour; the panels span the line's electrode spread at the scale at which it "
+        "fills the page's width, narrower where the window needs more height than the page has. "
+        "The chainage axis states the sheet's true scale, coordinate system and elevation "
+        "datum; the key under it names what the sheet draws, its bodies by number and its "
+        "magnetic models by letter; at the top right, a plan of the line's ground.",
+        f"  Sections {INTERPOLATED_WORDS}. Black line: each model's depth of investigation by "
+        "its run's rule. Dashed contour: the 2.5-D run's chargeable threshold, drawn where the "
+        "chargeability crosses it, with a dashed mark on the colour bar where the bar's range "
+        "holds it; each line's notes say which it draws.",
+        "  Where more than one 3-D magnetic model reaches the line, each pixel of the magnetic "
+        "section is drawn from the finest model there, never a blend of two: a thin light "
+        "outline round each model's cells marks where one gives way to the next, and a letter "
+        "in each part names the model, as the key under the sheet lists them. A step in colour "
+        "across an outline is the two models' difference, not the ground's.",
+        "  Colours: each panel on its own stretch, named beside its colour bar: the chargeability "
+        "and resistivity over the line's cells inside its DOI, the magnetic model over its "
+        "resolved cells; the soils by their value over their population's fence, ringed above "
+        f"it, hollow below detection, grey unjudged ({_scale_words(c.ratio)}), one marker per "
+        "population; the magnetic field filled from its grid's colour centre in its maps' "
+        "colours.",
+        "  The joint 3-D DC/IP model that fitted a line is named in the line's notes and drawn "
+        "beside its 2.5-D model in the IP 3-D package, not here, which leaves the sections the "
+        "page's height.",
+    ]
+    hypotheses = c.runs.get("hypotheses")
+    ranked = {sheet.area or "The area": sheet.ranking for sheet in sheets if sheet.ranking}
+    if hypotheses and ranked:
+        out.append(f"Each area's deposit models in run {hypotheses}")
+        out += [
+            f"  {area}, by rank with each model's Bayes factor against barren ground: "
+            + "; ".join(
+                f"{rank}. {_short(label)} "
+                + ("(reference)" if not math.isfinite(factor) else f"BF {factor_text(factor)}")
+                for rank, label, factor in ranking
+            )
+            + "."
+            for area, ranking in ranked.items()
+        ]
+    # Each line's record is one paragraph opening with its name, as the IP package's notes give
+    # theirs, so no line's name is left at the foot of a sheet without its record.
+    out.append("Each line")
+    for sheet in sheets:
+        line = sheet.line
+        name = f"{line.line_id}{f' ({sheet.area})' if sheet.area else ''}"
+        out.append(f"  {name}: " + " ".join(_line_notes(c, c.drawings[line.line_id])))
+    return out
+
+
+def _line_notes(c: _Context, d: _Drawing) -> list[str]:
+    """What is a line's own: its window and scale, its runs and their fits, how its panels show
+    their thresholds, its magnetic models, soils, maps, bodies and drill traces."""
+
     sheet, s = d.sheet, d.section
     line = sheet.line
     meta = line.metadata
     panels = {panel.key: panel for panel in d.panels}
+    marks = line_sheet_panels.chargeable_marks(panels["chargeability_2d"])
     notes = [
-        f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis} "
-        "and as deep as the panels then hold, in full colour; the panels span the line's "
-        "electrode spread at the scale at which it fills their width, narrower where the window "
-        "needs more height than they have; "
-        "black line: each model's depth of investigation by its run's rule. Sections "
-        f"{INTERPOLATED_WORDS}.",
+        f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis}; "
+        f"true scale 1:{d.scale_denominator:,.0f}.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
         f"{fit_words(meta.get('ip', {}))}; decision use "
-        f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
-        f"chargeable threshold, {line.chargeable_mv_v:.1f} mV/V. Chargeability "
+        f"{_use((meta.get('model_support') or {}).get('decision_use'))}. Chargeability "
         f"{_scale_words(s.scales['chargeability'])}, resistivity "
-        f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI.",
+        f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI; "
+        + threshold_words(line.chargeable_mv_v, marks, "the run's chargeable threshold")
+        + ".",
     ]
     volume = sheet.volume
     if volume is not None:
@@ -575,13 +738,16 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
         )
     if "magnetic" in panels:
         support = {model.label: model.support for model in sheet.magnetic_models}
+        letters = {label: letter for letter, label in _models_drawn(d)}
         used = ", ".join(
-            f"{label} (decision use {_use(getattr(support.get(label), 'decision_use', None))})"
+            (f"{letters[label]} " if label in letters else "")
+            + f"{label} (decision use {_use(getattr(support.get(label), 'decision_use', None))})"
             for label in d.magnetic_used
         )
         notes.append(
-            f"Magnetic model, {used}: {_scale_words(panels['magnetic'].scale)} over its "
-            "resolved cells."
+            f"Magnetic model{'s' if len(d.magnetic_used) > 1 else ''}, {used}: "
+            f"{_scale_words(panels['magnetic'].scale)} over its resolved cells"
+            + ("; each pixel the finest model's, outlined and lettered." if letters else ".")
         )
     if d.profile:
         centre = (
@@ -608,9 +774,7 @@ def _soil_note(c: _Context, sheet: LineSheet) -> str:
         )
     return (
         f"Soil samples within {half:g} m: {counts}. Elements "
-        f"{', '.join(sheet.elements) or 'none'}: {sheet.element_basis}. Each over its "
-        "population's fence: ringed above it, hollow below detection, grey unjudged; "
-        f"{_scale_words(c.ratio)}."
+        f"{', '.join(sheet.elements) or 'none'}: {sheet.element_basis}."
     )
 
 
@@ -628,17 +792,6 @@ def _context_notes(c: _Context, d: _Drawing) -> list[str]:
             )
         )
     hypotheses = c.runs.get("hypotheses")
-    if hypotheses and sheet.ranking:
-        notes.append(
-            f"{sheet.area or 'The area'} in run {hypotheses}, by rank with each model's Bayes "
-            "factor against barren ground: "
-            + "; ".join(
-                f"{rank}. {_short(label)} "
-                + ("(reference)" if not math.isfinite(factor) else f"BF {factor_text(factor)}")
-                for rank, label, factor in sheet.ranking
-            )
-            + "."
-        )
     seen: dict[int, dict[str, Any]] = {body["number"]: body for body in d.bodies}
     if seen:
         runs = sorted({_run_of(body) for body in seen.values()})
@@ -686,13 +839,15 @@ def methods(c: _Context) -> list[str]:
         f"{window}; every panel spans the line's electrode spread, at the scale at which the "
         "line fills the panels' width, or narrower where the window needs more height than the "
         "panels have. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
-        "beside the line's 2.5-D model in the IP 3-D package.",
+        "beside the line's 2.5-D model in the IP 3-D package. What every sheet draws, each "
+        "area's ranking and each line's record are on the notes sheets ahead of the sheets.",
         "Sections: on a 2.5 m grid, interpolated for display between the centres of the 2.5-D "
         "model's cells in the line's station and elevation, bilinearly among cells of one size "
         "(resistivity in log10), and between the centres of the magnetic models' cells in three "
         "dimensions, trilinearly (the finest model where they overlap, each among its own "
-        "cells), so every value, peak and low drawn is a cell's and the drawing runs on to a "
-        "model's edge without a step; each column's uppermost cell is drawn up to the ground "
+        "cells, never blended; a thin outline marks where each model's cells are drawn), so "
+        "every value, peak and low drawn is a cell's and the drawing runs on to a model's edge "
+        "without a step; each column's uppermost cell is drawn up to the ground "
         "(the cells follow the terrain only in steps of a cell) and nothing is smoothed. Each "
         "has its DOI line by its run's "
         "rule, and its colour stretch and threshold are read from its cells.",

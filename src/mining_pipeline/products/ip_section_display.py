@@ -43,6 +43,7 @@ __all__ = [
     "CellIndex",
     "Section",
     "SectionCells",
+    "ThresholdMarks",
     "cell_index",
     "cells_to_grid",
     "clip_to_ground",
@@ -63,6 +64,9 @@ __all__ = [
     "section_views",
     "station_doi_depths",
     "stretch_cells",
+    "threshold_bar_words",
+    "threshold_marks",
+    "threshold_words",
     "unmodelled_key",
     "volume_doi",
     "volume_fields",
@@ -521,6 +525,65 @@ def unmodelled_key(label: str):
     swatch.set_hatchcolor(NO_MODEL_HATCH["colour"])
     swatch.set_hatch_linewidth(NO_MODEL_HATCH["linewidth"])
     return swatch
+
+
+@dataclass(frozen=True)
+class ThresholdMarks:
+    """How a chargeability map or section shows its run's chargeable threshold: as a dashed
+    ``contour`` where the values it contours cross it, as a dashed ``mark`` on the colour bar
+    where it lies inside the bar's range; ``above`` where it lies above every value contoured.
+    Its words (:func:`threshold_words`) then name only the marks drawn."""
+
+    contour: bool = False
+    mark: bool = False
+    above: bool = False
+
+
+def threshold_marks(threshold: float, values, bar: tuple[float, float]) -> ThresholdMarks:
+    """How a panel contouring ``values`` (a masked array, masked where it contours nothing) at
+    ``threshold``, with a colour bar from ``bar[0]`` to ``bar[1]``, shows it: a contour where it
+    contours more than ten values and the threshold lies between their least and greatest."""
+
+    if not math.isfinite(threshold):
+        return ThresholdMarks()
+    contour = bool(values.count() > 10 and values.min() < threshold < values.max())
+    above = bool(values.count() and threshold >= values.max())
+    return ThresholdMarks(contour, bool(bar[0] < threshold < bar[1]), above)
+
+
+def threshold_words(
+    threshold: float, marks: ThresholdMarks, what: str, *, values: str = "every value drawn"
+) -> str:
+    """The chargeable threshold as the notes name it: the marks drawn for it, or why none is
+    (it lies beyond the ``values`` drawn)."""
+
+    if not math.isfinite(threshold):
+        return f"{what} is not recorded, so no contour or mark shows it"
+    level = f"{threshold:.1f} mV/V"
+    if marks.contour and marks.mark:
+        return f"dashed contour and dashed mark on the colour bar: {level}, {what}"
+    if marks.contour:
+        return f"dashed contour: {level}, {what}, beyond the colour stretch"
+    if marks.mark:
+        return f"dashed mark on the colour bar: {level}, {what}; no drawn value crosses it"
+    side = "above" if marks.above else "below"
+    return f"{what}, {level}, lies {side} {values}, so no contour or mark shows it"
+
+
+def threshold_bar_words(threshold: float, marks: ThresholdMarks) -> str:
+    """The chargeable threshold as a panel's colour bar names it, in fewer words than the notes
+    (:func:`threshold_words`): the marks drawn for it, or why none is."""
+
+    if not math.isfinite(threshold):
+        return "no chargeable threshold recorded"
+    level = f"{threshold:.1f}"
+    if marks.contour and marks.mark:
+        return f"dashed: chargeable threshold, {level}"
+    if marks.contour:
+        return f"dashed contour: chargeable threshold, {level}, beyond the bar"
+    if marks.mark:
+        return f"dashed mark: chargeable threshold, {level}; no value drawn crosses it"
+    return f"chargeable threshold {level}, {'above' if marks.above else 'below'} every value drawn"
 
 
 def scale_denominator(x_limits, rect, size) -> float:

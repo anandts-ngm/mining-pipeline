@@ -8,6 +8,8 @@ of the sections (:func:`hole_notes`, ``drill_package_long.notes_figure``)."""
 
 from __future__ import annotations
 
+import functools
+import operator
 import textwrap
 from typing import Any
 
@@ -27,6 +29,7 @@ from mining_pipeline.products.drill_package_sections import (
     SECTION_TITLE_LINES,
     TRENCH_COLOUR,
     PackageDrawing,
+    PanelDrawn,
     Section,
     _drilled_key,
     annotate_intervals,
@@ -122,9 +125,11 @@ def toe_spread(row: dict) -> str:
     return f"toe spread p90 {spread:.1f} m in plan" if np.isfinite(spread) else ""
 
 
-def section_key(D: PackageDrawing, d: dict, *, based: bool = False, hatched: bool = False) -> list:
-    """The symbols of a hole section; ``based`` and ``hatched`` say whether any panel draws a
-    model's base or hatches ground no model reaches (:func:`draw_panel`)."""
+def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
+    """The symbols of a hole section: the hole ``d`` and its deviation envelope, then of what
+    the page's panels draw (``drawn``, :func:`draw_panel`) alone, so the page names no other
+    designed hole, campaign of drilled holes, target volume, chargeable threshold or trench that
+    it does not show."""
 
     S = D.scene
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
@@ -151,18 +156,22 @@ def section_key(D: PackageDrawing, d: dict, *, based: bool = False, hatched: boo
             + (" (best hole, drawn on top)" if o["best"] else ""),
         )
         for o in S.designs
-        if o["programme"] and o is not d
+        if o["programme"] and o is not d and o["name"] in drawn.designs
     ]
-    handles += _drilled_key(S, "with its {composites}")
-    handles += [
-        plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}"),
-        plt.Line2D([], [], label="depth of investigation", **DOI_LINE),
-        plt.Line2D(
-            [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
-        ),
-        *no_model_key(based=based, hatched=hatched),
-    ]
-    if S.trenches:
+    handles += _drilled_key(S, "with its {composites}", drawn.campaigns)
+    if drawn.volumes:
+        handles.append(
+            plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}")
+        )
+    handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
+    if drawn.contour:
+        handles.append(
+            plt.Line2D(
+                [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
+            )
+        )
+    handles += no_model_key(based=drawn.based, hatched=drawn.hatched)
+    if drawn.trenches:
         handles.append(
             plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
         )
@@ -255,9 +264,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         else:
             chi = [x for x in d["zone_values"] if x.startswith("susceptibility")]
             annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
-    key = section_key(
-        D, d, based=any(based for based, _ in past), hatched=any(hatched for _, hatched in past)
-    )
+    key = section_key(D, d, functools.reduce(operator.or_, past, PanelDrawn()))
     scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
     page = (
         f"Scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, elevations "
