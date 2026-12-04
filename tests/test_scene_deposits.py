@@ -6,6 +6,7 @@ as its evidence, and a deposit-maps run's rasters as hidden ground images."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -684,8 +685,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     the shells of their inversions hidden, a tick away and solid when switched on (the owner's
     decision of 3 December 2026). The one whose run ranks a deposit model first is labelled by its
     rank, its leading model's short name, weight and band of evidence (the full name its label's
-    hover); the barren-first one, solid too, in the same style with barren ground's weight and
-    "first" after them, whether it glows or not (the owner's decision of 4 December 2026), though
+    hover); the barren-first one, solid too, in the same style with "barren ground first" and
+    barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), though
     where the names crowd it gives way unless it glows. Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
@@ -713,18 +714,20 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["shellOn"] == [True, 1, True]
     # Both bodies are named alike at opening: the one a deposit model leads by its band of
     # evidence, the barren-first one, which does not glow, as weak evidence, its leading deposit
-    # model first and barren ground's weight and "first" after them.
+    # model first and "barren ground first" with barren ground's weight after them.
     labels = sorted(result["labels"])
     assert labels[0] == [
         "#1 Porphyry Cu-Mo · 68% · positive evidence", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip
     barren, _, kind = labels[1]
     assert barren.startswith("#2 Cu skarn · ") and kind == "deposit", labels
-    assert barren.endswith("% first") and " · weak evidence · barren " in barren, labels
+    assert re.search(r" · weak evidence · barren ground first \(\d+%\)$", barren), labels
     # Given a glow, the barren-first body is named in the same style, its band in its label.
     glowing = sorted(result["barrenGlowing"])
     assert [kind for _, kind in glowing] == ["deposit", "deposit"]
-    assert " · positive evidence · barren " in glowing[1][0], glowing
+    assert re.search(r" · positive evidence · barren ground first \(\d+%\)$", glowing[1][0]), (
+        glowing
+    )
     # Where the names crowd, the barren-first body's gives way while it does not glow, and is
     # written over the others given a glow (a label not written always gives way where it finds
     # no clear place: tests/test_scene_labels.py).

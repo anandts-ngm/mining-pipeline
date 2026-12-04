@@ -47,8 +47,8 @@ const SceneInspection = (() => {
         weak: "weak evidence", positive: "positive evidence", strong: "strong evidence", "very strong": "very strong evidence",
     };
     /** A body's label in the scene: its rank in its area, its leading deposit model's short name,
-        that model's weight as a percentage and the band of its evidence, and barren ground's
-        weight and "first" after them where its run ranks barren ground first. The candidate is
+        that model's weight as a percentage and the band of its evidence, and "barren ground
+        first" with barren ground's weight after them where its run ranks barren ground first. The candidate is
         named first on every body, so a body reads by what it may hold (the owner's decisions of 3
         December 2026), and every body says how strong its evidence is, so a label never reads as
         a target's on evidence too weak to glow (the owner's decisions of 4 December 2026). */
@@ -57,7 +57,7 @@ const SceneInspection = (() => {
         const band = EVIDENCE_LABELS[deposit.glow ?? deposit.evidence ?? ""];
         const words = [`#${deposit.rank} ${short}`, ...(lead ? [weightPercent(lead.relative_weight)] : []), ...(band ? [say(band)] : [])];
         if (barrenFirst(deposit))
-            words.push(format("barren {0} first", weightPercent(deposit.barren_weight)));
+            words.push(format("barren ground first ({0})", weightPercent(deposit.barren_weight)));
         return words.join(" · ");
     }
     function shellName(body) {
