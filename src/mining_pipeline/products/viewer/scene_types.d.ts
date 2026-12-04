@@ -1171,7 +1171,8 @@ type ScenePick = {key: string; triangle: number; point: Vec3};
 /** The camera of one frame as the page works it out (SceneCamera): its view and projection
     matrices, column by column, for scene-relative positions with heights multiplied by the
     vertical exaggeration; the eye and the view's right in those coordinates; the metres a pixel
-    spans one metre from the eye; and the canvas's size in CSS pixels. */
+    spans one metre from the eye; the camera's distance from the point it turns about, in true
+    metres; and the canvas's size in CSS pixels. */
 type SceneCameraFrame = {
     view: ArrayLike<number>;
     projection: ArrayLike<number>;
@@ -1181,6 +1182,7 @@ type SceneCameraFrame = {
     right: Vec3;
     pxm: number;
     vexag: number;
+    distance: number;
     width: number;
     height: number;
 };
@@ -1188,13 +1190,17 @@ type SceneCameraFrame = {
 /** How the page talks to the engine that draws it (scene_engine.ts): which layers are shown, what
     lies under a point, the camera, and drawing a frame. A layer's key is its details' key, or
     ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
-    ``overlay:<i>`` (an outline layer) and ``boundary`` (the licence boundary). */
+    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary) and ``edges:<i>`` (a
+    solid's feature outlines). */
 type SceneEngineApi = {
     readonly name: "webgl" | "three";
     show(key: string, on: boolean): void;
     /** The surface a layer draws changed at the page (a shell's small pieces left out or put
         back): the engine reads it again. */
     reshape(key: string): void;
+    /** A body drawn see-through at ``alpha`` below 1 (the shells' opacity, isolation's ghosts),
+        or the ground laid over what lies beneath it at ``alpha``; 1 draws it solid. */
+    opacity(key: string, alpha: number): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
@@ -1240,6 +1246,10 @@ type ThreeEngineOptions = {
     stipple: {glsl: string; px: number};
     dotted: {glsl: string; px: number; spacing: number};
     halo: {px: number; alpha: number};
+    /** The steps of the depth buffer a body, and a shell's part beyond its depth of
+        investigation, is drawn behind the others by its rank (scene_page behind), so coincident
+        faces of nested shells show in the page's order. */
+    rank: {body: (body: number) => number; beyond: (body: number) => number};
     /** A shell's drawn surface is in place: its box (west, south, low, east, north, high) and
         the record it was drawn from (its solid, or its own surface where that is the solid). */
     installed: (body: number, bounds: number[] | null, source: SceneMeshRecord) => void;

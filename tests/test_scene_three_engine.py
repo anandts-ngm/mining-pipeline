@@ -1,9 +1,13 @@
 """The 3-D view drawn by three.js (?engine=three, the first stage of the owner's decision of 4
 December 2026): the page's own WebGL stays the default; under three.js the page makes no WebGL
-of its own, and three.js reads each layer itself; it draws the deposit bodies with the glow the
-page's own WebGL gives them, finds what lies under the pointer, opens its details (a shell's
-piece where its record measures its pieces) and outlines it while they are open, and follows the
-small-pieces switch."""
+of its own, and three.js reads each layer itself, on a multisampled canvas; it draws the deposit
+bodies with the glow the page's own WebGL gives them, see-through shells and the ground at any
+opacity as the page's own WebGL composes them, finds what lies under the pointer, opens its
+details (a shell's piece where its record measures its pieces) and marks it in two tones while
+they are open, and follows the small-pieces switch. The light, the ambient occlusion, the
+feature outlines, the edge smoothing and isolation's ghosts are tested for both engines beside
+the page's own (test_scene_lighting, test_scene_occlusion, test_scene_outlines,
+test_scene_isolation)."""
 
 from __future__ import annotations
 
@@ -11,7 +15,9 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import ground_image
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_deposit_glow import (
     BODIES,
@@ -22,11 +28,13 @@ from tests.test_scene_deposit_glow import (
     _scene,
     saturation,
 )
-from tests.test_scene_opening import _cube, _licence, _sheet
+from tests.test_scene_opening import _cube, _licence, _sheet, _terrain
 from tests.test_scene_solid_pieces import _pieces_view
 
-#: The outline round the feature whose details are open: Blueprint's blue 4.
+#: The mark round the feature whose details are open: its line in Blueprint's blue 4 and its rim
+#: in Blueprint's black (the drawing standard's two tones).
 OUTLINE_RGB = (0x4C, 0x90, 0xF0)
+RIM_RGB = (0x11, 0x14, 0x18)
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -45,10 +53,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
     return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r)};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
-  // How many pixels are drawn in the outline's blue.
-  const outlined=()=>{const data=pixels();let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-__R__)<=3&&Math.abs(data[i+1]-__G__)<=3&&Math.abs(data[i+2]-__B__)<=3)n++;return n;};
+  // How many pixels are drawn in the mark's line and in its rim.
+  const count=(data,rgb)=>{let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-rgb[0])<=3&&Math.abs(data[i+1]-rgb[1])<=3&&Math.abs(data[i+2]-rgb[2])<=3)n++;return n;};
+  const outlined=()=>{const data=pixels();result.rims.push(count(data,__RIM__));return count(data,[__R__,__G__,__B__]);};
   const c=project(__FIRST__,0,__DEPTH__),box=canvas.getBoundingClientRect(),x=box.left+c.x,y=box.top+c.y;
-  result.before=outlined();
+  result.rims=[];result.before=outlined();
   if(engineName==='three'){
    const hit=three.pick(x,y),body=three.pick(x,y,key=>key.startsWith('body:'));
    result.pick={hit:hit&&hit.key,body:body&&body.key,east:body&&body.point[0]+O[0],north:body&&body.point[1]+O[1],rl:body&&body.point[2]+O[2]};
@@ -66,6 +75,7 @@ for name, value in (("DEPTH", DEPTH), ("RADIUS", RADIUS), ("FIRST", FIRST), ("SP
     CHECKS = CHECKS.replace(f"__{name}__", str(value))
 for name, value in zip("RGB", OUTLINE_RGB, strict=True):
     CHECKS = CHECKS.replace(f"__{name}__", str(value))
+CHECKS = CHECKS.replace("__RIM__", str(list(RIM_RGB)))
 
 
 def _drawn(tmp_path, engine: str | None) -> dict:
@@ -128,11 +138,13 @@ def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_det
     assert abs(result["pick"]["north"]) < RADIUS + 1, result["pick"]
     assert DEPTH - RADIUS - 1 < result["pick"]["rl"] < DEPTH + RADIUS + 1, result["pick"]
     assert result["details"] == "body:0"
-    # No pixel is drawn in the outline's blue until the body's details open, and none after
-    # they close.
+    # No pixel is drawn in the mark's blue line or its dark rim until the body's details open,
+    # and none after they close.
     assert result["before"] == 0 and result["closed"] == 0, result
     assert result["open"] > 200, result
-    # The page's own WebGL draws no outline.
+    before, opened, closed = result["rims"]
+    assert before == 0 and closed == 0 and opened > 100, result
+    # The page's own WebGL draws no mark.
     assert drawn["webgl"]["details"] == "body:0"
     assert drawn["webgl"]["open"] == 0, drawn["webgl"]
 
@@ -228,6 +240,8 @@ def test_under_three_the_page_makes_no_webgl_of_its_own(tmp_path, engine) -> Non
         assert result["contexts"] == ["webgl2#c"], result
         assert result["made"] == 0 and result["pageWebGL"] is False, result
         assert result["drawn"]["geometries"] > 0 and result["drawn"]["triangles"] > 0, result
+        # Its edges are smoothed by the canvas's multisampling.
+        assert result["drawn"]["samples"] > 1, result
     else:
         assert result["contexts"] == ["webgl#c"], result
         assert result["made"] > 0 and result["pageWebGL"] is True, result
@@ -287,3 +301,102 @@ def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
     assert result["shown"] == [False, "body:0"], result
     assert result["hidden"] == [True, None], result
     assert result["changed"] > 20 and result["restored"] == 0, result
+
+
+SEE_THROUGH = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ const done=()=>{const out=document.createElement('pre');out.id='see-through';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const context=engineName==='three'?canvas.getContext('webgl2'):gl;
+ const ready=()=>engineName==='three'?!!three&&three.pending()===0:surfaces[surfaceIndex]?.status==='ready';
+ const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
+  showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(-100-O[2])*vexag],700);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   const at=(x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+   return Object.fromEntries(Object.entries(__POINTS__).map(([k,[e,n,z]])=>{const p=project(e,n,z),x=Math.round(p.x),y=Math.round(p.y),near=[];
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)near.push(at(x+dx,y+dy));return [k,[0,1,2].map(c=>near.reduce((s,q)=>s+q[c],0)/near.length)];}));};
+  result.solid=read();bodyAlpha=0.5;result.see=read();groundOpacity=0.5;result.both=read();bodyAlpha=1;result.ground=read();
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ done();};
+ wait();
+},300));
+"""
+#: Where the see-through test reads the view (east, north, RL): on shell A alone, where shell B
+#: lies over A, on B alone, each on the shells' tops, and on the ground beside them.
+SEE_POINTS = {
+    "a": (-90.0, 0.0, -90.0),
+    "overlap": (-15.0, 0.0, -90.0),
+    "b": (50.0, 0.0, -90.0),
+    "ground": (300.0, 0.0, 0.0),
+}
+SEE_STAGES = ("solid", "see", "both", "ground")
+
+
+def _see_through(tmp_path, engine: str, reverse: bool) -> dict:
+    browser = require_browser("see-through shells and ground under three.js")
+    scene = _licence()
+    _terrain(scene)
+    rgba = np.zeros((10, 20, 4), np.uint8)
+    rgba[...] = (110, 110, 110, 255)
+    extent = (-1000, -500, 1000, 500)
+    picture = ground_image(rgba, extent, kind=ImageKind.PICTURE)
+    scene["surfaces"] = [{"name": "Ground", "extent": list(extent), **picture}]
+    base = scene["bodies"][0]
+    # Two shells of one quantity at two levels, B overlapping A in plan, both beneath the ground.
+    shells = [
+        {**base, "name": "A", "level": 12.5, "colour": [0.85, 0.13, 0.13],
+         **encode_display_surface(*_cube((-60.0, 0.0, -150.0), 60.0))},
+        {**base, "name": "B", "level": 25.0, "colour": [0.13, 0.25, 0.85],
+         **encode_display_surface(*_cube((20.0, 0.0, -140.0), 50.0))},
+    ]  # fmt: skip
+    scene["bodies"] = shells[::-1] if reverse else shells
+    points = {key: list(value) for key, value in SEE_POINTS.items()}
+    page = before_first_draw(
+        render_scene_html(scene), SEE_THROUGH.replace("__POINTS__", str(points))
+    )
+    path = tmp_path / f"see_{engine}_{int(reverse)}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser,
+        tmp_path,
+        page,
+        "see-through",
+        window="1200,800",
+        budget_ms=8000,
+        path=path,
+        url=url,
+    )
+    assert "error" not in result and result["glError"] == 0, result
+    assert result["engine"] == engine, result
+    return {
+        stage: {point: np.array(result[stage][point]) for point in SEE_POINTS}
+        for stage in SEE_STAGES
+    }
+
+
+def test_three_draws_see_through_shells_and_ground_as_the_pages_own_webgl_does(tmp_path) -> None:
+    """Shells below full opacity are composed without sorting (weighted blended order-independent
+    transparency, as the page's own WebGL composes them), so listing them the other way round
+    changes no pixel; the ground below full opacity is laid over them and over the backdrop. Each
+    stage (solid shells under the opaque ground, see-through shells, then the ground at half
+    opacity over them and over solid shells) is drawn as the page's own WebGL draws it, to within
+    the two engines' light."""
+
+    drawn = {
+        (engine, reverse): _see_through(tmp_path, engine, reverse)
+        for engine in ("webgl", "three")
+        for reverse in (False, True)
+    }
+    three, webgl = drawn[("three", False)], drawn[("webgl", False)]
+    for stage in SEE_STAGES:
+        for point in SEE_POINTS:
+            reversed_ = drawn[("three", True)][stage][point]
+            assert np.abs(three[stage][point] - reversed_).max() <= 2, (stage, point)
+            difference = np.abs(three[stage][point] - webgl[stage][point]).max()
+            assert difference <= 16, (stage, point, three[stage], webgl[stage])
+    # Seen through, B over A takes some of each colour: redder than B alone, bluer than A alone.
+    overlap, a, b = (three["see"][point] for point in ("overlap", "a", "b"))
+    assert overlap[0] > b[0] + 10 and overlap[2] > a[2] + 10, three["see"]
+    # The ground below full opacity lets the backdrop through beside the shells.
+    assert np.abs(three["ground"]["ground"] - three["solid"]["ground"]).max() > 10, three

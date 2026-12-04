@@ -93,15 +93,21 @@ void main(){vec2 uv=gl_FragCoord.xy/size;vec4 c=texture2D(source,uv);if(c.a<.5){
  for(int k=-4;k<=4;k++){if(k==0)continue;vec4 s=texture2D(source,uv+axis*float(k)/size);if(s.a<.5)continue;
   float w=(k==1||k==-1?.144893:k==2||k==-2?.122649:k==3||k==-3?.092902:.062970)*near(unpackKey(s.gb),key);sum+=s.r*w;total+=w;}
  gl_FragColor=vec4(sum/total,c.gba);}`;
+    // A pixel's occlusion brought up from the half-resolution ``occlusion`` (``low`` pixels): the
+    // four nearest values, each weighed by how near its depth key lies to the pixel's ``key``
+    // (over the depth ``span`` of the frame). The three.js engine's solids read it too
+    // (scene_three).
+    const UPSAMPLE = `float occlusionAt(sampler2D occlusion,vec2 low,float key,float span){vec2 h=gl_FragCoord.xy*.5-.5,i=floor(h),f=h-i;float sum=0.,total=0.;
+ for(int k=0;k<4;k++){vec2 o=vec2(mod(float(k),2.),floor(float(k)/2.));vec4 s=texture2D(occlusion,(i+o+.5)/low);
+  float w=(o.x>.5?f.x:1.-f.x)*(o.y>.5?f.y:1.-f.y)*(s.a<.5?0.:max(max(0.,1.-abs(s.g*(256./257.)+s.b*(1./257.)-key)*span*${number(DEPTH_SHARPNESS)}),.001));sum+=s.r*w;total+=w;}
+ return total>0.?sum/total:1.;}
+`;
     // Every pixel of a solid: its occlusion brought up from half resolution and its outline,
     // written as the factor its colour is multiplied by (the blend), in sRGB, since the frame holds
     // sRGB and the occlusion darkens linear light.
-    const COMPOSE = `${HEADER}uniform sampler2D depth;uniform sampler2D occlusion;uniform vec2 full;uniform vec2 low;uniform float scale;
+    const COMPOSE = `${HEADER}${UPSAMPLE}uniform sampler2D depth;uniform sampler2D occlusion;uniform vec2 full;uniform vec2 low;uniform float scale;
 void main(){vec2 uv=gl_FragCoord.xy/full;float d=texture2D(depth,uv).r;if(d>=1.)discard;
- float z=viewZ(d),key=keyOf(z);vec2 h=gl_FragCoord.xy*.5-.5,i=floor(h),f=h-i;float sum=0.,total=0.;
- for(int k=0;k<4;k++){vec2 o=vec2(mod(float(k),2.),floor(float(k)/2.));vec4 s=texture2D(occlusion,(i+o+.5)/low);
-  float w=(o.x>.5?f.x:1.-f.x)*(o.y>.5?f.y:1.-f.y)*(s.a<.5?0.:max(near(unpackKey(s.gb),key),.001));sum+=s.r*w;total+=w;}
- float ao=total>0.?sum/total:1.;
+ float z=viewZ(d),key=keyOf(z),ao=occlusionAt(occlusion,low,key,span);
  float gap=${number(EDGE_PX)}*z/scale,edge=0.;vec2 px=1./full;
  for(int k=0;k<4;k++){vec2 o=k==0?vec2(px.x,0.):k==1?vec2(-px.x,0.):k==2?vec2(0.,px.y):vec2(0.,-px.y);float dn=texture2D(depth,uv+o).r;
   if(dn>=1.||viewZ(dn)-z>gap)edge+=.5;}
@@ -215,5 +221,5 @@ void main(){vec2 uv=gl_FragCoord.xy/full;float d=texture2D(depth,uv).r;if(d>=1.)
         }
         return {apply};
     }
-    return {create};
+    return {create, OCCLUSION, BLUR, UPSAMPLE, SHARE, REACH_SHARE};
 })();

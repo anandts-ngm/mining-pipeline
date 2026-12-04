@@ -968,9 +968,10 @@ const SceneInspection = (() => {
         // ``accept`` keeps to the features whose key it accepts (a shell, say), so a nearer hole
         // or outline does not win the pick.
         function pick(x, y, accept) {
-            // An engine that picks for itself is asked for the nearest feature that has details.
+            // An engine that picks for itself is asked for the nearest feature that has details,
+            // passing over ghosts as the page's own picking does.
             if (options.pick) {
-                const key = options.pick(x, y, key => keys.has(key) && (!accept || accept(key)));
+                const ghost = state().ghost, key = options.pick(x, y, key => keys.has(key) && !ghost?.(key) && (!accept || accept(key)));
                 return key ? keys.get(key) ?? null : null;
             }
             return pickIds(x, y, accept);

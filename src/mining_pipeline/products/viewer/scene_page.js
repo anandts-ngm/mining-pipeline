@@ -2330,8 +2330,9 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         linkChanged?.();
     }
     // The view drawn by three.js (SceneThree), made the first time it is drawn, when every layer the
-    // page reads is in place. It draws what the page shows of the ground and its image, the shells,
-    // the deposit bodies, the drill holes, the outlines and the licence boundary; the page's other
+    // page reads is in place. It draws what the page shows of the ground and its image at its
+    // opacity, the shells and the deposit bodies at theirs (isolation's ghosts among them) with their
+    // feature outlines, the drill holes, the outlines and the licence boundary; the page's other
     // layers and tools are the first stage's open work (BACKLOG.md).
     let three = null;
     function threeEngine() {
@@ -2339,6 +2340,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             drawnFaces: (v, f, cell) => hideSmallPieces && cell ? largePieceFaces(v, f, MIN_PIECE_CELLS * cell ** 3, cell) : f,
             ground: GRID && { nx: GRID.nx, ny: GRID.ny, supported: GRID.supported, nodes: () => groundNodes(GRID) }, relief: { colour: GROUND_RELIEF, shadow: GROUND_SHADOW, sun: GROUND_SUN }, groundZ: GZ, groundStep: TSTEP, lift: LIFT, ribbon: RIBBON_M, glow: glowOf,
             stipple: { glsl: STIPPLE_GLSL, px: STIPPLE_PX }, dotted: { glsl: DOTTED_GLSL, px: DOT_PX, spacing: DOT_SPACING_PX }, halo: { px: HALO_PX, alpha: HALO_ALPHA },
+            rank: { body: i => GROUND_RANK - BODY_RANK[i], beyond: i => 2 * GROUND_RANK - BODY_RANK[i] },
             installed: (i, bounds, source) => { Object.assign(meshes[i], { bounds, geometry: 'ready', outlineSource: source }); }, changed: () => draw() });
     }
     // The key of the feature whose details are open, which three.js outlines.
@@ -2350,14 +2352,21 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         if (inspector)
             inspector.changed();
         const engine = threeEngine(), { view, proj, near, far, drill } = viewFrame();
-        S.bodies.forEach((_, i) => { const on = !!visible[i] && !ghostBody(i); engine.show(`body:${i}`, on); engine.show(`beyond:${i}`, on && showBeyond); });
+        S.bodies.forEach((_, i) => {
+            const ghost = ghostBody(i);
+            engine.show(`body:${i}`, !!visible[i]);
+            engine.show(`beyond:${i}`, !!visible[i] && showBeyond);
+            engine.opacity(`body:${i}`, ghost ? GHOST_ALPHA : bodyOpacity(i));
+            engine.show(`edges:${i}`, !!visible[i] && showOutlines && !ghost);
+        });
         holes.forEach((_, i) => engine.show(`hole:${i}`, showHoles && holeAreaShown(i)));
         (S.overlays || []).forEach((_, oi) => engine.show(`overlay:${oi}`, !!overlayVisible[oi]));
         engine.show('boundary', showBoundary);
         engine.show('ground', groundOpacity > 0);
+        engine.opacity('ground', groundOpacity);
         engine.show(`ground:${surfaceIndex}`, true);
         engine.outline(openFeature());
-        engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, width: canvas.clientWidth, height: canvas.clientHeight });
+        engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, distance: camera.distance, width: canvas.clientWidth, height: canvas.clientHeight });
         engine.redraw();
         updateStatus();
         updateCompass();
@@ -2366,9 +2375,12 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         drawLabels();
         linkChanged?.();
     }
+    // Whether the layer a key names is drawn as a ghost while another is isolated: a ghost is never
+    // picked, by a click or under the cursor.
+    function ghostKey(key) { return key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)); }
     // What three.js finds drawn under a point on the screen, among the layers ``accept`` takes; for
-    // the cursor, the measure and the camera, everything but the outlines on the ground.
-    const onSurface = (key) => !key.startsWith('overlay:');
+    // the cursor, the measure and the camera, everything but the outlines on the ground and ghosts.
+    const onSurface = (key) => !key.startsWith('overlay:') && !ghostKey(key);
     function threePick(x, y, accept = onSurface) { return three?.pick(x, y, accept) ?? null; }
     // The point drawn under the pointer, in true metres from the scene's origin.
     function pointAt(x, y) { if (engineName === 'three')
@@ -4068,7 +4080,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     inspector = SceneInspection.install({ canvas, gl: ownGL ? gl : null, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, mesh: m, shown: () => !!texturedVisible[m.toggle] })),
         beyond: meshes.map((m, i) => ({ body: i, mesh: m.beyond, shown: () => beyondShown(i) })).filter(part => !!S.bodies[part.body].beyond_doi_basis),
         state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle,
-            ghost: key => key.startsWith('body:') ? ghostBody(+key.slice(5)) : key.startsWith('beyond:') ? ghostBody(+key.slice(7)) : key.startsWith('geology:') && ghostGeology(+key.slice(8)) }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); if (engineName === 'three')
+            ghost: ghostKey }), sidebar: panel, active: () => !measuring, actions: isolationActions, onOpen: () => { inspecting = true; openDetails(); pickedNamedOnHover(); if (engineName === 'three')
             draw(); }, onClose: () => { if (inspecting) {
             inspecting = false;
             closeDetails();

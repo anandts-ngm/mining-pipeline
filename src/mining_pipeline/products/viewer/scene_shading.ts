@@ -218,5 +218,6 @@ void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
         }
         return {build, draw};
     }
-    return {GLSL, KEY, SKY, GROUND, EXPOSURE, CREASE_DEGREES, NORMAL_PASSES, BACKDROP_TOP, BACKDROP_BOTTOM, backdrop, smoothNormals, featureEdges, outlines};
+    return {GLSL, KEY, SKY, GROUND, EXPOSURE, CREASE_DEGREES, NORMAL_PASSES, BACKDROP_TOP, BACKDROP_BOTTOM, OUTLINE_COLOUR, OUTLINE_PULL: PULL, OUTLINE_STRIDE: STRIDE,
+        backdrop, smoothNormals, featureEdges, outlines};
 })();

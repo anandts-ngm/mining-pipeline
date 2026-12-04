@@ -1,5 +1,5 @@
 """Body outlines in the 3-D view draw a cube's edges and only a sphere's rim, never across its
-smooth faces. The view has no depth fog: it was taken out on the owner's decision of 3 December
+smooth faces, by the page's own WebGL and by three.js (?engine=three). The view has no depth fog: it was taken out on the owner's decision of 3 December
 2026, as at the scale of a licence it faded the far side by a few percent and moved colours off
 their legends."""
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -86,28 +87,32 @@ console.log(JSON.stringify(counts));
     assert counts["square"] == [5, 4]
 
 
-def _render(tmp_path, scene, script, name):
+def _render(tmp_path, scene, script, name, engine="webgl"):
     browser = require_browser("body outlines")
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=false;
-  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  showGround=showFloor=false;const context=engineName==='three'?canvas.getContext('webgl2'):gl;result.engine=engineName;
+  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const at=(data,[e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];};
   __SCRIPT__
-  result.glError=gl.getError();
+  result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='__NAME__';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
 """.replace("__SCRIPT__", script).replace("__NAME__", name)
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
-    result = browser_result(browser, tmp_path, page, name)
+    path = tmp_path / f"{name}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(browser, tmp_path, page, name, path=path, url=url)
     assert "error" not in result and result["glError"] == 0, result
+    assert result["engine"] == engine, result
     return result
 
 
-def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path, engine):
     """Display offers the outlines and no depth fog."""
 
     scene = _scene()
@@ -136,18 +141,21 @@ def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
         if np.count_nonzero(corners[a] != corners[b]) == 1
     ]
     middles = [((corners[a] + corners[b]) / 2).tolist() for a, b in edges]
+    # An edge is drawn where the outlines change a pixel within one of its middle. A hidden
+    # edge's middle lies two pixels from the cube's silhouette here, which the outlines change
+    # under three.js, whose solids' silhouettes are not darkened before them.
     script = """
   result.switches=[!!document.getElementById('outl'),!!document.getElementById('fog'),typeof showFog];
   const off=pixels();showOutlines=true;const on=pixels();
   const changed=(x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return Math.abs(off[i]-on[i])+Math.abs(off[i+1]-on[i+1])+Math.abs(off[i+2]-on[i+2])>30;};
-  const near=p=>{for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)if(changed(Math.round(p.x)+dx,Math.round(p.y)+dy))return true;return false;};
+  const near=p=>{for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(changed(Math.round(p.x)+dx,Math.round(p.y)+dy))return true;return false;};
   result.edges=__MIDDLES__.map(m=>near(project(...m)));
   const c=project(...__SPHERE__),rim=project(__SPHERE__[0],__SPHERE__[1],__SPHERE__[2]+55),r=Math.hypot(rim.x-c.x,rim.y-c.y);
   let inside=0,ring=0;for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){const d=Math.hypot(x-c.x,y-c.y);
    if(d<0.8*r&&changed(x,y))inside++;if(d>0.8*r&&d<1.3*r&&changed(x,y))ring++;}
   result.sphere=[inside,ring,r];
 """.replace("__MIDDLES__", json.dumps(middles)).replace("__SPHERE__", json.dumps(sphere))
-    result = _render(tmp_path, scene, script, "outline-result")
+    result = _render(tmp_path, scene, script, "outline-result", engine)
     assert result["switches"] == [True, False, "undefined"], result
     assert len(result["edges"]) == 12
     # From above and to one side a cube shows nine of its twelve edges; the three behind it stay

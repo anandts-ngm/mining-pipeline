@@ -1164,31 +1164,37 @@ function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThr
  updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,cssW/cssH));
  transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();linkChanged?.();}
 // The view drawn by three.js (SceneThree), made the first time it is drawn, when every layer the
-// page reads is in place. It draws what the page shows of the ground and its image, the shells,
-// the deposit bodies, the drill holes, the outlines and the licence boundary; the page's other
+// page reads is in place. It draws what the page shows of the ground and its image at its
+// opacity, the shells and the deposit bodies at theirs (isolation's ghosts among them) with their
+// feature outlines, the drill holes, the outlines and the licence boundary; the page's other
 // layers and tools are the first stage's open work (BACKLOG.md).
 let three: ReturnType<typeof SceneThree.create> | null=null;
 function threeEngine(){return three??=SceneThree.create({canvas,context:threeContext!,scene:S,holes,drillStyle,vertices:surfaceVertices,faces:meshFaces,
  drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
  ground:GRID&&{nx:GRID.nx,ny:GRID.ny,supported:GRID.supported,nodes:()=>groundNodes(GRID)},relief:{colour:GROUND_RELIEF,shadow:GROUND_SHADOW,sun:GROUND_SUN},groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
  stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},dotted:{glsl:DOTTED_GLSL,px:DOT_PX,spacing:DOT_SPACING_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA},
+ rank:{body:i=>GROUND_RANK-BODY_RANK[i],beyond:i=>2*GROUND_RANK-BODY_RANK[i]},
  installed:(i,bounds,source)=>{Object.assign(meshes[i],{bounds,geometry:'ready',outlineSource:source});},changed:()=>draw()});}
 // The key of the feature whose details are open, which three.js outlines.
 function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
 function drawThree(){if(applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
  const engine=threeEngine(),{view,proj,near,far,drill}=viewFrame();
- S.bodies.forEach((_,i)=>{const on=!!visible[i]&&!ghostBody(i);engine.show(`body:${i}`,on);engine.show(`beyond:${i}`,on&&showBeyond);});
+ S.bodies.forEach((_,i)=>{const ghost=ghostBody(i);engine.show(`body:${i}`,!!visible[i]);engine.show(`beyond:${i}`,!!visible[i]&&showBeyond);
+  engine.opacity(`body:${i}`,ghost?GHOST_ALPHA:bodyOpacity(i));engine.show(`edges:${i}`,!!visible[i]&&showOutlines&&!ghost);});
  holes.forEach((_,i)=>engine.show(`hole:${i}`,showHoles&&holeAreaShown(i)));
  (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
- engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0);engine.show(`ground:${surfaceIndex}`,true);
+ engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0);engine.opacity('ground',groundOpacity);engine.show(`ground:${surfaceIndex}`,true);
  engine.outline(openFeature());
- engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,width:canvas.clientWidth,height:canvas.clientHeight});
+ engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,distance:camera.distance,width:canvas.clientWidth,height:canvas.clientHeight});
  engine.redraw();
  updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,canvas.clientWidth/canvas.clientHeight));
  drawLabels();linkChanged?.();}
+// Whether the layer a key names is drawn as a ghost while another is isolated: a ghost is never
+// picked, by a click or under the cursor.
+function ghostKey(key: string){return key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8));}
 // What three.js finds drawn under a point on the screen, among the layers ``accept`` takes; for
-// the cursor, the measure and the camera, everything but the outlines on the ground.
-const onSurface=(key: string)=>!key.startsWith('overlay:');
+// the cursor, the measure and the camera, everything but the outlines on the ground and ghosts.
+const onSurface=(key: string)=>!key.startsWith('overlay:')&&!ghostKey(key);
 function threePick(x: number,y: number,accept: (key: string)=>boolean=onSurface){return three?.pick(x,y,accept)??null;}
 // The point drawn under the pointer, in true metres from the scene's origin.
 function pointAt(x: number,y: number): Vec3 | null{if(engineName==='three')return threePick(x,y)?.point??null;return depthPicker.pick(pickView(),x,y);}
@@ -2017,7 +2023,7 @@ function pieceUnder(key: string,x: number,y: number){const i=key.startsWith('bod
 inspector=SceneInspection.install({canvas,gl:ownGL?gl:null,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),
  beyond:meshes.map((m,i)=>({body:i,mesh:m.beyond,shown:()=>beyondShown(i)})).filter(part=>!!S.bodies[part.body].beyond_doi_basis),
  state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();if(engineName==='three')draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();if(engineName==='three')draw();},
+ ghost:ghostKey}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();if(engineName==='three')draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();if(engineName==='three')draw();},
  ...(engineName==='three'?{pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null}:{})});
 // The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
 // checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
