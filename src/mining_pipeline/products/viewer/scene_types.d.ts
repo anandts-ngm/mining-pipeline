@@ -1233,8 +1233,9 @@ type ThreeEngineOptions = {
     stipple: {glsl: string; px: number};
     dotted: {glsl: string; px: number; spacing: number};
     halo: {px: number; alpha: number};
-    /** A shell's drawn surface is in place: its box (west, south, low, east, north, high). */
-    installed: (body: number, bounds: number[] | null) => void;
+    /** A shell's drawn surface is in place: its box (west, south, low, east, north, high) and
+        the record it was drawn from (its solid, or its own surface where that is the solid). */
+    installed: (body: number, bounds: number[] | null, source: SceneMeshRecord) => void;
     /** Geometry or an image arrived after it was asked for: the page draws again. */
     changed: () => void;
 };

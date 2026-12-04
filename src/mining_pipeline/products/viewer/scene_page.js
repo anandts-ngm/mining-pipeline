@@ -1083,7 +1083,11 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         const faces = largePieceFaces(surfaceVertices(source), meshFaces(source), MIN_PIECE_CELLS * cell ** 3, cell);
         return { faces, mesh: { vb: own.vb, nb: own.nb, ib: buf(own.type === gl.UNSIGNED_INT ? faces : new Uint16Array(faces), gl.ELEMENT_ARRAY_BUFFER), count: faces.length, type: own.type, cullBox: own.cullBox ?? null } };
     }
+    // three.js draws a shell's small pieces as they were when it was installed (its buffers are its
+    // own, and the page's are never made).
     function syncPieces() {
+        if (engineName === 'three')
+            return;
         meshes.forEach((m, i) => {
             if (m.geometry !== 'ready')
                 return;
@@ -2293,7 +2297,7 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
             drawnFaces: (v, f, cell) => hideSmallPieces && cell ? largePieceFaces(v, f, MIN_PIECE_CELLS * cell ** 3, cell) : f,
             ground: GROUND, relief: { colour: GROUND_RELIEF, shadow: GROUND_SHADOW, sun: GROUND_SUN }, groundZ: GZ, groundStep: TSTEP, lift: LIFT, ribbon: RIBBON_M, glow: glowOf,
             stipple: { glsl: STIPPLE_GLSL, px: STIPPLE_PX }, dotted: { glsl: DOTTED_GLSL, px: DOT_PX, spacing: DOT_SPACING_PX }, halo: { px: HALO_PX, alpha: HALO_ALPHA },
-            installed: (i, bounds) => { meshes[i].bounds = bounds; meshes[i].geometry = 'ready'; }, changed: () => draw() });
+            installed: (i, bounds, source) => { Object.assign(meshes[i], { bounds, geometry: 'ready', outlineSource: source }); }, changed: () => draw() });
     }
     // The key of the feature whose details are open, which three.js outlines.
     function openFeature() { const open = document.getElementById('feature-inspector'); return open && !open.hidden ? open.dataset.feature ?? null : null; }
@@ -4009,13 +4013,13 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
     // A clicked shell drawn in pieces opens the piece under the pointer: the point the shell alone
-    // draws there (a revision no other pick has, so the depth picker renders it afresh) and the piece
-    // whose triangle is nearest it (SceneInspection.pieceAt).
+    // draws there (a revision no other pick has, so the depth picker renders it afresh; three.js's
+    // ray against that shell alone) and the piece whose triangle is nearest it (SceneInspection.pieceAt).
     function pieceUnder(key, x, y) {
         const i = key.startsWith('body:') ? +key.slice(5) : -1, m = meshes[i], pieces = S.bodies[i]?.solid_pieces, source = m?.outlineSource;
         if (!pieces || !source || m.geometry !== 'ready')
             return null;
-        const p = depthPicker.pick({ ...pickView(), revision: NaN, meshes: () => [m] }, x, y);
+        const p = engineName === 'three' ? threePick(x, y, picked => picked === key)?.point ?? null : depthPicker.pick({ ...pickView(), revision: NaN, meshes: () => [m] }, x, y);
         const k = p && SceneInspection.pieceAt(surfaceVertices(source), meshFaces(source), pieces, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]);
         return k == null ? null : `piece:${i}:${k}`;
     }

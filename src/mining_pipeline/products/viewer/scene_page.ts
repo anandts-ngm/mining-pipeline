@@ -636,7 +636,9 @@ function drawnBeyond(m: BodyMesh): DrawableMesh | null{return hideSmallPieces&&m
 // A surface's pieces of at least MIN_PIECE_CELLS of its model's cells, drawn from its own buffers.
 function largePieces(source: SceneMeshRecord,own: DrawableMesh,cell: number){const faces=largePieceFaces(surfaceVertices(source),meshFaces(source),MIN_PIECE_CELLS*cell**3,cell);
  return {faces,mesh:{vb:own.vb,nb:own.nb!,ib:buf(own.type===gl.UNSIGNED_INT?faces:new Uint16Array(faces),gl.ELEMENT_ARRAY_BUFFER),count:faces.length,type:own.type!,cullBox:own.cullBox??null}};}
-function syncPieces(){meshes.forEach((m,i)=>{if(m.geometry!=='ready')return;
+// three.js draws a shell's small pieces as they were when it was installed (its buffers are its
+// own, and the page's are never made).
+function syncPieces(){if(engineName==='three')return;meshes.forEach((m,i)=>{if(m.geometry!=='ready')return;
  if(hideSmallPieces&&m.large===undefined&&visible[i]){const source=m.outlineSource;m.large=null;
   if(source&&m.cell){const large=largePieces(source,m.judged?m.solid!:m.full,m.cell);m.largeFaces=large.faces;m.large=large.mesh;}}
  if(hideSmallPieces&&showBeyond&&m.beyondLarge===undefined&&m.beyondFull&&visible[i])m.beyondLarge=m.beyondSource&&m.cell?largePieces(m.beyondSource,m.beyondFull,m.cell).mesh:null;
@@ -1143,7 +1145,7 @@ function threeEngine(){return three??=SceneThree.create({canvas,scene:S,holes,dr
  drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
  ground:GROUND,relief:{colour:GROUND_RELIEF,shadow:GROUND_SHADOW,sun:GROUND_SUN},groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
  stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},dotted:{glsl:DOTTED_GLSL,px:DOT_PX,spacing:DOT_SPACING_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA},
- installed:(i,bounds)=>{meshes[i].bounds=bounds;meshes[i].geometry='ready';},changed:()=>draw()});}
+ installed:(i,bounds,source)=>{Object.assign(meshes[i],{bounds,geometry:'ready',outlineSource:source});},changed:()=>draw()});}
 // The key of the feature whose details are open, which three.js outlines.
 function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
 function drawThree(){if(applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
@@ -1979,10 +1981,11 @@ buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
 // A clicked shell drawn in pieces opens the piece under the pointer: the point the shell alone
-// draws there (a revision no other pick has, so the depth picker renders it afresh) and the piece
-// whose triangle is nearest it (SceneInspection.pieceAt).
+// draws there (a revision no other pick has, so the depth picker renders it afresh; three.js's
+// ray against that shell alone) and the piece whose triangle is nearest it (SceneInspection.pieceAt).
 function pieceUnder(key: string,x: number,y: number){const i=key.startsWith('body:')?+key.slice(5):-1,m=meshes[i],pieces=S.bodies[i]?.solid_pieces,source=m?.outlineSource;
- if(!pieces||!source||m.geometry!=='ready')return null;const p=depthPicker.pick({...pickView(),revision:NaN,meshes:()=>[m]},x,y);
+ if(!pieces||!source||m.geometry!=='ready')return null;
+ const p=engineName==='three'?threePick(x,y,picked=>picked===key)?.point??null:depthPicker.pick({...pickView(),revision:NaN,meshes:()=>[m]},x,y);
  const k=p&&SceneInspection.pieceAt(surfaceVertices(source),meshFaces(source),pieces,[p[0]+O[0],p[1]+O[1],p[2]+O[2]]);return k==null?null:`piece:${i}:${k}`;}
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),
  beyond:meshes.map((m,i)=>({body:i,mesh:m.beyond,shown:()=>beyondShown(i)})).filter(part=>!!S.bodies[part.body].beyond_doi_basis),

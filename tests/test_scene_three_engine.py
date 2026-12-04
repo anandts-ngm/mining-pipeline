@@ -1,7 +1,7 @@
 """The 3-D view drawn by three.js (?engine=three, the first stage of the owner's decision of 4
 December 2026): the page's own WebGL stays the default; three.js draws the deposit bodies with
 the glow the page's own WebGL gives them, finds what lies under the pointer, opens its details
-and outlines it while they are open."""
+(a shell's piece where its record measures its pieces) and outlines it while they are open."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_deposit_glow import BODIES, DEPTH, FIRST, RADIUS, SPACING, _scene
+from tests.test_scene_solid_pieces import _pieces_view
 
 #: The outline round the feature whose details are open: Blueprint's blue 4.
 OUTLINE_RGB = (0x4C, 0x90, 0xF0)
@@ -122,3 +123,51 @@ def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_det
     # The page's own WebGL draws no outline.
     assert drawn["webgl"]["details"] == "body:0"
     assert drawn["webgl"]["open"] == 0, drawn["webgl"]
+
+
+PIECES = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ try{
+  showGround=showFloor=false;camera.orient(0,1.2);camera.frame([20-O[0],0-O[1],(-10-O[2])*vexag],200);
+  const panel=document.getElementById('feature-inspector'),context=canvas.getContext('webgl2');
+  const outlined=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-__R__)<=3&&Math.abs(data[i+1]-__G__)<=3&&Math.abs(data[i+2]-__B__)<=3)n++;return n;};
+  const click=(e,n,z)=>{draw();const p=project(e,n,z);canvas.dispatchEvent(new MouseEvent('click',{clientX:Math.round(p.x),clientY:Math.round(p.y),bubbles:true}));
+   return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,outline:outlined()};};
+  result.big=click(0,-40,-10);result.small=click(75,-20,0);
+  inspector.inspect('body:0');result.whole=outlined();
+  // The small-pieces switch leaves three.js's shells as they are, without failing.
+  hideSmallPieces=!hideSmallPieces;syncPieces();draw();hideSmallPieces=!hideSmallPieces;syncPieces();draw();
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='pieces-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+for name, value in zip("RGB", OUTLINE_RGB, strict=True):
+    PIECES = PIECES.replace(f"__{name}__", str(value))
+
+
+def test_three_opens_and_outlines_the_piece_of_a_shell_under_the_pointer(tmp_path) -> None:
+    browser = require_browser("a shell's pieces drawn by three.js")
+    page = before_first_draw(render_scene_html(_pieces_view()), PIECES)
+    path = tmp_path / "pieces.html"
+    result = browser_result(
+        browser,
+        tmp_path,
+        page,
+        "pieces-result",
+        budget_ms=6000,
+        timeout=120,
+        path=path,
+        url=path.as_uri() + "?engine=three",
+    )
+    assert "error" not in result, result["error"]
+    assert result["engine"] == "three" and result["glError"] == 0, result
+    big, small = result["big"], result["small"]
+    # The same pieces as the page's own WebGL opens (test_scene_solid_pieces).
+    assert big["key"] == "piece:0:0" and small["key"] == "piece:0:1", result
+    assert big["title"].endswith("· Piece 1 of 2") and small["title"].endswith("· Piece 2 of 2")
+    # Each piece is outlined alone, the smaller block's outline the shorter, and the whole
+    # shell's goes round both.
+    assert 0 < small["outline"] < big["outline"] < result["whole"], result

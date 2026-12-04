@@ -233,7 +233,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             return { v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn) };
         }
         function installBody(i, r) {
-            const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, made = surface(r.doi_solid ?? r, cell);
+            const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r, made = surface(source, cell);
             if (!made) {
                 bodies.set(i, "empty");
                 return;
@@ -255,8 +255,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 const dotted = stencil(material(BODY_VERTEX, bodyFragment(true), { colour: { value: bd.colour }, glow: { value: [0, 0, 1] }, stripes: { value: 0 } }, { polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }), MARKED, MARKED | GLOWING);
                 beyond = keyed(new THREE.Mesh(part.shape, dotted), `beyond:${i}`, ORDER.solid);
             }
-            bodies.set(i, { mesh, halos, beyond });
-            o.installed(i, SceneInspection.vertexBounds(made.v));
+            bodies.set(i, { mesh, halos, beyond, faces: made.all });
+            o.installed(i, SceneInspection.vertexBounds(made.v), source);
         }
         function syncBodies() {
             S.bodies.forEach((bd, i) => {
@@ -444,24 +444,59 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         const selectedInflate = { value: OUTLINE_PX };
         const selectedOutline = stencil(material(INFLATED_VERTEX, "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: OUTLINE_RGB }, inflate: selectedInflate }, { depthTest: false, depthWrite: false, transparent: true }), SELECTED, 0, THREE.NotEqualStencilFunc, SELECTED);
         let outlined = null, outlineMeshes = [];
+        function outlineBy(source, shape, own) {
+            const index = shape.index;
+            // Pushed out of a closed surface, whichever way its faces turn.
+            selectedInflate.value = OUTLINE_PX * (index ? outward(shape.attributes.position.array, index.array) : 1);
+            outlineMeshes.push({ source, own: own ? shape : null,
+                twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask), keyed(new THREE.Mesh(shape, selectedOutline), "", ORDER.selectedOutline)] });
+        }
+        // One piece of a shell's drawn surface (piece:<shell>:<piece>): its run of the surface's
+        // triangles, with copies of the vertices they use, so it can be let go of when the outline
+        // moves without touching the shell's own buffers; null where the pieces do not count the
+        // surface.
+        function pieceShape(key) {
+            const match = /^piece:(\d+):(\d+)$/.exec(key), built = match ? bodies.get(+match[1]) : undefined;
+            const pieces = match ? S.bodies[+match[1]]?.solid_pieces : undefined, k = match ? +match[2] : -1;
+            if (typeof built !== "object" || !pieces || !(k < pieces.faces.length) || pieces.faces.reduce((sum, count) => sum + count, 0) * 3 !== built.faces.length)
+                return null;
+            const start = pieces.faces.slice(0, k).reduce((sum, count) => sum + count, 0) * 3, end = start + pieces.faces[k] * 3;
+            const from = built.mesh.geometry.attributes, renumbered = new Map(), index = [], positions = [], normals = [];
+            for (let n = start; n < end; n++) {
+                const vertex = built.faces[n];
+                let at = renumbered.get(vertex);
+                if (at === undefined) {
+                    at = renumbered.size;
+                    renumbered.set(vertex, at);
+                    positions.push(from.position.getX(vertex), from.position.getY(vertex), from.position.getZ(vertex));
+                    normals.push(from.normal.getX(vertex), from.normal.getY(vertex), from.normal.getZ(vertex));
+                }
+                index.push(at);
+            }
+            return { source: built.mesh, shape: geometry(new Float32Array(positions), normals, index) };
+        }
         function outline(key) {
             if (key === outlined)
                 return;
-            for (const { twins } of outlineMeshes)
+            for (const { twins, own } of outlineMeshes) {
                 for (const twin of twins)
                     root.remove(twin);
+                own?.dispose();
+            }
             outlineMeshes = [];
             outlined = key;
-            if (!key || !/^(body|beyond):/.test(key))
+            if (!key)
                 return;
-            root.traverse(child => {
-                if (child.userData.key !== key || !child.isMesh)
-                    return;
-                const source = child, shape = source.geometry, index = shape.index;
-                // Pushed out of a closed surface, whichever way its faces turn.
-                selectedInflate.value = OUTLINE_PX * (index ? outward(shape.attributes.position.array, index.array) : 1);
-                outlineMeshes.push({ source, twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask), keyed(new THREE.Mesh(shape, selectedOutline), "", ORDER.selectedOutline)] });
-            });
+            if (key.startsWith("piece:")) {
+                const piece = pieceShape(key);
+                if (piece)
+                    outlineBy(piece.source, piece.shape, true);
+                return;
+            }
+            if (!/^(body|beyond):/.test(key))
+                return;
+            root.traverse(child => { if (child.userData.key === key && child.isMesh)
+                outlineBy(child, child.geometry, false); });
         }
         // ------------------------------------------------------------------ the camera and drawing
         const mvp = new THREE.Matrix4(), size = new THREE.Vector2();
