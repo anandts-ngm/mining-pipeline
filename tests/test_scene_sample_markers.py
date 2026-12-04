@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.laboratory import passing_gate
@@ -63,10 +64,12 @@ def _view(tmp_path: Path) -> tuple[dict, Path]:
     return facts, tmp_path / "out" / facts["html"]
 
 
-def test_a_ticked_sample_layer_shows_every_sample_far_off_and_close_up(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_a_ticked_sample_layer_shows_every_sample_far_off_and_close_up(tmp_path, engine):
     """Ticking a sample layer changes the picture at every sample: in the licence-wide view,
     where a marker at its own size would be a fraction of a pixel, each grows to several pixels
-    across; close up a marker covers the ground around its sample."""
+    across; close up a marker covers the ground around its sample. three.js draws them as the
+    page's own WebGL does."""
 
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.products.licence_scene import POINT_RADIUS_M
@@ -88,14 +91,16 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try {
   const samples=SAMPLES,box=document.querySelector('#layers-geochemistry input[data-tx]');
-  const grab=()=>{draw();const w=canvas.width,h=canvas.height,px=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,px);return px;};
+  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+  const arrived=()=>own?textured[0].tex&&textured[0].count:three.state('textured:0')==='ready'&&three.pending()===0;
+  const grab=()=>{draw();const w=canvas.width,h=canvas.height,px=new Uint8Array(w*h*4);context.readPixels(0,0,w,h,context.RGBA,context.UNSIGNED_BYTE,px);return px;};
   // The pixels within ``half`` of each point ``lift`` metres above a sample's ground point (the
   // terrain raster's cell it stands on) that ticking the layer changes.
   const changed=(a,b,points,lift,half)=>points.map(([e,n,z])=>{const p=project(e,n,z+lift),w=canvas.width,h=canvas.height;if(!p)return -1;let c=0;
    for(let dy=-half;dy<=half;dy++)for(let dx=-half;dx<=half;dx++){const x=Math.round(p.x)+dx,y=h-1-Math.round(p.y)+dy;if(x<0||y<0||x>=w||y>=h)continue;
     const i=4*(y*w+x);if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>30)c++;}return c;});
   const look=async frame=>{frame();const before=grab();box.click();
-   for(let k=0;k<100&&!(textured[0].tex&&textured[0].count);k++)await new Promise(r=>setTimeout(r,50));
+   for(let k=0;k<100;k++){draw();if(arrived())break;await new Promise(r=>setTimeout(r,50));}
    frame();const after=grab();box.click();return [before,after];};
   let [before,after]=await look(()=>openingView());
   result.licence=changed(before,after,samples,0,15);
@@ -105,7 +110,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   [before,after]=await look(()=>{camera.orient(0,1.4);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],80);});
   result.centre=changed(before,after,[samples[1]],RADIUS/3,10)[0];
   result.above=changed(before,after,[samples[1]],2*RADIUS,3)[0];
-  buildAbout();result.note=document.getElementById('about').textContent.includes('the sample markers grow');result.glError=gl.getError();
+  buildAbout();result.note=document.getElementById('about').textContent.includes('the sample markers grow');result.glError=context.getError();result.engine=engineName;
  } catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='markers';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -118,8 +123,12 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         before_first_draw(page.read_text(encoding="utf-8"), checks),
         "markers",
         budget_ms=8000,
+        path=tmp_path / f"markers_{engine}.html",
+        url=(tmp_path / f"markers_{engine}.html").as_uri()
+        + ("?engine=three" if engine == "three" else ""),
     )
     assert "error" not in result, result
+    assert result["engine"] == engine
     assert result["glError"] == 0 and result["note"]
     # Far off every sample is several pixels; at its own size each changed one pixel or none.
     assert min(result["licence"]) >= 12, result

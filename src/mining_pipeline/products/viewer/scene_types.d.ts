@@ -1054,7 +1054,9 @@ type SceneHole = {
 type HoleSegment = {h?: SceneDrillhole; path: Vec3[] | null};
 
 /** A drill tube or point marker; without an index buffer its vertices are listed triangle by
-    triangle. */
+    triangle. Under three.js the page makes no buffers (``vb`` null, ``count`` 0) and the mesh says
+    what three.js draws: the ``paths`` a tube follows, the ``shape`` of a core pXRF track, or the
+    ``point`` a point log's marker stands on. */
 type DrillMesh = {
     vb: WebGLBuffer | null;
     nb: WebGLBuffer | null;
@@ -1069,6 +1071,9 @@ type DrillMesh = {
     radius?: number;
     minimum_px?: number;
     hatch?: boolean;
+    paths?: Vec3[][];
+    shape?: MeshGeometry;
+    point?: Vec3;
 };
 
 type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number, minimumPx?: number) => DrillMesh | null;
@@ -1218,6 +1223,26 @@ declare var SceneAssets: {
     from the scene's origin, as the page's own picking gives it. */
 type ScenePick = {key: string; triangle: number; point: Vec3};
 
+/** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
+    (idle), on its way (loading), or could not be loaded or verified (error). */
+type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
+
+/** An image of bytes, four to a pixel, row by row. */
+type ByteImage = {width: number; height: number; data: Uint8Array};
+
+/** The ground left out over the trenches shown, and their rims (scene_page trenchCut): the
+    textures TRENCH_CUT_GLSL reads the trenches' legs from and its numbers (``grid``, ``size``
+    and ``rows``, its cutGrid, cutSize and cutRows), ``textures`` null where no trench opens the
+    ground; and each rim and dashed line on the ground as drill mode 3 lays it (SceneDrillLogs),
+    its vertices in the scene's coordinates. */
+type TrenchCut = {
+    textures: {cells: ByteImage; list: ByteImage; segs: ByteImage} | null;
+    grid: number[];
+    size: number[];
+    rows: number;
+    rims: {positions: number[]; normals: number[]; uvs: number[]; colour: Colour; radius: number; minimum_px: number; lift_px: number}[];
+};
+
 /** The camera of one frame as the page works it out (SceneCamera): its view and projection
     matrices, column by column, for scene-relative positions with heights multiplied by the
     vertical exaggeration; the eye and the view's right in those coordinates; the metres a pixel
@@ -1240,8 +1265,10 @@ type SceneCameraFrame = {
 /** How the page talks to the engine that draws it (scene_engine.ts): which layers are shown, what
     lies under a point, the camera, and drawing a frame. A layer's key is its details' key, or
     ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
-    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary) and ``edges:<i>`` (a
-    solid's feature outlines). */
+    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``edges:<i>`` (a
+    solid's feature outlines), ``textured:<i>`` (a section, a layer of sample markers or a
+    trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown) and
+    ``crossing:<i>`` (a hole's stretch inside a deposit body). */
 type SceneEngineApi = {
     readonly name: "webgl" | "three";
     show(key: string, on: boolean): void;
@@ -1256,6 +1283,9 @@ type SceneEngineApi = {
     redraw(): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
+    /** Where a layer's geometry is (``body:<i>``, ``textured:<i>``): a layer whose load failed is
+        loaded again when it is next shown after being switched off. */
+    state(key: string): GeometryState;
 };
 
 /** What the page gives the three.js engine (scene_three.ts): the scene, and the page's own
@@ -1303,6 +1333,19 @@ type ThreeEngineOptions = {
     /** A shell's drawn surface is in place: its box (west, south, low, east, north, high) and
         the record it was drawn from (its solid, or its own surface where that is the solid). */
     installed: (body: number, bounds: number[] | null, source: SceneMeshRecord) => void;
+    /** The page's reading of its textured layers (sections, sample markers, trenches): a
+        record's texture coordinates, a marker layer's offsets of its vertices from their markers'
+        centres (scene_page markerOffsets), the GLSL that grows the markers far off (MARKER_GLSL,
+        with MARKER_PX), and whether the sections are drawn on their own stretch. */
+    textured: {uvs: (record: SceneMeshRecord & {uv?: string}) => Float32Array; markerOffsets: (vertices: ArrayLike<number>) => Float32Array; markerGlsl: string; markerPx: number; stretched: () => boolean};
+    /** The trenches' cut in the ground (TRENCH_CUT_GLSL) and their rims, for the trenches shown
+        (their indices among the textured layers), laid in textures of at most ``most`` texels a
+        side; ``rimPx`` the rims' least width in pixels, which picking reaches a trench by. */
+    trenches: {glsl: string; rimPx: number; cut: (shown: number[], most: number) => TrenchCut};
+    /** The drill logs and core pXRF tracks the page holds now (SceneDrillLogs), drawn and picked,
+        and the holes' stretches inside the deposit bodies, by their place in ``crossing:<i>``. */
+    logs: () => {meshes: (DrillMesh | null)[]; picks: DrillPick[]};
+    crossings: (DrillMesh | null)[];
     /** Geometry or an image arrived after it was asked for: the page draws again. */
     changed: () => void;
 };

@@ -384,18 +384,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const offText=document.getElementById('feature-inspector').textContent;
   check(offText.includes('Bruker')&&offText.includes('3,000 ppm')&&offText.includes('5 depth(s)')&&offText.includes('None: not on the reference scale'),'an unconverted reading is shown as read, with why: '+offText);
   check(document.querySelector('#pxrf-tracks details').textContent.includes('pXRF Mo is unusable'),'the elements not offered say why');
-  check(gl.getError()===0,'tracks and their picking leave WebGL clean');result.passed=true;
+  check((engineName==='three'?canvas.getContext('webgl2'):gl).getError()===0,'tracks and their picking leave WebGL clean');result.passed=engineName;
  }catch(error){result.error=String(error&&error.stack||error);}
  const output=document.createElement('pre');output.id='track-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },60));
 """
 
 
-def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_path, engine):
     """Neon traces, the opening element's track beside each hole, up to four tracks in the
     scale's order, one colour per class across holes, unconverted readings hatched, and each
     track interval picked beside the trace with its depth, value, class, instrument and
-    conversion."""
+    conversion, under three.js as under the page's own WebGL."""
 
     from mining_pipeline.products.scene_browser import render_scene_html
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -437,7 +438,16 @@ def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_p
         REFERENCE,
     )
     page = before_first_draw(render_scene_html(scene), TRACK_CHECKS)
+    path = tmp_path / f"tracks_{engine}.html"
     report = browser_result(
-        browser, tmp_path, page, "track-result", window="1200,900", budget_ms=4000, timeout=60
+        browser,
+        tmp_path,
+        page,
+        "track-result",
+        window="1200,900",
+        budget_ms=4000,
+        timeout=60,
+        path=path,
+        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
     )
-    assert report == {"passed": True}, report
+    assert report == {"passed": engine}, report

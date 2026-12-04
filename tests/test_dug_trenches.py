@@ -468,11 +468,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 
 
 CUT_CHECKS = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={engine:engineName};
  try {
+  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+  // Under three.js the engine reads the trench's picture itself: drawn once nothing is in flight.
+  for(let k=0;!own&&k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
   const index=(S.textured||[]).findIndex(t=>t.trench),t=S.textured[index].trench,m=textured.find(x=>x.index===index);
-  const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   // Close up, looking straight down with the ground opaque: the floor shows inside the trench,
   // the ground 2 m beside it.
@@ -485,34 +488,41 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // Far off, where the trench is far under a pixel, its rim still shows around it, and not once
   // the trench is hidden.
   camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
-  const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.footprint.outline_rgb.map(v=>Math.round(v*255));let found=0;
    for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);if(Math.abs(data[i]-rim[0])+Math.abs(data[i+1]-rim[1])+Math.abs(data[i+2]-rim[2])<40)found++;}return found;};
-  result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=gl.getError();
+  result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='cut-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
 """
 
 
-def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path):
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path, engine):
     """With the ground opaque, looking down into a dug trench shows its floor, not the ground,
     while the ground 2 m beside it is drawn; hiding the trench gives the ground back; and far
-    off, where the trench is far under a pixel, its rim keeps a few pixels' width."""
+    off, where the trench is far under a pixel, its rim keeps a few pixels' width. three.js cuts
+    and rims it as the page's own WebGL does."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.dug_trenches import FLOOR_COLOUR
 
     _, page = _trench_view(tmp_path)
     browser = require_browser("the ground cut over a dug trench")
+    path = page.with_name(f"cut_{engine}.html")
     result = browser_result(
         browser,
         tmp_path,
         before_first_draw(page.read_text(encoding="utf-8"), CUT_CHECKS),
         "cut-result",
         window="900,700",
+        budget_ms=6000,
+        path=path,
+        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
     )
     assert "error" not in result, result
+    assert result["engine"] == engine
     assert result["opacity"] == 1
     floor = np.array([round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)])
     assert np.abs(np.array(result["floor"]) - floor).max() <= 2, result
