@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_sections import A4L
+from mining_pipeline.products.map_sheets import fit_width
 
 __all__ = ["fitted_text_page", "table_pages", "text_page", "text_pages"]
 
@@ -19,8 +20,9 @@ TEXT_TOP = frame.TOP - frame.y_room(frame.HEADING_SIZE * frame.LINE_SPACING / 72
 
 def text_page(title: str, lines: list[str], size: float = 7.4):
     fig = plt.figure(figsize=A4L)
-    fig.text(frame.LEFT, frame.TOP, title, fontsize=frame.HEADING_SIZE, fontweight="bold",
-             va="top")  # fmt: skip
+    heading = fig.text(frame.LEFT, frame.TOP, title, fontsize=frame.HEADING_SIZE,
+                       fontweight="bold", va="top")  # fmt: skip
+    fit_width(fig, heading, right=frame.RIGHT, smallest=8.0)
     fig.text(frame.LEFT, TEXT_TOP, "\n".join(lines), fontsize=size, va="top",
              family="DejaVu Sans Mono")  # fmt: skip
     return fig
@@ -68,7 +70,7 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
     while queue or page == 0:
         page += 1
         fig = plt.figure(figsize=figsize)
-        fig.text(
+        heading = fig.text(
             frame.LEFT,
             frame.TOP,
             title + (f" (page {page})" if page > 1 else ""),
@@ -76,11 +78,11 @@ def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> lis
             fontweight="bold",
             va="top",
         )
+        fit_width(fig, heading, right=frame.RIGHT, smallest=8.0)
         y, x = 0.925, frame.LEFT
         if subtitle:
-            # About 0.55 em a character, so the subtitle wraps within the page.
-            wide = int(across * figsize[0] * 72 / (7 * 0.55))
-            lines = [line for part in subtitle.splitlines() for line in textwrap.wrap(part, wide)]
+            # Wrapped by the widths the font gives its words, so no line runs past the margin.
+            lines = frame.wrap(subtitle, across * figsize[0], 7).split("\n")
             fig.text(frame.LEFT, 0.952, "\n".join(lines), fontsize=7, va="top")
             y = min(y, 0.952 - len(lines) * 7 * 1.25 / 72 / figsize[1] - 0.008)
         for h_lines, width in zip(header, widths, strict=True):

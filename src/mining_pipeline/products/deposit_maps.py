@@ -546,8 +546,9 @@ def _model_sheet(context, model: str):
     )  # fmt: skip
     handles = _draw_contours(axes, context, model)
     map_sheets.north_arrow(figure, x=0.62, y=0.12, height=0.06)
+    # Its two-line title ends below the sheet's title, which a long model name runs across.
     map_sheets.ramp_bar(
-        figure, scale, (0.65, 0.62, 0.015, 0.25),
+        figure, scale, (0.65, 0.585, 0.015, 0.25),
         title="log10 Bayes factor against\nthe other models",
     )  # fmt: skip
     figure.legend(

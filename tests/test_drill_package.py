@@ -881,9 +881,9 @@ def test_a_package_carries_each_drawn_hole_s_time_on_the_rigs_beside_its_cost(tm
     execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values)
     table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
     words = (
-        "Small: 3.9 (2.5-6.7) days drilling, 7.7 shifts, moving 0.0 (0.0-0.0) days; Large: 3.2 "
-        "(2.5-4.0) days drilling, 6.5 shifts, moving 1.0 (1.0-1.0) days, deeper than any shift "
-        "measured on it"
+        "Small: 3.9 (2.5-6.7) days drilling, 7.7 shifts, moving within the shift the move began "
+        "in; Large: 3.2 (2.5-4.0) days drilling, 6.5 shifts, moving 1.0 (1.0-1.0) days, deeper "
+        "than any shift measured on it"
     )
     assert set(table.rig_time) == {words}
     assert json.loads(table.rig_time_by_rig[0]) == RIG_TIMES

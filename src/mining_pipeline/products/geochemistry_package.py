@@ -17,11 +17,12 @@ runs' own.
 from __future__ import annotations
 
 import json
+import textwrap
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,9 @@ FOLDER = "package"
 VERDICT_COLOURS = {"PASS": "#4d4d4d", "WARNING": "#f28e2b", "FAIL": "#d62728"}
 PANELS = (2, 3)
 _MAP_RECT = (0.05, 0.1, 0.9, 0.76)
+#: Characters on a line of the plan sheet's key: the key starts at 0.74 of the sheet's width,
+#: so a population's name and method are wrapped to stay inside the right margin.
+PLAN_KEY_WIDTH = 40
 
 
 AreaOutline = sheet_package.AreaOutline
@@ -502,7 +506,7 @@ def write_package(
         furniture = geochemistry_zonation.zonation_layout(
             spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
             areas=context.areas, shade=context.shade,
-            geology=geology_map.for_sheet(context.geology),
+            geology=geology_map.for_sheet(context.geology), credit=context.shade.credit,
         )  # fmt: skip
         sheets += geochemistry_zonation.zonation_sheets(zonation, furniture, project=spec.project)
         statements = statements + geochemistry_zonation.methods(zonation)
@@ -1032,7 +1036,7 @@ def _frame(
     return sheet_package.to_panel(sheet_package.padded(frame, share), rect)
 
 
-def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool):
+def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool | Literal["panel"]):
     return map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
         areas=c.areas, labels=labels, furniture=furniture,
@@ -1063,16 +1067,21 @@ def _plan_sheet(c: _Context):
                 ls="",
                 mfc=colour,
                 mec="white",
-                label=f"{population.name} ({len(samples)})\n{population.method}",
+                label=textwrap.fill(f"{population.name} ({len(samples)})", PLAN_KEY_WIDTH)
+                + "\n"
+                + textwrap.fill(population.method, PLAN_KEY_WIDTH),
             )  # fmt: skip
         )
     if c.boundary:
         handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
     if c.areas:
         handles.append(Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"))
-    figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86), fontsize=6.6,
-                  frameon=False, labelspacing=0.9)  # fmt: skip
-    map_sheets.north_arrow(figure, x=0.83, y=0.2)
+    key = figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86),
+                        fontsize=6.6, frameon=False, labelspacing=0.9)  # fmt: skip
+    # The arrow stands under the key, which grows with the populations and their methods.
+    reach = key.get_window_extent(figure.canvas.get_renderer())
+    below = reach.transformed(figure.transFigure.inverted()).y0
+    map_sheets.north_arrow(figure, x=0.83, y=max(0.06, min(0.2, below - 0.11)))
     return figure
 
 
@@ -1102,7 +1111,7 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
     for element, rect in zip(elements, rects, strict=False):
         rows = population.values[population.values.element == element]
         detected = rows[~rows.censored & rows.value_ppm.notna()]
-        axes = _base(c, figure, rect, frame, labels=False, furniture=False)
+        axes = _base(c, figure, rect, frame, labels=False, furniture="panel")
         below = rows[rows.censored]
         axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
                   mew=0.5, zorder=5)  # fmt: skip
@@ -1117,7 +1126,7 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
                          edgecolors=np.where(high, "black", "none"), linewidths=0.6, zorder=6)  # fmt: skip
             if fence is not None:
                 heading += f", {int(high.sum())} above"
-            bar = (rect[0] + 0.02, rect[1] - 0.035, rect[2] - 0.04, 0.012)
+            bar = (rect[0] + 0.02, rect[1] - 0.04, rect[2] - 0.04, 0.012)
             map_sheets.ramp_bar(figure, scale, bar, title="", size=5.5, horizontal=True)
         axes.set_title(heading, fontsize=8, loc="left", pad=3)
         axes.text(
@@ -1125,6 +1134,8 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
             transform=axes.transAxes, ha="right", va="bottom", fontsize=5.8, color="#333333",
         )  # fmt: skip
     _map_legend(figure)
+    map_sheets.north_arrow(figure, x=0.045, y=0.058, height=0.04)
+    map_sheets.sheet_credit(figure, c.shade.credit, x=0.96, y=0.05, ha="right")
     return figure
 
 

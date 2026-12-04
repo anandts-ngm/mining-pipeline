@@ -172,6 +172,23 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     assert [sheet.name for sheet in sources] == ["Sources", "Sources_2"]
 
 
+def test_the_sources_sheet_prints_a_long_run_id_whole():
+    long = "nu-deposit-hypotheses-rev-20261127-surface-20261203-r1"
+    runs = [RunRecord(long, "interpretation.deposit-hypotheses", "2026-12-03T01:00", "1", "f")]
+    files = [
+        SourceFile(
+            "C:/INPUTS/lic/1. Framework/b.gpkg", "e" * 64, 10, "native_source", long,
+            archive_path="lic/1. Framework/b.gpkg",
+        )
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    sources = next(sheet for sheet in sheets if sheet.name == "Sources")
+    assert long in [text.get_text() for text in sources.draw().texts]
+
+
 def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run():
     qualification = "A run of the lineage, with the method statement its facts record. " * 3
     runs = [
@@ -272,7 +289,7 @@ def test_sources_never_name_a_persons_folder(tmp_path, monkeypatch):
         == "mining-pipeline/config/a.json"
     )
     cache = tmp_path / "home" / "someone" / "AppData" / "tool" / "x.exe"
-    assert package_outputs._shown(str(cache)) == "~/AppData/tool/x.exe"
+    assert package_outputs._shown(str(cache)) == "x.exe"
 
 
 def test_a_table_cell_never_runs_into_the_next_column():

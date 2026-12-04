@@ -329,11 +329,12 @@ def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
             + "."
         )
     measure = str(ground.get("aim_measure") or (S.tier_record.get("aim") or {}).get("aim_measure"))
-    against = (
-        f"against the bar of {bar:g}"
-        if measure == "persistence"
-        else f"against the belief cutoff of {cutoff:g} that makes a target"
+    level = bar if measure == "persistence" else cutoff
+    against = ("against the bar" if measure == "persistence" else "against the belief cutoff") + (
+        f" of {level:g}" if math.isfinite(level) else ""
     )
+    if measure != "persistence":
+        against += " that makes a target"
     return (
         f"No target volume and no near miss gave a hole, so it is aimed at {region}, the ground "
         f"closest to being a target by its {measure} (up to {num(ground.get('aim_peak')):.2f} "

@@ -134,10 +134,11 @@ def test_each_hole_is_set_against_the_hypotheses_its_area_held_before_drilling(c
     package = tmp_path / "drawn" / "package"
     facts = json.loads((package / f"{STEM}_Facts.json").read_text("utf-8"))
     sheets = [page["sheet"] for page in facts["pages"]]
-    # The summary and one page per hole come after the core pXRF and rock-class sheets.
+    # The summary and one page per hole, in number and name order, come after the core pXRF
+    # and rock-class sheets.
     start = sheets.index("Models_Summary")
     assert sheets[start - 1] == "Rock_Classes"
-    assert sheets[start + 1 : start + 4] == ["Models_SKARN", "Models_GRANITE", "Models_BLIND"]
+    assert sheets[start + 1 : start + 4] == ["Models_BLIND", "Models_GRANITE", "Models_SKARN"]
     assert sheets[start + 4] == "Methods"
     assert result["deposit_models"]["check_run"] == "check"
     assert facts["deposit_models"]["hypotheses_run"] == "hypotheses"

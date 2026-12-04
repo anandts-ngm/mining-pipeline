@@ -33,7 +33,6 @@ that a result resting on one lucky hole shows itself.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -42,6 +41,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.values import natural_key
 from mining_pipeline.core.drilling.information import LoggingChannel, realised_information
 
 __all__ = [
@@ -442,14 +442,6 @@ def sequential_order(
     return np.asarray(order, dtype=int), steps
 
 
-def _natural(hole_id: str) -> tuple:
-    """A hole id's sort key with its numbers compared as numbers, so DH-9 comes before DH-10."""
-
-    return tuple(
-        int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", hole_id)
-    )
-
-
 def drilled_order(
     hole_ids: Sequence[str], roles: Sequence[str], dates: Sequence[Any]
 ) -> tuple[np.ndarray, str]:
@@ -470,7 +462,12 @@ def drilled_order(
         historical = role == "historical"
         dated = not historical and not pd.isna(stamp)
         keys.append(
-            (0 if historical else 1, 0 if dated else 1, stamp.value if dated else 0, _natural(hole))
+            (
+                0 if historical else 1,
+                0 if dated else 1,
+                stamp.value if dated else 0,
+                natural_key(hole),
+            )  # fmt: skip
         )
     order = np.asarray(sorted(range(len(keys)), key=keys.__getitem__), dtype=int)
     register = sum(role == "historical" for role in roles)

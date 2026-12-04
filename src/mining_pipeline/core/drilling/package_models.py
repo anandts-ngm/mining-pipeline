@@ -30,6 +30,16 @@ def num(value) -> float:
     return float(value) if pd.notna(value) else math.nan
 
 
+def text(value) -> str:
+    """A table cell as words: empty where it holds nothing. pandas reads a column of words with
+    gaps as text with NaN in the gaps, and NaN is true, so ``if row[...]`` alone would print
+    ``nan``."""
+
+    if value is None or (pd.api.types.is_scalar(value) and pd.isna(value)):
+        return ""
+    return str(value).strip()
+
+
 def vertical(md, dip):
     return np.asarray(md, float) * math.sin(math.radians(abs(dip)))
 

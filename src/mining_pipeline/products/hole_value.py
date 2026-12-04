@@ -44,11 +44,13 @@ __all__ = [
     "FACTS",
     "HOLES",
     "HOLE_RIG_TIME",
+    "NO_CHOICE_CHANGED",
     "QUALIFICATION",
     "QUALIFICATION_REALISED",
     "RIG_RATES",
     "TARGETS",
     "HoleValues",
+    "information_usd",
     "read_hole_values",
     "rig_days_brief",
     "rig_time_statement",
@@ -206,6 +208,24 @@ def _number(value: Any) -> float:
 def _millions(value: Any) -> str:
     number = _number(value)
     return f"{number / 1e6:,.1f}" if math.isfinite(number) else "-"
+
+
+#: Said beside a value of information that rounds to nothing. 'USD 0' alone read as a value never
+#: set, where it means that no result of the hole or trench would change a choice.
+NO_CHOICE_CHANGED = "no result would change a choice"
+
+
+def information_usd(value: Any, *, millions: bool = False) -> str:
+    """A value of information as the packages print it: in US dollars, in millions to one
+    decimal where ``millions``, followed by :data:`NO_CHOICE_CHANGED` where it rounds to
+    nothing; ``not valued`` where the run gives none."""
+
+    number = _number(value)
+    if not math.isfinite(number):
+        return "not valued"
+    shown = f"USD {number / 1e6:,.1f} M" if millions else f"USD {number:,.0f}"
+    nothing = round(number / 1e6, 1) == 0 if millions else round(number) == 0
+    return f"{shown} ({NO_CHOICE_CHANGED})" if nothing else shown
 
 
 def _thousands(value: Any) -> str:
@@ -499,10 +519,14 @@ def rig_time_words(by_rig: Any) -> str:
     parts = []
     for rig, found in _by_rig(by_rig).items():
         if found.get("days") is not None:
+            # Moves done within the shift they began in take no whole day; 'moving 0.0
+            # (0.0-0.0) days' read as a value never measured.
             moving = (
-                f", moving {_range(found, 'move_days')} days"
-                if found.get("move_days") is not None
-                else ", no move measured"
+                ", no move measured"
+                if found.get("move_days") is None
+                else ", moving within the shift the move began in"
+                if round(_number(found.get("move_days_high", found["move_days"])), 1) == 0
+                else f", moving {_range(found, 'move_days')} days"
             )
             deeper = (
                 ", deeper than any shift measured on it" if found["beyond_measured_depth"] else ""
@@ -540,12 +564,16 @@ def rig_time_statement(record: Mapping[str, Any]) -> str:
     per_day = int(record["shifts_per_day"])
     rates = []
     for rig, rate in record["rates"].items():
+        measured = f"{rate['moves']} move{'s' if rate['moves'] != 1 else ''} measured, "
+        # A move done within the shift it began in takes no whole shift; '0.0 whole shifts on
+        # average (0-0)' read as a value never measured.
         moves = (
-            f"{rate['moves']} move{'s' if rate['moves'] != 1 else ''} measured, "
-            f"{rate['move_shifts']:.1f} whole shifts on average "
+            "no move measured"
+            if not rate["moves"]
+            else measured + "each done within the shift it began in"
+            if round(_number(rate["move_shifts_max"]), 1) == 0
+            else measured + f"{rate['move_shifts']:.1f} whole shifts on average "
             f"({rate['move_shifts_min']:.0f}-{rate['move_shifts_max']:.0f})"
-            if rate["moves"]
-            else "no move measured"
         )
         rates.append(
             f"the {rig} advanced {rate['metres']:,.1f} m over {rate['shifts']} elapsed shifts on "

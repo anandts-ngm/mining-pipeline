@@ -322,12 +322,15 @@ class Layout:
     ``labels``. ``overlays`` are what every map draws over its surface: the ``boundary``
     geometries (empty where ``map_axes`` draws the licence itself), the hole ``traces`` and the
     ``trench_lines``. ``hole_sources`` give each drilled source's ``label`` and ``kind``.
+    ``credit`` is the credit of the maps' satellite background, which a sheet of small panels
+    without labels prints once (``map_sheets.sheet_credit``); ``None`` without a background.
     """
 
     heading: Callable[[Any, str, str], None]
     map_axes: Callable[[Any, tuple, tuple, bool], Any]
     overlays: dict[str, Any]
     hole_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    credit: str | None = None
 
 
 #: Intrusion-affinity classes, from the muted family of the categorical legends: the fertile
@@ -880,39 +883,6 @@ def hole_medians(
     return HoleMedians(shown, table, frame, outside, scales)
 
 
-#: Where a hole's name may stand beside its collar, in points, tried in this order.
-LABEL_OFFSETS = ((3, 3), (3, -8), (-3, 3), (-3, -8), (3, 10), (-3, -15))
-
-
-def _hole_labels(axes, names: Sequence[str], xs, ys) -> None:
-    """Each name beside its collar, at the first offset that keeps it clear of the names
-    already placed; collars a few metres apart would otherwise print their names over each
-    other. A name with no clear offset keeps the first."""
-
-    axes.apply_aspect()
-    renderer = axes.figure.canvas.get_renderer()
-    placed: list[Any] = []
-    for name, east, north in zip(names, xs, ys, strict=True):
-        chosen = None
-        for dx, dy in LABEL_OFFSETS:
-            text = axes.annotate(
-                name, (east, north), xytext=(dx, dy), textcoords="offset points", fontsize=5,
-                ha="left" if dx > 0 else "right", zorder=7,
-            )  # fmt: skip
-            box = text.get_window_extent(renderer)
-            if not any(box.overlaps(other) for other in placed):
-                chosen = box
-                break
-            text.remove()
-        if chosen is None:
-            text = axes.annotate(
-                name, (east, north), xytext=LABEL_OFFSETS[0], textcoords="offset points",
-                fontsize=5, zorder=7,
-            )  # fmt: skip
-            chosen = text.get_window_extent(renderer)
-        placed.append(chosen)
-
-
 def hole_median_figure(
     layout: Layout,
     *,
@@ -965,17 +935,21 @@ def hole_median_figure(
                     edgecolors="black", linewidths=0.5, zorder=6,
                 )  # fmt: skip
         known_holes = table.hole_id[known].astype(str).str.replace("DH-3694-", "", regex=False)
-        _hole_labels(axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy())
+        map_sheets.place_labels(
+            axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy(), size=5
+        )
         axes.set_title(quantity.label, fontsize=8.5, loc="left")
         map_sheets.ramp_bar(
-            figure, scale, (rect[0] + 0.01, rect[1] - 0.035, rect[2] - 0.02, 0.012), title="",
+            figure, scale, (rect[0] + 0.01, rect[1] - 0.04, rect[2] - 0.02, 0.012), title="",
             size=6, horizontal=True,
         )  # fmt: skip
         scales.append({"quantity": quantity.name} | scale.as_dict() | {"palette_stops": None})
     map_sheets.wrapped(
-        figure, notes({"outside": medians.outside}), x=0.74, y=0.86, width=44, bottom=0.07,
+        figure, notes({"outside": medians.outside}), x=0.74, y=0.86, width=44, bottom=0.21,
         size=7,
     )  # fmt: skip
+    map_sheets.north_arrow(figure, x=0.755, y=0.12, height=0.05)
+    map_sheets.sheet_credit(figure, layout.credit, x=0.79, y=0.115)
     return figure, {"color_scales": scales, "holes_outside_frame": medians.outside}
 
 

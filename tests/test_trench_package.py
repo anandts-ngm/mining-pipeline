@@ -4,6 +4,7 @@ own, apart from the holes its drill package draws."""
 from __future__ import annotations
 
 import json
+import re
 
 import pandas as pd
 import pytest
@@ -38,7 +39,11 @@ def _searched(run) -> None:
              "expected_target_cells_in_reach": 9.6, "status": "trenched", "reason": "",
              "programme_trench": "TR-01"}
         ],
-        "settings": {"reach_m": 3.0, "options_per_region": 3},
+        # As a run records them: a price list and its basis left unset, and the evidence
+        # families as a group of settings.
+        "settings": {"reach_m": 3.0, "options_per_region": 3, "attitude_types": ["vein", "fault"],
+                     "shared_evidence": {"soil anomalies": {"sources": ["surface"]}},
+                     "costs": {"per_m_usd": None, "per_pit_usd": None}, "costs_basis": ""},
         "method": "Straight surface trenches across each target volume's near-surface footprint.",
     }  # fmt: skip
     (designs / "Designs_Summary.json").write_text(
@@ -131,7 +136,19 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
     assert roles["tables/Test_Area_Trench_Ends.csv"] == "table"
     methods = " ".join(facts["methods"])
     assert "Trench design, as the run states it: Straight surface trenches" in methods
-    assert "reach m 3" in methods and "The run's holes are drawn in its drill design" in methods
+    assert "reach 3 m" in methods and "The run's holes are drawn in its drill design" in methods
+    assert "attitude types vein and fault" in methods
+    assert "shared evidence (soil anomalies (sources surface))" in methods
+    assert "costs" not in methods.split("Trench search settings")[1].split(".")[0]
+    # No page prints a folder of the machine that drew it, nor a value never set.
+    from pypdf import PdfReader
+
+    words = " ".join(
+        page.extract_text() for page in PdfReader(package / "Test_Area_Trench_Package.pdf").pages
+    )
+    assert "Drill calculation run" in words and run.name in words
+    assert str(run) not in words and str(tmp_path) not in words and ":\\" not in words
+    assert not re.search(r"\bnan\b|\bNone\b|\{'", words)
     # Every page is A4 landscape, and the trench's ground profile takes its whole panel at true
     # scale.
     assert a4_landscape(package / "Test_Area_Trench_Package.pdf")

@@ -30,6 +30,7 @@ from mining_pipeline.core.drilling.package_scene import PackageScene, region_foo
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
+from mining_pipeline.products.hole_value import information_usd
 
 __all__ = [
     "GROUND_WORDS",
@@ -245,8 +246,8 @@ def body_words(S: PackageScene, t: dict) -> str:
     found = valued.iloc[0]
     cost = _number(found, "trench_cost_usd")
     return text + (
-        f"; its channel samples' information about the body is worth USD "
-        f"{_number(found, 'value_of_information_usd'):,.0f}"
+        "; its channel samples' information about the body is worth "
+        + information_usd(found.get("value_of_information_usd"))
         + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
         + f": {found['trench_class']}"
     )
@@ -440,7 +441,8 @@ def trench_line(S: PackageScene, t: dict) -> str:
             found = valued.iloc[0]
             cost = _number(found, "trench_cost_usd")
             words.append(
-                f"value of information USD {_number(found, 'value_of_information_usd'):,.0f}"
+                "value of information "
+                + information_usd(found.get("value_of_information_usd"))
                 + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
                 + f": {found['trench_class']}"
             )

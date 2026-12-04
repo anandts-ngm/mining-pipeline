@@ -37,7 +37,7 @@ from shapely.geometry import Point
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_models import num, text, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
     PackageScene,
@@ -536,7 +536,8 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     for r in table.to_dict("records"):
         rows.append(
             {
-                "hole": (r["drill_hole_id"] + "\n" if r["drill_hole_id"] else "") + r["design_id"],
+                "hole": (f"{hole}\n" if (hole := text(r["drill_hole_id"])) else "")
+                + r["design_id"],
                 "status": r["status"],
                 "target": tier_target(r),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
@@ -724,13 +725,13 @@ def interval_lines(d: dict) -> list[str]:
 
 
 def run_lines(S: PackageScene, specification: str = "hole specification") -> list[str]:
-    """The summary's opening: the run drawn, its ``specification``, and the frame of every
-    page."""
+    """The summary's opening: the run drawn by its id (its folder is in the package's facts, not
+    on a page), its ``specification``, and the frame of every page."""
 
     return _wrap(
-        f"Drill calculation run {S.run_id} ({S.run}); {specification} {S.spec_path.name}."
+        f"Drill calculation run {S.run_id}; {specification} {S.spec_path.name}."
         + (
-            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run ({S.design_root})."
+            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
             if S.variant
             else ""
         )
