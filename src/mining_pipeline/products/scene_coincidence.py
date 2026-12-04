@@ -4,7 +4,7 @@ solids of their own (``core.interpretation.body_coincidence`` counts the cells).
 The view reads each magnetic run's susceptibility models and each joint 3-D IP run's chargeability
 fits as the body inventory reads them, intersects the bodies on the inventory's lattice and
 contours each coincidence as a shell at a fixed level is contoured: on its cells as the models
-hold them, on a grid ``scene_solids.SOLID_REFINE`` times finer interpolated linearly between the
+hold them, on samples ``isosurfaces.CONTOUR_REFINE`` times finer interpolated linearly between the
 cell centres, neither the field nor the surface smoothed.
 """
 
@@ -164,16 +164,16 @@ def _nearest_gap(magnetic, chargeable) -> float | None:
 
 def cell_surface(grid: np.ndarray, origin, cell: float):
     """The surface at 1 of a field of whole lattice cells (``body_coincidence``'s ``field``), on
-    a grid ``scene_solids.SOLID_REFINE`` times finer interpolated linearly between the cell
-    centres where that grid stays within ``REFINED_SAMPLES``, neither the field nor the surface
-    smoothed, or ``None`` where nothing reaches 1; with how many times finer it was contoured."""
+    samples ``isosurfaces.contour_refine`` times finer interpolated linearly between the cell
+    centres, as a shell is contoured, so it closes at the face of the last cell it wraps, neither
+    the field nor the surface smoothed, or ``None`` where nothing reaches 1; with how many times
+    finer it was contoured."""
 
-    from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.scene_solids import REFINED_SAMPLES, SOLID_REFINE
+    from mining_pipeline.core.magnetics import isosurfaces
 
-    refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
-    fine, fine_origin, fine_cell = bodies.refine_grid(grid, origin, cell, refine)
-    return bodies.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False), refine
+    refine = isosurfaces.contour_refine(grid)
+    fine, fine_origin, fine_cell = isosurfaces.contour_samples(grid, origin, cell, refine)
+    return isosurfaces.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False), refine
 
 
 def _body(body, heading: Mapping[str, Any], unit: str) -> dict[str, Any]:

@@ -27,19 +27,9 @@ from mining_pipeline.products.scene_models import (
     shell_model,
 )
 
-#: How many times finer than its display cell a solid is contoured. On a model's own cells (50 m
-#: for a joint 3-D IP model) a surface cuts every cell corner and reads as faceted; on a grid
-#: interpolated between them it follows the field. The voxel shares are counted on the cells. A
-#: grid that would exceed ``REFINED_SAMPLES`` samples is contoured on its own cells, so a
-#: whole-area magnetic model does not cost the view gigabytes.
-SOLID_REFINE = 2
-REFINED_SAMPLES = 20_000_000
 #: The Gaussian, in cells, a solid's model is smoothed by where its shell's level is of the
 #: smoothed model, as the run smoothed it.
 SOLID_SMOOTHING_CELLS = 1.0
-#: Cells kept around the masked model when its grid is cut for contouring: the Gaussian of one
-#: cell a percentile level is smoothed with reads four cells (four standard deviations) away.
-CROP_MARGIN_CELLS = 4
 #: How a solid is cut where the resolved ground ends (the depth of investigation, the ground, the
 #: core depth and the footprint): ``cells``, at the last sample inside, so the cut faces step with
 #: the contouring grid; or ``interpolated``, where each limit falls between the samples, read
@@ -72,19 +62,22 @@ def doi_solids(
     none; ``bodies.build_regular_grid``), blanked above the ground, below its core depth and
     outside the footprint the run contoured its bodies within (``footprint_wkt``: an IP model's
     lines widened by half their spacing, a magnetic model's survey coverage or its area's own
-    ground), and contoured on a grid ``SOLID_REFINE`` times finer, interpolated between the
-    cells. The values are prepared as the run prepared them (``contour_levels.contour_values``):
-    on the scale the shell records (``contour_scale``, a joint model's conductors on ``log10``),
-    blank in the cells its inversion held at a bound it was given, which the model marks in the
-    field the shell names (``held_at_bound_field``), and blank in the cells below the sensitivity
-    floor the run cut the shell's model at (``sensitivity_floor``,
+    ground), cut to the cells those masks keep (``isosurfaces.crop_to_finite``) and contoured
+    on samples ``isosurfaces.contour_refine`` times finer, interpolated between the cells
+    (``isosurfaces.contour_samples``), as the run contoured the shell, so the two close at the
+    same face of the last cell a mask leaves; the voxel shares are counted on the cells. The values
+    are prepared as the run prepared them (``contour_levels.contour_values``): on the scale the
+    shell records (``contour_scale``, a joint model's conductors on ``log10``), blank in the
+    cells its inversion held at a bound it was given, which the model marks in the field the
+    shell names (``held_at_bound_field``), and blank in the cells below the sensitivity floor
+    the run cut the shell's model at (``sensitivity_floor``,
     ``scene_models.above_sensitivity_floor``), so a solid never reaches ground its shell leaves
     out.
     They are taken from the model the shell's level is of (``level_model``): the model as
     inverted for a fixed level, so the solid wraps every resolved cell at or above it, and the
     model smoothed by one cell for a percentile level and for a shell recorded before the record
     existed, which its run contoured that way whatever its level; the surface of a solid from
-    the smoothed model then takes the run's Taubin pass (``bodies.extract_isosurface``). A
+    the smoothed model then takes the run's Taubin pass (``isosurfaces.extract_isosurface``). A
     blanked cell counts as below the level, so the solid closes where the resolved ground ends,
     as the shell closes at the ground, and around a held cell, which is unknown.
 
@@ -120,7 +113,7 @@ def doi_solids(
     from shapely import wkt
 
     from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
-    from mining_pipeline.core.magnetics import bodies, contour_levels
+    from mining_pipeline.core.magnetics import bodies, contour_levels, isosurfaces
 
     by_model: dict[str, list[dict]] = {}
     for shell in shells:
@@ -196,23 +189,24 @@ def doi_solids(
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
                 grid = bodies.mask_outside_core(grid, origin, spacing, terrain, depth, footprint)
                 # Painted whole, a model spans its padding, and the grid was too large to be
-                # contoured on finer samples (REFINED_SAMPLES): the solids were contoured on the
-                # cells and the surface pass shrank thin bodies to a fraction of the cells above
-                # their level. Only the cells inside the masks can be wrapped.
-                grid, origin, (doi, unmasked) = bodies.crop_to_finite(
-                    grid, origin, spacing, doi, unmasked, margin=CROP_MARGIN_CELLS
+                # contoured on finer samples (isosurfaces.REFINED_SAMPLES): the solids were
+                # contoured on the cells and the surface pass shrank thin bodies to a fraction of
+                # the cells above their level. Only the cells inside the masks can be wrapped, and
+                # the run cuts its shells' grid the same way (bodies.write_scope_bodies).
+                grid, origin, (doi, unmasked) = isosurfaces.crop_to_finite(
+                    grid, origin, spacing, doi, unmasked, margin=isosurfaces.CROP_MARGIN_CELLS
                 )
                 painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
                 limits[key] = (unmasked, doi, footprint, depth, level)
             grid, resolved, origin, spacing = painted[key]
             smoothing = 0.0 if as_inverted else SOLID_SMOOTHING_CELLS
-            refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
+            refine = isosurfaces.contour_refine(grid)
             if (key, as_inverted) not in contoured:
-                whole = bodies.smooth_grid(grid, smoothing)
-                kept = bodies.smooth_grid(np.where(resolved, grid, np.nan), smoothing)
+                whole = isosurfaces.smooth_grid(grid, smoothing)
+                kept = isosurfaces.smooth_grid(np.where(resolved, grid, np.nan), smoothing)
                 contoured[key, as_inverted] = (
                     whole,
-                    *bodies.refine_grid(kept, origin, spacing, refine),
+                    *isosurfaces.contour_samples(kept, origin, spacing, refine),
                 )
             whole, fine_kept, fine_origin, fine = contoured[key, as_inverted]
             above = np.isfinite(whole) & (whole >= contour)
@@ -222,7 +216,7 @@ def doi_solids(
                 if cut == "interpolated":
                     unmasked, index_grid, footprint, depth, judged = limits[key]
                     margin = _cut_margin(
-                        bodies.smooth_grid(unmasked, smoothing),
+                        isosurfaces.smooth_grid(unmasked, smoothing),
                         index_grid,
                         contour,
                         judged,
@@ -234,7 +228,7 @@ def doi_solids(
                         footprint,
                         beyond=outside,
                     )
-                    surfaces[outside] = bodies.extract_isosurface(
+                    surfaces[outside] = isosurfaces.extract_isosurface(
                         margin, *margin_frame(origin, spacing, refine), 0.0, smooth=not as_inverted
                     )
                     continue
@@ -243,11 +237,11 @@ def doi_solids(
                 else:
                     if (key, as_inverted, "beyond") not in contoured:
                         left = np.where(_beyond_cells(grid, resolved, refine), grid, np.nan)
-                        contoured[key, as_inverted, "beyond"] = bodies.refine_grid(
-                            bodies.smooth_grid(left, smoothing), origin, spacing, refine
+                        contoured[key, as_inverted, "beyond"] = isosurfaces.contour_samples(
+                            isosurfaces.smooth_grid(left, smoothing), origin, spacing, refine
                         )
                     samples, start, step = contoured[key, as_inverted, "beyond"]
-                surfaces[outside] = bodies.extract_isosurface(
+                surfaces[outside] = isosurfaces.extract_isosurface(
                     samples, start, step, contour, smooth=not as_inverted
                 )
             shell["doi_solid"] = _triangles(surfaces[False])
@@ -291,7 +285,7 @@ def _beyond_cells(grid: np.ndarray, resolved: np.ndarray, refine: int) -> np.nda
 
 def margin_frame(origin, cell: float, refine: int) -> tuple[tuple[float, ...], float]:
     """The origin and spacing of a grid ``refine`` times finer than one of ``cell`` at
-    ``origin`` (``bodies.refine_grid``'s): its first sample at the first cell's centre."""
+    ``origin`` (``isosurfaces.refine_grid``'s): its first sample at the first cell's centre."""
 
     shift = (cell - cell / refine) / 2.0 if refine > 1 else 0.0
     return tuple(float(value) + shift for value in origin), cell / refine
@@ -320,10 +314,10 @@ def _cut_margin(
     from scipy import ndimage
     from shapely import contains_xy, distance, points
 
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics import isosurfaces
 
-    fine_values = bodies.refine_grid(values, origin, cell, refine)[0]
-    fine_index = bodies.refine_grid(index, origin, cell, refine)[0]
+    fine_values = isosurfaces.refine_grid(values, origin, cell, refine)[0]
+    fine_index = isosurfaces.refine_grid(index, origin, cell, refine)[0]
     start, fine = margin_frame(origin, cell, refine)
 
     def in_samples(margin: np.ndarray) -> np.ndarray:
@@ -336,7 +330,7 @@ def _cut_margin(
     margins = [in_samples(fine_values - level), in_samples(index_margin)]
     nz, ny, nx = fine_values.shape
     # Each sample stands at the middle of its own cell of the finer grid, as the contouring
-    # places it (`bodies.extract_isosurface`).
+    # places it (`isosurfaces.extract_isosurface`).
     xs = start[0] + (np.arange(nx) + 0.5) * fine
     ys = start[1] + (np.arange(ny) + 0.5) * fine
     zs = start[2] + (np.arange(nz) + 0.5) * fine
