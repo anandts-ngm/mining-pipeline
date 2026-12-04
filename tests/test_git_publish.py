@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+
+from tests.helpers import bash
+from tests.helpers.bash import Shell, isolated_environment, require_shell
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPOSITORY_ROOT / "tools" / "git-publish"
@@ -26,51 +28,9 @@ BASE_FILES = {
 }
 
 
-@dataclass(frozen=True)
-class Shell:
-    bash: Path
-    #: Put first on PATH, so the script finds git, grep, sed, tr and mktemp beside its bash.
-    tool_directories: tuple[Path, ...] = ()
-
-
-def _git_for_windows_shell() -> Shell | None:
-    # C:\Windows\System32\bash.exe starts WSL, a different machine with its own git and paths, so
-    # bash is taken from the Git installation itself: git --exec-path is
-    # <root>/mingw64/libexec/git-core, and the root holds bin/bash.exe or usr/bin/bash.exe. The
-    # other tools are in usr/bin and git in mingw64/bin, which a plain Windows PATH may lack.
-    try:
-        exec_path = subprocess.run(
-            ["git", "--exec-path"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except OSError, subprocess.CalledProcessError:
-        return None
-    platform = Path(exec_path).parents[1]
-    root = platform.parent
-    for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
-        if candidate.is_file():
-            return Shell(candidate, (root / "usr" / "bin", platform / "bin"))
-    return None
-
-
-def _require_shell() -> Shell:
-    if os.name == "nt":
-        found = _git_for_windows_shell()
-        reason = "no Git for Windows bash beside the git on PATH"
-    else:
-        which = shutil.which("bash")
-        found = Shell(Path(which)) if which else None
-        reason = "no bash on PATH"
-    if found is None:
-        message = f"git publish is a bash script and needs a POSIX bash: {reason}"
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BASH") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    return found
-
-
 @pytest.fixture(scope="module")
 def shell() -> Shell:
-    return _require_shell()
+    return require_shell("git publish")
 
 
 @dataclass(frozen=True)
@@ -194,15 +154,7 @@ class Scratch:
 
 
 def _scratch_in(root: Path, shell: Shell) -> Scratch:
-    # Variables such as GIT_DIR or GIT_INDEX_FILE, set when the suite runs inside a git hook,
-    # would point the scratch commands at the real repository.
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    global_config = root / "gitconfig"
-    global_config.write_text("", encoding="utf-8")
-    env["GIT_CONFIG_GLOBAL"] = str(global_config)
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["PATH"] = os.pathsep.join([*map(str, shell.tool_directories), env.get("PATH", "")])
+    env = isolated_environment(root, shell)
     return Scratch(root / "work", root / "origin.git", root / "gitlab.git", env, shell)
 
 
@@ -254,24 +206,7 @@ def published(templates: tuple[Path, Path], tmp_path: Path, shell: Shell) -> Scr
 
 
 def test_script_is_tracked_executable_with_lf_line_endings() -> None:
-    assert b"\r" not in SCRIPT.read_bytes()
-    assert SCRIPT.read_bytes().startswith(b"#!/usr/bin/env bash\n")
-    listing = subprocess.run(
-        ["git", "ls-files", "--stage", "--", "tools/git-publish"],
-        cwd=REPOSITORY_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert listing.startswith("100755 ")
-    attributes = subprocess.run(
-        ["git", "check-attr", "eol", "--", "tools/git-publish"],
-        cwd=REPOSITORY_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert attributes.strip().endswith("eol: lf")
+    assert bash.tracked_script_violations(REPOSITORY_ROOT, "tools/git-publish") == []
 
 
 def test_git_runs_the_script_as_its_publish_subcommand(scratch: Scratch) -> None:
@@ -552,15 +487,15 @@ def test_single_commit_message_loses_its_attribution_trailers(published: Scratch
 def test_a_missing_bash_fails_instead_of_skipping_where_ci_requires_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sys.modules[__name__], "_git_for_windows_shell", lambda: None)
+    monkeypatch.setattr(bash, "git_for_windows_shell", lambda: None)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.delenv("MINING_PIPELINE_REQUIRE_BASH", raising=False)
-    with pytest.raises(pytest.skip.Exception, match="needs a POSIX bash"):
-        _require_shell()
+    with pytest.raises(pytest.skip.Exception, match="git publish is a bash script and needs"):
+        require_shell("git publish")
 
     monkeypatch.setenv("MINING_PIPELINE_REQUIRE_BASH", "1")
     with pytest.raises(pytest.fail.Exception, match="needs a POSIX bash"):
-        _require_shell()
+        require_shell("git publish")
 
 
 def test_a_branch_named_origin_main_does_not_hide_unpushed_history(scratch: Scratch) -> None:
