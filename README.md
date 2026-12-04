@@ -160,6 +160,7 @@ src/mining_pipeline/
 config/methodology/      the processing standard and shared scientific tables
 tests/                   the test suite
 tools/git-publish        the publishing script (below)
+tools/git-local-docs     carries the local-only documents into agent worktrees and back
 BACKLOG.md               planned work, open items and known gaps, by area
 ```
 
