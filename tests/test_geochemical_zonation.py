@@ -425,6 +425,26 @@ def test_the_summary_draws_a_map_only_where_each_cell_keeps_a_pixel(tmp_path, mo
             assert map_sheets.cell_pixels(slot, frame, 25.0) >= 1.0
 
 
+def test_a_variance_sheet_names_the_variogram_that_alone_shapes_its_map():
+    """Nudengiin Khar's soil Cu/Zn and Zn/Pb variance maps share their samples and their
+    variogram's range and differ by its nugget share (0.67 against 0.39), so their sheets say so
+    rather than leaving two similar maps unexplained."""
+
+    from mining_pipeline.products import zonation_sheets
+
+    fitted = {"kind": "spherical", "nugget_share": 0.673, "range_m": 704.0,
+              "longest_lag_m": 900.0, "range_reaches_longest_lag": False}  # fmt: skip
+    surface = zonation.Surface(CU_ZN, "normal_score", "mapped", summary={"variogram": fitted})
+
+    notes = zonation_sheets.variance_notes(surface)
+
+    assert notes[0] == zonation_sheets.VARIANCE_NOTE
+    assert "spherical variogram with a nugget share of 0.67 and a range of 704 m" in notes[1]
+    assert "not the values" in notes[1]
+    unfitted = zonation.Surface(CU_ZN, "normal_score", "mapped")
+    assert zonation_sheets.variance_notes(unfitted) == [zonation_sheets.VARIANCE_NOTE]
+
+
 def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     soil_campaign(tmp_path)
     path = tmp_path / "zonation.json"

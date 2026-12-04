@@ -60,6 +60,60 @@ def test_a_map_is_read_by_its_trimmed_names_and_its_file_is_left_untouched(tmp_p
         geology_map.read(item.model_copy(update={"layer": "faults"}), path, EPSG)
 
 
+def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source_map_does(
+    tmp_path,
+):
+    """Nergui Undur's master map writes the Holocene's index after an underscore ('Q_IV') beside
+    codes set with subscript digits ('D₂'), describes most units and leaves a lamprophyre whose
+    index is partly illegible ('δπJ [?]') undescribed."""
+
+    path = tmp_path / "geology.gpkg"
+    west, south = 271_000.0, 5_010_000.0
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "code": ["Q_IV э", "D₂", "D₂", "D₂", "δπJ [?]"],
+            "about ": ["Q_IV э — Eolian sand", "Middle Devonian", "Middle  Devonian ",
+                       "Givetian", None],
+        },
+        geometry=[box(west + 100 * k, south, west + 100 * (k + 1), south + 100) for k in range(5)],
+        crs=EPSG,
+    ).to_file(path, layer="units")  # fmt: skip
+    item = geology_map.GeologyMap(title="Licence", path=path.name, unit="code", description="about")
+
+    layer = geology_map.read(item, path, EPSG)
+
+    assert layer.descriptions == {"Q_IV э": "Eolian sand", "D₂": "Middle Devonian; Givetian"}
+    assert geology_map.unit_label("Q_IV э") == r"Q$_{\mathregular{IV}}$ э"
+    assert geology_map.unit_label("D₂") == geology_map.unit_label("D₂") == "D₂"
+    assert geology_map.legend_label(layer, "D₂") == "D₂: Middle Devonian; Givetian"
+    assert geology_map.legend_label(layer, "δπJ [?]") == "δπJ [?] (not described on the source map)"
+    # Wrapped by the width the code is drawn at, not its mathtext's, and never inside the code.
+    assert geology_map.legend_label(layer, "Q_IV э", width=12).split("\n") == [
+        r"Q$_{\mathregular{IV}}$ э:",
+        "Eolian sand",
+    ]
+    assert geology_map.legend_label(layer, "Q_IV э", width=24).split("\n") == [
+        r"Q$_{\mathregular{IV}}$ э: Eolian sand"
+    ]
+    plain = geology_map.read(item.model_copy(update={"description": None}), path, EPSG)
+    assert plain.descriptions is None
+    assert geology_map.legend_label(plain, "δπJ [?]") == "δπJ [?]"
+    qml = geology_map.style(layer)
+    assert "D₂: Middle Devonian; Givetian" in qml
+    assert "δπJ [?]: not described on the source map" in qml
+
+    figure = map_sheets.new_sheet()
+    frame = (west, west + 500, south - 200, south + 300)
+    axes = map_sheets.base_map(figure, (0.1, 0.1, 0.8, 0.8), frame, epsg=EPSG, geology=(layer,))
+    figure.canvas.draw()
+    legend = axes.get_legend()
+    assert [text.get_text().split(":")[0] for text in legend.get_texts()] == [
+        "D₂", "Q$_{\\mathregular{IV}}$ э", "δπJ [?] (not described on the source map)"
+    ]  # fmt: skip
+    with pytest.raises(ValueError, match="no field"):
+        geology_map.read(item.model_copy(update={"description": "lithology"}), path, EPSG)
+
+
 def test_a_code_two_maps_share_takes_one_colour_on_both(tmp_path):
     """Nudengiin Khar's licence map and its Nogoon Tolgoi map both hold δ₁C₂b; the colours are
     assigned once over the union of the licence's codes, and a code one map alone holds takes a

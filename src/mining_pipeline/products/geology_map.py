@@ -15,6 +15,8 @@ delivered.
 
 from __future__ import annotations
 
+import re
+import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,7 @@ __all__ = [
     "FILLED",
     "GROUP",
     "STRUCTURES_GROUP",
+    "UNDESCRIBED",
     "GeologyLayer",
     "GeologyMap",
     "check_areas",
@@ -36,10 +39,12 @@ __all__ = [
     "draw_sheet_maps",
     "for_sheet",
     "legend",
+    "legend_label",
     "read",
     "read_all",
     "statement",
     "style",
+    "unit_label",
 ]
 
 #: The QGIS group a package's geology layers stand in, and the 3-D view's group of its drapes.
@@ -63,9 +68,11 @@ CONTACTS = "as their units' contacts over the grids, on the sheets and in the QG
 
 class GeologyMap(BaseModel):
     """One geological map: the polygons of a vector layer, coloured by the unit code ``unit``
-    names. ``area`` is the area on whose sheets it is drawn, the licence's other sheets when
-    none. Layer and field names are matched with surrounding spaces ignored: Nudengiin Khar's
-    Nogoon Tolgoi map ends its names in spaces."""
+    names. ``description`` names the field in which the source map describes each unit, where
+    it has one; the legends then give each code its description. ``area`` is the area on whose
+    sheets it is drawn, the licence's other sheets when none. Layer and field names are matched
+    with surrounding spaces ignored: Nudengiin Khar's Nogoon Tolgoi map ends its names in
+    spaces."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -73,18 +80,22 @@ class GeologyMap(BaseModel):
     path: str = Field(min_length=1)
     layer: str | None = None
     unit: str = Field(min_length=1)
+    description: str | None = None
     area: str | None = None
 
 
 @dataclass(frozen=True)
 class GeologyLayer:
     """A map as read: its title and area, its polygons with their ``unit`` in the package's CRS,
-    and each unit's colour."""
+    each unit's colour and, where the map declares a description field, each unit's
+    description as the source map gives it (``None`` where it declares none, so a unit missing
+    from ``descriptions`` is one the source map leaves undescribed)."""
 
     title: str
     area: str | None
     units: Any
     colours: dict[str, str]
+    descriptions: dict[str, str] | None = None
 
 
 def check_areas(items: Sequence[GeologyMap], areas: Sequence[str]) -> None:
@@ -113,10 +124,14 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
 
     layer = None if item.layer is None else layer_named(path, item.layer)
     frame = read_layer_in(path, layer, epsg)
-    fields = [name for name in frame.columns if str(name).strip() == item.unit.strip()]
-    if len(fields) != 1:
-        raise ValueError(f"{path} ({item.layer or 'first layer'}) has no field {item.unit!r}")
-    units = frame[fields[0]].astype("string").str.strip()
+
+    def column(name: str):
+        fields = [field for field in frame.columns if str(field).strip() == name.strip()]
+        if len(fields) != 1:
+            raise ValueError(f"{path} ({item.layer or 'first layer'}) has no field {name!r}")
+        return frame[fields[0]].astype("string").str.strip()
+
+    units = column(item.unit)
     keep = units.notna() & units.ne("") & frame.geometry.notna() & ~frame.geometry.is_empty
     if not keep.any():
         raise ValueError(f"{path} ({item.layer or 'first layer'}) holds no polygon with a unit")
@@ -125,9 +140,83 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
         .assign(**{UNIT: units[keep].astype(str)})[[UNIT, "geometry"]]
         .reset_index(drop=True)
     )
+    descriptions = None
+    if item.description is not None:
+        described = column(item.description)[keep].reset_index(drop=True)
+        descriptions = {
+            unit: words
+            for unit, values in described.groupby(polygons[UNIT])
+            if (words := _description(unit, values))
+        }
     return GeologyLayer(
-        item.title, item.area, polygons, color_ramps.geology_unit_colours(polygons[UNIT])
+        item.title,
+        item.area,
+        polygons,
+        color_ramps.geology_unit_colours(polygons[UNIT]),
+        descriptions,
     )
+
+
+def _description(unit: str, values) -> str:
+    """A unit's description from its polygons' ``values``: each distinct wording once, most
+    polygons first, joined by semicolons, and without the unit's own code where a wording
+    begins with it before a dash (Nergui Undur's 1:50,000 map writes 'D₂ — Дунд девоны ...')."""
+
+    counts: dict[str, int] = {}
+    for value in values.dropna():
+        words = " ".join(str(value).split())
+        for dash in ("—", "–", "-", ":"):
+            head, found, rest = words.partition(f" {dash} ")
+            if found and head == unit:
+                words = rest.strip()
+                break
+        if words:
+            counts[words] = counts.get(words, 0) + 1
+    return "; ".join(sorted(counts, key=lambda words: -counts[words]))
+
+
+#: The index of a unit code written after an underscore (``Q_IV``, the Holocene of the
+#: Quaternary), which a map sets below the line as the codes written with subscript digits
+#: (``D₂``) already are.
+_INDEX = re.compile(r"_([A-Za-z0-9.+-]+)")
+
+
+def unit_label(code: str) -> str:
+    """A unit code as a sheet prints it: an index written after an underscore set as a
+    subscript (matplotlib's mathtext in the regular font), the rest as recorded. A code whose
+    index the source writes with subscript characters is unchanged."""
+
+    if not _INDEX.search(code):
+        return code
+    text = code.replace("$", r"\$")
+    return _INDEX.sub(lambda found: rf"$_{{\mathregular{{{found.group(1)}}}}}$", text)
+
+
+#: What a legend says of a code the source map leaves undescribed, where it describes the others.
+UNDESCRIBED = "not described on the source map"
+#: The characters a legend entry's description is wrapped at.
+DESCRIPTION_WIDTH = 46
+
+
+def legend_label(layer: GeologyLayer, unit: str, *, width: int | None = DESCRIPTION_WIDTH) -> str:
+    """A unit's legend entry on a sheet: its code (:func:`unit_label`) and, where the map
+    declares descriptions, the source map's description of it, wrapped at ``width`` characters
+    (unwrapped where ``None``), or :data:`UNDESCRIBED`. Nothing is guessed for a code the source
+    leaves undescribed: an index letter or a query mark is shown as recorded."""
+
+    label = unit_label(unit)
+    if layer.descriptions is None:
+        return label
+    words = layer.descriptions.get(unit)
+    if width is None:
+        return f"{label}: {words}" if words else f"{label} ({UNDESCRIBED})"
+    # Wrapped with the code as recorded, about as wide as it is drawn (its mathtext source is
+    # many times longer), and its spaces made unbreakable so that the code stays on one line and
+    # can be set as drawn afterwards.
+    code = unit.replace(" ", "\xa0")
+    text = f"{code}: {words}" if words else f"{code} ({UNDESCRIBED})"
+    wrapped = "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
+    return wrapped.replace(code, label, 1)
 
 
 def read_all(items: Sequence[GeologyMap], base: Path, epsg: int) -> tuple[GeologyLayer, ...]:
@@ -179,7 +268,7 @@ def draw(axes, layers: Sequence[GeologyLayer], frame, *, fill: bool = True) -> l
                 axes.add_patch(PathPatch(path, facecolor=colour, alpha=alpha, edgecolor="#6e6e6e",
                                          linewidth=0.2, zorder=0.5))  # fmt: skip
                 handles.append(Patch(facecolor=colour, alpha=alpha, edgecolor="#6e6e6e",
-                                     linewidth=0.3, label=unit))  # fmt: skip
+                                     linewidth=0.3, label=legend_label(layer, unit)))  # fmt: skip
             else:
                 axes.add_patch(PathPatch(path, facecolor="none", edgecolor=CONTACT_COLOUR,
                                          linewidth=CONTACT_WIDTH_PT, alpha=CONTACT_ALPHA,
@@ -235,7 +324,9 @@ def legend(axes, handles: Sequence[Any], layers: Sequence[GeologyLayer]) -> None
     if not handles:
         return
     title = "; ".join(layer.title for layer in layers)
-    columns = 1 if len(handles) <= 12 else 2 if len(handles) <= 30 else 3
+    # Counted in lines: an entry carrying its unit's description takes one line or more.
+    lines = sum(str(handle.get_label()).count("\n") + 1 for handle in handles)
+    columns = 1 if lines <= 12 else 2 if lines <= 30 else 3
     box = axes.legend(handles=list(handles), loc="lower right", fontsize=4.5, ncol=columns,
                       title=title, title_fontsize=5.5, framealpha=0.85, handlelength=1.2)  # fmt: skip
     box.set_zorder(6)
@@ -264,7 +355,10 @@ def style(layer: GeologyLayer, *, fill: bool = True) -> str:
     for unit in sorted(layer.colours):
         red, green, blue = color_ramps.hex_to_rgb(layer.colours[unit])
         rgba = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},{alpha}"
-        categories.append((unit, unit, polygon_fill(rgba, "110,110,110,255", 0.1)))
+        label = unit
+        if layer.descriptions is not None:
+            label = f"{unit}: {layer.descriptions.get(unit) or UNDESCRIBED}"
+        categories.append((unit, label, polygon_fill(rgba, "110,110,110,255", 0.1)))
     return categorized_qml(UNIT, categories, geometry_type=2)
 
 

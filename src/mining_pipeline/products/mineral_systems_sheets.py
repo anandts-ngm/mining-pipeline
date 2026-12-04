@@ -232,11 +232,18 @@ def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
     ]
     if "assemblage_ranking" in layers:
         makers.append(("Ranking", lambda: _ranking_sheet(context)))
+    mapped = [name for name in summary["systems"] if ("system", name) in rasters]
     makers += [
         (f"System_{name}", lambda name=name: _system_sheet(context, name))
-        for name in summary["systems"]
-        if ("system", name) in rasters
+        for name in mapped
+        if summary["systems"][name]["candidates"]
     ]
+    # A map with no candidate area and a detail area holding nothing the package maps were each
+    # a page of outlines alone (Nergui Undur, 4 December 2026); one page says why instead.
+    barren = [name for name in mapped if not summary["systems"][name]["candidates"]]
+    empty = [name for name, geometry in context.details if not _holds(context, geometry)]
+    if barren or empty:
+        makers.append(("Not_mapped", lambda: _not_mapped_sheet(context, barren, empty)))
     if ("group", "silica") in rasters:
         makers.append(("Silica", lambda: _silica_sheet(context)))
     groups = [name for kind, name in rasters if kind == "group"]
@@ -254,6 +261,7 @@ def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
             lambda name=name, geometry=geometry: _detail_sheet(context, name, geometry),
         )
         for name, geometry in context.details
+        if name not in empty
     ]
     zones = layers.get("assemblage_ranking")
     if zones is not None and len(zones):
@@ -656,10 +664,109 @@ def _detail_sheet(c: _Context, name: str, geometry):
             .head(12)
             .to_dict("records")
         ]
-    if not notes:
-        notes.append(f"{name} holds none of the area's ranked zones or candidate areas.")
     map_sheets.wrapped(figure, notes, x=0.63, y=0.55, width=72, bottom=0.07, size=6.8)
     return figure
+
+
+def _holds(c: _Context, geometry) -> bool:
+    """Whether a detail area holds any of what its closer map would note: a ranked zone, a
+    system's candidate area or a silica trend."""
+
+    names = ["assemblage_ranking", "silica_trends"]
+    names += [f"{system}_candidates" for system in c.summary["systems"]]
+    return any(
+        layer is not None and bool(layer.intersects(geometry).any())
+        for layer in (c.layers.get(name) for name in names)
+    )
+
+
+def _not_mapped_sheet(c: _Context, systems: Sequence[str], areas: Sequence[str]):
+    """The systems with no candidate area and the detail areas holding nothing the package
+    maps, each with why, in place of their pages of outlines."""
+
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Systems without a candidate area, areas without a zone")
+    sections = []
+    if systems:
+        sections.append(
+            (
+                "Systems without a candidate area",
+                [
+                    "These systems have no candidate area, so they have no map page here; each "
+                    "one's map of its groups anomalous is in the package's rasters and its QGIS "
+                    "project.",
+                    *(
+                        f"{c.summary['systems'][name]['label']}: "
+                        f"{_no_candidate(c.summary['systems'][name], c.summary)}."
+                        for name in systems
+                    ),
+                ],
+            )
+        )
+    if areas:
+        one = len(areas) == 1
+        sections.append(
+            (
+                "Detail areas without a zone",
+                [
+                    f"{', '.join(areas)} hold{'s' if one else ''} none of the area's ranked "
+                    "zones, candidate areas or silica trends, so "
+                    f"{'it has' if one else 'they have'} no closer map; the licence maps show "
+                    "the ground around "
+                    f"{'it' if one else 'them'}."
+                ],
+            )
+        )
+    size, width, top = 7.2, 150, 0.86
+    # A line's height as ``map_sheets.wrapped`` sets the notes, with half a line after each note.
+    step = size * 1.45 / (figure.get_figheight() * 72)
+    for index, (heading, notes) in enumerate(sections):
+        height = sum(len(map_sheets.wrap_note(note, width)) + 0.5 for note in notes) * step
+        # The areas follow the systems, on the page's last quarter at the latest.
+        last = index == len(sections) - 1
+        bottom = 0.07 if last else max(0.30, top - 0.035 - height)
+        figure.text(0.04, top, heading, fontsize=10, fontweight="bold", va="top")
+        map_sheets.wrapped(figure, notes, x=0.04, y=top - 0.035, width=width, bottom=bottom,
+                           size=size)  # fmt: skip
+        top = bottom - 0.04
+    return figure
+
+
+def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
+    """Why a system has no candidate area, from the area its map gives each count of its groups
+    anomalous: no cell reaches its minimum count, or the cells that do lie in patches smaller
+    than a candidate area's least area."""
+
+    least, declared = int(item["minimum_groups"]), len(item["groups"])
+    by_count = {int(k): float(v) for k, v in item["area_ha_by_groups_anomalous"].items()}
+    reaching = sum(area for count, area in by_count.items() if count >= least)
+    if reaching > 0:
+        where = (
+            "its one group is"
+            if declared == 1
+            else f"all {declared} of its groups are"
+            if least >= declared
+            else f"at least {least} of its {declared} groups are"
+        )
+        why = (
+            f"the cells where {where} anomalous cover {reaching:,.2f} ha in all, in connected "
+            f"patches each smaller than the {_hectares(summary.get('minimum_polygon_area_m2'))} "
+            "a candidate area needs"
+        )
+    elif by_count:
+        most = max(by_count)
+        why = (
+            f"no cell shows {least} of its {declared} groups anomalous together; the most any "
+            f"cell shows is {most}, over {by_count[most]:,.2f} ha"
+        )
+    else:
+        why = f"none of its {declared} groups is anomalous anywhere in the area"
+    if item["groups_not_observed"]:
+        why += (
+            "; no indicator observes "
+            f"{', '.join(_group(g) for g in item['groups_not_observed'])} over the area"
+        )
+    return why
 
 
 def _zone_sheet(c: _Context, rows, page: int):

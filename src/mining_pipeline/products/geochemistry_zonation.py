@@ -477,7 +477,7 @@ def zonation_sheets(
                             furniture,
                             population=p,
                             surface=s,
-                            notes=lambda facts: [drawing.VARIANCE_NOTE],
+                            notes=lambda facts, s=s: drawing.variance_notes(s),
                         )
                     ),
                 )  # fmt: skip

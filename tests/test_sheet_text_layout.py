@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.products import map_sheets
+from mining_pipeline.products import map_sheets, sheet_labels
 
 
 def _sheet():
@@ -34,7 +34,7 @@ def test_the_names_of_crowded_points_stand_apart_inside_their_map():
     rng = np.random.default_rng(3)
     xs, ys = 2600 + rng.uniform(0, 300, 20), 2000 + rng.uniform(0, 300, 20)
     names = [f"DTDH26{index:02d}" for index in range(20)]
-    map_sheets.place_labels(axes, names, xs, ys, size=5)
+    sheet_labels.place_labels(axes, names, xs, ys, size=5)
     from matplotlib.text import Text
 
     figure.canvas.draw()
@@ -64,17 +64,266 @@ def test_a_name_in_the_corner_is_set_clear_of_the_scale_bar_drawn_over_the_map()
     furniture = [
         child.get_window_extent(renderer)
         for child in axes.get_children()
-        if child.get_zorder() >= map_sheets.FURNITURE_ZORDER
+        if child.get_gid() == sheet_labels.FURNITURE
     ]
     # A pick under the scale bar's box, as AN-014 lies under the credit on Nergui Undur's
     # Euler sheet.
     point = (683300.0, 5450930.0)
     assert any(found.contains(*axes.transData.transform(point)) for found in furniture)
-    map_sheets.place_labels(axes, ["AN-014"], [point[0]], [point[1]], size=5.8)
+    sheet_labels.place_labels(axes, ["AN-014"], [point[0]], [point[1]], size=5.8)
     figure.canvas.draw()
     (name,) = [text for text in axes.texts if text.get_text() == "AN-014"]
     box = Text.get_window_extent(name, renderer)
     assert not [found for found in furniture if box.overlaps(found)]
+
+
+def test_a_name_beside_a_line_drawn_over_the_furniture_stays_beside_its_point():
+    """Altan Jim's trench plans set their chainage numbers far from their ticks on long leader
+    lines: the trench, drawn above the scale bar's height, was kept clear of as if it were the
+    scale bar. Only the furniture itself, and words, push a name away."""
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    frame = (0.0, 400.0, 0.0, 400.0)
+    axes.set_xlim(*frame[:2])
+    axes.set_ylim(*frame[2:])
+    axes.set_aspect("equal")
+    map_sheets.scale_bar(axes, frame)
+    axes.plot([20.0, 380.0], [100.0, 300.0], lw=3.8, zorder=13)
+    ticks = [sheet_labels.Label(x, 100.0 + (x - 20.0) * 200.0 / 360.0, f"{x:.0f}", mark_pt=0.0,
+                              toward=(-0.5, 0.9)) for x in (100.0, 200.0, 300.0)]  # fmt: skip
+    sheet_labels.place(axes, ticks, size=6.0, zorder=18)
+
+    names = {label.text for label in ticks}
+    offsets = {text.get_text(): text.xyann for text in axes.texts if text.get_text() in names}
+    assert sorted(offsets) == ["100", "200", "300"]
+    assert all(math.hypot(*offset) < 6.0 for offset in offsets.values())
+
+
+def _overlapping(axes) -> list:
+    """The pairs of words written in ``axes`` whose drawn extents overlap, an annotation's
+    without its leader line."""
+
+    from matplotlib.text import Text
+
+    figure = axes.figure
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    boxes = [(text.get_text(), Text.get_window_extent(text, renderer)) for text in axes.texts]
+    return [
+        (first[0], second[0])
+        for first, second in itertools.combinations(boxes, 2)
+        if first[1].overlaps(second[1])
+    ]
+
+
+def test_dips_contour_labels_and_names_on_one_map_are_written_apart():
+    """Nudengiin Khar's structure map wrote its dips over Nogoon Tolgoi's name and its deposit
+    and zonation maps their contour values over Tsagaan Del's (documents audit of 4 December
+    2026): an area's name is written first, and every dip and line label after it is set where
+    it covers no word already written, none dropped."""
+
+    from shapely.geometry import LineString, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    area = box(272_500.0, 5_011_500.0, 273_500.0, 5_012_500.0)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=[("Nogoon Tolgoi", area)])
+    rng = np.random.default_rng(5)
+    xs, ys = 273_000 + rng.normal(0, 120, 40), 5_012_000 + rng.normal(0, 120, 40)
+    dips = [
+        sheet_labels.Label(x, y, f"{dip:.0f}", {"color": "#1f77b4"}, toward=(0.6, 0.8))
+        for x, y, dip in zip(xs, ys, rng.uniform(10, 89, 40), strict=True)
+    ]
+    sheet_labels.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
+    for level, offset in ((3, 0.0), (20, 150.0), (150, -150.0)):
+        line = LineString([(271_200.0, 5_012_000.0 + offset), (274_800.0, 5_012_000.0 + offset)])
+        assert map_sheets.label_lines(axes, line, f"{level:g}", colour="#202020", frame=frame) == 1
+
+    written = [t.get_text() for t in axes.texts if t.get_zorder() < map_sheets.FURNITURE_ZORDER]
+    assert sorted(written) == sorted(["Nogoon Tolgoi", "3", "20", "150", *(d.text for d in dips)])
+    assert _overlapping(axes) == []
+    assert [found for found in _crossings(axes) if found[0] == "Nogoon Tolgoi"] == []
+
+
+def _crossings(axes) -> list:
+    """The words written in ``axes`` whose drawn extents run over a line or mark drawn there
+    (``sheet_labels.drawn_marks``: the outlines, contour lines and symbols), each with the kind
+    of shape it runs over."""
+
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    figure = axes.figure
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    marks = sheet_labels.drawn_marks(axes)
+    found = []
+    for text in axes.texts:
+        if text.get_gid() == sheet_labels.FURNITURE:
+            continue
+        extent = Text.get_window_extent(text, renderer)
+        shape = box(extent.x0, extent.y0, extent.x1, extent.y1)
+        found += [(text.get_text(), mark.geom_type) for mark in marks if shape.intersects(mark)]
+    return found
+
+
+def test_an_areas_name_is_written_outside_its_outline_clear_of_the_lines_and_symbols_drawn():
+    """Nudengiin Khar's deposit and structure maps wrote each area's name across its own
+    outline, Altan Jim's under the structure symbols where it could not be read (documents
+    audit, 5 December 2026). Each name is written outside its outline, above it where that is
+    clear, else on the nearest clear side, off every outline, contour line and symbol drawn, and
+    two areas' names are not stacked between their outlines as if a pair. Lines drawn as the
+    map's background (the structure map's lineaments and magnetic edges, every 150 m here) are
+    written over: kept off, they would send every name out on a leader line."""
+
+    from matplotlib.collections import LineCollection
+    from matplotlib.text import Text
+    from shapely.geometry import LineString, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    areas = [
+        ("Ulaan Del", box(271_500.0, 5_010_500.0, 272_300.0, 5_011_100.0)),
+        ("Altan Jim", box(272_700.0, 5_012_200.0, 273_500.0, 5_012_800.0)),
+        ("Khar Aarag", box(273_600.0, 5_011_000.0, 274_400.0, 5_011_500.0)),
+        # Under Khar Aarag a little more than two names' height apart, as Shar Aarag lies.
+        ("Shar Aarag", box(273_600.0, 5_010_300.0, 274_400.0, 5_010_686.0)),
+    ]
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=areas, labels=False)
+    # Structure symbols packed above Altan Jim, where its name is tried first.
+    xs, ys = np.meshgrid(np.linspace(272_600, 273_600, 12), np.linspace(5_012_850, 5_013_100, 4))
+    centres = zip(xs.ravel(), ys.ravel(), strict=True)
+    segments = [[(x - 30, y - 20), (x + 30, y + 20)] for x, y in centres]
+    axes.add_collection(LineCollection(segments, colors="#1f77b4", linewidths=0.9, zorder=6))
+    # A contour line just above Khar Aarag.
+    contour = LineString([(273_300.0, 5_011_560.0), (274_800.0, 5_011_560.0)])
+    map_sheets.draw_lines(axes, contour, colour="#7a0019", width=2.2, halo="#202020")
+    background = [
+        [(x, 5_010_000.0), (x + 400.0, 5_014_000.0)] for x in range(270_000, 275_000, 150)
+    ]
+    axes.add_collection(LineCollection(background, colors="#7fa7c9", linewidths=0.45, zorder=4,
+                                       gid=sheet_labels.WRITTEN_OVER))  # fmt: skip
+    sheet_labels.name_areas(axes, areas, colour=map_sheets.AREA_COLOUR)
+
+    names = [text.get_text() for text in axes.texts if text.get_gid() != sheet_labels.FURNITURE]
+    assert sorted(names) == sorted(name for name, _ in areas)
+    assert _crossings(axes) == []
+    assert _overlapping(axes) == []
+    renderer = figure.canvas.get_renderer()
+    above = {}
+    for name, area in areas:
+        (text,) = [text for text in axes.texts if text.get_text() == name]
+        corners = Text.get_window_extent(text, renderer).get_points()
+        (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
+        written = box(x0, y0, x1, y1)
+        assert not written.intersects(area) and written.distance(area) < 120.0
+        above[name] = y0 > area.bounds[3]
+        assert any(written.intersects(LineString(line)) for line in background), name
+    assert above == {
+        "Ulaan Del": True, "Altan Jim": False, "Khar Aarag": False, "Shar Aarag": False
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("lines", ["through", "grazing", "two through"])
+def test_an_areas_name_steps_out_a_little_from_a_line_through_it_but_no_further(lines):
+    """Nudengiin Khar's intrusion-related gold map wrote Tsagaan Del's name over a contour line
+    just under its outline where a place 9 points further down was clear (documents audit, 5
+    December 2026): the name steps out that far, on a short leader, rather than run over the
+    line. Two lines along the edges of the place beside the outline, leaving its letters clear,
+    keep it there; so do two lines through it, where the nearest clear place is 14 points out,
+    as on a plan dotted with samples. Here the area lies in the map's north-west corner, so its
+    name is tried below it and to its right, and two lines 11 and 12 points to its right keep
+    the right side 14 points out."""
+
+    from matplotlib import cbook
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.text import Text
+    from shapely.geometry import LineString, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    area = box(271_000.0, 5_013_500.0, 271_800.0, 5_014_000.0)
+    axes = map_sheets.base_map(
+        figure, rect, frame, epsg=32647, areas=[("Tsagaan Del", area)], labels=False
+    )
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    to_data = axes.transData.inverted()
+    (west, south), (east, _north) = axes.transData.transform([area.bounds[:2], area.bounds[2:]])
+    font = FontProperties(size=8.0, weight="bold")
+    _width, tall, _descent = renderer.get_text_width_height_descent("Tsagaan Del", font, False)
+    # The height of the place a name takes, its white edge included, in points.
+    name_pt = tall / pixels + 1.6
+    assert not cbook.is_math_text("Tsagaan Del") and name_pt > 9.2
+
+    def across(points_below: float) -> LineString:
+        y = to_data.transform((west, south - points_below * pixels))[1]
+        return LineString([(frame[0], y), (frame[1], y)])
+
+    drawn = []
+    for points_right in (11.0, 12.0):
+        x = to_data.transform((east + points_right * pixels, south))[0]
+        drawn.append(LineString([(x, frame[2]), (x, frame[3])]))
+    if lines == "through":
+        drawn.append(across(7.0))
+    elif lines == "grazing":
+        drawn += [across(1.0), across(2.0 + name_pt + 1.0)]
+    else:
+        # Through the places 2, 5 and 9 points out and the letters of the first, and 3.5 points
+        # short of the place 14 out.
+        drawn += [across(9.5), across(10.5)]
+    for line in drawn:
+        map_sheets.draw_lines(axes, line, colour="#7a0019", width=1.0)
+    sheet_labels.name_areas(axes, [("Tsagaan Del", area)], colour=map_sheets.AREA_COLOUR)
+
+    crossed = [kind for text, kind in _crossings(axes) if text == "Tsagaan Del"]
+    assert crossed == (["LineString"] * 2 if lines == "two through" else [])
+    (name,) = [text for text in axes.texts if text.get_text() == "Tsagaan Del"]
+    extent = Text.get_window_extent(name, renderer)
+    assert extent.x1 <= east
+    gap = (south - extent.y1) / pixels
+    if lines == "through":
+        assert 9.0 < gap < 11.0 and name.arrow_patch is not None
+    else:
+        assert 2.0 < gap < 4.0 and name.arrow_patch is None
+
+
+def test_a_line_label_with_no_clear_place_moves_to_another_part_of_its_line():
+    """Nudengiin Khar's deposit map wrote a relative weight's value over Tsagaan Del's name: the
+    line's longest loop lay wholly under the name. The label moves to the line's next part; a
+    line whose every part lies under words still keeps one label."""
+
+    from shapely.geometry import MultiLineString, Point, box
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    height = 0.6
+    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
+    area = box(272_400.0, 5_011_800.0, 273_600.0, 5_012_200.0)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=[("Tsagaan Del", area)])
+    (name,) = [text for text in axes.texts if text.get_text() == "Tsagaan Del"]
+    figure.canvas.draw()
+    extent = name.get_window_extent(figure.canvas.get_renderer())
+    (x0, y0), (x1, y1) = axes.transData.inverted().transform(extent.get_points())
+    under = box(x0 + 20.0, y0 + 5.0, x1 - 20.0, y1 - 5.0).exterior
+    elsewhere = Point(274_000.0, 5_010_800.0).buffer(100.0).exterior
+    line = MultiLineString([under, elsewhere])
+    assert under.length > elsewhere.length
+
+    assert map_sheets.label_lines(axes, line, "w 0.25", colour="#202020", frame=frame, most=1) == 1
+    assert _overlapping(axes) == []
+    (label,) = [text for text in axes.texts if text.get_text() == "w 0.25"]
+    assert elsewhere.distance(Point(*label.get_position())) < 1.0
+    assert map_sheets.label_lines(axes, under, "3", colour="#202020", frame=frame) == 1
+    assert "3" in [text.get_text() for text in axes.texts]
 
 
 def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_and_ticks():

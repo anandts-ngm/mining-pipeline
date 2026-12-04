@@ -41,6 +41,7 @@ from mining_pipeline.products import (
     geology_map,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products.drill_database_layers import (
@@ -601,7 +602,7 @@ def _plan_sheet(c: _Context):
     relief = sheet_package.FrameShade(c.terrain, c.spec.epsg, c.background)(frame)
     axes = map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=relief, boundary=c.boundary, areas=c.areas,
-        geology=geology_map.for_sheet(c.geology),
+        labels=False, geology=geology_map.for_sheet(c.geology),
     )  # fmt: skip
     classified = c.run.table("pXRF_Rock_Classes")
     span = max(frame[1] - frame[0], frame[3] - frame[2])
@@ -625,6 +626,7 @@ def _plan_sheet(c: _Context):
             mfc=TRACE_COLOUR if drilled else "white", zorder=9,
         )  # fmt: skip
     _collar_labels(axes, c.collars, span)
+    sheet_labels.name_areas(axes, c.areas, colour=map_sheets.AREA_COLOUR)
     handles: list[Any] = [
         Line2D([], [], marker="o", ls="", mfc=TRACE_COLOUR, mec=TRACE_COLOUR, label="collar, depth in the collar sheet"),
         Line2D([], [], marker="o", ls="", mfc="white", mec=TRACE_COLOUR, label="collar, depth from the shift reports"),

@@ -99,6 +99,16 @@ def write_grid(
     return Grid(f"{RASTERS}/{path.name}", title, group, scale, visible)
 
 
+def _spacing(contours, unit: str) -> str:
+    """How a contour layer's title states its levels: their interval, or zero where a grid is
+    contoured there alone (``magnetic_grids.contouring``)."""
+
+    words = magnetic_grids.unit_text(unit)
+    if contours.interval is None:
+        return f"at 0{words}"
+    return f"every {contours.interval:g}{words}"
+
+
 def contour_layer(
     sheet: str, contours, crs, *, unit: str, title: str, group: str
 ) -> package_outputs.Layer | None:
@@ -141,7 +151,7 @@ def contour_layer(
     return package_outputs.Layer(
         name=f"{sheet_package.safe_name(sheet, 'grid')}_contours",
         frame=gpd.GeoDataFrame(rows, geometry="geometry", crs=crs),  # ty: ignore[no-matching-overload]
-        title=f"{title} every {contours.interval:g}{magnetic_grids.unit_text(unit)}",
+        title=f"{title} {_spacing(contours, unit)}",
         group=group,
         style=categorized_qml("kind", styles, geometry_type=1),
         visible=False,

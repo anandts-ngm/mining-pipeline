@@ -220,3 +220,69 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
     bound = {path.name for path in source_paths(document, folder)}
     assert {"structures.json", "field.gpkg", "map.gpkg", "dem.tif", "licence.gpkg",
             "areas.gpkg", "geology.gpkg"} <= bound  # fmt: skip
+
+
+def test_the_structure_map_draws_its_machine_drafted_lines_as_background_to_write_over():
+    """Nudengiin Khar's structure map sent every area's name out on a leader line: its terrain
+    lineaments and magnetic edges cross every place beside the outlines (documents audit, 5
+    December 2026). Those two line sets are drawn as background, which the names are written
+    over; the mapped traces are kept off."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geology_sheets, map_sheets, sheet_labels
+
+    sources = ["mapped fault", "mapped vein", "terrain lineament", "magnetic edge"]
+    lines = _frame(
+        [LineString([(X0 + 100 * n, Y0), (X0 + 100 * n, Y0 + 900)]) for n in range(4)],
+        source=sources,
+    )
+    frame = (X0 - 100.0, X0 + 1000.0, Y0 - 100.0, Y0 + 1000.0)
+    figure = map_sheets.new_sheet()
+    try:
+        axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+        geology_sheets._draw_lines(axes, lines, frame)
+        drawn = {round(line.get_xdata()[0] - X0): line.get_gid() for line in axes.lines}
+        kept_off = len(sheet_labels.drawn_marks(axes))
+    finally:
+        plt.close(figure)
+    assert drawn == {0: None, 100: None, 200: sheet_labels.WRITTEN_OVER,
+                     300: sheet_labels.WRITTEN_OVER}  # fmt: skip
+    assert kept_off == 2
+
+
+def test_the_licence_map_leaves_the_dips_of_an_area_with_its_own_map_to_that_map():
+    """Nudengiin Khar's structure map fanned the eighty dips of Altan Jim, a cluster a few
+    millimetres across at the licence's scale, out on leader lines centimetres long (documents
+    audit, 5 December 2026): those dips are written on the area's own map, beside their
+    symbols, and the licence map writes the others."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geology_sheets, map_sheets
+
+    points = [(X0 + 300 + 20 * n, Y0 + 800) for n in range(30)] + [(X0 + 2200, Y0 + 2200)]
+    measurements = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"easting": [x for x, _ in points], "northing": [y for _, y in points],
+         "type": ["bedding"] * len(points), "strike_deg": 30.0, "dip_direction_deg": 120.0,
+         "dip_deg": [40.0 + n for n in range(len(points))]},
+        geometry=[Point(point) for point in points], crs=EPSG,
+    )  # fmt: skip
+    frame = (X0, X0 + 3000.0, Y0, Y0 + 3000.0)
+    west = (X0 + 200.0, X0 + 1600.0, Y0 + 200.0, Y0 + 1600.0)
+    written = {}
+    for name, elsewhere in (("licence", [west]), ("alone", [])):
+        figure = map_sheets.new_sheet()
+        try:
+            axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+            axes.set_xlim(*frame[:2])
+            axes.set_ylim(*frame[2:])
+            axes.set_aspect("equal")
+            _, dips, deferred = geology_sheets._draw_attitudes(axes, measurements, frame, elsewhere)
+            written[name] = (deferred, sorted(label.text for label in dips))
+        finally:
+            plt.close(figure)
+    assert written["licence"] == (30, ["70"])
+    assert written["alone"][0] == 0 and len(written["alone"][1]) == len(points)
+    empty = (X0 + 5000.0, X0 + 6000.0, Y0, Y0 + 1000.0)
+    assert geology_sheets._draw_attitudes(None, measurements, empty, [west]) == ([], [], 0)

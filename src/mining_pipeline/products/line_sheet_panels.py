@@ -392,7 +392,8 @@ def draw_geology(figure, rect, rows, colours, structures, *, x_limits, capacity:
             )  # fmt: skip
             room_in = (item.to_m - item.from_m) / span * width_in
             if room_in >= 0.045 * max(len(item.unit), 2):
-                axes.text((item.from_m + item.to_m) / 2, level + 0.5, item.unit, ha="center",
+                axes.text((item.from_m + item.to_m) / 2, level + 0.5,
+                          geology_map.unit_label(item.unit), ha="center",
                           va="center", fontsize=4.8, zorder=3, clip_on=True)  # fmt: skip
         name = "\n".join(textwrap.wrap(title, 20, max_lines=2, placeholder="..."))
         axes.text(-0.008, (level + 0.5) / slots, name, transform=axes.transAxes,

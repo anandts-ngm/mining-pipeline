@@ -27,18 +27,17 @@ from mining_pipeline.core.drilling.trench_strip import (
     StripLog,
 )
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_labels
 from mining_pipeline.products.drill_package_plan import (
     SOIL_CLASSES,
     draw_relief,
     drilled_hole_layer,
     dug_trench_layer,
     ip_line_layer,
-    place_labels,
     soil_handles,
     soil_layer,
 )
-from mining_pipeline.products.drill_package_sections import A4L, HALO, PackageDrawing
+from mining_pipeline.products.drill_package_sections import A4L, PackageDrawing
 from mining_pipeline.products.drill_package_structure import LINE_STYLES
 from mining_pipeline.products.hole_value import NO_CHOICE_CHANGED
 
@@ -63,6 +62,9 @@ PLAN_SCALES = (500, 1000, 1500, 2000, 2500, 5000, 10000)
 PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
+#: The order the plan's names are placed in (``sheet_labels.Label.rank``): the trench's start,
+#: its chainage, the stations, holes and trenches named, the IP lines, the geological units.
+START, CHAINAGE, NAMED, IP_LINES, UNITS = range(5)
 
 
 @dataclass
@@ -259,9 +261,10 @@ def plan_scale(width_m: float, height_m: float, panel_in: tuple[float, float]) -
     return PLAN_SCALES[-1]
 
 
-def _draw_trench(ax, log: StripLog) -> None:
+def _draw_trench(ax, log: StripLog) -> list[sheet_labels.Label]:
     """The trench on its plan: its dug stretches, stepped ones dashed, its pits, the ground left
-    undug dotted, and a tick across it every :data:`CHAINAGE_STEP_M` with its chainage."""
+    undug dotted, and a tick across it every :data:`CHAINAGE_STEP_M`. Returns each tick's
+    chainage as a label at its end, to be placed beyond it with the plan's other names."""
 
     colour = color_ramps.PROPOSED_TRENCH_COLOUR
     line = log.line
@@ -280,6 +283,7 @@ def _draw_trench(ax, log: StripLog) -> None:
     normal = np.array([-log.along[1], log.along[0]])
     end = float(log.edges[-1])
     ticks = [*np.arange(0.0, end, CHAINAGE_STEP_M), end]
+    labels = []
     for at in ticks:
         e, n = log.at(at)
         size = 9.0 if (at % (2 * CHAINAGE_STEP_M) < 1e-6 or at == end) else 6.0
@@ -290,17 +294,12 @@ def _draw_trench(ax, log: StripLog) -> None:
             lw=0.9,
             zorder=14,
         )
-        ax.annotate(
-            f"{at:.0f}",
-            (float(e + normal[0] * size), float(n + normal[1] * size)),
-            xytext=(2 * normal[0], 2 * normal[1]),
-            textcoords="offset points",
-            fontsize=6.0,
-            ha="left" if normal[0] >= 0 else "right",
-            va="bottom" if normal[1] >= 0 else "top",
-            path_effects=HALO,
-            zorder=15,
-        )
+        tip = (float(e + normal[0] * size), float(n + normal[1] * size))
+        labels.append(
+            sheet_labels.Label(*tip, f"{at:.0f}", {"zorder": 15}, mark_pt=0.0, rank=CHAINAGE,
+                             toward=(float(normal[0]), float(normal[1])))
+        )  # fmt: skip
+    return labels
 
 
 def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: FieldContext):
@@ -325,6 +324,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     view = box(frame[0], frame[2], frame[1], frame[3])
     ax = fig.add_axes(rect)
     draw_relief(ax, D, frame, alpha=0.6)
+    # Drawn before the names are placed, so that they keep clear of it.
+    map_sheets.scale_bar(ax, frame)
+    units: list[sheet_labels.Label] = []
     labels: list = []
     handles: list[Any] = []
     classes: dict[str, str] = {}
@@ -342,8 +344,10 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
                 ax.plot(xs, ys, color=colour, lw=0.6, zorder=1.6)
                 if piece.area > 0.01 * view.area:
                     point = piece.representative_point()
-                    ax.text(point.x, point.y, str(row.code), fontsize=6.0, color="0.2",
-                            ha="center", va="center", path_effects=HALO, zorder=2)  # fmt: skip
+                    units.append(
+                        sheet_labels.Label(point.x, point.y, geology_map.unit_label(str(row.code)),
+                                         {"color": "0.2", "zorder": 2}, mark_pt=0.0, rank=UNITS)
+                    )  # fmt: skip
         handles += [
             plt.Rectangle((0, 0), 1, 1, fc=colour, alpha=0.5, ec=colour,
                           label=f"mapped {name.replace('_', ' ')}")
@@ -410,24 +414,26 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             middle = other["line"].interpolate(0.5, normalized=True)
             if view.contains(middle):
                 labels.append((middle.x, middle.y, other["name"], {"fontsize": 6.0}))
-    _draw_trench(ax, log)
-    labels.insert(
-        0,
-        (
-            float(start[0]),
-            float(start[1]),
-            f"{t['name']} start",
-            {"fontsize": 7.4, "fontweight": "bold"},
-        ),
-    )
+    chainage = _draw_trench(ax, log)
     ax.set_xlim(frame[0], frame[1])
     ax.set_ylim(frame[2], frame[3])
     ax.set_aspect("equal")
-    place_labels(ax, labels + line_names)
+    begin = (float(start[0]), float(start[1]), f"{t['name']} start")
+    named = [
+        sheet_labels.Label(float(x), float(y), str(text), dict(style), rank=rank)
+        for rank, group in ((NAMED, labels), (IP_LINES, line_names))
+        for x, y, text, style in group
+    ]
+    sheet_labels.place(
+        ax,
+        [sheet_labels.Label(*begin, {"fontsize": 7.4, "fontweight": "bold"}, rank=START),
+         *chainage, *named, *units],
+        size=6.0, zorder=18,
+    )  # fmt: skip
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    map_sheets.scale_bar(ax, frame)
-    map_sheets.north_arrow(fig, x=0.62, y=0.8, height=0.06)
+    # Beside the map, below its key: over the map the arrow hid what lay under it.
+    map_sheets.north_arrow(fig, x=0.69, y=0.15, height=0.06)
     ax.set_title(
         f"{t['name']}: plan at 1:{scale:,} on an A4 page (true scale), chainage every "
         f"{CHAINAGE_STEP_M:g} m from its start",
