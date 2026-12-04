@@ -244,7 +244,9 @@ def doi_solids(
                 surfaces[outside] = isosurfaces.extract_isosurface(
                     samples, start, step, contour, smooth=not as_inverted
                 )
-            shell["doi_solid"] = _triangles(surfaces[False])
+            shell["doi_solid"], shell["solid_pieces"] = solid_pieces(
+                _triangles(surfaces[False]), (origin, spacing, grid.shape), terrain
+            )
             shell["doi_solid_surface"] = surface_smoothing(
                 smoothing, smoothed_surface=not as_inverted, refine=refine
             ) | ({"cut": cut} if cut != "cells" else {})
@@ -264,6 +266,212 @@ def _triangles(surface) -> tuple[np.ndarray, np.ndarray]:
     if surface is None:
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
     return np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]
+
+
+#: The dimensions each piece of a solid records, as ``body_dimensions.BodyDimensions`` names them.
+PIECE_DIMENSIONS = (
+    "depth_to_top_m",
+    "depth_to_base_m",
+    "vertical_extent_m",
+    "mean_vertical_thickness_m",
+    "plan_length_m",
+    "plan_width_m",
+    "long_axis_bearing_deg",
+)
+#: How many faces of a solid are tested against the cell columns at once, which bounds the
+#: memory the test takes on a whole-area shell.
+PIECE_TEST_FACES = 8_192
+
+
+def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarray], dict]:
+    """A solid's surface with its pieces in order, and each piece's size and depth below ground.
+
+    A shell's solid is often several separate pieces, and the 3-D view names the piece the
+    reader picks with that piece's own dimensions. A piece is a set of triangles joined through
+    their corners, as the page's "Hide pieces" switch counts them, with the inner face of any
+    hollow in it: the cells inside a hollow are not the piece's, and a piece inside the hollow is
+    a piece of its own. Each is measured on the cells of ``lattice`` (``(origin, cell, (nz, ny,
+    nx))``, the grid the solid was painted on, its origin at the corner of its first cell) whose
+    centres it encloses, by the rule every body of cells is measured by
+    (``body_dimensions.of_cells``) on the ground ``terrain`` gives: so the numbers are of the
+    solid as drawn, cut at the depth of investigation, not of the run's whole shell. A piece
+    that encloses no cell's centre (a sliver thinner than a cell) is listed with its faces and
+    no dimensions.
+
+    The surface comes back with its points and triangles regrouped piece by piece, largest
+    (most cells) first, so a renderer finds each piece's points and triangles as one run of
+    them (any point no triangle uses comes last); the record (``faces`` and ``vertices``, each
+    piece's triangle and point counts in that order, ``cells``, the cell size ``cell_m`` and
+    each of :data:`PIECE_DIMENSIONS`) lists the pieces as columns, which keeps a shell of many
+    small pieces small on the page.
+    """
+
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    from mining_pipeline.core.interpretation.body_dimensions import of_cells
+
+    points, faces = (np.asarray(item) for item in surface)
+    origin, cell, shape = lattice
+    cell = float(cell)
+    record: dict = {"cell_m": cell, "faces": [], "vertices": [], "cells": []} | {
+        name: [] for name in PIECE_DIMENSIONS
+    }
+    if not len(faces):
+        return (points, faces), record
+    faces = faces.astype(np.int64)
+    corners = faces.ravel()
+    following = faces[:, [1, 2, 0]].ravel()
+    graph = coo_matrix(
+        (np.ones(len(corners), dtype=bool), (corners, following)), shape=(len(points),) * 2
+    )
+    label = connected_components(graph, directed=False)[1]
+    face_piece = np.unique(label[faces[:, 0]], return_inverse=True)[1]
+    count = int(face_piece.max()) + 1
+    enclosed, hollow_of = _enclosed_cells(points, faces, face_piece, count, origin, cell, shape)
+    # The face of a hollow owns no cell and is drawn as the inside of the piece around it.
+    joined = np.arange(count)
+    for piece in np.flatnonzero((hollow_of >= 0) & ~np.array([len(c) for c in enclosed], bool)):
+        joined[piece] = hollow_of[piece]
+    for _ in range(count):
+        if np.array_equal(joined[joined], joined):
+            break
+        joined = joined[joined]
+    pieces, merged = np.unique(joined, return_inverse=True)
+    face_piece = merged[face_piece]
+    enclosed = [enclosed[piece] for piece in pieces]
+    face_counts = np.bincount(face_piece, minlength=len(pieces))
+    counts = np.array([len(cells) for cells in enclosed], dtype=np.int64)
+    order = np.lexsort((np.arange(len(pieces)), -face_counts, -counts))
+
+    rank = np.empty(len(pieces), dtype=np.int64)
+    rank[order] = np.arange(len(pieces))
+    face_order = np.lexsort((np.arange(len(faces)), rank[face_piece]))
+    point_rank = np.full(len(points), len(pieces), dtype=np.int64)
+    point_rank[corners] = rank[face_piece].repeat(3)
+    point_order = np.lexsort((np.arange(len(points)), point_rank))
+    renumbered = np.empty(len(points), dtype=np.int64)
+    renumbered[point_order] = np.arange(len(points))
+    vertex_counts = np.bincount(point_rank, minlength=len(pieces) + 1)
+
+    origin = np.asarray(origin, dtype=float)
+    nz, ny, nx = (int(value) for value in shape)
+    for piece in order:
+        record["faces"].append(int(face_counts[piece]))
+        record["vertices"].append(int(vertex_counts[rank[piece]]))
+        record["cells"].append(int(counts[piece]))
+        if not counts[piece]:
+            for name in PIECE_DIMENSIONS:
+                record[name].append(None)
+            continue
+        k, j, i = np.unravel_index(enclosed[piece], (nz, ny, nx))
+        centres = origin + (np.column_stack((i, j, k)) + 0.5) * cell
+        measured = of_cells(centres, cell, terrain_of=terrain).record()
+        for name in PIECE_DIMENSIONS:
+            value = measured[name]
+            record[name].append(None if value is None else round(float(value), 1))
+    return (points[point_order], renumbered[faces[face_order]]), record
+
+
+def _enclosed_cells(
+    points, faces, face_piece, count, origin, cell, shape
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """The flat (z, y, x) indices of the cells of the lattice whose centres each of ``count``
+    pieces of a closed surface encloses, a cell enclosed by several pieces going to the
+    innermost of them and none where an even number enclose it (the hollow of a piece); and for
+    each piece that is the face of such a hollow the piece around it, else -1.
+
+    A vertical line through each column's centre is crossed by every piece's triangles; between
+    the first crossing and the second, the third and the fourth and so on it is inside the
+    piece. The lines stand a thousandth of a cell off the centres, by irrational fractions of a
+    cell, since a surface contoured on samples finer than the cells has corners right over the
+    centres, where a line would cross two triangles at once or none."""
+
+    ox, oy, oz = (float(value) for value in origin)
+    nz, ny, nx = (int(value) for value in shape)
+    dx, dy = 1e-3 * np.sqrt(2.0) * cell, 1e-3 * np.sqrt(3.0) * cell
+    triangles = np.asarray(points, dtype=float)[faces]
+    crossing_piece, crossing_column, crossing_z = [], [], []
+    for start in range(0, len(faces), PIECE_TEST_FACES):
+        block = triangles[start : start + PIECE_TEST_FACES]
+        low, high = block[:, :, :2].min(axis=1), block[:, :, :2].max(axis=1)
+        first_i = np.clip(np.ceil((low[:, 0] - ox - dx) / cell - 0.5), 0, nx).astype(np.int64)
+        last_i = np.clip(np.floor((high[:, 0] - ox - dx) / cell - 0.5), -1, nx - 1).astype(np.int64)
+        first_j = np.clip(np.ceil((low[:, 1] - oy - dy) / cell - 0.5), 0, ny).astype(np.int64)
+        last_j = np.clip(np.floor((high[:, 1] - oy - dy) / cell - 0.5), -1, ny - 1).astype(np.int64)
+        wide = np.maximum(last_i - first_i + 1, 0)
+        tall = np.maximum(last_j - first_j + 1, 0)
+        tested = np.repeat(np.arange(len(block)), wide * tall)
+        if not len(tested):
+            continue
+        offset = np.arange(len(tested)) - np.repeat(
+            np.cumsum(wide * tall) - wide * tall, wide * tall
+        )
+        i = first_i[tested] + offset % wide[tested]
+        j = first_j[tested] + offset // wide[tested]
+        px, py = ox + (i + 0.5) * cell + dx, oy + (j + 0.5) * cell + dy
+        a, b, c = (block[tested, corner] for corner in range(3))
+        area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            share_a = ((b[:, 0] - px) * (c[:, 1] - py) - (c[:, 0] - px) * (b[:, 1] - py)) / area
+            share_b = ((c[:, 0] - px) * (a[:, 1] - py) - (a[:, 0] - px) * (c[:, 1] - py)) / area
+            share_c = 1.0 - share_a - share_b
+        hit = (area != 0) & (share_a >= 0) & (share_b >= 0) & (share_c >= 0)
+        crossing_piece.append(face_piece[start + tested[hit]])
+        crossing_column.append(j[hit] * nx + i[hit])
+        crossing_z.append(
+            share_a[hit] * a[hit, 2] + share_b[hit] * b[hit, 2] + share_c[hit] * c[hit, 2]
+        )
+    if not crossing_piece:
+        return [np.zeros(0, dtype=np.int64)] * count, np.full(count, -1, dtype=np.int64)
+    piece = np.concatenate(crossing_piece)
+    column = np.concatenate(crossing_column)
+    z = np.concatenate(crossing_z)
+    order = np.lexsort((z, column, piece))
+    piece, column, z = piece[order], column[order], z[order]
+    # A line through an edge two triangles share crosses both at one height: it crosses once.
+    same = (piece[1:] == piece[:-1]) & (column[1:] == column[:-1])
+    repeated = np.concatenate(([False], same & (np.diff(z) <= 1e-6 * cell)))
+    piece, column, z = piece[~repeated], column[~repeated], z[~repeated]
+    starts = np.flatnonzero(
+        np.concatenate(([True], (piece[1:] != piece[:-1]) | (column[1:] != column[:-1])))
+    )
+    position = np.arange(len(z)) - np.repeat(starts, np.diff(np.append(starts, len(z))))
+    entering = np.flatnonzero(position % 2 == 0)
+    # A line left inside at its last crossing met an open edge: that last crossing is dropped.
+    paired = entering[
+        (entering + 1 < len(z))
+        & (piece[np.minimum(entering + 1, len(z) - 1)] == piece[entering])
+        & (column[np.minimum(entering + 1, len(z) - 1)] == column[entering])
+    ]
+    bottom = np.clip(np.ceil((z[paired] - oz) / cell - 0.5), 0, nz).astype(np.int64)
+    top = np.clip(np.ceil((z[paired + 1] - oz) / cell - 0.5), 0, nz).astype(np.int64)
+    layers = np.maximum(top - bottom, 0)
+    inside_piece = np.repeat(piece[paired], layers)
+    first = np.repeat(np.cumsum(layers) - layers, layers)
+    layer = np.repeat(bottom, layers) + np.arange(len(inside_piece)) - first
+    inside_cell = layer * ny * nx + np.repeat(column[paired], layers)
+
+    # The innermost of the pieces enclosing a cell is the one of the smallest box.
+    box_low = np.full((count, 3), np.inf)
+    box_high = np.full((count, 3), -np.inf)
+    np.minimum.at(box_low, face_piece, triangles.min(axis=1))
+    np.maximum.at(box_high, face_piece, triangles.max(axis=1))
+    smallest = np.argsort(np.prod(box_high - box_low, axis=1), kind="stable")
+    innermost = np.empty(count, dtype=np.int64)
+    innermost[smallest] = np.arange(count)
+    order = np.lexsort((innermost[inside_piece], inside_cell))
+    inside_piece, inside_cell = inside_piece[order], inside_cell[order]
+    cells, first, enclosing = np.unique(inside_cell, return_index=True, return_counts=True)
+    odd = enclosing % 2 == 1
+    owner = inside_piece[first[odd]]
+    by_owner = np.argsort(owner, kind="stable")
+    bounds = np.searchsorted(owner[by_owner], np.arange(1, count))
+    # In a hollow the innermost piece enclosing a cell is the hollow's face and the next its body.
+    hollow = first[~odd & (enclosing > 1)]
+    hollow_of = np.full(count, -1, dtype=np.int64)
+    hollow_of[inside_piece[hollow]] = inside_piece[hollow + 1]
+    return np.split(cells[odd][by_owner], bounds), hollow_of
 
 
 def _beyond_cells(grid: np.ndarray, resolved: np.ndarray, refine: int) -> np.ndarray:
