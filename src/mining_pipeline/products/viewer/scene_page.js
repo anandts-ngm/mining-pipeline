@@ -2561,14 +2561,17 @@ void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(ve
         // body its run ranks barren ground first takes its place after the others' (the owner's choice
         // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
         // first keep their places; its full name is the label's hover and heads its details. Every
-        // body's name is written at all times, so where no clear place is left the label is written
-        // over the labels there, though never under a panel (SceneLabels.place, ``always``).
+        // body is named when the page opens, and a name that finds no clear place is written over the
+        // labels there, though never under a panel (SceneLabels.place, ``always``), except the name of
+        // a body its run ranks barren ground first that does not glow, which there gives way: on the
+        // licence's opening view some sixty names otherwise pile up over one another, none readable.
+        // Closer in, where there is room, it is written; the pointer resting on the body names it.
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (barrenFirst(i) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (barrenFirst(i) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: !(barrenFirst(i) && !(glowOf(i) > 0)), swatch: `rgb(${m.colour.map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
