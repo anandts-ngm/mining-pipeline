@@ -103,7 +103,8 @@ test:
   timeout: 60m
   variables:
     MINING_PIPELINE_REQUIRE_BROWSER: "1"
-    # The git publish tests need Git for Windows' bash, which the workstation has.
+    # The git publish and git local-docs tests need Git for Windows' bash and perl, which the
+    # workstation has.
     MINING_PIPELINE_REQUIRE_BASH: "1"
   script:
     - uv lock --check
