@@ -96,6 +96,9 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.actions=[[...actions.querySelectorAll('button')].map(b=>[b.dataset.rowAction,b.getAttribute('aria-label')]),
    [...document.querySelector('#hud input[data-i="0"]').closest('.layer-row').querySelectorAll('button')].map(b=>b.dataset.rowAction)];
   document.activeElement.blur();result.hidden=getComputedStyle(actions).opacity;
+  // They lie over the end of the row, so the row's name keeps the row's width.
+  const rowBox=row.getBoundingClientRect(),nameBox=row.querySelector(':scope>label').getBoundingClientRect(),actionsBox=actions.getBoundingClientRect();
+  result.overlay=[Math.round(rowBox.right-nameBox.right),Math.round(rowBox.right-actionsBox.right),Math.round(actionsBox.top-rowBox.top)];
   const button=action=>row.querySelector(`button[data-row-action="${action}"]`);
   button('frame').focus();result.focused=[getComputedStyle(actions).opacity,document.activeElement===button('frame')];
   // Frame: the view centred on the shell (easting -500, northing 250).
@@ -208,6 +211,8 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
         ["frame", "isolate", "details"],
     ]
     assert result["hidden"] == "0" and result["focused"] == ["1", True]
+    # The actions lie over the end of the row, at its top right, and take no width from its name.
+    assert result["overlay"] == [0, 0, 0]
     assert result["framed"] == [-500, 250]
     assert result["isolated"][:3] == ["body", 9, "true"]
     assert result["unisolated"] == [None, "false"]

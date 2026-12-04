@@ -1721,7 +1721,10 @@ function wireHud(){
 // A deposit body and a coincidence are drawn solid, so they have no opacity of their own. The
 // actions are faded out rather than hidden while the row is not in use, since a hidden button
 // cannot take the keyboard's focus and Tab would pass them by; they stay while one is pressed
-// (a layer isolated, a slider open), and on a screen without a pointer that hovers.
+// (a layer isolated, a slider open), and on a screen without a pointer that hovers. They lie
+// over the end of the row rather than beside it (the page's CSS), so a row's name keeps the
+// panel's width: deep in the tree, the Mongolian names especially, beside them it wrapped to
+// half a dozen lines.
 function rowActions(key: string){const [kind,first]=key.split(':'),i=+first,body=kind==='body',shell=body&&!isDeposit(i)&&!isCoincidence(i);
  const buttons: [string, string, string, string][]=[['frame','zoom-to-fit','Zoom to the layer','']];
  if(body||kind==='geology')buttons.push(['isolate','eye-open','Isolate',` aria-pressed="${isolated&&isolated.kind===(body?'body':'geology')&&isolated.index===(body?ownerOf(i):i)}"`]);
@@ -1818,8 +1821,8 @@ type LegendEntry={key: string; order: number; html: string; ticks?: string[]; ow
 let legend: ReturnType<typeof SceneLegend.install> | null=null,surfaceEntry: HTMLElement | null=null,groundRemembered=-1;
 const legendOrder=(category: string,rank: number)=>(LEGEND_PLACE[category]??LEGEND_PLACE.other)*1e7+rank;
 // The legend lists what is on the screen (the owner's decision of 4 December 2026): a shell, a
-// deposit body or a section switched on whose box lies wholly outside the view is left out of
-// it while it does, and a note at the legend's foot says how many are. A box is outside the view
+// deposit body, a section or a trench switched on whose box lies wholly outside the view is left
+// out of it while it does (a group of sections or trenches while all of them do), and a note at the legend's foot says how many are. A box is outside the view
 // when all eight of its corners lie beyond one and the same side of it (the camera's clip
 // space), so a box the camera is inside, or one that crosses the view's edge, is on the
 // screen; one whose geometry has not yet loaded counts as on it. The camera's moves rebuild
@@ -1831,8 +1834,9 @@ function boxOnScreen(points: number[][] | null){if(!currentMvp||!points||!points
   for(let axis=0;axis<3;axis++){if(c[axis]<-c[3])beyond[2*axis]++;if(c[axis]>c[3])beyond[2*axis+1]++;}}
  return !beyond.some(corners=>corners===8);}
 const inView=(key: string)=>boxOnScreen(featurePoints(key));
+const texturedKey=(m: TexturedMesh)=>`${isTrench(m)?'trench':'section'}:${m.index}`;
 function legendViewKey(){return [...meshes.map((_,i)=>isOn(i)&&!inView(`body:${i}`)?i:-1).filter(i=>i>=0),'|',
- ...textured.map((m,k)=>texturedVisible[m.toggle]&&!isTrench(m)&&!inView(`section:${m.index}`)?k:-1).filter(k=>k>=0)].join(',');}
+ ...textured.map((m,k)=>texturedVisible[m.toggle]&&!inView(texturedKey(m))?k:-1).filter(k=>k>=0)].join(',');}
 let legendView='',legendViewTimer=0;
 function followLegendView(){if(!legend||legendViewKey()===legendView)return;clearTimeout(legendViewTimer);
  legendViewTimer=setTimeout(()=>{if(legendViewKey()!==legendView)updateLegend();},300);}
@@ -1917,7 +1921,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  // A group the tree lists under several areas, and an outline layer listed once per area under
  // one name, keep one legend entry each, over the members shown.
  const toggleTick=(m: TexturedMesh)=>`input[data-tx="${CSS.escape(m.toggle)}"]`;
- Object.keys(texturedGroups).forEach(g=>{const key=`group:${g}`,members=texturedGroups[g].filter(i=>!isProposedTrench(textured[i])),shown=members.filter(i=>texturedVisible[textured[i].toggle]&&(isTrench(textured[i])||inView(`section:${textured[i].index}`)||(offScreen++,false)));
+ Object.keys(texturedGroups).forEach(g=>{const key=`group:${g}`,members=texturedGroups[g].filter(i=>!isProposedTrench(textured[i])),shown=members.filter(i=>texturedVisible[textured[i].toggle]&&(inView(texturedKey(textured[i]))||(offScreen++,false)));
   const kept=hidden.has(key)?members.filter(i=>held(key,toggleTick(textured[i]))):[];if(!shown.length&&!kept.length)return;
   const first=textured[(shown.length?shown:kept)[0]];
   entries.push({key,order:legendOrder(isTrench(first)?'drilling':categoryOf(S.textured![first.index],'textured'),200000+first.index),ticks:[...new Set((shown.length?shown:kept).map(i=>toggleTick(textured[i])))],

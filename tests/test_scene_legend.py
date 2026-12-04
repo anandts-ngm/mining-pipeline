@@ -120,7 +120,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // screen and leave the legend once the camera settles, a note saying how many.
   camera.orient(0,0);camera.frame([-500-O[0],250-O[1],(-150-O[2])*vexag],160);draw();
   result.moving=keys();await sleep(700);
-  const counted=[...S.bodies.keys()].filter(i=>isOn(i)&&!inView(`body:${i}`)).length+textured.filter(m=>texturedVisible[m.toggle]&&!isTrench(m)&&!inView(`section:${m.index}`)).length;
+  const counted=[...S.bodies.keys()].filter(i=>isOn(i)&&!inView(`body:${i}`)).length+textured.filter(m=>texturedVisible[m.toggle]&&!inView(texturedKey(m))).length;
   result.close=[keys(),away(),counted,[7,8,9].map(i=>inView(`body:${i}`))];
   SceneI18n.set('mn');await sleep(50);result.mongolian=away();SceneI18n.set('en');await sleep(50);
   // Back to the opening view: every shown layer listed again.

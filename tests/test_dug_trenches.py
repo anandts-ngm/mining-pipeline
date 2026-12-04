@@ -421,8 +421,9 @@ def test_the_page_lists_labels_details_and_cuts_the_trench(tmp_path):
     browser = require_browser("a dug trench in the 3-D view")
     middle = [START[0] + 2.8, START[1], float(terrain([START[0] + 2.8], [START[1]])[0])]
     checks = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
+ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  try {
   const index=(S.textured||[]).findIndex(t=>t.trench),key='trench:'+index;
   result.row=[...document.querySelectorAll('#layers-drilling button[data-inspect]')].map(b=>b.textContent);
@@ -438,6 +439,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
   const p=project(t.start[0]+2.8,t.start[1],z-1),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);
   result.floor=[data[i],data[i+1],data[i+2]];result.glError=gl.getError();
+  // Its legend is listed while it is on the screen and leaves once the camera settles turned
+  // away from it, a note saying so.
+  const groups=()=>[...document.querySelectorAll('#legend-layers>[data-legend^="group:"]')].map(e=>e.dataset.legend);
+  await sleep(700);result.near=groups();
+  camera.frame([t.start[0]+5000-O[0],t.start[1]+5000-O[1],(z-O[2])*vexag],50);draw();await sleep(700);
+  const note=document.getElementById('legend-away');result.away=[groups(),note&&!note.hidden?note.textContent:null];
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='trench-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -456,6 +463,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
     floor = [round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)]
     assert np.abs(np.array(result["floor"]) - floor).max() <= 2, (result["floor"], middle)
     assert result["glError"] == 0
+    assert len(result["near"]) == 1
+    assert result["away"] == [[], "One layer shown lies outside the view and is not listed."]
 
 
 CUT_CHECKS = r"""
