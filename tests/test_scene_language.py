@@ -90,8 +90,9 @@ CHECKS = r"""
   const channel=document.getElementById('drill-log-channel');
   for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
    for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
-  // The details of every shell, part, hole, log reading, outline and dug trench.
-  const keys=[...S.bodies.map((_,i)=>'body:'+i),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
+  // The details of every shell, its part below the depth of investigation, part, hole, log
+  // reading, outline and dug trench.
+  const keys=[...S.bodies.map((_,i)=>'body:'+i),...S.bodies.flatMap((b,i)=>b.beyond_doi_basis?['beyond:'+i]:[]),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
    ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`),
    ...(S.textured||[]).flatMap((t,i)=>t.trench?['trench:'+i]:[])];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
@@ -323,6 +324,9 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     assert facts["layers"]["historical_collars_without_depth"] == 1
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
+    # The magnetic shells reach below their models' depth of investigation, so the switch that
+    # draws those parts, their legend row and their details are swept too.
+    assert facts["layers"]["shells_with_part_beyond_doi"]
     # Every deposit body opens shown; the checks switch every layer on before reading the page.
     assert facts["layers"]["deposit_bodies"] == facts["layers"]["deposit_bodies_shown"] == 2
     scene = read_scene_payload(out / facts["html"])
