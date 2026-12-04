@@ -245,20 +245,20 @@ def _sealed_producer(run: RunFolder, runs: _Runs, role: str) -> Producer:
     return producer
 
 
-def _paired_runs(token: str, runs: _Runs) -> tuple[Producer, RunFolder]:
+def _paired_runs(pairing: str, runs: _Runs) -> tuple[Producer, RunFolder]:
     """The series ``<new run>=<earlier run>`` names and its new run: a run made from another
     invocation (a copy run elsewhere, say) taking the place of the earlier run's series."""
 
-    new_text, _, old_text = token.partition("=")
+    new_text, _, old_text = pairing.partition("=")
     new, old = Path(new_text), Path(old_text)
     if not (is_run_folder(new) and is_run_folder(old)):
-        raise ValueError(f"{token}: <new run>=<earlier run> names two run folders")
+        raise ValueError(f"{pairing}: <new run>=<earlier run> names two run folders")
     run = _run_folder(new)
     made = _sealed_producer(run, runs, "changed")
     replaced = _sealed_producer(_run_folder(old), runs, "earlier")
     if made.workflow != replaced.workflow:
         raise ValueError(
-            f"{token}: a run of {made.workflow} cannot replace a run of {replaced.workflow}"
+            f"{pairing}: a run of {made.workflow} cannot replace a run of {replaced.workflow}"
         )
     return replaced, run
 
