@@ -6,6 +6,10 @@
 # The viewer's JavaScript is generated from the TypeScript beside it by `npm run build`, so review
 # the .ts. tsc writes LF, and the up-to-date check compares the files byte for byte.
 src/mining_pipeline/products/viewer/*.js linguist-generated=true eol=lf
+# vendor_three.js is three.js's own code as `npm run vendor` bundles it, whitespace inside its
+# shader strings included, and must stay byte for byte that build, so git's whitespace check
+# skips it.
+src/mining_pipeline/products/viewer/vendor_three.js -whitespace
 
 # Binary assets: never touch their bytes / line endings.
 *.pdf  binary
