@@ -68,6 +68,13 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
 
     let patched = false;
 
+    // The canvas's WebGL 2 context as three.js draws with it, asked for before the page makes any
+    // of its own: with a stencil for the masks above, and opaque, as the backdrop fills every
+    // pixel. Null where the browser gives none, and the page then draws with its own WebGL.
+    function context(canvas: HTMLCanvasElement) {
+        return canvas.getContext("webgl2", {alpha: false, antialias: true, depth: true, stencil: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "high-performance"});
+    }
+
     function create(o: ThreeEngineOptions) {
         if (!patched) {
             // Picking reads every surface through its bounding volume hierarchy (three-mesh-bvh).
@@ -77,7 +84,7 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             patched = true;
         }
         const S = o.scene, O = S.origin, canvas = o.canvas;
-        const renderer = new THREE.WebGLRenderer({canvas, antialias: true, stencil: true, powerPreference: "high-performance"});
+        const renderer = new THREE.WebGLRenderer({canvas, context: o.context});
         renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
         renderer.setPixelRatio(window.devicePixelRatio || 1);
         const scene = new THREE.Scene(), root = new THREE.Group();
@@ -144,7 +151,7 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
                 const a = j * G.nx + i, b = a + 1, c = a + G.nx, d = c + 1;
                 index.push(a, b, d, a, d, c);
             }
-            const shape = geometry(local(G.positions), G.normals, index), relief = o.relief;
+            const nodes = G.nodes(), shape = geometry(local(nodes.positions), nodes.normals, index), relief = o.relief;
             const make = (alpha: number) => material(
                 "uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=normal;gl_Position=projectionMatrix*viewMatrix*world;}",
                 `uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform vec3 relief;uniform vec3 sun;uniform float alpha;varying vec3 wp;varying vec3 gn;
@@ -203,6 +210,10 @@ void main(){vec4 c=vec4(0.);if(hasMap==1){vec2 at=vec2((wp.x-box.x)/(box.z-box.x
         // small-pieces switch leaves drawn: a piece of it is a run of them (solid_pieces).
         type Built = {mesh: Mesh3; halos: Mesh3[]; beyond: Mesh3 | null; faces: ArrayLike<number>};
         const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>();
+        // The record each shell was installed from, which it is installed from again when the
+        // page's small-pieces switch changes what it draws (reshape), without loading its file
+        // again.
+        const records = new Map<number, SceneBody & SceneMeshRecord>();
         // Which way a closed surface's faces turn: 1 where the normals its faces give point out of
         // it, by the sign of the volume they enclose (the page's outwardSign).
         function outward(v: ArrayLike<number>, f: ArrayLike<number>) {
@@ -232,6 +243,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             return {v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn)};
         }
         function installBody(i: number, r: SceneBody & SceneMeshRecord) {
+            records.set(i, r);
             const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r, made = surface(source, cell);
             if (!made) { bodies.set(i, "empty"); return; }
             const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1;
@@ -276,6 +288,22 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 for (const halo of built.halos) halo.visible = on;
                 if (built.beyond) built.beyond.visible = on && beyondShown.has(i);
             });
+        }
+
+        // A shell whose drawn triangles the page changed (the small-pieces switch) is installed
+        // again from its record; one not yet installed takes the switch as it is when it is.
+        function reshape(key: string) {
+            const match = /^body:(\d+)$/.exec(key), i = match ? +match[1] : -1, record = records.get(i);
+            if (!record) return;
+            const built = bodies.get(i);
+            if (typeof built === "object") {
+                for (const mesh of [built.mesh, ...built.halos, ...(built.beyond ? [built.beyond] : [])]) {
+                    root.remove(mesh); mesh.geometry.dispose(); (mesh.material as Material3).dispose();
+                }
+            }
+            bodies.delete(i);
+            installBody(i, record);
+            if (outlined && new RegExp(`^(body|beyond|piece):${i}(:|$)`).test(outlined)) { const open = outlined; outline(null); outline(open); }
         }
 
         // ------------------------------------------------------------------ drill holes
@@ -552,7 +580,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         }
 
         return {
-            name: "three" as const, show, pick, setCamera, redraw, outline, prepareBounds,
+            name: "three" as const, show, reshape, pick, setCamera, redraw, outline, prepareBounds,
             /** Loads still in flight: images, geometry and rings in files beside the page. */
             pending: () => loading,
             /** What the last frame drew and what is on the graphics card, for measuring. */
@@ -560,5 +588,5 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             outlined: () => outlined,
         } satisfies SceneEngineApi & Record<string, unknown>;
     }
-    return {create};
+    return {context, create};
 })();

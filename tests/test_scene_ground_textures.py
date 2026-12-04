@@ -11,7 +11,7 @@ from tests.helpers.scenes import _scene
 PREFIX = r"""
 const assert=require('node:assert/strict');
 const MAX=Number(process.env.MAX_TEXTURE||4096);
-const calls=[];
+const calls=[],ownWebGL=make=>make();
 const gl={TEXTURE_2D:1,RGBA:2,UNSIGNED_BYTE:3,UNPACK_FLIP_Y_WEBGL:4,UNPACK_PREMULTIPLY_ALPHA_WEBGL:5,
  TEXTURE_WRAP_S:6,TEXTURE_WRAP_T:7,CLAMP_TO_EDGE:8,TEXTURE_MIN_FILTER:9,TEXTURE_MAG_FILTER:10,
  LINEAR:11,NEAREST:12,LINEAR_MIPMAP_LINEAR:13,NEAREST_MIPMAP_NEAREST:14,MAX_TEXTURE_SIZE:15,

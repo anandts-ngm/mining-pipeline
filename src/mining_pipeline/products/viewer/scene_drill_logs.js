@@ -304,6 +304,8 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     // each naming its hole, so the inspector leaves them out as it leaves out the hole.
     // A view with core pXRF tracks opens on them beside bare traces; the log channels wait in
     // their list.
+    // ``gl`` is the context the builders' buffers are on, which a rebuilt log frees; null where
+    // the builders build none (a page three.js draws).
     function create(data, scene, holeMesh, gl, pointMesh = null, style, shown = () => true, ribbonMesh = null) {
         const available = (key) => data.tracks.some(t => t.channel === key) || (data.point_tracks || []).some(t => t.channel === key);
         const scales = data.element_scales || null, elementTracks = data.element_tracks || [];
@@ -316,7 +318,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const maximum = scales?.maximum_tracks || 4;
         let active = data.channels.find(c => c.key === scene.drill_log_channel && available(c.key))?.key || (order.length ? '' : data.channels.find(c => c.label === 'Cu (copper)' && available(c.key))?.key || data.channels.find(c => available(c.key))?.key || ''), meshes = [], picks = [];
         let ticked = scales ? scales.opening.filter(element => order.includes(element)) : [], trackMeshes = [], trackPicks = [];
-        const dispose = (mesh) => { if (mesh)
+        const dispose = (mesh) => { if (mesh && gl)
             for (const k of ['vb', 'nb', 'ib', 'uvb'])
                 if (mesh[k])
                     gl.deleteBuffer(mesh[k]); };

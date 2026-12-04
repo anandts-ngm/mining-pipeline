@@ -1,13 +1,16 @@
 """The 3-D view drawn by three.js (?engine=three, the first stage of the owner's decision of 4
-December 2026): the page's own WebGL stays the default; three.js draws the deposit bodies with
-the glow the page's own WebGL gives them, finds what lies under the pointer, opens its details
-(a shell's piece where its record measures its pieces) and outlines it while they are open."""
+December 2026): the page's own WebGL stays the default; under three.js the page makes no WebGL
+of its own, and three.js reads each layer itself; it draws the deposit bodies with the glow the
+page's own WebGL gives them, finds what lies under the pointer, opens its details (a shell's
+piece where its record measures its pieces) and outlines it while they are open, and follows the
+small-pieces switch."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
+from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_deposit_glow import (
@@ -19,6 +22,7 @@ from tests.test_scene_deposit_glow import (
     _scene,
     saturation,
 )
+from tests.test_scene_opening import _cube, _licence, _sheet
 from tests.test_scene_solid_pieces import _pieces_view
 
 #: The outline round the feature whose details are open: Blueprint's blue 4.
@@ -145,8 +149,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
    return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,outline:outlined()};};
   result.big=click(0,-40,-10);result.small=click(75,-20,0);
   inspector.inspect('body:0');result.whole=outlined();
-  // The small-pieces switch leaves three.js's shells as they are, without failing.
-  hideSmallPieces=!hideSmallPieces;syncPieces();draw();hideSmallPieces=!hideSmallPieces;syncPieces();draw();
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='pieces-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -179,3 +181,109 @@ def test_three_opens_and_outlines_the_piece_of_a_shell_under_the_pointer(tmp_pat
     # Each piece is outlined alone, the smaller block's outline the shorter, and the whole
     # shell's goes round both.
     assert 0 < small["outline"] < big["outline"] < result["whole"], result
+
+
+#: Recorded from before the page's first script runs: each WebGL context asked for (its kind and
+#: its canvas's id) and each WebGL 1 object made (buffers, programs, textures, framebuffers).
+WEBGL_RECORDER = r"""<script>
+window.__webgl={contexts:[],made:0};
+(()=>{const getContext=HTMLCanvasElement.prototype.getContext;
+ HTMLCanvasElement.prototype.getContext=function(kind,...rest){if(/webgl/.test(kind))window.__webgl.contexts.push(`${kind}#${this.id||'-'}`);return getContext.call(this,kind,...rest);};
+ for(const name of ['createBuffer','createProgram','createTexture','createFramebuffer','createRenderbuffer']){const own=WebGLRenderingContext.prototype[name];
+  WebGLRenderingContext.prototype[name]=function(...args){window.__webgl.made++;return own.apply(this,args);};}})();
+</script>"""
+
+CONTEXTS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ const done=()=>{const out=document.createElement('pre');out.id='contexts';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const wait=()=>{try{if(engineName==='three'&&!(three&&three.pending()===0)){draw();setTimeout(wait,20);return;}
+  draw();Object.assign(result,window.__webgl,{pageWebGL:gl instanceof WebGLRenderingContext});
+  if(engineName==='three')result.drawn=three.stats();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ done();};
+ wait();
+},300));
+"""
+
+
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_under_three_the_page_makes_no_webgl_of_its_own(tmp_path, engine) -> None:
+    """three.js draws with the one WebGL 2 context it asks for on the page's canvas; the page
+    makes no context, program or buffer of its own beside it, so no layer is read for a second,
+    hidden engine. The page's own WebGL, the default, works on the same canvas as before."""
+
+    browser = require_browser("the page's WebGL under three.js")
+    page = before_first_draw(render_scene_html(_scene()), CONTEXTS)
+    assert page.count("<head>") == 1
+    page = page.replace("<head>", "<head>" + WEBGL_RECORDER)
+    path = tmp_path / f"{engine}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser, tmp_path, page, "contexts", window="1400,800", budget_ms=8000, path=path, url=url
+    )
+    assert "error" not in result, result
+    assert result["engine"] == engine
+    if engine == "three":
+        assert result["contexts"] == ["webgl2#c"], result
+        assert result["made"] == 0 and result["pageWebGL"] is False, result
+        assert result["drawn"]["geometries"] > 0 and result["drawn"]["triangles"] > 0, result
+    else:
+        assert result["contexts"] == ["webgl#c"], result
+        assert result["made"] > 0 and result["pageWebGL"] is True, result
+
+
+SWITCH = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ const done=()=>{const out=document.createElement('pre');out.id='switch';out.textContent=JSON.stringify(result);document.body.append(out);};
+ try{
+  const context=canvas.getContext('webgl2'),tick=document.getElementById('pieces');
+  const frame=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
+  const differ=(a,b)=>{let n=0;for(let i=0;i<a.length;i+=4)if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>6)n++;return n;};
+  const picked=()=>{draw();const p=project(300,0,-30);return three.pick(p.x,p.y,key=>key==='body:0')?.key??null;};
+  const hidden=frame();result.opened=[hideSmallPieces,picked()];
+  tick.click();const shown=frame();result.shown=[hideSmallPieces,picked()];
+  tick.click();const again=frame();result.hidden=[hideSmallPieces,picked()];
+  result.changed=differ(hidden,shown);result.restored=differ(hidden,again);
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ done();
+},300));
+"""
+
+
+def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
+    """The shell of test_scene_opening's switch test, drawn by three.js: it opens without its
+    small block, neither drawn nor picked; switched off, the block is drawn and picked; switched
+    on again, the view is as it opened."""
+
+    browser = require_browser("the small-pieces switch under three.js")
+    scene = _licence()
+    pieces = [_cube((-300, 0, -40), 50.0), _cube((300, 0, -30), 10.0)]
+    pieces += [_sheet((0, 300, -20), 50.0), _sheet((0, -300, -20), 10.0)]
+    points, faces, offset = [], [], 0
+    for piece_points, piece_faces in pieces:
+        points.append(piece_points)
+        faces.append(piece_faces + offset)
+        offset += len(piece_points)
+    scene["bodies"][0].update(encode_display_surface(np.vstack(points), np.vstack(faces)))
+    scene["bodies"][0]["display_cell_m"] = 25.0
+    page = before_first_draw(render_scene_html(scene), SWITCH)
+    path = tmp_path / "switch.html"
+    result = browser_result(
+        browser,
+        tmp_path,
+        page,
+        "switch",
+        window="1200,800",
+        budget_ms=6000,
+        path=path,
+        url=path.as_uri() + "?engine=three",
+    )
+    assert "error" not in result, result
+    assert result["engine"] == "three" and result["glError"] == 0, result
+    assert result["opened"] == [True, None], result
+    assert result["shown"] == [False, "body:0"], result
+    assert result["hidden"] == [True, None], result
+    assert result["changed"] > 20 and result["restored"] == 0, result

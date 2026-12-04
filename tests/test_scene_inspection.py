@@ -524,9 +524,12 @@ def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
     scene["bodies"].append(second)
     page = render_scene_html(scene)
     if opaque_fallback:
+        target = "const transparency = ownWebGL(() => SceneTransparency.create(gl))"
+        assert page.count(target) == 1
         page = page.replace(
-            "const transparency = SceneTransparency.create(gl)",
-            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);const transparency = SceneTransparency.create(gl)",
+            target,
+            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);"
+            + target,
         )
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -865,7 +868,7 @@ for(let i=0;i<mesh.ib.length;i+=3){
         + ";const SZ=0;const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,"
         "getParameter:()=>4096,getExtension:name=>name==='OES_element_index_uint'?{}:null,"
         "createTexture:()=>({})};"
-        "class Image{};const buf=x=>x,positionBuffer=x=>x;"
+        "class Image{};const buf=x=>x,positionBuffer=x=>x,ownGL=true,ownWebGL=make=>make();"
         "function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
     )
     run_node(node, tmp_path, prefix + page[start:end] + checks, name="terrain.js", timeout=20)

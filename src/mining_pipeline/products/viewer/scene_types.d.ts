@@ -1117,7 +1117,9 @@ type DetailAction = {label: string; run: () => void};
 
 type InspectionOptions = {
     canvas: HTMLCanvasElement;
-    gl: WebGLRenderingContext;
+    /** The page's own WebGL, which the features' ids are drawn with where the engine does not
+        pick for itself (``pick``); null under an engine that does. */
+    gl: WebGLRenderingContext | null;
     scene: SceneDocument;
     meshes: (DrawableMesh & {bounds: number[] | null})[];
     geoMeshes: (DrawableMesh & {name: string})[];
@@ -1190,6 +1192,9 @@ type SceneCameraFrame = {
 type SceneEngineApi = {
     readonly name: "webgl" | "three";
     show(key: string, on: boolean): void;
+    /** The surface a layer draws changed at the page (a shell's small pieces left out or put
+        back): the engine reads it again. */
+    reshape(key: string): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
@@ -1202,6 +1207,8 @@ type SceneEngineApi = {
     one reading of the document. */
 type ThreeEngineOptions = {
     canvas: HTMLCanvasElement;
+    /** The canvas's WebGL 2 context (SceneThree.context), which three.js draws with. */
+    context: WebGL2RenderingContext;
     scene: SceneDocument;
     holes: SceneHole[];
     drillStyle: DrillholeStyle;
@@ -1211,10 +1218,10 @@ type ThreeEngineOptions = {
     /** The triangles of a shell's surface the page draws: its small pieces left out while the
         page leaves them out (``cell`` its model's display cell). */
     drawnFaces: (vertices: Float64Array, faces: Uint32Array, cell: number | undefined) => Uint32Array;
-    /** The page's ground mesh: its nodes (east, north and RL, row by row from the south), their
-        normals, its nodes across and up, and which of its cells the terrain covers; null without
-        terrain. */
-    ground: {positions: Float64Array; normals: Float32Array; nx: number; ny: number; supported: Uint8Array} | null;
+    /** The page's ground mesh: its nodes across and up, which of its cells the terrain covers,
+        and its nodes (east, north and RL, row by row from the south) with their normals, read
+        when the ground is first drawn; null without terrain. */
+    ground: {nx: number; ny: number; supported: Uint8Array; nodes: () => {positions: Float64Array; normals: Float32Array}} | null;
     /** The ground's colour where it carries no image, its share of light on a slope turned
         away, and its sun (the page's GROUND_RELIEF, GROUND_SHADOW and GROUND_SUN). */
     relief: {colour: number[]; shadow: number; sun: Vec3};
