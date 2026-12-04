@@ -300,6 +300,8 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "scope_area",
                 "scope_lines",
                 "scope_method",
+                "licence_wide",
+                "drawn_within_basis",
                 "run_id",
                 "member_agreement",
                 "certainty",

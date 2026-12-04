@@ -152,16 +152,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const done=()=>{const out=document.createElement('pre');out.id='blueprint-result';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
   // Each icon of the toolbar, the action bar and its panel drawn as its path, in the current
-  // colour, hidden from a screen reader.
-  result.icons=[...document.querySelectorAll('#toolbar scene-icon,#action-bar scene-icon,#dock scene-icon')].map(icon=>{const path=icon.querySelector('svg>path');
-   return [icon.getAttribute('name'),!!path&&path.getAttribute('fill-rule')==='evenodd'&&path.getAttribute('d').length>20,icon.getAttribute('aria-hidden')];});
+  // colour, hidden from a screen reader; the layer tree's (its filter's and its rows' actions')
+  // apart, since they follow the layers.
+  const drawn=icon=>{const path=icon.querySelector('svg>path');
+   return [icon.getAttribute('name'),!!path&&path.getAttribute('fill-rule')==='evenodd'&&path.getAttribute('d').length>20,icon.getAttribute('aria-hidden')];};
+  result.icons=[...document.querySelectorAll('#toolbar scene-icon,#action-bar scene-icon,#dock scene-icon')].filter(icon=>!icon.closest('#hud')).map(drawn);
+  result.treeIcons=[...new Set([...document.querySelectorAll('#hud scene-icon')].map(icon=>JSON.stringify(drawn(icon))))].map(text=>JSON.parse(text));
   result.styled=['caret-right','small-tick','double-caret-vertical','tick-pressed'].map(name=>document.documentElement.style.getPropertyValue('--icon-'+name).startsWith('url("data:image/svg+xml,'));
   // Blueprint's ring on every kind of control the keyboard reaches.
   for(const d of document.querySelectorAll('#hud details'))d.open=true;
   const ring=element=>{element.focus();const style=getComputedStyle(element);
    return [element.matches(':focus-visible'),style.outlineStyle,style.outlineWidth,style.outlineColor,style.outlineOffset];};
   const controls={toolbar:'#view-reset',word:'#tool-slice',letter:'[data-view="n"]',language:'[data-language="mn"]',select:'#goto',
-   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#hud input[type=range]',strip:'#action-bar [data-panel=legend]',close:'#dock-close',search:'#search'};
+   group:'#hud>details>summary',tick:'#hud input[type=checkbox]',range:'#vex',strip:'#action-bar [data-panel=legend]',close:'#dock-close',search:'#search'};
   result.rings={};
   for(const [kind,selector] of Object.entries(controls)){const element=document.querySelector(selector);result.rings[kind]=element?ring(element):null;}
   document.activeElement.blur();
@@ -213,6 +216,9 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
             "panel-stats",
             "small-cross",
         )
+    ]
+    assert sorted(result["treeIcons"]) == [
+        [name, True, "true"] for name in ("eye-open", "info-sign", "search", "tint", "zoom-to-fit")
     ]
     assert result["styled"] == [True, True, True, True]
     # The browser keeps a colour's alpha in 8 bits: 0.752 is held as 192/255.

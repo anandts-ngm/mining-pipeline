@@ -43,7 +43,10 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   const row=document.querySelector('input[data-i="0"]').closest('label');
   check(row.textContent.includes('Chargeability ≥ 12.5 mV/V (chargeable threshold)'),'shell named from its quantity and level: '+row.textContent);
   check(row.textContent.includes('50% within the depth of investigation'),'shell names its share inside the DOI');
-  check(document.getElementById('hud').textContent.includes('Zuun — 3-D IP'),'shells headed by area and survey');
+  // The shell is listed under its area and its level, named by its survey.
+  const level=row.closest('details.level-group'),area=level&&level.parentElement.closest('details.area-group');
+  check(area&&area.querySelector(':scope>summary').textContent==='Zuun'&&level.querySelector(':scope>summary').textContent==='Chargeability (chargeable threshold)','shells listed by area and level');
+  check(row.textContent.startsWith('3-D IP'),'a shell under its level named by its survey: '+row.textContent);
   // A judged shell is drawn as its solid inside the DOI alone, and no switch draws more of it.
   check(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
   check(meshes[0].judged&&meshes[0].count===3,'the solid inside the DOI alone is drawn');
@@ -95,7 +98,8 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   // Mongolian: the page's words and the project's names change; the data's do not.
   document.querySelector('[data-language="mn"]').click();
   check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Геофизик','layer groups in Mongolian');
-  check(document.getElementById('hud').textContent.includes('Зүүн — 3D ӨТ'),'area and survey in Mongolian');
+  const listed=document.querySelector('input[data-i="0"]').closest('label'),place=listed.closest('details.area-group').querySelector(':scope>summary').textContent;
+  check(place==='Зүүн'&&listed.textContent.startsWith('3D ӨТ'),'area and survey in Mongolian: '+place+' / '+listed.textContent);
   check(document.getElementById('toolbar-title').textContent==='Шалгалт'&&[...go.options].some(o=>o.textContent==='Зүүн'),'project names from the scene translations');
   check(document.querySelector('input[data-i="0"]').closest('label').textContent.includes('Цэнэглэгдэх чадвар ≥ 12.5 mV/V'),'shell names in Mongolian keep their numbers and units');
   check(!document.querySelector('input[data-i="0"]').checked,'state survives the language change');

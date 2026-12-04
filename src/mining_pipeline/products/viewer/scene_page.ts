@@ -23,7 +23,7 @@ type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
     is installed): ``beyondFull`` whole, or ``beyondLarge``, its large pieces, made from
     ``beyondSource``. */
 type BodyMesh = DrawableMesh & {name: string; colour: Colour; deposit?: boolean; outward?: number; nb: WebGLBuffer | null; ib: WebGLBuffer | null; type: number; bounds: number[] | null; visible: boolean; uint: boolean; full: DrawableMesh; solid?: DrawableMesh; judged?: boolean; geometry: GeometryState; stripes?: boolean; outlineSource?: SceneMeshRecord; outline?: OutlineMesh | null; cell?: number; large?: DrawableMesh | null; largeFaces?: Uint32Array; largeOutline?: OutlineMesh | null; beyond: DrawableMesh; beyondFull?: DrawableMesh; beyondLarge?: DrawableMesh | null; beyondSource?: SceneMeshRecord};
-type GeoMesh = DrawableMesh & {name: string; colour: Colour};
+type GeoMesh = DrawableMesh & {name: string; colour: Colour; bounds: number[] | null};
 type DrapeMesh = {vb: WebGLBuffer | null; nb: WebGLBuffer | null; uvb: WebGLBuffer | null; ib: WebGLBuffer | null; count: number};
 /** The ground an image's extent covers: the ground mesh's buffers (or a flat quad's) and the
     triangles of the cells it touches (first and last column and row of nodes, ``cells``). */
@@ -233,7 +233,7 @@ const meshes: BodyMesh[]=[];
 const geoMeshes: GeoMesh[]=[];const geoVisible: boolean[]=[];
 (S.geology||[]).forEach((gd,i)=>{const v=surfaceVertices(gd);const f=meshFaces(gd);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  if(!ok){gl.getExtension('OES_element_index_uint');}
- geoMeshes.push({name:gd.name,colour:gd.colour,vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
+ geoMeshes.push({name:gd.name,colour:gd.colour,bounds:SceneInspection.vertexBounds(v),vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
 function surfaceMesh(r: SceneMeshRecord,v: Float64Array=surfaceVertices(r)){const f=meshFaces(r),wide=v.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
  // A shell is shaded smooth over its contouring's stair of faces (SceneShading.smoothNormals);
  // its vertices are drawn where they are.
@@ -332,7 +332,10 @@ const GROUND_RANK=Math.max(0,...BODY_RANK)+1;
 // Draws what follows ``steps`` steps farther from the camera (none at 0): the depth slope's
 // share covers a face seen at a slant, the constant one a face seen square on.
 function behind(steps: number){if(steps>0){gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(steps,steps);}else gl.disable(gl.POLYGON_OFFSET_FILL);}
-function bodyOpacity(i: number){return isDeposit(i)||isCoincidence(i)?1:bodyAlpha;}
+// A shell's opacity: the shells' opacity under Display times its own, which its row in the
+// tree sets (layerAlpha); deposit bodies and coincidences are drawn solid whatever either is.
+const layerAlpha: Record<number, number>={};
+function bodyOpacity(i: number){return isDeposit(i)||isCoincidence(i)?1:bodyAlpha*(layerAlpha[i]??1);}
 // Isolating a shell (its certainty shells with it) or a geological surface draws every other
 // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: in the see-through pass, after
 // the solid ones and writing no depth, so it never hides the one isolated, and never
@@ -348,8 +351,10 @@ function showAll(){if(!isolated)return;isolated=null;isolationChanged();}
 function isolationChanged(){renderIsolation();updateLegend();if(inspector)inspector.refresh();draw();}
 // Switching the isolated layer off ends the isolation, so nothing stays ghosted for it.
 function syncIsolation(){if(isolated&&!(isolated.kind==='body'?isOn(isolated.index):geoVisible[isolated.index])){isolated=null;renderIsolation();updateLegend();if(inspector)inspector.refresh();}}
-function isolatedName(){if(!isolated)return '';if(isolated.kind==='geology')return geoMeshes[isolated.index].name;const bd=S.bodies[isolated.index];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'');}
-function renderIsolation(){const bar=document.getElementById('isolation')!;bar.hidden=!isolated;if(!isolated){bar.replaceChildren();return;}
+function isolatedName(){if(!isolated)return '';if(isolated.kind==='geology')return geoMeshes[isolated.index].name;const bd=S.bodies[isolated.index];return shellName(bd)+(scopeWhere(bd)?` · ${scopeWhere(bd)}`:'');}
+function renderIsolation(){const bar=document.getElementById('isolation')!;bar.hidden=!isolated;
+ hud.querySelectorAll<HTMLButtonElement>('button[data-row-action="isolate"]').forEach(button=>{const [kind,index]=(button.dataset.feature||'').split(':');
+  button.setAttribute('aria-pressed',String(!!isolated&&isolated.kind===(kind==='body'?'body':'geology')&&isolated.index===(kind==='body'?ownerOf(+index):+index)));});if(!isolated){bar.replaceChildren();return;}
  bar.innerHTML=`<span>${escapeHTML(format('Isolated: {0}',isolatedName()))}</span><button type="button" id="show-all">${escapeHTML(say('Show all'))}</button>`;
  document.getElementById('show-all')!.addEventListener('click',showAll);}
 // What a feature's details offer: to isolate a shell or surface, or, while one is, to show all.
@@ -1198,16 +1203,6 @@ function outlineReach(points: number[][]){let x0=Infinity,y0=Infinity,x1=-Infini
 // The label of a body whose run ranks barren ground first takes its place after the others':
 // its order is offset by more than any area ranks bodies.
 const BARREN_LABEL_ORDER=100000;
-// A body whose run ranks barren ground first and that does not glow is named only while the
-// pointer rests on it or it is picked (the owner's decisions of 2 and 3 December 2026).
-const namedOnHover=(i: number)=>barrenFirst(i)&&!(glowOf(i)>0);
-// Such a body the pointer rests on (hoveredBody), and whether the feature whose details are open
-// is one (hoverPicked): its label shows for either.
-let hoveredBody=-1,hoverPicked=false;
-// Opening or closing details redraws the labels only where such a body's label comes or goes,
-// so the labels the reader is pointing at are not rebuilt under the pointer otherwise.
-function pickedNamedOnHover(){const key=pickedKey(),now=key.startsWith('body:')&&namedOnHover(+key.slice(5));if(now||hoverPicked){hoverPicked=now;draw();}}
-function pickedKey(){const panel=document.getElementById('feature-inspector');return panel&&!panel.hidden?panel.dataset.feature||'':'';}
 function drawLabels(){const host=document.getElementById('labels')!;const candidates: LabelCandidate[]=[];
  const at=(e: number,n: number,z: number)=>SceneTools.kept(clip,e-O[0],n-O[1],z-O[2])?project(e,n,z):null;
  const eye=(e: number,n: number,z: number)=>{if(!currentMvp)return 0;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);return c[3];};
@@ -1239,18 +1234,15 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
   const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
   put('part','depth',`${fmt(p.p.depth_to_top_m)} m`,null,at(p.p.top_easting_m,p.p.top_northing_m,mid),{key:`part:${i}`,order:i});});
  // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
- // leading deposit model's short name and weight (barren ground's weight and "first" after them
- // where the run ranks barren ground first), in one style whatever its run ranks first (the
- // owner's decision of 3 December 2026). The name of a body its run ranks barren ground first
- // takes its place after the others' (the owner's choice of 2 December 2026), so in a crowd the
- // names of the bodies their runs rank a deposit model first keep their places; its full name is
- // the label's hover and heads its details. A name is written at all times, so where no clear
- // place is left the label is written over the labels there, though never under a panel
- // (SceneLabels.place, ``always``); but that of a body its run ranks barren ground first and that
- // does not glow only while the pointer rests on the body or it is picked.
- const picked=pickedKey();
+ // leading deposit model's short name and weight and its band of evidence (barren ground's
+ // weight and "first" after them where the run ranks barren ground first), in one style
+ // whatever its run ranks first (the owner's decisions of 3 and 4 December 2026). The name of a
+ // body its run ranks barren ground first takes its place after the others' (the owner's choice
+ // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
+ // first keep their places; its full name is the label's hover and heads its details. Every
+ // body's name is written at all times, so where no clear place is left the label is written
+ // over the labels there, though never under a panel (SceneLabels.place, ``always``).
  meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds)return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
-  if(namedOnHover(i)&&hoveredBody!==i&&picked!==`body:${i}`)return;
   put('deposit','deposit',SceneInspection.depositLabel(deposit),top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(barrenFirst(i)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${m.colour.map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.
@@ -1323,7 +1315,18 @@ document.addEventListener('input',e=>{if(e.target instanceof HTMLInputElement&&e
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{if(certaintyOf[i]>=0||bd.deposit)return;const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
 const shellName=SceneInspection.shellName;
-function scopeTitle(scope: string,bd: SceneBody=S.bodies[byScope[scope][0]]){if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
+// Where an inversion is headed: its area, or licence-wide where it covers every area.
+function scopeWhere(record: {scope_area?: string; licence_wide?: boolean}){return record.scope_area?say(record.scope_area):record.licence_wide?say('Licence-wide'):'';}
+// An inversion as a row under its level names it: by its survey and its lines, and by its area
+// only where the row stands outside that area's group.
+function inversionTitle(record: SceneBody | SceneAbsentShell,area: string | null){const where=area!==null&&layerArea(record)===area?'':scopeWhere(record);
+ const words=[where,record.scope_method&&say(record.scope_method)].filter(Boolean).join(' — ')+('scope_lines' in record&&record.scope_lines?` (${record.scope_lines})`:'');
+ return words||(record.scope&&byScope[record.scope]?scopeTitle(record.scope):String(record.scope||'').replace(/_/g,' '));}
+// The bands of a deposit body's evidence, strongest first, as the tree heads them; a page
+// written before 30 November 2026 records barren ground ranked first as a band of its own.
+const DEPOSIT_BANDS: [string, string][]=[['very strong','Very strong evidence'],['strong','Strong evidence'],['positive','Positive evidence'],['weak','Weak evidence'],['barren','Barren ground ranked first']];
+function depositBand(deposit: SceneDeposit){return deposit.glow??deposit.evidence??'';}
+function scopeTitle(scope: string,bd: SceneBody=S.bodies[byScope[scope][0]]){if(bd.scope_area||bd.licence_wide||bd.scope_method)return [scopeWhere(bd),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ')+(bd.scope_lines?` (${bd.scope_lines})`:'');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
 // The view records each layer's category. A layer that records none is placed by what it holds:
 // a hung section is an IP line's, a shell goes with the survey its quantity was inverted from.
 const MAGNETIC_QUANTITIES=new Set(['susceptibility','mvi_amplitude']);
@@ -1407,7 +1410,7 @@ function syncDrapeLists(){const list=surfaceIndex>=0?drapeList(surfaceIndex):nul
  hud.querySelectorAll<HTMLSelectElement>('select[data-drape]').forEach(select=>{select.value=select.dataset.drape===list?String(surfaceIndex):'-1';});valueDrape.sync();}
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
-function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
+function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label>${rowActions(`ov:${oi}`)}</div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
 // Each trench a row of its own: its tick and a button to its details, the proposed trenches,
 // the dug trenches and the historical ones each under their heading.
 function trenchKind(m: TexturedMesh){const trench=S.textured![m.index].trench!;return trench.proposed?'proposed':trench.historical?'historical':'dug';}
@@ -1420,43 +1423,71 @@ function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m
  const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button>${trenchTags(S.textured![m.index].trench!.proposed)}</div>`;
  return ([['Proposed trenches','proposed'],['Dug trenches','dug'],['Historical trenches','historical']] as const).map(([heading,kind])=>{const members=own.filter(m=>trenchKind(m)===kind);
   return members.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+members.map(row).join(''):'';}).join('');}
-function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join('');}
+function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label>${rowActions(`tx:${t}`)}</div>`).join('');}
 // Every group, sub-group and list of further thresholds opens closed (the owner's request of 23
 // November 2026); one the reader opens or closes stays so while the page is in use, through a
 // change of language that rebuilds the tree.
 const groupOpen: Record<string, boolean>={};
-function group(id: string,title: string,content: string,kind=''){if(!content)return '';return `<details class="layer-group${kind?' '+kind:''}" id="${id}"${groupOpen[id]?' open':''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`;}
-// Inside a category, one collapsible group per area that has layers there, then the licence-wide
-// group; its tick switches its layers (areaSwitches). A group holding no layer tick (only notes,
-// such as a model with no shell at any declared level) has no tick of its own, since it would
-// switch nothing.
-function areaGroups(category: string,rows: (area: string | null)=>string){if(!AREAS.length)return rows(null);
- const filled=[...AREAS,''].map((area,k): [string, number, string]=>[area,k,rows(area)]).filter(([,,content])=>content);
- return filled.map(([area,k,content])=>{const id=`${category}-area-${k}`,title=escapeHTML(say(area||'Licence-wide')),open=!!groupOpen[id];
-  const holder=document.createElement('template');holder.innerHTML=content;
-  const tick=holder.content.querySelector(LAYER_TICKS)?`<input type="checkbox" data-area-switch aria-label="${title}"> `:'';
-  return `<details class="layer-group area-group" id="${id}"${open?' open':''}><summary>${tick}${title}</summary>${content}</details>`;}).join('');}
-// The layer ticks a group switches, and the selector that finds a tick again once the tree is
-// rebuilt.
+// The layer ticks a group switches, the same found in a group's markup, and the selector that
+// finds a tick again once the tree is rebuilt.
 const LAYER_TICKS='input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
+const HOLDS_LAYER=/<input[^>]*(?:data-(?:i|g|ov|tx|holes|proposed)="|id="bnd")/;
+// A group of the layer tree, drawn as a node of Blueprint's tree (the owner's decision of 4
+// December 2026): a heading that folds, with the tick that switches its layers and how many of
+// them are shown, "3 of 12", after its name (syncGroups). A group holding no layer tick (only
+// notes, such as a model with no shell at any declared level, or controls that are not layers)
+// has no tick of its own, since it would switch nothing. The count is drawn from the heading's
+// data-count, so the heading's own text stays its name.
+function group(id: string,title: string,content: string,kind=''){if(!content)return '';const name=escapeHTML(say(title));
+ const tick=HOLDS_LAYER.test(content)?`<input type="checkbox" data-group-switch aria-label="${name}">`:'';
+ return `<details class="layer-group${kind?' '+kind:''}" id="${id}"${groupOpen[id]?' open':''}><summary>${tick}<span class="title">${name}</span></summary>${content}</details>`;}
+// Inside a category, one collapsible group per area that has layers there, then the licence-wide
+// group.
+function areaGroups(category: string,rows: (area: string | null)=>string){if(!AREAS.length)return rows(null);
+ return [...AREAS,''].map((area,k)=>group(`${category}-area-${k}`,area||'Licence-wide',rows(area),'area-group')).join('');}
+// How an area is named in an id of the tree: every area, one of the view's, or licence-wide.
+function areaKey(area: string | null){return area===null?'all':area===''?'licence':`a${AREAS.indexOf(area)}`;}
 function tickSelector(control: HTMLInputElement | HTMLSelectElement){return control.id?'#'+control.id:['i','g','ov','tx','holes','proposed'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0];}
-// A group's tick is on while any of its layers is shown. Switching it off hides them and
-// remembers which they were; switching it on shows those again, or, when it remembers none, all of
-// them but one level of each quantity of an inversion, its leading level where the group lists it.
-// Ticking a layer of the group yourself forgets what it remembered.
+// A group's tick is on where every layer in it is shown, off where none is, and shows a dash
+// where some are (Blueprint's indeterminate checkbox). Pressing it while any of its layers is
+// shown hides them and remembers which they were; pressing it while none is shows those again,
+// or, when it remembers none, all of them but one level of each quantity of an inversion, its
+// leading level where the group lists it, since an inversion shows one level of a quantity at a
+// time. Ticking a layer yourself forgets what the groups holding it remembered.
 const areaMemory: Record<string, string[]>={};
 function oneLevelEach(ticks: HTMLInputElement[]){const taken=new Set<string>(),lead=(t: HTMLInputElement)=>t.dataset.i!=null&&!!S.bodies[+t.dataset.i].leading;
  return [...ticks.filter(lead),...ticks.filter(t=>!lead(t))].filter(t=>{const key=t.dataset.i!=null?levelKey[+t.dataset.i]:'';if(!key)return true;if(taken.has(key))return false;taken.add(key);return true;});}
-function areaSwitches(){hud.querySelectorAll<HTMLDetailsElement>('details.area-group').forEach(details=>{
- const tick=details.querySelector<HTMLInputElement>(':scope>summary>input[data-area-switch]'),ticks=Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));
- if(!tick)return;
- const sync=()=>{tick.checked=ticks.some(t=>t.checked);};sync();
- ticks.forEach(t=>t.addEventListener('change',()=>{if(!switchingArea)delete areaMemory[details.id];sync();}));
- tick.addEventListener('change',()=>{const shown=ticks.filter(t=>t.checked);let chosen=shown,on=false;
-  if(shown.length)areaMemory[details.id]=shown.map(tickSelector);
-  else{const remembered=ticks.filter(t=>(areaMemory[details.id]||[]).includes(tickSelector(t)));delete areaMemory[details.id];chosen=remembered.length?remembered:oneLevelEach(ticks);on=true;}
-  // Each layer is switched through its own tick, as a click would, and the view drawn once.
-  switchingArea=true;for(const t of chosen){t.checked=on;t.dispatchEvent(new Event('change'));}switchingArea=false;sync();updateLegend();draw();});});}
+function groupLayers(details: Element){return Array.from(details.querySelectorAll<HTMLInputElement>(LAYER_TICKS));}
+function switchGroup(details: HTMLDetailsElement){const ticks=groupLayers(details),shown=ticks.filter(t=>t.checked);let chosen=shown,on=false;
+ if(shown.length)areaMemory[details.id]=shown.map(tickSelector);
+ else{const remembered=ticks.filter(t=>(areaMemory[details.id]||[]).includes(tickSelector(t)));delete areaMemory[details.id];chosen=remembered.length?remembered:oneLevelEach(ticks);on=true;}
+ // Each layer is switched through its own tick, as a click would, and the view drawn once.
+ switchingArea=true;for(const t of chosen){t.checked=on;t.dispatchEvent(new Event('change'));}switchingArea=false;syncGroups();updateLegend();draw();}
+function syncGroups(){hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(details=>{const summary=details.querySelector<HTMLElement>(':scope>summary');if(!summary)return;
+ const ticks=groupLayers(details),shown=ticks.filter(t=>t.checked).length,tick=summary.querySelector<HTMLInputElement>(':scope>input[data-group-switch]');
+ if(ticks.length)summary.dataset.count=format('{0} of {1}',shown,ticks.length);else delete summary.dataset.count;
+ if(tick){tick.checked=shown>0&&shown===ticks.length;tick.indeterminate=shown>0&&shown<ticks.length;}});}
+let groupsStale=false;
+function syncGroupsSoon(){if(groupsStale)return;groupsStale=true;queueMicrotask(()=>{groupsStale=false;syncGroups();});}
+// The tree hears every change of a tick in it, in the capture phase, so it hears the change
+// events the page sends a tick, which do not bubble: a group's tick switches its group, and a
+// layer's tick, once the change is done, updates every group's tick and count and, ticked
+// by the reader, makes the groups holding it forget what they remembered.
+hud.addEventListener('change',event=>{const target=event.target;if(!(target instanceof HTMLInputElement))return;
+ if(target.matches('input[data-group-switch]')){const details=target.closest('details');if(details)switchGroup(details);return;}
+ if(!target.matches(LAYER_TICKS))return;
+ if(!switchingArea)for(let details=target.closest('details');details;details=details.parentElement?.closest('details')??null)delete areaMemory[details.id];
+ syncGroupsSoon();},true);
+// The arrow keys move through the tree as through Blueprint's: down and up to the next and the
+// last heading or control shown, right to open a group or into it, left to fold a group or out to
+// the group holding it. A list or a slider keeps its own arrows.
+function treeItems(){return Array.from(hud.querySelectorAll<HTMLElement>('summary,input,button,select')).filter(item=>item.getClientRects().length>0);}
+hud.addEventListener('keydown',event=>{if(event.altKey||event.ctrlKey||event.metaKey||!event.key.startsWith('Arrow'))return;const at=event.target as HTMLElement;
+ if(at.matches('select,input[type=range],input[type=search],input[type=text]'))return;
+ const items=treeItems(),k=items.indexOf(at),summary=at.closest('summary'),details=at.closest('details');
+ if(event.key==='ArrowDown'||event.key==='ArrowUp'){const next=k<0?null:items[k+(event.key==='ArrowDown'?1:-1)];if(next){next.focus();event.preventDefault();}return;}
+ if(event.key==='ArrowRight'&&summary&&details){if(!details.open)details.open=true;else items.find(item=>details.contains(item)&&!summary.contains(item))?.focus();event.preventDefault();}
+ if(event.key==='ArrowLeft'&&details){if(summary&&details.open)details.open=false;else(summary?details.parentElement?.closest('details'):details)?.querySelector<HTMLElement>(':scope>summary')?.focus();event.preventDefault();}});
 // The notes and qualifications live behind the About button, word for word in the page's language.
 function qualifications(){let html='';const note=(text: string)=>`<div class="grpnote">${escapeHTML(text)}</div>`;
  for(const text of S.scene_notes||[])html+=`<div class="grpnote" data-scene-note>${escapeHTML(say(text))}</div>`;
@@ -1487,7 +1518,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
  if(S.bodies.some(bd=>bd.display_cell_m))html+=note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells (an open piece, cut by the ground or the model's edge, measured by its bounding box) is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is on when the page opens.",MIN_PIECE_CELLS));
  if(S.bodies.length)html+=note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.",SceneShading.CREASE_DEGREES));
- html+=note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. A deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others', and, where the body does not glow, shows only while the pointer rests on the body or it is picked. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name and that model's weight as a percentage, and, where its run ranks barren ground first, barren ground's weight and first after it; the full name is on the label's hover and in the body's details."));
+ html+=note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weight as a percentage and its band of evidence, and, where its run ranks barren ground first, barren ground's weight and first after them; the full name is on the label's hover and in the body's details."));
  if(TER&&(S.surfaces||[]).length)html+=note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
  if(textured.some(m=>m.marker))html+=note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.",MARKER_PX));
  if(textured.some(m=>!isTrench(m)))html+=note(say("Presentation only: far off, a section's picture is drawn from levels each the average of the one above (a class picture's by its commonest class), as the ground images are, so that a licence-wide view does not show one cell in many for each pixel of the screen; close up every cell is drawn whole."));
@@ -1496,6 +1527,18 @@ function displayNotes(note: (text: string)=>string){let html='';
 // The layer tree, rebuilt from the view's state whenever the language changes.
 function buildHud(){
  hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(d=>{groupOpen[d.id]=d.open;});
+ const filtering=document.activeElement?.id==='layer-filter';
+ // The tree is written in the other language too, so the filter finds a layer by either name.
+ const other=SceneI18n.during(SceneI18n.language==='mn'?'en':'mn',treeHtml);
+ // The filter heads the tree and the loading note stands at its foot, held at the panel's bottom
+ // edge while the tree scrolls, so its coming and going moves no row of the tree.
+ hud.innerHTML=filterBox()+treeHtml()+`<div id="layer-filter-empty" class="non-ideal" role="status" data-filter-keep hidden><scene-icon name="search"></scene-icon><b>${escapeHTML(say('No layer matches'))}</b><span>${escapeHTML(say('Try another name, in English or in Mongolian.'))}</span></div>`
+  +'<div id="layer-status" class="grpnote" role="status" data-filter-keep></div>';
+ nameInOtherLanguage(other);
+ wireHud();
+ wireFilter(filtering);}
+// The layer tree's rows and groups, in the page's language, from the view's state.
+function treeHtml(){
  let html='';
  // The holes the drill calculations designed head the tree: each area's with a switch, each hole
  // by its id, rank and class, a click away from its details.
@@ -1504,12 +1547,16 @@ function buildHud(){
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
    +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
- // The bodies a deposit-hypotheses run ranked follow, each area's in their rank order, every one
- // a tick of its own, every one shown when the page opens (scene_deposits.OPENING_RULE).
- const depositRows=(area: string | null)=>{const own=S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&inArea(bd,area));
+ // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
+ // first, then by area, each area's in their rank order (the owner's decision of 4 December
+ // 2026), every one a tick of its own, every one shown when the page opens
+ // (scene_deposits.OPENING_RULE).
+ const depositRows=(band: string)=>(area: string | null)=>{const own=S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&depositBand(bd.deposit)===band&&inArea(bd,area));
   return own.sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
-   return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>`;}).join('');};
- if(S.bodies.some(bd=>bd.deposit))html+=group('layers-deposits','Deposit hypotheses',areaGroups('layers-deposits',depositRows));
+   return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>${rowActions(`body:${i}`)}</div>`;}).join('');};
+ if(S.bodies.some(bd=>bd.deposit)){const recorded=new Set(S.bodies.flatMap(bd=>bd.deposit?[depositBand(bd.deposit)]:[]));
+  const bands=[...DEPOSIT_BANDS,...[...recorded].filter(band=>!DEPOSIT_BANDS.some(([known])=>known===band)).map((band): [string, string]=>[band,band||'Unknown'])];
+  html+=group('layers-deposits','Deposit hypotheses',bands.map(([band,title],k)=>group(`layers-deposits-band-${k}`,title,areaGroups(`layers-deposits-band-${k}`,depositRows(band)),'band-group')).join(''));}
  const nhist=holes.filter(o=>o.kind==='historical').length;
  let drilling=localHole?`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>`:'';
  drilling+='<div id="drill-log-controls"></div>';
@@ -1521,37 +1568,47 @@ function buildHud(){
  if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
  html+=group('layers-drilling','Drilling',drilling);
  let geo='';
- // Each inversion lists every level of each of its quantities, one of them shown at a time.
- const shellRow=(i: number)=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
-    const facts: string[]=[];
+ // Each inversion lists every level of each of its quantities, one of them shown at a time. A
+ // shell under its level's group is named by its inversion, with its level after it where the
+ // group's name does not give it.
+ const shellRow=(i: number,named=shellName(S.bodies[i]),level='')=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
+    const facts: string[]=level?[escapeHTML(level)]:[];
     if(inside!=null&&isFinite(inside))facts.push(inside>0?`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`:escapeHTML(say(bd.beyond_doi_basis?'wholly beyond the depth of investigation; drawn only dotted':'wholly beyond the depth of investigation; not drawn')));
     else{if(bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m))facts.push(escapeHTML(format('top {0} m below ground',bd.depth_to_top_m.toFixed(0))));if(bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction))facts.push(escapeHTML(format(bd.doi_basis==='sensitivity'?'within sensitivity DOI {0}%':'within DOI {0}%',(100*bd.doi_constrained_fraction).toFixed(0))));}
     if(tested)facts.push(escapeHTML(tested.join(', ')));
-    return `<label class="shell"><input type="checkbox" data-i="${i}" ${isOn(i)?'checked':''}><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>`;};
- // A declared magnetic level a model has no shell at is said under the model, in its place.
- const absentByScope: Record<string, SceneAbsentShell[]>={};(S.absent_shells||[]).forEach(a=>{(absentByScope[a.scope]=absentByScope[a.scope]||[]).push(a);});
- const absentTitle=(a: SceneAbsentShell)=>[a.scope_area&&say(a.scope_area),a.scope_method&&say(a.scope_method)].filter(Boolean).join(' — ')||a.scope;
- const absentRows=(absent: SceneAbsentShell[])=>absent.map(a=>`<div class="grpnote">${escapeHTML(format('{0}: no shell in this model',shellName({quantity:a.quantity,level_kind:'absolute',level:a.level,unit:a.unit} as SceneBody)))}</div>`).join('');
- // A method's inversions in an area, each under its heading: each shell and each declared level
- // a model has no shell at is listed under the method its own category names.
- const models=(method: string,area: string | null)=>{let rows='';
-  for(const scope of new Set([...Object.keys(byScope),...Object.keys(absentByScope)])){
-   const own=(byScope[scope]||[]).filter(i=>categoryOf(S.bodies[i],'body')===method&&inArea(S.bodies[i],area)),absent=(absentByScope[scope]||[]).filter(a=>categoryOf(a,'body')===method&&inArea(a,area));
-   if(!own.length&&!absent.length)continue;
-   rows+=`<div class="grpnote"><b>${escapeHTML(own.length?scopeTitle(scope,S.bodies[own[0]]):absentTitle(absent[0]))}</b></div>`;
-   rows+=own.map(shellRow).join('');
-   rows+=absentRows(absent);}
-  return rows&&`<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;};
+    return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${isOn(i)?'checked':''}><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(named)}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>${rowActions(`body:${i}`)}</div>`;};
+ // A method's shells in an area, by level (the owner's decision of 4 December 2026): each level
+ // a group of its own holding every inversion's shell at it, so ticking a level's group shows the
+ // area at that level, each shell named by its inversion, and a declared level an inversion has
+ // no shell at said under the level, in the shell's place. Two inversions that would read alike
+ // under one level are told apart by their runs. Coincidences, one volume to a pair of models,
+ // are listed as they are.
+ const models=(method: string,area: string | null)=>{
+  const own=Object.values(byScope).flat().filter(i=>categoryOf(S.bodies[i],'body')===method&&inArea(S.bodies[i],area));
+  const absent=(S.absent_shells||[]).filter(a=>categoryOf(a,'body')===method&&inArea(a,area));
+  if(!own.length&&!absent.length)return '';
+  const heading=`<div class="grp">${escapeHTML(say('3-D models'))}</div>`;
+  if(method==='coincidence')return heading+own.map(i=>shellRow(i)).join('');
+  const levels=new Map<string, {title: string; members: {record: SceneBody | SceneAbsentShell; row: (named: string)=>string}[]}>();
+  const into=(record: SceneBody | SceneAbsentShell,row: (named: string)=>string,shell=record as SceneBody)=>{const [key,title]=SceneInspection.levelGroup(shell);const level=levels.get(key)||{title,members:[]};level.members.push({record,row});levels.set(key,level);};
+  own.forEach(i=>{const bd=S.bodies[i];into(bd,named=>shellRow(i,named,SceneInspection.levelGroup(bd)[1]===shellName(bd)?'':shellName(bd)));});
+  absent.forEach(a=>into(a,named=>`<div class="grpnote">${escapeHTML(format('{0}: no shell at this level',named))}</div>`,{quantity:a.quantity,level_kind:'absolute',level:a.level,unit:a.unit} as SceneBody));
+  return heading+[...levels.values()].map(({title,members},k)=>{const named=members.map(({record})=>inversionTitle(record,area));
+   const rows=members.map(({record,row},m)=>row(named.filter(name=>name===named[m]).length>1&&record.run_id?`${named[m]} · ${record.run_id}`:named[m])).join('');
+   return group(`layers-${method}-${areaKey(area)}-level-${k}`,title,rows,'level-group');}).join('');};
  let switches='';
  if(levelKey.some((key,i)=>key&&levelSiblings(i).length))switches+=`<div class="grpnote">${escapeHTML(say('One level of each quantity of a model is shown at a time: ticking a level hides the others.'))}</div>`;
- if(certaintyOf.some(shell=>shell>=0))switches+=`<div class="row"><label>${escapeHTML(say('How certain each body is'))} <select id="certainty">${(Object.keys(EXTENTS) as ShellExtent[]).map(key=>`<option value="${key}"${key===shellExtent?' selected':''}>${escapeHTML(say(EXTENTS[key]))}</option>`).join('')}</select></label></div>`;
- if(S.bodies.some(bd=>bd.beyond_doi_basis))switches+=`<div class="row"><label><input id="beyond-doi" type="checkbox" ${showBeyond?'checked':''}> ${escapeHTML(say('Show the magnetic models below their depth of investigation (dotted)'))}</label></div>`;
  if(parts.length)switches+=`<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
+ // How certain the bodies are and the magnetic models below their depth of investigation are
+ // groups of their own under Geophysics (the owner's decision of 4 December 2026).
+ const certainty=certaintyOf.some(shell=>shell>=0)?`<div class="row"><select id="certainty" aria-label="${escapeHTML(say('How certain each body is'))}">${(Object.keys(EXTENTS) as ShellExtent[]).map(key=>`<option value="${key}"${key===shellExtent?' selected':''}>${escapeHTML(say(EXTENTS[key]))}</option>`).join('')}</select></div>`:'';
+ const beyond=S.bodies.some(bd=>bd.beyond_doi_basis)?`<div class="row"><label><input id="beyond-doi" type="checkbox" ${showBeyond?'checked':''}> ${escapeHTML(say('Show the magnetic models below their depth of investigation (dotted)'))}</label></div>`:'';
  const sections=(method: string,area: string | null)=>{const rows=texturedRows(method,area);return rows&&`<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`;};
  for(const [method,title] of GEOPHYSICS)geo+=group(`layers-${method}`,title,groundImages(method)+areaGroups(`layers-${method}`,area=>models(method,area)+sections(method,area)+overlayRows(method,area)),'method-group');
+ geo+=group('layers-certainty','How certain each body is',certainty)+group('layers-beyond','Below the depth of investigation',beyond);
  if(switches)geo+=`<div id="model-layer-controls">${switches}</div>`;
  html+=group('layers-geophysics','Geophysics',geo);
- if(geoMeshes.length)html+=group('layers-geology','Geology layers',areaGroups('layers-geology',area=>area?'':geoMeshes.map((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`;}).join('')));
+ if(geoMeshes.length)html+=group('layers-geology','Geology layers',areaGroups('layers-geology',area=>area?'':geoMeshes.map((m,i)=>{const c=m.colour.map(v=>Math.round(v*255));return `<div class="layer-row"><label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>${rowActions(`geology:${i}`)}</div>`;}).join('')));
  html+=group('layers-geochemistry','Geochemistry',areaGroups('layers-geochemistry',area=>texturedRows('geochemistry',area)+texturedRows('other',area)));
  html+=group('layers-maps','Maps and remote sensing',groundImages('')+areaGroups('layers-maps',area=>MAP_OUTLINES.map(category=>overlayRows(category,area)).join('')));
  const boundary=lines.length&&!localHole?`<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary?'checked':''}> ${escapeHTML(say('Licence boundary'))}</label></div>`:'';
@@ -1568,9 +1625,9 @@ function buildHud(){
   if(arrows)display+=`<div class="row"><label><input id="arw" type="checkbox" ${showArrows?'checked':''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
   display+='<div id="transparency-status" class="grpnote" role="status"></div>';
  html+=group('layers-display','Display',display);
- // The loading note stands at the foot of the tree, held at the panel's bottom edge while the
- // tree scrolls, so its coming and going moves no row of the tree.
- hud.innerHTML=html+'<div id="layer-status" class="grpnote" role="status"></div>';
+ return html;}
+// The tree's controls wired to the view, once the tree is written.
+function wireHud(){
  const on=(id: string,type: string,handler: (e: Event)=>void)=>{const element=document.getElementById(id);if(element)element.addEventListener(type,handler);};
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
@@ -1581,7 +1638,7 @@ function buildHud(){
  toggleOf('arw',v=>{showArrows=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
- hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;draw();}));
+ hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[(e.target as HTMLInputElement).dataset.tx!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-proposed]').forEach(cb=>cb.addEventListener('change',e=>{proposedAreaOn[(e.target as HTMLInputElement).dataset.proposed!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-holes]').forEach(cb=>cb.addEventListener('change',e=>{holeAreaOn[(e.target as HTMLInputElement).dataset.holes!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
@@ -1599,8 +1656,77 @@ function buildHud(){
  syncDrapeLists();valueDrape.wire(hud);
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
- areaSwitches();layerLoadStatus();fillRanges(hud);menuLists(hud);
+ hud.querySelectorAll<HTMLButtonElement>('button[data-row-action]').forEach(button=>button.addEventListener('click',()=>rowAction(button)));
+ hud.querySelectorAll<HTMLInputElement>('input[data-layer-alpha]').forEach(input=>input.addEventListener('input',()=>{layerAlpha[+input.dataset.layerAlpha!]=parseFloat(input.value);draw();}));
+ SceneToolbar.relabel(hud);
+ syncGroups();layerLoadStatus();fillRanges(hud);menuLists(hud);
 }
+// A layer's actions in its row of the tree, shown while the pointer is on the row or the keyboard
+// in it, as Blueprint's minimal icon buttons (the owner's decision of 4 December 2026): frame
+// the layer in the view; for a shell or a geological surface isolate it (Isolate as its details
+// give it), show its details and, for a shell, set its own opacity on a slider beneath the row.
+// A deposit body and a coincidence are drawn solid, so they have no opacity of their own. The
+// actions are faded out rather than hidden while the row is not in use, since a hidden button
+// cannot take the keyboard's focus and Tab would pass them by; they stay while one is pressed
+// (a layer isolated, a slider open), and on a screen without a pointer that hovers.
+function rowActions(key: string){const [kind,first]=key.split(':'),i=+first,body=kind==='body',shell=body&&!isDeposit(i)&&!isCoincidence(i);
+ const buttons: [string, string, string, string][]=[['frame','zoom-to-fit','Zoom to the layer','']];
+ if(body||kind==='geology')buttons.push(['isolate','eye-open','Isolate',` aria-pressed="${isolated&&isolated.kind===(body?'body':'geology')&&isolated.index===(body?ownerOf(i):i)}"`]);
+ if(shell)buttons.push(['opacity','tint','Opacity',` aria-expanded="false" aria-controls="layer-alpha-${i}"`]);
+ if(body||kind==='geology')buttons.push(['details','info-sign','Show details','']);
+ const slider=shell?`<label class="layer-alpha" id="layer-alpha-${i}" hidden>${escapeHTML(say('Opacity'))} <input type="range" min="0.05" max="1" step="0.05" value="${layerAlpha[i]??1}" data-layer-alpha="${i}"></label>`:'';
+ return `<span class="row-actions">${buttons.map(([action,icon,tip,state])=>`<button type="button" class="icon" data-row-action="${action}" data-feature="${escapeHTML(key)}" data-tip="${tip}"${state}><scene-icon name="${icon}"></scene-icon></button>`).join('')}</span>${slider}`;}
+// Where a layer of the tree lies: a shell's or a surface's box, the extents of a group of
+// sections or trenches, or the rings of an outline layer.
+function layerPoints(key: string): number[][] | null{const [kind,...rest]=key.split(':'),index=+rest[0];
+ if(kind==='geology'){const b=geoMeshes[index]?.bounds;return b?[[b[0],b[1],b[2]],[b[3],b[4],b[5]]]:null;}
+ if(kind==='tx'){const points=(texturedToggles[rest.join(':')]||[]).flatMap(k=>featurePoints(`${isTrench(textured[k])?'trench':'section'}:${textured[k].index}`)||[]);return points.length?points:null;}
+ if(kind==='ov'){const rings=overlayRings[index]||(Array.isArray(S.overlays![index].rings)?S.overlays![index].rings as OverlayRing[]:[]);const points=rings.flatMap((_,r)=>featurePoints(`overlay:${index}:${r}`)||[]);return points.length?points:null;}
+ return featurePoints(key);}
+function rowAction(button: HTMLButtonElement){const key=button.dataset.feature||'',[kind,first]=key.split(':'),i=+first;
+ if(button.dataset.rowAction==='frame'){let tries=0;const frame=()=>{const points=layerPoints(key);if(points&&points.length)frameFeature(points);else if(tries++<100)setTimeout(frame,50);};frame();}
+ if(button.dataset.rowAction==='isolate'){const target: Isolation={kind:kind==='body'?'body':'geology',index:kind==='body'?ownerOf(i):i};
+  if(isolated&&isolated.kind===target.kind&&isolated.index===target.index)showAll();else isolate(target.kind,i);}
+ if(button.dataset.rowAction==='opacity'){const slider=document.getElementById(`layer-alpha-${i}`);if(slider){slider.hidden=!slider.hidden;button.setAttribute('aria-expanded',String(!slider.hidden));if(!slider.hidden)slider.querySelector('input')?.focus();}}
+ if(button.dataset.rowAction==='details'&&inspector){panels.show('details');inspector.inspect(key);}}
+// The filter at the head of the layer tree (the owner's decision of 4 December 2026): it keeps
+// the rows whose name holds what is typed, in English or in Mongolian, with the groups holding
+// them, which it opens, and every row of a group whose own name holds it; while it finds
+// nothing it says so, in the manner of Blueprint's non-ideal state. Cleared, it closes the
+// groups it opened, and the tree is as it was. It keeps what is typed through a change of
+// language, which rebuilds the tree.
+let layerFilter='';
+let filterOpened: Record<string, boolean> | null=null;
+const FILTER_ROWS='.layer-row,label.shell,.row,.proposed-hole,label.row';
+function filterBox(){const label=escapeHTML(say('Filter layers'));
+ return `<div class="tree-filter" data-filter-keep><scene-icon name="search"></scene-icon><input id="layer-filter" type="search" autocomplete="off" spellcheck="false" placeholder="${label}" aria-label="${label}" aria-controls="hud" value="${escapeHTML(layerFilter)}"></div>`;}
+// Each heading and row of the tree carries its name in the other language (data-other), read
+// from the tree written in it, which holds the same rows in the same order.
+function nameInOtherLanguage(other: string){const holder=document.createElement('template');holder.innerHTML=other;
+ const named=`summary,${FILTER_ROWS}`,here=hud.querySelectorAll<HTMLElement>(named),there=holder.content.querySelectorAll<HTMLElement>(named);
+ if(here.length!==there.length)return;here.forEach((element,k)=>{element.dataset.other=there[k].textContent||'';});}
+function wireFilter(focused: boolean){const input=document.getElementById('layer-filter') as HTMLInputElement;
+ input.addEventListener('input',()=>{layerFilter=input.value;applyFilter();});
+ input.addEventListener('keydown',event=>{if(event.key==='Escape'&&input.value){input.value='';layerFilter='';applyFilter();event.stopPropagation();}});
+ applyFilter();if(focused)input.focus();}
+function applyFilter(){const query=layerFilter.trim().toLocaleLowerCase(),empty=document.getElementById('layer-filter-empty');
+ hud.querySelectorAll('.filtered-out').forEach(element=>element.classList.remove('filtered-out'));
+ if(!query){if(filterOpened)for(const [id,open] of Object.entries(filterOpened)){const details=document.getElementById(id);if(details instanceof HTMLDetailsElement)details.open=open;}
+  filterOpened=null;if(empty)empty.hidden=true;return;}
+ if(!filterOpened){const opened: Record<string, boolean>={};hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(details=>{opened[details.id]=details.open;});filterOpened=opened;}
+ const holds=(element: Element | null)=>!!element&&`${element.textContent}\n${(element as HTMLElement).dataset.other||''}`.toLocaleLowerCase().includes(query);
+ let found=0;
+ // Whether anything in a group (or a wrapper of rows) is kept; a group whose name holds what is
+ // typed keeps all it holds.
+ const visit=(container: Element,whole: boolean): boolean=>{let kept=false;
+  for(const child of Array.from(container.children)){if(child.tagName==='SUMMARY'||child.hasAttribute('data-filter-keep'))continue;let keep=whole;
+   if(child instanceof HTMLDetailsElement&&child.classList.contains('layer-group')){const named=!whole&&holds(child.querySelector(':scope>summary'));
+    keep=visit(child,whole||named)||named||whole;if(named)found++;if(keep&&!whole)child.open=true;}
+   else if(child.matches(FILTER_ROWS)){if(!whole&&holds(child)){keep=true;found++;}}
+   else if(child.querySelector(`${FILTER_ROWS},details.layer-group`))keep=visit(child,whole)||whole;
+   child.classList.toggle('filtered-out',!keep);kept||=keep;}
+  return kept;};
+ visit(hud,false);if(empty)empty.hidden=found>0;}
 function updateSurfaceLegend(index=surfaceIndex){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
  // The heights the ground spans, which a label floating over the scene used to state.
@@ -1640,7 +1766,8 @@ let legend: ReturnType<typeof SceneLegend.install> | null=null,surfaceEntry: HTM
 const legendOrder=(category: string,rank: number)=>(LEGEND_PLACE[category]??LEGEND_PLACE.other)*1e7+rank;
 // The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
 const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip','':'maps'};
-function updateLegend(){const body=document.getElementById('legend-body');if(!body)return;let prefix='';
+// The legend follows every change of what is shown, and the tree's group ticks and counts with it.
+function updateLegend(){if(!switchingArea)syncGroups();const body=document.getElementById('legend-body');if(!body)return;let prefix='';
  if(!document.getElementById('legend-layers'))body.innerHTML='<div id="legend-actions" hidden></div><div class="note" id="legend-hint"></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
  if(!surfaceEntry){surfaceEntry=document.createElement('div');surfaceEntry.className='entry';surfaceEntry.id='surface-entry';surfaceEntry.innerHTML='<b id="surface-name"></b><div id="surface-legend"></div>';}
  const host=document.getElementById('legend-layers')!;
@@ -1673,12 +1800,12 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
   if(isOn(i)||held(`scale:${scale}`,`input[data-i="${i}"]`)){if(!scaled.has(scale))scaled.set(scale,[]);scaled.get(scale)!.push(i);}});
  const barsDrawn=new Set<string>();
  scaled.forEach((members,name)=>{const shown=members.filter(isOn),first=members[0],key=`scale:${name}`;if(shown.length)barsDrawn.add(name);
-  const rows=shown.map(i=>{const bd=S.bodies[i];return `<div class="${ghostBody(i)?'ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`;}).join('');
+  const rows=shown.map(i=>{const bd=S.bodies[i];return `<div class="${ghostBody(i)?'ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd)?` <small>${escapeHTML(scopeWhere(bd))}</small>`:''}</div>`;}).join('');
   entries.push({key,order:legendOrder(categoryOf(S.bodies[first],'body'),1000+first),ticks:members.map(i=>`input[data-i="${i}"]`),
    html:`<div class="entry"><b>${escapeHTML(say(SCALE_TITLES[name]||name))}${shown.length?` (${shown.length})`:''}</b>${shown.length?scaleBar(name,shown,shown.includes(openShell)||certaintyOf[openShell]>=0?openShell:-1)+rows:''}</div>`});});
  meshes.forEach((m,i)=>{const key=`body:${i}`;if(!(isOn(i)||hidden.has(key))||certaintyOf[i]>=0||isCoincidence(i)||isDeposit(i))return;const bd=S.bodies[i];if(bd.scale&&SHELL_SCALES[bd.scale])return;
   entries.push({key,order:legendOrder(categoryOf(bd,'body'),1000+i),ticks:[`input[data-i="${i}"]`],
-   html:`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${bd.scope_area?` <small>${escapeHTML(say(bd.scope_area))}</small>`:''}</div>`});});
+   html:`<div class="entry${ghostBody(i)?' ghost':''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour),!!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd)?` <small>${escapeHTML(scopeWhere(bd))}</small>`:''}</div>`});});
  // While a magnetic shell drawn as its solid inside the depth of investigation is switched on, a
  // note after the magnetic shells says the solids stop there and what the model holds below it
  // (the owner's decision of 4 December 2026), with the dotted swatch of the parts beyond it while
@@ -1710,7 +1837,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn solid as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model and that model's relative weight, barren ground's weight and first after it where the run ranks barren ground first, weak evidence after it where a deposit model is first but the body does not glow; a body ranked barren first without glow is named on hover or when picked. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>`});}
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground's weight and first after them where the run ranks barren ground first. Drawn solid; the shells of their inversions open hidden, a tick away."))}</small></div></div>`});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  if(shellExtent!=='shell'&&ensemble.some((has,i)=>has&&!!shellOn[i]))entries.push({key:'certainty',order:legendOrder('certainty',0),
   html:`<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b><div>${escapeHTML(say(EXTENTS[shellExtent]))}</div><div><small>${escapeHTML(say("Drawn solid in its shell's colour in place of each shell switched on whose model holds its ensemble."))}</small></div></div>`});
@@ -1855,8 +1982,8 @@ function cursorReading(point: Vec3){const east=point[0]+O[0],north=point[1]+O[1]
   if(r.kind==='value'){const unit=r.unit&&r.unit!=='1'?' '+say(r.unit):'';return `${name}: ${r.value}${unit}${r.cell!==undefined?' '+format('(cell value {0})',r.cell+unit):''}`;}
   if(r.kind==='class')return `${name}: ${say(r.label)}`;
   return r.kind==='outside'?say('Terrain'):`${name}: ${say(r.kind==='none'?'no value here':r.kind==='image'?'image':r.kind==='loading'?'reading…':'its values could not be read')}`;}
- if(cursorLayer.startsWith('body:')){const bd=S.bodies[+cursorLayer.slice(5)];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'');}
- if(cursorLayer.startsWith('beyond:')){const bd=S.bodies[+cursorLayer.slice(7)];return shellName(bd)+(bd.scope_area?` · ${say(bd.scope_area)}`:'')+` · ${say('below the depth of investigation')}`;}
+ if(cursorLayer.startsWith('body:')){const bd=S.bodies[+cursorLayer.slice(5)];return shellName(bd)+(scopeWhere(bd)?` · ${scopeWhere(bd)}`:'');}
+ if(cursorLayer.startsWith('beyond:')){const bd=S.bodies[+cursorLayer.slice(7)];return shellName(bd)+(scopeWhere(bd)?` · ${scopeWhere(bd)}`:'')+` · ${say('below the depth of investigation')}`;}
  if(cursorLayer.startsWith('geology:'))return geoMeshes[+cursorLayer.slice(8)].name;
  if(cursorLayer.startsWith('textured:')){const record=S.textured![+cursorLayer.slice(9)],trench=record.trench;
   if(trench)return `${trench.id} · ${say(trench.proposed?'Proposed trench':trench.historical?'Historical trench':'Dug trench')}`;
@@ -2049,16 +2176,14 @@ function pieceUnder(key: string,x: number,y: number){const i=key.startsWith('bod
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,mesh:m,shown:()=>!!texturedVisible[m.toggle]})),
  beyond:meshes.map((m,i)=>({body:i,mesh:m.beyond,shown:()=>beyondShown(i)})).filter(part=>!!S.bodies[part.body].beyond_doi_basis),
  state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle,
- ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();pickedNamedOnHover();updateLegend();if(engineName==='three')draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}pickedNamedOnHover();updateLegend();if(engineName==='three')draw();},
+ ghost:key=>key.startsWith('body:')?ghostBody(+key.slice(5)):key.startsWith('beyond:')?ghostBody(+key.slice(7)):key.startsWith('geology:')&&ghostGeology(+key.slice(8))}),sidebar:panel,active:()=>!measuring,actions:isolationActions,onOpen:()=>{inspecting=true;openDetails();updateLegend();if(engineName==='three')draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();if(engineName==='three')draw();},
  ...(engineName==='three'?{pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null}:{})});
-// The pointer over the view (SceneHover): on a deposit body named on hover it names it (hoveredBody),
-// checked at most every SceneHover.TRACK_MS while no button is held; resting on a feature it
-// shows a card of its name, kind and key values, read through the inspector's pick.
-const anyBarren=S.bodies.some((_,i)=>barrenFirst(i));
-function trackPointer(x: number,y: number){if(!anyBarren||!inspector||!currentMvp||contextLost)return;const entry=inspector.pick(x,y,key=>key.startsWith('body:')&&namedOnHover(+key.slice(5)));
- const index=entry?+entry.key.slice(5):-1;if(index!==hoveredBody){hoveredBody=index;draw();}}
+// The pointer resting on a feature in the view (SceneHover) shows a card of its name, kind and
+// key values, read through the inspector's pick.
 const finite=(value: unknown): value is number=>typeof value==='number'&&Number.isFinite(value);
 const metres=(value: unknown)=>finite(value)?`${value.toLocaleString('en-US',{maximumFractionDigits:1})} m`:say('Unknown');
+// The tree's row actions show their tooltips as the toolbar's do.
+SceneToolbar.install(hud,document.getElementById('tooltip')!);
 // A feature's card: its id or name, its kind and one or two key values, in the page's language.
 function hoverCard(key: string): {title: string; kind: string; rows: [string, string][]} | null{const [kind,first,second]=key.split(':'),index=+first;
  if(kind==='hole'){const o=holes[index],h=o.h,p=h.proposal,rows: [string, string][]=[[say('Depth'),h.collar_only?say('Never recorded'):metres(h.depth_m)]];
@@ -2081,7 +2206,7 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
   return {title:say(ring.label||ring.title||ov.name||'Mapped feature'),kind:say(role==='line'?'IP line':ov.name||ov.title||'Mapped feature'),rows:[]};}
  if(kind==='geology')return {title:geoMeshes[index].name,kind:say('Geological surface'),rows:[]};
  return null;}
-SceneHover.install({canvas,card:document.getElementById('hover-card')!,track:trackPointer,
+SceneHover.install({canvas,card:document.getElementById('hover-card')!,
  describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);if(!entry)return null;
   const own=hoverCard(entry.key);if(own)return own;
   // A logged interval, a reading or a track: its details' title and first two rows.

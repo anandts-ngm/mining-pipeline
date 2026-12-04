@@ -1,8 +1,7 @@
 """Hover cards in the 3-D view: the pointer resting on a hole, a deposit body, a shell or a line
 for a moment shows a small card by it, naming the feature, its kind and one or two key values,
-read through the inspector's pick; moving off, a press or a panel over the point hides it; the
-deposit body named only on hover (its run ranks barren ground first and it does not glow) under
-the pointer is still named; in English and in Mongolian."""
+read through the inspector's pick; moving off, a press or a panel over the point hides it; in
+English and in Mongolian."""
 
 from __future__ import annotations
 
@@ -31,10 +30,6 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.hole=(await rest(600,200,-60)).card;
   // Nothing under the pointer: no card.
   result.empty=(await rest(__FIRST__+__SPACING__/2,300,0)).card;
-  // A body named on hover under the pointer is named as before; one that glows is named
-  // at all times, so resting on it changes nothing.
-  await rest(__FIRST__+4*__SPACING__,0,__DEPTH__);result.glowing=hoveredBody;
-  await rest(__FIRST__+5*__SPACING__,0,__DEPTH__);result.onHover=hoveredBody;
   // A panel over the point: no card.
   panels.show('details');draw();const covered=document.getElementById('dock').getBoundingClientRect(),seen=project(__FIRST__,0,__DEPTH__);
   // The body carried under the panel, where it is still picked.
@@ -75,7 +70,6 @@ def test_a_card_names_what_the_pointer_rests_on(tmp_path):
         [["Depth", "150 m"], ["Area", "East"]],
     ]
     assert result["empty"] is None
-    assert result["glowing"] == -1 and result["onHover"] == 5
     assert result["underPanel"] == [True, "body:0"] and result["covered"] is None
     title, kind, rows = result["mongolian"]
     assert title == "#1 B0" and kind == "Ордын таамаглалын биет"

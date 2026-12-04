@@ -115,6 +115,14 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     scope_area?: string;
     scope_method?: string;
     scope_lines?: string;
+    /** The shell's inversion covers every area of the view: it heads no area, and the tree lists
+        it licence-wide. */
+    licence_wide?: boolean;
+    /** The run the shell's inversion is of. */
+    run_id?: string;
+    /** Why the shell is drawn within less than its run's footprint (a licence-wide magnetic
+        model, left out where the view's area models show the ground). */
+    drawn_within_basis?: string;
     quantity?: string;
     unit?: string;
     level?: number | string | null;
@@ -771,6 +779,7 @@ type SceneAbsentShell = {
     run_id?: string;
     scope_area?: string;
     scope_method?: string;
+    licence_wide?: boolean;
     quantity: string;
     level: number;
     unit: string;

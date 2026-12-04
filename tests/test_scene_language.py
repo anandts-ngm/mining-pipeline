@@ -77,7 +77,9 @@ CHECKS = r"""
   draw();
   result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
   result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
-  result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
+  // Each shell under its level is named by its inversion, in its area's group.
+  result.headings=[...document.querySelectorAll('#layers-geophysics details.area-group')].flatMap(area=>[...area.querySelectorAll('details.level-group label.shell')].map(label=>`${area.querySelector(':scope>summary').textContent} — ${[...label.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('').trim()}`));
+  result.levels=[...document.querySelectorAll('#layers-geophysics details.level-group>summary')].map(s=>s.textContent);
   result.methods=[...document.querySelectorAll('#layers-geophysics details.method-group')].map(d=>[d.id,d.querySelector(':scope>summary').textContent]);
   // Where each shell's tick is: under its method's heading, or with the deposit hypotheses.
   result.placed=[...new Set([...document.querySelectorAll('#hud input[data-i]')].map(t=>{const bd=S.bodies[+t.dataset.i];return `${bd.deposit?'deposit':bd.category}:${t.closest('details.method-group,#layers-deposits').id}`;}))].sort();
@@ -376,7 +378,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     assert "error" not in result, result
     assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
     # The licence's names in the toolbar's places, the tree's area groups and the inversions'
-    # headings.
+    # names, each of two runs that read alike under one level named with its run as well.
     assert result["goto"] == ["Талбайн тусгай зөвшөөрөл", "Хойд хэсэг", "Өмнөд хэсэг"]
     assert set(result["areas"]) == {"Хойд хэсэг", "Өмнөд хэсэг", "Тусгай зөвшөөрлийн хэмжээнд"}
     assert {
@@ -384,7 +386,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         "Өмнөд хэсэг — 3D ӨТ: дамжуулагч биетүүд",
         "Өмнөд хэсэг — 3D ӨТ: эсэргүүцэл ихтэй биетүүд",
         "Өмнөд хэсэг — явган соронзон хайгуул",
-    } <= set(result["headings"])
+    } <= {heading.split(" · ")[0] for heading in result["headings"]}
     # Geophysics heads each method apart, and lists each shell under its own: the magnetic models
     # under Magnetics, the joint 3-D IP models under IP, their coincidence under its own heading,
     # and the deposit-hypothesis bodies in their own group outside Geophysics.

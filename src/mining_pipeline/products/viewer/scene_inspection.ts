@@ -39,17 +39,24 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
-    /** A body's label in the scene: its rank in its area, its leading deposit model's short name
-        and that model's weight as a percentage, and barren ground's weight and "first" after them
-        where its run ranks barren ground first: the candidate is named first on every body, so a
-        body that glows reads by what it may hold (the owner's decisions of 3 December 2026). A
-        body whose run ranks a deposit model first on its prior, its evidence too weak to glow,
-        says so, so its label never reads as a target's (the owner's decision of 4 December 2026). */
+    // A body's band of evidence as its label words it. A page written before 30 November 2026
+    // records barren ground ranked first as a band of its own, which its label says in its last
+    // words instead.
+    const EVIDENCE_LABELS: Record<string, string> = {
+        weak: "weak evidence", positive: "positive evidence", strong: "strong evidence", "very strong": "very strong evidence",
+    };
+    /** A body's label in the scene: its rank in its area, its leading deposit model's short name,
+        that model's weight as a percentage and the band of its evidence, and barren ground's
+        weight and "first" after them where its run ranks barren ground first. The candidate is
+        named first on every body, so a body reads by what it may hold (the owner's decisions of 3
+        December 2026), and every body says how strong its evidence is, so a label never reads as
+        a target's on evidence too weak to glow (the owner's decisions of 4 December 2026). */
     function depositLabel(deposit: SceneDeposit): string {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
-        const named = `#${deposit.rank} ${short}${lead ? ` · ${weightPercent(lead.relative_weight)}` : ""}`;
-        if (barrenFirst(deposit)) return `${named} · ${format("barren {0} first", weightPercent(deposit.barren_weight))}`;
-        return (deposit.glow ?? deposit.evidence) === "weak" ? `${named} · ${say("weak evidence")}` : named;
+        const band = EVIDENCE_LABELS[deposit.glow ?? deposit.evidence ?? ""];
+        const words = [`#${deposit.rank} ${short}`, ...(lead ? [weightPercent(lead.relative_weight)] : []), ...(band ? [say(band)] : [])];
+        if (barrenFirst(deposit)) words.push(format("barren {0} first", weightPercent(deposit.barren_weight)));
+        return words.join(" · ");
     }
     function shellName(body: SceneBody): string {
         const key = String(body.quantity || "").toLowerCase();
@@ -60,6 +67,18 @@ const SceneInspection = (() => {
         if (!QUANTITY_NAMES[key] || body.level == null) return body.name;
         const tag = body.level_kind === "absolute" ? say(key === "chargeability" ? "chargeable threshold" : "fixed cutoff") : (body.percentile != null ? `P${Math.round(body.percentile)}` : "");
         return `${quantity(key)} ≥ ${levelText(body)}${tag ? ` (${tag})` : ""}`;
+    }
+    /** The level a shell is listed under in its area of the layer tree, as the key the tree
+        groups by and the group's name: a fixed level by its quantity and value, which reads alike
+        in every model; a chargeable threshold, which is its own fit's, and a class of chargeable
+        ground, which lies at that threshold, by their quantity alone; a percentile by its
+        quantity and rank, which is relative to its own model. */
+    function levelGroup(body: SceneBody): [string, string] {
+        const key = String(body.quantity || "").toLowerCase();
+        if (CLASS_NAMES[key]) return [key, shellName(body)];
+        if (body.level_kind === "absolute") return key === "chargeability" ? [key, `${quantity(key)} (${say("chargeable threshold")})`] : [`${key}\n${body.level}\n${body.unit || ""}`, shellName(body)];
+        if (body.percentile != null) return [`${key}\nP${body.percentile}`, `${quantity(key)} ≥ P${Math.round(body.percentile)}`];
+        return [`${key}\n${body.name}`, shellName(body)];
     }
     function element(channel: {label: string}) {
         const label = channel.label.replace(" | source label", "").replace(" | chemical", " (chemical)");
@@ -533,6 +552,7 @@ const SceneInspection = (() => {
         drawn.push(...surfaceRows(body.surface_smoothing));
         if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) drawn.push(["Surface limits",body.boundary_closure]);
+        if(body.drawn_within_basis) drawn.push(["Drawn within",say(body.drawn_within_basis)]);
         const parts: DetailSection[]=(body.parts || []).map(p=>({title:format("Part {0}",p.part),rows:partRows(p)}));
         // A piece's own size in full, and the run's whole shell, of which the parts are pieces of
         // its own surface, not of the solid drawn.
@@ -884,5 +904,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, decodeId, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
 })();

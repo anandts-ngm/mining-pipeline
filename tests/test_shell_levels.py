@@ -378,6 +378,55 @@ def test_an_inversion_is_headed_by_the_shells_that_record_a_centre():
     assert {shell["scope_method"] for shell in shells} == {"ground magnetics"}
 
 
+def test_a_licence_wide_model_is_drawn_beyond_the_areas_and_left_out_where_they_are(tmp_path):
+    """A model whose footprint covers most of every area of the view is licence-wide: it heads no
+    area, and its solid is drawn wherever it was inverted but in the ground the view's area
+    models cover, which show that ground at their own detail (the owner's decision of 4 December
+    2026). An area's model keeps its area and its whole footprint; with no area model beside it
+    the licence-wide model is drawn whole."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.products.licence_scene import (
+        LICENCE_WIDE_GROUND,
+        licence_wide_ground,
+        model_shells,
+        name_scopes,
+    )
+    from mining_pipeline.products.scene_solids import doi_solids
+
+    west, east = (box(WEST, SOUTH, WEST + 200, SOUTH + 400), box(WEST + 200, SOUTH, WEST + 400, SOUTH + 400))  # fmt: skip
+    areas = [("West", west), ("East", east)]
+
+    def blocks(centres):
+        return _block(centres, 3, corner=2) | _block(centres, 3, corner=10)
+
+    folder, centres = _scope(tmp_path, lambda centres: np.where(blocks(centres), 2 * LEVEL, LEVEL / 10))  # fmt: skip
+    (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
+    middle = {"centroid_easting_m": WEST + 100.0, "centroid_northing_m": SOUTH + 200.0}
+    licence: dict = {**shell, **middle, "scope": "lic: block_Licence", "footprint_wkt": west.union(east).wkt}  # fmt: skip
+    alone: dict = {**licence, "scope": "alone: block_Licence"}
+    area = {"scope": "area: block_GROUND_West", "quantity": "susceptibility", **middle, "footprint_wkt": west.wkt}  # fmt: skip
+    name_scopes([licence, area], areas)
+    assert licence["licence_wide"] is True and "scope_area" not in licence
+    assert area["scope_area"] == "West" and "licence_wide" not in area
+    licence_wide_ground([licence, area])
+    assert licence["drawn_within_basis"] == LICENCE_WIDE_GROUND
+    assert "drawn_within_wkt" not in area
+    doi_solids([licence], _ground, magnetic=0.2)
+    points, faces = licence["doi_solid"]
+    # The eastern block is drawn; the western one, in ground the area's model covers, is not.
+    assert _enclosed(points, faces, centres[_block(centres, 3, corner=10)]).all()
+    assert not _enclosed(points, faces, centres[_block(centres, 3, corner=2)]).any()
+    # With no area model beside it the licence-wide model is drawn whole.
+    name_scopes([alone], areas)
+    licence_wide_ground([alone])
+    assert alone["licence_wide"] is True and "drawn_within_wkt" not in alone
+    doi_solids([alone], _ground, magnetic=0.2)
+    points, faces = alone["doi_solid"]
+    assert _enclosed(points, faces, centres[blocks(centres)]).all()
+
+
 def test_a_run_and_the_view_leave_the_same_held_cells_out_of_a_fixed_level(tmp_path):
     """Two blocks at twice the level, one of them held at a ceiling by its fit. The run draws its
     shells with the cells the fit held; the view contours the sealed model again and reads them
