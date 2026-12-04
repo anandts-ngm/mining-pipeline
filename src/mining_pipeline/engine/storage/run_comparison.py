@@ -10,7 +10,9 @@ format ``value_comparison`` reads is compared value by value, and any other file
 documents, pages, QGIS projects, the 3-D view's exports) by its bytes alone. Those files are made
 from the numbers the tables, grids, models and records hold, as the intake rule says of the files
 it refuses, so they are listed but do not decide the verdict: a PDF's creation date alone would
-otherwise make every package run differ.
+otherwise make every package run differ. A computation's working state (the IP inversions'
+checkpoints, ``package_lineage.WORKING_STATE_FOLDERS``) is listed and not compared either: its
+folders are named by a hash of what each fit read, so a rerun's never pair with its original's.
 
 The operation's own records are not outputs. Its invocation, its native specification and the
 values it read over the processing standard (``Operation_Spec.json``) are compared field by field
@@ -37,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.package_lineage import WORKING_STATE_FOLDERS
 from mining_pipeline.core.datasets.paths import accessible_path, comparison_key
 from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.datasets.value_comparison import (
@@ -78,6 +81,11 @@ BYTES = "bytes differ"
 NEW_ONLY = "in the new run only"
 OLD_ONLY = "in the old run only"
 SETTINGS = "operation record (under Settings)"
+#: A file in a working-state folder (``package_lineage.WORKING_STATE_FOLDERS``): the checkpoints a
+#: later run may resume from, in folders named by a hash of what each fit read, so a rerun's are
+#: in other folders than its original's. They are listed, not compared; the models they hold are
+#: compared in the tables and grids the run delivers.
+WORKING_STATE = "working state (checkpoints), not compared"
 #: The file states that make two runs' outputs differ.
 DIFFERING = (CHANGED, UNREADABLE, NEW_ONLY, OLD_ONLY)
 
@@ -236,7 +244,17 @@ class RunComparison:
 
     def counts(self) -> dict[str, int]:
         found = Counter(item.status for item in self.files)
-        states = (IDENTICAL, WITHIN, CHANGED, UNREADABLE, BYTES, SETTINGS, NEW_ONLY, OLD_ONLY)
+        states = (
+            IDENTICAL,
+            WITHIN,
+            CHANGED,
+            UNREADABLE,
+            BYTES,
+            SETTINGS,
+            NEW_ONLY,
+            OLD_ONLY,
+            WORKING_STATE,
+        )
         return {state: found.get(state, 0) for state in states}
 
 
@@ -398,6 +416,9 @@ def compare_outputs(old: SealedRun, new: SealedRun, rules: Rules) -> list[FileRe
     results: list[FileResult] = []
     for relative in sorted({*old.files, *new.files}):
         a, b = old.files.get(relative), new.files.get(relative)
+        if not WORKING_STATE_FOLDERS.isdisjoint(PurePosixPath(relative).parts[:-1]):
+            results.append(FileResult(relative, WORKING_STATE, a, b))
+            continue
         if a is None or b is None:
             results.append(FileResult(relative, NEW_ONLY if a is None else OLD_ONLY, a, b))
             continue
@@ -693,7 +714,13 @@ def _verdict(comparison: RunComparison) -> list[str]:
         parts.append(f"{counts[UNREADABLE]} could not be read")
     if counts[BYTES]:
         parts.append(f"{counts[BYTES]} compared by their bytes only differ")
-    text = "; ".join(parts) + (f"; {one_run} are in one run only." if one_run else ".")
+    if one_run:
+        parts.append(f"{one_run} are in one run only")
+    if counts[WORKING_STATE]:
+        parts.append(
+            f"{counts[WORKING_STATE]} of working state (checkpoints) are listed, not compared"
+        )
+    text = "; ".join(parts) + "."
     return [f"{head} {text} Exit status {comparison.status}."]
 
 
@@ -977,6 +1004,7 @@ def _files_by_folder(comparison: RunComparison) -> list[str]:
         (BYTES, "Files compared by their bytes only that differ"),
         (NEW_ONLY, "Files in the new run only"),
         (OLD_ONLY, "Files in the old run only"),
+        (WORKING_STATE, "Working state (checkpoints), listed and not compared"),
     ):
         members = [result.path for result in comparison.files if result.status == status]
         if not members:

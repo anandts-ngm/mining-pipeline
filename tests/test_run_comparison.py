@@ -168,6 +168,25 @@ def test_values_changed_beyond_the_tolerance_and_files_in_one_run_make_the_runs_
     assert "| phases/02 | added.csv |" in summary
 
 
+def test_working_state_is_listed_but_does_not_make_the_runs_differ(runs, tmp_path) -> None:
+    # The IP inversions name each checkpoint folder by a hash of what the fit read, so a rerun's
+    # checkpoints never share a path with its original's; only the delivered numbers decide.
+    old = runs.run("survey-r1", {**BASE, ".ip_cache/L1/aaaa/model.txt": "1.0\n"})
+    new = runs.run("survey-r2", {**BASE, ".ip_cache/L1/bbbb/model.txt": "2.0\n"})
+    output = tmp_path / "report"
+
+    result = runs.compare(str(new), str(old), "--output", str(output))
+
+    assert result.exit_code == 0, result.output
+    by_file = {row["item"]: row["status"] for row in _rows(output) if row["section"] == "file"}
+    working = "working state (checkpoints), not compared"
+    assert by_file["phases/02/.ip_cache/L1/aaaa/model.txt"] == working
+    assert by_file["phases/02/.ip_cache/L1/bbbb/model.txt"] == working
+    summary = (output / "comparison.md").read_text(encoding="utf-8")
+    assert "2 of working state (checkpoints) are listed, not compared" in summary
+    assert "### Working state (checkpoints), listed and not compared" in summary
+
+
 def test_the_tolerance_options_decide_whether_a_small_change_counts(runs, tmp_path) -> None:
     old = runs.run("survey-r1")
     nudged = {**BASE, "survey.csv": SURVEY.replace("200.0", "200.0002")}
