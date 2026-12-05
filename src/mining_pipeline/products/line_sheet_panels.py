@@ -402,8 +402,8 @@ def row_name(title: str) -> str:
     """A geology row's name from its map's title, in the room left of the strip: the title up
     to the details in brackets it ends with (its source and digitisation, which the notes give
     with the whole title), cut after its last whole word that fits where even that needs more
-    room. ``Nergui Undur 1:50,000 geology (F-3694 digitisation, register input 13)`` is
-    named ``Nergui Undur 1:50,000 geology``."""
+    room. ``Nergui Undur 1:50,000 geology (digitised from F-3694)`` is named
+    ``Nergui Undur 1:50,000 geology``."""
 
     head = re.sub(r"\s*\([^()]*\)\s*$", "", title) or title
     return package_frame.wrap_cut(head, ROW_NAME_IN, ROW_NAME_SIZE, 2)
