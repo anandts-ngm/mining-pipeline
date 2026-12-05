@@ -5,7 +5,7 @@ The holes are read on the support the drill back-test reads them on: the drillin
 reference-scale core pXRF series composited as the drill calculation composites its holes'
 analyses (``hole_evidence.database_evidence``), at the composite length the database run
 declared. A composite reaches the cut in an element where the lower end of the range its
-readings leave open (``hole_evidence.composite_range``) is at or above the declared cut. The
+readings leave open (``hole_analyses.composite_range``) is at or above the declared cut. The
 composites that reach the cut in one of a model's commodities make the hole's intersections for
 that model, merged and measured as the back-test measures its own (``drillholes.intersections``).
 A hole reaches the cut for a model where one of its intersections within the depth the map's
@@ -105,10 +105,10 @@ def drilled_intervals(
     element of ``cuts`` (ppm), whether it reaches its cut.
 
     ``composites`` are the holes' composites in ppm as the drill calculation composites its
-    analyses (``hole_evidence.censored_composites``: ``hole_id``, ``element``, ``from_m``,
+    analyses (``hole_analyses.censored_composites``: ``hole_id``, ``element``, ``from_m``,
     ``to_m``, ``value``, ``censored_bound`` and, for readings converted from another
     instrument's scale, ``conversion_below`` and ``conversion_above``). A composite is judged by
-    the range its readings leave open (``hole_evidence.composite_range``), as the drill
+    the range its readings leave open (``hole_analyses.composite_range``), as the drill
     back-test judges its own: it reaches the cut where the range's lower end does, does not
     where its upper end lies below the cut, and is missing where the range straddles the cut or
     has no upper end. ``reaches_cut`` is any element reaching its cut, and missing where none
@@ -116,8 +116,8 @@ def drilled_intervals(
     is left out of that test, since it would leave every interval that does not reach a cut
     unknown."""
 
+    from mining_pipeline.core.drilling.hole_analyses import composite_range
     from mining_pipeline.core.drilling.hole_database import trace_points
-    from mining_pipeline.core.drilling.hole_evidence import composite_range
 
     columns = [
         "hole_id", "depth_m", "from_m", "to_m", "easting", "northing", "vertical_m", *cuts,
