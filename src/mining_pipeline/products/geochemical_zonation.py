@@ -194,7 +194,8 @@ def _index_notes(population: PopulationZonation) -> list[str]:
         "separate areas where the index is in its highest tenth, highest first.",
         *(
             f"High {high['rank']}: peak {high['peak_value']:.2f} at {high['peak'][0]:,.0f} E "
-            f"{high['peak'][1]:,.0f} N, {high['area_ha']:.0f} ha in the highest tenth."
+            f"{high['peak'][1]:,.0f} N, {map_sheets.hectares(high['area_ha'])} in the highest "
+            "tenth."
             for high in highs
         ),
     ]
@@ -478,7 +479,7 @@ def findings(summary: dict) -> list[str]:
             highs = index["highs"]
             peaks = "; ".join(
                 f"{high['peak'][0]:,.0f} E {high['peak'][1]:,.0f} N (index {high['peak_value']:.2f}, "
-                f"{high['area_ha']:.0f} ha)"
+                f"{map_sheets.hectares(high['area_ha'])})"
                 for high in highs[:3]
             )
             lines.append(

@@ -102,7 +102,8 @@ def sheets(d: Drawing) -> list[sheet_package.Sheet]:
         sheet_package.Sheet("Structure_map", lambda: _map_sheet(d, None)),
     ]
     if d.analysis.density is not None:
-        found.append(sheet_package.Sheet("Crossings_and_bends", lambda: _density_sheet(d)))
+        name = "Crossings_and_bends" if _bends_drawn(d) else "Crossings"
+        found.append(sheet_package.Sheet(name, lambda: _density_sheet(d)))
     found += _area_sheets(d, LICENCE)
     for name, _ in d.areas:
         if _has_data(d, name):
@@ -281,9 +282,15 @@ def _map_sheet(d: Drawing, area: str | None):
     notes = [
         "Mapped traces and measured attitudes as delivered; the dip direction is measured from "
         f"grid north of EPSG:{d.epsg} after each layer's declared azimuth reference.",
-        "Terrain lineaments are machine drafts for geological review; magnetic edges are the "
-        "zero lines of the tilt derivative, the edges of magnetised bodies.",
     ]
+    drawn = _sources_in(d.lines, frame)
+    if "terrain lineament" in drawn:
+        notes.append("Terrain lineaments are machine drafts for geological review.")
+    if "magnetic edge" in drawn:
+        notes.append(
+            "Magnetic edges are the zero lines of the tilt derivative, the edges of magnetised "
+            "bodies."
+        )
     if deferred:
         which = (
             "dip of the one measurement within an area that has its own structure map is"
@@ -305,8 +312,10 @@ def _density_sheet(d: Drawing):
     density = a.density
     assert density is not None
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, "Crossings of faults and lineaments, and fault bends")
     frame = d.frame(None)
+    bends = _bends_in(frame, a.bends)
+    title = "Crossings of faults and lineaments" + (", and fault bends" if len(bends) else "")
+    map_sheets.titles(figure, d.project, title)
     axes = map_sheets.base_map(
         figure, _MAP, frame, epsg=d.epsg, relief=d.shade(frame),
         boundary=list(d.boundary.geometry), areas=d.areas,
@@ -319,7 +328,8 @@ def _density_sheet(d: Drawing):
               transform.f + transform.e * rows, transform.f)  # fmt: skip
     shown = np.ma.masked_less_equal(array, 0.0)
     map_sheets.draw_cells(axes, color_ramps.colourize(shown, scale), extent, alpha=0.75, zorder=1)
-    sources = set(a.settings.density_sources)
+    present = _sources_in(d.lines, frame)
+    sources = [source for source in a.settings.density_sources if source in present]
     handles = _draw_lines(axes, d.lines[d.lines["source"].isin(sources)], frame)
     crossings = _in_frame(frame, a.intersections)
     if len(crossings):
@@ -330,7 +340,6 @@ def _density_sheet(d: Drawing):
                   mec="black", mew=0.3 * size / 1.6, ls="", zorder=3.5)  # fmt: skip
         handles.append(Line2D([], [], marker="o", ls="", ms=3, mfc="white", mec="black",
                               label=f"crossing ({len(a.intersections)})"))  # fmt: skip
-    bends = _in_frame(frame, a.bends)
     for sense, colour in BEND_COLOURS.items():
         part = bends[bends["opens_under"] == sense] if len(bends) else bends
         for geometry in part.geometry:
@@ -346,18 +355,48 @@ def _density_sheet(d: Drawing):
                   frameon=False, alignment="left")  # fmt: skip
     s = a.settings
     notes = [
-        f"Crossings counted between {', '.join(s.density_sources)}, each pair of lines once where "
-        f"they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
+        f"Crossings counted between {_listed([f'{source}s' for source in sources])}, each pair "
+        f"of lines once where they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
         f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
         "the circle's area. Near the frame's edge part of each circle lies outside the data.",
-        f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees from "
-        "its fault's length-weighted trend is a bend: turned clockwise it would open under "
-        "dextral slip, anticlockwise under sinistral. No slip sense is mapped, so each bend is a "
-        f"candidate dilational site under one sense only. Faults shorter than "
-        f"{s.bend_minimum_length_m:g} m are not measured.",
     ]
+    if len(bends):
+        notes.append(
+            f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees "
+            "from its fault's length-weighted trend is a bend: turned clockwise it would open "
+            "under dextral slip, anticlockwise under sinistral. No slip sense is mapped, so each "
+            "bend is a candidate dilational site under one sense only. Faults shorter than "
+            f"{s.bend_minimum_length_m:g} m are not measured."
+        )
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
+
+
+def _sources_in(lines, frame) -> set[str]:
+    """The line sets (``source``) with a line in ``frame``: the ones its map draws."""
+
+    shown = _in_frame(frame, lines)
+    return set(shown["source"]) if len(shown) else set()
+
+
+def _bends_in(frame, pieces):
+    """The fault pieces in ``frame`` that are bends: the analysis keeps every piece it measured,
+    a bend flagged with the slip that would open it."""
+
+    shown = _in_frame(frame, pieces)
+    return shown[shown["bend"].astype(bool)] if len(shown) else shown
+
+
+def _bends_drawn(d: Drawing) -> bool:
+    """Whether the crossing density's sheet draws a fault bend, within the licence's frame."""
+
+    return bool(len(_bends_in(d.frame(None), d.analysis.bends)))
+
+
+def _listed(words: Sequence[str]) -> str:
+    """``words`` as a list in a sentence: "a", "a and b", "a, b and c"."""
+
+    return " and ".join(words) if len(words) < 3 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 def crossing_marker_size(count: int) -> float:

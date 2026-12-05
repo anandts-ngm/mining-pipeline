@@ -8,7 +8,8 @@ package's notes sheets ahead of the sections (``package_outputs.text_sheets``); 
 what is its own in a key row under its station axis (:func:`key`); its true scale, coordinate
 system and elevation datum stand in that axis's label (:func:`axis_words`); and where the page
 draws where its line lies, that plan stands at the top right, in the band of the page's titles,
-which the titles leave free (:func:`band_rect`). The page keeps the titles and footer every
+which the titles leave free, or, where the line's ground needs more height than the band has,
+reaching down from it beside the panels' names and colour bars (:func:`band_rect`). The page keeps the titles and footer every
 map-sheet package draws (``map_sheets.titles``, ``map_sheets.footer``).
 """
 
@@ -58,8 +59,9 @@ TITLE_SIZE = 7.0
 
 
 def band_rect(width_in: float, height_in: float = BAND_IN) -> tuple[float, float, float, float]:
-    """A plan of ``width_in`` by ``height_in`` inches at the top right of the page, in the band
-    of its titles, as (left, bottom, width, height) fractions of the page."""
+    """A plan of ``width_in`` by ``height_in`` inches at the top right of the page, its top in
+    the band of its titles, as (left, bottom, width, height) fractions of the page; one taller
+    than the band reaches down beside the panels, which then leave it room."""
 
     across, high = width_in / SIZE[0], height_in / SIZE[1]
     top = 1.0 - BAND_TOP_IN / SIZE[1]

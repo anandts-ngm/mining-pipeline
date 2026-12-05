@@ -578,3 +578,194 @@ def test_a_target_worth_nothing_in_most_outcomes_says_so_rather_than_a_range_of_
     )
     assert "0.0-0.0" not in words
     assert "P10 and P90 both USD 0.0 M" in words
+
+
+def test_a_coordinate_label_that_would_run_past_the_maps_corner_is_left_off():
+    """Buduunkhad's zonation maps and Nergui Undur's deposit, geology, IP and magnetics maps set
+    their top northing, centred on its grid line 60 m below the frame, into the sheet's subtitle
+    or across the first easting at the corner (documents audit of 5 December 2026). Such a line
+    is drawn unlabelled; every label written lies along the map's own side."""
+
+    figure = _sheet()
+    frame = (320_600.0, 323_700.0, 5_089_850.0, 5_093_560.0)
+    axes = map_sheets.base_map(figure, (0.05, 0.09, 0.5, 0.8), frame, epsg=32647, labels=False)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    side = axes.get_window_extent(renderer)
+    northings = [label for label in axes.get_yticklabels() if label.get_text()]
+    eastings = [label for label in axes.get_xticklabels() if label.get_text()]
+    assert "5093500 N" not in [label.get_text() for label in northings]
+    assert {"5090000 N", "5093000 N"} <= {label.get_text() for label in northings}
+    for label in northings:
+        box = label.get_window_extent(renderer)
+        assert side.y0 - 0.5 <= box.y0 and box.y1 <= side.y1 + 0.5, label.get_text()
+    for label in eastings:
+        box = label.get_window_extent(renderer)
+        assert side.x0 - 0.5 <= box.x0 and box.x1 <= side.x1 + 0.5, label.get_text()
+    # The grid lines themselves are all drawn.
+    assert len(axes.get_yticks()) == 8
+
+
+@pytest.mark.parametrize("shape", ["band plan", "full map"])
+def test_a_scale_bar_keeps_its_numbers_inside_the_map_and_on_its_ground(shape):
+    """The line sheets' plans, 0.7 in high, set the scale bar's "0" and "500 m" across the
+    plan's bottom edge (Nergui Undur's line sheets, documents audit of 5 December 2026): the
+    bar was placed by shares of the frame and its numbers in points. Its numbers lie inside the
+    map and on its white ground however low the map."""
+
+    from matplotlib.patches import Rectangle
+
+    figure = _sheet()
+    if shape == "band plan":
+        rect = (0.6, 0.8, 3.2 / 11.69, 0.7 / 8.27)
+        frame = (679_000.0, 679_000.0 + 2_300.0, 5_456_000.0, 5_456_000.0 + 2_300.0 * 0.7 / 3.2)
+        size = 5.0
+    else:
+        rect = (0.05, 0.09, 0.5, 0.8)
+        frame = (320_600.0, 323_700.0, 5_089_850.0, 5_093_560.0)
+        size = 7.0
+    axes = figure.add_axes(rect)
+    axes.set_xlim(*frame[:2])
+    axes.set_ylim(*frame[2:])
+    axes.set_aspect("equal", adjustable="box", anchor="NW")
+    map_sheets.scale_bar(axes, frame, size=size)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    side = axes.get_window_extent(renderer)
+    ground = max(
+        (child for child in axes.patches if isinstance(child, Rectangle)),
+        key=lambda patch: patch.get_window_extent(renderer).width,
+    ).get_window_extent(renderer)
+    numbers = [text for text in axes.texts if text.get_gid() == sheet_labels.FURNITURE]
+    assert [text.get_text() for text in numbers][0] == "0" and len(numbers) == 2
+    for text in numbers:
+        box = text.get_window_extent(renderer)
+        assert side.x0 <= box.x0 and box.x1 <= side.x1 and side.y0 <= box.y0, text.get_text()
+        assert ground.x0 <= box.x0 and box.x1 <= ground.x1 and ground.y0 <= box.y0
+        assert box.y1 <= ground.y1
+
+
+def _name_boxes(axes, name: str) -> list:
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    figure = axes.figure
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    found = []
+    for text in axes.texts:
+        if text.get_text() != name:
+            continue
+        corners = Text.get_window_extent(text, renderer).get_points()
+        (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
+        found.append(box(x0, y0, x1, y1))
+    return found
+
+
+def test_an_area_of_parts_far_apart_is_named_beside_each_group_of_them():
+    """Buduunkhad's BT-5 has five parts up to 3 km apart and was named once, above the box round
+    all of them, 1-2 km from four of them (documents audit of 5 December 2026). Parts that lie
+    close on the page are named together, and each group far from the others has its name."""
+
+    from shapely.geometry import MultiPolygon, Point
+
+    figure = _sheet()
+    frame = (314_500.0, 324_000.0, 5_089_000.0, 5_098_000.0)
+    rect = (0.05, 0.09, 0.5, 0.8)
+    # Three parts touching at the north-west, two close together 2 km south-east of them.
+    north_west = [Point(315_200, 5_096_700).buffer(300), Point(315_900, 5_096_000).buffer(450),
+                  Point(316_550, 5_095_500).buffer(250)]  # fmt: skip
+    south_east = [Point(318_000, 5_094_000).buffer(500), Point(319_150, 5_094_100).buffer(450)]
+    area = MultiPolygon([*north_west, *south_east])
+    axes = map_sheets.base_map(
+        figure, rect, frame, epsg=32647, areas=[("BT-5", area)], labels=False
+    )
+    sheet_labels.name_areas(axes, [("BT-5", area)], colour=map_sheets.AREA_COLOUR)
+    names = _name_boxes(axes, "BT-5")
+    assert len(names) == 2
+    # Each group has a name beside the box round it, at most about 18 points away at this scale
+    # of some 22 m a point, where one name for all five stood 1-2 km from four of them.
+    nearest = [
+        min(min(part.distance(name) for part in group) for name in names)
+        for group in (north_west, south_east)
+    ]
+    assert max(nearest) < 400.0
+    assert _overlapping(axes) == []
+
+
+def test_two_areas_names_are_each_nearer_its_own_outline_than_the_others():
+    """Buduunkhad's BT-4 was named under its outline and BT-1 over its own, 150 m below, so the
+    two names read as a pair between two outlines (documents audit of 5 December 2026). Each
+    name stands where it is nearer its own outline than any other area's."""
+
+    from shapely.geometry import LineString, Point
+
+    figure = _sheet()
+    frame = (314_500.0, 324_000.0, 5_089_000.0, 5_098_000.0)
+    rect = (0.05, 0.09, 0.5, 0.8)
+    # BT-1's outline 280 m under BT-4's, and a line over BT-4 that keeps its name off its top.
+    areas = [
+        ("BT-4", Point(321_650, 5_094_400).buffer(320)),
+        ("BT-1", Point(321_900, 5_092_600).buffer(1_200)),
+    ]
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=areas, labels=False)
+    above = LineString([(320_000.0, 5_094_800.0), (323_500.0, 5_094_800.0)])
+    map_sheets.draw_lines(axes, above, colour="#7a0019", width=1.0)
+    sheet_labels.name_areas(axes, areas, colour=map_sheets.AREA_COLOUR)
+    # Nearer its own box by more than four points, some 100 m at this scale of 22 m a point.
+    for name, area in areas:
+        (written,) = _name_boxes(axes, name)
+        own = written.distance(area.envelope)
+        others = [other.envelope for other_name, other in areas if other_name != name]
+        assert all(written.distance(other) > own + 100.0 for other in others), name
+    assert _overlapping(axes) == []
+
+
+def test_a_peaks_number_stands_beside_its_star_and_a_lines_value_clear_of_both():
+    """Buduunkhad's proximity-index map wrote a contour's value, 0.183, over high 3's star, and
+    Nudengiin Khar's put star 2 on Nogoon Tolgoi's name (documents audit of 5 December 2026).
+    A star's number is set beside it, clear of the star, without a leader line; a star drawn to
+    be kept clear of (``sheet_labels.KEPT_CLEAR``) keeps a line's value written later off it."""
+
+    from matplotlib.text import Text
+    from shapely.geometry import LineString
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    rect = (0.05, 0.1, 0.6 * figure.get_figheight() / figure.get_figwidth(), 0.6)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, labels=False)
+    peak = (273_000.0, 5_012_000.0)
+    number = sheet_labels.Label(*peak, "3", {"fontweight": "bold"}, mark_pt=5.0)
+    sheet_labels.place(axes, [number], size=7.5, zorder=7)
+    (star,) = axes.plot(*peak, marker="*", ms=10.0, color="white", mec="black", mew=0.7,
+                        zorder=7, gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
+    # A contour whose only part runs north through the star, its middle on it, clear of the
+    # number to the star's right.
+    line = LineString([(peak[0], 5_011_000.0), (peak[0], 5_013_000.0)])
+    assert map_sheets.label_lines(axes, line, "0.183", colour="#202020", frame=frame) == 1
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    mark = star.get_window_extent(renderer)
+    (written,) = [text for text in axes.texts if text.get_text() == "3"]
+    assert written.arrow_patch is None
+    assert not Text.get_window_extent(written, renderer).overlaps(mark)
+    (value,) = [text for text in axes.texts if text.get_text() == "0.183"]
+    assert not value.get_window_extent(renderer).overlaps(mark)
+    assert _overlapping(axes) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [(1.48e-05, "0.0000148"), (1e-05, "0.00001"), (0.034, "0.034"), (2.5, "2.50"),
+     (15238, "15,238")],
+)  # fmt: skip
+def test_a_small_value_is_written_in_decimals_not_as_an_exponent(value, written):
+    assert map_sheets.format_value(value) == written
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [(6.2, "6 ha"), (0.36, "0.36 ha"), (0.044, "0.044 ha"), (1234.0, "1,234 ha")],
+)
+def test_an_area_under_a_hectare_is_not_written_as_nothing(value, written):
+    assert map_sheets.hectares(value) == written

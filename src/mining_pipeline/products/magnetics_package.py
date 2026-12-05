@@ -320,7 +320,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "a run without one) on the colour standard's palette for its quantity, over the stretch "
         "its colour bar states; the cells the run marked as interpolated beyond its stated "
         "distance from a reading are drawn blank, as on the run's own sheets." + relief,
-        "Drawn between cell centres (the owner's decision of 2 December 2026): a magnetic grid "
+        "Drawn between cell centres: a magnetic grid "
         "is an interpolated continuous surface, so every sheet draws it interpolated "
         "bilinearly between its cell centres and contours it there by marching squares, never "
         "into a blank cell: every interval of the 1, 2, 2.5, 5 series (times a power of ten) "

@@ -42,6 +42,7 @@ __all__ = [
     "format_value",
     "frame_hillshade",
     "graticule",
+    "hectares",
     "hillshade",
     "key_under",
     "label_lines",
@@ -773,13 +774,27 @@ def graticule(
 ) -> None:
     """Grid lines and coordinate labels about ``divisions`` to the longer side, at the interval
     the PDF map sheets use; the axes are titled with the easting, northing and CRS where
-    ``titled``."""
+    ``titled``. A label is centred on its line, so one within half its length of the map's
+    corner would run past the map's edge, into the sheet's subtitle above it or the other
+    axis's labels at the corner: its line is drawn unlabelled."""
+
+    from mining_pipeline.products import package_frame
 
     interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / divisions)
     eastings = np.arange(math.ceil(frame[0] / interval), math.floor(frame[1] / interval) + 1)
     northings = np.arange(math.ceil(frame[2] / interval), math.floor(frame[3] / interval) + 1)
-    axes.set_xticks(eastings * interval, [f"{value * interval:.0f} E" for value in eastings])
-    axes.set_yticks(northings * interval, [f"{value * interval:.0f} N" for value in northings])
+    across_in, up_in = _inches_per_metre(axes, frame)
+
+    def clear(values, low: float, high: float, suffix: str, per_metre: float) -> list[str]:
+        words = []
+        for value in values:
+            word, at = f"{value * interval:.0f} {suffix}", value * interval
+            half = package_frame.text_width_in(word, labelsize) / 2 / per_metre
+            words.append(word if low + half <= at <= high - half else "")
+        return words
+
+    axes.set_xticks(eastings * interval, clear(eastings, frame[0], frame[1], "E", across_in))
+    axes.set_yticks(northings * interval, clear(northings, frame[2], frame[3], "N", up_in))
     axes.tick_params(labelsize=labelsize, length=3 if titled else 2, pad=3 if titled else 1.5)
     for label in axes.get_yticklabels():
         label.set_rotation(90)
@@ -789,6 +804,20 @@ def graticule(
     if titled:
         axes.set_xlabel(f"Easting (m), EPSG:{epsg}", fontsize=labelsize + 0.5)
         axes.set_ylabel("Northing (m)", fontsize=labelsize + 0.5)
+
+
+def _inches_per_metre(axes, frame) -> tuple[float, float]:
+    """How many inches on the page a metre east and a metre north of ``frame`` take in
+    ``axes``: the axes' own box, or, where they draw the frame at one scale both ways (as every
+    map does), the smaller of the two, as the box is shrunk to the frame's shape."""
+
+    figure = axes.figure
+    box = axes.get_position(original=True)
+    width_in, height_in = box.width * figure.get_figwidth(), box.height * figure.get_figheight()
+    across, up = width_in / (frame[1] - frame[0]), height_in / (frame[3] - frame[2])
+    if axes.get_aspect() == 1.0:
+        across = up = min(across, up)
+    return across, up
 
 
 #: The size of the coordinates and the scale bar's numbers on one of several small map panels
@@ -816,20 +845,32 @@ FURNITURE_ZORDER = 9.0
 
 def scale_bar(axes, frame, *, size: float = 7.0) -> None:
     """A scale bar in the lower left corner of the map over ``frame``, its numbers at ``size``
-    points."""
+    points under it, both on a white ground. Its length is a round distance near a fifth of the
+    map's width; its place, its height and its numbers' room are set in points from the map's
+    corner, not as shares of the frame, so a plan an inch high keeps its numbers inside its
+    frame as a full-page map does (the documents audit of 5 December 2026)."""
 
     from matplotlib.patches import Rectangle
 
-    span = max(frame[1] - frame[0], frame[3] - frame[2])
-    distance = pdf_map.nice_distance(span / 5)
-    x0 = frame[0] + (frame[1] - frame[0]) * 0.04
-    y0 = frame[2] + (frame[3] - frame[2]) * 0.04
-    height = span * 0.008
+    from mining_pipeline.products import package_frame
+
+    across_in, up_in = _inches_per_metre(axes, frame)
+    east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
+    # The bar runs east-west, so its length is set by the map's width: on a map taller than
+    # wide a fifth of its height left the bar too short for its two numbers.
+    distance = pdf_map.nice_distance((frame[1] - frame[0]) / 5)
+    words = ((0.0, "0"), (distance, pdf_map.format_distance(distance)))
+    first, last = (package_frame.text_width_in(text, size) * 36.0 for _, text in words)
+    inset, pad, bar = 6.0, 2.0, max(2.0, 0.45 * size)
+    left, bottom = frame[0] + inset * east, frame[2] + inset * north
+    x0 = left + (pad + first) * east
+    numbers = bottom + pad * north
+    y0 = numbers + (1.2 * size + 1.0) * north
     axes.add_patch(
         Rectangle(
-            (x0 - span * 0.01, y0 - span * 0.022),
-            distance + span * 0.05,
-            height + span * 0.04,
+            (left, bottom),
+            x0 + distance + (last + pad) * east - left,
+            y0 + (bar + pad) * north - bottom,
             facecolor="white",
             alpha=0.8,
             edgecolor="none",
@@ -842,7 +883,7 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
             Rectangle(
                 (x0 + index * distance / 4, y0),
                 distance / 4,
-                height,
+                bar * north,
                 facecolor="black" if index % 2 == 0 else "white",
                 edgecolor="black",
                 lw=0.6,
@@ -850,8 +891,8 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
                 gid=sheet_labels.FURNITURE,
             )
         )
-    for offset, text in ((0.0, "0"), (distance, pdf_map.format_distance(distance))):
-        axes.text(x0 + offset, y0 - span * 0.004, text, fontsize=size, ha="center", va="top",
+    for offset, text in words:
+        axes.text(x0 + offset, numbers, text, fontsize=size, ha="center", va="bottom",
                   zorder=FURNITURE_ZORDER + 0.1, gid=sheet_labels.FURNITURE)  # fmt: skip
 
 
@@ -1010,7 +1051,20 @@ def format_value(value) -> str:
         return f"{float(value):,.0f}"
     if magnitude >= 1:
         return f"{float(value):.2f}"
+    if 0 < magnitude < 1e-4:
+        # Three significant figures in decimals: below 0.0001 the general format writes an
+        # exponent ("1.48e-05"), which reads as an error on a sheet.
+        decimals = 2 - math.floor(math.log10(magnitude))
+        return f"{float(value):.{decimals}f}".rstrip("0").rstrip(".")
     return f"{float(value):.3g}"
+
+
+def hectares(value: float) -> str:
+    """An area in hectares as a sheet writes it: whole hectares from one up, two significant
+    figures below, so a high of a third of a hectare is not written "0 ha"."""
+
+    value = float(value)
+    return f"{value:,.0f} ha" if round(value) >= 1 else f"{value:.2g} ha"
 
 
 #: The smallest size, in points, notes are set at to fit their column: smaller cannot be read

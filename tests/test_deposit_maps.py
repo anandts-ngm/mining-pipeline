@@ -649,6 +649,40 @@ def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monke
     assert {name: page[:2] for name, page in pages.items() if page[0] or page[1]} == {}
 
 
+def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeypatch):
+    """Buduunkhad's summary map keyed all twelve deposit models of the catalogue where three
+    colours were drawn (documents audit of 5 December 2026). The key lists the models ranked
+    first somewhere on the map, those with an area, and no other."""
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_package
+
+    keyed: dict[str, list[str]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        keyed[Path(destination).name] = [
+            text.get_text() for legend in figure.legends for text in legend.get_texts()
+        ]
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    execute(
+        _map_specification(tmp_path), tmp_path / "out",
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    summary = json.loads((tmp_path / "out" / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    labels = {row["model"]: row["label"] for row in summary["models"]}
+    areas = summary["between_centres"]["leading_area_ha"]
+    drawn = {labels[model] for model, area in areas.items() if area > 0}
+    (page,) = [name for name in keyed if name.endswith("_Summary.png")]
+    assert drawn and set(keyed[page]) == drawn
+    assert len(drawn) < len(labels)
+
+
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.run_context import RunContext

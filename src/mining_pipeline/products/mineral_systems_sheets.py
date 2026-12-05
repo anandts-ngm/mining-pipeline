@@ -14,6 +14,7 @@ quantity.
 from __future__ import annotations
 
 import json
+import textwrap
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -52,6 +53,10 @@ __all__ = ["FOLDER", "write_package"]
 FOLDER = "package"
 _MAP = (0.05, 0.09, 0.52, 0.80)
 _ZONE_ROWS = 50
+#: Characters a line of a map's key holds. A mapped line layer's name is wrapped at it, not
+#: cut: a contractor's interpretation names its source and that it is a draft not checked in
+#: the field, and a key cut to 'contractor's 1:25 000 han...' lost that caveat.
+KEY_WIDTH = 56
 
 
 @dataclass
@@ -380,7 +385,7 @@ def _summary_sheet(c: _Context):
     )
     groups = [
         f"{_group(name)}: observed over {100 * item['observed_fraction']:.1f} % of the area, "
-        f"{item['anomalous_cells'] * c.cell_ha:,.1f} ha anomalous"
+        f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}"
         for name, item in s["groups"].items()
     ]
     figure.text(0.5, 0.62, "Mineral groups", fontsize=10, fontweight="bold", va="top")
@@ -572,7 +577,7 @@ def _groups_sheet(c: _Context, groups: list[str]):
         item = c.summary["groups"][name]
         axes.set_title(
             f"{_group(name)}\nobserved {100 * item['observed_fraction']:.0f} %, "
-            f"{item['anomalous_cells'] * c.cell_ha:,.0f} ha anomalous",
+            f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}",
             fontsize=7, loc="left",
         )  # fmt: skip
     figure.legend(
@@ -917,7 +922,7 @@ def _context_handles(c: _Context, *, trends: bool = False) -> list:
             color=colour,
             lw=0.8,
             dashes=dashes or (None, None),
-            label=map_sheets.shortened(label, 60),
+            label=textwrap.fill(label, KEY_WIDTH),
         )
         for (label, _), (colour, dashes) in zip(c.structures, STRUCTURE_STYLES, strict=False)
     ]
@@ -961,3 +966,10 @@ def _group(name: str) -> str:
 
 def _hectares(square_metres) -> str:
     return f"{float(square_metres) / 10000.0:g} ha" if square_metres else "one cell"
+
+
+def anomalous_words(cells: int, cell_ha: float) -> str:
+    """How much of a group's map is anomalous: "none" where no cell is, so that neither no cell
+    nor a few cells under half a hectare are written "0 ha"."""
+
+    return f"{map_sheets.hectares(cells * cell_ha)} anomalous" if cells else "none anomalous"

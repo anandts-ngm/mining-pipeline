@@ -345,18 +345,24 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
-    # The area's own document opens with its plan, then the notes to the line pages, then its
-    # lines' sheets, one line a page, and closes with the package's Methods and Sources.
+    # The area's own document opens with its plan, then its own notes to the line pages, drawn
+    # for it alone and of its line alone (Altan Jim's held all the licence's lines, documents
+    # audit of 5 December 2026), then its lines' sheets, one line a page, and closes with the
+    # package's Methods and Sources.
+    document = facts["area_pdfs"]["Area A"]
     area = [
-        page.extract_text().replace(" ", "")
-        for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
+        page.extract_text().replace(" ", "") for page in PdfReader(out / "package" / document).pages
     ]
-    assert [next(name for name in pages if name in text) for text in area] == [
+    assert [next(name for name in [*pages, document] if name in text) for text in area] == [
         pages[5],
-        pages[2],
+        document,
         pages[3],
         *pages[6:],
     ]
+    package_notes = PdfReader(out / "package" / facts["pdf"]).pages[2].extract_text()
+    assert "L2" in package_notes.replace(" ", "")
+    assert "NotestothelinepagesofAreaA" in area[1]
+    assert "L1" in area[1] and "L2" not in area[1]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
     assert line["dc_fit"]["normalised_rms"] == 1.01

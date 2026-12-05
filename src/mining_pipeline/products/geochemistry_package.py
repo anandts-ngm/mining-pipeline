@@ -1103,6 +1103,32 @@ def _panel_rects() -> list[tuple[float, float, float, float]]:
     ]
 
 
+#: What an element's panel says where the run screens against no fence, by a phrase of the run's
+#: reason (its fence table gives the reason in full).
+NO_FENCE_WORDS = (
+    ("at or above the observed maximum", "fence above every result"),
+    ("below detection", "no fence: quartiles below detection"),
+)
+
+
+def _fence_words(population: Population, element: str) -> str:
+    """An element's fence as its panel's heading gives it: its value, "fence by method" where
+    each method has its own (each result is then screened against its method's), or, where the
+    run screens against none, why in a few words (:data:`NO_FENCE_WORDS`), else "no fence"."""
+
+    fence = population.fence(element)
+    if fence is not None:
+        return f"fence {map_sheets.format_value(fence)}"
+    rows = population.fences[population.fences.element == element]
+    if rows.threshold_ppm.notna().any():
+        return "fence by method"
+    reasons = rows.reason.dropna().astype(str).tolist() if "reason" in rows else []
+    for phrase, words in NO_FENCE_WORDS:
+        if any(phrase in reason for reason in reasons):
+            return words
+    return "no fence"
+
+
 def _element_sheet(c: _Context, population: Population, elements: Sequence[str]):
     figure = map_sheets.new_sheet()
     map_sheets.titles(
@@ -1118,7 +1144,7 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
         axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
                   mew=0.5, zorder=5)  # fmt: skip
         fence = population.fence(element)
-        heading = f"{element} (ppm)  fence {map_sheets.format_value(fence)}"
+        heading = f"{element} (ppm)  {_fence_words(population, element)}"
         scale = element_scale(population, element)
         if scale is not None:
             order = detected.sort_values("value_ppm")

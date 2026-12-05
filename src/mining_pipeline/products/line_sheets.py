@@ -67,7 +67,7 @@ from mining_pipeline.products.ip_section_display import (
     volume_doi,
 )
 
-__all__ = ["FOLDER", "KIND", "LineSheet", "write_package"]
+__all__ = ["FOLDER", "KIND", "LineSheet", "body_name", "model_words", "write_package"]
 
 FOLDER = "package"
 #: The kind the package's index names, which the licence project files under Targeting.
@@ -231,7 +231,8 @@ def write_package(
     for sheet in sheets:
         c.drawings[sheet.line.line_id] = _placed(c, c.drawings[sheet.line.line_id])
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Line_Sheets"
-    # The notes stand ahead of the sheets in the package's document and in each area's.
+    # The notes stand ahead of the sheets in the package's document, and an area's own notes,
+    # of its lines alone, ahead of its sheets in the area's.
     notes_sheets = package_outputs.text_sheets(
         project, "Notes to the line sheets", "Notes", _notes(c, sheets)
     )
@@ -265,9 +266,15 @@ def write_package(
     for area in dict.fromkeys(sheet.area for sheet in sheets if sheet.area):
         own = [m for m, s in zip(makers, sheets, strict=True) if s.area == area]
         path = folder / f"{stem}_{sheet_package.safe_name(area, 'area')}.pdf"
+        notes = package_outputs.text_sheets(
+            project, f"Notes to the line sheets of {area}",
+            f"{sheet_package.safe_name(area, 'area')}_Notes",
+            _notes(c, [sheet for sheet in sheets if sheet.area == area]),
+        )  # fmt: skip
+        # An area's notes are drawn for its document alone, so their footer names it, not a PNG.
         sheet_package.write_document(
-            [*notes_sheets, *own, *closing], path, title=f"{project}: line sheets, {area}",
-            footer=lambda item: footer(files[item.name]),
+            [*notes, *own, *closing], path, title=f"{project}: line sheets, {area}",
+            footer=lambda item, name=path.name: footer(files.get(item.name, name)),
         )  # fmt: skip
         area_pdfs[area] = path.name
     pages = {
@@ -463,8 +470,13 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     assert c.layout is not None
     s = d.section
     start = float(s.x[0]) - DISPLAY_STEP_M / 2
+    left, bottom, across, up = c.layout.sections[0]
+    need = line_sheet_panels.plan_room_in(
+        _plan_path(d), d.sheet.corridor, line_sheet_panels.plan_least_in(c.epsg)
+    )
+    slot = (left, bottom, across - need / c.layout.size[0], up)
     ((rect, (_, end, low, high)),) = line_views(
-        [(start, start + s.x_span, *d.window)], [c.layout.sections[0]], c.layout.size
+        [(start, start + s.x_span, *d.window)], [slot], c.layout.size
     )
     if low < d.window[0] - DISPLAY_STEP_M / 2:
         d = drawing(d.sheet, c.depth_m, reach=low)
@@ -525,17 +537,33 @@ def _line_sheet(c: _Context, d: _Drawing):
     return figure
 
 
-def _plan(c: _Context, d: _Drawing, figure) -> None:
-    """The plan of the line's ground at the top right of the sheet, in the band of its titles
-    (``line_sheet_panels.plan_rect``)."""
+def _plan_path(d: _Drawing):
+    """The stretch of the line its sheet draws, as a LineString."""
 
     from mining_pipeline.core.drilling.package_models import StationLine
     from mining_pipeline.core.interpretation.line_profiles import stretch
 
+    s = d.section
+    return stretch(StationLine(d.sheet.line.stations), float(s.x[0]), float(s.x[-1]))
+
+
+def _plan(c: _Context, d: _Drawing, figure) -> None:
+    """The plan of the line's ground at the top right of the sheet, in the band of its titles
+    or reaching down from it beside the panels' names and colour bars
+    (``line_sheet_panels.plan_size``)."""
+
+    assert c.layout is not None
     sheet, s = d.sheet, d.section
-    path = stretch(StationLine(sheet.line.stations), float(s.x[0]), float(s.x[-1]))
-    rect = line_sheet_panels.plan_rect(path, sheet.corridor)
+    path = _plan_path(d)
     width_in, height_in = map_sheets.SHEET_SIZE_IN
+    least = line_sheet_panels.plan_least_in(c.epsg)
+    # At least the room _placed kept for the plan: measured back from the panels' width as a
+    # share of the page it comes out a hair short of it, which put the plan of every line whose
+    # panels fill their width in the band of the titles again.
+    kept = least if line_sheet_panels.plan_room_in(path, sheet.corridor, least) else 0.0
+    measured = (c.layout.sections[0][2] - d.width) * width_in - line_sheet_panels.PLAN_GAP_IN
+    size = line_sheet_panels.plan_size(path, sheet.corridor, max(measured, kept), least)
+    rect = line_sheet_panels.plan_rect(size)
     frame = line_sheet_panels.plan_frame(
         path, sheet.corridor, rect[2] * width_in / (rect[3] * height_in)
     )
@@ -609,14 +637,15 @@ def _key(d: _Drawing) -> tuple[list, list[str]]:
         words.append(
             "Bodies: "
             + ", ".join(
-                f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
+                f"{number} {body_name(sheet, body)} "
                 f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m below ground)"
                 for number, body in sorted(bodies.items())
             )
         )
     if models:
         words.append(
-            "magnetic models: " + ", ".join(f"{letter} {label}" for letter, label in models)
+            "magnetic models: "
+            + ", ".join(f"{letter} {model_words(label)}" for letter, label in models)
         )
     return handles, ["; ".join(words)] if words else []
 
@@ -725,7 +754,9 @@ def _line_notes(c: _Context, d: _Drawing) -> list[str]:
         alone = line.line_id in volume.resistivity_only
         own = any(_run_of(body) == volume.run_id for body in d.bodies)
         notes.append(
-            f"Joint 3-D model, run {volume.key} of {', '.join(volume.lines)}: DC "
+            f"Joint 3-D model of {', '.join(volume.lines)}, run {volume.run_id}"
+            + (f", chargeability fit {volume.fit} of {volume.fits}" if volume.fits > 1 else "")
+            + ": DC "
             f"{fit_words(volume.metadata.get('dc', {}))}, IP "
             f"{fit_words(volume.metadata.get('ip', {}))}"
             + (
@@ -741,11 +772,14 @@ def _line_notes(c: _Context, d: _Drawing) -> list[str]:
         letters = {label: letter for letter, label in _models_drawn(d)}
         used = ", ".join(
             (f"{letters[label]} " if label in letters else "")
-            + f"{label} (decision use {_use(getattr(support.get(label), 'decision_use', None))})"
+            + model_words(
+                label,
+                f"decision use {_use(getattr(support.get(label), 'decision_use', None))}",
+            )
             for label in d.magnetic_used
         )
         notes.append(
-            f"Magnetic model{'s' if len(d.magnetic_used) > 1 else ''}, {used}: "
+            f"Magnetic section, {used}: "
             f"{_scale_words(panels['magnetic'].scale)} over its resolved cells"
             + ("; each pixel the finest model's, outlined and lettered." if letters else ".")
         )
@@ -769,8 +803,10 @@ def _soil_note(c: _Context, sheet: LineSheet) -> str:
         counts = "none"
     else:
         samples = sheet.soils.drop_duplicates(["population", "sample_id"])
+        names = dict(sheet.populations)
         counts = ", ".join(
-            f"{key} {count}" for key, count in samples.population.value_counts(sort=False).items()
+            f"{names.get(key, key)} {count}"
+            for key, count in samples.population.value_counts(sort=False).items()
         )
     return (
         f"Soil samples within {half:g} m: {counts}. Elements "
@@ -798,7 +834,7 @@ def _context_notes(c: _Context, d: _Drawing) -> list[str]:
         notes.append(
             f"Bodies of {', '.join(runs)} crossed (m below ground; leading deposit models in run "
             f"{hypotheses}, rank and Bayes factor against barren ground): "
-            + "; ".join(_body_key(number, body) for number, body in sorted(seen.items()))
+            + "; ".join(_body_key(sheet, number, body) for number, body in sorted(seen.items()))
             + "."
         )
     elif hypotheses:
@@ -1153,9 +1189,10 @@ def _tables(c: _Context, sheets) -> list[package_outputs.Table]:
     ]
 
 
-def _body_key(number: int, body: dict[str, Any]) -> str:
-    """One body in the notes: its number and id, its depths, and its leading two deposit models
-    by rank and Bayes factor against barren ground, saying where barren ground ranks first."""
+def _body_key(sheet: LineSheet, number: int, body: dict[str, Any]) -> str:
+    """One body in the notes: its number and name (:func:`body_name`), its depths, and its
+    leading two deposit models by rank and Bayes factor against barren ground, saying where
+    barren ground ranks first."""
 
     models = [
         f"{body[f'{prefix}_rank']}. {_short(str(body[f'{prefix}_label']))} BF "
@@ -1166,9 +1203,56 @@ def _body_key(number: int, body: dict[str, Any]) -> str:
     if body.get("barren_first"):
         models.insert(0, "1. barren ground")
     return (
-        f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
+        f"{number} {body_name(sheet, body)} "
         f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {', '.join(models)}"
     )
+
+
+#: The words of a magnetic model's tag (``core.interpretation.target_table``).
+MODEL_QUANTITIES = {"SCALAR": "susceptibility", "MVI": "magnetisation (MVI)"}
+
+
+def _scope_words(scope: str) -> str:
+    """An inverted magnetic scope in words: a walked scope (``GROUND_Tsagaan_Del``) is "Tsagaan
+    Del ground survey", a flown one (``MAG_B02``) "flown block B02"."""
+
+    stem = scope.removeprefix("block_")
+    if stem.startswith("GROUND_"):
+        return f"{stem.removeprefix('GROUND_').replace('_', ' ')} ground survey"
+    return f"flown block {stem.removeprefix('MAG_').replace('_', ' ')}"
+
+
+def model_words(label: str, *also: str) -> str:
+    """A 3-D magnetic model's label (``<run> <scope> <tag>``, as the workflow names it) in
+    words: its scope's and its quantity's, with its run and ``also`` in brackets."""
+
+    parts = label.rsplit(" ", 2)
+    if len(parts) != 3:
+        return label
+    run, scope, tag = parts
+    said = "; ".join([f"run {run}", *also])
+    return f"{_scope_words(scope)} {MODEL_QUANTITIES.get(tag, tag)} model ({said})"
+
+
+def body_name(sheet: LineSheet, body: dict[str, Any]) -> str:
+    """How the sheets name a body: a magnetic body by its number in its model and the model's
+    scope in words ("magnetic body 06 of the Tsagaan Del ground survey"), not by the id its
+    inventory gives it, which joins the two in one code; a body of an IP model by its id
+    (``IP3D2-08``), the name the drill packages give it. The facts and tables keep the ids."""
+
+    from mining_pipeline.core.interpretation.target_table import block_prefix
+
+    run, ident = _run_of(body), str(body["target"]).rsplit(" ", 1)[-1]
+    if body.get("method") != "magnetic":
+        return ident
+    for model in sheet.magnetic_models:
+        parts = model.label.rsplit(" ", 2)
+        if len(parts) != 3 or parts[0] != run:
+            continue
+        prefix = f"{block_prefix(parts[1])}-{parts[2]}-"
+        if ident.startswith(prefix):
+            return f"magnetic body {ident.removeprefix(prefix)} of the {_scope_words(parts[1])}"
+    return ident
 
 
 def _run_of(body: dict[str, Any]) -> str:

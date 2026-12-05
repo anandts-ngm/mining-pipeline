@@ -8,8 +8,10 @@ compact row per element, the magnetic field along the line as a profile, and the
 each at true scale (the same scale along the line and in elevation, so a body's shape and dip
 read as they are in the ground) over one elevation window. Right of each panel stand its name
 and colour bar; under the panels, the station axis with the sheet's true scale, coordinate
-system and datum, and a key row of what is the sheet's own; at the top right, in the band of the
-titles, a plan of the line's ground. Every colour is the shared colour standard's
+system and datum, and a key row of what is the sheet's own; at the top right, a plan of the
+line's ground, in the band of the titles where the line runs east-west and else reaching down
+from it at the page's right edge, beside the panels' names and colour bars
+(:func:`plan_size`). Every colour is the shared colour standard's
 (``products.color_ramps``); a section is drawn in full colour with its model's depth of
 investigation as a line, as the IP sections draw it. Where more than one 3-D magnetic model
 gives the magnetic section, each pixel is the finest model's there, never a blend, and a thin
@@ -32,6 +34,7 @@ from mining_pipeline.products import (
     geology_map,
     map_sheets,
     section_frame,
+    sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products.geology_sheets import LINE_STYLES
@@ -50,6 +53,7 @@ __all__ = [
     "MODEL_LETTERS",
     "Layout",
     "POPULATION_MARKERS",
+    "PlanSize",
     "RATIO_LIMITS",
     "bearing_words",
     "chainage_axis",
@@ -63,7 +67,11 @@ __all__ = [
     "layout",
     "model_handle",
     "plan_frame",
+    "plan_least_in",
     "plan_rect",
+    "plan_room_in",
+    "plan_size",
+    "plan_title",
     "population_handles",
     "ratio_scale",
 ]
@@ -89,6 +97,15 @@ SOILS_MIN_IN = 0.50
 #: The widest and the tallest the plan of the line's ground is drawn in the titles' band, which
 #: it leaves above the end labels of the top panel.
 PLAN_IN, PLAN_HIGH_IN = 3.2, 0.70
+#: The tallest the plan is drawn where it stands at the page's right edge beside the panels'
+#: names and colour bars, reaching down from the titles' band (:func:`plan_size`): about as
+#: tall as the square plan beside the notes was until 4 December 2026, which read a line, its
+#: chainage, its bodies and the geology at about 1:20,000.
+PLAN_TALL_IN = 3.0
+#: The narrowest such a plan is drawn, so its title stands over it rather than off the page,
+#: and the room kept between it and the panels' names and colour bars.
+PLAN_LEAST_IN, PLAN_GAP_IN = 1.5, 0.15
+PLAN_TITLE_SIZE = 5.6
 #: The outline that marks where each of several magnetic models is drawn (:func:`_draw_models`):
 #: a light line edged in dark grey, which reads over every colour of the section, and the
 #: letters that name the models.
@@ -470,8 +487,8 @@ def draw_soils(
 
 def population_handles(populations, drawn) -> list:
     """The key row's entries for the soil populations of ``drawn`` (their keys): each one's
-    marker as :func:`draw_soils` draws it, by its place among the ``populations`` the
-    specification declares, in that order."""
+    marker as :func:`draw_soils` draws it, by its place among the ``populations`` (key, name)
+    the specification declares, in that order, named by its name."""
 
     from matplotlib.lines import Line2D
 
@@ -479,7 +496,7 @@ def population_handles(populations, drawn) -> list:
         return Line2D(
             [], [], ls="none", marker=POPULATION_MARKERS[index % len(POPULATION_MARKERS)][0],
             markersize=3.5, markerfacecolor="#bdbdbd", markeredgecolor="#555555",
-            markeredgewidth=0.4, label=f"soil, {label}",
+            markeredgewidth=0.4, label=label,
         )  # fmt: skip
 
     return [handle(index, label) for index, (key, label) in enumerate(populations) if key in drawn]
@@ -581,11 +598,31 @@ def draw_plan(figure, rect, *, frame, epsg, stretch, corridor, others, areas, la
         if frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
             axes.text(point.x, point.y, str(body["number"]), fontsize=5, ha="center",
                       va="center", zorder=8, fontweight="bold", path_effects=HALO)  # fmt: skip
-    for (x, y), text in ends:
-        axes.text(x, y, text, fontsize=5.2, ha="center", va="center", zorder=8,
-                  path_effects=HALO)  # fmt: skip
     map_sheets.scale_bar(axes, frame, size=5.0)
-    axes.set_title(f"Plan (EPSG:{epsg}, grid north up)", fontsize=5.6, loc="left", pad=2)
+    # Each end's chainage is set beside the end, tried first beyond it, clear of the scale bar
+    # and the bodies' numbers: centred on the end, TD-IP-03's start lay under the scale bar.
+    sheet_labels.place(
+        axes,
+        [
+            sheet_labels.Label(x, y, text, mark_pt=0.0, toward=(x - other[0], y - other[1]))
+            for ((x, y), text), (other, _) in zip(ends, reversed(ends), strict=True)
+        ],
+        size=5.2,
+        zorder=8,
+    )
+    axes.set_title(plan_title(epsg), fontsize=PLAN_TITLE_SIZE, loc="left", pad=2)
+
+
+def plan_title(epsg: int) -> str:
+    return f"Plan (EPSG:{epsg}, grid north up)"
+
+
+def plan_least_in(epsg: int) -> float:
+    """The narrowest the plan is drawn: ``PLAN_LEAST_IN``, or its title's width where wider."""
+
+    from mining_pipeline.products import package_frame
+
+    return max(PLAN_LEAST_IN, package_frame.text_width_in(plan_title(epsg), PLAN_TITLE_SIZE))
 
 
 def plan_frame(stretch, corridor, aspect: float | None = None, *, margin: float = 0.06):
@@ -597,15 +634,56 @@ def plan_frame(stretch, corridor, aspect: float | None = None, *, margin: float 
     return frame if aspect is None else sheet_package.to_aspect(frame, aspect)
 
 
-def plan_rect(stretch, corridor) -> tuple[float, float, float, float]:
-    """Where the plan of the line's ground stands: at the top right of the page in the band of
-    its titles (``section_frame.band_rect``), ``PLAN_HIGH_IN`` high and as wide as the
-    corridor's shape asks, up to ``PLAN_IN``, so a line running east-west takes the band's
-    length and one running north-south a square."""
+@dataclass(frozen=True)
+class PlanSize:
+    """How large the plan of a line's ground is drawn, in inches, and whether it stands beside
+    the panels (``beside``) rather than in the band of the titles alone."""
+
+    width: float
+    height: float
+    beside: bool
+
+
+def plan_size(stretch, corridor, room_in: float, least_in: float = PLAN_LEAST_IN) -> PlanSize:
+    """The plan of the line's ground at the top right of the page, at the larger of two
+    scales: in the band of the titles, ``PLAN_HIGH_IN`` high and up to ``PLAN_IN`` wide, which
+    suits a line running east-west; or reaching down from the band at the page's right edge,
+    in the ``room_in`` inches the panels' names and colour bars leave beside it, up to
+    ``PLAN_TALL_IN`` high, which suits any other. Either is at least ``least_in`` wide, so the
+    plan's title stands over it. A north-south line's plan in the band alone would be a square
+    the band's height, at 1:60,000 for a line of 1.6 km, too small to read its chainage, its
+    bodies or the geology (the documents audit of 5 December 2026)."""
 
     west, east, south, north = plan_frame(stretch, corridor)
-    wide = (east - west) / max(north - south, 1e-9)
-    return section_frame.band_rect(min(PLAN_IN, PLAN_HIGH_IN * max(wide, 1.0)), PLAN_HIGH_IN)
+    wide, high = east - west, max(north - south, 1e-9)
+    band = PlanSize(min(PLAN_IN, max(least_in, PLAN_HIGH_IN * wide / high)), PLAN_HIGH_IN, False)
+    across = min(PLAN_IN, room_in)
+    if across < least_in:
+        return band
+    width = min(across, max(least_in, PLAN_TALL_IN * wide / high))
+    beside = PlanSize(width, min(PLAN_TALL_IN, width * high / wide), True)
+
+    def scale(size: PlanSize) -> float:
+        return min(size.width / wide, size.height / high)
+
+    return beside if scale(beside) > scale(band) else band
+
+
+def plan_room_in(stretch, corridor, least_in: float = PLAN_LEAST_IN) -> float:
+    """The room a line's plan needs kept free at the page's right edge beside its panels' names
+    and colour bars: none where the band of the titles draws it at least as large as a plan
+    ``least_in`` wide beside them would, else that width and the gap before it. A sheet's
+    panels narrow to leave it, so every line's plan reads, whatever its direction."""
+
+    size = plan_size(stretch, corridor, least_in, least_in)
+    return least_in + PLAN_GAP_IN if size.beside else 0.0
+
+
+def plan_rect(size: PlanSize) -> tuple[float, float, float, float]:
+    """Where the plan stands: at the top right of the page, its top in the band of the titles
+    (``section_frame.band_rect``)."""
+
+    return section_frame.band_rect(size.width, size.height)
 
 
 def chainage_axis(axes, words: str) -> None:

@@ -199,7 +199,9 @@ def _soils(assay_runs, pxrf_runs, soils: Soils | None, compiled):
     judged = judged_samples(
         [(p.key, p.values, p.fences) for p in chosen], compiled.kind_cuts("geochemistry")
     )
-    return judged, tuple((p.key, p.key) for p in chosen)
+    # The sheets name each population as the geochemistry package does, by its name, never by
+    # its key (``assay/soil_2025``); the facts keep the keys.
+    return judged, tuple((p.key, p.name) for p in chosen)
 
 
 def _ranked(hypotheses, kind: str, target: str | None, barren: str | None) -> pd.DataFrame:
