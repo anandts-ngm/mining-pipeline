@@ -339,7 +339,7 @@ def _density_sheet(d: Drawing):
         axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=size, mfc="white",
                   mec="black", mew=0.3 * size / 1.6, ls="", zorder=3.5)  # fmt: skip
         handles.append(Line2D([], [], marker="o", ls="", ms=3, mfc="white", mec="black",
-                              label=f"crossing ({len(a.intersections)})"))  # fmt: skip
+                              label=f"crossing ({len(a.intersections):,})"))  # fmt: skip
     for sense, colour in BEND_COLOURS.items():
         part = bends[bends["opens_under"] == sense] if len(bends) else bends
         for geometry in part.geometry:
@@ -586,9 +586,9 @@ def _roses(d: Drawing, area: str, sets: Sequence[str]):
         axes.tick_params(labelsize=5.5)
         s = summary[name]
         amount = (
-            f"{s['length_km']:.1f} km"
+            f"{s['length_km']:,.1f} km"
             if s["kind"] == "lines"
-            else f"{s['count']} plane{'' if s['count'] == 1 else 's'}"
+            else f"{s['count']:,} plane{'' if s['count'] == 1 else 's'}"
         )
         axes.set_title(f"{name} ({amount})\nmean strike {s['axial_mean_strike_deg']:03.0f}, "
                        f"R {s['mean_resultant_length']:.2f}", fontsize=6.4, pad=8)  # fmt: skip
@@ -617,15 +617,18 @@ def _summary(d: Drawing):
     rows = [("Source", "Kind", "Files", "Rows", "Kept", "Set aside", "Not declared")]
     for s in d.sources:
         undeclared = sum(s.get("undeclared_type_values", {}).values())
-        rows.append((s["title"], s["kind"], str(s["files"]), str(s["rows"]), str(s["kept"]),
-                     str(s.get("set_aside", "-")), str(undeclared)))  # fmt: skip
+        set_aside = s.get("set_aside")
+        rows.append((s["title"], s["kind"], f"{s['files']:,}", f"{s['rows']:,}",
+                     f"{s['kept']:,}", "-" if set_aside is None else f"{set_aside:,}",
+                     f"{undeclared:,}"))  # fmt: skip
     y = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
-                         0.07, 0.08), size=6.8)  # fmt: skip
+                         0.07, 0.08), size=6.8, wrap=True)  # fmt: skip
     licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
     rows = [("Type (licence)", "Planes", "Mean dip dir/dip", "Pole trend/plunge", "k", "a95",
              "Woodcock K")]  # fmt: skip
     rows += [
-        (r["type"], str(r["count"]), f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
+        (r["type"], f"{r['count']:,}",
+         f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
          f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
          _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
         for r in licence
@@ -635,7 +638,7 @@ def _summary(d: Drawing):
     folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
     rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
     rows += [
-        (r["fabric"], str(r["count"]),
+        (r["fabric"], f"{r['count']:,}",
          f"{r['plunge_deg']:.0f}/{r['trend_deg']:03.0f}" if _finite(r.get("trend_deg")) else "-",
          _number(r.get("cone_deg")), r["status"])
         for r in folds
@@ -645,7 +648,8 @@ def _summary(d: Drawing):
     roses = [r for r in a.rose_summary.to_dict("records") if r["area"] == LICENCE]
     rows = [("Rose (licence)", "Planes or km", "Mean strike", "R", "Strongest bins")]
     rows += [
-        (r["set"], str(r["count"]) if r["kind"] == "measurements" else f"{r['length_km']:.1f} km",
+        (r["set"],
+         f"{r['count']:,}" if r["kind"] == "measurements" else f"{r['length_km']:,.1f} km",
          f"{r['axial_mean_strike_deg']:03.0f}", f"{r['mean_resultant_length']:.2f}",
          r["strongest_bins"])
         for r in roses
@@ -656,7 +660,7 @@ def _summary(d: Drawing):
     if len(d.set_aside):
         counts = d.set_aside["check"].value_counts()
         notes.append(
-            f"{len(d.set_aside)} rows set aside: "
+            f"{len(d.set_aside):,} rows set aside: "
             + "; ".join(f"{reason} ({count})" for reason, count in counts.items())
             + " (tables/set_aside.csv lists each with its values)."
         )

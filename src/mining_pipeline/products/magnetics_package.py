@@ -538,9 +538,10 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
         frame=view,
         relief=c.shade(view),
         legend=[_area_handle(detail.name), *_pick_handles(picks)],
+        marks=lambda axes: _mark_picks(axes, picks),
     )
     _draw_areas(axes, [detail], labels=False)
-    _draw_picks(axes, picks)
+    _name_picks(axes, picks)
     geology_map.draw_sheet_maps(axes, c.geology, view, area=detail.name, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
@@ -1173,19 +1174,35 @@ def _pick_rows(c: _Context) -> list[tuple[str, ...]]:
 
 
 def _draw_picks(axes, picks) -> None:
-    if not len(picks):
-        return
-    (x0, x1), (y0, y1) = axes.get_xlim(), axes.get_ylim()
-    named = []
+    """The anomaly picks on a map: each marked (:func:`_mark_picks`), then named beside its mark
+    clear of the words and marks already there."""
+
+    _mark_picks(axes, picks)
+    _name_picks(axes, picks)
+
+
+def _mark_picks(axes, picks) -> None:
+    """Each pick's triangle, over the map's furniture so that a scale bar never hides one (it
+    hid Zuun's AN-014), and each drawn as its own mark that the words written later keep clear
+    of (``sheet_labels.KEPT_CLEAR``): a contour's value and a pick's name."""
+
     for row in picks.to_dict("records"):
         point = row["geometry"]
         marker = "v" if str(row.get("polarity", "")) == "negative" else "^"
         axes.plot(
             point.x, point.y, marker=marker, markersize=6, markerfacecolor="white",
-            markeredgecolor="black", markeredgewidth=0.8, linestyle="none", zorder=6,
+            markeredgecolor="black", markeredgewidth=0.8, linestyle="none",
+            zorder=map_sheets.FURNITURE_ZORDER + 0.5, gid=sheet_labels.KEPT_CLEAR,
         )  # fmt: skip
-        if x0 <= point.x <= x1 and y0 <= point.y <= y1:
-            named.append((str(row.get("anomaly_id", "")), point.x, point.y))
+
+
+def _name_picks(axes, picks) -> None:
+    (x0, x1), (y0, y1) = axes.get_xlim(), axes.get_ylim()
+    named = [
+        (str(row.get("anomaly_id", "")), row["geometry"].x, row["geometry"].y)
+        for row in picks.to_dict("records")
+        if x0 <= row["geometry"].x <= x1 and y0 <= row["geometry"].y <= y1
+    ]
     if named:
         names, xs, ys = zip(*named, strict=True)
         sheet_labels.place_labels(axes, names, xs, ys, size=5.8, marker_pt=3.5)

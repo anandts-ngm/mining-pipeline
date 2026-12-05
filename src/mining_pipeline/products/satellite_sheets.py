@@ -85,6 +85,10 @@ MASK_CLASSES = {
 }
 #: The separate masks a Sentinel-2 run may keep, and the class each marks where it holds 1.
 MASK_PRODUCTS = {"CloudShadowMask": CLOUD, "WaterMask": WATER, "VegetationMask": VEGETATION}
+#: The colour a provider class that names no mineral is listed in (``provider_classes``); it is
+#: drawn clear, so its key is an empty box in the edge colour.
+FEATURELESS_COLOUR = "#ffffff"
+FEATURELESS_EDGE = "#8c8c8c"
 
 
 @dataclass(frozen=True)
@@ -207,6 +211,35 @@ class Drawing:
             return None
         return float((np.nan_to_num(values[0], nan=0.0) > 0)[inside].mean())
 
+    def depth_of(self, product: Product) -> Product | None:
+        """The band depth the run holds beside a group's mineral identification, of the same
+        scene and group (``EMIT_group_1_band_depth`` beside ``EMIT_group_1_mineral_id``)."""
+
+        name = product.name.replace("_mineral_id", "_band_depth")
+        if name == product.name:
+            return None
+        return next((p for p in self.run.scene(product.scene).products if p.name == name), None)
+
+    def featureless_codes(self, product: Product) -> set[int]:
+        """The class codes of a mineral identification whose every cell inside the licence has a
+        band depth of zero beside it: where the provider fitted no feature of the group, so the
+        code names no mineral (EMIT writes 0 there)."""
+
+        depth = self.depth_of(product)
+        if depth is None:
+            return set()
+        codes, extent = self.read(product)
+        depths, depth_extent = self.read(depth)
+        if depths.shape[1:] != codes.shape[1:] or not np.allclose(depth_extent, extent):
+            return set()
+        inside = self.inside(extent, codes.shape[1:]) & np.isfinite(codes[0])
+        found = np.nan_to_num(depths[0], nan=0.0) > 0
+        return {
+            int(code)
+            for code in np.unique(codes[0][inside])
+            if not found[inside & (codes[0] == code)].any()
+        }
+
     def class_shares(self, product: Product) -> dict[int, float]:
         """Each class code of a class raster drawn inside the licence, with its share of the
         licence's cells."""
@@ -328,7 +361,10 @@ def _analytical(run: SatelliteRun, frame) -> list[Page]:
                     name=product.name
                     if len(_scenes_of(run, product.name)) == 1
                     else f"{product.name}_{scene.id}",
-                    title=f"{product.name}, {scene.source}{_when(scene)}: provider mineral classes",
+                    title=(
+                        f"{_spaced(product.name)}, {scene.source}{_when(scene)}: "
+                        "provider mineral classes"
+                    ),
                     kind="classes",
                     products=(product, *companion),
                 )
@@ -419,7 +455,9 @@ def drawn(pages: Sequence[Page]) -> dict[tuple[str, str], str]:
 
 def prepare(d: Drawing, pages: Sequence[Page]) -> None:
     """Each drawn product's stretch: one over every panel of a scalar sheet, so the dates of a
-    product compare; one per panel for emissivity bands and for a group's depth."""
+    product compare; one per panel for emissivity bands and for a group's depth. A group's
+    depth is stretched over the cells where its feature was found, above zero: stretched over
+    the licence, the 99.4 % of Nergui Undur's group 1 where EMIT found none made it 0 to 1e-06."""
 
     for page in pages:
         if page.kind == "scalar":
@@ -433,8 +471,12 @@ def prepare(d: Drawing, pages: Sequence[Page]) -> None:
             for product in page.products:
                 if product.quantity == "mineral_identification":
                     continue
+                values = d.values_inside(product)
+                found = values[np.nan_to_num(values, nan=0.0) > 0]
+                if page.kind == "classes" and found.size:
+                    values = found
                 style = color_ramps.quantity_style(product.quantity, unit=product.unit)
-                d.scales[product.key] = color_ramps.resolve_scale(style, d.values_inside(product))
+                d.scales[product.key] = color_ramps.resolve_scale(style, values)
 
 
 def class_colours(count: int) -> tuple[str, ...]:
@@ -461,16 +503,28 @@ def provider_classes(d: Drawing, product: Product) -> dict[int, tuple[str, float
     licence, each named by the provider library record its contract's legend gives the code and
     coloured by :func:`class_colours` in that order, so the classes that cover most ground take
     the most distinct colours. The run's own class colours follow the codes' numbers and give
-    neighbouring large classes near-identical hues."""
+    neighbouring large classes near-identical hues.
+
+    A code whose cells all have a band depth of zero beside them (:meth:`Drawing.
+    featureless_codes`) names no mineral but the provider finding none: it is drawn clear, at
+    opacity 0, over the ground, and named so. Coloured, Nergui Undur's group 1 painted the
+    98.8 % of the licence where EMIT found no iron feature as its largest class."""
 
     shares = d.class_shares(product)
+    featureless = d.featureless_codes(product)
     codes = {int(code) for code, _label, _colour in product.style.get("categories") or []}
-    order = sorted(codes | set(shares), key=lambda code: (-shares.get(code, 0.0), code))
+    order = sorted(
+        codes | set(shares),
+        key=lambda code: (code in featureless, -shares.get(code, 0.0), code),
+    )
+    named = [code for code in order if code not in featureless]
     found = {}
-    for code, colour in zip(order, class_colours(len(order)), strict=True):
+    for code, colour in zip(named, class_colours(len(named)), strict=True):
         name = product.provider_names.get(code)
         label = f"{code}: {name}" if name else f"{code}: not in the provider's legend"
         found[code] = (colour, 1.0, label)
+    for code in sorted(featureless):
+        found[code] = (FEATURELESS_COLOUR, 0.0, f"{code}: no feature found (band depth 0)")
     return found
 
 
@@ -637,20 +691,28 @@ def _unit(product: Product) -> str:
     return "" if product.unit in {"1", "unrecorded"} else f" ({product.unit})"
 
 
-def _scale_words(scale: color_ramps.ColorScale, *, dates: int = 1) -> str:
+def _scale_words(
+    scale: color_ramps.ColorScale, *, dates: int = 1, over: str = "the values inside the licence"
+) -> str:
     unit = "" if scale.unit in {"1", "unrecorded"} else f" {scale.unit}"
     shared = ", one stretch for the dates drawn" if dates > 1 else ""
     return (
         f"Colours: {color_ramps.PALETTE_NAMES[scale.palette]} from {scale.minimum:.3g} to "
-        f"{scale.maximum:.3g}{unit}, the 2nd-98th percentiles of the values inside the "
-        f"licence{shared}; values beyond them take the end colours."
+        f"{scale.maximum:.3g}{unit}, the 2nd-98th percentiles of {over}{shared}; values "
+        "beyond them take the end colours."
     )
+
+
+def _spaced(name: str) -> str:
+    """A product's name as a title writes it, its words apart (``EMIT group 1 mineral id``)."""
+
+    return name.replace("_", " ")
 
 
 def _panel_title(d: Drawing, product: Product, *, band: bool = False) -> str:
     scene = d.run.scene(product.scene)
     if band:
-        return product.name.replace("_", " ")
+        return _spaced(product.name)
     return f"{scene.date} ({scene.id})" if scene.acquired else scene.id
 
 
@@ -887,15 +949,19 @@ def areas_sheet(d: Drawing, page: Page):
 
 def product_sheet(d: Drawing, page: Page):
     """A scalar product's scenes on one stretch; one scene's emissivity bands each on its own; or
-    a group's provider classes beside its depth."""
+    a group's provider classes beside its depth, each drawn clear where the provider found no
+    feature of the group, and no map at all where it found none in the licence."""
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, d.project, page.title)
     frame = d.frame
     own = page.kind in {"bands", "classes"}
-    rects = _rects(len(page.products), _aspect(frame), below=0.42 if own else 0.0)
+    products = page.products
+    if page.kind == "classes" and _found_share(d, page.products[0]) == 0:
+        products = ()
+    rects = _rects(len(products), _aspect(frame), below=0.42 if own else 0.0) if products else []
     top = 0.86
-    for rect, product in zip(rects, page.products, strict=False):
+    for rect, product in zip(rects, products, strict=False):
         title = _panel_title(d, product, band=page.kind != "scalar")
         # The map fills its whole panel: its ground is widened to the panel's shape.
         panel_frame = sheet_package.to_panel(frame, rect)
@@ -908,7 +974,11 @@ def product_sheet(d: Drawing, page: Page):
             top = _class_legend(figure, d, product, classes)
             continue
         scale = d.scales[product.key]
-        _image(axes, color_ramps.colourize(values[0], scale), extent, alpha=PRODUCT_OPACITY)
+        shown = values[0]
+        if page.kind == "classes":
+            # A depth of zero says the provider found no feature there: drawn clear, as its class.
+            shown = np.where(np.nan_to_num(shown, nan=0.0) > 0, shown, np.nan)
+        _image(axes, color_ramps.colourize(shown, scale), extent, alpha=PRODUCT_OPACITY)
         if own:
             x, y, w, _h = rect
             map_sheets.ramp_bar(
@@ -924,21 +994,36 @@ def product_sheet(d: Drawing, page: Page):
     notes = [*reading(first, d.library, bands=page.kind != "bands"), *_panel_notes(d, page)]
     notes += _attribution(d, sentinel=first.sensor == "SENTINEL2")
     _side(figure, notes, top=top)
-    map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
+    if products:
+        map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
     return figure
+
+
+def _found_share(d: Drawing, product: Product) -> float | None:
+    """The share of the licence where a group's mineral identification names a mineral: where
+    its depth beside it is above zero, else where its class is not one that names none."""
+
+    depth = d.depth_of(product)
+    if depth is not None:
+        return d.share_above_zero(depth)
+    featureless = d.featureless_codes(product)
+    shares = d.class_shares(product)
+    return sum(share for code, share in shares.items() if code not in featureless)
 
 
 def _class_legend(figure, d: Drawing, product: Product, classes) -> float:
     """The legend of a class map in the column beside it, every class with its share of the
-    licence; returns where the notes below it may start."""
+    licence, a class drawn clear keyed by an empty box; returns where the notes below it may
+    start."""
 
     from matplotlib.patches import Patch
 
     shares = d.class_shares(product)
     handles = [
-        Patch(facecolor=colour, edgecolor="none",
+        Patch(facecolor=colour if opacity else "none",
+              edgecolor="none" if opacity else FEATURELESS_EDGE, linewidth=0.5,
               label=f"{map_sheets.shortened(label, 46)} ({shares.get(code, 0.0):.1%})")
-        for code, (colour, _opacity, label) in classes.items()
+        for code, (colour, opacity, label) in classes.items()
     ]  # fmt: skip
     legend = figure.legend(
         handles=handles, loc="upper left", bbox_to_anchor=(SIDE - 0.01, 0.885), fontsize=5.6,
@@ -951,10 +1036,12 @@ def _class_legend(figure, d: Drawing, product: Product, classes) -> float:
 
 def _panel_notes(d: Drawing, page: Page) -> list[str]:
     """What the notes say of each panel: its stretch and the share of the licence it holds a
-    value over."""
+    value over; of a group's classes and depth, where the provider found the group's feature."""
 
-    notes = []
     first = page.products[0]
+    if page.kind == "classes":
+        return _class_notes(d, page)
+    notes = []
     if page.kind == "scalar":
         notes.append(_scale_words(d.scales[first.key], dates=len(page.products)))
     elif page.kind == "bands":
@@ -971,21 +1058,47 @@ def _panel_notes(d: Drawing, page: Page) -> list[str]:
             notes.append(
                 f"{product.name} ({bands}): {scale.minimum:.3f} to {scale.maximum:.3f}; {held}."
             )
-        elif page.kind == "classes" and product is not first:
-            found = d.share_above_zero(product)
-            notes.append(
-                f"Beside it, {product.name}, the run's {product.quantity} of the same group. "
-                + _scale_words(d.scales[product.key])
-                + (f" It {held}." if held else "")
-                + (
-                    f" It is above zero, where the group's feature was found, over {found:.1%} "
-                    "of the licence."
-                    if found is not None
-                    else ""
-                )
-            )
         elif held:
             notes.append(f"{_panel_label(d, product)}: {held}.")
+    return notes
+
+
+def _class_notes(d: Drawing, page: Page) -> list[str]:
+    """What a group's sheet says of where the provider found the group's feature: its share of
+    the licence, that the cells without it are drawn clear, and of the depth beside the classes
+    its stretch over the cells with the feature; or, where it found none in the licence, that
+    no map is drawn. Every cell holding a value said only that a class code was written there,
+    including the code that names no mineral."""
+
+    product, *beside = page.products
+    found = _found_share(d, product)
+    featureless = d.featureless_codes(product)
+    shares = d.class_shares(product)
+    without = sum(shares.get(code, 0.0) for code in featureless)
+    codes = ", ".join(str(code) for code in sorted(featureless))
+    where = _panel_label(d, product)
+    if found == 0:
+        return [
+            f"{where}: the provider found no feature of this group anywhere in the licence"
+            + (f" (class {codes}, band depth 0)" if codes else "")
+            + ", so no map is drawn."
+        ]
+    notes = [
+        f"{where}: the group's feature was found over {found:.1%} of the licence, where the "
+        "class is the provider library record that fits it best."
+        + (
+            f" Where the provider found none (class {codes}, band depth 0), over {without:.1%} "
+            "of the licence, the map is clear."
+            if featureless
+            else ""
+        )
+    ]
+    for depth in beside:
+        notes.append(
+            "Beside it, the band depth of the same group, where its feature was found. "
+            + _scale_words(d.scales[depth.key], over="the depths above zero inside the licence")
+            + " A depth of zero, no feature found, is drawn clear."
+        )
     return notes
 
 

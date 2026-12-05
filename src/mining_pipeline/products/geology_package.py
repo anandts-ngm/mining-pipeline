@@ -355,8 +355,8 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
 
     s = analysis.settings
     read = [
-        f"{item['title']}: {item['kept']} of {item['rows']} rows kept"
-        + (f", {item['set_aside']} set aside" if item.get("set_aside") else "")
+        f"{item['title']}: {item['kept']:,} of {item['rows']:,} rows kept"
+        + (f", {item['set_aside']:,} set aside" if item.get("set_aside") else "")
         + (f" ({item['convention']}, {item['azimuth_reference']} north)" if "convention" in item else "")
         for item in sources
     ]  # fmt: skip
@@ -375,7 +375,7 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
         f"lines every 2 standard deviations, filled above {s.kamb_sigma + 2:g}.",
         "The fold axis is the pole of the best-fit great circle (pi-girdle) through the poles of "
         "bedding, of foliation and of both: the eigenvector of the smallest eigenvalue. Its "
-        f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples} resamplings of the "
+        f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples:,} resamplings of the "
         f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed.",
         f"Roses count strikes in {s.rose_bin_deg:g}-degree bins: measured planes one each, "
         f"traces and lineaments by length in {s.piece_m:g} m pieces.",

@@ -532,6 +532,52 @@ def test_a_grid_sheet_draws_its_field_between_cell_centres_with_its_contours():
     assert derivative.signed
 
 
+def test_a_contours_value_keeps_clear_of_the_picks_and_no_furniture_hides_one():
+    """Urtiin Gol's contour values '0' and '100' were written over its pick GN-008, and Zuun's
+    scale bar hid its pick AN-014: the picks are marked before the contours' values are written,
+    which keep clear of them, and over the map's furniture."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+    from mining_pipeline.products import magnetics_package, map_sheets
+
+    x = np.linspace(-1.0, 1.0, 24)
+    values = 300.0 * np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 3.0) - 60.0
+    extent = (0.0, 240.0, 0.0, 240.0)
+    scale = magnetic_grids.scale("residual_tmi", values)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product="residual_tmi")
+    # Picks where each labelled contour would carry its value, and one in the scale bar's corner.
+    points = [
+        geometry.interpolate(share, normalized=True)
+        for _level, index, geometry in contours.lines
+        if index
+        for share in (0.4, 0.5, 0.6)
+    ]
+    points.append(Point(8.0, 6.0))
+    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"anomaly_id": [f"AN-{i:03d}" for i in range(len(points))], "polarity": "positive"},
+        geometry=points, crs=f"EPSG:{EPSG}",
+    )  # fmt: skip
+    figure, axes = magnetic_grids.draw_sheet(
+        values=values, extent=extent, product=grid_product("residual_tmi"), colour_scale=scale,
+        boundary=[], outline=box(*extent[::2], *extent[1::2]), outline_label="coverage",
+        header="Synthetic", footer="", status_note="", epsg=EPSG,
+        marks=lambda axes: magnetics_package._mark_picks(axes, picks),
+    )  # fmt: skip
+    renderer = figure.canvas.get_renderer()
+    marks = [line for line in axes.lines if line.get_marker() == "^"]
+    assert len(marks) == len(points)
+    levels = {f"{level:g}" for level, index, _ in contours.lines if index}
+    written = [text for text in axes.texts if text.get_text() in levels]
+    assert written
+    for text in written:
+        extent_of = text.get_window_extent(renderer)
+        assert not [mark for mark in marks if mark.get_window_extent(renderer).overlaps(extent_of)]
+    assert min(mark.get_zorder() for mark in marks) > map_sheets.FURNITURE_ZORDER + 0.1
+
+
 def _sheet(product: str, values, extent):
     from shapely.geometry import box
 

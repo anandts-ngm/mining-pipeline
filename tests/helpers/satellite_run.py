@@ -121,7 +121,7 @@ def _sentinel(folder: Path, scene: str, source: Path, *, cloudy: bool) -> list[d
     ]  # fmt: skip
 
 
-def _emit(folder: Path, source: Path, omit) -> list[dict]:
+def _emit(folder: Path, source: Path, omit, *, featureless: int = 0) -> list[dict]:
     west, south, east, north = transform_bounds(
         f"EPSG:{EPSG}", "EPSG:4326", WEST, NORTH - CELLS * CELL, WEST + CELLS * CELL, NORTH
     )
@@ -143,6 +143,10 @@ def _emit(folder: Path, source: Path, omit) -> list[dict]:
     codes = np.zeros((CELLS, CELLS), dtype="float32")
     for code, first in CODES:
         codes[:, first:] = code
+    # EMIT writes class 0 and a band depth of 0 where it fits no feature of the group.
+    group_depth = depth.copy()
+    codes[:, :featureless] = 0
+    group_depth[:, :featureless] = 0
     legend = {"index": sorted(NAMES), "name": [NAMES[code] for code in sorted(NAMES)]}
     auxiliary = (_band(source, "group_1_mineral_id:1", None, role="auxiliary",
                        quantity="mineral_identification"),)  # fmt: skip
@@ -151,7 +155,7 @@ def _emit(folder: Path, source: Path, omit) -> list[dict]:
                  quantity="mineral_identification", unit="class_code", bands=auxiliary,
                  source=source, sensor="EMIT", product="L2B", nodata=-9999.0,
                  parameters={"class_legend": legend}),
-        _publish(folder, EMIT_B, "EMIT_group_1_band_depth", depth,
+        _publish(folder, EMIT_B, "EMIT_group_1_band_depth", group_depth,
                  quantity="mineral_band_depth", source=source, sensor="EMIT", product="L2B",
                  bands=(_band(source, "group_1_band_depth:1", None, role="auxiliary",
                               quantity="mineral_band_depth"),)),
@@ -173,9 +177,11 @@ def _aster(folder: Path, source: Path) -> list[dict]:
     ]  # fmt: skip
 
 
-def satellite_run(root: Path, *, omit: tuple[str, ...] = ()) -> Path:
+def satellite_run(root: Path, *, omit: tuple[str, ...] = (), featureless: int = 0) -> Path:
     """The run's scientific folder under ``root`` (``runs/sat-r1/phases/02/scientific``).
-    ``omit`` leaves out scenes: ``S2`` (both Sentinel-2 dates), ``EMIT_L2B``."""
+    ``omit`` leaves out scenes: ``S2`` (both Sentinel-2 dates), ``EMIT_L2B``. The first
+    ``featureless`` columns of the EMIT group 1 identification hold class 0 and a depth of 0,
+    where the provider found no feature."""
 
     from mining_pipeline.core.remote_sensing.coverage import area_coverage
     from mining_pipeline.products.satellite import write_project
@@ -192,7 +198,7 @@ def satellite_run(root: Path, *, omit: tuple[str, ...] = ()) -> Path:
             records += [r | {"sensor": "SENTINEL2"} for r in _sentinel(folder, scene, source,
                                                                        cloudy=cloudy)]  # fmt: skip
             scenes.append((scene, "SENTINEL2", "L2A", None))
-    emit = _emit(folder, source, omit)
+    emit = _emit(folder, source, omit, featureless=featureless)
     records += [r | {"sensor": "EMIT"} for r in emit]
     scenes += [(EMIT_A, "EMIT", "L2A", "2026-06-07T03:20:02Z")]
     if "EMIT_L2B" not in omit:

@@ -42,6 +42,7 @@ __all__ = [
     "legend_label",
     "read",
     "read_all",
+    "readable_code",
     "statement",
     "style",
     "unit_label",
@@ -181,14 +182,40 @@ def _description(unit: str, values) -> str:
 _INDEX = re.compile(r"_([A-Za-z0-9.+-]+)")
 
 
-def unit_label(code: str) -> str:
-    """A unit code as a sheet prints it: an index written after an underscore set as a
-    subscript (matplotlib's mathtext in the regular font), the rest as recorded. A code whose
-    index the source writes with subscript characters is unchanged."""
+#: A digitiser's mark that a code was read uncertainly from its source, written after it
+#: (Heseg Uul's master writes ``δπJ [?]`` where its 1983 legend is partly illegible): a sheet
+#: writes it as geological maps do, a query mark set against the code (``δπJ?``).
+_UNCERTAIN = re.compile(r"\s*[\[(]\s*\?\s*[\])]\s*$")
+#: The genetic index of a Quaternary deposit that a source writes after the code as the first
+#: letter of the Russian or Mongolian word (``Q_IV э``, эоловые, the aeolian sands), with the
+#: Latin index the Soviet and Mongolian map standards set before the age instead (``vQ_IV``;
+#: the Russian legend instructions write the aeolian deposits ``v``). A letter not listed here
+#: is written as recorded.
+_GENETIC = {"э": "v"}
 
-    if not _INDEX.search(code):
-        return code
-    text = code.replace("$", r"\$")
+
+def readable_code(code: str) -> str:
+    """A unit code as a reader of a geological map reads it: an uncertain reading's mark set as a
+    query mark (:data:`_UNCERTAIN`) and a genetic index written in Cyrillic after the code set
+    before it in its Latin letter (:data:`_GENETIC`), the rest as recorded. The map's own data
+    keep the code as it was recorded; only a sheet's words change."""
+
+    text = _UNCERTAIN.sub("?", " ".join(str(code).split()))
+    head, _, tail = text.rpartition(" ")
+    if head and tail.lower() in _GENETIC:
+        text = _GENETIC[tail.lower()] + head
+    return text
+
+
+def unit_label(code: str) -> str:
+    """A unit code as a sheet prints it (:func:`readable_code`): an index written after an
+    underscore set as a subscript (matplotlib's mathtext in the regular font), the rest as
+    recorded. A code whose index the source writes with subscript characters is unchanged."""
+
+    text = readable_code(code)
+    if not _INDEX.search(text):
+        return text
+    text = text.replace("$", r"\$")
     return _INDEX.sub(lambda found: rf"$_{{\mathregular{{{found.group(1)}}}}}$", text)
 
 
@@ -196,13 +223,15 @@ def unit_label(code: str) -> str:
 UNDESCRIBED = "not described on the source map"
 #: The characters a legend entry's description is wrapped at.
 DESCRIPTION_WIDTH = 46
+#: The size of a units' legend's title, in points.
+LEGEND_TITLE_SIZE = 5.5
 
 
 def legend_label(layer: GeologyLayer, unit: str, *, width: int | None = DESCRIPTION_WIDTH) -> str:
     """A unit's legend entry on a sheet: its code (:func:`unit_label`) and, where the map
     declares descriptions, the source map's description of it, wrapped at ``width`` characters
     (unwrapped where ``None``), or :data:`UNDESCRIBED`. Nothing is guessed for a code the source
-    leaves undescribed: an index letter or a query mark is shown as recorded."""
+    leaves undescribed."""
 
     label = unit_label(unit)
     if layer.descriptions is None:
@@ -210,10 +239,10 @@ def legend_label(layer: GeologyLayer, unit: str, *, width: int | None = DESCRIPT
     words = layer.descriptions.get(unit)
     if width is None:
         return f"{label}: {words}" if words else f"{label} ({UNDESCRIBED})"
-    # Wrapped with the code as recorded, about as wide as it is drawn (its mathtext source is
-    # many times longer), and its spaces made unbreakable so that the code stays on one line and
-    # can be set as drawn afterwards.
-    code = unit.replace(" ", "\xa0")
+    # Wrapped with the code as written (:func:`readable_code`), about as wide as it is drawn (its
+    # mathtext source is many times longer), and its spaces made unbreakable so that the code
+    # stays on one line and can be set as drawn afterwards.
+    code = readable_code(unit).replace(" ", "\xa0")
     text = f"{code}: {words}" if words else f"{code} ({UNDESCRIBED})"
     wrapped = "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
     return wrapped.replace(code, label, 1)
@@ -317,20 +346,39 @@ def draw_sheet_maps(axes, layers, frame, *, area: str | None = None, fill: bool 
     legend(axes, draw(axes, drawn, frame, fill=fill), drawn)
 
 
+#: The narrowest a units' legend wraps its maps' titles to, in inches: a legend of a few short
+#: codes is narrower than a title can be read in.
+LEGEND_TITLE_MIN_IN = 1.5
+
+
 def legend(axes, handles: Sequence[Any], layers: Sequence[GeologyLayer]) -> None:
-    """The units' legend in the map's lower right, clear of the scale bar in its lower left, kept
-    beside any legend drawn later."""
+    """The units' legend in the map, as small as its entries: each map's title on lines of its
+    own, wrapped to the entries' width, and the box placed as the map is drawn where it covers
+    the least of the lines, marks and names drawn (``sheet_labels.ClearLegend``), in the lower
+    right where that is as clear as anywhere. It is kept beside any legend drawn later."""
+
+    from mining_pipeline.products import package_frame, sheet_labels
 
     if not handles:
         return
-    title = "; ".join(layer.title for layer in layers)
     # Counted in lines: an entry carrying its unit's description takes one line or more.
     lines = sum(str(handle.get_label()).count("\n") + 1 for handle in handles)
     columns = 1 if lines <= 12 else 2 if lines <= 30 else 3
-    box = axes.legend(handles=list(handles), loc="lower right", fontsize=4.5, ncol=columns,
-                      title=title, title_fontsize=5.5, framealpha=0.85, handlelength=1.2)  # fmt: skip
+    box = sheet_labels.ClearLegend(
+        axes, list(handles), [handle.get_label() for handle in handles],
+        loc=sheet_labels.LEGEND_PLACES[0], fontsize=4.5, ncol=columns, title="",
+        title_fontsize=LEGEND_TITLE_SIZE, framealpha=0.85, handlelength=1.2,
+    )  # fmt: skip
     box.set_zorder(6)
     axes.add_artist(box)
+    # Two maps' titles joined on one line made a box four times as wide as its two short columns
+    # of codes (Nergui Undur's Zuun map, documents audit of 5 December 2026).
+    figure = axes.figure
+    entries = box.get_window_extent(figure.canvas.get_renderer()).width / figure.dpi
+    width = max(entries, LEGEND_TITLE_MIN_IN)
+    box.set_title(
+        "\n".join(package_frame.wrap(layer.title, width, LEGEND_TITLE_SIZE) for layer in layers)
+    )
 
 
 def style(layer: GeologyLayer, *, fill: bool = True) -> str:

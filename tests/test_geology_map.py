@@ -12,6 +12,7 @@ import pytest
 from shapely.geometry import box
 
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
+from mining_pipeline.products.sheet_labels import ClearLegend
 
 EPSG = 32647
 
@@ -65,7 +66,8 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
 ):
     """Nergui Undur's master map writes the Holocene's index after an underscore ('Q_IV') beside
     codes set with subscript digits ('D₂'), describes most units and leaves a lamprophyre whose
-    index is partly illegible ('δπJ [?]') undescribed."""
+    index is partly illegible ('δπJ [?]') undescribed. Its aeolian sands carry their genetic
+    index in Cyrillic after the code ('Q_IV э'), which the sheets printed as recorded."""
 
     path = tmp_path / "geology.gpkg"
     west, south = 271_000.0, 5_010_000.0
@@ -83,21 +85,25 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
     layer = geology_map.read(item, path, EPSG)
 
     assert layer.descriptions == {"Q_IV э": "Eolian sand", "D₂": "Middle Devonian; Givetian"}
-    assert geology_map.unit_label("Q_IV э") == r"Q$_{\mathregular{IV}}$ э"
+    # A sheet writes the codes as a geological map does: the aeolian index before the age in
+    # its Latin letter, and the uncertain reading as a query mark; the data keep them as recorded.
+    assert geology_map.unit_label("Q_IV э") == r"vQ$_{\mathregular{IV}}$"
+    assert geology_map.readable_code("δπJ [?]") == "δπJ?"
+    assert geology_map.readable_code("Q_IV  ю") == "Q_IV ю"
     assert geology_map.unit_label("D₂") == geology_map.unit_label("D₂") == "D₂"
     assert geology_map.legend_label(layer, "D₂") == "D₂: Middle Devonian; Givetian"
-    assert geology_map.legend_label(layer, "δπJ [?]") == "δπJ [?] (not described on the source map)"
+    assert geology_map.legend_label(layer, "δπJ [?]") == "δπJ? (not described on the source map)"
     # Wrapped by the width the code is drawn at, not its mathtext's, and never inside the code.
     assert geology_map.legend_label(layer, "Q_IV э", width=12).split("\n") == [
-        r"Q$_{\mathregular{IV}}$ э:",
+        r"vQ$_{\mathregular{IV}}$:",
         "Eolian sand",
     ]
     assert geology_map.legend_label(layer, "Q_IV э", width=24).split("\n") == [
-        r"Q$_{\mathregular{IV}}$ э: Eolian sand"
+        r"vQ$_{\mathregular{IV}}$: Eolian sand"
     ]
     plain = geology_map.read(item.model_copy(update={"description": None}), path, EPSG)
     assert plain.descriptions is None
-    assert geology_map.legend_label(plain, "δπJ [?]") == "δπJ [?]"
+    assert geology_map.legend_label(plain, "δπJ [?]") == "δπJ?"
     qml = geology_map.style(layer)
     assert "D₂: Middle Devonian; Givetian" in qml
     assert "δπJ [?]: not described on the source map" in qml
@@ -106,12 +112,55 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
     frame = (west, west + 500, south - 200, south + 300)
     axes = map_sheets.base_map(figure, (0.1, 0.1, 0.8, 0.8), frame, epsg=EPSG, geology=(layer,))
     figure.canvas.draw()
-    legend = axes.get_legend()
+    (legend,) = [child for child in axes.get_children() if isinstance(child, ClearLegend)]
     assert [text.get_text().split(":")[0] for text in legend.get_texts()] == [
-        "D₂", "Q$_{\\mathregular{IV}}$ э", "δπJ [?] (not described on the source map)"
+        "D₂", "vQ$_{\\mathregular{IV}}$", "δπJ? (not described on the source map)"
     ]  # fmt: skip
     with pytest.raises(ValueError, match="no field"):
         geology_map.read(item.model_copy(update={"description": "lithology"}), path, EPSG)
+
+
+def test_the_units_legend_is_as_small_as_its_entries_and_stands_where_it_covers_least(tmp_path):
+    """Nergui Undur's Zuun map joined its two maps' long titles on one line, a box across most of
+    the map's width over its lower fifth, and its licence map set the box over Khargant's lines
+    in the lower right, with the upper left clear."""
+
+    import numpy as np
+
+    path = _map(tmp_path / "geology.gpkg")
+    titles = (
+        "Heseg Uul geology master v3 (F-3694 1:10,000 digitisation)",
+        "Heseg Uul skarnification (the master's legend IV.3.A overlay)",
+    )
+    layers = tuple(
+        geology_map.read(
+            geology_map.GeologyMap(title=title, path=str(path), unit="unit_code"), path, EPSG
+        )
+        for title in titles
+    )
+    frame = (271_000.0, 273_000.0, 5_010_000.0, 5_012_000.0)
+    figure = map_sheets.new_sheet()
+    axes = map_sheets.base_map(figure, (0.1, 0.1, 0.6, 0.75), frame, epsg=EPSG, geology=layers)
+    # Faults drawn after the legend, crowded into the right half of the map.
+    for east in np.linspace(272_100.0, 272_950.0, 30):
+        axes.plot([east, east], [frame[2], frame[3]], color="black", lw=0.6)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    (legend,) = [child for child in axes.get_children() if isinstance(child, ClearLegend)]
+    box = legend.get_window_extent(renderer)
+    plot = axes.get_window_extent(renderer)
+    # Each title on lines of its own, no wider than they need to be beside two short codes.
+    assert legend.get_title().get_text().count("\n") >= 3
+    assert box.width < 0.3 * plot.width
+    # The box stands in the left half, clear of every fault, and of the scale bar in the lower
+    # left, where a box in the lower right covered the faults.
+    assert box.x1 < plot.x0 + plot.width / 2
+    furniture = [
+        child.get_window_extent(renderer)
+        for child in axes.get_children()
+        if child.get_gid() == "map-furniture"
+    ]
+    assert furniture and not [item for item in furniture if item.overlaps(box)]
 
 
 def test_a_code_two_maps_share_takes_one_colour_on_both(tmp_path):

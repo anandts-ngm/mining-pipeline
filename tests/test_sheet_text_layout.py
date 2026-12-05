@@ -47,6 +47,32 @@ def test_the_names_of_crowded_points_stand_apart_inside_their_map():
     assert not [pair for pair in itertools.combinations(boxes, 2) if pair[0].overlaps(pair[1])]
 
 
+@pytest.mark.parametrize("below_pt", [0.5 * step for step in range(1, 25)])
+def test_a_name_by_the_maps_edge_keeps_its_white_edge_off_the_frame(below_pt):
+    """Altan Jim's AJDH-EX01 section set IP3D-03 against its panels' top edge, its white edge
+    cutting the frame (documents fixes of 5 December 2026): a name placed by a point just
+    under the edge is drawn, white edge and all, inside the frame's line."""
+
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 100)
+    axes.set_ylim(0, 100)
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    top = axes.get_window_extent(renderer).y1
+    _, y = axes.transData.inverted().transform((0.0, top - below_pt * pixels))
+    name = sheet_labels.Label(30.0, y, "IP3D-03", {"fontweight": "bold", "fontsize": 6.5})
+    sheet_labels.place(axes, [name], size=6.0, marker_pt=3.5, avoid_drawn=True)
+    figure.canvas.draw()
+    (item,) = axes.texts
+    drawn = Text.get_window_extent(item, renderer)
+    # The name's white edge, 0.8 points wide, and the inner half of the frame's line.
+    reach = (0.8 + axes.spines["top"].get_linewidth() / 2) * pixels
+    assert drawn.y1 + reach <= axes.get_window_extent(renderer).y1
+
+
 def test_a_name_in_the_corner_is_set_clear_of_the_scale_bar_drawn_over_the_map():
     from matplotlib.text import Text
 
@@ -860,6 +886,44 @@ def test_a_peaks_number_stands_beside_its_star_and_a_lines_value_clear_of_both()
     (value,) = [text for text in axes.texts if text.get_text() == "0.183"]
     assert not value.get_window_extent(renderer).overlaps(mark)
     assert _overlapping(axes) == []
+
+
+def test_a_lines_value_never_covers_a_mark_kept_clear_even_where_it_has_no_other_place():
+    """Nergui Undur's magnetics wrote the values of the index contours ringing anomaly GN-008
+    over the pick's triangle on Urtiin Gol's sheets (documents audit of 5 December 2026): every
+    place along so small a loop covers the pick, and the fallback that keeps a line's label
+    wrote it there all the same; then a "0" set against the pick's side read with the triangle
+    as one sign. A line's value may go over a word where it has no clear place, never over a
+    mark kept clear nor within its own height of one; a loop that cannot keep that far is left
+    unlabelled, its value read from the index lines beside it."""
+
+    from shapely.geometry import Point
+
+    figure = _sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    rect = (0.05, 0.1, 0.6 * figure.get_figheight() / figure.get_figwidth(), 0.6)
+    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, labels=False)
+    pick = (273_000.0, 5_012_000.0)
+    axes.plot(*pick, marker="^", ms=6.0, mfc="white", mec="black", linestyle="none", zorder=7,
+              gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
+    # About 250 m round, long enough to be labelled; each of its places lies within 40 m of the
+    # pick, under a value some 150 m wide.
+    loop = Point(pick).buffer(40.0).exterior
+    assert map_sheets.label_lines(axes, loop, "-100", colour="#202020", frame=frame) == 0
+    # Round 80 m, a "0" fits beside the triangle, a pixel or two from it.
+    beside = Point(pick).buffer(80.0).exterior
+    assert map_sheets.label_lines(axes, beside, "0", colour="#202020", frame=frame) == 0
+    # The scale bar writes its own "0"; a line's value is written on a pale ground.
+    assert not [text for text in axes.texts if text.get_bbox_patch() is not None]
+    # A wider loop has places clear of the pick, and keeps its label a letter's height off it.
+    wider = Point(pick).buffer(400.0).exterior
+    assert map_sheets.label_lines(axes, wider, "-200", colour="#202020", frame=frame) == 1
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    (value,) = [text for text in axes.texts if text.get_text() == "-200"]
+    (mark,) = sheet_labels.kept_clear_extents(axes, renderer)
+    height = 6.0 * figure.dpi / 72.0
+    assert not value.get_bbox_patch().get_window_extent(renderer).overlaps(mark.padded(height))
 
 
 @pytest.mark.parametrize(

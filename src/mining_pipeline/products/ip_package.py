@@ -38,6 +38,7 @@ from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
+    ip_depth_slices,
     ip_package_outputs,
     map_sheets,
     package_frame,
@@ -46,6 +47,7 @@ from mining_pipeline.products import (
     sheet_package,
     table1,
 )
+from mining_pipeline.products.ip_depth_slices import read_slice_values
 from mining_pipeline.products.ip_package_outputs import (
     DOI_SHORT,
     DOI_WORDS,
@@ -146,8 +148,11 @@ class _Context:
     volume_sections: dict[tuple[str, str], Section] = field(default_factory=dict)
     volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
     #: Each joint 3-D model's depth slices that lie wholly beyond its depth of investigation, by
-    #: the volume's key (:func:`_beyond_doi`): they draw on no page.
+    #: the volume's key (``ip_depth_slices.beyond_doi``): they draw on no page.
     beyond_doi: dict[str, tuple[float, ...]] = field(default_factory=dict)
+    #: Each joint 3-D model's depth slices that repeat the slice drawn above them, by the
+    #: volume's key (``ip_depth_slices.repeats``): they draw on no page either.
+    repeated: dict[str, tuple[float, ...]] = field(default_factory=dict)
     #: The declared geological maps (``geology_map.GeologyLayer``).
     geology: tuple = ()
     #: The satellite background under the plans (``satellite_background.Background``), if any.
@@ -243,10 +248,11 @@ def write_package(
         background=background,
     )
     for volume in context.volumes:
-        for name in ("chargeability", "resistivity"):
+        for name in QUANTITIES:
             context.volume_scales[(volume.key, name)] = _volume_scale(volume, name)
-        context.beyond_doi[volume.key] = tuple(
-            depth for depth in volume.slices if _beyond_doi(volume, depth)
+        scales = {name: context.volume_scales[(volume.key, name)] for name in QUANTITIES}
+        context.beyond_doi[volume.key], context.repeated[volume.key] = ip_depth_slices.left_out(
+            volume, scales
         )
     stem = sheet_package.safe_name(project, "area")
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
@@ -288,16 +294,13 @@ def write_package(
         owners = tuple(
             name for name, _, ids, _ in areas if any(volume.owns(line_id) for line_id in ids)
         )
-        left_out = context.beyond_doi[volume.key]
+        left_out = (*context.beyond_doi[volume.key], *context.repeated[volume.key])
         drawn = [depth for depth in volume.slices if depth not in left_out]
         for depth in drawn:
-            last = depth == drawn[-1]
             makers.append(
                 (
                     f"{sheet_package.safe_name(volume.key, 'run')}_3D_Depth_{depth:03.0f}m",
-                    lambda volume=volume, depth=depth, last=last: _volume_depth_sheet(
-                        context, volume, depth, last=last
-                    ),
+                    lambda volume=volume, depth=depth: _volume_depth_sheet(context, volume, depth),
                     owners,
                 )
             )
@@ -802,9 +805,11 @@ def _volume_notes(c: _Context, volumes: Sequence[Any] | None = None) -> list[str
     ]
     for volume in c.volumes if volumes is None else volumes:
         meta = volume.metadata
-        # The last depth page drawn names the slices left out; with no page drawn, this does.
-        left_out = c.beyond_doi.get(volume.key, ())
-        none_drawn = bool(left_out) and len(left_out) == len(volume.slices)
+        # The model's record, on a page that runs on as long as it needs, names the slices left
+        # out: a depth page's notes fill their band (Urtiin Gol's 200 m page had no room).
+        left_out = ip_depth_slices.left_out_words(
+            volume, c.beyond_doi.get(volume.key, ()), c.repeated.get(volume.key, ())
+        )
         notes.append(
             f"  {volume.key}: the joint 3-D model of {', '.join(volume.lines)} (run "
             f"{volume.run_id}); DC {fit_words(meta.get('dc', {}))}, IP "
@@ -817,42 +822,9 @@ def _volume_notes(c: _Context, volumes: Sequence[Any] | None = None) -> list[str
                 else ""
             )
             + f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V; DOI index at most "
-            f"{volume.doi_threshold:g}."
-            + (f" {_left_out_words(volume, left_out)}" if none_drawn else "")
+            f"{volume.doi_threshold:g}." + (f" {left_out}" if left_out else "")
         )
     return notes
-
-
-def _beyond_doi(volume, depth: float) -> bool:
-    """Whether the volume's slice at ``depth`` lies wholly beyond its depth of investigation:
-    no cell of its chargeability or of its resistivity holds a value whose DOI index (IP or DC)
-    is at most the model's threshold. Such a slice draws only what the model does not resolve,
-    the same picture at every depth below it, so it gets no page. A slice without the DOI index
-    of a quantity it draws cannot be judged, and keeps its page."""
-
-    held = volume.slices[depth]
-    for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc")):
-        if index not in held:
-            return False
-        values = _read_slice_values(held[name])
-        doi = _read_slice_values(held[index])
-        if (np.isfinite(values) & (doi <= volume.doi_threshold)).any():
-            return False
-    return True
-
-
-def _left_out_words(volume, depths: Sequence[float]) -> str:
-    """The sentence naming a model's depth slices drawn on no page, and why."""
-
-    said = [f"{depth:g}" for depth in depths]
-    listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
-    return (
-        f"No page draws the slice{'s' if len(said) > 1 else ''} at {listed} m below ground: "
-        f"{'they lie' if len(said) > 1 else 'it lies'} wholly beyond the model's depth of "
-        f"investigation, every cell's DOI index (IP and DC) above {volume.doi_threshold:g}, so "
-        "a page would show only ground the model does not resolve. The package's rasters hold "
-        f"{'them' if len(said) > 1 else 'it'}."
-    )
 
 
 def _read_slice(path: Path, epsg: int):
@@ -887,19 +859,12 @@ def _volume_scale(volume, name: str) -> color_ramps.ColorScale:
     for slices in volume.slices.values():
         if name not in slices or index not in slices:
             continue
-        values = _read_slice_values(slices[name])
-        doi = _read_slice_values(slices[index])
+        values = read_slice_values(slices[name])
+        doi = read_slice_values(slices[index])
         keep = np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)
         resolved.append(values[keep & ~at_bound(values, held)])
     found = np.concatenate(resolved) if resolved else np.zeros(0)
     return color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), found)
-
-
-def _read_slice_values(path: Path) -> np.ndarray:
-    import rasterio
-
-    with rasterio.open(path) as source:
-        return source.read(1, masked=True).astype(float).filled(np.nan)
 
 
 def _draw_doi_edge(axes, xs, ys, values, index, level: float) -> None:
@@ -915,11 +880,10 @@ def _draw_doi_edge(axes, xs, ys, values, index, level: float) -> None:
         edge.set_path_effects(DOI_LINE["path_effects"])
 
 
-def _volume_depth_sheet(c: _Context, volume, depth: float, *, last: bool = False):
+def _volume_depth_sheet(c: _Context, volume, depth: float):
     """The joint 3-D model's chargeability and resistivity slices at one depth below ground over
     its lines in full colour, the edge of the model's depth of investigation a black line. The
-    ``last`` slice drawn names those below the model's depth of investigation, which draw on no
-    page (:func:`_beyond_doi`)."""
+    model's record in the notes names the slices that draw on no page (:func:`_volume_notes`)."""
 
     figure = map_sheets.new_sheet()
     held = [line for line in c.lines if volume.owns(line.line_id)]
@@ -942,7 +906,7 @@ def _volume_depth_sheet(c: _Context, volume, depth: float, *, last: bool = False
         axes = _map(figure, c, rect, frame)
         slices = volume.slices[depth]
         values, extent = _read_slice(slices[name], c.epsg)
-        index = _read_slice_values(slices["doi_ip" if name == "chargeability" else "doi_dc"])
+        index = read_slice_values(slices["doi_ip" if name == "chargeability" else "doi_dc"])
         scale = c.volume_scales[(volume.key, name)]
         rgba = color_ramps.colourize(values, scale)
         map_sheets.draw_cells(axes, rgba, extent, zorder=2)
@@ -1011,11 +975,6 @@ def _volume_depth_sheet(c: _Context, volume, depth: float, *, last: bool = False
             volume.chargeable_mv_v, marks, CHARGEABLE_WORDS, values=f"every value at {depth:g} m"
         )
         + ".",
-        *(
-            [_left_out_words(volume, c.beyond_doi[volume.key])]
-            if last and c.beyond_doi.get(volume.key)
-            else []
-        ),
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=0.12, width=200, bottom=0.04, size=6.4)
     return figure
@@ -1154,11 +1113,16 @@ def _line_labels(axes, labels, frame, reserved=()) -> None:
     Lines 50 m apart print their names over each other at licence scale; a name with no clear
     end is left out, since the area plans and the tables name every line."""
 
+    from matplotlib.legend import Legend
+
     axes.apply_aspect()
     renderer = axes.figure.canvas.get_renderer()
     taken = [item.get_window_extent(renderer) for item in reserved]
-    if axes.get_legend() is not None:
-        taken.append(axes.get_legend().get_window_extent(renderer))
+    taken += [
+        child.get_window_extent(renderer)
+        for child in axes.get_children()
+        if isinstance(child, Legend) and child.get_visible()
+    ]
     for line, size, colour in labels:
         for end in (0, -1):
             text = _line_label(axes, line, frame, size=size, colour=colour, end=end)
@@ -1373,6 +1337,7 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "doi_threshold": volume.doi_threshold,
                 "depths_m": list(volume.slices),
                 "depths_beyond_doi_m": list(c.beyond_doi.get(volume.key, ())),
+                "depths_repeating_m": list(c.repeated.get(volume.key, ())),
                 "dc_fit": ip_package_outputs.fit_record(volume.metadata.get("dc", {})),
                 "ip_fit": ip_package_outputs.fit_record(volume.metadata.get("ip", {})),
                 "colour_scales": {

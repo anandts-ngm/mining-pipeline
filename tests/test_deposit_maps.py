@@ -748,6 +748,23 @@ def test_the_drilled_test_sheet_states_its_rule_and_names_models_and_places(tmp_
             assert "Drilled hole tested: collar and straight trace in plan" in keys, name
 
 
+def test_the_drilled_tests_counts_are_written_with_thousands_separators():
+    """Nergui Undur's test sheet read "17 holes with 1762 2 m composites", the count running
+    into the composites' length; a count is written with its thousands separated (N-L12)."""
+
+    from mining_pipeline.products.deposit_maps import _test_rules
+
+    drilling = {
+        "read": True, "run": "nu-drillholes-r1", "holes_with_intervals": 17, "intervals": 1762,
+        "composite_m": 2.0, "reference_scale": "Vanta T", "intervals_reaching_cut": 1243,
+        "intervals_in_intersections": 73, "cuts": {"Cu": {"ppm": 81.0}}, "depth_m": [0, 200],
+    }  # fmt: skip
+    validation = {"rule": "core pXRF reaches the cut", "minimum_intersection_m": 10.0}
+    text = " ".join(_test_rules({"validation": validation, "drilling": drilling}))
+    assert "17 holes with 1,762 2 m composites" in text
+    assert "1,243 of them reach a cut, 73 of them in runs of at least 10 m" in text
+
+
 def test_the_maps_are_contoured_between_cell_centres_and_the_cells_stay_the_values(mapped):
     """Beside the cell rasters, the GeoPackage holds each deposit model's contours (its Bayes
     factor against barren ground at Kass and Raftery's bounds and its relative weight at the
@@ -951,6 +968,61 @@ def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeyp
     (page,) = [name for name in keyed if name.endswith("_Summary.png")]
     assert drawn and set(keyed[page]) == drawn
     assert len(drawn) < len(labels)
+
+
+def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
+    """The deposit-map sheets printed the catalogue's dated change record with its setting keys
+    ("evidence.intrusion_proximity.given", "priors.barren.from_map"), "the owner's decision of 2
+    December 2026", evidence kinds and mineral systems by their keys ("host_rock",
+    "quartz_veins") and code names ("deposit_evidence.assemble") (documents audit, 5 December
+    2026). Every word on the summary, coverage and model sheets is the reader's: the catalogue
+    by its version, the kinds and systems by name."""
+
+    import re
+
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_package
+
+    words: dict[str, str] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        found = [text.get_text() for text in figure.texts]
+        found += [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        for axes in figure.axes:
+            found += [text.get_text() for text in axes.texts]
+        words[Path(destination).name] = " ".join(" ".join(found).split())
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    spec = _map_specification(
+        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
+    )
+    execute(
+        spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    pages = {
+        name: text.split("Surface populations, read within:")[0]
+        for name, text in words.items()
+        if any(part in name for part in ("_Summary", "_Coverage", "_Model_"))
+    }
+    assert len(pages) > 2
+    keys = {name: re.findall(r"\b[a-z]+_[a-z_]+\b|\b[a-z_]+\.[a-z_]+\b", text)
+            for name, text in pages.items()}  # fmt: skip
+    assert {name: found for name, found in keys.items() if found} == {}
+    joined = " ".join(pages.values())
+    assert "owner's decision" not in joined
+    assert compiled.catalogue.status[:60] not in joined
+    assert f"catalogue version {compiled.catalogue.version}" in joined
+    assert "host rock, intrusion proximity" in joined
+    linked = {system for item in compiled.model.hypotheses.values()
+              for system in item["mineral_systems"]}  # fmt: skip
+    assert linked and all(compiled.system_label(system) in joined for system in linked)
 
 
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):

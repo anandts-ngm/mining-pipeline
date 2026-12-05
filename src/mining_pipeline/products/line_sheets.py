@@ -886,11 +886,11 @@ def methods(c: _Context) -> list[str]:
         "has its DOI line by its run's "
         "rule, and its colour stretch and threshold are read from its cells.",
         f"Soils: the declared populations' results within {half:g} m either side, each over its "
-        "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
+        "population's fence as the deposit hypotheses judge it, "
         f"a tenth to ten times the fence on one logarithmic stretch. The corridor: {basis}",
         "Magnetic field: the grid cell under each point, of the scope covering most of the line, "
         "filled from the grid's colour centre in its maps' colours. Drill traces: each hole's "
-        "straight trace every 2 m (model_check.hole_samples), kept where it enters the corridor.",
+        "straight trace every 2 m, kept where it enters the corridor.",
         "Bodies: those whose plan footprint the line crosses, between their top and base below "
         "ground, numbered along the line with their leading two models; a magnetic body on the "
         "magnetic model, any other (the joint 3-D model's bodies among them) on the 2.5-D "

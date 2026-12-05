@@ -911,7 +911,14 @@ def _context_handles(c: _Context, *, trends: bool = False) -> list:
     from matplotlib.lines import Line2D
 
     handles = [
-        Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, lw=1.0, dashes=(5, 3), label="Area")
+        Line2D(
+            [],
+            [],
+            color=map_sheets.BOUNDARY_COLOUR,
+            lw=1.0,
+            dashes=(5, 3),
+            label="Licence boundary",
+        )
     ]
     if trends and "silica_trend_axes" in c.layers:
         handles.append(Line2D([], [], color=TREND_COLOUR, lw=1.4, label="silica trend axis"))

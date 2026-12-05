@@ -1207,16 +1207,17 @@ def _volume_run(
     return run
 
 
-def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_last_one_drawn_says_so(
+def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_models_record_says_so(
     tmp_path,
 ):
     """Audit L11: a slice whose every cell of both quantities lies beyond the model's depth of
     investigation draws the same unresolved picture as the slice below it, so it gets no page,
-    and the last slice drawn names the depths left out and why. A slice of which either quantity
-    is partly resolved keeps its page; the package's rasters keep every slice."""
+    and the model's record in the notes names the depths left out and why, where a depth page's
+    notes may have no room for it (Urtiin Gol's had none). A slice of which either quantity is
+    partly resolved keeps its page; the package's rasters keep every slice."""
 
     from mining_pipeline.core.ip.package import read_volumes
-    from mining_pipeline.products.ip_package import _beyond_doi
+    from mining_pipeline.products.ip_depth_slices import beyond_doi
 
     west = np.where(np.arange(32) < 16, 0.1, 0.9)
     line_run = _ip_run(tmp_path, "L1")
@@ -1231,7 +1232,7 @@ def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_last_one_drawn_
         ),
     )
     volume = read_volumes(volume_run)[0]
-    assert [_beyond_doi(volume, depth) for depth in volume.slices] == [
+    assert [beyond_doi(volume, depth) for depth in volume.slices] == [
         False, False, False, True, True,
     ]  # fmt: skip
     out = tmp_path / "out"
@@ -1244,15 +1245,50 @@ def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_last_one_drawn_
     assert facts["volumes"][0]["depths_beyond_doi_m"] == [200.0, 250.0]
     assert (out / "package" / "rasters" / "ip-3d_Chargeability_250m.tif").is_file()
 
-    said = {
-        depth: "".join(page.extract_text().split())
+    words = [
+        "".join(page.extract_text().split())
         for page in PdfReader(out / "package" / facts["pdf"]).pages
-        for depth in ("025m", "100m", "150m")
-        if f"ip-3d_3D_Depth_{depth}" in "".join(page.extract_text().split())
-    }
+    ]
     left_out = "Nopagedrawstheslicesat200and250mbelowground:theyliewhollybeyondthemodel's"
-    assert left_out in said["150m"]
-    assert left_out not in said["025m"] and left_out not in said["100m"]
+    (saying,) = [page for page in words if left_out in page]
+    assert "Line_Notes" in saying
+
+
+def test_a_depth_slice_that_repeats_the_one_above_has_no_page_and_the_models_record_says_so(
+    tmp_path,
+):
+    """Nergui Undur's Urtiin Gol model drew the same picture at 200 and 250 m below ground. A
+    slice whose cells keep their colours and their side of the depth of investigation, in both
+    quantities, gets no page, and the model's record in the notes says so; a slice that only
+    crosses the DOI keeps it."""
+
+    line_run = _ip_run(tmp_path, "L1")
+    west = np.where(np.arange(32) < 16, 0.1, 0.9)
+    volume_run = _volume_run(
+        tmp_path,
+        slices=(
+            (25, 30.0, 0.1, 0.1),
+            (100, 5.0, 0.1, 0.1),
+            (150, 5.0, 0.1, 0.1),  # the 100 m slice again
+            (200, 5.0, west, 0.1),  # its values again, but half of it beyond the DOI
+        ),
+    )
+    out = tmp_path / "out"
+    execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert [page for page in pages if "_3D_Depth_" in page] == [
+        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_200m.png",
+    ]  # fmt: skip
+    assert facts["volumes"][0]["depths_repeating_m"] == [150.0]
+    assert (out / "package" / "rasters" / "ip-3d_Chargeability_150m.tif").is_file()
+    words = [
+        "".join(page.extract_text().split())
+        for page in PdfReader(out / "package" / facts["pdf"]).pages
+    ]
+    left_out = "Nopagedrawsthesliceat150mbelowground:itrepeatstheslicedrawnaboveit"
+    (saying,) = [page for page in words if left_out in page]
+    assert "Line_Notes" in saying
 
 
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):

@@ -10,9 +10,10 @@ import itertools
 import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
+from matplotlib.legend import Legend
 
 if TYPE_CHECKING:
     from matplotlib.transforms import Bbox
@@ -21,8 +22,11 @@ __all__ = [
     "FURNITURE",
     "KEPT_CLEAR",
     "WRITTEN_OVER",
+    "ClearLegend",
     "Label",
+    "clearest_place",
     "drawn_marks",
+    "kept_clear_extents",
     "name_areas",
     "place",
     "place_labels",
@@ -94,6 +98,11 @@ MISREAD = 10
 #: its letters while the name as drawn takes its font's whole line height, up to about a point
 #: further up and down.
 NEARER_PT = 1.0
+#: How far inside its axes' frame a name's box is kept, in points: the name as drawn reaches up
+#: to about a point past the box it is placed by (:data:`NEARER_PT`), and the frame's line lies
+#: half inside the axes, so a name placed flush against the edge covers the frame with its
+#: white edge (Altan Jim's AJDH-EX01 section, IP3D-03 on its panels' top edge).
+FRAME_CLEAR_PT = 1.5
 #: The space kept between the ends of two names on one line, as a share of the name's size: a
 #: word space of the sheets' font (DejaVu Sans's is 0.32 em), so that two names set end to end,
 #: as ZHDH2605 and ZHDH2604 were on Nergui Undur's plan, do not read as one word.
@@ -228,6 +237,16 @@ def written_extents(axes, renderer) -> list:
     return extents
 
 
+def kept_clear_extents(axes, renderer) -> list:
+    """The marks drawn in ``axes`` to be kept clear of (:data:`KEPT_CLEAR`), in display units."""
+
+    return [
+        child.get_window_extent(renderer)
+        for child in axes.get_children()
+        if child.get_visible() and child.get_gid() == KEPT_CLEAR
+    ]
+
+
 def drawn_marks(axes) -> list:
     """The lines and marks drawn in ``axes`` that an area's name keeps off, as shapely shapes in
     display units: every line (an outline, a contour, a trace, a structure symbol), the edge of
@@ -245,13 +264,25 @@ def drawn_marks(axes) -> list:
     pixels = axes.figure.dpi / 72.0
     found: list = []
 
+    def runs(vertices) -> None:
+        # A line drawn with gaps (a section's ground or trace past the model's edge) holds
+        # non-finite vertices, which matplotlib leaves undrawn: each finite run is a line.
+        finite = np.isfinite(vertices).all(axis=1)
+        edges = np.flatnonzero(np.diff(np.r_[0, finite.astype(int), 0]))
+        for start, stop in zip(edges[::2], edges[1::2], strict=True):
+            if stop - start > 1:
+                found.append(LineString(vertices[start:stop]))
+
     def lines(path, transform) -> None:
         for vertices in transform.transform_path(path).to_polygons(closed_only=False):
-            if len(vertices) > 1:
-                found.append(LineString(vertices))
+            runs(np.asarray(vertices, dtype=float))
 
     def squares(centres, half: float) -> None:
-        found.extend(box(x - half, y - half, x + half, y + half) for x, y in centres)
+        found.extend(
+            box(x - half, y - half, x + half, y + half)
+            for x, y in centres
+            if math.isfinite(x) and math.isfinite(y)
+        )
 
     for child in axes.get_children():
         if not child.get_visible() or isinstance(child, Spine):
@@ -261,7 +292,7 @@ def drawn_marks(axes) -> list:
         if isinstance(child, Line2D):
             xy = child.get_transform().transform(child.get_xydata())
             if child.get_linestyle() not in ("None", "", " ") and len(xy) > 1:
-                found.append(LineString(xy))
+                runs(np.asarray(xy, dtype=float))
             if child.get_marker() not in ("None", "", " ", None):
                 squares(xy, child.get_markersize() * pixels / 2)
         elif isinstance(child, PathCollection):
@@ -359,10 +390,11 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
           zorder: float = 7.0, avoid_drawn: bool = False) -> None:  # fmt: skip
     """Each label beside its point where it is clear of the other points' marks, of every text
     already written in the axes (:func:`written_extents`: area names, contour labels, the
-    furniture), of the names already placed and of their leader lines, inside the axes, and,
-    where ``avoid_drawn``, of the lines and marks drawn in them (:func:`drawn_marks`); else
-    further out with a thin leader line back to its point, one that crosses no name. Points a
-    few metres apart then do not print their names over each other. A point's name is not set
+    furniture), of the names already placed and of their leader lines, inside the axes' frame
+    (:data:`FRAME_CLEAR_PT`), and, where ``avoid_drawn``, of the lines and marks drawn in them
+    (:func:`drawn_marks`); else further out with a thin leader line back to its point, one that
+    crosses no name. Points a few metres apart then do not print their names over each other.
+    A point's name is not set
     beside another marked point unless it is nearer its own, and its leader line keeps off the
     other points' marks and stops nearest its own, so that it never reads as another point's
     (:data:`MISREAD`). An area's name (``Label.around``) is tried round the box of its outline
@@ -384,7 +416,7 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
     axes.apply_aspect()
     renderer = axes.figure.canvas.get_renderer()
     pixels = axes.figure.dpi / 72.0
-    inside = axes.get_window_extent(renderer)
+    inside = axes.get_window_extent(renderer).padded(-FRAME_CLEAR_PT * pixels)
     where = np.array([(label.x, label.y) for label in labels], dtype=float)
     points = axes.transData.transform(where)
     halves = [(marker_pt if label.mark_pt is None else label.mark_pt) * pixels for label in labels]
@@ -527,3 +559,67 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
             named.append(box)
         if far:
             leaders.append((target, anchor))
+
+
+#: Where in its map a legend kept clear (:class:`ClearLegend`) is tried, the first preferred
+#: where two cover as little: the lower right, clear of the scale bar in the lower left, then
+#: the other corners and the middles of the edges.
+LegendPlace = Literal[
+    "lower right", "lower left", "upper right", "upper left",
+    "lower center", "upper center", "center right", "center left",
+]  # fmt: skip
+LEGEND_PLACES: tuple[LegendPlace, ...] = (
+    "lower right", "lower left", "upper right", "upper left",
+    "lower center", "upper center", "center right", "center left",
+)  # fmt: skip
+#: What a legend covering a word or the furniture costs against the length of line it covers:
+#: each point of a 5-point line of words hidden counts as ten points of line hidden.
+WORD_COVER_COST, WORD_HEIGHT_PT = 10.0, 5.0
+
+
+class ClearLegend(Legend):
+    """A legend in a map that takes, as the map is drawn, the place of :data:`LEGEND_PLACES` where
+    it covers the least of what is drawn there (:func:`clearest_place`). It is placed as it is
+    drawn, so the lines, marks and names drawn after it was made count too; until then it
+    stands in the first place, which the names written meanwhile keep clear of."""
+
+    def draw(self, renderer) -> None:
+        if self.get_visible():
+            self.set_loc(clearest_place(self, renderer))
+        super().draw(renderer)
+
+
+def clearest_place(legend, renderer) -> LegendPlace:
+    """The place of :data:`LEGEND_PLACES` where ``legend`` covers the least: the length of the
+    lines and marks drawn in its map under it (:func:`drawn_marks`; ground drawn filled is
+    written over, as a name is), and, :data:`WORD_COVER_COST` times as dear, the words, other
+    legends and furniture under it (:func:`written_extents`)."""
+
+    import shapely
+    from shapely.geometry import box
+
+    axes = legend.axes
+    pixels = axes.figure.dpi / 72.0
+    marks = np.asarray(drawn_marks(axes), dtype=object)
+    legend.set_visible(False)
+    try:
+        words = written_extents(axes, renderer)
+    finally:
+        legend.set_visible(True)
+    best, lowest = LEGEND_PLACES[0], math.inf
+    for place in LEGEND_PLACES:
+        legend.set_loc(place)
+        extent = legend.get_window_extent(renderer)
+        frame = box(extent.x0, extent.y0, extent.x1, extent.y1)
+        covered = (
+            float(shapely.length(shapely.intersection(marks, frame)).sum()) if len(marks) else 0.0
+        )
+        hidden = sum(
+            max(0.0, min(extent.x1, word.x1) - max(extent.x0, word.x0))
+            * max(0.0, min(extent.y1, word.y1) - max(extent.y0, word.y0))
+            for word in words
+        )
+        cost = covered / pixels + WORD_COVER_COST * hidden / (pixels * pixels * WORD_HEIGHT_PT)
+        if cost < lowest - 1e-6:
+            best, lowest = place, cost
+    return best

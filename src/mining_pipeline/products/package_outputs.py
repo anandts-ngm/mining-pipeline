@@ -91,8 +91,15 @@ def _line(size: float) -> float:
     return size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
 
 
-#: The runs one Sources sheet lists; a longer lineage continues on further sheets.
-SOURCE_ROWS = int((SOURCE_TOP - SOURCE_FLOOR - 1.4 * _line(SOURCE_SIZE)) / _line(SOURCE_SIZE))
+#: The height the Sources table's header takes, in its lines: two lines of wrapped headings and
+#: the gap below them.
+SOURCE_HEADER_LINES = 2.4
+#: The runs one Sources sheet lists when no row's folders wrap; a row whose folders take more
+#: lines takes more of the sheet, and a longer lineage continues on further sheets.
+SOURCE_ROWS = int(
+    (SOURCE_TOP - SOURCE_FLOOR - SOURCE_HEADER_LINES * _line(SOURCE_SIZE))
+    / (_line(SOURCE_SIZE) * (1 + map_sheets.WRAPPED_ROW_GAP))
+)
 #: How deep below a licence's archive root the Sources sheet names the folders a run read (the
 #: archive's sections, ``1. Geological Data Acquisition/5. Geophysics``, of which it shows the
 #: last), and how many it names before counting the rest. The folders below a section are years,
@@ -250,12 +257,14 @@ def provenance_sheets(
 
     notes = _methods_notes(statements, runs, epsg, terrain, background)
     sheets = text_sheets(project, "Methods", "Methods", notes)
-    pages = _source_pages(runs, files)
+    widths, pages = _source_pages(runs, files)
     for index, rows in enumerate(pages, start=1):
         sheets.append(
             sheet_package.Sheet(
                 "Sources" if index == 1 else f"Sources_{index}",
-                lambda r=rows, i=index: _sources_sheet(project, r, sources_name, i, len(pages)),
+                lambda r=rows, i=index: _sources_sheet(
+                    project, r, widths, sources_name, i, len(pages)
+                ),
             )
         )
     return sheets
@@ -400,13 +409,20 @@ def _archive_folder(archive_path: str) -> str:
     return parts[min(len(parts), SOURCE_FOLDER_DEPTH + 1) - 1] if parts else ""
 
 
-def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]) -> list[list[tuple]]:
-    """One row for each run behind a package, as many runs to a sheet as it holds.
+def _source_pages(
+    runs: Sequence[RunRecord], files: Sequence[SourceFile]
+) -> tuple[tuple[float, ...], list[list[tuple]]]:
+    """The Sources table's column widths and its rows, one for each run behind a package, as
+    many to a sheet as its height holds.
 
     A run's row counts the files it was the first to read: those in the archive (the raw data
     and reference layers), with their size and the archive folders they lie in, and the other
-    files (configuration, settings and run invocations). The Sources CSV lists every file.
+    files (configuration, settings and run invocations). The Sources CSV lists every file. The
+    folders are wrapped to their column here, so each row's height is known before the rows are
+    shared out between sheets.
     """
+
+    from mining_pipeline.products import package_frame
 
     read: dict[str, list[SourceFile]] = defaultdict(list)
     for item in files:
@@ -424,16 +440,35 @@ def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]) -> lis
                 run.run_id,
                 run.workflow,
                 run.finished_at[:10],
-                str(len(archive)) if archive else "-",
-                f"{sum(item.size_bytes for item in archive) / 1e6:.1f}" if archive else "-",
-                str(len(held) - len(archive)) if len(held) > len(archive) else "-",
+                f"{len(archive):,}" if archive else "-",
+                f"{sum(item.size_bytes for item in archive) / 1e6:,.1f}" if archive else "-",
+                f"{len(held) - len(archive):,}" if len(held) > len(archive) else "-",
                 named or "-",
             )
         )
-    return [rows[i : i + SOURCE_ROWS] for i in range(0, len(rows), SOURCE_ROWS)] or [[]]
+    # A run's id is what names it in the run store, so its column takes the longest id whole,
+    # the same on every sheet; the archive folders, a summary of the Sources CSV, take what is
+    # left and wrap within it.
+    longest = max((package_frame.text_width_in(row[0], SOURCE_SIZE) for row in rows), default=0)
+    run_width = min(0.4, max(0.22, longest / map_sheets.SHEET_SIZE_IN[0] + 0.012))
+    widths = (run_width, 0.17, 0.06, 0.065, 0.055, 0.06, 0.5 - run_width)
+    room_in = 0.96 * widths[-1] * map_sheets.SHEET_SIZE_IN[0]
+    rows = [(*row[:-1], package_frame.wrap(row[-1], room_in, SOURCE_SIZE)) for row in rows]
+    line = _line(SOURCE_SIZE)
+    room = SOURCE_TOP - SOURCE_FLOOR - SOURCE_HEADER_LINES * line
+    pages: list[list[tuple]] = [[]]
+    used = 0.0
+    for row in rows:
+        height = line * (row[-1].count("\n") + 1 + map_sheets.WRAPPED_ROW_GAP)
+        if pages[-1] and used + height > room:
+            pages.append([])
+            used = 0.0
+        pages[-1].append(row)
+        used += height
+    return widths, pages
 
 
-def _sources_sheet(project, rows, sources_name, index, total):
+def _sources_sheet(project, rows, widths, sources_name, index, total):
     figure = map_sheets.new_sheet()
     title = "Sources" if total == 1 else f"Sources ({index} of {total})"
     map_sheets.titles(figure, project, title)
@@ -446,21 +481,10 @@ def _sources_sheet(project, rows, sources_name, index, total):
         "Other files",
         "Archive folders read",
     )
-    from mining_pipeline.products import package_frame
-
     y = SOURCE_TOP
     if rows:
-        # A run's id is what names it in the run store, so its column takes the longest id
-        # whole; the archive folders, a summary of the Sources CSV, take what is left.
-        longest = max(package_frame.text_width_in(row[0], SOURCE_SIZE) for row in rows)
-        run = min(0.4, max(0.22, longest / map_sheets.SHEET_SIZE_IN[0] + 0.012))
         y = map_sheets.table(
-            figure,
-            [header, *rows],
-            x=0.05,
-            y=y,
-            widths=(run, 0.17, 0.06, 0.06, 0.04, 0.05, 0.53 - run),
-            size=SOURCE_SIZE,
+            figure, [header, *rows], x=0.05, y=y, widths=widths, size=SOURCE_SIZE, wrap=True
         )
     notes = [
         "One row for each run behind the package, the runs it draws first and then the runs "

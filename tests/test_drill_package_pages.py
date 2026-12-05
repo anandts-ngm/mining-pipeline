@@ -167,6 +167,56 @@ def test_a_hole_section_places_its_names_within_the_panel_clear_of_what_it_write
         assert not box.overlaps(written.get_window_extent(renderer))
 
 
+def test_plan_and_section_names_keep_off_each_other_and_the_traces_drawn():
+    """Altan Jim's structure map wrote AJDH-EX02 across DB02's trace and the soil values around
+    it over each other ("Zn 1...", "Te 1.74", "331"), and the EX01 section's IP3D-02 touched
+    DB03's projected trace (documents audit, 5 December 2026). The plans' and sections' names
+    are placed by ``sheet_labels.place``: clear of one another and of every trace drawn, a line
+    drawn with gaps among them, while the lines drawn as background (``sheet_labels.
+    WRITTEN_OVER``) are written over."""
+
+    from matplotlib.text import Text
+    from shapely.geometry import LineString
+    from shapely.geometry import box as shape_box
+
+    from mining_pipeline.products import sheet_labels
+
+    fig = plt.figure(figsize=(6.0, 4.0))
+    ax = fig.add_axes((0.1, 0.1, 0.8, 0.8))
+    ax.set_xlim(0.0, 1000.0)
+    ax.set_ylim(0.0, 1000.0)
+    ax.set_aspect("equal")
+    for x in range(0, 1001, 15):
+        ax.plot([x, x], [0.0, 1000.0], color="#3b528b", lw=0.5, gid=sheet_labels.WRITTEN_OVER)
+    # Two holes' traces pass either side of the collar, about 8 points away on the page.
+    traces = [[(250.0, y), (750.0, y)] for y in (465.0, 535.0)]
+    for trace in traces:
+        ax.plot(*zip(*trace, strict=True), color="orange", lw=2.6)
+    # A section's ground or projected trace is drawn with gaps where it leaves the model.
+    ax.plot([100.0, 200.0, np.nan, 300.0, 400.0], [100.0, 120.0, np.nan, 140.0, 160.0], "k-")
+    ax.plot([500.0, 520.0, 480.0], [500.0, 510.0, 492.0], "o", ms=5)
+    marks.place_labels(
+        ax,
+        [
+            (500.0, 500.0, "AJDH-EX02", {"fontsize": 8.0, "fontweight": "bold"}),
+            (520.0, 510.0, "Te 1.74", {"fontsize": 5.6, "color": "darkred"}),
+            (480.0, 492.0, "Zn 189", {"fontsize": 5.6, "color": "darkred"}),
+        ],
+    )
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+    placed = {text.get_text(): Text.get_window_extent(text, renderer) for text in ax.texts}
+    assert sorted(placed) == ["AJDH-EX02", "Te 1.74", "Zn 189"]
+    drawn = [LineString(ax.transData.transform(trace)) for trace in traces]
+    inside = ax.get_window_extent(renderer)
+    for name, extent in placed.items():
+        assert not any(shape_box(*extent.extents).intersects(line) for line in drawn), name
+        assert inside.x0 <= extent.x0 and extent.x1 <= inside.x1
+        assert inside.y0 <= extent.y0 and extent.y1 <= inside.y1
+        assert not [other for other, seen in placed.items()
+                    if other != name and seen.overlaps(extent)]  # fmt: skip
+
+
 def _two_source_panel(monkeypatch):
     drawn: list[tuple[np.ndarray, object]] = []
     monkeypatch.setattr(

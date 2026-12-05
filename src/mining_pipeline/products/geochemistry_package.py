@@ -779,10 +779,10 @@ def _judged(population: Population) -> tuple[str, str]:
     reference = map_sheets.MISSING
     if crm.isin(CRM_JUDGED).any():
         counts = crm.value_counts()
-        reference = " / ".join(str(int(counts.get(verdict, 0))) for verdict in CRM_JUDGED)
+        reference = " / ".join(f"{int(counts.get(verdict, 0)):,}" for verdict in CRM_JUDGED)
     blanks = map_sheets.MISSING
     if blank.isin(BLANK_PASS + BLANK_FAIL).any():
-        blanks = f"{int(blank.isin(BLANK_PASS).sum())} / {int(blank.isin(BLANK_FAIL).sum())}"
+        blanks = f"{int(blank.isin(BLANK_PASS).sum()):,} / {int(blank.isin(BLANK_FAIL).sum()):,}"
     return reference, blanks
 
 
@@ -806,21 +806,22 @@ def _summary_sheet(c: _Context):
         mapped = population.values[population.values.element.isin(elements)]
         anomalous = mapped[mapped.anomalous].sample_id.nunique()
         reference, blanks = _judged(population)
+        duplicates = _duplicate_samples(population)
         rows.append(
             (
                 population.name,
                 population.method,
-                str(len(population.samples)),
+                f"{len(population.samples):,}",
                 str(len(elements)),
                 str(len(fenced)),
-                str(anomalous),
+                f"{anomalous:,}",
                 reference,
                 blanks,
-                str(_duplicate_samples(population) or map_sheets.MISSING),
+                f"{duplicates:,}" if duplicates else map_sheets.MISSING,
             )
         )
     widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
+    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0, wrap=True)
     elements = [
         element
         for element in c.spec.elements
@@ -841,7 +842,7 @@ def _summary_sheet(c: _Context):
     column = min(0.065, 0.66 / max(len(elements), 1))
     bottom = map_sheets.table(
         figure, fence_rows, x=0.04, y=bottom - 0.04, widths=(0.25, *([column] * len(elements))),
-        size=7.0,
+        size=7.0, wrap=True,
     )  # fmt: skip
     notes = [
         "A population is one instrument calibration or one laboratory programme on one medium; "
