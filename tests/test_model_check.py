@@ -785,3 +785,102 @@ def test_a_database_without_mineral_logs_or_core_pxrf_is_still_checked():
     crossings = tables["intersections"]
     assert crossings.verdict.tolist() == ["not_logged"] and crossings.logged.tolist() == [""]
     assert tables["logged_zones"].empty
+
+
+def _model_samples(depths, values, parts, inside, *, source="IP 2.5-D") -> pd.DataFrame:
+    return pd.DataFrame(
+        {"hole_id": "H1", "depth_m": depths, "quantity": "resistivity_ohm_m", "source": source,
+         "part": parts, "value": values, "inside_doi": inside, "threshold": np.nan}
+    )  # fmt: skip
+
+
+def test_a_model_curve_breaks_where_the_model_gives_no_value_or_another_part_takes_over():
+    from mining_pipeline.products.model_check_sheets import model_trace
+
+    # A 2.5-D section reaches the hole at 61 m and again from 149 m (STDH2601 at Nergui Undur),
+    # and a second line takes over at 153 m.
+    rows = _model_samples(
+        [149.0, 61.0, 151.0, 153.0], [30.0, 10.0, 40.0, 50.0], ["L2", "L2", "L2", "L1"], True
+    )
+    values, depths = model_trace(rows, step_m=2.0)
+    # Each sample is drawn over the 2 m it stands for, its centre in the middle.
+    pieces = np.split(depths, np.flatnonzero(np.isnan(depths)))
+    pieces = [piece[np.isfinite(piece)].tolist() for piece in pieces]
+    assert pieces == [[60.0, 62.0], [148.0, 150.0, 150.0, 152.0], [152.0, 154.0]]
+    # No line runs from 62 m to 148 m: the lone sample at 61 m is a step of its own.
+    assert values[np.isfinite(values)].tolist() == [10.0, 10.0, 30.0, 30.0, 40.0, 40.0, 50.0, 50.0]
+
+
+def test_a_hole_sheet_names_the_model_of_every_curve_it_draws():
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products.model_check_sheets import Curve, _model_panel, curve_key
+
+    settings = CheckSettings.model_validate(
+        {
+            "comparisons": [
+                {"name": "silica", "quantity": "resistivity_ohm_m", "features": ["silica"],
+                 "level": 2, "elements": ["Si"]}
+            ],
+            "basis": BASIS,
+        }
+    )  # fmt: skip
+    samples = pd.concat(
+        [
+            _model_samples([1.0, 3.0, 5.0], [100.0, 120.0, 90.0], "ZN-L5", [True, True, False]),
+            _model_samples([1.0, 3.0], [80.0, 85.0], "IP_3D", [True, True], source="IP 3-D"),
+        ],
+        ignore_index=True,
+    ).assign(threshold=[150.0] * 3 + [np.nan] * 2)
+    composites = pd.DataFrame(
+        {"element": ["Si"], "censored": [False], "from_m": [0.0], "to_m": [2.0],
+         "value_ppm": [250000.0]}
+    )  # fmt: skip
+    figure, axes = plt.subplots()
+    try:
+        curves = _model_panel(
+            axes, settings.comparisons[0], samples, pd.DataFrame(), composites, settings
+        )
+    finally:
+        plt.close(figure)
+    key = curve_key(curves)
+    assert [label for *_, label in key] == [
+        "IP 2.5-D (ZN-L5): resistivity, inside its DOI",
+        "IP 3-D (IP_3D): resistivity, inside its DOI",
+        "IP 2.5-D (ZN-L5): beyond its DOI",
+        "the threshold the model is judged at",
+        "core pXRF Si (top axis), broken where not measured",
+    ]
+    assert [style for _colour, style, _label in key] == ["-", "--", "-", ":", "-"]
+    # Two panels drawing one model in one colour and style share one entry.
+    shared = curve_key(
+        [
+            Curve("#f2951e", "-", "susceptibility", "magnetics 3-D (MAG_B01)", "inside"),
+            Curve("#f2951e", "-", "magnetisation amplitude", "magnetics 3-D (MAG_B01)", "inside"),
+        ]
+    )
+    assert [label for *_, label in shared] == [
+        "magnetics 3-D (MAG_B01): susceptibility and magnetisation amplitude, inside its DOI"
+    ]
+
+
+def test_the_summary_follows_the_holes_in_area_and_number_order():
+    from mining_pipeline.products.model_check_sheets import _summary_rows
+
+    register = ["ZHDH2601", "DTDH2602", "DTDH2601", "ZHDH2601", "DTDH2601"]
+    sources = ["magnetics 3-D", "magnetics 3-D", "magnetics 3-D", "IP 3-D", "IP 3-D"]
+    comparisons = pd.DataFrame(
+        {"hole_id": register, "comparison": "magnetite", "source": sources, "parts": "B01",
+         "inside_doi": 5, "rank_vs_logged": np.nan, "positive_units": 1, "negative_units": 0}
+    )  # fmt: skip
+    empty = pd.DataFrame()
+    rows = _summary_rows(
+        {"comparisons": comparisons, "intersections": empty, "logged_zones": empty}
+    )
+    assert [(row[0], row[2]) for row in rows] == [
+        ("DTDH2601", "magnetics 3-D (B01)"),
+        ("DTDH2601", "IP 3-D (B01)"),
+        ("DTDH2602", "magnetics 3-D (B01)"),
+        ("ZHDH2601", "magnetics 3-D (B01)"),
+        ("ZHDH2601", "IP 3-D (B01)"),
+    ]

@@ -997,3 +997,84 @@ def test_an_assemblage_a_hole_does_not_log_the_minerals_of_is_not_read_as_absent
     ):
         with pytest.raises(ValidationError):
             LogFeatureSpec.model_validate(base | broken)
+
+
+def test_the_plan_holds_every_declared_area_whole_and_every_hole_with_its_margin():
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_database_package import plan_extent
+
+    collars = pd.DataFrame(
+        {"easting": [1000.0, 2000.0], "northing": [5000.0, 5200.0],
+         "toe_easting": [1100.0, 1900.0], "toe_northing": [5000.0, 5300.0]}
+    )  # fmt: skip
+    # One area reaches north of every hole (Urtiin Gol at Nergui Undur), one lies far south of
+    # them with no hole in it, and one holds a hole near its edge.
+    areas = [
+        ("North", box(1500.0, 5100.0, 1800.0, 6400.0)),
+        ("South", box(3000.0, 3000.0, 3500.0, 3200.0)),
+        ("Edge", box(950.0, 4990.0, 1200.0, 5100.0)),
+    ]
+    west, east, south, north = plan_extent(collars, areas, 250.0)
+    assert (west, east, south, north) == (700.0, 3750.0, 2750.0, 6650.0)
+    for _name, area in areas:
+        x0, y0, x1, y1 = area.bounds
+        assert west < x0 and x1 < east and south < y0 and y1 < north
+    # Without areas the plan holds the holes and their toes with the margin round them.
+    assert plan_extent(collars, [], 250.0) == (750.0, 2250.0, 4750.0, 5550.0)
+
+
+def test_no_two_lithologies_of_one_log_are_drawn_alike():
+    from matplotlib.colors import to_hex
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_database_layers import lithology_column, lithology_styles
+
+    # ZHDH2601's geotechnical log names 29 lithologies, more than the palette's 20 colours.
+    names = [f"granodiorite, unit {index}" for index in range(29)]
+    styles = lithology_styles(names)
+    assert len({(style.colour, style.hatch) for style in styles.values()}) == len(names)
+    # The first twenty take twenty colours of their own, unpatterned.
+    first = list(styles.values())[:20]
+    assert len({style.colour for style in first}) == 20
+    assert all(style.hatch is None for style in first)
+    assert all(style.hatch for style in list(styles.values())[20:])
+    # And so they are drawn down the hole: each pattern in black over its colour, not in it.
+    geology = pd.DataFrame(
+        {"from_m": np.arange(29.0), "to_m": np.arange(1.0, 30.0), "label": names}
+    )
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.15, 0.8))
+    axes.set_ylim(29.0, 0.0)
+    lithology_column(axes, geology, names, 29.0)
+    drawn = [
+        (to_hex(fill.get_facecolor()[0]), fill.get_hatch(), to_hex(fill.get_hatchcolor()[0]))
+        for fill in axes.collections
+    ]
+    assert len(set(drawn)) == len(names)
+    assert all(hatch_colour == "#000000" for _fill, hatch, hatch_colour in drawn if hatch)
+
+
+def test_a_lithology_is_named_whole_inside_its_interval_or_left_to_the_key():
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_database_layers import IntervalName, lithology_column
+
+    name = "Fresh granodiorite, jointed with local broken zones (photo-logged)"
+    geology = pd.DataFrame(
+        {"from_m": [0.0, 40.0], "to_m": [40.0, 40.5], "label": [name, "Fault gouge"]}
+    )
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.15, 0.8))
+    axes.set_ylim(100.0, 0.0)
+    key = lithology_column(axes, geology, [name, "Fault gouge"], 100.0)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    written = [item for item in axes.texts if isinstance(item, IntervalName)]
+    # Every name is written whole, wrapped to the column; a 0.5 m interval cannot hold its name,
+    # which the key carries instead.
+    assert [item.get_text().replace("\n", " ") for item in written] == [name, "Fault gouge"]
+    assert "..." not in "".join(item.get_text() for item in written)
+    assert [item.fits(renderer) for item in written] == [True, False]
+    column = axes.get_window_extent(renderer)
+    assert written[0].get_window_extent(renderer).x1 <= column.x1
+    assert [patch.get_label() for patch in key] == [name, "Fault gouge"]
