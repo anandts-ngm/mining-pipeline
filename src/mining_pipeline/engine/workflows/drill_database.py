@@ -2,7 +2,7 @@
 
 The workflow only orchestrates. The holes are read by ``core.drilling.hole_database`` through
 the same functions a drill calculation reads its recent holes with (collars, logs and core
-pXRF, ``core.drilling.hole_evidence`` and ``core.drilling.core_pxrf``), and written by
+pXRF, ``core.drilling.hole_evidence``, ``hole_analyses`` and ``core_pxrf``), and written by
 ``products.drill_database``. The drill-log specification it writes is checked against the
 form ``interpretation.scene`` draws before it is kept.
 """

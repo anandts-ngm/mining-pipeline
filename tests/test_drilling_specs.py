@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
-from mining_pipeline.core.drilling.hole_evidence import method_precedence
+from mining_pipeline.core.drilling.hole_analyses import method_precedence
 from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.core.geostatistics import Anisotropy
 from mining_pipeline.core.interpretation.evidence_sources import (
