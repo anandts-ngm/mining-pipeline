@@ -65,17 +65,24 @@ class SatelliteChoice(_Block):
 
 
 class MineralisedCut(_Block):
-    """The reading (ppm) at or above which a drilled interval is mineralised in one element."""
+    """The reading (ppm) at or above which a drilled interval reaches the cut in one element."""
 
     ppm: float = Field(gt=0)
     basis: str = Field(min_length=1)
 
 
 class ValidationChoice(_Block):
-    """What makes a drilled interval mineralised, per element, and the draws of each chance
-    reference with their seed."""
+    """The cut a drilled reading reaches, per element (``mineralised``), the length of core
+    along which readings must reach it for a hole to count (``minimum_intersection_m``, as the
+    drill back-test's own; zero: a single reading), and the draws of each chance reference with
+    their seed. ``basis`` gives the reasons for all of them."""
 
     mineralised: dict[str, MineralisedCut] = Field(min_length=1)
+    # Judgement: where most holes hold a single reading at the cut, so that nearly every hole
+    # counts and the test rests on the few that do not, a specification asks for an
+    # intersection of at least this length instead, as the back-test does
+    # (``backtest.BacktestSettings.minimum_intersection_m``).
+    minimum_intersection_m: float = Field(default=0.0, ge=0)
     draws: int = Field(default=999, ge=19)
     seed: int = 0
     basis: str = Field(min_length=1)
@@ -170,7 +177,8 @@ def _magnetic_grid(run: Path, choice: MagneticGridChoice, epsg: int, notes: list
 
 
 def _drilling(database_run: Path | None, validation: ValidationChoice | None, depth: tuple):
-    """The drilled intervals the maps are tested on, with what was read."""
+    """The drilled intervals the maps are tested on, the collars of their holes, and what was
+    read."""
 
     import pandas as pd
 
@@ -182,28 +190,37 @@ def _drilling(database_run: Path | None, validation: ValidationChoice | None, de
         why = (
             "no drilling database was given for this licence"
             if database_run is None
-            else "no grade was declared at which a drilled interval counts as mineralised"
+            else "no cut was declared for the drilled readings to reach"
         )
-        return pd.DataFrame(), None, {"read": False, "reason": why}
+        return pd.DataFrame(), pd.DataFrame(), None, {"read": False, "reason": why}
     database = read_run(Path(database_run))
     readings, reference = reference_readings(database, set())
     cuts = {element: item.ppm for element, item in validation.mineralised.items()}
+    collars = database.table("Collars")
     intervals = check.drilled_intervals(
-        database.table("Collars"), readings, cuts, depth_from_m=depth[0], depth_to_m=depth[1]
-    )
+        collars, readings, cuts, depth_from_m=depth[0], depth_to_m=depth[1],
+        spacing=database.reading_spacing,
+    )  # fmt: skip
+    reached = check.reaching(intervals, list(cuts), validation.minimum_intersection_m)
     record = {
         "read": True,
         "run": database.run_id,
         "reference_scale": reference,
-        "holes": int(database.table("Collars")["hole_id"].nunique()),
+        "holes": int(collars["hole_id"].nunique()),
         "holes_with_intervals": int(intervals["hole_id"].nunique()) if len(intervals) else 0,
         "intervals": int(len(intervals)),
-        "mineralised_intervals": int(intervals["mineralised"].fillna(False).sum())
-        if len(intervals)
-        else 0,
+        "intervals_reaching_cut": int(intervals[check.REACHES].fillna(False).sum()),
+        "intervals_in_intersections": int(reached.fillna(False).to_numpy(bool).sum()),
+        "minimum_intersection_m": validation.minimum_intersection_m,
+        "depth_m": list(depth),
         "cuts": {element: item.model_dump() for element, item in validation.mineralised.items()},
+        "basis": validation.basis,
     }
-    return intervals, database.run_id, record
+    if len(intervals):
+        collars = collars[collars["hole_id"].astype(str).isin(set(intervals["hole_id"]))]
+    else:
+        collars = collars.iloc[:0]
+    return intervals, collars, database.run_id, record
 
 
 def execute(
@@ -336,7 +353,10 @@ def execute(
     )
     scores = maps.decompose(compiled, cells)
     depth = (spec.grid.depth_from_m, compiled.cut("magnetic", "area_depth_m"))
-    intervals, database_id, drilling = _drilling(database_run, spec.validation, depth)
+    intervals, collars, database_id, drilling = _drilling(database_run, spec.validation, depth)
+    cuts = list(spec.validation.mineralised) if spec.validation is not None else []
+    minimum = spec.validation.minimum_intersection_m if spec.validation is not None else 0.0
+    reached = check.reaching(intervals, cuts, minimum).to_numpy()
     supports = {
         system: check.system_support(
             raster, len(compiled.systems[system]), intervals["easting"], intervals["northing"]
@@ -349,28 +369,27 @@ def execute(
             return {}
         found = check.fit_satellite(
             supports,
-            intervals["mineralised"].to_numpy(),
+            reached,
             declared=spec.satellite.reliability,
             prior_count=spec.satellite.fit_prior_count,
             keep=keep,
         )
         return {system: record["weight"] for system, record in found.items()}
 
-    satellite = _satellite_record(spec.satellite, systems, supports, intervals, notes)
+    satellite = _satellite_record(spec.satellite, systems, supports, reached, notes)
     reliabilities = {key: item["weight"] for key, item in satellite["systems"].items()}
     validation = (
         check.validate(
             scores,
             grid,
             intervals,
-            check.hole_labels(
-                intervals,
-                {
-                    key: compiled.catalogue.models[key].commodities
-                    for key in compiled.model.keys
-                    if key != compiled.barren
-                },
-            ),
+            {
+                key: compiled.catalogue.models[key].commodities
+                for key in compiled.model.keys
+                if key != compiled.barren
+            },
+            cuts=cuts,
+            minimum_intersection_m=minimum,
             satellite=fitted if spec.satellite is not None else None,
             draws=spec.validation.draws if spec.validation else 999,
             seed=spec.validation.seed if spec.validation else 0,
@@ -403,7 +422,7 @@ def execute(
         boundary=boundary,
         areas=areas,
         terrain=beside(spec.terrain, base) if spec.terrain else None,
-        intervals=intervals,
+        collars=collars,
         validation=validation,
         provenance=package_lineage(spec, base, runs, own),
         record={
@@ -424,7 +443,7 @@ def execute(
     )
 
 
-def _satellite_record(choice, systems, supports, intervals, notes: list[str]) -> dict[str, Any]:
+def _satellite_record(choice, systems, supports, reached, notes: list[str]) -> dict[str, Any]:
     """How each satellite system enters the maps: its fit on every drilled interval and the
     weight it is read at, or why it is not read."""
 
@@ -455,7 +474,7 @@ def _satellite_record(choice, systems, supports, intervals, notes: list[str]) ->
         }
     found = check.fit_satellite(
         supports,
-        intervals["mineralised"].to_numpy(),
+        reached,
         declared=choice.reliability,
         prior_count=choice.fit_prior_count,
     )

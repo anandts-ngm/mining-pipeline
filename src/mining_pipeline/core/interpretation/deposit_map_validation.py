@@ -1,26 +1,38 @@
 """The deposit maps against drilled holes: the satellite systems' reliability fitted on drilled
 intervals, and each model's map tested on the holes it did not see.
 
-A drilled interval is mineralised in an element where a reading of it reaches the declared cut;
-a hole is mineralised for a deposit model where an interval within the depth the map's evidence
-reads (the catalogue's ``area_depth_m``) is mineralised in one of the model's commodities, and
-barren for it where its readings of those commodities are all judged and none reaches its cut.
+A drilled reading reaches the cut in an element where it is at or above the declared cut, and
+stands for the core halfway to its neighbouring readings, no farther than the hole's declared
+widest reading spacing (``drillholes.point_supports``). The readings that reach the cut in one
+of a model's commodities make the hole's intersections for that model, merged and measured as
+the drill back-test measures its own (``drillholes.intersections``). A hole reaches the cut for
+a model where one of its intersections within the depth the map's evidence reads (the
+catalogue's ``area_depth_m``) is at least the declared ``minimum_intersection_m`` long (zero: a
+single reading), and does not where its readings of those commodities are judged and no such
+intersection is found. The label says only that core pXRF read the metal above a background
+fence over that length of core: it is not an assayed intercept and implies no grade or tonnage,
+which the JORC Code governs, so the outputs never call such a hole mineralised.
+
+Holes that read the same cells of the map are one place (:func:`drilled_places`): scored once,
+over the cells of all of them, and reaching the cut where any of them does, so that a pair of
+holes drilled into the same ground does not count its evidence twice.
 
 The satellite systems enter a map only at the reliability their support earns on the drilled
-intervals: the lift of the support-weighted share of mineralised intervals over the share of all
-intervals, shrunk towards a declared value (``source_calibration.fit_reliability``, the drill
-calculation's fit). A system no drilled interval lies under, or one every interval of which is
-mineralised, is untested and is not read: the mineral-systems mapping is review context until
-the drilling measures it.
+intervals: the lift of the support-weighted share of intervals in an intersection at the cut
+over the share of all intervals, shrunk towards a declared value
+(``source_calibration.fit_reliability``, the drill calculation's fit). A system no drilled
+interval lies under, or one every interval of which reaches the cut, is untested and is not
+read: the mineral-systems mapping is review context until the drilling measures it.
 
-Each model's map is tested leave one hole out: the satellite reliabilities are fitted again
-without the hole, the map rescored with them and the hole scored by the mean of the map over its
-trace, so no hole grades a reliability it chose. The test is the area under the ROC curve over
-the holes (how often a mineralised hole scores above a barren one, ties counting half), with a
-95 % interval from resampling whole holes (``validation.grouped_auc_interval``), against two
-references that know nothing of the map's alignment with the holes: the holes' labels permuted
-among them, and the map shifted on a torus the size of its grid (Upton and Fingleton 1985), which
-keeps its patches' size and clustering and moves them off the holes.
+Each model's map is tested leave one place out: the satellite reliabilities are fitted again
+without the place, the map rescored with them and the place scored by the mean of the map over
+its traces, so no hole grades a reliability it chose. The test is the area under the ROC curve
+over the places (how often a place reaching the cut scores above one that does not, ties
+counting half), with a 95 % interval from resampling whole places
+(``validation.grouped_auc_interval``), against two references that know nothing of the map's
+alignment with the holes: the places' labels permuted among them, and the map shifted on a torus
+the size of its grid (Upton and Fingleton 1985), which keeps its patches' size and clustering and
+moves them off the holes.
 """
 
 from __future__ import annotations
@@ -35,21 +47,46 @@ from mining_pipeline.core.interpretation.deposit_maps import MapGrid, Scores
 
 __all__ = [
     "MINIMUM_HOLES",
+    "NAMED",
+    "PLACE_OVERLAP",
+    "REACHES",
     "SCORES",
+    "SIGNIFICANCE",
     "drilled_intervals",
+    "drilled_places",
     "fit_satellite",
     "hole_labels",
+    "reaching",
+    "rule_text",
     "system_support",
     "validate",
 ]
 
-#: Judgement: a model's map is tested only on at least three holes holding both outcomes, as
-#: the model check asks of its holes: one or two holes give a hole bootstrap one or three
-#: distinct resamples, and no AUC worth reading.
+#: Judgement: a model's map is tested only where at least three places reach the cut and at
+#: least three do not, as the model check asks of its holes. With one or two of an outcome the
+#: AUC is the rank of that place, or of those two, among the others, so one hole's reading
+#: decides it: Nergui Undur's first test rested on one hole that did not reach the cut (documents
+#: audit of 5 December 2026).
 MINIMUM_HOLES = 3
+#: Judgement: two holes are one place where at least half of each one's score comes from cells
+#: the other's score reads with the same weight (the overlap of the shares of their scored
+#: readings in each cell, one less their total-variation distance). Their scores are then
+#: mostly the same cells counted twice, as for Nergui Undur's DTDH2605 and DTDH2607, collared
+#: about 105 m apart and drilled towards each other. Holes in neighbouring cells still share part
+#: of their windows' evidence; that weaker dependence is not removed.
+PLACE_OVERLAP = 0.5
+#: Judgement: the test decides where both references (labels permuted, map shifted) put the AUC
+#: among their outer 5 % on the same side, the one-sided level the back-test calls an order
+#: distinguishable from chance (``backtest.SIGNIFICANCE``); otherwise it cannot tell the map's
+#: ranking of the places from chance.
+SIGNIFICANCE = 0.05
+#: How many places of the smaller outcome a reason names; more are counted only.
+NAMED = 5
 #: The scores a model's map is tested by: its Bayes factor against the other models together,
 #: the map's own question, and against barren ground.
 SCORES = ("against_others", "against_barren")
+#: The column that says whether a reading reaches the cut of any element.
+REACHES = "reaches_cut"
 
 
 def drilled_intervals(
@@ -59,18 +96,26 @@ def drilled_intervals(
     *,
     depth_from_m: float,
     depth_to_m: float,
+    spacing: Mapping[str, float],
 ) -> pd.DataFrame:
     """One row per hole and reading depth whose straight-trace position lies between
-    ``depth_from_m`` and ``depth_to_m`` below its collar, with its plan position and, per element
-    of ``cuts`` (ppm), whether it reaches its cut: true, false, or missing where a reading below
-    detection has its limit at or above the cut. ``mineralised`` is any element reaching its
-    cut, and missing where none does and an element is not judged there; an element no reading
-    of the run judges anywhere is left out of that test, since it would leave every interval
-    that does not reach a cut unknown."""
+    ``depth_from_m`` and ``depth_to_m`` below its collar, with the core it stands for
+    (``from_m``, ``to_m``: halfway to its neighbours, no farther than the hole's declared widest
+    reading ``spacing``), its plan position and, per element of ``cuts`` (ppm), whether it
+    reaches its cut: true, false, or missing where a reading below detection has its limit at or
+    above the cut. ``reaches_cut`` is any element reaching its cut, and missing where none does
+    and an element is not judged there; an element no reading of the run judges anywhere is left
+    out of that test, since it would leave every interval that does not reach a cut unknown. A
+    hole read without a declared spacing is refused: the stretch of core its readings stand for
+    would be a guess."""
 
+    from mining_pipeline.core.drilling.drillholes import point_supports
     from mining_pipeline.core.drilling.hole_database import trace_points
 
-    columns = ["hole_id", "depth_m", "easting", "northing", "vertical_m", *cuts, "mineralised"]
+    columns = [
+        "hole_id", "depth_m", "from_m", "to_m", "easting", "northing", "vertical_m", *cuts,
+        REACHES,
+    ]  # fmt: skip
     readings = readings[readings["element"].isin(list(cuts))]
     if readings.empty or collars.empty:
         return pd.DataFrame(columns=columns)
@@ -94,7 +139,13 @@ def drilled_intervals(
         collar = placed.get(str(hole))
         if collar is None:
             continue
+        if str(hole) not in spacing:
+            raise ValueError(
+                f"{hole} has core pXRF readings but no declared widest reading spacing, so the "
+                "core each reading stands for is not known"
+            )
         depths = rows.index.get_level_values("depth_m").to_numpy(float)
+        starts, ends = point_supports(depths, maximum_spacing_m=float(spacing[str(hole)]))
         top = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
         points = trace_points(top, float(collar["azimuth_deg"]), float(collar["dip_deg"]), depths)
         frames.append(
@@ -102,6 +153,8 @@ def drilled_intervals(
                 {
                     "hole_id": hole,
                     "depth_m": depths,
+                    "from_m": starts,
+                    "to_m": ends,
                     "easting": points[:, 0],
                     "northing": points[:, 1],
                     "vertical_m": top[2] - points[:, 2],
@@ -115,37 +168,133 @@ def drilled_intervals(
     found = found[(found["vertical_m"] >= depth_from_m) & (found["vertical_m"] <= depth_to_m)]
     for element in cuts:
         found[element] = found.get(element, pd.Series(pd.NA, index=found.index)).astype("boolean")
-    flags = found[list(cuts)]
-    reached = flags.fillna(False).any(axis=1).to_numpy(bool)
-    judged = [element for element in cuts if flags[element].notna().any()]
-    known = flags[judged].notna().all(axis=1).to_numpy(bool) if judged else reached
-    mineralised = pd.array(reached, dtype="boolean")
-    mineralised[~reached & ~known] = pd.NA
-    found["mineralised"] = mineralised
+    found[REACHES] = _flags(found, list(cuts))
     return found[columns].reset_index(drop=True)
 
 
+def _flags(intervals: pd.DataFrame, elements: Sequence[str]):
+    """Per interval, whether one of ``elements`` reaches its cut, and missing where none does
+    and one judged elsewhere in ``intervals`` is not judged there."""
+
+    flags = intervals[list(elements)].astype("boolean")
+    hit = flags.fillna(False).any(axis=1).to_numpy(bool)
+    judged = [element for element in elements if flags[element].notna().any()]
+    known = flags[judged].notna().all(axis=1).to_numpy(bool) if judged else hit
+    found = pd.array(hit, dtype="boolean")
+    found[~hit & ~known] = pd.NA
+    return found
+
+
+def reaching(
+    intervals: pd.DataFrame, elements: Sequence[str], minimum_intersection_m: float = 0.0
+) -> pd.arrays.BooleanArray:
+    """Per interval, whether it lies in an intersection at least ``minimum_intersection_m``
+    long of intervals at which one of ``elements`` reaches its cut (``drillholes.intersections``);
+    missing where none of them reaches its cut there and one is not judged there (an element no
+    interval judges is left out). With a minimum of zero an interval reaches where one of its
+    readings does."""
+
+    from mining_pipeline.core.drilling.drillholes import intersections
+
+    read = [element for element in elements if element in intervals.columns]
+    found = pd.array([pd.NA] * len(intervals), dtype="boolean")
+    if not read or not len(intervals):
+        return found
+    flags = _flags(intervals, read)
+    hit = flags.fillna(False).to_numpy(bool)
+    found[~np.asarray(flags.isna(), dtype=bool)] = False
+    holes = intervals["hole_id"].astype(str).to_numpy()
+    starts, ends = intervals["from_m"].to_numpy(float), intervals["to_m"].to_numpy(float)
+    middle = (starts + ends) / 2
+    for hole in np.unique(holes[hit]):
+        rows = np.flatnonzero((holes == hole) & hit)
+        runs = intersections(np.column_stack([starts[rows], ends[rows]]), minimum_intersection_m)
+        for start, stop in runs:
+            inside = rows[(middle[rows] >= start) & (middle[rows] <= stop)]
+            found[inside] = True
+    return found
+
+
 def hole_labels(
-    intervals: pd.DataFrame, commodities: Mapping[str, Sequence[str]]
+    intervals: pd.DataFrame,
+    commodities: Mapping[str, Sequence[str]],
+    *,
+    minimum_intersection_m: float = 0.0,
 ) -> dict[str, dict[str, bool]]:
-    """Per model, each hole mineralised (true) or barren (false) in the model's commodities that
-    have a cut; a hole none of whose readings of them can be judged, and a model with no such
-    commodity, are left out."""
+    """Per model, each hole reaching the cut (true) or not (false) in the model's commodities
+    that have a cut (:func:`reaching`); a hole none of whose readings of them can be judged, and
+    a model with no such commodity, are left out."""
 
     found: dict[str, dict[str, bool]] = {}
     for model, elements in commodities.items():
         read = [element for element in elements if element in intervals.columns]
         if not read:
             continue
+        reached = reaching(intervals, read, minimum_intersection_m).fillna(False).to_numpy(bool)
+        judged = intervals[read].notna().any(axis=1).to_numpy(bool)
+        holes = intervals["hole_id"].astype(str).to_numpy()
         labels: dict[str, bool] = {}
-        for hole, rows in intervals.groupby("hole_id"):
-            flags = rows[read]
-            if flags.fillna(False).to_numpy(bool).any():
-                labels[str(hole)] = True
-            elif flags.notna().to_numpy().any():
-                labels[str(hole)] = False
+        for hole in dict.fromkeys(holes):
+            own = holes == hole
+            if reached[own].any():
+                labels[hole] = True
+            elif judged[own].any():
+                labels[hole] = False
         found[model] = labels
     return found
+
+
+def drilled_places(
+    intervals: pd.DataFrame, grid: MapGrid, *, overlap: float = PLACE_OVERLAP
+) -> list[tuple[str, ...]]:
+    """The holes on the grid grouped into places: two holes are one place where the shares of
+    their scored readings in each cell overlap by at least ``overlap`` (:data:`PLACE_OVERLAP`),
+    and a place holds every hole linked to another of it so. Holes are in natural order, and the
+    places by their first hole."""
+
+    from mining_pipeline.core.datasets.values import natural_key
+
+    positions = grid.positions()
+    rows, columns = grid.cell_of(intervals["easting"], intervals["northing"])
+    place = np.where(rows >= 0, positions[np.maximum(rows, 0), np.maximum(columns, 0)], -1)
+    holes = intervals["hole_id"].astype(str).to_numpy()
+    shares: dict[str, dict[int, float]] = {}
+    for hole in sorted(set(holes[place >= 0]), key=natural_key):
+        cells, counts = np.unique(place[(holes == hole) & (place >= 0)], return_counts=True)
+        shares[hole] = dict(zip(cells.tolist(), (counts / counts.sum()).tolist(), strict=True))
+    names = list(shares)
+    parent = list(range(len(names)))
+
+    def root(k: int) -> int:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for a in range(len(names)):
+        for b in range(a + 1, len(names)):
+            first, second = shares[names[a]], shares[names[b]]
+            common = sum(
+                min(share, second[cell]) for cell, share in first.items() if cell in second
+            )
+            # A share summed over cells is exact only to rounding.
+            if common >= overlap - 1e-9:
+                parent[root(b)] = root(a)
+    groups: dict[int, list[str]] = {}
+    for k, name in enumerate(names):
+        groups.setdefault(root(k), []).append(name)
+    return [tuple(members) for members in groups.values()]
+
+
+def rule_text(minimum_intersection_m: float) -> str:
+    """What reaching the cut means: one reading, or an intersection of at least the minimum."""
+
+    if minimum_intersection_m <= 0:
+        return "a core pXRF reading reaches the declared cut of one of the model's commodities"
+    return (
+        "core pXRF reaches the declared cut of one of the model's commodities along at least "
+        f"{minimum_intersection_m:g} m of core without a break"
+    )
 
 
 def system_support(raster, groups: int, x, y) -> np.ndarray:
@@ -174,19 +323,20 @@ def system_support(raster, groups: int, x, y) -> np.ndarray:
 
 def fit_satellite(
     supports: Mapping[str, np.ndarray],
-    mineralised: np.ndarray,
+    reached: np.ndarray,
     *,
     declared: float,
     prior_count: float,
     keep: np.ndarray | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each system's reliability fitted on the drilled intervals ``keep`` marks (all where
-    omitted), with whether it was tested and the weight the map raises its likelihood to:
-    the fitted reliability, or zero where the drilling does not measure it."""
+    omitted), each interval's outcome whether it ``reached`` the cut (:func:`reaching`), with
+    whether the system was tested and the weight the map raises its likelihood to: the fitted
+    reliability, or zero where the drilling does not measure it."""
 
     from mining_pipeline.core.interpretation.source_calibration import fit_reliability
 
-    outcome = pd.array(mineralised, dtype="boolean")
+    outcome = pd.array(reached, dtype="boolean")
     known = ~np.asarray(outcome.isna(), dtype=bool)
     keep = np.ones(len(outcome), dtype=bool) if keep is None else np.asarray(keep, dtype=bool)
     found: dict[str, dict[str, Any]] = {}
@@ -206,11 +356,11 @@ def fit_satellite(
         elif fit.support <= 0:
             why = "no drilled interval lies under its support"
         elif not tested:
-            why = "every drilled interval under it is mineralised, so nothing tells it from chance"
+            why = "every drilled interval under it reaches the cut, so nothing tells it from chance"
         elif fit.fitted <= 0:
             why = (
-                "the drilled intervals under its support are mineralised no more often than "
-                "the intervals overall"
+                "the drilled intervals under its support reach the cut no more often than the "
+                "intervals overall"
             )
         else:
             why = "fitted on the drilled intervals"
@@ -223,43 +373,70 @@ def fit_satellite(
     return found
 
 
-def _auc_test(scores: np.ndarray, labels: np.ndarray, nulls: Mapping[str, np.ndarray], holes):
+def _auc_test(scores: np.ndarray, labels: np.ndarray, nulls: Mapping[str, np.ndarray], places):
     from mining_pipeline.core.drilling.validation import grouped_auc_interval, roc_auc
 
     auc = roc_auc(scores, labels)
     record: dict[str, Any] = {"auc": auc}
     if auc is None:
         return record
-    record["interval"] = grouped_auc_interval(scores, labels, np.zeros(len(scores)), holes)[
+    record["interval"] = grouped_auc_interval(scores, labels, np.zeros(len(scores)), places)[
         "interval"
     ]
+    sides = []
     for name, values in nulls.items():
         values = values[np.isfinite(values)]
         record[f"{name}_median"] = float(np.median(values)) if values.size else None
         record[f"{name}_p95"] = float(np.percentile(values, 95)) if values.size else None
-        record[f"{name}_p_value"] = (
-            float((1 + np.sum(values >= auc)) / (1 + values.size)) if values.size else None
-        )
+        above = float((1 + np.sum(values >= auc)) / (1 + values.size)) if values.size else None
+        below = float((1 + np.sum(values <= auc)) / (1 + values.size)) if values.size else None
+        record[f"{name}_p_value"] = above
+        record[f"{name}_p_value_below"] = below
+        sides.append(
+            "above" if above is not None and above <= SIGNIFICANCE
+            else "below" if below is not None and below <= SIGNIFICANCE
+            else None
+        )  # fmt: skip
+    record["verdict"] = (
+        f"{sides[0]} chance" if sides and sides[0] is not None and len(set(sides)) == 1
+        else "undecided"
+    )  # fmt: skip
     return record
+
+
+def _counted(count: int, names: Sequence[str], unit: str | None, verb: tuple[str, str]) -> str:
+    """'16 places reach the cut' or, with no ``unit``, '1 does not (ZHDH2605)': a count with
+    its verb (plural, singular), the places named where there are few."""
+
+    noun = "" if unit is None else f" {unit if count != 1 else unit.removesuffix('s')}"
+    text = f"{count}{noun} {verb[0] if count != 1 else verb[1]}"
+    if 0 < count <= NAMED:
+        text += f" ({', '.join(names)})"
+    return text
 
 
 def validate(
     scores: Scores,
     grid: MapGrid,
     intervals: pd.DataFrame,
-    labels: Mapping[str, Mapping[str, bool]],
+    commodities: Mapping[str, Sequence[str]],
     *,
+    cuts: Sequence[str],
+    minimum_intersection_m: float = 0.0,
     satellite: Callable[[np.ndarray], Mapping[str, float]] | None = None,
     draws: int = 999,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Each model's map tested on the held-out holes (see the module's docstring).
+    """Each model's map tested on the held-out places (see the module's docstring).
 
+    ``commodities`` gives each deposit model's commodities and ``cuts`` the elements with a
+    declared cut; a model none of whose commodities has one is not tested, and says so.
     ``satellite`` gives the systems' weights fitted on the intervals a boolean mask keeps; each
-    hole's fold refits them without it. Returns per hole its intervals, those on the scored
-    grid, its fold's satellite weights and its score per model, and per model and score
-    (``SCORES``) the holes, the AUC with its interval, and each reference's median, 95th
-    percentile and the p-value of the AUC against it."""
+    place's fold refits them without it. Returns per place its holes, intervals, those on the
+    scored grid, its fold's satellite weights, its score per model and whether it reaches the
+    cut for each, and per model and score (``SCORES``) the places of each outcome, the AUC with
+    its interval, and each reference's median, 95th percentile and the p-values of the AUC
+    against it above and below, with the verdict, or the reason it is not tested."""
 
     from mining_pipeline.core.drilling.validation import roc_auc
 
@@ -267,7 +444,9 @@ def validate(
     rows, columns = grid.cell_of(intervals["easting"], intervals["northing"])
     on = rows >= 0
     place = np.where(on, positions[np.maximum(rows, 0), np.maximum(columns, 0)], -1)
-    holes = sorted({str(h) for h, p in zip(intervals["hole_id"], place, strict=True) if p >= 0})
+    groups = drilled_places(intervals, grid)
+    names = [" + ".join(members) for members in groups]
+    unit = "places" if any(len(members) > 1 for members in groups) else "holes"
     rng = np.random.default_rng(seed)
     height, width = grid.shape
     shifts = []
@@ -276,12 +455,13 @@ def validate(
         if shift != (0, 0):
             shifts.append(shift)
     maps: dict[tuple, dict[str, np.ndarray]] = {}
-    hole_rows: list[dict[str, Any]] = []
-    observed = {name: np.full((len(holes), len(scores.models)), np.nan) for name in SCORES}
-    shifted = {name: np.zeros((draws, len(holes), len(scores.models))) for name in SCORES}
+    observed = {name: np.full((len(groups), len(scores.models)), np.nan) for name in SCORES}
+    shifted = {name: np.zeros((draws, len(groups), len(scores.models))) for name in SCORES}
     hole_ids = intervals["hole_id"].astype(str).to_numpy()
-    for k, hole in enumerate(holes):
-        weights = dict(satellite(hole_ids != hole)) if satellite is not None else {}
+    folds: list[dict[str, Any]] = []
+    for k, members in enumerate(groups):
+        mine = np.isin(hole_ids, members)
+        weights = dict(satellite(~mine)) if satellite is not None else {}
         key = tuple(sorted(weights.items()))
         if key not in maps:
             total = scores.log_likelihood(weights)
@@ -289,7 +469,7 @@ def validate(
                 "against_others": scores.against_others(total),
                 "against_barren": scores.against_barren(total),
             }
-        own = (hole_ids == hole) & (place >= 0)
+        own = mine & (place >= 0)
         cells = place[own]
         for name in SCORES:
             values = np.nan_to_num(maps[key][name], nan=0.0, posinf=0.0, neginf=0.0)
@@ -299,40 +479,71 @@ def validate(
                 # Ground off the licence holds no evidence: its score is a Bayes factor of one.
                 taken = np.where(moved >= 0, values[:, np.maximum(moved, 0)], 0.0)
                 shifted[name][draw, k] = taken.mean(axis=1)
-        hole_rows.append(
+        folds.append(
             {
-                "hole_id": hole,
-                "intervals": int((hole_ids == hole).sum()),
+                "place": names[k],
+                "holes": list(members),
+                "intervals": int(mine.sum()),
                 "intervals_scored": int(own.sum()),
                 "satellite_weights": weights,
-                **{
-                    f"{name}:{model}": float(observed[name][k, index])
-                    for name in SCORES
-                    for index, model in enumerate(scores.models)
-                },
             }
         )
-    results = []
+    cut = {
+        model: [element for element in elements if element in cuts]
+        for model, elements in commodities.items()
+    }
+    labels = hole_labels(
+        intervals,
+        {model: elements for model, elements in cut.items() if elements},
+        minimum_intersection_m=minimum_intersection_m,
+    )
+    reached: dict[str, list[bool | None]] = {}
     for model, held in labels.items():
+        reached[model] = []
+        for members in groups:
+            known = [held[hole] for hole in members if hole in held]
+            reached[model].append(any(known) if known else None)
+    over = "" if minimum_intersection_m <= 0 else f" over at least {minimum_intersection_m:g} m"
+    results = []
+    for model, elements in commodities.items():
         if model not in scores.models:
             continue
         index = scores.models.index(model)
-        tested = [k for k, hole in enumerate(holes) if hole in held]
-        label = np.array([held[holes[k]] for k in tested], dtype=bool)
-        positives, negatives = int(label.sum()), int((~label).sum())
+        if not cut[model]:
+            why = (
+                f"none of its commodities ({', '.join(elements) or 'none named'}) has a declared "
+                f"cut; cuts are declared for {', '.join(cuts) or 'no element'}"
+            )
+            results += [
+                {"model": model, "score": name, "places": 0, "holes": 0, "reaching": 0,
+                 "not_reaching": 0, "reaching_places": [], "not_reaching_places": [],
+                 "elements": [], "auc": None, "reason": why}
+                for name in SCORES
+            ]  # fmt: skip
+            continue
+        outcome = reached[model]
+        tested = [k for k, value in enumerate(outcome) if value is not None]
+        label = np.array([bool(outcome[k]) for k in tested], dtype=bool)
+        yes = [names[k] for k in tested if outcome[k]]
+        no = [names[k] for k in tested if not outcome[k]]
+        base = {
+            "places": len(tested),
+            "holes": sum(len(groups[k]) for k in tested),
+            "reaching": len(yes),
+            "not_reaching": len(no),
+            "reaching_places": yes,
+            "not_reaching_places": no,
+            "elements": cut[model],
+        }
+        enough = len(yes) >= MINIMUM_HOLES and len(no) >= MINIMUM_HOLES
         for name in SCORES:
-            row: dict[str, Any] = {
-                "model": model,
-                "score": name,
-                "holes": len(tested),
-                "mineralised_holes": positives,
-                "barren_holes": negatives,
-            }
-            if positives == 0 or negatives == 0 or len(tested) < MINIMUM_HOLES:
+            row: dict[str, Any] = {"model": model, "score": name, **base}
+            if not enough:
                 row["auc"] = None
                 row["reason"] = (
-                    f"{positives} mineralised and {negatives} barren holes: an AUC needs both, "
-                    f"over at least {MINIMUM_HOLES} holes"
+                    f"{_counted(len(yes), yes, unit, (f'reach the cut{over}', f'reaches the cut{over}'))} and "
+                    f"{_counted(len(no), no, None, ('do not', 'does not'))}; the test needs at "
+                    f"least {MINIMUM_HOLES} of each"
                 )
                 results.append(row)
                 continue
@@ -344,15 +555,33 @@ def validate(
                 [roc_auc(shifted[name][draw, tested, index], label) for draw in range(draws)],
                 dtype=float,
             )
-            ids = np.array([holes[k] for k in tested])
+            ids = np.array([names[k] for k in tested])
             row.update(_auc_test(values, label, {"permutation": permuted, "shift": moved}, ids))
             results.append(row)
+    place_rows = []
+    for k, fold in enumerate(folds):
+        place_rows.append(
+            {
+                **fold,
+                **{
+                    f"{name}:{model}": float(observed[name][k, index])
+                    for name in SCORES
+                    for index, model in enumerate(scores.models)
+                },
+                **{f"reaches:{model}": outcome[k] for model, outcome in reached.items()},
+            }
+        )
     return {
-        "holes": hole_rows,
+        "places": place_rows,
         "results": results,
+        "unit": unit,
+        "rule": rule_text(minimum_intersection_m),
+        "minimum_intersection_m": float(minimum_intersection_m),
         "intervals": int(len(intervals)),
         "intervals_off_grid": int((place < 0).sum()),
         "draws": int(draws),
         "seed": int(seed),
         "minimum_holes": MINIMUM_HOLES,
+        "place_overlap": PLACE_OVERLAP,
+        "significance": SIGNIFICANCE,
     }

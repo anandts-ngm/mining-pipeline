@@ -125,6 +125,24 @@ class DatabaseRun:
     def rock_classes(self) -> dict[str, Any] | None:
         return self.summary.get("rock_classes")
 
+    @property
+    def reading_spacing(self) -> dict[str, float]:
+        """Each hole's declared widest core pXRF reading spacing (``pxrf_maximum_spacing_m``),
+        from the specification the run kept; the core a reading stands for reaches no farther
+        (``drillholes.point_supports``). Empty where the run kept no specification."""
+
+        from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC
+
+        path = self.folder / NATIVE_SPEC
+        if not path.is_file():
+            return {}
+        holes = json.loads(path.read_text(encoding="utf-8")).get("holes") or []
+        return {
+            str(hole["hole_id"]): float(hole["pxrf_maximum_spacing_m"])
+            for hole in holes
+            if hole.get("pxrf_maximum_spacing_m") is not None
+        }
+
 
 def read_run(folder: Path) -> DatabaseRun:
     """The run in ``folder``: its ``Drillhole_Database.json`` and the tables under ``csv``.
