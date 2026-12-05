@@ -107,6 +107,17 @@ FRAME_CLEAR_PT = 1.5
 #: word space of the sheets' font (DejaVu Sans's is 0.32 em), so that two names set end to end,
 #: as ZHDH2605 and ZHDH2604 were on Nergui Undur's plan, do not read as one word.
 WORD_SPACE_EM = 0.32
+#: The space kept between a name and a word written above or below it, in points. Each has a
+#: white edge (the halo) round its letters that its box leaves out, so two boxes that just meet
+#: draw letters that touch (Altan Jim's AJDH-EX01 section: the depth 200 on the name of
+#: AJDH-DB02 projected beside it).
+LINE_GAP_PT = 1.2
+#: The white edge round a name's letters, in points either side: the box a name is placed by
+#: takes it in on every side, so its letters lie in the box's middle however it is aligned.
+HALO_PT = 0.8
+#: Half the width, in points, above which a drawn line is kept clear of as the band it covers
+#: rather than as its course (:func:`drawn_marks`).
+THICK_HALF_PT = 1.0
 #: Where on a name, by how it is aligned, its leader line starts (as a share of its width and
 #: height): the middle of the end that faces its point.
 LEADER_START = {"left": (0.0, 0.5), "right": (1.0, 0.5), "center": (0.5, 0.5)}
@@ -168,13 +179,16 @@ def _beside_point(
     from matplotlib.transforms import Bbox
 
     extra = max(0.0, mark_pt - MARK_PT)
+    # The name's letters start at the place tried and its box takes in its white edge either
+    # side of them, whichever way it is aligned.
+    edge = HALO_PT * pixels
     for dx, dy in _label_offsets(toward):
         grow = 1.0 + extra / math.hypot(dx, dy)
         dx, dy = dx * grow, dy * grow
-        x0 = point[0] + dx * pixels - (width if dx < 0 else 0.0)
+        x0 = point[0] + dx * pixels - (width - edge if dx < 0 else edge)
         middle = point[1] + dy * pixels
         box = Bbox.from_bounds(x0, middle - height / 2, width, height)
-        anchor = np.array([box.x1 if dx < 0 else box.x0, middle])
+        anchor = np.array([point[0] + dx * pixels, middle])
         yield (
             box,
             point,
@@ -194,7 +208,9 @@ def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator
     from matplotlib.transforms import Bbox
 
     centre = np.array([(outline.x0 + outline.x1) / 2, (outline.y0 + outline.y1) / 2])
-    shift = {"left": 0.0, "center": width / 2, "right": width}
+    # The box takes in the name's white edge either side of its letters, however aligned.
+    edge = HALO_PT * pixels
+    shift = {"left": edge, "center": width / 2, "right": width - edge}
 
     def at(x: float, middle: float, align: str, far: bool, cost: int) -> _Try:
         box = Bbox.from_bounds(x - shift[align], middle - height / 2, width, height)
@@ -249,7 +265,8 @@ def kept_clear_extents(axes, renderer) -> list:
 
 def drawn_marks(axes) -> list:
     """The lines and marks drawn in ``axes`` that an area's name keeps off, as shapely shapes in
-    display units: every line (an outline, a contour, a trace, a structure symbol), the edge of
+    display units: every line (an outline, a contour, a trace, a structure symbol; one thicker than
+    :data:`THICK_HALF_PT` either side as the band it covers), the edge of
     every patch drawn unfilled and a square round every marker. Ground drawn filled (a
     geological map's units, a model's areas, the background) and the lines drawn as background
     (:data:`WRITTEN_OVER`) are written over; the furniture is kept clear of as words are
@@ -264,14 +281,26 @@ def drawn_marks(axes) -> list:
     pixels = axes.figure.dpi / 72.0
     found: list = []
 
-    def runs(vertices) -> None:
+    def runs(vertices, half: float = 0.0) -> None:
         # A line drawn with gaps (a section's ground or trace past the model's edge) holds
         # non-finite vertices, which matplotlib leaves undrawn: each finite run is a line.
         finite = np.isfinite(vertices).all(axis=1)
         edges = np.flatnonzero(np.diff(np.r_[0, finite.astype(int), 0]))
         for start, stop in zip(edges[::2], edges[1::2], strict=True):
             if stop - start > 1:
-                found.append(LineString(vertices[start:stop]))
+                course = LineString(vertices[start:stop])
+                found.append(course.buffer(half) if half > 0 else course)
+
+    def drawn_half(line) -> float:
+        # A thick line (a hole's trace, 2 points wide in a 3.4-point black edge) covers a band
+        # wider than the reach a name is kept from a line by, so a name beside it would touch
+        # it: such a line is kept clear of as the band it covers.
+        strokes = [
+            float(getattr(effect, "_gc", {}).get("linewidth", 0.0))
+            for effect in line.get_path_effects()
+        ]
+        half = max([float(line.get_linewidth()), *strokes]) / 2.0
+        return half * pixels if half > THICK_HALF_PT else 0.0
 
     def lines(path, transform) -> None:
         for vertices in transform.transform_path(path).to_polygons(closed_only=False):
@@ -292,7 +321,7 @@ def drawn_marks(axes) -> list:
         if isinstance(child, Line2D):
             xy = child.get_transform().transform(child.get_xydata())
             if child.get_linestyle() not in ("None", "", " ") and len(xy) > 1:
-                runs(np.asarray(xy, dtype=float))
+                runs(np.asarray(xy, dtype=float), drawn_half(child))
             if child.get_marker() not in ("None", "", " ", None):
                 squares(xy, child.get_markersize() * pixels / 2)
         elif isinstance(child, PathCollection):
@@ -495,10 +524,12 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
         width, height, _descent = renderer.get_text_width_height_descent(
             label.text, font, cbook.is_math_text(label.text)
         )
-        # The name's white edge and the line spacing a reader needs between two names.
-        width, height = width + 1.6 * pixels, height + 1.6 * pixels
+        # The name's white edge either side, and the line spacing a reader needs between two
+        # names.
+        width, height = width + 2 * HALO_PT * pixels, height + 2 * HALO_PT * pixels
         # A word space at each end, so two names set end to end on one line read as two.
         word = WORD_SPACE_EM * style["fontsize"] * pixels
+        line = LINE_GAP_PT * pixels
         others = [mark for k, mark in enumerate(marks) if k != index and halves[k] > 0]
         neighbours = [points[k] for k in range(len(points)) if k != index and halves[k] > 0]
         undrawn = halves[index] + 0.5 * pixels
@@ -516,7 +547,7 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
             # A name over another name is the fault to avoid first, then a name over a mark or
             # a drawn line or one that reads as another point's, then an area's name further
             # out from its outline, then a leader line through a name.
-            worded = Bbox.from_extents(box.x0 - word, box.y0, box.x1 + word, box.y1)
+            worded = Bbox.from_extents(box.x0 - word, box.y0 - line, box.x1 + word, box.y1 + line)
             covered = 100 * sum(worded.overlaps(other) for other in placed)
             if label.around is not None:
                 spaced = Bbox.from_extents(

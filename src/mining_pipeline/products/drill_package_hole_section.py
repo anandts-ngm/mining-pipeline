@@ -228,8 +228,10 @@ def hole_notes(D: PackageDrawing) -> str:
         + bodies
         + "Panels a. and b. draw the IP within each line's electrode spread; where the plane "
         "passes several lines, each strip is the line the drill calculation reads there, named "
-        "over the ground, all on one colour stretch, and the depth of investigation stops at each "
-        f"seam. {depth[0].upper()}{depth[1:]}."
+        "over the ground, all on one colour stretch over the 2nd to 98th percentiles of the "
+        "values the panel draws above the depth of investigation (values beyond take the end "
+        "colours), each line's chargeable threshold is listed beside the key, and the depth of "
+        f"investigation stops at each seam. {depth[0].upper()}{depth[1:]}."
     )
 
 
@@ -237,7 +239,8 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     """A hole's section page in the packages' page frame (``package_frame``): panels a.
     (chargeability) and b. (resistivity) side by side and c. (susceptibility) below a., all at
     one true scale across the page's whole width (``SECTION_PANELS``), and below b. the hole's
-    text beside the key, the page's scale and the IP lines its panels draw."""
+    text beside the key, the page's scale and the IP lines its panels draw. Where no IP model
+    reaches the section, c. and the text and key take the top of the page."""
 
     S = D.scene
     fig = plt.figure(figsize=A4L)
@@ -278,12 +281,23 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     # Where no model reaches the section at all, panel a. still draws the hole on its ground,
     # with no colour bar, so the page shows where the hole runs.
     bare = all(missing.get(kind) for kind in words)
+    # A section no IP model reaches draws panel c. in a.'s place at the top of the page, with
+    # the hole's text and key beside it, and says once in the page's text why a. and b. are not
+    # drawn, so the page does not open on an empty half.
+    no_ip = bool(missing.get("charge")) and not bare
+    slots = dict(zip(("charge", "rho", "chi"), SECTION_PANELS, strict=True))
+    key_slot = SECTION_KEY
+    if no_ip:
+        slots["chi"] = SECTION_PANELS[0]
+        raised = SECTION_PANELS[0][1] - SECTION_PANELS[2][1]
+        key_slot = (SECTION_KEY[0], SECTION_KEY[1] + raised, *SECTION_KEY[2:])
     past = []
-    for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
+    for kind, position in slots.items():
         if missing.get(kind) and not (bare and kind == "charge"):
             # A quantity no model gives here has nothing to draw: its slot says so in a line
             # rather than holding an empty panel whose colour bar would read as data.
-            frame.fit_text(fig, f"{words[kind]}: {missing[kind]}.", position, size=6.4)
+            if not no_ip or kind == "chi":
+                frame.fit_text(fig, f"{words[kind]}: {missing[kind]}.", position, size=6.4)
             continue
         ax = fig.add_axes(position)
         past.append(
@@ -319,11 +333,14 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     key = section_key(D, d, functools.reduce(operator.or_, past, PanelDrawn()))
     scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
     page = (
-        f"Scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, elevations "
-        f"{S.vertical_datum}." + (f" IP of a. and b.: {titles['note']}." if titles["note"] else "")
+        (f"{words['charge']} and {words['rho']}: {missing['charge']}. " if no_ip else "")
+        + f"Scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, elevations "
+        f"{S.vertical_datum}."
+        + (f" IP of a. and b.: {titles['note']}." if titles["note"] else "")
+        + (f" {sec.threshold_note}" if sec.threshold_note else "")
     )
     # The slot below b. holds the hole's text on its left and the key on its right.
-    left, bottom, width, height = SECTION_KEY
+    left, bottom, width, height = key_slot
     half = (width - frame.x_room(0.15)) / 2
     across = half * A4L[0] * 72.0
 

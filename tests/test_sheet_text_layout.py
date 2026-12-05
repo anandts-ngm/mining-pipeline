@@ -941,3 +941,81 @@ def test_a_small_value_is_written_in_decimals_not_as_an_exponent(value, written)
 )
 def test_an_area_under_a_hectare_is_not_written_as_nothing(value, written):
     assert map_sheets.hectares(value) == written
+
+
+def _first_place(axes, renderer, point, text: str, size: float, weight: str = "normal"):
+    """The box :func:`sheet_labels.place` first tries for ``text`` beside ``point`` (data
+    units): its letters from 3.5 points right of it, 3 up, with their white edge all round, in
+    display units."""
+
+    from matplotlib.text import Text
+
+    pixels = axes.figure.dpi / 72.0
+    edge = sheet_labels.HALO_PT * pixels
+    probe = axes.text(0.0, 0.0, text, fontsize=size, fontweight=weight)
+    box = Text.get_window_extent(probe, renderer)
+    probe.remove()
+    x, y = axes.transData.transform(point)
+    left, middle = x + 3.5 * pixels - edge, y + 3.0 * pixels
+    width, height = box.width + 2 * edge, box.height + 2 * edge
+    return left, middle - height / 2, left + width, middle + height / 2
+
+
+def test_a_name_keeps_a_space_from_a_word_written_just_above_it():
+    """Altan Jim's AJDH-EX01 section set AJDH-DB02's name just under the depth 200 along the
+    hole (documents re-audit of 5 December 2026): the two boxes met, and their white edges ran
+    the letters together. A name now keeps a space from a word above or below it."""
+
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 100)
+    axes.set_ylim(0, 100)
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    text = "AJDH-DB02 (19 m off)"
+    x0, _y0, _x1, y1 = _first_place(axes, renderer, (50.0, 50.0), text, 6.0)
+    # A word whose box sits a fifth of a point above the first place tried.
+    x, y = axes.transData.inverted().transform((x0, y1 + 0.2 * pixels))
+    word = axes.text(x, y, "200", fontsize=5.0, va="bottom")
+    sheet_labels.place(axes, [sheet_labels.Label(50.0, 50.0, text)], size=6.0, avoid_drawn=True)
+    figure.canvas.draw()
+    (name,) = [item for item in axes.texts if item is not word]
+    a, b = Text.get_window_extent(name, renderer), Text.get_window_extent(word, renderer)
+    beside = max(b.x0 - a.x1, a.x0 - b.x1) > 0
+    above_or_below = max(b.y0 - a.y1, a.y0 - b.y1)
+    # Its letters stand nearly two points clear of the word's: a space and its white edge.
+    assert beside or above_or_below >= 1.9 * pixels
+
+
+def test_a_name_keeps_off_the_band_a_thick_line_covers():
+    """A hole's trace is drawn 2 points wide in a 3.4-point black edge: Altan Jim's AJDH-EX01
+    section set IP3D-02 against AJDH-DB03's projected trace, clear of its course by more than the
+    reach a name keeps from a line but within the band the trace covers (documents re-audit of
+    5 December 2026). A name now keeps off that band."""
+
+    import matplotlib.patheffects as pe
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 100)
+    axes.set_ylim(0, 100)
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    _x0, _y0, x1, _y1 = _first_place(axes, renderer, (40.0, 50.0), "IP3D-02", 6.5, "bold")
+    # A trace 1.55 points right of the first place tried: past the 1.5-point reach of a line's
+    # course, within the 1.7 points either side its black edge covers.
+    x, _ = axes.transData.inverted().transform((x1 + 1.55 * pixels, 0.0))
+    axes.plot([x, x], [0.0, 100.0], lw=2.0,
+              path_effects=[pe.withStroke(linewidth=3.4, foreground="black")])  # fmt: skip
+    name = sheet_labels.Label(40.0, 50.0, "IP3D-02", {"fontsize": 6.5, "fontweight": "bold"})
+    sheet_labels.place(axes, [name], size=6.0, avoid_drawn=True)
+    figure.canvas.draw()
+    (item,) = axes.texts
+    box = Text.get_window_extent(item, renderer)
+    course = axes.transData.transform((x, 0.0))[0]
+    # The name's white edge, 0.8 points wide, keeps off the band too.
+    band = (1.7 + 0.8) * pixels
+    assert box.x1 <= course - band or box.x0 >= course + band

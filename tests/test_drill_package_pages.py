@@ -217,7 +217,12 @@ def test_plan_and_section_names_keep_off_each_other_and_the_traces_drawn():
                     if other != name and seen.overlaps(extent)]  # fmt: skip
 
 
-def _two_source_panel(monkeypatch):
+def _ip_panel(monkeypatch, sources: int = 2):
+    """An IP panel's section drawing ``sources`` lines side by side, each strip's cells holding
+    values of their own, from 2-10 mV/V in the first strip up, and each line's whole stretch
+    reaching far above what the section draws of it, as a few strong cells elsewhere on a line
+    would. The bottom rows lie below the depth of investigation and hold a value higher still."""
+
     drawn: list[tuple[np.ndarray, object]] = []
     monkeypatch.setattr(
         sections, "draw_field",
@@ -231,24 +236,30 @@ def _two_source_panel(monkeypatch):
         monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
     lines = [
         SimpleNamespace(
-            line_id=line_id, chargeable=100.0,
+            line_id=f"Line-{k + 1}", chargeable=12.0 + 9.0 * k, bounds=None,
             display={
-                "charge_norm": Normalize(*charge), "rho_norm": LogNorm(10.0, 100.0),
-                "stretch": (np.linspace(*charge, 50), np.linspace(10.0, 100.0, 50)),
+                "charge_norm": Normalize(2.0, 400.0), "rho_norm": LogNorm(10.0, 100.0),
+                "stretch": (np.linspace(2.0, 400.0, 50), np.linspace(10.0, 100.0, 50)),
             },
         )
-        for line_id, charge in (("L1", (2.0, 10.0)), ("L2", (20.0, 40.0)))
+        for k in range(sources)
     ]  # fmt: skip
     rng = np.random.default_rng(3)
-    columns = 32
+    width = 16
+    columns = width * sources
+    pick = np.repeat(np.arange(sources), width)
+    charge = rng.uniform(2.0, 10.0, size=(12, columns)) + 18.0 * pick[None, :] / max(1, sources - 1)
+    alpha = np.ones((12, columns))
+    charge[:2], alpha[:2] = 1000.0, 0.5
     sec = SimpleNamespace(
         fine={
-            "chargeability_mv_v": np.zeros((12, columns)),
-            "chargeability_mv_v_display": rng.uniform(2.0, 40.0, size=(12, columns)),
-            "alpha:doi_ip_index": np.ones((12, columns)),
+            "chargeability_mv_v": charge,
+            "chargeability_mv_v_display": charge.copy(),
+            "resistivity_ohm_m": np.full((12, columns), 50.0),
+            "alpha:doi_ip_index": alpha,
             "line:doi_ip_index": np.full(columns, 6.0),
         },
-        fine_pick=np.r_[np.zeros(columns // 2, int), np.ones(columns // 2, int)],
+        fine_pick=pick,
         ip_sources=lines,
         fxs=np.arange(float(columns)) * 2.5,
         fzs=np.arange(12.0) * 2.5,
@@ -258,6 +269,7 @@ def _two_source_panel(monkeypatch):
         ground=np.full(columns, 30.0),
         fground=np.full(columns, 30.0),
         labels=[],
+        threshold_note="",
     )
     D = SimpleNamespace(scene=SimpleNamespace(designs=[]))
     return D, sec, drawn
@@ -267,29 +279,31 @@ def test_an_ip_panel_of_two_lines_draws_one_stretch_names_its_strips_and_breaks_
     monkeypatch,
 ):
     """Where a hole's plane passes two IP lines, the panel draws each line's columns, the line
-    the drill calculation reads there, on one colour stretch over both lines' stretch cells, so
-    one colour is one value across the panel; it names each strip over the ground, and draws each
-    line's depth of investigation over its own strip alone."""
+    the drill calculation reads there, on one colour stretch over the 2nd to 98th percentiles of
+    the values it draws above the depth of investigation, not over the lines' whole sections, so
+    one colour is one value across the panel and the colours spread over what it shows; it names
+    each strip over the ground, and draws each line's depth of investigation over its own strip
+    alone."""
 
     from mining_pipeline.products.ip_section_display import DOI_LINE
 
-    D, sec, drawn = _two_source_panel(monkeypatch)
+    D, sec, drawn = _ip_panel(monkeypatch)
     fig = plt.figure()
     ax, cax = fig.add_axes((0.1, 0.1, 0.6, 0.8)), fig.add_axes((0.75, 0.1, 0.03, 0.8))
     sections.draw_panel(ax, cax, D, sec, "charge")
     (first, one), (second, other) = drawn
     assert one is other
-    expected = sections.ip_norms(
-        np.r_[np.linspace(2.0, 10.0, 50), np.linspace(20.0, 40.0, 50)],
-        np.r_[np.linspace(10.0, 100.0, 50), np.linspace(10.0, 100.0, 50)],
-    )[0]
-    assert (one.vmin, one.vmax) == pytest.approx((expected.vmin, expected.vmax))
+    low, high = np.percentile(sec.fine["chargeability_mv_v"][2:], [2, 98])
+    assert (one.vmin, one.vmax) == pytest.approx((low, high))
+    assert high < 30.0
     assert np.isnan(first[:, 16:]).all() and np.isnan(second[:, :16]).all()
-    assert "one stretch over the 2 models drawn" in cax.get_ylabel()
+    label = cax.get_ylabel()
+    assert "2nd-98th percentile of the values drawn above the DOI" in label
+    assert "values beyond take the end colours" in label
     names = {text.get_text(): text for text in ax.texts}
-    assert names["L1"].get_position()[0] == pytest.approx(sec.fxs[:16].mean())
-    assert names["L2"].get_position()[0] == pytest.approx(sec.fxs[16:].mean())
-    assert names["L1"].get_color() == "purple"
+    assert names["Line-1"].get_position()[0] == pytest.approx(sec.fxs[:16].mean())
+    assert names["Line-2"].get_position()[0] == pytest.approx(sec.fxs[16:].mean())
+    assert names["Line-1"].get_color() == "purple"
     doi = [line for line in ax.lines if line.get_linewidth() == DOI_LINE["lw"]]
     assert [np.asarray(line.get_xdata()).tolist() for line in doi] == [
         sec.fxs[:16].tolist(),
@@ -298,13 +312,40 @@ def test_an_ip_panel_of_two_lines_draws_one_stretch_names_its_strips_and_breaks_
 
 
 def test_an_ip_panel_of_one_line_keeps_the_line_s_own_stretch_and_names_no_strip(monkeypatch):
-    D, sec, drawn = _two_source_panel(monkeypatch)
+    D, sec, drawn = _ip_panel(monkeypatch)
     sec.fine_pick = np.zeros(len(sec.fxs), int)
     ax = _axes()
     sections.draw_panel(ax, None, D, sec, "charge")
     ((_, norm),) = drawn
     assert norm is sec.ip_sources[0].display["charge_norm"]
-    assert len(ax.texts) == 0
+    assert not [text for text in ax.texts if text.get_text().startswith("Line-")]
+    assert sec.threshold_note == ""
+
+
+def test_a_hole_section_s_colour_bar_caption_keeps_clear_of_panel_b_at_eight_lines(monkeypatch):
+    """However many IP lines a hole's plane passes, panel a.'s colour bar caption stays a few
+    lines long beside its bar and clear of panel b.: each line's chargeable threshold is written
+    once, in plain words, in the note the page sets beside its key."""
+
+    from mining_pipeline.products import package_frame as frame
+
+    D, sec, _ = _ip_panel(monkeypatch, sources=8)
+    fig = plt.figure(figsize=sections.A4L)
+    rect = sections.SECTION_PANELS[0]
+    ax = fig.add_axes(rect)
+    cax = frame.colour_bar(ax, rect)
+    sections.draw_panel(ax, cax, D, sec, "charge")
+    renderer = fig.canvas.get_renderer()
+    caption = cax.yaxis.label
+    assert caption.get_text().count(chr(10)) <= 3
+    b_left = sections.SECTION_PANELS[1][0] * fig.bbox.width
+    assert caption.get_window_extent(renderer).x1 <= b_left
+    note = sec.threshold_note
+    assert note.startswith("Chargeable thresholds in a., each line's own in mV/V:")
+    for k in range(8):
+        assert note.count(f"Line-{k + 1} (") == 1
+    assert "dashed contour on Line-1 (12.0)" in note
+    assert "dashed mark: dashed contour" not in note
 
 
 def test_strip_names_too_close_to_stand_side_by_side_stand_one_above_the_other():

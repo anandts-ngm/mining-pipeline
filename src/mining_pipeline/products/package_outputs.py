@@ -80,9 +80,21 @@ BACKGROUND = "Background"
 #: features are named at every scale.
 DETAIL_LABEL_SCALE = 5_000
 AREA_LABEL_SCALE = 50_000
-#: The font size of the Sources sheet's table, where the table starts and how low it may reach
-#: above the sheet's notes.
-SOURCE_SIZE, SOURCE_TOP, SOURCE_FLOOR = 6.8, 0.86, 0.16
+#: The type size of the Sources sheet (its table and the notes under it), where the table
+#: starts, the space it leaves above its notes, how low the notes may reach (clear of the
+#: footer) and the characters a line of them holds.
+SOURCE_SIZE, SOURCE_TOP, SOURCE_NOTES_GAP, SOURCE_BOTTOM, SOURCE_NOTES_WIDTH = (
+    6.8, 0.86, 0.025, 0.05, 190,
+)  # fmt: skip
+SOURCE_HEADER = (
+    "Run",
+    "Workflow",
+    "Finished",
+    "Archive files",
+    "MB",
+    "Other files",
+    "Archive folders read",
+)
 
 
 def _line(size: float) -> float:
@@ -91,15 +103,6 @@ def _line(size: float) -> float:
     return size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
 
 
-#: The height the Sources table's header takes, in its lines: two lines of wrapped headings and
-#: the gap below them.
-SOURCE_HEADER_LINES = 2.4
-#: The runs one Sources sheet lists when no row's folders wrap; a row whose folders take more
-#: lines takes more of the sheet, and a longer lineage continues on further sheets.
-SOURCE_ROWS = int(
-    (SOURCE_TOP - SOURCE_FLOOR - SOURCE_HEADER_LINES * _line(SOURCE_SIZE))
-    / (_line(SOURCE_SIZE) * (1 + map_sheets.WRAPPED_ROW_GAP))
-)
 #: How deep below a licence's archive root the Sources sheet names the folders a run read (the
 #: archive's sections, ``1. Geological Data Acquisition/5. Geophysics``, of which it shows the
 #: last), and how many it names before counting the rest. The folders below a section are years,
@@ -257,7 +260,7 @@ def provenance_sheets(
 
     notes = _methods_notes(statements, runs, epsg, terrain, background)
     sheets = text_sheets(project, "Methods", "Methods", notes)
-    widths, pages = _source_pages(runs, files)
+    widths, pages = _source_pages(runs, files, sources_name)
     for index, rows in enumerate(pages, start=1):
         sheets.append(
             sheet_package.Sheet(
@@ -410,16 +413,17 @@ def _archive_folder(archive_path: str) -> str:
 
 
 def _source_pages(
-    runs: Sequence[RunRecord], files: Sequence[SourceFile]
+    runs: Sequence[RunRecord], files: Sequence[SourceFile], sources_name: str
 ) -> tuple[tuple[float, ...], list[list[tuple]]]:
     """The Sources table's column widths and its rows, one for each run behind a package, as
     many to a sheet as its height holds.
 
     A run's row counts the files it was the first to read: those in the archive (the raw data
     and reference layers), with their size and the archive folders they lie in, and the other
-    files (configuration, settings and run invocations). The Sources CSV lists every file. The
-    folders are wrapped to their column here, so each row's height is known before the rows are
-    shared out between sheets.
+    files (configuration, settings and run invocations). The Sources CSV lists every file. Each
+    row is measured as the sheet sets it (``map_sheets.table``), so a sheet takes rows until the
+    next would reach into the notes under the table (:func:`_source_floor`), and only then does
+    the table go on to another sheet.
     """
 
     from mining_pipeline.products import package_frame
@@ -454,49 +458,63 @@ def _source_pages(
     widths = (run_width, 0.17, 0.06, 0.065, 0.055, 0.06, 0.5 - run_width)
     room_in = 0.96 * widths[-1] * map_sheets.SHEET_SIZE_IN[0]
     rows = [(*row[:-1], package_frame.wrap(row[-1], room_in, SOURCE_SIZE)) for row in rows]
-    line = _line(SOURCE_SIZE)
-    room = SOURCE_TOP - SOURCE_FLOOR - SOURCE_HEADER_LINES * line
+    scratch = map_sheets.new_sheet()
+    top = map_sheets.table(
+        scratch, [SOURCE_HEADER], x=0.05, y=SOURCE_TOP, widths=widths, size=SOURCE_SIZE, wrap=True
+    )
+    floor = _source_floor(sources_name)
     pages: list[list[tuple]] = [[]]
-    used = 0.0
+    y = top
     for row in rows:
-        height = line * (row[-1].count("\n") + 1 + map_sheets.WRAPPED_ROW_GAP)
-        if pages[-1] and used + height > room:
+        height = top - map_sheets.table(
+            scratch, [row], x=0.05, y=top, widths=widths, size=SOURCE_SIZE, bold_first=False,
+            wrap=True,
+        )  # fmt: skip
+        if pages[-1] and y - height < floor:
             pages.append([])
-            used = 0.0
+            y = top
         pages[-1].append(row)
-        used += height
+        y -= height
     return widths, pages
+
+
+def _source_notes(sources_name: str) -> list[str]:
+    return [
+        "One row for each run behind the package, the runs it draws first and then the runs "
+        "behind them: the files in the archive each run was the first to read (the raw data and "
+        "reference layers) with the archive folders they lie in, and the other files it read "
+        "(configuration, settings and run invocations).",
+        f"Every file with its archive path, size, SHA-256, the Drive folder it was pulled from "
+        f"and its Drive link: {sources_name}.",
+    ]
+
+
+def _source_floor(sources_name: str) -> float:
+    """The lowest the Sources table may reach: its notes, set under it after a gap, then fit
+    above the sheet's bottom margin at their full size (``map_sheets.wrapped``, which sets each
+    note's lines a line apart and half a line more after its last)."""
+
+    step = _line(SOURCE_SIZE)
+    lines = sum(
+        len(map_sheets.wrap_note(note, SOURCE_NOTES_WIDTH)) + 0.5
+        for note in _source_notes(sources_name)
+    )
+    return SOURCE_BOTTOM + (lines - 0.5) * step + SOURCE_NOTES_GAP
 
 
 def _sources_sheet(project, rows, widths, sources_name, index, total):
     figure = map_sheets.new_sheet()
     title = "Sources" if total == 1 else f"Sources ({index} of {total})"
     map_sheets.titles(figure, project, title)
-    header = (
-        "Run",
-        "Workflow",
-        "Finished",
-        "Archive files",
-        "MB",
-        "Other files",
-        "Archive folders read",
-    )
     y = SOURCE_TOP
     if rows:
         y = map_sheets.table(
-            figure, [header, *rows], x=0.05, y=y, widths=widths, size=SOURCE_SIZE, wrap=True
+            figure, [SOURCE_HEADER, *rows], x=0.05, y=y, widths=widths, size=SOURCE_SIZE, wrap=True
         )
-    notes = [
-        "One row for each run behind the package, the runs it draws first and then the runs "
-        "behind them: the files in the archive each run was the first to read (the raw data and reference layers) with the "
-        "archive folders they lie in, and the other files it read (configuration, settings "
-        "and run invocations).",
-        f"Every file with its archive path, size, SHA-256, the Drive folder it was pulled from "
-        f"and its Drive link: {sources_name}.",
-    ]
     map_sheets.wrapped(
-        figure, notes, x=0.05, y=max(y - 0.025, 0.14), width=190, bottom=0.05, size=6.8
-    )
+        figure, _source_notes(sources_name), x=0.05, y=y - SOURCE_NOTES_GAP,
+        width=SOURCE_NOTES_WIDTH, bottom=SOURCE_BOTTOM, size=SOURCE_SIZE,
+    )  # fmt: skip
     return figure
 
 
