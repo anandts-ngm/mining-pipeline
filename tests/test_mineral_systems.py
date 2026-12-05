@@ -655,6 +655,36 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     assert len({tuple(round(value, 2) for value in p.drawn) for p in maps}) == 1
 
 
+def test_a_long_line_layers_name_is_wrapped_in_the_key_not_cut():
+    """Buduunkhad's keys cut its contractor's lineaments to "(contractor's 1:25 000 han...",
+    dropping that they are a draft not checked in the field."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import mineral_systems_sheets as sheets
+
+    name = (
+        "Interpreted fault or lineament (contractor's 1:25 000 hand interpretation of "
+        "satellite imagery, draft, not field checked)"
+    )
+    context = cast(Any, SimpleNamespace(layers={}, structures=[(name, [])]))
+    label = sheets._context_handles(context)[-1].get_label()
+    assert " ".join(label.split()) == name
+    assert max(len(line) for line in label.splitlines()) <= sheets.KEY_WIDTH
+
+
+@pytest.mark.parametrize(
+    ("cells", "words"),
+    [(0, "none anomalous"), (3, "0.27 ha anomalous"), (2967, "267 ha anomalous")],
+)
+def test_a_groups_anomalous_area_is_never_written_0_ha(cells, words):
+    """Nudengiin Khar's group maps wrote "kaolinite observed 100 %, 0 ha anomalous"."""
+
+    from mining_pipeline.products.mineral_systems_sheets import anomalous_words
+
+    assert anomalous_words(cells, 0.09) == words
+
+
 def test_a_system_without_a_candidate_and_an_empty_area_are_said_on_one_page(tmp_path, monkeypatch):
     """Nergui Undur's systems had no candidate area and two of its detail areas no zone, so
     their pages showed outlines alone; one page now says why, and their maps stay in the

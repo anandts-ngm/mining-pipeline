@@ -255,12 +255,12 @@ def write_package(
     )
     makers.append(("Licence_Plan", lambda: _licence_sheet(context), ()))
     # The notes say once what every line's page draws, ahead of the line pages in the package's
-    # document and in each area's, after its plan.
+    # document; each area's document has its own, of its lines alone (:func:`_area_notes`).
     notes = _sections_notes(context) if kind == SECTIONS else _volume_notes(context)
     for sheet in package_outputs.text_sheets(
         project, "Notes to the line pages", "Line_Notes", notes
     ):
-        makers.append((sheet.name, sheet.draw, tuple(name for name, _, _, _ in areas)))
+        makers.append((sheet.name, sheet.draw, ()))
     for line in lines:
         owners = tuple(name for name, _, ids, _ in areas if line.line_id in ids)
         if kind == SECTIONS:
@@ -345,19 +345,21 @@ def write_package(
         / f"{stem}_IP{'' if kind == SECTIONS else '_3D'}_{sheet_package.safe_name(name, 'area')}.pdf"
         for name, _, _, _ in areas
     }
-    for area, path in area_paths.items():
+    for (area, path), (_, _, ids, _) in zip(area_paths.items(), areas, strict=True):
         own = [sheet_package.Sheet(name, make) for name, make, owners in makers if area in owners]
         ordered = [
             sheet
             for sheet in own
             if sheet.name.startswith(sheet_package.safe_name(area, "area") + "_")
         ]
+        ordered += _area_notes(context, area, ids)
         ordered += [sheet for sheet in own if sheet not in ordered]
+        # An area's notes are drawn for its document alone, so their footer names it, not a PNG.
         sheet_package.write_document(
             [*ordered, *closing],
             path,
             title=f"{project}: {drawn}, {area}",
-            footer=lambda sheet: footer(files[sheet.name]),
+            footer=lambda sheet, name=path.name: footer(files.get(sheet.name, name)),
         )
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
     if background is not None:
@@ -603,9 +605,26 @@ def _line_sheet(c: _Context, line):
     return figure
 
 
-def _sections_notes(c: _Context) -> list[str]:
-    """The notes ahead of the line pages: what every page draws, said once, then each line's
-    own record."""
+def _area_notes(c: _Context, area: str, ids: Sequence[str]) -> list[sheet_package.Sheet]:
+    """An area's notes sheets for its own document: what every page draws, then the record of
+    each of its lines (the IP package) or of each joint 3-D model drawn with them (the IP 3-D
+    package), in the order its pages give them."""
+
+    if c.kind == SECTIONS:
+        notes = _sections_notes(c, [line for line in c.lines if line.line_id in ids])
+    else:
+        notes = _volume_notes(
+            c, [volume for volume in c.volumes if any(volume.owns(i) for i in ids)]
+        )
+    return package_outputs.text_sheets(
+        c.project, f"Notes to the line pages of {area}",
+        f"{sheet_package.safe_name(area, 'area')}_Line_Notes", notes,
+    )  # fmt: skip
+
+
+def _sections_notes(c: _Context, lines: Sequence[Any] | None = None) -> list[str]:
+    """The notes ahead of the line pages: what every page draws, said once, then the record of
+    each of ``lines`` (every line where not given)."""
 
     notes = [
         "What each line's page draws",
@@ -632,7 +651,7 @@ def _sections_notes(c: _Context) -> list[str]:
         "licence, with the detail areas and the other lines.",
         "Each line",
     ]
-    for line in c.lines:
+    for line in c.lines if lines is None else lines:
         notes.append("  " + " ".join(_line_notes(c, line)))
     return notes
 
@@ -755,9 +774,9 @@ def _resistivity_only_panel(figure, rect, line, volume, title: str, axis: str) -
     )  # fmt: skip
 
 
-def _volume_notes(c: _Context) -> list[str]:
+def _volume_notes(c: _Context, volumes: Sequence[Any] | None = None) -> list[str]:
     """The notes ahead of the IP 3-D package's line pages: what every page draws, said once,
-    then each joint 3-D model's own record."""
+    then the record of each of ``volumes`` (every joint 3-D model where not given)."""
 
     notes = [
         "What each line's pages draw",
@@ -781,7 +800,7 @@ def _volume_notes(c: _Context) -> list[str]:
         "one stretch per model at every depth, over its resolved slice cells.",
         "Each joint 3-D model",
     ]
-    for volume in c.volumes:
+    for volume in c.volumes if volumes is None else volumes:
         meta = volume.metadata
         # The last depth page drawn names the slices left out; with no page drawn, this does.
         left_out = c.beyond_doi.get(volume.key, ())
@@ -1096,11 +1115,12 @@ def _map(figure, c: _Context, rect, frame):
 
 def _locator(figure, c: _Context, line_id: str) -> None:
     """Where the line lies: the licence with its detail areas and every line, this one black, at
-    the top right of the page in the band of its titles (``section_frame.band_rect``)."""
+    the top right of the page in the band of its titles (``section_frame.band_rect``), its title
+    left of it."""
 
     west, east, south, north = c.frame
     aspect = (east - west) / max(north - south, 1e-9)
-    rect = section_frame.band_rect(min(section_frame.BAND_IN * aspect, 3.0))
+    rect = section_frame.band_rect(min(section_frame.band_height_in() * aspect, 3.0))
     frame = sheet_package.to_panel(c.frame, rect)
     axes = figure.add_axes(rect)
     axes.set_xlim(frame[0], frame[1])
@@ -1120,7 +1140,7 @@ def _locator(figure, c: _Context, line_id: str) -> None:
             _draw_line(axes, line, FAINT_LINE, width=0.5)
     line = next(item for item in c.lines if item.line_id == line_id)
     _draw_line(axes, line, "black", width=1.6)
-    axes.set_title(f"{line_id} on the licence", fontsize=6.0, loc="left", pad=2)
+    section_frame.band_title(figure, rect, f"{line_id} on the licence", 6.0)
 
 
 def _draw_line(axes, line, colour: str, *, width: float) -> None:

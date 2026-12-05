@@ -287,6 +287,51 @@ def test_only_control_results_a_rule_judged_are_counted():
     assert _judged(population) == ("-", "-")
 
 
+def test_an_element_panel_names_its_fence_or_why_it_has_none():
+    """Nudengiin Khar's and Buduunkhad's element panels headed an element without a fence
+    "fence -" (documents audit of 5 December 2026): a panel gives the fence, says each method has
+    its own, or says briefly why the run screens against none."""
+
+    from mining_pipeline.products.geochemistry_package import Population, _fence_words
+
+    fences = pd.DataFrame(
+        {
+            "element": ["Cu", "Mo", "Mo", "Bi", "Pb", "Sn"],
+            "method": ["IC40A", "IC40A", "AR", "IC40A", "IC40A", "IC40A"],
+            "threshold_ppm": [120.0, 4.0, 2.5, np.nan, np.nan, np.nan],
+            "reason": [
+                "", "", "", "",
+                "fence 23 ppm is at or above the observed maximum 18 ppm; no reading could "
+                "exceed it",
+                "background quartiles are below detection limits and cannot be estimated",
+            ],
+        }
+    )  # fmt: skip
+    empty = pd.DataFrame()
+    population = Population("assay/soil_2025", "Soil 2025", "laboratory", "r1", empty, fences,
+                            empty, empty)  # fmt: skip
+    assert _fence_words(population, "Cu") == "fence 120"
+    assert _fence_words(population, "Mo") == "fence by method"
+    assert _fence_words(population, "Pb") == "fence above every result"
+    assert _fence_words(population, "Sn") == "no fence: quartiles below detection"
+    assert _fence_words(population, "Bi") == "no fence"
+    assert _fence_words(population, "Au") == "no fence"
+
+
+def test_a_zonation_that_read_no_hole_says_so():
+    """Buduunkhad's zonation summary read "Drill holes: 0, with ." (documents audit of 5
+    December 2026)."""
+
+    from mining_pipeline.products.geochemistry_zonation import drill_words
+
+    assert drill_words({}) == "No drill hole was read."
+    assert drill_words({"holes": 0, "intervals_by_source": {}}) == "No drill hole was read."
+    assert drill_words({"holes": 3}) == "Drill holes: 3."
+    assert drill_words({"holes": 12, "intervals_by_source": {"core pXRF": 1508}}) == (
+        "Drill holes: 12, with 1,508 intervals of core pXRF."
+    )
+
+
 def _results(**columns):
     base = {
         "element": "Cu",
@@ -631,6 +676,41 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypat
     assert groups == ["Area", "Zonation"]
 
 
+def test_a_zonation_map_names_its_areas_once_its_lines_are_drawn():
+    """The zonation's maps named their areas as the map panel was opened, before the surface's
+    contour lines, which then ran under the names (documents audit of 5 December 2026). A
+    zonation map opens without names and names its areas once drawn, off its lines."""
+
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from matplotlib.text import Text
+    from shapely.geometry import LineString, box
+
+    from mining_pipeline.products import geochemistry_zonation, map_sheets
+
+    area = box(272_500.0, 5_011_500.0, 273_500.0, 5_012_500.0)
+    run = cast(
+        Any, SimpleNamespace(traces=pd.DataFrame(), trench_lines=pd.DataFrame(), hole_sources={})
+    )
+    layout = geochemistry_zonation.zonation_layout(
+        "P", epsg=32647, run=run, boundary=[], areas=[("Zuun", area)], shade=lambda frame: None
+    )
+    figure = map_sheets.new_sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    axes = layout.map_axes(figure, (0.05, 0.09, 0.5, 0.8), frame, True)
+    assert "Zuun" not in [text.get_text() for text in axes.texts]
+    # A contour just over the outline, where the name is tried first.
+    contour = LineString([(271_500.0, 5_012_600.0), (274_500.0, 5_012_600.0)])
+    map_sheets.draw_lines(axes, contour, colour="#7a0019", width=1.4, halo="#202020")
+    layout.name_areas(axes)
+    (name,) = [text for text in axes.texts if text.get_text() == "Zuun"]
+    figure.canvas.draw()
+    corners = Text.get_window_extent(name, figure.canvas.get_renderer()).get_points()
+    (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
+    assert not box(x0, y0, x1, y1).intersects(contour)
+
+
 def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_levels(tmp_path):
     """Each population's surfaces and proximity index are contoured between their cell centres:
     a P50 at the median and 90th percentile of its own mapped cells, the index at 0 and its
@@ -681,6 +761,8 @@ def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_lev
         (tmp_path / "out" / "package" / "Test_Geochemistry_Package_Facts.json").read_text("utf-8")
     )
     assert "Drawn between cell centres" in json.dumps(facts)
+    # A reader is told how the map is drawn, not who chose it when.
+    assert "owner" not in json.dumps(facts)
 
 
 def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):

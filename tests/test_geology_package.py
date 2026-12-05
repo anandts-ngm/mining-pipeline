@@ -222,6 +222,38 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
             "areas.gpkg", "geology.gpkg"} <= bound  # fmt: skip
 
 
+def test_a_package_without_bends_or_magnetics_says_only_what_it_draws(tmp_path):
+    """Nudengiin Khar's crossings sheet was titled "... and fault bends" with none drawn, and
+    Buduunkhad's structure and crossings sheets spoke of magnetic edges where no magnetic survey
+    was read (documents audit of 5 December 2026). A sheet's title and notes name only the line
+    sets and the bends it draws."""
+
+    from pypdf import PdfReader
+
+    from mining_pipeline.engine.workflows.geology_package import execute
+
+    folder = _inputs(tmp_path / "inputs")
+    # Straight faults only, so none bends, and no magnetic run.
+    straight = [
+        LineString([(X0 + 500 + 400 * i, Y0 + 100), (X0 + 500 + 400 * i, Y0 + 2900)])
+        for i in range(3)
+    ]
+    _frame([*straight, LineString([(X0 + 100, Y0 + 2500), (X0 + 900, Y0 + 2700)])],
+           kind=["F", "F", "F", "V"]).to_file(folder / "map.gpkg", layer="lines")  # fmt: skip
+    result = execute(folder / "package.json", tmp_path / "out", terrain_run=folder / "terrain-run")
+    package = tmp_path / "out" / "package"
+    names = [path.name.split("_", 3)[3] for path in sorted(package.glob("Lic_Geology_*.png"))]
+    assert names[:3] == ["Summary.png", "Structure_map.png", "Crossings.png"]
+    assert sum(result["fault_bends"].values()) == 0
+    # The PDF's text runs split words at their kerning ("T errain"), so it is read without spaces.
+    pages = [page.extract_text() for page in PdfReader(package / "Lic_Geology.pdf").pages]
+    flat = ["".join(text.split()) for text in pages]
+    assert "Crossingsoffaultsandlineaments" in flat[2] and "bend" not in flat[2]
+    assert "Crossingscountedbetweenmappedfaultsandterrainlineaments," in flat[2]
+    assert "Terrainlineamentsaremachinedrafts" in flat[1]
+    assert not any("magneticedge" in text.lower() for text in flat[1:3])
+
+
 def test_the_structure_map_draws_its_machine_drafted_lines_as_background_to_write_over():
     """Nudengiin Khar's structure map sent every area's name out on a leader line: its terrain
     lineaments and magnetic edges cross every place beside the outlines (documents audit, 5

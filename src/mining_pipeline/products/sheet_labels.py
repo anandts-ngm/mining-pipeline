@@ -6,6 +6,7 @@ point's, not a neighbour's (the re-audit of 5 December 2026)."""
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FURNITURE",
+    "KEPT_CLEAR",
     "WRITTEN_OVER",
     "Label",
     "drawn_marks",
@@ -31,6 +33,13 @@ __all__ = [
 #: the names set later keep clear of it (:func:`written_extents`). Its height cannot tell it: a
 #: plan draws its trench and names above the furniture's height, and those a name may lie beside.
 FURNITURE = "map-furniture"
+
+#: The ``gid`` of a mark every word written after it keeps clear of, as of the furniture
+#: (:func:`written_extents`), a line's labels among them: a zonation high's star, which the
+#: value of a contour drawn after it covered (Buduunkhad's geochemistry, documents audit of 5
+#: December 2026). Each such mark is drawn on its own, as its extent is the box round all its
+#: points.
+KEPT_CLEAR = "kept-clear"
 
 #: The ``gid`` of lines drawn as a map's background, which an area's name is written over (its
 #: white edge masks them) rather than kept off (:func:`drawn_marks`): the structure map's terrain
@@ -57,6 +66,20 @@ GRAZED = 0.3
 #: a line apart, one under an outline and one over the next, read as a pair whose outlines a
 #: reader cannot tell apart.
 AREA_NAMES_APART_PT = 6.0
+#: What a place for an area's name costs where the name lies no further from another area's
+#: box than from its own box and :data:`AREA_NAMES_APART_PT` more: read beside both outlines,
+#: it names either (Buduunkhad's BT-4 and BT-1, written 150 m apart between their outlines,
+#: documents audit of 5 December 2026). More than a step 9 points out on a short leader, less
+#: than one 14 points out.
+NEARER_ANOTHER_COST = 20
+#: How far apart, in points on the page, the parts of one area lie and are still named once
+#: together: an area of parts further apart is named beside each group of them, so no part
+#: reads as unnamed (Buduunkhad's BT-5, five parts up to 3 km apart under one name, documents
+#: audit of 5 December 2026). About a name's height and a half.
+AREA_PARTS_APART_PT = 12.0
+#: A part of an area smaller than this share of its largest part is not named on its own (a
+#: sliver left by clipping an outline to the licence); it is named with a group it lies near.
+AREA_PART_SHARE = 0.01
 #: How near its point a name is set without a leader line, in points: within this a name reads
 #: as the name of the point beside it, and further out it needs a line back to its point.
 BESIDE_PT = 6.0
@@ -125,15 +148,32 @@ def _label_offsets(toward: tuple[float, float] | None = None):
 _Try = tuple["Bbox", np.ndarray, np.ndarray, str, bool, int]
 
 
-def _beside_point(point, width: float, height: float, pixels: float, toward) -> Iterator[_Try]:
+#: The half-width of the mark :func:`_label_offsets` sets its first places beside, in points: a
+#: larger mark (a zonation high's star) moves every place out by as much more.
+MARK_PT = 2.6
+
+
+def _beside_point(
+    point, width: float, height: float, pixels: float, toward, mark_pt: float = MARK_PT
+) -> Iterator[_Try]:
     from matplotlib.transforms import Bbox
 
+    extra = max(0.0, mark_pt - MARK_PT)
     for dx, dy in _label_offsets(toward):
+        grow = 1.0 + extra / math.hypot(dx, dy)
+        dx, dy = dx * grow, dy * grow
         x0 = point[0] + dx * pixels - (width if dx < 0 else 0.0)
         middle = point[1] + dy * pixels
         box = Bbox.from_bounds(x0, middle - height / 2, width, height)
         anchor = np.array([box.x1 if dx < 0 else box.x0, middle])
-        yield box, point, anchor, "right" if dx < 0 else "left", math.hypot(dx, dy) > BESIDE_PT, 0
+        yield (
+            box,
+            point,
+            anchor,
+            "right" if dx < 0 else "left",
+            math.hypot(dx, dy) > BESIDE_PT + extra,
+            0,
+        )
 
 
 def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator[_Try]:
@@ -166,7 +206,8 @@ def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator
 def written_extents(axes, renderer) -> list:
     """What a name or a line's label written now must keep clear of, in display units: every
     text already written in ``axes`` (an annotation without its leader line), every legend in
-    them and the map's furniture (:data:`FURNITURE`, its scale bar and background credit)."""
+    them, the map's furniture (:data:`FURNITURE`, its scale bar and background credit) and the
+    marks drawn to be kept clear of (:data:`KEPT_CLEAR`)."""
 
     from matplotlib.legend import Legend
     from matplotlib.text import Annotation, Text
@@ -182,7 +223,7 @@ def written_extents(axes, renderer) -> list:
                 if isinstance(child, Annotation):
                     child.update_positions(renderer)
                 extents.append(Text.get_window_extent(child, renderer))
-        elif isinstance(child, Legend) or child.get_gid() == FURNITURE:
+        elif isinstance(child, Legend) or child.get_gid() in (FURNITURE, KEPT_CLEAR):
             extents.append(child.get_window_extent(renderer))
     return extents
 
@@ -254,21 +295,64 @@ def name_areas(axes, areas, *, colour: str, size: float = 8.0, zorder: float = 7
     """Each area's name (``areas``: name, geometry) in bold, outside the box round its outline:
     above it where that place is clear, else on the nearest clear side, by :func:`place`, clear
     of the lines and marks drawn in ``axes`` (:func:`drawn_marks`: the outlines, contour lines
-    and symbols) and of the words already written. A map that draws over its areas names them
-    once all of it is drawn. An area wholly outside the map is not named."""
+    and symbols) and of the words already written, and nearer its own outline than another
+    area's. An area of parts further apart on the page than :data:`AREA_PARTS_APART_PT` is
+    named beside each group of them (:func:`_part_groups`). A map that draws over its areas
+    names them once all of it is drawn. A part wholly outside the map is not named."""
 
+    axes.apply_aspect()
     west, east = axes.get_xlim()
     south, north = axes.get_ylim()
     labels = []
     for name, geometry in areas:
-        x0, y0, x1, y1 = geometry.bounds
-        if x1 < west or x0 > east or y1 < south or y0 > north:
-            continue
-        labels.append(
-            Label((x0 + x1) / 2, (y0 + y1) / 2, str(name),
-                  {"color": colour, "fontweight": "bold"}, mark_pt=0.0, around=(x0, y0, x1, y1))
-        )  # fmt: skip
+        for x0, y0, x1, y1 in _part_groups(axes, geometry):
+            if x1 < west or x0 > east or y1 < south or y0 > north:
+                continue
+            labels.append(
+                Label((x0 + x1) / 2, (y0 + y1) / 2, str(name),
+                      {"color": colour, "fontweight": "bold"}, mark_pt=0.0,
+                      around=(x0, y0, x1, y1))
+            )  # fmt: skip
     place(axes, labels, size=size, zorder=zorder, avoid_drawn=True)
+
+
+def _part_groups(axes, geometry) -> list[tuple[float, float, float, float]]:
+    """The boxes (west, south, east, north in data units) round the groups of ``geometry``'s
+    parts that lie within :data:`AREA_PARTS_APART_PT` of each other on the page in ``axes``, a
+    part joining a group where it lies that near any part of it; a group of slivers alone
+    (:data:`AREA_PART_SHARE`) is left out."""
+
+    parts = [part for part in getattr(geometry, "geoms", [geometry]) if not part.is_empty]
+    if not parts:
+        return []
+    boxes = [axes.transData.transform(np.reshape(part.bounds, (2, 2))) for part in parts]
+    reach = AREA_PARTS_APART_PT * axes.figure.dpi / 72.0
+    largest = max(part.area for part in parts)
+    group = list(range(len(parts)))
+
+    def root(k: int) -> int:
+        while group[k] != k:
+            k = group[k]
+        return k
+
+    for first, second in itertools.combinations(range(len(parts)), 2):
+        (a0, a1), (b0, b1) = boxes[first], boxes[second]
+        gap = np.maximum(0.0, np.maximum(a0 - b1, b0 - a1))
+        if math.hypot(*gap) <= reach:
+            group[root(second)] = root(first)
+    members: dict[int, list[int]] = {}
+    for k in range(len(parts)):
+        members.setdefault(root(k), []).append(k)
+    found = []
+    for chosen in members.values():
+        if largest > 0 and max(parts[k].area for k in chosen) < AREA_PART_SHARE * largest:
+            continue
+        bounds = np.array([parts[k].bounds for k in chosen])
+        found.append(
+            (float(bounds[:, 0].min()), float(bounds[:, 1].min()),
+             float(bounds[:, 2].max()), float(bounds[:, 3].max()))
+        )  # fmt: skip
+    return found
 
 
 def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float = 2.6,
@@ -281,8 +365,9 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
     few metres apart then do not print their names over each other. A point's name is not set
     beside another marked point unless it is nearer its own, and its leader line keeps off the
     other points' marks and stops nearest its own, so that it never reads as another point's
-    (:data:`MISREAD`). An area's name
-    (``Label.around``) is tried round the box of its outline instead. Labels are placed by
+    (:data:`MISREAD`). An area's name (``Label.around``) is tried round the box of its outline
+    instead, where it lies nearer that box than another area's (:data:`NEARER_ANOTHER_COST`).
+    Labels are placed by
     rank, and within a rank those of the most crowded points first, nearest their points. A
     name with no clear place takes the one where it covers the fewest others: every name is
     written. Each has a white edge to read on any ground.
@@ -319,6 +404,23 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
     spacing = AREA_NAMES_APART_PT * pixels
     halo = [effects.withStroke(linewidth=1.6, foreground="white")]
     along = np.linspace(0.1, 0.95, 12)[:, None]
+    outlines = [
+        None if label.around is None
+        else Bbox(axes.transData.transform(np.reshape(label.around, (2, 2))))
+        for label in labels
+    ]  # fmt: skip
+
+    def apart(first, second) -> float:
+        gap = np.maximum(0.0, np.maximum(first.p0 - second.p1, second.p0 - first.p1))
+        return math.hypot(*gap)
+
+    def nearer_another(index: int, box) -> bool:
+        own = apart(box, outlines[index]) + spacing
+        return any(
+            apart(box, outline) < own
+            for k, outline in enumerate(outlines)
+            if outline is not None and labels[k].text != labels[index].text
+        )
 
     def crosses(start, end, box) -> bool:
         return any(box.contains(x, y) for x, y in start + along * (end - start))
@@ -368,11 +470,13 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
         others = [mark for k, mark in enumerate(marks) if k != index and halves[k] > 0]
         neighbours = [points[k] for k in range(len(points)) if k != index and halves[k] > 0]
         undrawn = halves[index] + 0.5 * pixels
-        if label.around is None:
-            tries = _beside_point(point, width, height, pixels, label.toward)
+        outline = outlines[index]
+        if outline is None:
+            tries = _beside_point(
+                point, width, height, pixels, label.toward, halves[index] / pixels
+            )
         else:
-            corners = axes.transData.transform(np.reshape(label.around, (2, 2)))
-            tries = _beside_box(Bbox(corners), width, height, pixels)
+            tries = _beside_box(outline, width, height, pixels)
         best = None
         for box, target, anchor, align, far, distance in tries:
             if not inside.contains(box.x0, box.y0) or not inside.contains(box.x1, box.y1):
@@ -387,6 +491,7 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
                     box.x0 - spacing, box.y0 - spacing, box.x1 + spacing, box.y1 + spacing
                 )
                 covered += 100 * sum(spaced.overlaps(other) for other in named)
+                covered += NEARER_ANOTHER_COST * nearer_another(index, box)
             else:
                 beside = min(away(box, point) + NEARER_PT * pixels, BESIDE_PT * pixels)
                 covered += MISREAD * any(away(box, at) < beside for at in neighbours)

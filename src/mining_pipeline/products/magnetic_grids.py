@@ -187,7 +187,7 @@ def drawing_note(*, contoured: bool = True) -> str:
 
     also = ", contours too," if contoured else ","
     return (
-        f"Drawn between cell centres (the owner's decision of 2 December 2026){also} never "
+        f"Drawn between cell centres{also} never "
         "into a blank cell; the GeoTIFF holds the cells, the values."
     )
 

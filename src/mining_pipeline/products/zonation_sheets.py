@@ -109,9 +109,9 @@ def variance_notes(surface: Surface) -> list[str]:
 
 #: What every map of a zonation surface says of how it is drawn.
 BETWEEN_CENTRES_NOTE = (
-    "Drawn between cell centres (the owner's decision of 2 December 2026): colours interpolated "
-    "bilinearly between the centres of the {cell} m cells{log}, lines contoured there, never "
-    "into an unmapped cell; a display only. The cells are the values."
+    "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
+    "{cell} m cells{log}, lines contoured there, never into an unmapped cell; a display only. "
+    "The cells are the values."
 )
 
 
@@ -350,6 +350,9 @@ class Layout:
     ``trench_lines``. ``hole_sources`` give each drilled source's ``label`` and ``kind``.
     ``credit`` is the credit of the maps' satellite background, which a sheet of small panels
     without labels prints once (``map_sheets.sheet_credit``); ``None`` without a background.
+    ``name_areas(axes)`` names the areas a map panel with labels outlines, once its surface,
+    contours, samples and marks are drawn, so the names keep clear of them
+    (``sheet_labels.name_areas``); a map without areas names none.
     """
 
     heading: Callable[[Any, str, str], None]
@@ -357,6 +360,7 @@ class Layout:
     overlays: dict[str, Any]
     hole_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
     credit: str | None = None
+    name_areas: Callable[[Any], None] = lambda _axes: None
 
 
 #: Intrusion-affinity classes, from the muted family of the categorical legends: the fertile
@@ -370,6 +374,8 @@ AFFINITY_COLOURS = {
     "indeterminate": "#9e9e9e",
 }
 REACH_COLOUR = "#1f2a5a"
+#: The size of the star marking a high's peak on the proximity index's map, in points.
+PEAK_PT = 10.0
 
 
 def layer_style(quantity: Quantity, layer: str) -> color_ramps.QuantityStyle:
@@ -592,6 +598,7 @@ def quantity_figure(
     draw_overlays(axes, **layout.overlays)
     sparse = int(points[f"{quantity.name}_state"].eq("measured").sum()) < 50
     counts = draw_samples(axes, points, quantity.name, scale, size=22.0 if sparse else 9.0)
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     if surface.method == "indicator":
         map_sheets.ramp_bar(
@@ -646,6 +653,7 @@ def uncertainty_figure(
     if reach is not None:
         map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
     draw_overlays(axes, **layout.overlays)
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     map_sheets.ramp_bar(
         figure, scale, (0.60, 0.84, 0.36, 0.022),
@@ -718,6 +726,19 @@ def index_figure(
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
     map_sheets.draw_surface(axes, np.flipud(population.index), extent, scale)
+    highs = population.summary.get("vectors", {}).get("proximity_index", {}).get("highs", [])
+    # The stars and their numbers come before the contours, so that the contours' values are
+    # written clear of both; each star is a mark of its own, as a mark's extent is the box round
+    # all its points, and is drawn after the numbers, which are set beside it, not off it.
+    numbers = [
+        sheet_labels.Label(float(high["peak"][0]), float(high["peak"][1]), str(high["rank"]),
+                           {"fontweight": "bold"}, mark_pt=PEAK_PT / 2)
+        for high in highs
+    ]  # fmt: skip
+    sheet_labels.place(axes, numbers, size=7.5, zorder=7)
+    for high in highs:
+        axes.plot(*high["peak"], marker="*", ms=PEAK_PT, color="white", mec="black", mew=0.7,
+                  zorder=7, gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
     lines = index_contours(population)
     handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
     draw_overlays(axes, **layout.overlays)
@@ -728,13 +749,7 @@ def index_figure(
             vectors.easting, vectors.northing, vectors.dx * length, vectors.dy * length,
             angles="xy", scale_units="xy", scale=1.0, width=0.0018, color="black", zorder=6,
         )  # fmt: skip
-    highs = population.summary.get("vectors", {}).get("proximity_index", {}).get("highs", [])
-    for high in highs:
-        axes.plot(*high["peak"], marker="*", ms=10, color="white", mec="black", mew=0.7, zorder=7)
-        axes.annotate(
-            str(high["rank"]), high["peak"], xytext=(5, 3), textcoords="offset points",
-            fontsize=7.5, fontweight="bold", zorder=7,
-        )  # fmt: skip
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     map_sheets.ramp_bar(
         figure, scale, (0.60, 0.84, 0.36, 0.022),

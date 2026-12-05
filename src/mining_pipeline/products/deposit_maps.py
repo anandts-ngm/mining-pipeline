@@ -700,9 +700,16 @@ def _summary_sheet(context):
     _name_areas(axes, context)
     from matplotlib.patches import Patch
 
+    # The key lists the models the map colours, those ranked first somewhere, not the catalogue.
+    labels = compiled.model.hypotheses
+    drawn = {
+        labels[model]["label"]
+        for model, region in context["contours"].regions.items()
+        if not region.is_empty
+    }
     key = figure.legend(
         handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes
-                 if _c != NO_EVIDENCE],
+                 if _c != NO_EVIDENCE and label in drawn],
         loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
     )  # fmt: skip
     below = _hole_key(figure, context, key, size=6.5)

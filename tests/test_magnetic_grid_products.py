@@ -433,6 +433,7 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     )
     assert records["residual_tmi"]["contours"]["levels"] > 0
     assert methods["drawing"] == magnetic_grids.BETWEEN_CENTRES_NOTE
+    assert "owner" not in methods["drawing"]
 
     for sheet, record in zip(sheets, methods["sheets"], strict=True):
         with Image.open(sheet) as image:
