@@ -44,6 +44,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_labels,
     sheet_package,
+    sheet_tables,
     table1,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
@@ -621,12 +622,11 @@ def _summary_sheet(c: _Context):
     figure.text(0.04, 0.87, "Survey and processing", fontsize=10, fontweight="bold", va="top")
     map_sheets.wrapped(figure, _summary_notes(c), x=0.04, y=0.84, width=84, bottom=0.07, size=7.4)
     x, y = 0.48, 0.87
-    line = 6.8 * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
     tables = [
         (
             "Survey blocks",
             _block_rows(c),
-            (0.065, 0.045, 0.035, 0.055, 0.045, 0.055, 0.075, 0.065, 0.05),
+            (0.065, 0.04, 0.032, 0.056, 0.044, 0.06, 0.063, 0.055, 0.065),
         ),
         ("Detail areas", _area_rows(c), (0.08, 0.13, 0.07, 0.05, 0.1)),
         (
@@ -639,8 +639,7 @@ def _summary_sheet(c: _Context):
         if len(rows) < 2:
             continue
         figure.text(x, y, title, fontsize=10, fontweight="bold", va="top")
-        map_sheets.table(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8)
-        y -= 0.03 + line * (len(rows) + 0.4) + 0.035
+        y = sheet_tables.table(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8) - 0.035
     palettes: dict[str, list[str]] = {}
     for name in c.quantities:
         palette = color_ramps.PALETTE_NAMES[magnetic_grids.style(name).ramp]
@@ -1069,7 +1068,7 @@ def _euler_sheet(c: _Context, detail: _Detail):
     map_sheets.north_arrow(figure, x=0.695, y=0.5, height=0.06)
     notes = _euler_notes(detail, _inside(solutions, detail.geometry))
     map_sheets.wrapped(figure, notes, x=0.67, y=0.44, width=70, bottom=0.29, size=6.8)
-    _pick_table(figure, detail, picks, solutions)
+    _pick_table(figure, picks, solutions)
     return figure
 
 
@@ -1093,7 +1092,7 @@ def _euler_notes(detail: _Detail, inside) -> list[str]:
     return notes
 
 
-def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
+def _pick_table(figure, picks, solutions) -> None:
     if not len(picks):
         return
     near = euler_module.depths_near_picks(solutions, picks)
@@ -1112,7 +1111,7 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
             "Euler depth (m), median within 200 m",
         )
     ]
-    for row in picks.sort_values("rank").head(14).to_dict("records"):
+    for row in picks.sort_values("rank").to_dict("records"):
         rows.append(
             (
                 str(row.get("anomaly_id", "")),
@@ -1124,11 +1123,34 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
             )
         )
     figure.text(0.67, 0.27, "Anomaly picks in the frame", fontsize=8, fontweight="bold")
-    # The depths column is as wide as three structural indices' depths ('N=1 64, N=2 107,
-    # N=3 120'); the narrow columns' headings wrap.
-    map_sheets.table(
-        figure, rows, x=0.67, y=0.255, widths=(0.04, 0.025, 0.042, 0.04, 0.038, 0.115), size=6.2
+    room = _PICK_TOP - _PICK_FLOOR
+    shown = sheet_tables.table_pages(rows, widths=_PICK_WIDTHS, size=_PICK_SIZE, room=room)[0]
+    left = len(rows) - 1 - len(shown)
+    if left:
+        line = sheet_tables.table_line(_PICK_SIZE)
+        shown = sheet_tables.table_pages(
+            rows, widths=_PICK_WIDTHS, size=_PICK_SIZE, room=room - line
+        )[0]
+        left = len(rows) - 1 - len(shown)
+    bottom = sheet_tables.table(
+        figure, [rows[0], *shown], x=0.67, y=_PICK_TOP, widths=_PICK_WIDTHS, size=_PICK_SIZE
     )
+    if left:
+        figure.text(
+            0.67, bottom, f"and {left} more, every pick in the package's {layers.PICKS} layer",
+            fontsize=_PICK_SIZE, va="top",
+        )  # fmt: skip
+
+
+#: The frame's table of anomaly picks on the Euler sheet: its type, its columns' widths (the
+#: depths column as wide as three structural indices' depths, 'N=1 64, N=2 107, N=3 120', and
+#: the last ending at the sheet's right margin), its top and how far down the sheet it may
+#: reach, clear of the footer that is set in 7 pt type at 0.025 of the sheet's height
+#: (``map_sheets.footer``). The picks that do not fit are counted on a line under it.
+_PICK_SIZE = 6.0
+_PICK_WIDTHS = (0.034, 0.027, 0.044, 0.043, 0.03, 0.112)
+_PICK_TOP = 0.255
+_PICK_FLOOR = 0.035
 
 
 #: The summary lists at most this many of the detail areas' anomaly picks.

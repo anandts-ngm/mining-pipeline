@@ -22,7 +22,13 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    map_sheets,
+    package_frame,
+    sheet_package,
+    sheet_tables,
+)
 from mining_pipeline.products.mineral_systems import class_rgba
 from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM, srgb_image
 from mining_pipeline.products.satellite_readings import reading, recorded, sentences, wavelengths
@@ -48,6 +54,8 @@ __all__ = [
 REGION = (0.045, 0.075, 0.565, 0.79)
 SIDE = 0.665
 SIDE_CHARACTERS = 70
+#: The type of a class map's key.
+CLASS_KEY_SIZE = 5.6
 #: The most panels one sheet draws (the scenes of one product, one scene's emissivity bands, the
 #: detail areas); more continue on the next sheet.
 MOST_PANELS = 6
@@ -749,7 +757,7 @@ def summary_sheet(d: Drawing, pages: Sequence[Page]):
             )
         )  # fmt: skip
     figure.text(0.04, 0.865, "Scenes", fontsize=10, fontweight="bold", va="top")
-    y = map_sheets.table(
+    y = sheet_tables.table(
         figure, rows, x=0.04, y=0.835, widths=(0.27, 0.2, 0.08, 0.07, 0.1, 0.07), size=7.2
     )
     shown = drawn(pages)
@@ -1019,15 +1027,21 @@ def _class_legend(figure, d: Drawing, product: Product, classes) -> float:
     from matplotlib.patches import Patch
 
     shares = d.class_shares(product)
+    columns = 1 if len(classes) <= 30 else 2
+    # A label is wrapped to its column, the column's handle (1.2 ems), the space after it (0.8)
+    # and the space before the next column (2) taken off, so a long library record is whole.
+    room = (map_sheets.RIGHT_MARGIN - SIDE + 0.01) * figure.get_figwidth() / columns
+    room -= 4.0 * CLASS_KEY_SIZE / 72.0
     handles = [
         Patch(facecolor=colour if opacity else "none",
               edgecolor="none" if opacity else FEATURELESS_EDGE, linewidth=0.5,
-              label=f"{map_sheets.shortened(label, 46)} ({shares.get(code, 0.0):.1%})")
+              label=package_frame.wrap(f"{label} ({shares.get(code, 0.0):.1%})", room,
+                                       CLASS_KEY_SIZE))
         for code, (colour, opacity, label) in classes.items()
     ]  # fmt: skip
     legend = figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(SIDE - 0.01, 0.885), fontsize=5.6,
-        frameon=False, ncols=1 if len(handles) <= 30 else 2, alignment="left",
+        handles=handles, loc="upper left", bbox_to_anchor=(SIDE - 0.01, 0.885),
+        fontsize=CLASS_KEY_SIZE, frameon=False, ncols=columns, alignment="left",
         title="Provider class: library record (share of the licence)", title_fontsize=6.5,
         handlelength=1.2, labelspacing=0.25,
     )  # fmt: skip

@@ -24,7 +24,13 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float, natural_key
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+    sheet_tables,
+)
 from mining_pipeline.products.drill_database_package import (
     level_colours,
     lithology_column,
@@ -44,7 +50,16 @@ __all__ = [
 ]
 
 FOLDER = "package"
-SUMMARY_ROWS = 24
+#: The summary's table of holes: its type, its columns' widths as shares of the sheet's width,
+#: its heading, and the height a sheet gives it, as a share of the sheet's: what 24 rows of one
+#: line take under a heading of one, which leaves the notes below it room on every sheet.
+SUMMARY_SIZE = 6.2
+SUMMARY_WIDTHS = (0.07, 0.085, 0.18, 0.045, 0.065, 0.085, 0.12, 0.14, 0.13)
+SUMMARY_HEADER = (
+    "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "Units with / without",
+    "Rank vs core pXRF", "Above threshold (m)", "Logged zones",
+)  # fmt: skip
+SUMMARY_ROOM = sheet_tables.table_line(SUMMARY_SIZE) * (1 + sheet_tables.HEADING_GAP + 24)
 #: An intersection's shade on a hole's model panel, by what the log says of it.
 VERDICT_COLOURS = {"explained": "#1b9e77", "not_explained": "#d95f02", "not_logged": "#bdbdbd"}
 #: The holes checked are the drillhole database's, the current drilling.
@@ -108,15 +123,18 @@ def write_package(
     stem = sheet_package.safe_name(project, "Holes")
     package_stem = f"{stem}_Model_Check"
     title = f"{project}: the geophysical models against the drilled holes"
-    rows = _summary_rows(tables)
+    parts = sheet_tables.table_pages(
+        [SUMMARY_HEADER, *_summary_rows(tables)], widths=SUMMARY_WIDTHS, size=SUMMARY_SIZE,
+        room=SUMMARY_ROOM,
+    )  # fmt: skip
     sheets = [
         sheet_package.Sheet(
-            "Summary" if start == 0 else f"Summary_{start // SUMMARY_ROWS + 1}",
-            lambda part=rows[start : start + SUMMARY_ROWS], first=start == 0: _summary_sheet(
+            "Summary" if number == 1 else f"Summary_{number}",
+            lambda part=part, first=number == 1: _summary_sheet(
                 project, settings, part, run_ids, tables.get("skill") if first else None, collars
             ),
         )
-        for start in range(0, max(len(rows), 1), SUMMARY_ROWS)
+        for number, part in enumerate(parts, start=1)
     ]
     samples = tables["samples"]
     # The holes' pages in area and number order, not the register's.
@@ -598,17 +616,14 @@ def _summary_sheet(
                     _auc_text(row, "within_hole_auc"),
                 )
             )
-        y = map_sheets.table(
+        y = sheet_tables.table(
             figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.09, 0.11, 0.14, 0.17), size=6.4
         )
         y -= 0.025
-    header = (
-        "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "Units with / without",
-        "Rank vs core pXRF", "Above threshold (m)", "Logged zones",
-    )  # fmt: skip
     flagged = _off_terrain(collars)
-    widths = (0.07, 0.085, 0.18, 0.045, 0.065, 0.085, 0.12, 0.14, 0.13)
-    bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=y, widths=widths, size=6.2)
+    bottom = sheet_tables.table(
+        figure, [SUMMARY_HEADER, *rows], x=0.04, y=y, widths=SUMMARY_WIDTHS, size=SUMMARY_SIZE
+    )
     notes = [
         f"Each hole's straight trace is sampled every {settings.step_m:g} m by depth below the "
         "terrain at its collar, which the models hang from. Where several magnetic "
@@ -871,14 +886,14 @@ def _model_panel(axes, comparison, samples, crossings, composites, settings) -> 
     for row in mine.to_dict("records"):
         axes.axhspan(row["from_m"], row["to_m"], color=VERDICT_COLOURS[row["verdict"]], alpha=0.35,
                      lw=0)  # fmt: skip
+    axes.tick_params(axis="x", labelsize=5, labelrotation=90)
+    axes.tick_params(labelleft=False, labelsize=6)
     if comparison.quantity in (
         "susceptibility_si",
         "magnetization_amplitude_si",
         "resistivity_ohm_m",
     ):
         _log_axis(axes.xaxis, shown.value.to_numpy(float))
-    axes.tick_params(axis="x", labelsize=5, labelrotation=90)
-    axes.tick_params(labelleft=False, labelsize=6)
     axes.grid(alpha=0.3, lw=0.4)
     axes.set_title(f"{label} ({unit})", fontsize=6.5)
     for element in comparison.elements[:1]:
@@ -889,8 +904,8 @@ def _model_panel(axes, comparison, samples, crossings, composites, settings) -> 
         values, depths = composite_steps(rows)
         twin.plot(values, depths, color=ELEMENT_COLOUR, lw=0.6, alpha=0.9)
         curves.append(Curve(ELEMENT_COLOUR, "-", label, element, "core pxrf"))
-        _log_axis(twin.xaxis, values)
         twin.tick_params(axis="x", labelsize=5, labelrotation=90, colors=ELEMENT_COLOUR)
+        _log_axis(twin.xaxis, values)
         twin.set_xlabel(f"core pXRF {element} (ppm)", fontsize=5.5, color=ELEMENT_COLOUR)
     return curves
 
@@ -905,5 +920,4 @@ def _log_axis(axis, values: np.ndarray) -> None:
     low, high = float(positive.min()), float(positive.max())
     if high <= low:
         low, high = low / 2, high * 2
-    # The labels are turned upright at 5 points (``_model_panel``).
-    map_sheets.plain_log_ticks(axis, low, high, size=5.0)
+    map_sheets.plain_log_ticks(axis, low, high)

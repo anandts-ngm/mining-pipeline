@@ -43,7 +43,7 @@ from mining_pipeline.core.drilling.package_scene import (
     rng,
 )
 from mining_pipeline.core.ip.model_support import at_bound
-from mining_pipeline.products import color_ramps, section_interpolation
+from mining_pipeline.products import color_ramps, map_sheets, section_interpolation
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_section_marks import (
     SectionLabel,
@@ -700,12 +700,7 @@ def tidy_log_bar(bar, size: float) -> None:
     decades = [10.0**k for k in range(math.ceil(math.log10(lo)), math.floor(math.log10(hi)) + 1)]
     ticks = decades if len(decades) >= 2 else sorted({lo, *decades, hi})
     bar.set_ticks(ticks)
-    bar.set_ticklabels(
-        [
-            np.format_float_positional(t, precision=2, unique=False, fractional=False, trim="-")
-            for t in ticks
-        ]
-    )
+    bar.set_ticklabels([map_sheets.tick_label(t, digits=2) for t in ticks])
     axis = bar.ax.xaxis if bar.orientation == "horizontal" else bar.ax.yaxis
     axis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     bar.ax.tick_params(labelsize=size)
@@ -1288,7 +1283,7 @@ def draw_panel(
         if kind == "rho":
             tidy_log_bar(bar, 5.5)
         elif kind == "chi":
-            bar.ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+            map_sheets.plain_ticks(bar.ax.yaxis)
         bar.ax.tick_params(labelsize=5.5)
         for level in levels:
             bar.ax.axhline(level, color="black", lw=0.9, ls=CONTOUR_DASHES)

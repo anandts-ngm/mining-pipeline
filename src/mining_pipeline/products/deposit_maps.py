@@ -55,6 +55,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 
 __all__ = [
@@ -784,7 +785,7 @@ def _coverage_sheet(context):
             name.replace("_", " "), ", ".join(KIND_WORDS.get(kind, kind) for kind in kinds),
             f"{seen:,}", f"{seen / total:.2f}",
         ])  # fmt: skip
-    map_sheets.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
+    sheet_tables.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
     map_sheets.wrapped(
         figure,
         [
@@ -844,7 +845,7 @@ def _validation_sheet(context):
                 _p(row.get("shift_p_value")), _interval(row) or EMPTY,
             ]  # fmt: skip
         rows.append(cells)
-    y = map_sheets.table(
+    y = sheet_tables.table(
         figure, rows, x=0.04, y=y - 0.005,
         widths=(0.255, 0.07, 0.075, 0.075, 0.055, 0.055, 0.07, 0.075, 0.055, 0.055, 0.07), size=6.8,
     )  # fmt: skip
@@ -1001,17 +1002,17 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
             cells.append(f"{word}; {place[f'against_others:{model}']:+.2f}")
         rows.append(cells)
     size = 6.4
-    line = size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    # The heading takes up to three lines and a note below the last row one more.
-    room = max(0, int((y - PAGE_FLOOR) / line) - 5)
-    shown = rows[: room + 1]
-    width = min(0.2, 0.72 / len(models))
-    bottom = map_sheets.table(
-        figure, shown, x=0.04, y=y, widths=(0.14, 0.07, *([width] * len(models))), size=size
-    )
-    if len(rows) > len(shown):
+    widths = (0.14, 0.07, *([min(0.2, 0.72 / len(models))] * len(models)))
+    # A line is kept under the table for the word on the places it leaves out.
+    room = y - PAGE_FLOOR - sheet_tables.table_line(size)
+    heading = sheet_tables.table_rows(rows[:1], widths=widths, size=size)
+    shown = sheet_tables.table_pages(rows, widths=widths, size=size, room=room)[0]
+    if shown and sheet_tables.table_height([*heading, shown[0]], size=size) > room:
+        shown = []
+    bottom = sheet_tables.table(figure, [*heading, *shown], x=0.04, y=y, widths=widths, size=size)
+    if len(rows) - 1 > len(shown):
         figure.text(
-            0.04, bottom, f"and {len(rows) - len(shown)} more {unit} in the drilled test's "
+            0.04, bottom, f"and {len(rows) - 1 - len(shown)} more {unit} in the drilled test's "
             "table that comes with the package", fontsize=size, va="top", style="italic",
         )  # fmt: skip
 

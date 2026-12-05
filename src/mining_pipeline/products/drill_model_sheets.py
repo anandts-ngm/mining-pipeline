@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.products import color_ramps, drill_model_agreement, map_sheets
+from mining_pipeline.products import color_ramps, drill_model_agreement, map_sheets, sheet_tables
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.drill_database_layers import (
     element_ranges,
@@ -136,7 +136,7 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
             )
         )
     widths = (0.06, 0.08, 0.285, 0.155, 0.075, 0.165, 0.125)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.84, widths=widths, size=6.1)
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.84, widths=widths, size=6.1)
     tally = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     notes = [
         f"Of the {len(rows) - 1} holes: "
@@ -286,8 +286,8 @@ def _fence_column(
         axes.axvline(fence, color="black", ls="--", lw=0.8, zorder=5)
     axes.set_xscale("log")
     axes.set_xlim(low, high)
-    map_sheets.plain_log_ticks(axes.xaxis, low, high)
     axes.tick_params(axis="x", labelsize=5, labelrotation=90)
+    map_sheets.plain_log_ticks(axes.xaxis, low, high)
     _total, judged, count = item.counts.get(element, (0, 0, 0))
     anomalous = element in item.anomalous
     axes.set_title(

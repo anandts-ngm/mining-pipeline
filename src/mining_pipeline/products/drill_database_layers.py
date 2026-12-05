@@ -613,7 +613,7 @@ def _assemblage_layer(c: _Context) -> tuple[pd.DataFrame, list[tuple[str, str]]]
     unlogged = ("not_logged", "deciding minerals not logged", _line("#bbbbbb", dash=True))
     styles = [
         (
-            map_sheets.shortened(str(rule["label"]), 46),
+            str(rule["label"]),
             categorized_qml(
                 str(rule["name"]),
                 [("present", "present", _line(hue)), unlogged],

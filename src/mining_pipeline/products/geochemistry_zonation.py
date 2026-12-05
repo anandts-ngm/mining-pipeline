@@ -36,6 +36,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 from mining_pipeline.products import zonation_sheets as drawing
 from mining_pipeline.products.drill_style import campaign_qml
@@ -614,9 +615,7 @@ def _summary_sheet(run: ZonationRun, project: str):
         for row in surfaces.to_dict("records")
     ]
     widths = (0.2, 0.08, 0.17, 0.07, 0.06, 0.08, 0.07, 0.05, 0.07)
-    # A population is named whole (its source, instrument and survey dates), on as many lines
-    # as its column needs.
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0, wrap=True)
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     highs = _high_rows(run)
     if len(highs):
         high_rows = [("Proximity index", "High", "Peak E", "Peak N", "Index", "Area (ha)")]
@@ -626,9 +625,9 @@ def _summary_sheet(run: ZonationRun, project: str):
              map_sheets.hectares(row["area_ha"]).removesuffix(" ha"))
             for row in highs.to_dict("records")
         ]  # fmt: skip
-        bottom = map_sheets.table(
+        bottom = sheet_tables.table(
             figure, high_rows, x=0.04, y=bottom - 0.03, widths=(0.2, 0.05, 0.09, 0.1, 0.06, 0.07),
-            size=7.0, wrap=True,
+            size=7.0,
         )  # fmt: skip
     holes = _affinity_rows(run)
     if len(holes):
@@ -641,7 +640,7 @@ def _summary_sheet(run: ZonationRun, project: str):
              str(row["corrected_Cu-Mo"]), *(_number(row[f"median_{n}"], 2) for n in names))
             for row in holes.to_dict("records")
         ]  # fmt: skip
-        bottom = map_sheets.table(
+        bottom = sheet_tables.table(
             figure, hole_rows, x=0.04, y=bottom - 0.03,
             widths=(0.2, 0.07, 0.06, 0.06, 0.06, 0.06, 0.1, *([0.09] * len(names))), size=7.0,
         )  # fmt: skip

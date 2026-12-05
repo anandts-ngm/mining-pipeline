@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.products import map_sheets
+from mining_pipeline.products import map_sheets, package_frame
 from mining_pipeline.products.magnetics_package import PackageSpec, read_run, write_package
 from tests.helpers.rasters import write_raster
 
@@ -498,3 +498,59 @@ def test_only_a_magnetics_process_run_is_drawn(tmp_path):
     (run / f"{PREFIX}_Phase11_Magnetic_Campaign_Manifest_v01.json").unlink()
     with pytest.raises(ValueError, match="holds 0 campaign manifests"):
         read_run(run, EPSG)
+
+
+def test_the_euler_sheets_pick_table_keeps_its_words_whole_and_counts_the_picks_left_out():
+    """Nergui Undur's Euler sheet of Zuun broke 'Rank', 'Strength', 'Residual' and 'moderate'
+    between letters in its picks table and wrapped the count of the picks it left out onto two
+    lines (documents re-audit of 5 December 2026). Every word is set whole within the sheet's
+    right margin, the rows stop above the footer, and a line under them counts the rest."""
+    import pandas as pd
+
+    from mining_pipeline.products import magnetics_package as package
+
+    count = 40
+    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "anomaly_id": [f"AN-{number:03d}" for number in range(1, count + 1)],
+            "rank": list(range(1, count + 1)),
+            "strength": ["moderate"] * count,
+            "residual_tmi_nt": [1174.0 - number for number in range(count)],
+            "analytic_signal_nt_m": [10.56] * count,
+        },
+        geometry=[Point(683000.0 + 5 * number, 5451000.0) for number in range(count)],
+        crs=f"EPSG:{EPSG}",
+    )
+    solutions = pd.DataFrame(
+        {
+            "easting": [683000.0] * 3, "northing": [5451000.0] * 3,
+            "structural_index": [1.0, 2.0, 3.0], "depth_below_ground_m": [64.0, 107.0, 150.0],
+        }
+    )  # fmt: skip
+    figure = map_sheets.new_sheet()
+    package._pick_table(figure, picks, solutions)
+    figure.canvas.draw()
+    texts = [text for text in figure.texts if text.get_text()]
+    words = {"Anomaly", "picks", "in", "the", "frame"}
+    words |= {"Pick", "Rank", "Strength", "Residual", "nT", "AS", "nT/m", "Euler", "depth", "(m),"}
+    words |= {"median", "within", "200", "m", "moderate", "N=1", "N=2", "N=3", "64,", "107,"}
+    words |= {f"AN-{number:03d}" for number in range(1, count + 1)} | {"150", "10.56"}
+    words |= {str(number) for number in range(1, count + 1)}
+    words |= {f"{1174 - number:,}" for number in range(count)}
+    shown = [text for text in texts if text.get_text().startswith("AN-")]
+    (counted,) = [text for text in texts if text.get_text().startswith("and ")]
+    assert counted.get_text() == (
+        f"and {count - len(shown)} more, every pick in the package's Anomaly picks layer"
+    )
+    for text in texts:
+        if text is counted:
+            continue
+        for line in text.get_text().split("\n"):
+            assert set(line.split()) <= words, line
+            width = package_frame.text_width_in(
+                line, package._PICK_SIZE, weight=text.get_fontweight()
+            )
+            right = text.get_position()[0] + width / map_sheets.SHEET_SIZE_IN[0]
+            assert right <= map_sheets.RIGHT_MARGIN, line
+    lowest = min(text.get_window_extent().y0 for text in texts) / figure.bbox.height
+    assert lowest >= package._PICK_FLOOR

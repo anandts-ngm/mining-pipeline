@@ -277,7 +277,7 @@ def layers(
         found.append(
             package_outputs.Layer(
                 name=f"structures_{index}", frame=frame,
-                title=map_sheets.shortened(description, 60),
+                title=description,
                 group=geology_map.STRUCTURES_GROUP,
                 style=_outline(colour, 0.3, dash=dashes is not None, geometry=_family(frame)),
             )

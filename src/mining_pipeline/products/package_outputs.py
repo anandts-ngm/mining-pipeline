@@ -41,7 +41,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package, sheet_tables
 
 __all__ = [
     "AREA_LABEL_SCALE",
@@ -95,12 +95,6 @@ SOURCE_HEADER = (
     "Other files",
     "Archive folders read",
 )
-
-
-def _line(size: float) -> float:
-    """The height of one table row in figure fractions, as ``map_sheets.table`` sets it."""
-
-    return size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
 
 
 #: How deep below a licence's archive root the Sources sheet names the folders a run read (the
@@ -421,9 +415,9 @@ def _source_pages(
     A run's row counts the files it was the first to read: those in the archive (the raw data
     and reference layers), with their size and the archive folders they lie in, and the other
     files (configuration, settings and run invocations). The Sources CSV lists every file. Each
-    row is measured as the sheet sets it (``map_sheets.table``), so a sheet takes rows until the
-    next would reach into the notes under the table (:func:`_source_floor`), and only then does
-    the table go on to another sheet.
+    row is measured as the sheet sets it (``sheet_tables.table_pages``), so a sheet takes rows
+    until the next would reach into the notes under the table (:func:`_source_floor`), and only
+    then does the table go on to another sheet.
     """
 
     from mining_pipeline.products import package_frame
@@ -456,26 +450,10 @@ def _source_pages(
     longest = max((package_frame.text_width_in(row[0], SOURCE_SIZE) for row in rows), default=0)
     run_width = min(0.4, max(0.22, longest / map_sheets.SHEET_SIZE_IN[0] + 0.012))
     widths = (run_width, 0.17, 0.06, 0.065, 0.055, 0.06, 0.5 - run_width)
-    room_in = 0.96 * widths[-1] * map_sheets.SHEET_SIZE_IN[0]
-    rows = [(*row[:-1], package_frame.wrap(row[-1], room_in, SOURCE_SIZE)) for row in rows]
-    scratch = map_sheets.new_sheet()
-    top = map_sheets.table(
-        scratch, [SOURCE_HEADER], x=0.05, y=SOURCE_TOP, widths=widths, size=SOURCE_SIZE, wrap=True
+    room = SOURCE_TOP - _source_floor(sources_name)
+    return widths, sheet_tables.table_pages(
+        [SOURCE_HEADER, *rows], widths=widths, size=SOURCE_SIZE, room=room
     )
-    floor = _source_floor(sources_name)
-    pages: list[list[tuple]] = [[]]
-    y = top
-    for row in rows:
-        height = top - map_sheets.table(
-            scratch, [row], x=0.05, y=top, widths=widths, size=SOURCE_SIZE, bold_first=False,
-            wrap=True,
-        )  # fmt: skip
-        if pages[-1] and y - height < floor:
-            pages.append([])
-            y = top
-        pages[-1].append(row)
-        y -= height
-    return widths, pages
 
 
 def _source_notes(sources_name: str) -> list[str]:
@@ -494,7 +472,7 @@ def _source_floor(sources_name: str) -> float:
     above the sheet's bottom margin at their full size (``map_sheets.wrapped``, which sets each
     note's lines a line apart and half a line more after its last)."""
 
-    step = _line(SOURCE_SIZE)
+    step = sheet_tables.table_line(SOURCE_SIZE)
     lines = sum(
         len(map_sheets.wrap_note(note, SOURCE_NOTES_WIDTH)) + 0.5
         for note in _source_notes(sources_name)
@@ -508,8 +486,8 @@ def _sources_sheet(project, rows, widths, sources_name, index, total):
     map_sheets.titles(figure, project, title)
     y = SOURCE_TOP
     if rows:
-        y = map_sheets.table(
-            figure, [SOURCE_HEADER, *rows], x=0.05, y=y, widths=widths, size=SOURCE_SIZE, wrap=True
+        y = sheet_tables.table(
+            figure, [SOURCE_HEADER, *rows], x=0.05, y=y, widths=widths, size=SOURCE_SIZE
         )
     map_sheets.wrapped(
         figure, _source_notes(sources_name), x=0.05, y=y - SOURCE_NOTES_GAP,

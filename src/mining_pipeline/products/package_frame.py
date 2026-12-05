@@ -26,6 +26,7 @@ sheets) are laid out by ``products.section_frame``, which takes this measuring a
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -65,6 +66,7 @@ __all__ = [
     "text_width_in",
     "title_room",
     "wrap",
+    "wrap_within",
 ]
 
 #: The page, A4 landscape, in inches.
@@ -157,24 +159,68 @@ def text_width_in(text: str, size: float, **font) -> float:
     return _width_pt(text, size, font) / 72.0
 
 
+#: Where a line may break: at a space or a tab. A no-break space holds the words beside it
+#: together, as an instrument's name and its serial number or a map unit's code.
+_BREAKS = re.compile(r"[ \t]+")
+_NO_BREAK = "\xa0\u202f"
+#: Where a word too wide for its line is broken, by preference: after a separator in a path or a
+#: name, or at a no-break space, rather than between two letters.
+_BREAK_AFTER = frozenset("/\\_-,;:" + _NO_BREAK)
+
+
 def wrap(text: str, width_in: float, size: float, **font) -> str:
     """``text`` wrapped to ``width_in`` inches in type of ``size`` points, each of its lines on
-    its own, by the widths the font gives them (:func:`_width_pt`); a word wider than the
-    width stands on a line of its own. ``font`` are ``FontProperties`` (``family``, ``weight``)."""
+    its own, by the widths the font gives them (:func:`_width_pt`), at spaces alone; a word
+    wider than the width stands on a line of its own. ``font`` are ``FontProperties``
+    (``family``, ``weight``)."""
 
-    limit = width_in * 72.0
+    return "\n".join(_wrapped(text, width_in * 72.0, size, font, within=False))
+
+
+def wrap_within(text: str, width_in: float, size: float, **font) -> str:
+    """``text`` wrapped as :func:`wrap` wraps it, with no line wider than ``width_in``: a word
+    wider than the width is broken after its last separator that leaves a part within it (a
+    slash, underscore, hyphen, comma, colon or no-break space), else after its last letter that
+    does."""
+
+    return "\n".join(_wrapped(text, width_in * 72.0, size, font, within=True))
+
+
+def _wrapped(text: str, limit: float, size: float, font: dict[str, Any], *, within: bool):
     out: list[str] = []
     for paragraph in text.split("\n"):
         line = ""
-        for word in paragraph.split():
+        for word in _BREAKS.split(paragraph):
+            if not word:
+                continue
             joined = f"{line} {word}" if line else word
-            if line and _width_pt(joined, size, font) > limit:
-                out.append(line)
-                line = word
-            else:
+            if _width_pt(joined, size, font) <= limit:
                 line = joined
+                continue
+            if line:
+                out.append(line)
+            line = word
+            while within and len(line) > 1 and _width_pt(line, size, font) > limit:
+                cut = _break(line, limit, size, font)
+                out.append(line[:cut].rstrip(_NO_BREAK))
+                line = line[cut:].lstrip(_NO_BREAK)
         out.append(line)
-    return "\n".join(out)
+    return out
+
+
+def _break(word: str, limit: float, size: float, font: dict[str, Any]) -> int:
+    """Where ``word``, wider than ``limit`` points, is broken (:func:`wrap_within`)."""
+
+    low, high = 1, len(word) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _width_pt(word[:middle], size, font) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    # A separator too near the word's start would leave only a letter or two on its line.
+    soft = max((index + 1 for index in range(low) if word[index] in _BREAK_AFTER), default=0)
+    return soft if soft >= low // 2 else low
 
 
 def wrap_cut(text: str, width_in: float, size: float, lines: int, **font) -> str:

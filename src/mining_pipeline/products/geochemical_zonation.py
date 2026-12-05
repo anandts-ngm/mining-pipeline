@@ -321,9 +321,9 @@ def _trench_sheet(
             else:
                 title += f" ({len(measured)} of {len(block)} measured)"
             axes.set_yscale("log")
+            axes.tick_params(labelsize=6.5)
             if len(measured):
                 map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
-            axes.tick_params(labelsize=6.5)
             axes.set_title(title, fontsize=7.5, loc="left")
     figure.text(0.36, 0.085, "Sample number along the trench", ha="center", fontsize=8)
     notes = [

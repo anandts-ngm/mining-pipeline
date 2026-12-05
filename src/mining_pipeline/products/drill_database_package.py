@@ -39,10 +39,10 @@ from mining_pipeline.products import (
     drill_model_sheets,
     geology_map,
     map_sheets,
-    package_frame,
     package_outputs,
     sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 from mining_pipeline.products.drill_database_layers import (
     FEATURE_GROUPS,
@@ -570,30 +570,10 @@ def _tables(c: _Context) -> list[package_outputs.Table]:
 
 
 # ---- summary ---------------------------------------------------------------------------------
-#: The summary table's type, its columns' widths as shares of the page's width from its left
-#: margin to its right, and the room kept clear between a cell's text and the next column, in
-#: inches. Each cell is wrapped to its column's width less that room as ``package_frame``
-#: measures type, unhinted and widened for hinting (:func:`_fitted`): ``map_sheets.table``
-#: measures it as drawn at 200 dpi, a few per cent narrower than the PDF sets the same words,
-#: which ran DTDH2601's ``Vanta 804716 19.1`` into the rock classes and set ``Length (m)``
-#: against ``Sheet depth (m)`` (documents audit of 5 December 2026).
-SUMMARY_SIZE, SUMMARY_GUTTER_IN = 6.6, 0.08
+#: The summary table's type and its columns' widths as shares of the page's width from its left
+#: margin to its right.
+SUMMARY_SIZE = 6.6
 SUMMARY_WIDTHS = (0.055, 0.05, 0.055, 0.05, 0.052, 0.05, 0.058, 0.19, 0.05, 0.2, 0.11)
-
-
-def _fitted(text: str, room_in: float, **font) -> str:
-    """``text`` wrapped to ``room_in`` inches of the summary's type at its spaces, never at a
-    no-break space, which holds an instrument or a rock class to its number; a word wider than
-    the room stands on a line of its own."""
-
-    lines: list[str] = []
-    for word in text.split(" "):
-        joined = f"{lines[-1]} {word}" if lines else word
-        if lines and package_frame.text_width_in(joined, SUMMARY_SIZE, **font) <= room_in:
-            lines[-1] = joined
-        else:
-            lines.append(word)
-    return "\n".join(lines)
 
 
 def _summary_sheet(c: _Context):
@@ -647,14 +627,8 @@ def _summary_sheet(c: _Context):
                 rock,
             )
         )
-    rooms = [width * map_sheets.SHEET_SIZE_IN[0] - SUMMARY_GUTTER_IN for width in SUMMARY_WIDTHS]
-    header, *values = rows
-    rows = [
-        tuple(_fitted(text, room, weight="bold") for text, room in zip(header, rooms, strict=True))
-    ]
-    rows += [tuple(map(_fitted, row, rooms, strict=True)) for row in values]
-    bottom = map_sheets.table(
-        figure, rows, x=0.04, y=0.86, widths=SUMMARY_WIDTHS, size=SUMMARY_SIZE, wrap=True
+    bottom = sheet_tables.table(
+        figure, rows, x=0.04, y=0.86, widths=SUMMARY_WIDTHS, size=SUMMARY_SIZE
     )
     notes = [
         f"Collars from the collar sheet, traces straight from the collar in its azimuth and dip "
@@ -938,7 +912,7 @@ def _logged_sheet(c: _Context, hole: str):
         axes.tick_params(labelleft=False, labelsize=6)
         axes.grid(axis="y", alpha=0.3, lw=0.4)
         legend += [
-            Patch(fc=hue, ec="none", label=map_sheets.shortened(str(rule["label"]), 46))
+            Patch(fc=hue, ec="none", label=str(rule["label"]))
             for rule, hue in zip(declared, hues, strict=True)
         ]
         legend.append(
@@ -1001,8 +975,8 @@ def _element_column(c: _Context, axes, composites: pd.DataFrame, element: str, L
                                color=cmap(norm(min(max(value, low), high))), lw=0)  # fmt: skip
     axes.set_xscale("log")
     axes.set_xlim(low, high)
-    map_sheets.plain_log_ticks(axes.xaxis, low, high)
     axes.tick_params(axis="x", labelsize=5, labelrotation=90)
+    map_sheets.plain_log_ticks(axes.xaxis, low, high)
     axes.set_title(
         f"{element} (ppm)"
         + (f"\nmax {map_sheets.format_value(best)}" if math.isfinite(best) else ""),
@@ -1052,7 +1026,9 @@ def _pxrf_sheet(c: _Context):
                 _metres(item["metres_read"]),
             )
         )
-    map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.07, 0.09, 0.05, 0.08, 0.06), size=6.4)
+    sheet_tables.table(
+        figure, rows, x=0.04, y=0.86, widths=(0.07, 0.09, 0.05, 0.08, 0.06), size=6.4
+    )
     relation = _conversions_table(c)
     if relation.empty or c.run.reference is None:
         return figure
@@ -1070,7 +1046,7 @@ def _pxrf_sheet(c: _Context):
         )
     figure.text(0.43, 0.875, f"Converted to the {c.run.reference} scale", fontsize=8,
                 weight="bold", va="top")  # fmt: skip
-    bottom = map_sheets.table(
+    bottom = sheet_tables.table(
         figure, table, x=0.43, y=0.845, widths=(0.09, 0.05, 0.08, 0.04, 0.05), size=6.2
     )
     unconverted = []
@@ -1124,7 +1100,7 @@ def _rock_class_sheet(c: _Context):
             )
         )
     figure.text(0.04, 0.69, "Logged holes", fontsize=8, weight="bold", va="top")
-    bottom = map_sheets.table(
+    bottom = sheet_tables.table(
         figure, rows, x=0.04, y=0.66, widths=(0.08, 0.07, *[0.08] * len(classes), 0.07), size=6.4
     )
     untrained = c.run.table("pXRF_Rock_Class_Untrained_Codes")
@@ -1140,7 +1116,7 @@ def _rock_class_sheet(c: _Context):
             )
         figure.text(0.04, bottom - 0.03, "Logged codes no class learns from", fontsize=8,
                     weight="bold", va="top")  # fmt: skip
-        map_sheets.table(
+        sheet_tables.table(
             figure, rows, x=0.04, y=bottom - 0.06, widths=(0.08, 0.07, *[0.08] * len(classes)),
             size=6.4,
         )  # fmt: skip
@@ -1162,7 +1138,7 @@ def _rock_class_sheet(c: _Context):
         rows.append((hole, str(sum(counts)), *[str(count) for count in counts]))
     figure.text(0.5, 0.69, "Every hole read on the reference scale", fontsize=8, weight="bold",
                 va="top")  # fmt: skip
-    bottom = map_sheets.table(
+    bottom = sheet_tables.table(
         figure, rows, x=0.5, y=0.66, widths=(0.08, 0.08, *[0.08] * len(classes)), size=6.4
     )
     if stretches:

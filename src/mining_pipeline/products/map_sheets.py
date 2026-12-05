@@ -53,14 +53,15 @@ __all__ = [
     "north_arrow",
     "panel_furniture",
     "plain_log_ticks",
+    "plain_number",
+    "plain_ticks",
     "raster_in_crs",
     "raster_to_frame",
     "raster_window",
     "ramp_bar",
     "scale_bar",
     "sheet_credit",
-    "shortened",
-    "table",
+    "tick_label",
     "terrain_relief",
     "titles",
     "wrapped",
@@ -725,62 +726,6 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
         )  # fmt: skip
 
 
-#: The gap a wrapped table leaves between its rows, in lines, so a row of several lines reads
-#: as one.
-WRAPPED_ROW_GAP = 0.3
-
-
-def table(
-    figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True,
-    wrap: bool = False,
-):  # fmt: skip
-    """A table set as text from figure position ``x``, ``y`` down: the first row is the header,
-    each heading wrapped onto as many lines as its column's width (``widths`` in figure
-    fractions) needs, every value cut to that width, or, where ``wrap``, wrapped as a heading
-    is, each row as tall as its longest cell and ``WRAPPED_ROW_GAP`` of a line apart from the
-    next. A line a value starts itself (a newline in it) stays a line of its own. Returns the
-    ``y`` below the last row."""
-
-    line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
-    renderer = figure.canvas.get_renderer()
-    for index, row in enumerate(rows):
-        left = x
-        heading = index == 0 and bold_first
-        whole = heading or wrap
-        lines = 1
-        for value, width in zip(row, widths, strict=True):
-            chars = max(3, int(width * SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
-            text = str(value)
-            item = figure.text(
-                left, y, text if whole else shortened(text, chars), fontsize=size, va="top",
-                fontweight="bold" if heading else "normal",
-            )  # fmt: skip
-            # The character estimate suits average text; a value of wide letters can still run
-            # into the next column, so a cell is measured as drawn and cut until it fits. A
-            # heading is wrapped instead: cut, it would lose the name of its column.
-            room = 0.98 * width * figure.bbox.width
-            while chars > 3 and item.get_window_extent(renderer).width > room:
-                chars -= max(1, chars // 20)
-                item.set_text(_filled(text, chars) if whole else shortened(text, chars))
-            lines = max(lines, item.get_text().count("\n") + 1)
-            left += width
-        if heading:
-            y -= line * (lines + 0.4)
-        else:
-            y -= line * (lines + (WRAPPED_ROW_GAP if wrap else 0.0))
-    return y
-
-
-def _filled(text: str, chars: int) -> str:
-    """``text`` wrapped to ``chars`` a line, each of its own lines on its own."""
-
-    return "\n".join(textwrap.fill(part, chars) or part for part in text.split("\n"))
-
-
-def shortened(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: max(1, limit - 3)].rstrip() + "..."
-
-
 def exterior(geometry):
     """``geometry`` with its holes closed, so only its outer edge is drawn."""
 
@@ -988,12 +933,12 @@ def ramp_bar(
     """The colour ramp exactly as a map was coloured, with its axis in the scale's normalization.
 
     A logarithmic scale gets a logarithmic axis, so each tick sits where its value is coloured.
-    A linear axis is labelled with as many plain numbers as its length holds: never with a
-    multiplier set apart at its end ('1e-7'), which reads as a value of its own. Returns the
-    axes.
+    A linear axis is labelled with as many plain numbers (:func:`tick_label`) as its length
+    holds: never with a multiplier set apart at its end ('1e-7'), which reads as a value of its
+    own. Returns the axes.
     """
 
-    from matplotlib.ticker import FuncFormatter, MaxNLocator
+    from matplotlib.ticker import MaxNLocator
 
     bar = figure.add_axes(rect)
     low, high = colour_scale.minimum, colour_scale.maximum
@@ -1015,23 +960,21 @@ def ramp_bar(
         bar.set_xticks([])
         bar.yaxis.tick_right()
         bar.yaxis.set_label_position("right")
+    bar.tick_params(labelsize=size)
     if logarithmic:
         (bar.set_xscale if horizontal else bar.set_yscale)("log")
-        plain_log_ticks(value_axis, low, high, size=size)
+        plain_log_ticks(value_axis, low, high)
     else:
         width_in, height_in = figure.get_size_inches()
         length = (rect[2] * width_in if horizontal else rect[3] * height_in) * 72
-        widest = max(len(f"{value:g}") for value in (low, high, (high - low) / 7 + low))
+        widest = max(len(tick_label(value)) for value in (low, high, (high - low) / 7 + low))
         room = (0.64 * widest + 1.5) * size if horizontal else 1.8 * size
         value_axis.set_major_locator(
             MaxNLocator(nbins=int(min(8, max(2, length // room))),
                         symmetric=colour_scale.normalization == "symmetric")
         )  # fmt: skip
-        value_axis.set_major_formatter(
-            FuncFormatter(lambda value, _position: f"{value:g}".replace("-", "−"))
-        )
+        plain_ticks(value_axis)
     (bar.set_xlim if horizontal else bar.set_ylim)(low, high)
-    bar.tick_params(labelsize=size)
     heading = bar.set_title(title, fontsize=size + 1, loc="left", pad=6)
     fit_width(figure, heading, smallest=max(5.0, size - 1.0))
     return bar
@@ -1041,52 +984,107 @@ def ramp_bar(
 LOG_STEPS = (tuple(float(v) for v in range(1, 10)), (1.0, 2.0, 5.0), (1.0, 3.0), (1.0,))
 
 
-def plain_log_ticks(axis, low: float, high: float, *, size: float = 7.0) -> None:
-    """Ticks on a logarithmic axis labelled as plain numbers (0.5, 2, 50), not powers of ten,
-    their labels ``size`` points.
+def plain_log_ticks(axis, low: float, high: float) -> None:
+    """Ticks on a logarithmic axis labelled as plain numbers (0.5, 2, 50, 10,000;
+    :func:`tick_label`), not powers of ten.
 
-    The densest steps of :data:`LOG_STEPS` whose closest labels keep apart along the axis's
-    length are used: every integer multiple of a power of ten over a short range, 1-2-5 where a
-    power of ten has room for them, then fewer, down to every power of ten or, on a short axis
-    over many, every other one. Labels set by a fixed step ran into each other on a short colour
-    bar ('5000 10000').
+    The densest steps of :data:`LOG_STEPS` that put at least two ticks between ``low`` and
+    ``high`` and keep each of those labels apart from the next along the axis's length are
+    used: every integer multiple of a power of ten over a short range, 1-2-5 where a power of
+    ten has room for them, then fewer, down to every power of ten or, on a short axis over many,
+    every other one. Where fewer than two powers of ten lie in the range the axis is nearly
+    linear, and as many evenly spaced values as keep apart are labelled when the steps leave
+    fewer than two. Each label is measured as the PDF sets it, at the size and turn the axis
+    gives its labels, so set those (``tick_params``) first: labels set by a fixed step ran into
+    each other on a short colour bar ('5000 10000', '40,00045,000'), and labels turned upright
+    on a drill log's narrow panel need only a line's height each.
     """
 
-    from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
+    from matplotlib.ticker import FixedLocator, LogLocator, MaxNLocator, NullFormatter
 
-    axis.set_major_formatter(FuncFormatter(lambda value, _position: f"{value:g}"))
+    from mining_pipeline.products.package_frame import text_width_in
+
+    plain_ticks(axis)
     axis.set_minor_formatter(NullFormatter())
-    ratio = high / low if low > 0 else float("inf")
-    if ratio < 2.0:
-        # Within a factor of two even the integer multiples leave one tick; evenly spaced
-        # values read correctly there because the axis is nearly linear.
-        axis.set_major_locator(MaxNLocator(nbins=5))
-        return
-    decades = math.log10(ratio) if math.isfinite(ratio) else 6.0
+    label = axis.get_major_ticks(1)[0].label1
+    size = float(label.get_fontsize())
     box = axis.axes.get_position()
     width_in, height_in = axis.axes.figure.get_size_inches()
     horizontal = axis is axis.axes.xaxis
+    upright = round(float(label.get_rotation())) % 180 == 90
     length = (box.width * width_in if horizontal else box.height * height_in) * 72
-    widest = max(
-        len(f"{step * 10 ** math.floor(math.log10(end)):g}")
-        for end in (low, high)
-        if end > 0 and math.isfinite(end)
-        for step in (1, 2)
-    ) if high > 0 else 3  # fmt: skip
-    # A label's room along the axis, in points: its width across a horizontal axis (DejaVu Sans
-    # digits advance about 0.64 em), its height up a vertical one, with a gap of half a line.
-    room = (0.64 * widest + 0.6) * size if horizontal else 1.6 * size
-    per_decade = length / max(decades, 1e-9)
-    for steps in LOG_STEPS:
-        closest = min(
-            math.log10(b / a) for a, b in zip(steps, (*steps[1:], 10.0 * steps[0]), strict=True)
+    ratio = high / low if 0 < low < high and math.isfinite(high) else math.inf
+    per_decade = length / max(math.log10(ratio) if math.isfinite(ratio) else 6.0, 1e-9)
+
+    def room(ticks) -> float:
+        # A label's room along the axis, in points, with a gap of half a line: its width where
+        # it lies along the axis, its height where it stands across it.
+        if horizontal == upright:
+            return 1.6 * size
+        return max(text_width_in(tick_label(tick), size) * 72 for tick in ticks) + 0.6 * size
+
+    def apart(ticks) -> bool:
+        return len(ticks) >= 2 and all(
+            math.log10(right / left) * per_decade >= room(ticks)
+            for left, right in zip(ticks, ticks[1:], strict=False)
         )
-        if closest * per_decade >= room:
-            axis.set_major_locator(LogLocator(base=10.0, subs=steps, numticks=12))
+
+    if math.isfinite(ratio):
+        powers = range(math.floor(math.log10(low)), math.floor(math.log10(high)) + 1)
+        candidates = [
+            [step * 10.0**power for power in powers for step in steps]
+            for steps in LOG_STEPS
+        ]  # fmt: skip
+        candidates = [[tick for tick in ticks if low <= tick <= high] for ticks in candidates]
+        narrow = len(candidates[-1]) < 2
+        if narrow:
+            candidates += [
+                [float(tick) for tick in MaxNLocator(nbins=bins, steps=[1, 2, 5, 10]).tick_values(low, high)
+                 if low <= tick <= high]
+                for bins in range(8, 0, -1)
+            ]  # fmt: skip
+        chosen = next((ticks for ticks in candidates if apart(ticks)), None)
+        if chosen is None and narrow:
+            # Not even two labels keep apart: one, the roundest value in the range nearest its
+            # middle (a power of ten before 1-3, before 1-2-5, before any multiple).
+            rounder = [*reversed(candidates[: len(LOG_STEPS)]), *candidates[len(LOG_STEPS) :]]
+            chosen = next((ticks[len(ticks) // 2 :][:1] for ticks in rounder if ticks), [])
+        if chosen is not None:
+            axis.set_major_locator(FixedLocator(chosen))
             return
     axis.set_major_locator(
-        LogLocator(base=10.0, subs=(1.0,), numticks=max(2, int(length // room) + 1))
+        LogLocator(base=10.0, subs=(1.0,), numticks=max(2, int(length // room((low, high))) + 1))
     )
+
+
+def plain_number(value, *, digits: int = 6) -> str:
+    """``value`` as a sheet writes a number on an axis, a colour bar or a contour and in the
+    words about them: in plain figures to at most ``digits`` significant ones, never with an
+    exponent ('1e+06'), its thousands separated by commas as every table writes them (1,250,
+    250,000, 0.0005)."""
+
+    from decimal import Decimal
+
+    if value is None or not math.isfinite(float(value)):
+        return MISSING
+    if float(value) == 0.0:
+        return "0"
+    return format(Decimal(f"{float(value):.{digits}g}"), ",f")
+
+
+def tick_label(value, *, digits: int = 6) -> str:
+    """A tick's label on an axis or a colour bar: :func:`plain_number` with a minus sign rather
+    than a hyphen, as matplotlib writes its own."""
+
+    return plain_number(value, digits=digits).replace("-", "−")
+
+
+def plain_ticks(axis) -> None:
+    """Label the major ticks of ``axis`` (an x or y axis) by :func:`tick_label`."""
+
+    from matplotlib.ticker import FuncFormatter
+
+    axis.set_major_formatter(FuncFormatter(lambda value, _position: tick_label(value)))
 
 
 def format_value(value) -> str:

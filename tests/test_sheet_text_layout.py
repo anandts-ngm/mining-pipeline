@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.products import map_sheets, sheet_labels
+from mining_pipeline.products import map_sheets, package_frame, sheet_labels, sheet_tables
 
 
 def _sheet():
@@ -447,17 +448,51 @@ def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_a
     assert all(axes.get_tightbbox(renderer).transformed(to_figure).y0 > key.y1 for axes in panels)
 
 
-def test_a_logarithmic_bar_labels_only_the_steps_its_length_has_room_for():
+@pytest.mark.parametrize(
+    ("low", "high", "rect", "size"),
+    [
+        (5.0, 20000.0, (0.1, 0.5, 0.12, 0.012), 6.0),
+        # Nergui Undur's Fe bar of Sant, under a third of a power of ten: its labels, evenly
+        # spaced by the axis's fallback, ran together ('40,00045,000', documents re-audit of 5
+        # December 2026).
+        (14000.0, 48000.0, (0.08, 0.1, 0.238, 0.012), 5.5),
+        (14500.0, 29000.0, (0.08, 0.1, 0.238, 0.012), 5.5),
+        (14000.0, 26000.0, (0.08, 0.1, 0.12, 0.012), 5.5),
+    ],
+)
+def test_a_logarithmic_bar_labels_only_the_steps_its_length_has_room_for(low, high, rect, size):
     figure = _sheet()
-    short = map_sheets.ramp_bar(
-        figure, _scale(5.0, 20000.0), (0.1, 0.5, 0.12, 0.012), title="", size=6, horizontal=True
-    )
+    bar = map_sheets.ramp_bar(figure, _scale(low, high), rect, title="", size=size, horizontal=True)
     figure.canvas.draw()
     renderer = figure.canvas.get_renderer()
-    labels = [label for label in short.get_xticklabels() if label.get_text()]
+    labels = [label for label in bar.get_xticklabels() if label.get_text()]
     boxes = sorted((label.get_window_extent(renderer) for label in labels), key=lambda b: b.x0)
     assert len(labels) >= 2
     assert all(left.x1 <= right.x0 for left, right in itertools.pairwise(boxes))
+    assert all(low <= value <= high for value in bar.xaxis.get_majorticklocs())
+
+
+@pytest.mark.parametrize(("low", "high"), [(50.0, 20000.0), (25.0, 400.0), (91.0, 99.0)])
+def test_a_drill_logs_upright_labels_take_a_lines_height_each(low, high):
+    """A drill log's element panel turns its labels upright at 5 points. Measured by their
+    width, as if they lay along the axis, the labels with their thousands separated left
+    Nergui Undur's S panel of DTDH2601 only '100' and '10,000'; upright, each needs only a
+    line's height, so every power of ten in the range keeps its label."""
+    figure = _sheet()
+    axes = figure.add_axes((0.3, 0.2, 0.065, 0.6))
+    axes.set_xscale("log")
+    axes.set_xlim(low, high)
+    axes.tick_params(axis="x", labelsize=5, labelrotation=90)
+    map_sheets.plain_log_ticks(axes.xaxis, low, high)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    labels = [label for label in axes.get_xticklabels() if label.get_text()]
+    boxes = sorted((label.get_window_extent(renderer) for label in labels), key=lambda b: b.x0)
+    assert len(labels) >= 2
+    assert all(left.x1 <= right.x0 for left, right in itertools.pairwise(boxes))
+    values = axes.xaxis.get_majorticklocs()
+    assert all(low <= value <= high for value in values)
+    assert {10.0**power for power in range(-1, 6) if low <= 10.0**power <= high} <= set(values)
 
 
 def test_a_linear_bar_prints_its_values_with_no_multiplier_set_apart():
@@ -468,7 +503,20 @@ def test_a_linear_bar_prints_its_values_with_no_multiplier_set_apart():
     )  # fmt: skip
     figure.canvas.draw()
     assert bar.xaxis.get_offset_text().get_text() == ""
-    assert any("e−07" in label.get_text() for label in bar.get_xticklabels())
+    # Each value in plain figures, without an exponent, which reads on a sheet as an error.
+    labels = [label.get_text() for label in bar.get_xticklabels() if label.get_text()]
+    assert len(labels) >= 3 and not any("e" in label for label in labels)
+    assert any(label.startswith("0.0000") and float(label) > 0 for label in labels)
+    # Large values are written with their thousands separated, as the tables write them.
+    figure = _sheet()
+    bar = map_sheets.ramp_bar(
+        figure, _scale(-200000.0, 400000.0, normalization="linear"), (0.1, 0.5, 0.012, 0.3),
+        title="",
+    )  # fmt: skip
+    figure.canvas.draw()
+    labels = [label.get_text() for label in bar.get_yticklabels() if label.get_text()]
+    assert "160,000" in labels and "−160,000" in labels
+    assert all(re.fullmatch(r"0|−?\d{1,3}(,\d{3})*", label) for label in labels)
 
 
 def _scale(low: float, high: float, *, normalization: Literal["linear", "log"] = "log"):
@@ -545,7 +593,7 @@ def test_a_web_address_is_never_broken_and_too_long_for_the_column_stands_alone_
 def test_a_table_heading_too_wide_for_its_column_wraps_rather_than_being_cut():
     figure = _sheet()
     rows = [("Logged hole", "Named as logged"), ("DTDH2601", "80%")]
-    map_sheets.table(figure, rows, x=0.04, y=0.6, widths=(0.08, 0.045), size=6.4)
+    sheet_tables.table(figure, rows, x=0.04, y=0.6, widths=(0.08, 0.045), size=6.4)
     printed = [text.get_text() for text in _texts(figure)]
     assert "..." not in " ".join(printed)
     assert any(text.replace("\n", " ") == "Named as logged" for text in printed)
@@ -562,9 +610,7 @@ def test_a_table_that_wraps_keeps_every_value_whole_and_its_rows_apart():
         ("DTDH2601", pxrf, "granitoid 21, skarn 0, a class with a long name 4"),
         ("DTDH2602", "Vanta 801119 284.2", "granitoid 93\nskarn 60"),
     ]
-    bottom = map_sheets.table(
-        figure, rows, x=0.04, y=0.8, widths=(0.07, 0.09, 0.08), size=6.6, wrap=True
-    )
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.8, widths=(0.07, 0.09, 0.08), size=6.6)
     printed = [text.get_text() for text in _texts(figure)]
     assert "..." not in " ".join(printed)
     # A long value wraps to its column, and only between the instruments it lists.
@@ -576,16 +622,82 @@ def test_a_table_that_wraps_keeps_every_value_whole_and_its_rows_apart():
     assert long.count("\n") >= 1 and long.replace("\n", " ") == rows[1][2]
     # A line the value starts itself stays a line of its own.
     assert "granitoid 93\nskarn 60" in printed
-    # The next row starts below the three lines of the first.
+    # The next row starts below the lines of the first and the gap set after a wrapped row.
     second = next(text for text in _texts(figure) if text.get_text() == "DTDH2602")
     first = next(text for text in _texts(figure) if text.get_text() == "DTDH2601")
-    line = 6.6 * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    assert first.get_position()[1] - second.get_position()[1] >= 3 * line
+    tallest = max(text.count("\n") + 1 for text in (wrapped, long))
+    line = sheet_tables.table_line(6.6)
+    drop = first.get_position()[1] - second.get_position()[1]
+    assert tallest >= 3
+    assert drop == pytest.approx((tallest + sheet_tables.WRAPPED_ROW_GAP) * line)
     assert bottom < second.get_position()[1]
-    # Without wrapping, the same table still cuts its values to their column.
-    cut = _sheet()
-    map_sheets.table(cut, rows, x=0.04, y=0.8, widths=(0.07, 0.09, 0.08), size=6.6)
-    assert "..." in " ".join(text.get_text() for text in _texts(cut))
+    set_rows = sheet_tables.table_rows(rows, widths=(0.07, 0.09, 0.08), size=6.6)
+    assert 0.8 - bottom == pytest.approx(sheet_tables.table_height(set_rows, size=6.6))
+
+
+def test_a_table_of_single_lines_is_set_a_line_apart_without_gaps():
+    figure = _sheet()
+    rows = [("Hole", "Depth m"), ("DTDH2601", "253"), ("DTDH2602", "489.3"), ("ZHDH2601", "109.4")]
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.8, widths=(0.1, 0.1), size=6.4)
+    line = sheet_tables.table_line(6.4)
+    heights = [text.get_position()[1] for text in _texts(figure) if text.get_position()[0] == 0.04]
+    assert heights[0] - heights[1] == pytest.approx((1 + sheet_tables.HEADING_GAP) * line)
+    assert [a - b for a, b in itertools.pairwise(heights[1:])] == pytest.approx([line, line])
+    assert heights[-1] - bottom == pytest.approx(line)
+
+
+def test_a_value_with_no_space_wider_than_its_column_is_broken_inside_it_not_cut():
+    figure = _sheet()
+    path = "phases/11/scientific/package/rasters/a_long_raster_name.tif"
+    sheet_tables.table(figure, [("Folder", "Files"), (path, "3")], x=0.04, y=0.8,
+                       widths=(0.06, 0.04), size=6.4)  # fmt: skip
+    (cell,) = [text.get_text() for text in _texts(figure) if text.get_text().startswith("phases")]
+    room = 0.06 * map_sheets.SHEET_SIZE_IN[0] - sheet_tables.TABLE_GUTTER_PT / 72
+    assert cell.count("\n") >= 2 and cell.replace("\n", "") == path
+    assert all(package_frame.text_width_in(line, 6.4) <= room for line in cell.split("\n"))
+    # It breaks after a separator where one lies far enough along a line.
+    assert all(line.endswith(("/", "_")) for line in cell.split("\n")[:-1])
+
+
+def test_a_table_is_paged_by_the_height_its_rows_take():
+    rows = [("Line", "Set aside")] + [
+        (f"L{index}", "2 M outlier" if index % 3 else "1 M outlier, 12 low voltage, 12 R outlier")
+        for index in range(12)
+    ]
+    widths, size = (0.05, 0.08), 6.4
+    line = sheet_tables.table_line(size)
+    room = line * (1 + sheet_tables.HEADING_GAP + 8)
+    pages = sheet_tables.table_pages(rows, widths=widths, size=size, room=room)
+    heading = sheet_tables.table_rows(rows[:1], widths=widths, size=size)
+    assert [row[0] for page in pages for row in page] == [row[0] for row in rows[1:]]
+    assert all(sheet_tables.table_height([*heading, *page], size=size) <= room for page in pages)
+    # A row of two lines takes the room of more than two of one, so fewer than eight fit.
+    assert all(len(page) < 8 for page in pages) and len(pages) >= 2
+    # The first page may be given less room than the rest.
+    first = sheet_tables.table_pages(rows, widths=widths, size=size, room=room, first=room / 2)
+    assert len(first[0]) < len(pages[0])
+    assert sheet_tables.table_pages([("Line", "Set aside")], widths=widths, size=size,
+                                  room=room) == [[]]  # fmt: skip
+
+
+def test_a_number_on_an_axis_or_a_contour_is_written_in_plain_figures_with_separators():
+    assert map_sheets.plain_number(1e6) == "1,000,000"
+    assert map_sheets.plain_number(250000.0) == "250,000"
+    assert map_sheets.plain_number(1250) == "1,250"
+    assert map_sheets.plain_number(50) == "50"
+    assert map_sheets.plain_number(0.0005) == "0.0005"
+    assert map_sheets.plain_number(1.5e-7) == "0.00000015"
+    assert map_sheets.plain_number(0.30000000000000004) == "0.3"
+    assert map_sheets.plain_number(0.0) == "0"
+    assert map_sheets.tick_label(-180000.0) == "−180,000"
+    assert map_sheets.tick_label(12345.6, digits=2) == "12,000"
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.5, 0.5))
+    axes.set_xlim(0, 300000)
+    map_sheets.plain_ticks(axes.xaxis)
+    figure.canvas.draw()
+    labels = [label.get_text() for label in axes.get_xticklabels() if label.get_text()]
+    assert "100,000" in labels and not any(text.isdigit() and len(text) >= 4 for text in labels)
 
 
 def test_a_small_panel_carries_its_coordinates_and_a_scale_bar():

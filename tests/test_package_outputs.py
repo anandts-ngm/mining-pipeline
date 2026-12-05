@@ -13,7 +13,7 @@ import pandas as pd
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
-from mining_pipeline.products import color_ramps, package_outputs
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_tables
 
 
 def test_a_graduated_style_colours_each_class_as_the_sheet_colours_it():
@@ -145,7 +145,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
 def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_notes():
     runs = [
         RunRecord(f"run-{i:02d}", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "")
-        for i in range(40)
+        for i in range(70)
     ]
     files = [
         SourceFile(
@@ -160,7 +160,7 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     )  # fmt: skip
     tokens = [run.run_id for run in runs]
     seen = []
-    lowest = package_outputs._source_floor("Test_Sources.csv") - package_outputs._line(
+    lowest = package_outputs._source_floor("Test_Sources.csv") - sheet_tables.table_line(
         package_outputs.SOURCE_SIZE
     )
     sources = [sheet for sheet in sheets if sheet.name.startswith("Sources")]
@@ -183,7 +183,7 @@ def test_a_sources_sheet_is_filled_before_the_table_goes_on_to_another():
 
     runs = [
         RunRecord(f"nkh-run-{i:02d}-20261204-r1", "ip.process", "2026-12-04T01:00", "1", "f")
-        for i in range(36)
+        for i in range(60)
     ]
     files = [
         SourceFile(
@@ -204,7 +204,7 @@ def test_a_sources_sheet_is_filled_before_the_table_goes_on_to_another():
         text.get_window_extent(renderer).transformed(first.transFigure.inverted()).y0
         for text in notes
     )
-    row = package_outputs._line(package_outputs.SOURCE_SIZE) * 1.3
+    row = sheet_tables.table_line(package_outputs.SOURCE_SIZE) * 1.3
     assert lowest - package_outputs.SOURCE_BOTTOM < row + 0.005
 
 
@@ -245,7 +245,7 @@ def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousan
     # The taller rows take more of a sheet: the lineage continues on further sheets, and no row runs
     # below the sheet's floor into its notes.
     assert len(pages) > 1
-    lowest = package_outputs._source_floor("Test_Sources.csv") - package_outputs._line(
+    lowest = package_outputs._source_floor("Test_Sources.csv") - sheet_tables.table_line(
         package_outputs.SOURCE_SIZE
     )
     for figure in pages:
@@ -404,15 +404,15 @@ def test_sources_never_name_a_persons_folder(tmp_path, monkeypatch):
 
 
 def test_a_table_cell_never_runs_into_the_next_column():
-    from mining_pipeline.products import map_sheets
-
     figure = map_sheets.new_sheet()
     wide = "W" * 200
-    map_sheets.table(figure, [("Folder", "Files"), (wide, "3")], x=0.05, y=0.9,
-                     widths=(0.2, 0.05), size=6.0)  # fmt: skip
+    sheet_tables.table(figure, [("Folder", "Files"), (wide, "3")], x=0.05, y=0.9,
+                       widths=(0.2, 0.05), size=6.0)  # fmt: skip
     renderer = figure.canvas.get_renderer()
     cell = next(text for text in figure.texts if text.get_text().startswith("WWW"))
     assert cell.get_window_extent(renderer).width <= 0.2 * figure.bbox.width
+    # A word too wide for its column is broken across lines, never cut.
+    assert cell.get_text().replace("\n", "") == wide
 
 
 def test_the_index_records_each_project_layer_as_the_project_draws_it(tmp_path):

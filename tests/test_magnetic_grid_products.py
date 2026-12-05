@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics import interpretation
-from mining_pipeline.products import color_ramps, magnetic_grids
+from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets
 
 EPSG = 32649
 SPACING = 10.0
@@ -512,11 +512,12 @@ def test_a_grid_sheet_draws_its_field_between_cell_centres_with_its_contours():
         assert index == (round(level / contours.interval) % 5 == 0)
     assert any(level < 0 for level, _index, _geometry in contours.lines)
     labels = {text.get_text() for text in axes.texts}
-    assert {f"{level:g}" for level, index, _ in contours.lines if index} & labels
+    assert {map_sheets.tick_label(level) for level, index, _ in contours.lines if index} & labels
     legend = [text.get_text() for text in figure.legends[0].get_texts()]
-    assert f"Contour every {contours.interval:g} nT" in legend
+    interval = map_sheets.plain_number(contours.interval)
+    assert f"Contour every {interval} nT" in legend
     notes = " ".join(text.get_text() for text in figure.texts).replace("\n", " ")
-    assert "Drawn between cell centres" in notes and f"every {contours.interval:g} nT" in notes
+    assert "Drawn between cell centres" in notes and f"every {interval} nT" in notes
     # A field drawn on a sequential scale keeps solid lines; a signed grid dashes below zero.
     assert not contours.signed
     signed = magnetic_grids.grid_contours(
@@ -576,6 +577,38 @@ def test_a_contours_value_keeps_clear_of_the_picks_and_no_furniture_hides_one():
         extent_of = text.get_window_extent(renderer)
         assert not [mark for mark in marks if mark.get_window_extent(renderer).overlaps(extent_of)]
     assert min(mark.get_zorder() for mark in marks) > map_sheets.FURNITURE_ZORDER + 0.1
+
+
+def test_a_grid_of_large_values_writes_its_levels_and_ticks_with_thousands_separated():
+    """Nudengiin Khar's pseudo-gravity sheet said 'Contours every 50000 nT·m', labelled its
+    index contours '250000' and its colour bar '180000' (documents audit of 5 December 2026):
+    a sheet writes its levels and ticks as its tables write numbers, '50,000'."""
+
+    import re
+
+    from mining_pipeline.products import magnetics_package_layers
+
+    x = np.linspace(-1.0, 1.0, 24)
+    values = 6.0e5 * np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 3.0) - 2.5e5
+    extent = (0.0, 240.0, 0.0, 240.0)
+    scale, axes, legend, notes = _sheet("pseudo_gravity", values, extent)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product="pseudo_gravity")
+    assert contours.interval is not None and contours.interval >= 10_000
+    figure = axes.figure
+    figure.canvas.draw()
+    ticks = [
+        label.get_text()
+        for bar in figure.axes
+        if bar is not axes
+        for label in bar.get_yticklabels()
+        if label.get_text()
+    ]
+    words = [*legend, notes, *(text.get_text() for text in axes.texts), *ticks]
+    bare = [word for word in words if re.search(r"(?<![\d,.])[−-]?\d{5,}(?![\d,])", word)]
+    assert not bare
+    assert any(re.fullmatch(r"−?\d{1,3}(,\d{3})+", tick) for tick in ticks)
+    assert f"Contour every {map_sheets.plain_number(contours.interval)}" in " ".join(legend)
+    assert "," in magnetics_package_layers._spacing(contours, "nT·m")
 
 
 def _sheet(product: str, values, extent):

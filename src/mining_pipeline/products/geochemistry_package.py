@@ -16,6 +16,7 @@ runs' own.
 
 from __future__ import annotations
 
+import itertools
 import json
 import textwrap
 from collections.abc import Callable, Sequence
@@ -38,6 +39,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_labels,
     sheet_package,
+    sheet_tables,
     table1,
 )
 
@@ -841,7 +843,7 @@ def _summary_sheet(c: _Context):
             )
         )
     widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0, wrap=True)
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     elements = [
         element
         for element in c.spec.elements
@@ -860,9 +862,9 @@ def _summary_sheet(c: _Context):
             )
         )
     column = min(0.065, 0.66 / max(len(elements), 1))
-    bottom = map_sheets.table(
+    bottom = sheet_tables.table(
         figure, fence_rows, x=0.04, y=bottom - 0.04, widths=(0.25, *([column] * len(elements))),
-        size=7.0, wrap=True,
+        size=7.0,
     )  # fmt: skip
     notes = [
         "A population is one instrument calibration or one laboratory programme on one medium; "
@@ -909,8 +911,12 @@ def _held_out_note(population: Population, held: dict[str, str]) -> str:
 
 
 # ---- pXRF against the laboratory -------------------------------------------------------------
-#: Table rows a pXRF-against-laboratory sheet holds above its notes.
-ACCURACY_ROWS = 36
+#: The pXRF-against-laboratory table's type and its columns' widths, as shares of the sheet's
+#: width, and the height it may take above its notes, as a share of the sheet's: what 36 rows
+#: of one line take under a heading of one.
+ACCURACY_SIZE = 6.4
+ACCURACY_WIDTHS = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
+ACCURACY_ROOM = sheet_tables.table_line(ACCURACY_SIZE) * (1 + sheet_tables.HEADING_GAP + 36)
 #: What follows an r whose confidence interval spans the gate's level (the run's ``marginal``).
 MARGINAL_MARK = "*"
 
@@ -979,19 +985,61 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
     return blocks
 
 
-def _accuracy_pages(c: _Context) -> list[list[tuple[str, ...]]]:
-    """The comparison's rows split into sheets of at most :data:`ACCURACY_ROWS`, keeping each
-    pair of populations on one sheet where it fits."""
+def _accuracy_header() -> tuple[str, ...]:
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import WINDOW
 
-    pages: list[list[tuple[str, ...]]] = []
-    for block in _accuracy_blocks(c):
-        for start in range(0, len(block), ACCURACY_ROWS):
-            part = block[start : start + ACCURACY_ROWS]
-            if pages and len(pages[-1]) + len(part) <= ACCURACY_ROWS:
-                pages[-1].extend(part)
+    return (
+        "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
+        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
+    )  # fmt: skip
+
+
+def _accuracy_height(header: tuple[str, ...], rows: Sequence[tuple[str, ...]]) -> float:
+    return sheet_tables.table_height([header, *_spanned(rows)], size=ACCURACY_SIZE)
+
+
+def _accuracy_pages(c: _Context) -> list[list[tuple[str, ...]]]:
+    """The comparison's rows, as ``sheet_tables.table_rows`` sets them, split into sheets of at
+    most :data:`ACCURACY_ROOM` each, a pair of populations starting a sheet of its own where it
+    would fit there whole but not on the sheet before."""
+
+    header, *rows = sheet_tables.table_rows(
+        [_accuracy_header(), *(row for block in _accuracy_blocks(c) for row in block)],
+        widths=ACCURACY_WIDTHS, size=ACCURACY_SIZE,
+    )  # fmt: skip
+    pages: list[list[tuple[str, ...]]] = [[]]
+    for _names, run in itertools.groupby(rows, key=lambda row: row[:2]):
+        block = list(run)
+        if (
+            pages[-1]
+            and _accuracy_height(header, [*pages[-1], *block]) > ACCURACY_ROOM
+            and _accuracy_height(header, block) <= ACCURACY_ROOM
+        ):
+            pages.append([])
+        for row in block:
+            if pages[-1] and _accuracy_height(header, [*pages[-1], row]) > ACCURACY_ROOM:
+                pages.append([])
+            pages[-1].append(row)
+    return [page for page in pages if page]
+
+
+def _spanned(rows: Sequence[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """``rows`` with the two population names a run of them shares written once, down the run:
+    each name's lines one to a row from the run's first, as a cell merged across the run would
+    be, so the names stand whole without making every row as tall as them. ``rows`` are set
+    by ``sheet_tables.table_rows``."""
+
+    out: list[tuple[str, ...]] = []
+    for _names, run in itertools.groupby(rows, key=lambda row: row[:2]):
+        block = list(run)
+        names = [cell.split("\n") for cell in block[0][:2]]
+        for index, row in enumerate(block):
+            if index == len(block) - 1:
+                cells = ["\n".join(lines[index:]) for lines in names]
             else:
-                pages.append(list(part))
-    return pages
+                cells = [lines[index] if index < len(lines) else "" for lines in names]
+            out.append((*cells, *row[2:]))
+    return out
 
 
 def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
@@ -1001,12 +1049,10 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
-    header = (
-        "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
-        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
+    bottom = sheet_tables.table(
+        figure, [_accuracy_header(), *_spanned(rows)], x=0.04, y=0.86, widths=ACCURACY_WIDTHS,
+        size=ACCURACY_SIZE,
     )  # fmt: skip
-    widths = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
-    bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=0.86, widths=widths, size=6.4)
     notes = [
         "Pairs are samples that both the field pXRF and the laboratory measured, element by "
         "element and laboratory method; a result below detection or beyond the method's range on "

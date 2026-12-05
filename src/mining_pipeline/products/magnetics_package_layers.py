@@ -106,7 +106,7 @@ def _spacing(contours, unit: str) -> str:
     words = magnetic_grids.unit_text(unit)
     if contours.interval is None:
         return f"at 0{words}"
-    return f"every {contours.interval:g}{words}"
+    return f"every {map_sheets.plain_number(contours.interval)}{words}"
 
 
 def contour_layer(
