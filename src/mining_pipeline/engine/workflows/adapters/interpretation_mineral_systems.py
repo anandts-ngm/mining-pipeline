@@ -57,6 +57,9 @@ OPERATION = ScientificOperation(
             "minimum_valid_pixels",
             "structures",
             "silica_trend",
+            # The package's settings, which a specification written before the package became
+            # an operation of its own still holds; the mapping leaves them aside
+            # (``mineral_systems.PACKAGE_SETTINGS``).
             "terrain",
             "detail_areas",
             "archive_root",
@@ -66,11 +69,8 @@ OPERATION = ScientificOperation(
     native_sources=_sources,
     required_outputs=(
         "Mineral_Systems.json",
-        "package/*_Mineral_Systems.pdf",
-        "package/*_Mineral_Systems_Facts.json",
-        "package/*_Mineral_Systems.gpkg",
-        "package/*_Mineral_Systems.qgz",
-        "package/*_Mineral_Systems_Sources.csv",
-        "package/*_Mineral_Systems_Index.json",
+        "Mineral_Systems.gpkg",
+        "systems/*.tif",
+        "groups/*.tif",
     ),
 )

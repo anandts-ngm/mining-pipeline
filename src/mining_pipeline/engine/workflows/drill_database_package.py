@@ -94,6 +94,7 @@ def _deposit_models(check_folder: Path, database_run: Path):
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.engine.workflows.deposit_check import reference_readings
+    from mining_pipeline.engine.workflows.package_layers import bound_input
     from mining_pipeline.products import deposit_check, deposit_hypotheses
     from mining_pipeline.products.drill_database_package import read_run
     from mining_pipeline.products.drill_model_agreement import read_deposit_models
@@ -107,7 +108,7 @@ def _deposit_models(check_folder: Path, database_run: Path):
         )
     hypotheses = None
     if check.hypotheses_run is not None:
-        hypotheses = deposit_hypotheses.read_results(_bound_input(check.folder, "hypotheses_run"))
+        hypotheses = deposit_hypotheses.read_results(bound_input(check.folder, "hypotheses_run"))
         if hypotheses.run_id != check.hypotheses_run:
             raise ValueError(
                 f"deposit check {check.run_id} names deposit-hypotheses run "
@@ -134,29 +135,3 @@ def _deposit_models(check_folder: Path, database_run: Path):
     )
     files = [Path(compiled.paths[key]) for key in ("licence", "catalogue") if key in compiled.paths]
     return models, files
-
-
-def _bound_input(folder: Path, key: str) -> Path:
-    """The folder the run in ``folder`` read as its input ``key``, as its operation recorded it
-    (``Operation_Spec.json``). Where that input was a sealed run, its manifest must still be the
-    one the run bound, so a rewritten or removed run is never read in its place."""
-
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.engine.storage.run_storage import RunLayout
-
-    record_path = folder / "Operation_Spec.json"
-    if not record_path.is_file():
-        raise ValueError(f"{folder} holds no record of its inputs (Operation_Spec.json)")
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    path = (record.get("resolved_inputs") or {}).get(key)
-    if not path:
-        raise ValueError(f"{folder} records no input {key}")
-    sealed = (record.get("sealed_run_inputs") or {}).get(key)
-    if isinstance(sealed, dict):
-        manifest = RunLayout(Path(str(sealed["runs_root"])), str(sealed["run_id"])).manifest_path
-        if not manifest.is_file() or sha256_file(manifest) != sealed["manifest_sha256"]:
-            raise ValueError(
-                f"run {sealed['run_id']}, which {folder} read as its {key}, has changed or gone "
-                "since"
-            )
-    return Path(str(path))

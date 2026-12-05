@@ -1,17 +1,19 @@
 """The layers a package specification names: the terrain, the licence boundary and the areas.
 
-Every package workflow reads them alike, so a package draws the files its run binds.
+Every package workflow reads them alike, so a package draws the files its run binds. A package
+that draws a run reaches the runs that run read through its record of its inputs
+(``bound_input``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from mining_pipeline.core.datasets.paths import beside
 
-__all__ = ["background", "package_lineage", "presentation_layers", "source_paths"]
+__all__ = ["background", "bound_input", "package_lineage", "presentation_layers", "source_paths"]
 
 
 def background(satellite_run: Path | None, *, boundary=None, terrain: Path | None = None):
@@ -55,13 +57,18 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the terrain, the boundary, the area outlines, the
-    geological maps and the governance records its Sources read."""
+    """The files the specification names: the terrain, the boundary, the area outlines (its
+    ``areas`` or ``detail_areas``), the geological maps and the governance records its Sources
+    read."""
 
     from mining_pipeline.core.datasets.package_lineage import origin_tables
 
     found = [beside(spec[key], base) for key in ("terrain", "boundary") if spec.get(key)]
-    found += [beside(item["path"], base) for item in spec.get("areas", [])]
+    found += [
+        beside(item["path"], base)
+        for key in ("areas", "detail_areas")
+        for item in spec.get(key, [])
+    ]
     found += [beside(item["path"], base) for item in spec.get("geology", [])]
     for register in spec.get("provenance", []):
         found += origin_tables(beside(register["folder"], base))
@@ -104,3 +111,43 @@ def package_lineage(spec, base: Path, runs, own: Sequence[Path] = ()):
         origins.update(drive_origins(beside(register.folder, base), beside(register.root, base)))
     archive = beside(spec.archive_root, base) if spec.archive_root else None
     return records, with_origins([*mine, *files], archive_root=archive, origins=origins)
+
+
+@overload
+def bound_input(folder: Path, key: str, *, optional: Literal[False] = False) -> Path: ...
+
+
+@overload
+def bound_input(folder: Path, key: str, *, optional: bool) -> Path | None: ...
+
+
+def bound_input(folder: Path, key: str, *, optional: bool = False) -> Path | None:
+    """The folder the run whose scientific folder is ``folder`` read as its input ``key``, as its
+    operation recorded it (``Operation_Spec.json``); None where ``optional`` and the run read
+    none. Where that input was a sealed run, its manifest must still be the one the run bound,
+    so a rewritten or removed run is never read in its place."""
+
+    import json
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.engine.storage.run_storage import RunLayout
+
+    folder = Path(folder)
+    record_path = folder / "Operation_Spec.json"
+    if not record_path.is_file():
+        raise ValueError(f"{folder} holds no record of its inputs (Operation_Spec.json)")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    path = (record.get("resolved_inputs") or {}).get(key)
+    if not path:
+        if optional:
+            return None
+        raise ValueError(f"{folder} records no input {key}")
+    sealed = (record.get("sealed_run_inputs") or {}).get(key)
+    if isinstance(sealed, dict):
+        manifest = RunLayout(Path(str(sealed["runs_root"])), str(sealed["run_id"])).manifest_path
+        if not manifest.is_file() or sha256_file(manifest) != sealed["manifest_sha256"]:
+            raise ValueError(
+                f"run {sealed['run_id']}, which {folder} read as its {key}, has changed or gone "
+                "since"
+            )
+    return Path(str(path))

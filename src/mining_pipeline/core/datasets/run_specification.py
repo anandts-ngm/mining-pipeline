@@ -10,7 +10,8 @@ Where the two name a file at different paths, the file is compared by its bytes,
 a run made on the workstation names the workstation's clone of the configuration, and the same
 file lies elsewhere on the laptop. The run's side is read from its record, so it holds where the
 run's path is not on this machine; this specification's side is the file as it lies here, which
-is the file a reader of the run will open.
+is the file a reader of the run will open. A reader that opens a file the run's own specification
+names (``run_file``) is refused the file unless it still holds the bytes the run read.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.package_lineage import run_root
 from mining_pipeline.core.datasets.paths import accessible_path, beside, comparison_key
 
-__all__ = ["NATIVE_SPEC", "run_specification", "specification_differences"]
+__all__ = ["NATIVE_SPEC", "run_file", "run_specification", "specification_differences"]
 
 #: The run's copy of the native specification it read, in its scientific folder.
 NATIVE_SPEC = "Operation_Native_Spec.json"
@@ -54,6 +55,27 @@ def run_specification(spec_path: Path, run: Path) -> dict[str, Any]:
             f"{spec_path} is not the specification run {run} was made with ({NATIVE_SPEC}): {shown}"
         )
     return given
+
+
+def run_file(run: Path, named: str) -> Path:
+    """The file the run whose scientific folder is ``run`` read where its specification names
+    ``named``, as it lies on this machine (a relative name beside the folder the run resolved it
+    in). Refused unless the run recorded reading it and it still holds those bytes."""
+
+    run = Path(run)
+    base = _recorded_base(run)
+    key = comparison_key(named) or (comparison_key(os.path.join(base, named)) if base else None)
+    digest = _files_read(run).get(key) if key else None
+    if digest is None:
+        raise ValueError(f"run {run} records no file it read at {named}")
+    path = beside(named, Path(base)) if base else Path(named)
+    reason = _bytes_apart(digest, path)
+    if reason is not None:
+        raise ValueError(
+            f"{path}, which run {run} read (SHA-256 {digest[:12]}), {reason}: the run must be "
+            "made again to read it"
+        )
+    return path
 
 
 def specification_differences(given: Any, base: Path, run: Path) -> list[str]:

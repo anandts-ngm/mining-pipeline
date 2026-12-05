@@ -3,11 +3,13 @@ epithermal, skarn, VMS, iron formation and greisen systems, and quartz veins, ar
 
 The workflow only orchestrates: the indicators of sealed ``remote-sensing.process`` and ASTER
 ``interpretation.geological-mapping`` runs are mapped by ``core.remote_sensing.mineral_systems``
-against a declared library (``config/methodology/mineral_systems.json``) and drawn as a package
-of A4 sheets, one PNG each and one PDF, with the GeoPackage, rasters, tables and QGIS project
-every package writes, by ``products.mineral_systems_sheets``. The native specification holds the
-mapping's settings (``core.remote_sensing.mineral_systems.MineralSystemsSpec``) and the package's
-(``products.mineral_systems.PackageSpec``).
+against a declared library (``config/methodology/mineral_systems.json``). The run holds the
+mapping alone: the group and system rasters, the GeoPackage of the area, candidate areas, ranked
+zones and silica trends, and the summary (``Mineral_Systems.json``). Its sheets are drawn from
+the sealed run by ``interpretation.mineral-systems-package`` (``mineral_systems_package``), so a
+change to the drawing makes no new mapping, and the runs that read the mapping keep citing the
+one they read. The native specification holds the mapping's settings
+(``core.remote_sensing.mineral_systems.MineralSystemsSpec``).
 """
 
 from __future__ import annotations
@@ -18,10 +20,15 @@ from typing import Any
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.processing_standard import read_specification
 
-__all__ = ["execute", "read_spec", "source_paths"]
+__all__ = ["PACKAGE_SETTINGS", "execute", "mapping_spec", "source_paths"]
 
 #: The operation whose section of the processing standard the specification is laid over.
 STANDARD = "interpretation.mineral-systems"
+#: The package's settings (``products.mineral_systems.PackageSpec``). A licence specification
+#: written before the package became an operation of its own (5 December 2026) holds them beside
+#: the mapping's, and stays valid: the mapping neither reads nor binds them, and the package
+#: reads them from its own specification.
+PACKAGE_SETTINGS = frozenset({"terrain", "detail_areas", "archive_root", "provenance"})
 
 
 def execute(
@@ -32,21 +39,16 @@ def execute(
     geology_run: Path | None = None,
 ) -> dict[str, Any]:
     """Map the indicators of ``satellite_run`` and ``geology_run`` (scientific folders; at least
-    one is needed) into ``output`` and draw the package, whose Sources list every file behind
-    the runs and the specification (``package_layers.package_lineage``). The satellite run's
-    natural colour, where it holds one, is the package maps' faded background."""
+    one is needed) into ``output``."""
 
     from mining_pipeline.core.remote_sensing import mineral_systems as core
     from mining_pipeline.core.spatial.vector_io import read_boundary, read_layer_in, to_target_crs
-    from mining_pipeline.engine.workflows.package_layers import background, package_lineage
-    from mining_pipeline.products.mineral_systems_sheets import write_package
 
     if satellite_run is None and geology_run is None:
         raise ValueError("interpretation.mineral-systems needs a satellite_run or a geology_run")
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    document = read_specification(spec_path, STANDARD)
-    spec, package = read_spec(document)
+    spec = mapping_spec(read_specification(spec_path, STANDARD))
     library = core.load_library(beside(spec.library, base))
     area = to_target_crs(read_boundary(beside(spec.boundary, base)), spec.epsg)
     products = [
@@ -54,33 +56,11 @@ def execute(
         *(core.geology_products(geology_run) if geology_run is not None else []),
     ]
 
-    def read_vector(path, layer, feature=None):
-        return read_layer_in(beside(path, base), layer, spec.epsg, feature=feature)
+    def read_vector(path, layer):
+        return read_layer_in(beside(path, base), layer, spec.epsg)
 
-    output = Path(output)
     summary = core.map_mineral_systems(
-        spec, library, area, products, output, read_vector=read_vector
-    )
-    runs = [Path(run) for run in (satellite_run, geology_run) if run is not None]
-    own = [spec_path, *source_paths({k: v for k, v in document.items() if k != "provenance"}, base)]
-    terrain = beside(package.terrain, base) if package.terrain else None
-    facts = write_package(
-        summary,
-        output,
-        area=area,
-        terrain=terrain,
-        structures=[
-            (item.description, list(read_vector(item.path, item.layer).geometry.dropna()))
-            for item in spec.structures
-        ],
-        details=[
-            (item.name, read_vector(item.path, item.layer, item.feature).geometry.union_all())
-            for item in package.detail_areas
-        ],
-        provenance=package_lineage(package, base, runs, own),
-        satellite_run=satellite_run,
-        geology_run=geology_run,
-        background=background(satellite_run, boundary=area, terrain=terrain),
+        spec, library, area, products, Path(output), read_vector=read_vector
     )
     return {
         "systems": {
@@ -94,38 +74,25 @@ def execute(
         "indicators": len(summary["indicators"]),
         "indicators_not_found": len(summary["indicators_not_found"]),
         "silica_trends": summary["silica_trends"],
-        "project": f"{facts['folder']}/{facts['project']}",
-        "package": f"{facts['folder']}/{facts['pdf']}",
-        "sheets": facts["pdf_pages"],
         "qualification": summary["qualification"],
     }
 
 
-def read_spec(document: dict[str, Any]):
-    """The mapping's settings and the package's, from one native specification as read (laid
-    over the processing standard by ``read_specification`` or the operation layer)."""
+def mapping_spec(document: dict[str, Any]):
+    """The mapping's settings from its native specification as read (laid over the processing
+    standard by ``read_specification`` or the operation layer), any package settings it still
+    holds (``PACKAGE_SETTINGS``) left aside."""
 
     from mining_pipeline.core.remote_sensing.mineral_systems import MineralSystemsSpec
-    from mining_pipeline.products.mineral_systems import PackageSpec
 
-    package = {key: value for key, value in document.items() if key in PackageSpec.model_fields}
-    mapping = {key: value for key, value in document.items() if key not in package}
-    return MineralSystemsSpec.model_validate(mapping), PackageSpec.model_validate(package)
+    return MineralSystemsSpec.model_validate(
+        {key: value for key, value in document.items() if key not in PACKAGE_SETTINGS}
+    )
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the area, the library, any mapped structures, the
-    terrain, the detail areas and the governance records the package's Sources read."""
+    """The files the mapping reads: the area, the library and any mapped structures."""
 
-    from mining_pipeline.core.datasets.package_lineage import origin_tables
-
-    found = [beside(spec[key], base) for key in ("boundary", "library", "terrain") if spec.get(key)]
-    found += [
-        beside(item["path"], base)
-        for key in ("structures", "detail_areas")
-        for item in spec.get(key, [])
-        if item.get("path")
-    ]
-    for register in spec.get("provenance", []):
-        found += origin_tables(beside(register["folder"], base))
+    found = [beside(spec[key], base) for key in ("boundary", "library") if spec.get(key)]
+    found += [beside(item["path"], base) for item in spec.get("structures", []) if item.get("path")]
     return [path for path in dict.fromkeys(found) if path.exists()]
