@@ -318,7 +318,6 @@ def test_the_licence_project_draws_one_background_over_its_hillshade(tmp_path):
         "drilling.database-package",
         "drilling.package",
         "drilling.trench-package",
-        "interpretation.mineral-systems",
         "interpretation.licence-project",
     ],
 )
@@ -327,3 +326,12 @@ def test_each_map_drawing_package_binds_the_satellite_run_it_names(operation):
 
     spec = operation_spec(operation)
     assert "satellite_run" in spec.input_keys and "satellite_run" in spec.run_folder_inputs
+
+
+def test_the_mineral_systems_package_draws_on_the_satellite_run_its_mapping_read():
+    from mining_pipeline.engine.phase_registry import operation_spec
+
+    mapping = operation_spec("interpretation.mineral-systems")
+    package = operation_spec("interpretation.mineral-systems-package")
+    assert "satellite_run" in mapping.run_folder_inputs
+    assert package.run_folder_inputs == ("mineral_systems_run",)
