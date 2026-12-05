@@ -376,6 +376,35 @@ AFFINITY_COLOURS = {
 REACH_COLOUR = "#1f2a5a"
 #: The size of the star marking a high's peak on the proximity index's map, in points.
 PEAK_PT = 10.0
+#: The least distance between two arrows of a proximity index's map, in points on the page.
+#: The run sets an arrow on every few cells (``vector_step_cells``), which on a fine grid drawn
+#: at a licence's scale lie a few points apart, a black hatch over the colours: Nudengiin
+#: Khar's Nogoon Tolgoi soils, on 12.1 m cells with an arrow every 48 m, drew them 2.5 points
+#: apart (the documents re-audit of 5 December 2026). About an arrow's length and a half at
+#: the 0.8 of its spacing it is drawn.
+ARROW_APART_PT = 8.0
+
+
+def drawn_vectors(axes, population: PopulationZonation) -> tuple[pd.DataFrame, int]:
+    """The arrows a proximity index's map draws in ``axes`` and on every how many cells they
+    stand: the run's arrows, on every ``vector_step_cells``-th cell, thinned to every k-th along
+    each axis, the least k that sets them :data:`ARROW_APART_PT` apart on the page. The run's
+    tables and the GIS layers keep every arrow."""
+
+    import math
+
+    settings = population.settings
+    vectors = population.vectors
+    step = settings.cell_m * settings.vector_step_cells
+    west, east = axes.get_xlim()
+    south, north = axes.get_ylim()
+    across, _ = map_sheets.inches_per_metre(axes, (west, east, south, north))
+    every = max(1, math.ceil(ARROW_APART_PT / (72.0 * across * step)))
+    if every > 1 and len(vectors):
+        columns = np.rint((vectors.easting - vectors.easting.min()) / step).astype(int)
+        rows = np.rint((vectors.northing - vectors.northing.min()) / step).astype(int)
+        vectors = vectors[(columns % every == 0) & (rows % every == 0)]
+    return vectors, settings.vector_step_cells * every
 
 
 def layer_style(quantity: Quantity, layer: str) -> color_ramps.QuantityStyle:
@@ -742,9 +771,9 @@ def index_figure(
     lines = index_contours(population)
     handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
     draw_overlays(axes, **layout.overlays)
-    vectors = population.vectors
+    vectors, cells = drawn_vectors(axes, population)
     if len(vectors):
-        length = population.settings.cell_m * population.settings.vector_step_cells * 0.8
+        length = population.settings.cell_m * cells * 0.8
         axes.quiver(
             vectors.easting, vectors.northing, vectors.dx * length, vectors.dy * length,
             angles="xy", scale_units="xy", scale=1.0, width=0.0018, color="black", zorder=6,
@@ -764,7 +793,7 @@ def index_figure(
     below = key.get_window_extent().transformed(figure.transFigure.inverted()).y0
     map_sheets.wrapped(
         figure,
-        [*notes({"highs": highs}), between_centres_note(population, scale)],
+        [*notes({"highs": highs, "arrow_cells": cells}), between_centres_note(population, scale)],
         x=0.60, y=min(0.76, below - 0.02), width=84, bottom=0.07, size=7.2,
     )  # fmt: skip
     return figure, {
@@ -774,6 +803,7 @@ def index_figure(
         "contours": [
             {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
         ],
+        "arrows_every_cells": cells,
     }
 
 

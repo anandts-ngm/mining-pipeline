@@ -77,10 +77,12 @@ AREA_NAMES_APART_PT = 6.0
 #: than one 14 points out.
 NEARER_ANOTHER_COST = 20
 #: How far apart, in points on the page, the parts of one area lie and are still named once
-#: together: an area of parts further apart is named beside each group of them, so no part
-#: reads as unnamed (Buduunkhad's BT-5, five parts up to 3 km apart under one name, documents
-#: audit of 5 December 2026). About a name's height and a half.
-AREA_PARTS_APART_PT = 12.0
+#: together: parts this near read as one shape, and parts further apart are each named beside
+#: themselves, so no part reads as unnamed. Buduunkhad's BT-5 had five parts up to 3 km apart
+#: under one name (documents audit of 5 December 2026); a reach of a name's height and a half
+#: then chained a small circle and a rounded triangle to a part 1 km off, whose name stood for
+#: all three (the re-audit of 5 December 2026).
+AREA_PARTS_APART_PT = 2.0
 #: A part of an area smaller than this share of its largest part is not named on its own (a
 #: sliver left by clipping an outline to the licence); it is named with a group it lies near.
 AREA_PART_SHARE = 0.01
@@ -385,8 +387,11 @@ def _part_groups(axes, geometry) -> list[tuple[float, float, float, float]]:
     parts = [part for part in getattr(geometry, "geoms", [geometry]) if not part.is_empty]
     if not parts:
         return []
-    boxes = [axes.transData.transform(np.reshape(part.bounds, (2, 2))) for part in parts]
-    reach = AREA_PARTS_APART_PT * axes.figure.dpi / 72.0
+    # Measured between the parts' outlines, not their boxes: the boxes round a circle and a
+    # rounded triangle beside it overlap where the shapes lie 200 m apart.
+    origin, east, north = axes.transData.transform([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])
+    per_unit = (math.dist(origin, east) + math.dist(origin, north)) / 2.0
+    reach = AREA_PARTS_APART_PT * axes.figure.dpi / 72.0 / per_unit
     largest = max(part.area for part in parts)
     group = list(range(len(parts)))
 
@@ -396,9 +401,7 @@ def _part_groups(axes, geometry) -> list[tuple[float, float, float, float]]:
         return k
 
     for first, second in itertools.combinations(range(len(parts)), 2):
-        (a0, a1), (b0, b1) = boxes[first], boxes[second]
-        gap = np.maximum(0.0, np.maximum(a0 - b1, b0 - a1))
-        if math.hypot(*gap) <= reach:
+        if parts[first].distance(parts[second]) <= reach:
             group[root(second)] = root(first)
     members: dict[int, list[int]] = {}
     for k in range(len(parts)):

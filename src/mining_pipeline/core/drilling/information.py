@@ -33,12 +33,15 @@ from typing import Any
 import numpy as np
 
 __all__ = [
+    "INFORMATION_MEANING",
     "InformationGain",
     "LoggingChannel",
     "expected_information_gain",
+    "information_words",
     "joint_predictions",
     "log_likelihoods",
     "logging_channel",
+    "narrowed",
     "read_logs",
     "reading_note",
     "realised_information",
@@ -468,6 +471,57 @@ def logging_channel(
         **support,
         "basis": basis,
     }
+
+
+#: What a gain in nats means, said once where a sheet gives several (:func:`information_words`).
+INFORMATION_MEANING = (
+    "an expected information gain of g nats narrows the competing interpretations by about "
+    "1 - e^-g: by half at 0.69 nats, by nine tenths at 2.3 nats, and not at all at 0"
+)
+
+
+def information_words(
+    nats: Any,
+    spec: str = ".3f",
+    *,
+    what: str = "the competing interpretations",
+    error: Any = None,
+) -> str:
+    """An expected information gain in words a geologist reads, its number kept beside them,
+    with its standard ``error`` where given: how far a hole's or a trench's logging is expected
+    to narrow the competing interpretations (``what``, "them" where the sentence has named
+    them).
+
+    The gain is the expected fall in the interpretations' entropy in natural logarithms, and the
+    entropy's exponential is the number of equally likely interpretations a set of weights
+    amounts to, so a gain of g nats leaves about e^g times fewer (geometrically averaged over
+    what the logging may read): it narrows them by about 1 - e^-g. A gain that rounds to nought
+    at ``spec`` narrows them not at all."""
+
+    try:
+        value = float(nats)
+    except TypeError, ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        return "information gain not recorded"
+    number = f"information gain {value:{spec}} nats"
+    try:
+        spread = float(error)
+    except TypeError, ValueError:
+        spread = math.nan
+    if math.isfinite(spread):
+        number += f", standard error {spread:{spec}}"
+    if float(format(value, spec)) <= 0.0:
+        return f"not expected to narrow {what} ({number})"
+    return f"expected to narrow {what} by {narrowed(value)} ({number})"
+
+
+def narrowed(nats: float) -> str:
+    """How far an expected information gain of ``nats`` narrows the competing interpretations,
+    as a share: 1 - e^-nats (:func:`information_words`)."""
+
+    share = 1.0 - math.exp(-nats)
+    return "under 1%" if share < 0.01 else "over 99%" if share > 0.99 else f"about {share:.0%}"
 
 
 def reading_note(reading: dict[str, Any]) -> str:

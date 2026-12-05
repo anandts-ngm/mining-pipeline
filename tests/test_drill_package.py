@@ -2285,14 +2285,16 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     """A drill section's chargeability bar names its line's chargeable threshold as the panel
     shows it: a dashed contour and mark where the line's values cross it inside the bar's range,
     and where it lies above every value drawn, that it does, with no contour or mark; on a
-    section of two lines, which line's threshold no value reaches."""
+    section of two lines, the note beside the key says which line's threshold no value reaches,
+    each threshold once in plain words."""
 
     from matplotlib.colors import Normalize
 
     from mining_pipeline.products.drill_package_sections import (
-        _threshold_bar_words,
         chargeable_marks,
+        threshold_note,
     )
+    from mining_pipeline.products.ip_section_display import threshold_bar_words
 
     values = np.tile(np.linspace(2.0, 30.0, 16), (12, 1))
 
@@ -2311,7 +2313,9 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
 
     def words(sec):
         marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
-        return marks, _threshold_bar_words(sec, marks)
+        if len(marks) == 1:
+            return marks, threshold_bar_words(sec.ip_sources[0].chargeable, marks[0])
+        return marks, threshold_note(sec, marks)
 
     marks, said = words(section(10.0))
     assert marks[0].contour and marks[0].mark
@@ -2319,17 +2323,20 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     marks, said = words(section(40.0))
     assert not marks[0].contour and not marks[0].mark and marks[0].above
     assert said == "chargeable threshold 40.0, above every value drawn"
-    # Each threshold is named once, a line to each, with the lines it is drawn or not drawn on.
+    # Each threshold is named once, with the lines it is drawn or not drawn on.
     marks, said = words(section(8.0, 40.0))
     assert marks[0].contour and not marks[1].contour
     assert said == (
-        "chargeable threshold 8.0, dashed mark: dashed contour on L1\n"
-        "chargeable threshold 40.0: above every value on L2"
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (8.0); above "
+        "every value drawn on L2 (40.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
     )
     # L1 draws 2 to 15 mV/V and L2 17 to 30, so one threshold of 10 crosses L1's values alone.
     marks, said = words(section(10.0, 10.0))
     assert said == (
-        "chargeable threshold 10.0, dashed mark: dashed contour on L1; below every value on L2"
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (10.0); below "
+        "every value drawn on L2 (10.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
     )
 
 
@@ -2755,7 +2762,15 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     (interval,) = [line for line in page if line.startswith("PREDICTED TARGET INTERVAL")]
     assert interval.startswith(
         "PREDICTED TARGET INTERVAL: none - no plausible model makes a target along the hole "
-        "(chance of meeting target 0.00); information gain"
+        "(chance of meeting target 0.00); "
+    )
+    # What logging it would tell is said in plain words, its number beside them.
+    import re
+
+    assert re.search(
+        r"0\.00\); (not )?expected to narrow the competing interpretations( by [^(]+)? "
+        r"\(information gain [0-9.]+ nats\)",
+        text,
     )
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
     assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text

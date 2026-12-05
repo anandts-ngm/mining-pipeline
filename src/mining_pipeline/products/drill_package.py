@@ -37,6 +37,7 @@ from shapely.geometry import Point
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
+from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.package_models import num, text, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
@@ -693,7 +694,7 @@ def interval_lines(d: dict) -> list[str]:
 
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
-    gain = f"information gain {num(row.get('information_gain_nats')):.2f} nats"
+    gain = information_words(row.get("information_gain_nats"), ".2f")
     spread = toe_spread(row)
     if meets_no_target(row):
         return _wrap(
@@ -725,18 +726,20 @@ def interval_lines(d: dict) -> list[str]:
     return out
 
 
-def run_lines(S: PackageScene, specification: str = "hole specification") -> list[str]:
+def run_lines(S: PackageScene) -> list[str]:
     """The summary's opening: the run drawn by its id (its folder is in the package's facts, not
-    on a page), its ``specification``, and the frame of every page."""
+    on a page) and the frame of every page. Its specification's file, whose name a chain extends
+    with the run's id, is listed with the package's sources rather than named here."""
 
     return _wrap(
-        f"Drill calculation run {S.run_id}; {specification} {S.spec_path.name}."
+        f"Drill calculation run {S.run_id}."
         + (
             f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
             if S.variant
             else ""
         )
-        + f" Every figure is drawn from this run's outputs and the models its specification names. Coordinates "
+        + " Every figure is drawn from this run's outputs and the models its specification "
+        "names; the specification is listed with the sources. Coordinates "
         f"EPSG:{S.epsg}; elevations {S.vertical_datum}.",
         "",
     )

@@ -97,13 +97,29 @@ def map_furniture(ax, bounds) -> None:
     lower left is the background's credit (``map_sheets.draw_relief``), which the Copernicus
     licence asks to stay readable."""
 
+    from matplotlib.patches import Rectangle
+
     x0, x1, y0, y1 = bounds
     span, height = x1 - x0, y1 - y0
     bar = nice_bar(span)
     sx, sy = x1 - 0.05 * span - bar, y0 + 0.04 * height
+    words_y = sy + 0.012 * height
     ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
-    ax.text(sx + bar / 2, sy + 0.012 * height, f"{bar:.0f} m", ha="center", fontsize=7,
-            path_effects=HALO, zorder=16)  # fmt: skip
+    ax.text(sx + bar / 2, words_y, f"{bar:.0f} m", ha="center", fontsize=7, path_effects=HALO,
+            zorder=16)  # fmt: skip
+    # The bar and its distance stand on a white ground, as a map sheet's do
+    # (``map_sheets.scale_bar``), so a line passing under them (Buduunkhad BT-1's licence
+    # boundary) does not run through the distance; the names keep clear of it (FURNITURE).
+    # The ground is measured in points: 3 around, the bar's 1.5 below its middle, the 7-point
+    # distance above its baseline.
+    across_in, up_in = map_sheets.inches_per_metre(ax, bounds)
+    east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
+    pad, bottom = 3.0 * east, sy - 4.5 * north
+    ax.add_patch(
+        Rectangle((sx - pad, bottom), bar + 2 * pad, words_y + 10.0 * north - bottom,
+                  facecolor="white", alpha=0.85, edgecolor="none", zorder=15.9,
+                  gid=sheet_labels.FURNITURE)
+    )  # fmt: skip
     ax.annotate("N", (x1 - 0.05 * span, y1 - 0.04 * height),
                 xytext=(x1 - 0.05 * span, y1 - 0.12 * height), ha="center", fontsize=9,
                 fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip

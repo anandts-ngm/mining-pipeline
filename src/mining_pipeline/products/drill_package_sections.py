@@ -48,6 +48,7 @@ from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_section_marks import (
     SectionLabel,
     draw_bodies,
+    label_contour,
     metres_per_point,
     name_strips,
     place_long_labels,
@@ -1195,6 +1196,7 @@ def draw_panel(
     drawn = [hatch_unmodelled(ax, sec.fxs, sec.fzs, shown.unmodelled)]
     marks: dict[int, ThresholdMarks] = {}
     levels: list[float] = []
+    contoured: list[tuple[Any, str]] = []
     picked = sorted(set(picks[picks >= 0].tolist())) if kind != "chi" else []
     if kind == "chi":
         drawn.append(
@@ -1239,8 +1241,8 @@ def draw_panel(
                 )
                 if part
             )
-            # The contours are drawn inside the panel's window alone, so a contour's label,
-            # which matplotlib sets along the contour itself, cannot be cut at the frame.
+            # Contoured inside the panel's window alone, so each piece's words are set by the
+            # middle of what the panel shows of it (``label_contour``).
             x0, x1, z0, z1 = sec.limits
             framed = ((sec.fzs >= z0) & (sec.fzs <= z1))[:, None] & (
                 (sec.fxs >= x0) & (sec.fxs <= x1)
@@ -1261,14 +1263,7 @@ def draw_panel(
                     zorder=4,
                 )
                 drawn.append(contour)
-                for text in ax.clabel(
-                    contour,
-                    fmt=lambda v: f"{v:.1f} mV/V",
-                    fontsize=4.6,
-                    inline=True,
-                    inline_spacing=2,
-                ):
-                    text.set_path_effects(HALO)
+                contoured.append((contour, f"{source.chargeable:.1f} mV/V"))
         else:
             ends = [f"{v:,.0f}" if v >= 10 else f"{v:.2g}" for v in (norm.vmin, norm.vmax)]
             unit = (
@@ -1301,6 +1296,8 @@ def draw_panel(
         frame.fit_bar_label(bar, ax.get_position(original=True).height * ax.figure.get_figheight())
     ax.set_xlim(*sec.limits[:2])
     ax.set_ylim(*sec.limits[2:])
+    for contour, words in contoured:
+        label_contour(ax, contour, words, 4.6)
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
     clip_to_ground(ax, sec.xs, sec.ground, *drawn)
     if len(picked) > 1:

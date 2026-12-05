@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.trench_grounds import (
     DEPOSIT_BODY_GROUND,
     GROUND_CODES,
@@ -271,7 +272,9 @@ def body_purpose(row: dict[str, Any], record: dict[str, Any], across: str) -> st
         f"evidence; {record.get('body_area_rank')} of {record.get('body_area_ranked')} in "
         f"{record.get('body_area')}), whose top comes within the trench's reach; NOT A TARGET; "
         f"{beside}; {across}; it exposes {float(row['body_m']):.0f} m across the body's own "
-        f"columns, and its channel samples are expected to tell "
-        f"{row['information_gain_nats']:.3f} nats about the calculation's competing "
-        "interpretations; what they would tell about the body is valued by drilling.hole-value."
+        "columns, and its channel samples are "
+        + information_words(
+            row["information_gain_nats"], what="the calculation's competing interpretations"
+        )
+        + "; what they would tell about the body is valued by drilling.hole-value."
     )

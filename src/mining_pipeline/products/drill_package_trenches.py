@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
 
+from mining_pipeline.core.drilling.information import information_words, narrowed
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_tiers import expected_target
 from mining_pipeline.products import color_ramps
@@ -345,6 +346,16 @@ def cost_words(row: dict) -> str:
     return "no cost declared"
 
 
+def _narrowing(nats) -> str:
+    """A trench table's cell for how far a trench's samples narrow the competing
+    interpretations, with its expected information gain."""
+
+    value = _number({"nats": nats}, "nats")
+    if not math.isfinite(value):
+        return "-"
+    return f"{narrowed(value) if round(value, 3) > 0 else 'nothing'} ({value:.3f} nats)"
+
+
 def dig_words(t: dict) -> str:
     """How a trench is dug, what it digs and samples, what it costs and what it would settle."""
 
@@ -357,9 +368,9 @@ def dig_words(t: dict) -> str:
         f"pits); {int(_number(row, 'samples'))} channel samples "
         f"({int(_number(row, 'trench_samples'))} along the trench, "
         f"{int(_number(row, 'pit_samples'))} from pits); {cost_words(row)}; its samples are "
-        f"expected to tell {_fmt(row.get('information_gain_nats'), '.3f')} nats "
-        f"(standard error {_fmt(row.get('information_gain_se_nats'), '.3f')}) about the "
-        "competing interpretations"
+        + information_words(
+            row.get("information_gain_nats"), error=row.get("information_gain_se_nats")
+        )
     )
 
 
@@ -542,7 +553,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "volume": f"{_fmt(row.get('volume_m3'), ',.0f')}; {_fmt(row.get('samples'), '.0f')}",
                 "cost": f"{cost:,.0f}" if math.isfinite(cost) else "not costed",
                 "information": (f"{t['rank']} of {programme}; " if t["programme"] else "")
-                + _fmt(row.get("information_gain_nats"), ".3f"),
+                + _narrowing(row.get("information_gain_nats")),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
                 f"{_fmt(row['target_m_p90'], '.0f')}",
@@ -558,7 +569,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         ("How dug", 0.13, "dug"),
         ("Volume (m3); samples", 0.07, "volume"),
         ("Cost (USD)", 0.06, "cost"),
-        ("Settles: rank; information", 0.06, "information"),
+        ("Settles: rank; narrows the interpretations by", 0.06, "information"),
         ("Expected target m; P10/P50/P90", 0.09, "target"),
         ("Share crossing target", 0.06, "crossing"),
     ]

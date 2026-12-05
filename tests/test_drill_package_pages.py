@@ -348,6 +348,41 @@ def test_a_hole_section_s_colour_bar_caption_keeps_clear_of_panel_b_at_eight_lin
     assert "dashed mark: dashed contour" not in note
 
 
+def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
+    """A chargeable-threshold contour running out to the panel's frame, wavy along most of its
+    length and straight at its ends, where matplotlib's own choice set its words and the frame
+    cut them (Tsagaan Del's drill package p35): its words now lie wholly inside the panel."""
+
+    D, sec, _ = _ip_panel(monkeypatch, sources=1)
+    xs, zs = np.arange(0.0, 300.0, 1.0), np.arange(0.0, 100.0, 1.0)
+    edge = 50.0 + np.where((xs > 30.0) & (xs < 270.0), 12.0 * np.sin(xs / 6.0), 0.0)
+    charge = np.where(zs[:, None] > edge[None, :], 20.0, 4.0)
+    shape = charge.shape
+    sec.fine = {
+        "chargeability_mv_v": charge,
+        "chargeability_mv_v_display": charge.copy(),
+        "resistivity_ohm_m": np.full(shape, 50.0),
+        "alpha:doi_ip_index": np.ones(shape),
+        "line:doi_ip_index": np.full(len(xs), 0.0),
+    }
+    sec.fine_pick = np.zeros(len(xs), int)
+    sec.fxs, sec.fzs, sec.xs = xs, zs, xs
+    sec.fine_extent = sec.limits = (0.0, float(xs[-1]), 0.0, 120.0)
+    sec.ground = sec.fground = np.full(len(xs), 110.0)
+    fig = plt.figure(figsize=sections.A4L)
+    rect = sections.SECTION_PANELS[0]
+    ax = fig.add_axes(rect)
+    sections.draw_panel(ax, None, D, sec, "charge")
+    renderer = fig.canvas.get_renderer()
+    words = [text for text in ax.texts if text.get_text() == "12.0 mV/V"]
+    assert words
+    panel = ax.get_window_extent(renderer)
+    for text in words:
+        seen = text.get_window_extent(renderer)
+        assert panel.x0 <= seen.x0 and seen.x1 <= panel.x1
+        assert panel.y0 <= seen.y0 and seen.y1 <= panel.y1
+
+
 def test_strip_names_too_close_to_stand_side_by_side_stand_one_above_the_other():
     sec = SimpleNamespace(
         ip_sources=[
@@ -460,6 +495,33 @@ def test_the_plans_draw_and_key_the_licence_as_every_map_sheet_does_and_keep_the
     map_furniture(ax, (0.0, 1000.0, 0.0, 800.0))
     (bar,) = [line for line in ax.lines if line.get_linewidth() == 3]
     assert min(bar.get_xdata()) > 500.0 and max(bar.get_ydata()) < 100.0
+
+
+def test_a_plan_scale_bar_stands_on_a_white_ground_over_its_words():
+    """A line under a plan's scale bar (Buduunkhad BT-1 Trench p5's licence boundary) ran
+    through its distance: the bar and its words now stand on a white ground, which the names
+    keep clear of."""
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import map_furniture
+
+    ax = _axes()
+    ax.set_xlim(0.0, 1000.0)
+    ax.set_ylim(0.0, 800.0)
+    ax.set_aspect("equal")
+    map_furniture(ax, (0.0, 1000.0, 0.0, 800.0))
+    (ground,) = [patch for patch in ax.patches if patch.get_gid() == sheet_labels.FURNITURE]
+    assert ground.get_facecolor()[:3] == (1.0, 1.0, 1.0)
+    (bar,) = [line for line in ax.lines if line.get_linewidth() == 3]
+    assert ground.get_zorder() < bar.get_zorder()
+    renderer = ax.figure.canvas.get_renderer()
+    held = ground.get_window_extent(renderer)
+    (words,) = [text for text in ax.texts if text.get_text().endswith(" m")]
+    told = words.get_window_extent(renderer)
+    line = bar.get_window_extent(renderer)
+    for inside in (told, line):
+        assert held.x0 < inside.x0 and inside.x1 < held.x1
+        assert held.y0 < inside.y0 and inside.y1 < held.y1
 
 
 def test_a_last_text_page_of_a_line_or_two_is_set_on_the_page_before():

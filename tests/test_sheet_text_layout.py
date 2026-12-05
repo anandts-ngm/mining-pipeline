@@ -796,34 +796,38 @@ def _name_boxes(axes, name: str) -> list:
     return found
 
 
-def test_an_area_of_parts_far_apart_is_named_beside_each_group_of_them():
+def test_an_area_of_parts_apart_is_named_beside_each_of_them():
     """Buduunkhad's BT-5 has five parts up to 3 km apart and was named once, above the box round
-    all of them, 1-2 km from four of them (documents audit of 5 December 2026). Parts that lie
-    close on the page are named together, and each group far from the others has its name."""
+    all of them, 1-2 km from four of them (documents audit of 5 December 2026); then three parts
+    some 200 m apart at its north-west shared one name 1 km from two of them (the re-audit of
+    5 December 2026). Each part apart from the others is named beside itself, and parts that
+    nearly touch on the page, reading as one shape, are named once."""
 
     from shapely.geometry import MultiPolygon, Point
 
     figure = _sheet()
     frame = (314_500.0, 324_000.0, 5_089_000.0, 5_098_000.0)
     rect = (0.05, 0.09, 0.5, 0.8)
-    # Three parts touching at the north-west, two close together 2 km south-east of them.
+    # Three parts 200-250 m apart at the north-west, some ten points on the page at this scale
+    # of about 22 m a point; two 20 m apart 2 km south-east of them.
     north_west = [Point(315_200, 5_096_700).buffer(300), Point(315_900, 5_096_000).buffer(450),
                   Point(316_550, 5_095_500).buffer(250)]  # fmt: skip
-    south_east = [Point(318_000, 5_094_000).buffer(500), Point(319_150, 5_094_100).buffer(450)]
+    south_east = [Point(318_000, 5_094_000).buffer(500), Point(319_000, 5_094_000).buffer(480)]
     area = MultiPolygon([*north_west, *south_east])
     axes = map_sheets.base_map(
         figure, rect, frame, epsg=32647, areas=[("BT-5", area)], labels=False
     )
     sheet_labels.name_areas(axes, [("BT-5", area)], colour=map_sheets.AREA_COLOUR)
     names = _name_boxes(axes, "BT-5")
-    assert len(names) == 2
-    # Each group has a name beside the box round it, at most about 18 points away at this scale
-    # of some 22 m a point, where one name for all five stood 1-2 km from four of them.
-    nearest = [
-        min(min(part.distance(name) for part in group) for name in names)
-        for group in (north_west, south_east)
-    ]
-    assert max(nearest) < 400.0
+    assert len(names) == 4
+    # Each part apart has a name beside it, nearer it than any other part, at most about 18
+    # points away.
+    for part in north_west:
+        name = min(names, key=part.distance)
+        assert part.distance(name) < 400.0
+        others = [other for other in [*north_west, *south_east] if other is not part]
+        assert part.distance(name) < min(other.distance(name) for other in others)
+    assert sum(min(part.distance(name) for part in south_east) < 400.0 for name in names) == 1
     assert _overlapping(axes) == []
 
 

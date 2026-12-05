@@ -45,6 +45,7 @@ __all__ = [
     "graticule",
     "hectares",
     "hillshade",
+    "inches_per_metre",
     "key_under",
     "label_lines",
     "line_handle",
@@ -828,7 +829,7 @@ def graticule(
     interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / divisions)
     eastings = np.arange(math.ceil(frame[0] / interval), math.floor(frame[1] / interval) + 1)
     northings = np.arange(math.ceil(frame[2] / interval), math.floor(frame[3] / interval) + 1)
-    across_in, up_in = _inches_per_metre(axes, frame)
+    across_in, up_in = inches_per_metre(axes, frame)
 
     def clear(values, low: float, high: float, suffix: str, per_metre: float) -> list[str]:
         words = []
@@ -851,7 +852,7 @@ def graticule(
         axes.set_ylabel("Northing (m)", fontsize=labelsize + 0.5)
 
 
-def _inches_per_metre(axes, frame) -> tuple[float, float]:
+def inches_per_metre(axes, frame) -> tuple[float, float]:
     """How many inches on the page a metre east and a metre north of ``frame`` take in
     ``axes``: the axes' own box, or, where they draw the frame at one scale both ways (as every
     map does), the smaller of the two, as the box is shrunk to the frame's shape."""
@@ -899,7 +900,7 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
 
     from mining_pipeline.products import package_frame
 
-    across_in, up_in = _inches_per_metre(axes, frame)
+    across_in, up_in = inches_per_metre(axes, frame)
     east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
     # The bar runs east-west, so its length is set by the map's width: on a map taller than
     # wide a fifth of its height left the bar too short for its two numbers.

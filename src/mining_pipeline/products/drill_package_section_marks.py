@@ -195,6 +195,51 @@ def name_strips(ax, sec: Section, picks) -> None:
         )  # fmt: skip
 
 
+def label_contour(ax, contour, words: str, size: float) -> None:
+    """``words`` written on each piece of a section's ``contour`` long enough to hold them, at
+    the point of the piece nearest its middle whose words, turned along it, lie wholly inside
+    the panel. Matplotlib's own choice, the straightest stretch of a piece, could fall at a
+    strip's end by the panel's frame, which cut the words there (Tsagaan Del's drill package,
+    the documents re-audit of 5 December 2026). Call it once the panel's limits are set."""
+
+    ax.apply_aspect()
+    window = ax.get_window_extent()
+    pixels = ax.figure.dpi / 72.0
+    # Half the words' length, with matplotlib's two points of contour cut away on each side,
+    # and half their height with their halo.
+    along = frame.text_width_in(words, size) * ax.figure.dpi / 2.0 + 2.0 * pixels
+    across = (size / 2.0 + 1.0) * pixels
+    chosen = []
+    for piece in contour.allsegs[0]:
+        if len(piece) < 2:
+            continue
+        xy = ax.transData.transform(piece)
+        # As matplotlib has it, a piece spanning less than 1.2 times its words holds none.
+        if not (np.ptp(xy, axis=0) > 2.4 * along).any():
+            continue
+        step = np.gradient(xy, axis=0)
+        turn = np.arctan2(step[:, 1], step[:, 0])
+        cos, sin = np.abs(np.cos(turn)), np.abs(np.sin(turn))
+        wide, high = along * cos + across * sin, along * sin + across * cos
+        inside = (
+            (xy[:, 0] - wide >= window.x0)
+            & (xy[:, 0] + wide <= window.x1)
+            & (xy[:, 1] - high >= window.y0)
+            & (xy[:, 1] + high <= window.y1)
+        )
+        if not inside.any():
+            continue
+        run = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        best = int(np.argmin(np.where(inside, np.abs(run - run[-1] / 2.0), np.inf)))
+        chosen.append((float(piece[best, 0]), float(piece[best, 1])))
+    if not chosen:
+        return
+    for text in ax.clabel(
+        contour, fmt=lambda _: words, fontsize=size, inline=True, inline_spacing=2, manual=chosen
+    ):
+        text.set_path_effects(HALO)
+
+
 #: The half-width of the mark at a plan's or a section's labelled point, in points: a collar's
 #: circle and a drilled hole's square, drawn 7 points across.
 LABEL_MARK_PT = 3.5
