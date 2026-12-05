@@ -23,6 +23,7 @@ computes a scientific quantity.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -75,18 +76,21 @@ __all__ = [
     "plan_title",
     "population_handles",
     "ratio_scale",
+    "row_name",
 ]
 
 #: The soil results are coloured by their value over their population's fence, a tenth to ten
 #: times it on every sheet, so one colour is one ratio on every line.
 RATIO_LIMITS = (0.1, 10.0)
-#: The markers of the soil populations, in the order the specification declares them, with the
-#: character the key draws each with.
-POPULATION_MARKERS = (("o", "●"), ("s", "■"), ("^", "▲"), ("D", "◆"), ("v", "▼"), ("P", "+"))
+#: The markers of the soil populations, one for each in the order the specification declares
+#: them (``Soils`` declares no more populations than there are markers), so two populations
+#: that measured the same stations never share one.
+POPULATION_MARKERS = ("o", "s", "^", "D", "v", "P", "X", "*", "<", ">")
 #: A geology row's name, left of the strip in at most two lines of ``ROW_NAME_SIZE`` type
-#: ``ROW_NAME_IN`` wide, ``ROW_NAME_GAP_PT`` from it: room for a map's place and scale
-#: (``Nudengiin Khar 1:30,000 map...``), the rest of its title being in the notes.
-ROW_NAME_SIZE, ROW_NAME_IN, ROW_NAME_GAP_PT = 4.4, 0.55, 3.0
+#: ``ROW_NAME_IN`` wide, ``ROW_NAME_GAP_PT`` from it (:func:`row_name`): room for a map's
+#: place, scale and kind (``Nergui Undur`` over ``1:50,000 geology``, ``Heseg Uul geology``
+#: over ``master v3``), the rest of its title being in the notes.
+ROW_NAME_SIZE, ROW_NAME_IN, ROW_NAME_GAP_PT = 4.4, 0.64, 3.0
 #: Where the panels lie on the page, in inches: the room left of them for their axis labels
 #: and the geology rows' names, inside the page's left margin (``section_frame.LEFT``), where
 #: the titles and footer start; the room right of them (their names, colour bars and keys) up
@@ -394,6 +398,17 @@ def _draw_holes(axes, holes, *, label: bool) -> None:
             )  # fmt: skip
 
 
+def row_name(title: str) -> str:
+    """A geology row's name from its map's title, in the room left of the strip: the title up
+    to the details in brackets it ends with (its source and digitisation, which the notes give
+    with the whole title), cut after its last whole word that fits where even that needs more
+    room. ``Nergui Undur 1:50,000 geology (F-3694 digitisation, register input 13)`` is
+    named ``Nergui Undur 1:50,000 geology``."""
+
+    head = re.sub(r"\s*\([^()]*\)\s*$", "", title) or title
+    return package_frame.wrap_cut(head, ROW_NAME_IN, ROW_NAME_SIZE, 2)
+
+
 def draw_geology(figure, rect, rows, colours, structures, *, x_limits, capacity: int = 1) -> None:
     """The units of each map under the line, one row per map from the top of a strip of
     ``capacity`` rows, each labelled with its code where it is wide enough to hold it, and the
@@ -425,7 +440,7 @@ def draw_geology(figure, rect, rows, colours, structures, *, x_limits, capacity:
                 axes.text((item.from_m + item.to_m) / 2, level + 0.5,
                           geology_map.unit_label(item.unit), ha="center",
                           va="center", fontsize=4.8, zorder=3, clip_on=True)  # fmt: skip
-        name = package_frame.wrap_cut(title, ROW_NAME_IN, ROW_NAME_SIZE, 2)
+        name = row_name(title)
         axes.annotate(name, (0.0, (level + 0.5) / slots), xycoords="axes fraction",
                       xytext=(-ROW_NAME_GAP_PT, 0.0), textcoords="offset points", ha="right",
                       va="center", fontsize=ROW_NAME_SIZE, linespacing=1.0)  # fmt: skip
@@ -464,17 +479,14 @@ def draw_soils(
         axes.text(0.5, 0.5, empty, ha="center", va="center", fontsize=6,
                   transform=axes.transAxes, color="#444444")  # fmt: skip
     level = {element: count - 1 - index for index, element in enumerate(elements)}
-    markers = {
-        key: POPULATION_MARKERS[index % len(POPULATION_MARKERS)]
-        for index, (key, _label) in enumerate(populations)
-    }
+    markers = {key: POPULATION_MARKERS[index] for index, (key, _label) in enumerate(populations)}
     # Two populations often measured the same stations (the laboratory and the pXRF the same
     # soils); each takes its own height in the row so neither hides the other.
     drawn = sorted(set(soils.population.astype(str))) if len(soils) else []
     shift = {key: (index - (len(drawn) - 1) / 2) * 0.26 for index, key in enumerate(drawn)}
     size = 10.0
     for key, group in soils.groupby("population", sort=True) if len(soils) else ():
-        marker = markers.get(str(key), POPULATION_MARKERS[-1])[0]
+        marker = markers[str(key)]
         group = group[group.element.isin(elements)]
         y = group.element.map(level).to_numpy(float) + shift[str(key)]
         x = group.chainage_m.to_numpy(float)
@@ -508,7 +520,7 @@ def population_handles(populations, drawn) -> list:
 
     def handle(index: int, label: str):
         return Line2D(
-            [], [], ls="none", marker=POPULATION_MARKERS[index % len(POPULATION_MARKERS)][0],
+            [], [], ls="none", marker=POPULATION_MARKERS[index],
             markersize=3.5, markerfacecolor="#bdbdbd", markeredgecolor="#555555",
             markeredgewidth=0.4, label=label,
         )  # fmt: skip
