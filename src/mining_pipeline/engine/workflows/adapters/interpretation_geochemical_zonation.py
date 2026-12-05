@@ -28,6 +28,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         project_name=ctx.config.project.name,
         run_id=ctx.run_id,
         assay_run=operation.path("assay_run", optional=True),
+        database_run=operation.path("database_run", optional=True),
     )
 
 
@@ -41,8 +42,8 @@ OPERATION = ScientificOperation(
     id="interpretation.geochemical-zonation",
     phase_id="07",
     run=_run,
-    input_keys=("assay_run",),
-    run_folder_inputs=("assay_run",),
+    input_keys=("assay_run", "database_run"),
+    run_folder_inputs=("assay_run", "database_run"),
     native_spec=True,
     native_keys=frozenset(
         {

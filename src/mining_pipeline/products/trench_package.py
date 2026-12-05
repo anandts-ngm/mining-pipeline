@@ -32,6 +32,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling import trench_strip
 from mining_pipeline.core.drilling.package_scene import PackageScene
+from mining_pipeline.core.drilling.package_tiers import expected_target
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
@@ -592,8 +593,7 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
         out += _wrap(
             "; ".join(
                 f"{t['name']} across {t['region_id']} ({float(t['row']['length_m']):.0f} m at "
-                f"azimuth {t['azimuth_grid']:.0f}, expected "
-                f"{float(t['row']['expected_target_m']):.1f} m of target)"
+                f"azimuth {t['azimuth_grid']:.0f}, {expected_target(t['row']['expected_target_m'])})"
                 for t in options
             )
             + "."

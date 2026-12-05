@@ -282,7 +282,10 @@ def _draw_trench(ax, log: StripLog) -> list[sheet_labels.Label]:
         ax.plot(point.x, point.y, "s", ms=4.6, mfc=colour, mec="black", mew=0.7, zorder=14)
     normal = np.array([-log.along[1], log.along[0]])
     end = float(log.edges[-1])
-    ticks = [*np.arange(0.0, end, CHAINAGE_STEP_M), end]
+    # A regular tick that rounds to the end's own chainage (225 beside an end at 225.4) would print
+    # the same number twice; the end's tick stands for it.
+    regular = [at for at in np.arange(0.0, end, CHAINAGE_STEP_M) if f"{at:.0f}" != f"{end:.0f}"]
+    ticks = [*regular, end]
     labels = []
     for at in ticks:
         e, n = log.at(at)

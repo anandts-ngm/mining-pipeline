@@ -261,7 +261,12 @@ def _metres(value: float | None, spec: str = ",.0f") -> str:
 
 def dimension_words(record) -> str:
     """A body's dimensions in one sentence (``record`` a :class:`BodyDimensions` or its
-    :meth:`~BodyDimensions.record`, or a table row holding its fields)."""
+    :meth:`~BodyDimensions.record`, or a table row holding its fields).
+
+    Its depths are read from the ground over each of its cells, its height in elevation from its
+    highest cell top to its lowest cell base, so on sloping ground, or where its top cells stand
+    above the ground, the height is more than the depths' difference; the sentence says so
+    there rather than leave the two to read as a contradiction."""
 
     found = record.record() if isinstance(record, BodyDimensions) else dict(record)
 
@@ -270,7 +275,8 @@ def dimension_words(record) -> str:
 
     top, base = value("depth_to_top_m"), value("depth_to_base_m")
     depth = (
-        f"from {_metres(top, '.1f')} to {_metres(base, '.1f')} m below ground"
+        ("from the ground surface" if top == 0 else f"from {_metres(top, '.1f')} m")
+        + f" to {_metres(base, '.1f')} m below ground"
         if top is not None or base is not None
         else "at a depth not recorded"
     )
@@ -290,8 +296,17 @@ def dimension_words(record) -> str:
             f"Read as the prism of its footprint (its run recorded no cells): {depth}; {plan}; "
             "its volume and thickness are not measured."
         )
+    height = value("vertical_extent_m")
+    apart = (
+        height is not None and top is not None and base is not None and height > base - top + 0.05
+    )
     return (
-        f"{cells:,.0f} cells of {value('cell_m') or 0:g} m ({volume:,.0f} m3); {depth}, "
-        f"{_metres(value('vertical_extent_m'))} m high and "
-        f"{_metres(value('mean_vertical_thickness_m'))} m thick vertically on average; {plan}."
+        f"{cells:,.0f} cells of {value('cell_m') or 0:g} m ({volume:,.0f} m3); {depth}; "
+        f"{_metres(height)} m high from its highest cell top to its lowest cell base"
+        + (
+            " (in elevation, while each depth is from the ground over its own cell)"
+            if apart
+            else ""
+        )
+        + f", {_metres(value('mean_vertical_thickness_m'))} m thick vertically on average; {plan}."
     )

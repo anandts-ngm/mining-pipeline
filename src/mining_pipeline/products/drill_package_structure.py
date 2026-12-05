@@ -23,12 +23,15 @@ from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_plan import (
     EASTING_IN,
     SOIL_CLASSES,
+    draw_licence,
     draw_polygons,
     draw_relief,
-    nice_bar,
-    place_labels,
+    licence_handles,
+    map_furniture,
+    ppm_text,
     soil_ratios,
 )
+from mining_pipeline.products.drill_package_section_marks import place_labels
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -96,8 +99,7 @@ def structure_figure(D: PackageDrawing):
         grid, tilt_extent = M.tilt
         map_sheets.draw_cells(ax, grid, tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),
                               vmin=-90, vmax=90, alpha=0.22, zorder=0.5)  # fmt: skip
-    if S.licence is not None:
-        draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
+    draw_licence(ax, S)
     for _, area in S.areas:
         draw_polygons(ax, area, color="darkgreen", lw=1.3, ls="--", zorder=3)
     for source, (colour, width, dash) in LINE_STYLES.items():
@@ -152,7 +154,7 @@ def structure_figure(D: PackageDrawing):
                     ls="", zorder=7)  # fmt: skip
         for row in stations.itertuples():
             if view.contains(Point(row.easting, row.northing)):
-                labels.append((row.easting, row.northing, f"{row.element} {row.value_ppm:.3g}",
+                labels.append((row.easting, row.northing, f"{row.element} {ppm_text(row.value_ppm)}",
                                {"fontsize": 5.6, "color": "darkred"}))  # fmt: skip
     for L in S.ip_lines:
         s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
@@ -179,14 +181,7 @@ def structure_figure(D: PackageDrawing):
     place_labels(ax, labels)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    bar = nice_bar(span)
-    sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
-    ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
-    ax.text(sx + bar / 2, sy + 0.012 * (y1 - y0), f"{bar:.0f} m", ha="center", fontsize=7,
-            path_effects=HALO, zorder=16)  # fmt: skip
-    ax.annotate("N", (x1 - 0.04 * span, y1 - 0.04 * (y1 - y0)),
-                xytext=(x1 - 0.04 * span, y1 - 0.12 * (y1 - y0)), ha="center", fontsize=9,
-                fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
+    map_furniture(ax, bounds)
     column = [frame.legend_block(_handles(D), 6.0, frameon=True)]
     if len(shown):
         column.append(_pole_net(shown))
@@ -298,7 +293,8 @@ def _handles(D: PackageDrawing) -> list[Any]:
     S = D.scene
     M = S.structure
     present = set(M.lines.source) if len(M.lines) else set()
-    handles: list[Any] = [
+    handles: list[Any] = licence_handles(S)
+    handles += [
         plt.Line2D(
             [], [], color=colour, lw=width, ls=dash, label=f"{name}: {STRUCTURE_SOURCES[name]}"
         )
