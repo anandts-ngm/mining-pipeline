@@ -1714,8 +1714,10 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
         ax.set_ylim(4800, 6600)
         ax.set_aspect("equal")
         view = box(0, 4800, 2400, 6600)
-        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
+        stations: list = []
+        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False, stations)
         assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        assert [label.text for label in stations] == ["0", "500"] * len(lines)
         # The lines and the outlines of ground are written over, as background: kept off as
         # well, Altan Jim's nine IP lines sent its holes' names out on long leaders.
         ground = box(100, 4900, 600, 5400)
@@ -1733,6 +1735,91 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
             assert inside.y0 <= found.y0 and found.y1 <= inside.y1
             # Apart by a space, not merely not overlapping: names side by side read as one.
             assert not any(found.expanded(1.08, 1.0).overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
+def test_an_ip_station_number_is_placed_clear_of_a_body_outline_crossing_its_tick():
+    """BT-1's trench plan wrote station 400 on its body's outline, at a fixed distance from the
+    tick (the documents re-audit of 5 December 2026): the numbers are placed with the plan's
+    other names, by their ticks and clear of the lines drawn."""
+
+    import matplotlib.pyplot as plt
+    import shapely
+    from shapely.geometry import box
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=200.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(900, 1100)
+        ax.set_ylim(4950, 5250)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(900, 4950, 1100, 5250), True, stations
+        )
+        # A body's outline, drawn thick, running along where station 100's number was written.
+        ax.plot([940, 1060, 1060, 940, 940], [5103, 5103, 5160, 5160, 5103], color="k", lw=1.8)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+        (number,) = [text for text in ax.texts if text.get_text() == "100"]
+        seen = number.get_window_extent(renderer)
+        outline = sheet_labels.drawn_marks(ax)
+        assert not any(
+            shapely.box(seen.x0, seen.y0, seen.x1, seen.y1).intersects(o) for o in outline
+        )
+    finally:
+        plt.close(fig)
+
+
+def test_an_ip_station_number_among_soil_stations_stays_beside_its_tick():
+    """Tsagaan Del's drill plan: kept off the soil stations, the numbers in the sampled grid
+    went out on leaders among the survey's lines, where they read as a neighbour's. A number
+    covers a soil station rather than leave its tick."""
+
+    import matplotlib.pyplot as plt
+    from matplotlib.text import Annotation
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=400.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(800, 1200)
+        ax.set_ylim(4950, 5450)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(800, 4950, 1200, 5450), True, stations
+        )
+        east, north = np.meshgrid(np.arange(810.0, 1200.0, 12.0), np.arange(4960.0, 5450.0, 12.0))
+        ax.scatter(east.ravel(), north.ravel(), s=9, color="orange", zorder=3)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        numbers = [
+            text
+            for text in ax.texts
+            if isinstance(text, Annotation) and text.get_text() in {"0", "100", "200", "300", "400"}
+        ]
+        assert len(numbers) == 5
+        assert all(number.arrow_patch is None for number in numbers)
     finally:
         plt.close(fig)
 
@@ -2190,6 +2277,7 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     is: chargeability within its line's columns and susceptibility alike, never smoothed. Past
     the line's end electrodes the panel holds no model: it is drawn in no colour and hatched."""
 
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
 
@@ -2240,7 +2328,11 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         labels=[],
     )
     # A figure of its own, drawn by no window backend.
-    axes = Figure().add_subplot()
+    # Drawn on Agg, as the packages draw: a threshold's words are set where they clear what
+    # the panel has drawn, measured by the canvas's renderer.
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axes = figure.add_subplot()
     chi_past = sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     charge_past = sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
@@ -2285,14 +2377,16 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     """A drill section's chargeability bar names its line's chargeable threshold as the panel
     shows it: a dashed contour and mark where the line's values cross it inside the bar's range,
     and where it lies above every value drawn, that it does, with no contour or mark; on a
-    section of two lines, which line's threshold no value reaches."""
+    section of two lines, the note beside the key says which line's threshold no value reaches,
+    each threshold once in plain words."""
 
     from matplotlib.colors import Normalize
 
     from mining_pipeline.products.drill_package_sections import (
-        _threshold_bar_words,
         chargeable_marks,
+        threshold_note,
     )
+    from mining_pipeline.products.ip_section_display import threshold_bar_words
 
     values = np.tile(np.linspace(2.0, 30.0, 16), (12, 1))
 
@@ -2311,7 +2405,9 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
 
     def words(sec):
         marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
-        return marks, _threshold_bar_words(sec, marks)
+        if len(marks) == 1:
+            return marks, threshold_bar_words(sec.ip_sources[0].chargeable, marks[0])
+        return marks, threshold_note(sec, marks)
 
     marks, said = words(section(10.0))
     assert marks[0].contour and marks[0].mark
@@ -2319,17 +2415,20 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     marks, said = words(section(40.0))
     assert not marks[0].contour and not marks[0].mark and marks[0].above
     assert said == "chargeable threshold 40.0, above every value drawn"
-    # Each threshold is named once, a line to each, with the lines it is drawn or not drawn on.
+    # Each threshold is named once, with the lines it is drawn or not drawn on.
     marks, said = words(section(8.0, 40.0))
     assert marks[0].contour and not marks[1].contour
     assert said == (
-        "chargeable threshold 8.0, dashed mark: dashed contour on L1\n"
-        "chargeable threshold 40.0: above every value on L2"
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (8.0); above "
+        "every value drawn on L2 (40.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
     )
     # L1 draws 2 to 15 mV/V and L2 17 to 30, so one threshold of 10 crosses L1's values alone.
     marks, said = words(section(10.0, 10.0))
     assert said == (
-        "chargeable threshold 10.0, dashed mark: dashed contour on L1; below every value on L2"
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (10.0); below "
+        "every value drawn on L2 (10.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
     )
 
 
@@ -2755,7 +2854,15 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     (interval,) = [line for line in page if line.startswith("PREDICTED TARGET INTERVAL")]
     assert interval.startswith(
         "PREDICTED TARGET INTERVAL: none - no plausible model makes a target along the hole "
-        "(chance of meeting target 0.00); information gain"
+        "(chance of meeting target 0.00); "
+    )
+    # What logging it would tell is said in plain words, its number beside them.
+    import re
+
+    assert re.search(
+        r"0\.00\); (not )?expected to narrow the competing interpretations( by [^(]+)? "
+        r"\(information gain [0-9.]+ nats\)",
+        text,
     )
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
     assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text

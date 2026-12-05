@@ -48,6 +48,7 @@ __all__ = [
     "Population",
     "read_assay_run",
     "read_pxrf_run",
+    "reader_name",
     "write_package",
 ]
 
@@ -61,6 +62,25 @@ PLAN_KEY_WIDTH = 40
 
 
 AreaOutline = sheet_package.AreaOutline
+
+
+def reader_name(name: str, method: str, medium: str = "soil") -> str:
+    """A population as a reader's page names it, from what its run records: its run's ``name``,
+    with its ``medium`` and the kind of its ``method`` (``pXRF``, ``laboratory``) added where
+    the name does not say them. Never its key (``assay/soil_2025``).
+
+    A pXRF run names a population by its area alone (``Urtiin Gol``), the same words as the
+    laboratory soils of that area, so it reads ``Urtiin Gol soil, pXRF``, and Nudengiin Khar's
+    ``Soil (Olympus Vanta, Geochem 3-beam)`` takes only the method. A laboratory run's name
+    already gives the laboratory and its methods in brackets (``Urtiin Gol soil (SGS IC40A,
+    IC40M and FAE303)``), which say how it was read, so it is kept whole."""
+
+    words = name.casefold()
+    kind = method.split("(", 1)[0].strip() or "laboratory"
+    said = kind.casefold() in words or (kind == "laboratory" and "(" in name)
+    return (
+        name + ("" if medium.casefold() in words else f" {medium}") + ("" if said else f", {kind}")
+    )
 
 
 class PackageSpec(sheet_package.PresentationSpec):
@@ -1130,6 +1150,12 @@ def _fence_words(population: Population, element: str) -> str:
     return "no fence"
 
 
+#: An element panel's counts of results detected and below detection: their size and the
+#: height of their line in points, with a point to spare above and below.
+COUNT_SIZE = 5.8
+COUNT_LINE_PT = 1.2 * COUNT_SIZE + 4.0
+
+
 def _element_sheet(c: _Context, population: Population, elements: Sequence[str]):
     figure = map_sheets.new_sheet()
     map_sheets.titles(
@@ -1157,10 +1183,15 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
                 heading += f", {int(high.sum())} above"
             bar = (rect[0] + 0.02, rect[1] - 0.04, rect[2] - 0.04, 0.012)
             map_sheets.ramp_bar(figure, scale, bar, title="", size=5.5, horizontal=True)
-        axes.set_title(heading, fontsize=8, loc="left", pad=3)
-        axes.text(
-            0.99, 0.02, f"{len(detected)} detected, {len(below)} below detection",
-            transform=axes.transAxes, ha="right", va="bottom", fontsize=5.8, color="#333333",
+        # The counts stand on a line of their own between the heading and the map, not on the
+        # map, where the licence boundary and the areas' outlines ran through them (Buduunkhad,
+        # the documents re-audit of 5 December 2026). Beside the heading they would not fit
+        # where the heading gives why an element has no fence.
+        axes.set_title(heading, fontsize=8, loc="left", pad=3 + COUNT_LINE_PT)
+        axes.annotate(
+            f"{len(detected)} detected, {len(below)} below detection", (0.0, 1.0),
+            xycoords="axes fraction", xytext=(0.0, 2.0), textcoords="offset points",
+            ha="left", va="bottom", fontsize=COUNT_SIZE, color="#333333",
         )  # fmt: skip
     _map_legend(figure)
     map_sheets.north_arrow(figure, x=0.045, y=0.058, height=0.04)

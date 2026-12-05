@@ -333,6 +333,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"elevations {S.vertical_datum}"
     )
     drawn = PanelDrawn()
+    notes = []
     for i, (panel, caption, (rect, limits)) in enumerate(zip(panels, captions, views, strict=True)):
         sec = copy.copy(panel.sec)
         sec.limits = limits
@@ -341,6 +342,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
             ax, frame.colour_bar(ax, rect), D, sec, kind, long_section=True,
             window=S.settings.long_window_m,
         )  # fmt: skip
+        notes.append(sec.threshold_note)
         frame.fit_title(ax, caption, titled, LONG_TITLE_LINES)
         if i < len(panels) - 1:
             ax.tick_params(labelbottom=False)
@@ -352,7 +354,12 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     # The key's row lies under the station axis, from the panels' left edge to the margin.
     left = views[-1][0][0]
     row = (left, frame.BOTTOM, frame.RIGHT - left, frame.y_room(frame.KEY_ROW_IN))
-    frame.stack(fig, row, [frame.key_row(_key(S, drawn), 6.0)])
+    note = " ".join(dict.fromkeys(filter(None, notes)))
+    frame.stack(
+        fig,
+        row,
+        [frame.key_row(_key(S, drawn), 6.0), *([frame.text_block(note, 5.8)] if note else [])],
+    )
     return fig
 
 

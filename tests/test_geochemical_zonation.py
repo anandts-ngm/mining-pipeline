@@ -889,3 +889,49 @@ def test_a_zonation_run_from_before_the_laboratory_gate_is_drawn_nowhere(tmp_pat
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     with pytest.raises(ValueError, match="records no laboratory gate"):
         read_zonation_run(folder)
+
+
+def test_a_proximity_index_map_thins_its_arrows_to_stand_apart_on_the_page():
+    """Nudengiin Khar's index map drew an arrow on every 4th of its 12.1 m cells, 48 m or about
+    2.5 points apart at the licence's scale, a black hatch over the Nogoon Tolgoi soils (the
+    documents re-audit of 5 December 2026): the map keeps every k-th arrow along each axis, the
+    least k that sets them 8 points apart, and keeps them all where they already stand so far
+    apart."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.zonation_sheets import (
+        ARROW_APART_PT,
+        arrow_spacing_words,
+        drawn_vectors,
+    )
+
+    step = 12.1 * 4
+    east, north = np.meshgrid(272_000.0 + step * np.arange(25), 5_011_000.0 + step * np.arange(20))
+    vectors = pd.DataFrame(
+        {"easting": east.ravel(), "northing": north.ravel(), "dx": 1.0, "dy": 0.0}
+    )
+    population = SimpleNamespace(
+        settings=SimpleNamespace(cell_m=12.1, vector_step_cells=4), vectors=vectors
+    )
+    for frame, thinned in (((271_500.0, 280_000.0, 5_009_000.0, 5_017_000.0), True),
+                           ((271_950.0, 272_550.0, 5_010_950.0, 5_011_400.0), False)):  # fmt: skip
+        figure = plt.figure(figsize=map_sheets.SHEET_SIZE_IN)
+        axes = figure.add_axes((0.05, 0.09, 0.5, 0.8))
+        axes.set_xlim(frame[0], frame[1])
+        axes.set_ylim(frame[2], frame[3])
+        axes.set_aspect("equal")
+        drawn, cells = drawn_vectors(axes, population)  # ty: ignore[invalid-argument-type]
+        across, _ = map_sheets.inches_per_metre(axes, frame)
+        apart = cells * 12.1 * across * 72.0
+        words = arrow_spacing_words(population, cells)  # ty: ignore[invalid-argument-type]
+        if thinned:
+            assert cells > 4 and cells % 4 == 0 and len(drawn) < len(vectors)
+            assert ARROW_APART_PT <= apart < 2 * ARROW_APART_PT
+            assert words.endswith("m apart; the GIS layer holds one every 4)")
+        else:
+            assert cells == 4 and len(drawn) == len(vectors)
+            # Where the map keeps every arrow it does not say the layer holds as many.
+            assert words == "one every 4 cells along each axis (48.40 m apart)"
+        plt.close(figure)

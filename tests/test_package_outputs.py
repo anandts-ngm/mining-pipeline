@@ -115,7 +115,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
             archive_path=f"lic/1. Acquisition/3. Geochemistry/3.1 Assays/batch{i}/UB{i}.csv",
             drive_path=f"3. Geochemistry/batch{i}/UB{i}.csv", drive_file_id=f"1Id{i:010d}",
         )
-        for i in range(package_outputs.SOURCE_ROWS + 3)
+        for i in range(33)
     ]  # fmt: skip
     files += [
         SourceFile(
@@ -135,7 +135,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
         for sheet in sheets
     )
     assert "As reported." in methods and "EPSG:32649" in methods
-    archive = package_outputs.SOURCE_ROWS + 4
+    archive = 34
     assert f"assays-r1 assays.process 2026-11-03 {archive}" in sources
     assert f"{(archive - 1) * 0.25 + 1:.1f} 1 3. Geochemistry; 1. Framework" in sources
     assert "package-r1 geochemistry.package 2026-11-04 - - - -" in sources
@@ -145,7 +145,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
 def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_notes():
     runs = [
         RunRecord(f"run-{i:02d}", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "")
-        for i in range(package_outputs.SOURCE_ROWS + 5)
+        for i in range(40)
     ]
     files = [
         SourceFile(
@@ -160,7 +160,9 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     )  # fmt: skip
     tokens = [run.run_id for run in runs]
     seen = []
-    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(package_outputs.SOURCE_SIZE)
+    lowest = package_outputs._source_floor("Test_Sources.csv") - package_outputs._line(
+        package_outputs.SOURCE_SIZE
+    )
     sources = [sheet for sheet in sheets if sheet.name.startswith("Sources")]
     for sheet in sources:
         for text in sheet.draw().texts:
@@ -171,6 +173,39 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     # Every run is set once, and more runs than a sheet holds continue on a second sheet.
     assert sorted(seen) == sorted(tokens)
     assert [sheet.name for sheet in sources] == ["Sources", "Sources_2"]
+
+
+def test_a_sources_sheet_is_filled_before_the_table_goes_on_to_another():
+    """Altan Jim's drill design package set one run alone on a second Sources sheet while the
+    first had room for more (documents re-audit of 5 December 2026): the rows are measured as
+    set, so a sheet the table runs on from is full, its notes ending within a row of the
+    sheet's bottom margin."""
+
+    runs = [
+        RunRecord(f"nkh-run-{i:02d}-20261204-r1", "ip.process", "2026-12-04T01:00", "1", "f")
+        for i in range(36)
+    ]
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/A/5. Geophysics/b{i}.csv", f"{i:064x}", 10, "native_source",
+            run.run_id, archive_path=f"lic/A/5. Geophysics/b{i}.csv",
+        )
+        for i, run in enumerate(runs)
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    first = next(sheet for sheet in sheets if sheet.name == "Sources").draw()
+    assert any(sheet.name == "Sources_2" for sheet in sheets)
+    renderer = first.canvas.get_renderer()
+    notes = [text for text in first.texts if "Test_Sources.csv" in text.get_text()]
+    lowest = min(
+        text.get_window_extent(renderer).transformed(first.transFigure.inverted()).y0
+        for text in notes
+    )
+    row = package_outputs._line(package_outputs.SOURCE_SIZE) * 1.3
+    assert lowest - package_outputs.SOURCE_BOTTOM < row + 0.005
 
 
 def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousands():
@@ -184,7 +219,7 @@ def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousan
             f"nergui-mineral-systems-r{i}", "interpretation.mineral-systems", "2026-12-04T01:00",
             "1", "f",
         )
-        for i in range(package_outputs.SOURCE_ROWS)
+        for i in range(30)
     ]  # fmt: skip
     files = [
         SourceFile(
@@ -210,7 +245,9 @@ def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousan
     # The taller rows take more of a sheet: the lineage continues on further sheets, and no row runs
     # below the sheet's floor into its notes.
     assert len(pages) > 1
-    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(package_outputs.SOURCE_SIZE)
+    lowest = package_outputs._source_floor("Test_Sources.csv") - package_outputs._line(
+        package_outputs.SOURCE_SIZE
+    )
     for figure in pages:
         renderer = figure.canvas.get_renderer()
         for text in figure.texts:

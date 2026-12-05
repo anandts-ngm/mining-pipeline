@@ -45,6 +45,7 @@ __all__ = [
     "graticule",
     "hectares",
     "hillshade",
+    "inches_per_metre",
     "key_under",
     "label_lines",
     "line_handle",
@@ -828,7 +829,7 @@ def graticule(
     interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / divisions)
     eastings = np.arange(math.ceil(frame[0] / interval), math.floor(frame[1] / interval) + 1)
     northings = np.arange(math.ceil(frame[2] / interval), math.floor(frame[3] / interval) + 1)
-    across_in, up_in = _inches_per_metre(axes, frame)
+    across_in, up_in = inches_per_metre(axes, frame)
 
     def clear(values, low: float, high: float, suffix: str, per_metre: float) -> list[str]:
         words = []
@@ -851,7 +852,7 @@ def graticule(
         axes.set_ylabel("Northing (m)", fontsize=labelsize + 0.5)
 
 
-def _inches_per_metre(axes, frame) -> tuple[float, float]:
+def inches_per_metre(axes, frame) -> tuple[float, float]:
     """How many inches on the page a metre east and a metre north of ``frame`` take in
     ``axes``: the axes' own box, or, where they draw the frame at one scale both ways (as every
     map does), the smaller of the two, as the box is shrunk to the frame's shape."""
@@ -899,7 +900,7 @@ def scale_bar(axes, frame, *, size: float = 7.0) -> None:
 
     from mining_pipeline.products import package_frame
 
-    across_in, up_in = _inches_per_metre(axes, frame)
+    across_in, up_in = inches_per_metre(axes, frame)
     east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
     # The bar runs east-west, so its length is set by the map's width: on a map taller than
     # wide a fifth of its height left the bar too short for its two numbers.
@@ -1117,23 +1118,59 @@ def hectares(value: float) -> str:
 SMALLEST_NOTE_SIZE = 5.0
 
 
+_WEB_ADDRESS = re.compile(r"\b(?:https?|ftp)://|\bwww\.")
+
+
 class _NoteWrapper(textwrap.TextWrapper):
-    """Wraps notes as ``textwrap`` does, except that a web address or path too long for the
-    column breaks after one of its slashes rather than at an arbitrary letter ('htt / ps://')."""
+    """Wraps notes as ``textwrap`` does, except for web addresses and paths.
+
+    A web address is never broken, at a slash, a hyphen or anywhere else: one that does not fit
+    the rest of a line starts the next, and one longer than a whole line stands alone on its line,
+    which :func:`wrapped` sets smaller to keep the column's width. A reader who copies an address
+    broken across lines from the PDF gets it broken ('https:// asterweb...'), and one cannot
+    follow it. A path too long for the column breaks after one of its slashes rather than at an
+    arbitrary letter.
+    """
 
     def _split(self, text):
-        return [
-            part
-            for chunk in super()._split(text)
-            for part in (re.split(r"(?<=/)(?!/)", chunk) if "/" in chunk.strip("/") else [chunk])
-            if part
-        ]
+        chunks = []
+        # The spaces textwrap breaks at: a no-break space holds its words together.
+        for piece in re.split(r"([\t\n\x0b\x0c\r ]+)", text):
+            if not piece.strip("\t\n\x0b\x0c\r ") or _WEB_ADDRESS.search(piece):
+                chunks.append(piece)
+                continue
+            for chunk in super()._split(piece):
+                parts = re.split(r"(?<=/)(?!/)", chunk) if "/" in chunk.strip("/") else [chunk]
+                chunks += [part for part in parts if part]
+        return [chunk for chunk in chunks if chunk]
+
+    def _handle_long_word(self, reversed_chunks, cur_line, cur_len, width):
+        if not _WEB_ADDRESS.search(reversed_chunks[-1]):
+            super()._handle_long_word(reversed_chunks, cur_line, cur_len, width)
+        elif not cur_line:
+            cur_line.append(reversed_chunks.pop())
 
 
 def wrap_note(text: str, width: int) -> list[str]:
-    """``text`` wrapped to lines of ``width`` characters (:class:`_NoteWrapper`)."""
+    """``text`` wrapped to lines of ``width`` characters (:class:`_NoteWrapper`); a line holding
+    only a web address longer than ``width`` is the one line that runs past it."""
 
     return _NoteWrapper(width).wrap(text)
+
+
+def _address_size(line: str, chars: int, size: float, prose: Sequence[str]) -> float:
+    """The size, at most ``size`` points, at which ``line``, a web address standing alone
+    because it is longer than ``chars`` characters (:func:`wrap_note`), is no wider than
+    ``chars`` characters of the notes' own ``prose`` at ``size``: the width of their column.
+    Never smaller than :data:`SMALLEST_NOTE_SIZE`. An address has more wide letters than prose
+    ('%', 'w', capitals), so the font's widths are measured rather than its letters counted."""
+
+    from mining_pipeline.products import package_frame
+
+    sample = " ".join(prose) or line
+    column = chars * package_frame.text_width_in(sample, size) / len(sample)
+    fitted = size * column / package_frame.text_width_in(line, size)
+    return max(min(size, fitted), min(SMALLEST_NOTE_SIZE, size))
 
 
 def wrapped(
@@ -1177,9 +1214,14 @@ def wrapped(
             break
         room -= need
         drawn += 1
+    chars = round(width / scale)
+    prose = [line for block in blocks for line, _height in block if len(line) <= chars]
     for block in blocks[:drawn]:
         for line, height in block:
-            figure.text(x, y, line, fontsize=size * scale, va="top", color="#222222")
+            line_size = size * scale
+            if len(line) > chars:
+                line_size = _address_size(line, chars, line_size, prose)
+            figure.text(x, y, line, fontsize=line_size, va="top", color="#222222")
             y -= height
     left = notes[drawn:]
     if left:

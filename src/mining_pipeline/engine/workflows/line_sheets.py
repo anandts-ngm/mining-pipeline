@@ -51,7 +51,8 @@ class Corridor(BaseModel):
 class Soils(BaseModel):
     """The soil populations drawn (``assay/<id>`` or ``pxrf/<id>``) and their elements: the
     pathfinder suites of the ``models`` deposit models a line's area ranks first, or the
-    ``elements`` declared."""
+    ``elements`` declared. Each population is drawn with a marker of its own, so no more are
+    declared than the sheets have markers."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -59,6 +60,19 @@ class Soils(BaseModel):
     models: int = Field(2, ge=1)
     elements: tuple[str, ...] = ()
     basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def one_marker_each(self) -> Self:
+        from mining_pipeline.products.line_sheet_panels import POPULATION_MARKERS
+
+        if len(set(self.populations)) != len(self.populations):
+            raise ValueError(f"soils.populations names a population twice: {self.populations}")
+        if len(self.populations) > len(POPULATION_MARKERS):
+            raise ValueError(
+                f"soils.populations declares {len(self.populations)} populations; the sheets "
+                f"draw each with a marker of its own and have {len(POPULATION_MARKERS)}"
+            )
+        return self
 
 
 class LineSheetsSpec(BaseModel):
@@ -183,25 +197,33 @@ def _grids_for(station_line, start: float, end: float, grids):
 
 def _soils(assay_runs, pxrf_runs, soils: Soils | None, compiled):
     """The declared soil populations' results judged against their fences, and the populations
-    drawn."""
+    drawn with their names, in the order the specification declares them.
+
+    Each is named as the geochemistry package and the deposit maps name it, from its run's name
+    and method (``geochemistry_package.reader_name``: ``Urtiin Gol soil (SGS IC40A, IC40M and
+    FAE303)``, ``Urtiin Gol soil, pXRF``), never by its key (``assay/soil_2025``); the facts
+    keep the keys."""
 
     from mining_pipeline.core.interpretation.deposit_sources import judged_samples
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+    from mining_pipeline.products.geochemistry_package import (
+        read_assay_run,
+        read_pxrf_run,
+        reader_name,
+    )
 
     if soils is None:
         return pd.DataFrame(), ()
     populations = [p for run in assay_runs for p in read_assay_run(Path(run))]
     populations += [p for run in pxrf_runs for p in read_pxrf_run(Path(run))]
-    unknown = sorted(set(soils.populations) - {p.key for p in populations})
+    named = {p.key: (p, reader_name(p.name, p.method)) for p in populations}
+    unknown = sorted(set(soils.populations) - set(named))
     if unknown:
         raise ValueError(f"the geochemistry runs hold no populations {unknown}")
-    chosen = [p for p in populations if p.key in soils.populations]
+    chosen = [named[key] for key in soils.populations]
     judged = judged_samples(
-        [(p.key, p.values, p.fences) for p in chosen], compiled.kind_cuts("geochemistry")
+        [(p.key, p.values, p.fences) for p, _ in chosen], compiled.kind_cuts("geochemistry")
     )
-    # The sheets name each population as the geochemistry package does, by its name, never by
-    # its key (``assay/soil_2025``); the facts keep the keys.
-    return judged, tuple((p.key, p.name) for p in chosen)
+    return judged, tuple((p.key, name) for p, name in chosen)
 
 
 def _ranked(hypotheses, kind: str, target: str | None, barren: str | None) -> pd.DataFrame:

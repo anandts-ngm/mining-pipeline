@@ -1074,3 +1074,44 @@ def test_the_standard_sets_the_grid_and_a_licence_changes_it_only_with_a_reason(
     path.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="restates"):
         read_specification(path, OPERATION_ID)
+
+
+def test_the_surface_populations_are_named_by_their_runs_records_not_their_keys():
+    """Nudengiin Khar's deposit maps listed "assay/soil_2025 (soil, 798 stations, spacing
+    300 m) 336 m" (the documents re-audit of 5 December 2026, N-L13): each population is named
+    as its run's records name it, a pXRF population named by its area alone with its medium and
+    method added."""
+
+    from mining_pipeline.products.deposit_maps import _reach_lines
+    from mining_pipeline.products.geochemistry_package import reader_name
+
+    reach = [
+        {"population": "assay/soil_2025", "role": "soil", "stations": 798,
+         "neighbour_spacing_m": 300.0, "radius_m": 336.0},
+        {"population": "pxrf/urtiin_gol", "role": "soil", "stations": 402,
+         "neighbour_spacing_m": 51.17, "radius_m": 250.0},
+    ]  # fmt: skip
+    populations = [
+        {"population": "assay/soil_2025", "role": "soil",
+         "name": "2025 contractor soil (SGS IC40A, IC40M and FAE303)",
+         "method": "laboratory (FAE303, IC40A, IC40M)"},
+        {"population": "pxrf/urtiin_gol", "role": "soil", "name": "Urtiin Gol",
+         "method": "pXRF (Vanta)"},
+    ]  # fmt: skip
+    (line,) = _reach_lines(reach, populations)
+    assert line == (
+        "Surface populations, read within: 2025 contractor soil (SGS IC40A, IC40M and FAE303), "
+        "798 soil stations 300 m apart: 336 m; Urtiin Gol soil, pXRF, 402 soil stations 51.17 m "
+        "apart: 250 m."
+    )
+    assert "assay/" not in line and "pxrf/" not in line
+    assert reader_name("Soil (Olympus Vanta, Geochem 3-beam)", "pXRF (Vanta)") == (
+        "Soil (Olympus Vanta, Geochem 3-beam), pXRF"
+    )
+    assert reader_name("Sant (Bruker GeoMining)", "pXRF (Bruker)") == (
+        "Sant (Bruker GeoMining) soil, pXRF"
+    )
+    assert reader_name("Urtiin Gol soil (SGS IC40A)", "laboratory (IC40A)") == (
+        "Urtiin Gol soil (SGS IC40A)"
+    )
+    assert reader_name("Urtiin Gol", "laboratory (IC40A)") == "Urtiin Gol soil, laboratory"

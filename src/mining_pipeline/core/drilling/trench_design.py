@@ -57,6 +57,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.contracts import is_file_safe_hole_id
+from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.planning import _weighted_quantiles, collar_slopes
 from mining_pipeline.core.drilling.trench_grounds import (
     DEPOSIT_BODY_GROUND,
@@ -1418,10 +1419,11 @@ def _settles_nothing(row: dict, search: TrenchSearch) -> str:
     return (
         f"its best trench ({row['design_id']}, {row['length_m']:.0f} m at azimuth "
         f"{row['azimuth_deg']:.0f}) would settle nothing in the models: its channel samples are "
-        f"expected to tell {row['information_gain_nats']:.4f} nats about the competing "
-        f"interpretations (standard error {row['information_gain_se_nats']:.4f}), below the "
-        f"{search.minimum_information_nats:g} nats a proposed trench must tell, and it crosses "
-        f"target in {row['crossing_fraction']:.2f} of the plausible models"
+        + information_words(
+            row["information_gain_nats"], ".4f", error=row["information_gain_se_nats"]
+        )
+        + f", below the {search.minimum_information_nats:g} nats a proposed trench must tell, "
+        f"and it crosses target in {row['crossing_fraction']:.2f} of the plausible models"
     )
 
 
@@ -1464,7 +1466,7 @@ def _purpose(row: dict, record: dict) -> str:
         return body_purpose(row, record, across)
     settle = (
         f"it crosses target in {row['crossing_fraction']:.2f} of the plausible models (expected "
-        f"{row['expected_target_m']:.1f} m of target) and its channel samples are expected to "
-        f"tell {row['information_gain_nats']:.3f} nats about the competing interpretations"
+        f"{row['expected_target_m']:.1f} m of target) and its channel samples are "
+        + information_words(row["information_gain_nats"])
     )
     return f"Tests {what}; {across}; {settle}."

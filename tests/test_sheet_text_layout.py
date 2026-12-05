@@ -501,17 +501,45 @@ def test_notes_that_no_size_can_hold_are_named_and_returned_not_dropped():
     assert all("..." not in line for line in drawn)
 
 
-def test_a_web_address_breaks_after_a_slash_never_inside_a_word():
+def test_a_web_address_is_never_broken_and_too_long_for_the_column_stands_alone_on_its_line():
+    """Audit L9 of 5 December 2026: a web address broken after 'https://' or at a slash cannot
+    be copied whole from the PDF. One that does not fit the rest of a line starts the next; one
+    longer than a line stands alone on it, set smaller to keep the column's width."""
+
     address = (
         "https://asterweb.jpl.nasa.gov/content/03_data/04_Documents/ASTER%20QA%20Plan%20v2.0.pdf"
     )
     lines = map_sheets.wrap_note(
         f"Quality screening applied as the QA plan sets out; {address}.", 40
     )
-    first = next(index for index, line in enumerate(lines) if "https://" in line)
-    assert all(len(line) <= 40 for line in lines)
-    assert address in "".join(lines[first:])
-    assert all(line.endswith("/") for line in lines[first:-1])
+    assert f"{address}." in lines
+    assert all(len(line) <= 40 for line in lines if address not in line)
+    short = "https://example.org/a-long-name/v2"
+    lines = map_sheets.wrap_note(f"{'word ' * 6}see {short} for the method.", 40)
+    assert any(short in line for line in lines)
+    assert all(len(line) <= 40 and not line.endswith(("//", "/", "-")) for line in lines)
+    # A path is not an address: it still breaks after a slash when too long for its line.
+    path = "phases/11/scientific/package/rasters/a_long_raster_name.tif"
+    assert all(len(line) <= 40 for line in map_sheets.wrap_note(f"Read from {path}.", 40))
+
+    # The satellite sheets' side column: 70 characters at 6.8 points.
+    note = (
+        "Quality screening applied: ASTER first-plane good category and second-plane per-band "
+        f"good-from-good-input code; {address}."
+    )
+    for width, smallest in ((70, False), (40, True)):
+        figure = _sheet()
+        map_sheets.wrapped(figure, [note], x=0.1, y=0.6, width=width, bottom=0.3, size=6.8)
+        texts = _texts(figure)
+        (alone,) = [text for text in texts if text.get_text() == f"{address}."]
+        prose = [text for text in texts if text is not alone]
+        assert all(text.get_fontsize() == 6.8 for text in prose)
+        if smallest:
+            assert alone.get_fontsize() == map_sheets.SMALLEST_NOTE_SIZE
+        else:
+            assert map_sheets.SMALLEST_NOTE_SIZE < alone.get_fontsize() < 6.8
+            column = max(map_sheets._drawn_width_in(text) for text in prose)
+            assert map_sheets._drawn_width_in(alone) <= column * 1.03
 
 
 def test_a_table_heading_too_wide_for_its_column_wraps_rather_than_being_cut():
@@ -796,34 +824,38 @@ def _name_boxes(axes, name: str) -> list:
     return found
 
 
-def test_an_area_of_parts_far_apart_is_named_beside_each_group_of_them():
+def test_an_area_of_parts_apart_is_named_beside_each_of_them():
     """Buduunkhad's BT-5 has five parts up to 3 km apart and was named once, above the box round
-    all of them, 1-2 km from four of them (documents audit of 5 December 2026). Parts that lie
-    close on the page are named together, and each group far from the others has its name."""
+    all of them, 1-2 km from four of them (documents audit of 5 December 2026); then three parts
+    some 200 m apart at its north-west shared one name 1 km from two of them (the re-audit of
+    5 December 2026). Each part apart from the others is named beside itself, and parts that
+    nearly touch on the page, reading as one shape, are named once."""
 
     from shapely.geometry import MultiPolygon, Point
 
     figure = _sheet()
     frame = (314_500.0, 324_000.0, 5_089_000.0, 5_098_000.0)
     rect = (0.05, 0.09, 0.5, 0.8)
-    # Three parts touching at the north-west, two close together 2 km south-east of them.
+    # Three parts 200-250 m apart at the north-west, some ten points on the page at this scale
+    # of about 22 m a point; two 20 m apart 2 km south-east of them.
     north_west = [Point(315_200, 5_096_700).buffer(300), Point(315_900, 5_096_000).buffer(450),
                   Point(316_550, 5_095_500).buffer(250)]  # fmt: skip
-    south_east = [Point(318_000, 5_094_000).buffer(500), Point(319_150, 5_094_100).buffer(450)]
+    south_east = [Point(318_000, 5_094_000).buffer(500), Point(319_000, 5_094_000).buffer(480)]
     area = MultiPolygon([*north_west, *south_east])
     axes = map_sheets.base_map(
         figure, rect, frame, epsg=32647, areas=[("BT-5", area)], labels=False
     )
     sheet_labels.name_areas(axes, [("BT-5", area)], colour=map_sheets.AREA_COLOUR)
     names = _name_boxes(axes, "BT-5")
-    assert len(names) == 2
-    # Each group has a name beside the box round it, at most about 18 points away at this scale
-    # of some 22 m a point, where one name for all five stood 1-2 km from four of them.
-    nearest = [
-        min(min(part.distance(name) for part in group) for name in names)
-        for group in (north_west, south_east)
-    ]
-    assert max(nearest) < 400.0
+    assert len(names) == 4
+    # Each part apart has a name beside it, nearer it than any other part, at most about 18
+    # points away.
+    for part in north_west:
+        name = min(names, key=part.distance)
+        assert part.distance(name) < 400.0
+        others = [other for other in [*north_west, *south_east] if other is not part]
+        assert part.distance(name) < min(other.distance(name) for other in others)
+    assert sum(min(part.distance(name) for part in south_east) < 400.0 for name in names) == 1
     assert _overlapping(axes) == []
 
 
@@ -941,3 +973,81 @@ def test_a_small_value_is_written_in_decimals_not_as_an_exponent(value, written)
 )
 def test_an_area_under_a_hectare_is_not_written_as_nothing(value, written):
     assert map_sheets.hectares(value) == written
+
+
+def _first_place(axes, renderer, point, text: str, size: float, weight: str = "normal"):
+    """The box :func:`sheet_labels.place` first tries for ``text`` beside ``point`` (data
+    units): its letters from 3.5 points right of it, 3 up, with their white edge all round, in
+    display units."""
+
+    from matplotlib.text import Text
+
+    pixels = axes.figure.dpi / 72.0
+    edge = sheet_labels.HALO_PT * pixels
+    probe = axes.text(0.0, 0.0, text, fontsize=size, fontweight=weight)
+    box = Text.get_window_extent(probe, renderer)
+    probe.remove()
+    x, y = axes.transData.transform(point)
+    left, middle = x + 3.5 * pixels - edge, y + 3.0 * pixels
+    width, height = box.width + 2 * edge, box.height + 2 * edge
+    return left, middle - height / 2, left + width, middle + height / 2
+
+
+def test_a_name_keeps_a_space_from_a_word_written_just_above_it():
+    """Altan Jim's AJDH-EX01 section set AJDH-DB02's name just under the depth 200 along the
+    hole (documents re-audit of 5 December 2026): the two boxes met, and their white edges ran
+    the letters together. A name now keeps a space from a word above or below it."""
+
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 100)
+    axes.set_ylim(0, 100)
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    text = "AJDH-DB02 (19 m off)"
+    x0, _y0, _x1, y1 = _first_place(axes, renderer, (50.0, 50.0), text, 6.0)
+    # A word whose box sits a fifth of a point above the first place tried.
+    x, y = axes.transData.inverted().transform((x0, y1 + 0.2 * pixels))
+    word = axes.text(x, y, "200", fontsize=5.0, va="bottom")
+    sheet_labels.place(axes, [sheet_labels.Label(50.0, 50.0, text)], size=6.0, avoid_drawn=True)
+    figure.canvas.draw()
+    (name,) = [item for item in axes.texts if item is not word]
+    a, b = Text.get_window_extent(name, renderer), Text.get_window_extent(word, renderer)
+    beside = max(b.x0 - a.x1, a.x0 - b.x1) > 0
+    above_or_below = max(b.y0 - a.y1, a.y0 - b.y1)
+    # Its letters stand nearly two points clear of the word's: a space and its white edge.
+    assert beside or above_or_below >= 1.9 * pixels
+
+
+def test_a_name_keeps_off_the_band_a_thick_line_covers():
+    """A hole's trace is drawn 2 points wide in a 3.4-point black edge: Altan Jim's AJDH-EX01
+    section set IP3D-02 against AJDH-DB03's projected trace, clear of its course by more than the
+    reach a name keeps from a line but within the band the trace covers (documents re-audit of
+    5 December 2026). A name now keeps off that band."""
+
+    import matplotlib.patheffects as pe
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 100)
+    axes.set_ylim(0, 100)
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    _x0, _y0, x1, _y1 = _first_place(axes, renderer, (40.0, 50.0), "IP3D-02", 6.5, "bold")
+    # A trace 1.55 points right of the first place tried: past the 1.5-point reach of a line's
+    # course, within the 1.7 points either side its black edge covers.
+    x, _ = axes.transData.inverted().transform((x1 + 1.55 * pixels, 0.0))
+    axes.plot([x, x], [0.0, 100.0], lw=2.0,
+              path_effects=[pe.withStroke(linewidth=3.4, foreground="black")])  # fmt: skip
+    name = sheet_labels.Label(40.0, 50.0, "IP3D-02", {"fontsize": 6.5, "fontweight": "bold"})
+    sheet_labels.place(axes, [name], size=6.0, avoid_drawn=True)
+    figure.canvas.draw()
+    (item,) = axes.texts
+    box = Text.get_window_extent(item, renderer)
+    course = axes.transData.transform((x, 0.0))[0]
+    # The name's white edge, 0.8 points wide, keeps off the band too.
+    band = (1.7 + 0.8) * pixels
+    assert box.x1 <= course - band or box.x0 >= course + band

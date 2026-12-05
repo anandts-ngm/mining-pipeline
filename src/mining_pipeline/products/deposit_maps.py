@@ -794,7 +794,7 @@ def _coverage_sheet(context):
             "kind of evidence; the rock chips together weigh "
             f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one (the "
             "catalogue's rock-family weight).",
-            *_reach_lines(context["surface_reach"]),
+            *_reach_lines(context["surface_reach"], context["populations"]),
             between_centres_note(context["cell"]),
         ],
         x=0.62, y=0.30, width=70, bottom=0.07, size=6.6,
@@ -1011,8 +1011,8 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
     )
     if len(rows) > len(shown):
         figure.text(
-            0.04, bottom, f"and {len(rows) - len(shown)} more {unit} in tables/"
-            "validation_places.csv", fontsize=size, va="top", style="italic",
+            0.04, bottom, f"and {len(rows) - len(shown)} more {unit} in the drilled test's "
+            "table that comes with the package", fontsize=size, va="top", style="italic",
         )  # fmt: skip
 
 
@@ -1039,7 +1039,7 @@ def _methods(context) -> list[str]:
         "its stations. The spacing is the median distance from a station to its third "
         "nearest, the spacing of a square grid and the longer side of a rectangular one. Rock "
         "chips are taken where rock crops out, not on a grid, and keep the window.",
-        *_reach_lines(context["surface_reach"]),
+        *_reach_lines(context["surface_reach"], context["populations"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
         "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
@@ -1058,16 +1058,31 @@ def _methods(context) -> list[str]:
     ]
 
 
-def _reach_lines(reach: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Each surface population's radius, for the sheets."""
+def _reach_lines(
+    reach: Sequence[Mapping[str, Any]], populations: Sequence[Mapping[str, Any]] = ()
+) -> list[str]:
+    """Each surface population's radius, for the sheets, the population named as its run's
+    records name it (``populations``, the run's record of what it read;
+    ``geochemistry_package.reader_name``), not by its key."""
+
+    from mining_pipeline.products.geochemistry_package import reader_name
 
     if not reach:
         return []
+    names = {
+        str(item["population"]): reader_name(
+            str(item.get("name") or item["population"]),
+            str(item.get("method") or ""),
+            str(item.get("role") or "soil"),
+        )
+        for item in populations
+    }
     return [
         "Surface populations, read within: "
         + "; ".join(
-            f"{item['population']} ({item['role']}, {item['stations']} stations, spacing "
-            f"{map_sheets.format_value(item['neighbour_spacing_m'])} m) {item['radius_m']:.0f} m"
+            f"{names.get(str(item['population']), item['population'])}, {item['stations']} "
+            f"{item['role']} stations {map_sheets.format_value(item['neighbour_spacing_m'])} m "
+            f"apart: {item['radius_m']:.0f} m"
             for item in reach
         )
         + "."
@@ -1302,6 +1317,7 @@ def write_maps(
             "leading_classes"],
         "satellite_text": _satellite_text(record.get("satellite") or {}, compiled),
         "surface_reach": list(record.get("surface_reach") or []),
+        "populations": list(record.get("populations") or []),
         "drilling": dict(record.get("drilling") or {}), "contours": contours, "display": between_centres.display_standard().deposit_maps,
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]

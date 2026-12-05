@@ -1102,3 +1102,72 @@ def test_the_reference_composites_hold_the_converted_readings_beside_the_referen
     assert run.reference_composites()["hole_id"].tolist() == ["H1", "H2"]
     without = DatabaseRun(folder=Path("."), run_id="r", summary={}, tables=run.tables)
     assert len(without.reference_composites()) == 4
+
+
+def test_every_cell_of_the_summary_table_ends_clear_of_the_next_column(monkeypatch):
+    """Nergui Undur's summary ran DTDH2601's core pXRF cell ("... Vanta 804716 19.1") into
+    "granitoid 21" and set the headings "Length (m)" and "Sheet depth (m)" touching (documents
+    audit of 5 December 2026): the table measured its cells as drawn at 200 dpi, a few per cent
+    narrower than the PDF sets them, and kept no room between columns. Every line of every
+    cell, measured as the PDF sets its type, ends at least 3 pt before the next column, and a
+    long cell wraps between instruments, never inside one."""
+
+    from types import SimpleNamespace
+
+    from matplotlib.textpath import TextToPath
+
+    from mining_pipeline.products import drill_database_package as package
+    from mining_pipeline.products import map_sheets
+
+    holes = pd.DataFrame(
+        {
+            "hole_id": ["DTDH2601", "ZHDH2604"], "easting": [686451.8, 685264.0],
+            "northing": [5452041.4, 5452318.0], "elevation_m": [973.8, 908.0],
+            "azimuth_deg": [271.8, 50.1], "dip_deg": [60.0, 64.0], "length_m": [221.4, 503.0],
+            "collar_sheet_depth_m": [221.4, 503.0],
+            "geology_log": [
+                "DTDH2603_Geological_Log (2026-10-29).xlsx", "ZHDH2604_Geological_Log.xlsx",
+            ],
+            "sampling_intervals": [253, 575], "granitoid_composites": [21, 251],
+            "skarn_composites": [0, 0],
+        }
+    )  # fmt: skip
+    instruments = pd.DataFrame(
+        {
+            "hole_id": ["DTDH2601"] * 3 + ["ZHDH2604"],
+            "instrument": ["Bruker", "Vanta 801119", "Vanta 804716", "Vanta 801119"],
+            "metres_read": [219.4, 21.0, 19.1, 500.5],
+        }
+    )
+    monkeypatch.setattr(package, "_holes_table", lambda _c: holes)
+    monkeypatch.setattr(package, "_instruments_table", lambda _c: instruments)
+    drawn: list = []
+    original = map_sheets.table
+
+    def table(figure, rows, **kwargs):
+        before = len(figure.texts)
+        bottom = original(figure, rows, **kwargs)
+        drawn.append((figure.texts[before:], kwargs))
+        return bottom
+
+    monkeypatch.setattr(map_sheets, "table", table)
+    context = SimpleNamespace(
+        spec=SimpleNamespace(project="Test"), classes=("granitoid", "skarn"),
+        run=SimpleNamespace(reference="Vanta 801119", holes=[]),
+    )  # fmt: skip
+    package._summary_sheet(context)  # ty: ignore[invalid-argument-type]
+    ((texts, kwargs),) = drawn
+    width_in = map_sheets.SHEET_SIZE_IN[0]
+    edges = np.cumsum([kwargs["x"], *kwargs["widths"]])
+    assert edges[0] >= 0.04 and edges[-1] <= map_sheets.RIGHT_MARGIN + 1e-9
+    measure = TextToPath()
+    for text in texts:
+        column = int(np.argmin(np.abs(edges[:-1] - text.get_position()[0])))
+        for line in text.get_text().split("\n"):
+            line_pt, _, _ = measure.get_text_width_height_descent(
+                line, text.get_fontproperties(), ismath=False
+            )
+            clear_pt = (edges[column + 1] - edges[column]) * width_in * 72 - line_pt
+            assert clear_pt >= 3.0, (text.get_text(), clear_pt)
+    cells = {text.get_text() for text in texts}
+    assert "Bruker\xa0219.4; Vanta\xa0801119\xa021;\nVanta\xa0804716\xa019.1" in cells

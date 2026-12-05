@@ -837,6 +837,41 @@ def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
     assert not [text for text in drawn if text.endswith("...")]
 
 
+def test_an_element_panel_counts_its_results_above_its_map_not_on_it(tmp_path):
+    """Buduunkhad's element panels wrote "26 detected, 0 below detection" in the map's lower
+    right, where the licence boundary and the areas' outlines ran through it (the documents
+    re-audit of 5 December 2026): the counts now stand between the heading and the map."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+
+    spec = package.PackageSpec.model_validate_json(_runs(tmp_path).read_text(encoding="utf-8"))
+    soil = package.read_assay_run(tmp_path / "assay_run")[0]
+
+    class Shade:
+        credit = ""
+
+        def __call__(self, frame):
+            return None
+
+    context = package._Context(
+        spec=spec, populations=[soil], boundary=[], areas=[], shade=Shade(),  # ty: ignore[invalid-argument-type]
+        colours={}, created="2026-12-05",
+    )  # fmt: skip
+    figure = package._element_sheet(context, soil, ["Cu", "Mo"])
+    renderer = figure.canvas.get_renderer()
+    maps = [axes for axes in figure.axes if axes.get_title(loc="left")]
+    assert len(maps) == 2
+    for axes in maps:
+        (counts,) = [text for text in axes.texts if "below detection" in text.get_text()]
+        seen, frame = counts.get_window_extent(renderer), axes.get_window_extent(renderer)
+        heading = axes._left_title
+        assert frame.y1 <= seen.y0
+        assert seen.y1 <= heading.get_window_extent(renderer).y0
+    plt.close(figure)
+
+
 def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     from mining_pipeline.engine.workflows.geochemistry_package import execute
 

@@ -7,6 +7,7 @@ they read a section only through the attributes they name."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import matplotlib.patheffects as pe
@@ -195,6 +196,69 @@ def name_strips(ax, sec: Section, picks) -> None:
         )  # fmt: skip
 
 
+def label_contour(ax, contour, words: str, size: float) -> None:
+    """``words`` written on each piece of a section's ``contour`` long enough to hold them, at
+    the point of the piece nearest its middle whose words, turned along it, lie wholly inside
+    the panel and clear of every word already written there and every line or mark drawn but
+    the contour itself (``sheet_labels.written_extents``, ``drawn_marks``); a piece with no
+    such point is left unlabelled, its value given in the page's key. Matplotlib's own choice,
+    the straightest stretch of a piece, could fall at a strip's end by the panel's frame, which
+    cut the words there (Tsagaan Del's drill package, the documents re-audit of 5 December
+    2026), or on a hole's depths and a body's outline (Altan Jim's AJDH-DB01). Call it once the
+    panel's limits are set and everything else it draws is drawn."""
+
+    import shapely
+    from shapely.geometry import Polygon
+
+    ax.apply_aspect()
+    window = ax.get_window_extent()
+    pixels = ax.figure.dpi / 72.0
+    renderer = ax.figure.canvas.get_renderer()
+    taken = [
+        shapely.box(extent.x0, extent.y0, extent.x1, extent.y1)
+        for extent in sheet_labels.written_extents(ax, renderer)
+    ] + sheet_labels.drawn_marks(ax, ignore=[contour])
+    clash = shapely.STRtree(taken)
+    # Half the words' length, with matplotlib's two points of contour cut away on each side,
+    # and half their height with their halo.
+    along = frame.text_width_in(words, size) * ax.figure.dpi / 2.0 + 2.0 * pixels
+    across = (size / 2.0 + 1.0) * pixels
+    chosen = []
+    for piece in contour.allsegs[0]:
+        if len(piece) < 2:
+            continue
+        xy = ax.transData.transform(piece)
+        # As matplotlib has it, a piece spanning less than 1.2 times its words holds none.
+        if not (np.ptp(xy, axis=0) > 2.4 * along).any():
+            continue
+        step = np.gradient(xy, axis=0)
+        turn = np.arctan2(step[:, 1], step[:, 0])
+        cos, sin = np.abs(np.cos(turn)), np.abs(np.sin(turn))
+        wide, high = along * cos + across * sin, along * sin + across * cos
+        inside = (
+            (xy[:, 0] - wide >= window.x0)
+            & (xy[:, 0] + wide <= window.x1)
+            & (xy[:, 1] - high >= window.y0)
+            & (xy[:, 1] + high <= window.y1)
+        )
+        run = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        for at in np.argsort(np.abs(run - run[-1] / 2.0)):
+            if not inside[at]:
+                continue
+            u = np.array([np.cos(turn[at]), np.sin(turn[at])])
+            v = np.array([-u[1], u[0]])
+            corners = [xy[at] + a * along * u + b * across * v for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]  # fmt: skip
+            if not len(clash.query(Polygon(corners), predicate="intersects")):
+                chosen.append((float(piece[at, 0]), float(piece[at, 1])))
+                break
+    if not chosen:
+        return
+    for text in ax.clabel(
+        contour, fmt=lambda _: words, fontsize=size, inline=True, inline_spacing=2, manual=chosen
+    ):
+        text.set_path_effects(HALO)
+
+
 #: The half-width of the mark at a plan's or a section's labelled point, in points: a collar's
 #: circle and a drilled hole's square, drawn 7 points across.
 LABEL_MARK_PT = 3.5
@@ -202,7 +266,8 @@ LABEL_MARK_PT = 3.5
 
 def place_labels(ax, labels) -> None:
     """Labels on a plan or a hole's section (``labels``: easting or distance, northing or
-    elevation, text and its style), placed by ``sheet_labels.place`` in the order given, so a
+    elevation, text and its style, or a ``sheet_labels.Label`` where it says more, such as the
+    side to try first), placed by ``sheet_labels.place`` in the order given, so a
     caller's first labels take the places nearest their points: each beside its point where it
     covers no word the panel writes, no label placed before it and no line or mark drawn (a
     hole's trace, a fault, a body's outline; not the lines drawn as background,
@@ -212,9 +277,13 @@ def place_labels(ax, labels) -> None:
     sheet_labels.place(
         ax,
         [
-            sheet_labels.Label(float(x), float(y), str(text), dict(style), rank=rank)
-            for rank, (x, y, text, style) in enumerate(labels)
-        ],
+            dataclasses.replace(label, rank=rank)
+            if isinstance(label, sheet_labels.Label)
+            else sheet_labels.Label(
+                float(label[0]), float(label[1]), str(label[2]), dict(label[3]), rank=rank
+            )
+            for rank, label in enumerate(labels)
+        ],  # fmt: skip
         size=6.0,
         marker_pt=LABEL_MARK_PT,
         zorder=18.0,

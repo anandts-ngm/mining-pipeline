@@ -28,7 +28,7 @@ from mining_pipeline.products import (
     sheet_package,
 )
 
-__all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "sheets"]
+__all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "listed", "net_minimum", "sheets"]
 
 #: One colour per structure type, on the sheets and in the QGIS project (Matplotlib's tab10).
 TYPE_COLOURS = dict(zip(TYPES, color_ramps.categorical_colours(len(TYPES)), strict=True))
@@ -142,19 +142,54 @@ def _area_sheets(d: Drawing, area: str) -> list[sheet_package.Sheet]:
     return found
 
 
+def net_minimum(d: Drawing) -> int:
+    """The measurements a structure type needs in the licence or an area, and the straight
+    pieces a line set needs, for its stereonet and its rose: the analysis's Kamb minimum
+    (``AnalysisSettings.kamb_minimum``). Kamb's counting cone, sized so that uniform poles read
+    k standard deviations, covers k^2 / (n + k^2) of the net for n poles (Kamb 1959, Journal of
+    Geophysical Research 64, 1891-1909): at k = 3, half the net or more below 10 poles, so a net
+    or a rose of fewer says little that the map, which writes each measurement's dip, does
+    not."""
+
+    return d.analysis.settings.kamb_minimum
+
+
 def _types_in(d: Drawing, area: str) -> list[str]:
+    """The structure types of ``area`` with a stereonet: those measured at least
+    :func:`net_minimum` times there."""
+
     table = d.analysis.orientations
     if not len(table):
         return []
-    present = set(table.loc[table["area"] == area, "type"])
+    enough = (table["area"] == area) & (table["count"] >= net_minimum(d))
+    present = set(table.loc[enough, "type"])
     return [kind for kind in TYPES if kind in present]
 
 
 def _rose_sets(d: Drawing, area: str) -> list[str]:
+    """The strike sets of ``area`` with a rose: measured types and line sets of at least
+    :func:`net_minimum` measurements or pieces there."""
+
     table = d.analysis.rose_summary
     if not len(table):
         return []
-    return list(table.loc[table["area"] == area, "set"])
+    return list(table.loc[(table["area"] == area) & (table["count"] >= net_minimum(d)), "set"])
+
+
+def _map_only(d: Drawing, area: str) -> list[str]:
+    """The structure types and line sets of ``area`` too few for a stereonet or a rose
+    (:func:`net_minimum`), each with how many there are: shown on its structure map alone."""
+
+    table = d.analysis.rose_summary
+    if not len(table):
+        return []
+    few = table[(table["area"] == area) & (table["count"] < net_minimum(d))]
+    return [
+        f"{row['set']} ({row['length_km']:,.1f} km)"
+        if row["kind"] == "lines"
+        else f"{row['set'].removeprefix('measured ')} ({row['count']:,})"
+        for row in few.to_dict("records")
+    ]
 
 
 # ---- maps -----------------------------------------------------------------------------------
@@ -291,6 +326,15 @@ def _map_sheet(d: Drawing, area: str | None):
             "Magnetic edges are the zero lines of the tilt derivative, the edges of magnetised "
             "bodies."
         )
+    few = _map_only(d, LICENCE if area is None else area)
+    if few:
+        # The legend counts every symbol in the map's window, which reaches past an area's
+        # outline, so the note says the counts are the area's.
+        within = "across the licence" if area is None else f"within {area}"
+        notes.append(
+            f"Too few {within} for a stereonet or a rose (fewer than {net_minimum(d)} "
+            f"measurements or pieces of line), so shown on this map only: {listed(few)}."
+        )
     if deferred:
         which = (
             "dip of the one measurement within an area that has its own structure map is"
@@ -355,7 +399,7 @@ def _density_sheet(d: Drawing):
                   frameon=False, alignment="left")  # fmt: skip
     s = a.settings
     notes = [
-        f"Crossings counted between {_listed([f'{source}s' for source in sources])}, each pair "
+        f"Crossings counted between {listed([f'{source}s' for source in sources])}, each pair "
         f"of lines once where they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
         f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
         "the circle's area. Near the frame's edge part of each circle lies outside the data.",
@@ -393,7 +437,7 @@ def _bends_drawn(d: Drawing) -> bool:
     return bool(len(_bends_in(d.frame(None), d.analysis.bends)))
 
 
-def _listed(words: Sequence[str]) -> str:
+def listed(words: Sequence[str]) -> str:
     """``words`` as a list in a sentence: "a", "a and b", "a, b and c"."""
 
     return " and ".join(words) if len(words) < 3 else f"{', '.join(words[:-1])} and {words[-1]}"

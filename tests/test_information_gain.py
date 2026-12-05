@@ -462,3 +462,23 @@ def test_the_declared_target_reading_is_the_standard_s_and_says_it_is_a_judgemen
     assert "designs" not in standard_specification("drilling.calculate", {})
     with pytest.raises(ValueError, match="mineralised base rate"):
         TrajectorySearch(mineralised_base_rate=1.0)
+
+
+def test_an_information_gain_is_said_in_plain_words_with_its_number():
+    """The drill design pages and the trench Methods said "information 2.363 nats", which reads
+    as jargon (documents audit of 5 December 2026, N-L11): a gain is said as how far the logging
+    narrows the competing interpretations, by 1 - e^-g, with its number in nats beside it."""
+
+    from mining_pipeline.core.drilling.information import information_words
+
+    assert information_words(np.log(2.0)) == (
+        "expected to narrow the competing interpretations by about 50% "
+        "(information gain 0.693 nats)"
+    )
+    assert "by about 91% (information gain 2.363 nats)" in information_words(2.363)
+    assert "by under 1%" in information_words(0.004)
+    assert information_words(0.00004, ".4f").startswith(
+        "not expected to narrow the competing interpretations (information gain 0.0000 nats)"
+    )
+    assert information_words(None) == "information gain not recorded"
+    assert "over 99%" in information_words(6.0)

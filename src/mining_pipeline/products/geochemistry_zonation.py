@@ -400,13 +400,17 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
     return notes
 
 
-def _index_notes(population: PopulationZonation, highs: list[dict]) -> list[str]:
+def _index_notes(population: PopulationZonation, highs: list[dict], cells: int) -> list[str]:
+    """The index map's notes; ``cells``, on every how many cells its arrows stand
+    (``zonation_sheets.drawn_vectors``)."""
+
     names = " and ".join(_ratio_label(name) for name in population.index_quantities)
     notes = [
         f"The index is the mean kriged normal score of {names}, each signed so that positive "
         "reads proximal by its declared direction.",
-        f"Arrows point up the index on every {population.settings.vector_step_cells}th cell; "
-        "numbered stars mark the peaks of the separate areas in its highest tenth, highest first.",
+        f"Arrows point up the index, {drawing.arrow_spacing_words(population, cells)}; "
+        "numbered stars mark the peaks of the separate areas in its highest tenth, highest "
+        "first.",
         *(
             f"High {high['rank']}: index {high['peak_value']:.2f} at {high['peak'][0]:,.0f} E "
             f"{high['peak'][1]:,.0f} N, {map_sheets.hectares(high['area_ha'])}."
@@ -448,7 +452,9 @@ def zonation_sheets(
                     drawing.index_figure(
                         furniture,
                         population=p,
-                        notes=lambda facts, p=p: _index_notes(p, facts["highs"]),
+                        notes=lambda facts, p=p: _index_notes(
+                            p, facts["highs"], facts["arrow_cells"]
+                        ),
                     )
                 ),
             )  # fmt: skip

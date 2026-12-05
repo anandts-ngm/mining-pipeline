@@ -252,6 +252,11 @@ def test_a_package_without_bends_or_magnetics_says_only_what_it_draws(tmp_path):
     assert "Crossingscountedbetweenmappedfaultsandterrainlineaments," in flat[2]
     assert "Terrainlineamentsaremachinedrafts" in flat[1]
     assert not any("magneticedge" in text.lower() for text in flat[1:3])
+    # Nor do the Methods, which Buduunkhad's still had count magnetic edges among the crossings
+    # (documents re-audit of 5 December 2026, N-L4).
+    methods = " ".join(text for text in flat if "Methods" in text)
+    assert "Crossingsofmappedfaultsandterrainlineamentsmeeting" in methods
+    assert "magneticedge" not in methods.lower() and "bend" not in methods
 
 
 def test_the_structure_map_draws_its_machine_drafted_lines_as_background_to_write_over():
@@ -330,12 +335,12 @@ def test_the_methods_write_counts_with_thousands_separated():
     from mining_pipeline.core.geology.structural_analysis import AnalysisSettings
     from mining_pipeline.products import geology_package
 
-    analysis = SimpleNamespace(settings=AnalysisSettings())
+    analysis = SimpleNamespace(settings=AnalysisSettings(), density=None)
     sources = [
         {"title": "terrain lineament", "kept": 3823, "rows": 3823},
         {"title": "QField field attitudes", "kept": 1, "rows": 1795, "set_aside": 1789},
     ]
-    text = " ".join(geology_package.methods(analysis, sources, ()))
+    text = " ".join(geology_package.methods(analysis, sources, (), []))
     assert "terrain lineament: 3,823 of 3,823 rows kept" in text
     assert "QField field attitudes: 1 of 1,795 rows kept, 1,789 set aside" in text
     assert "1,000 resamplings of the poles" in text
@@ -370,3 +375,42 @@ def test_the_summary_wraps_a_long_source_name_and_separates_kilometres():
     named = [text for text in texts if "XV023099" in text]
     assert len(named) == 1 and "\n" in named[0] and named[0].endswith("_v01.tif")
     assert "3,207.3 km" in texts
+
+
+def test_an_area_draws_a_stereonet_and_rose_only_for_types_measured_often_enough():
+    """Buduunkhad's geology grew from 10 to 26 pages, a stereonet and a rose for each of BT-1
+    to BT-5 whatever they held: BT-2's of two joints and two veins, BT-3's of four faults
+    (documents re-audit of 5 December 2026). A type measured fewer times than the Kamb minimum,
+    below which the counting cone covers half the net, is shown on the area's map alone, which
+    says so; an area left with no net or rose draws neither page."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.geology.structural_analysis import AnalysisSettings
+    from mining_pipeline.products import geology_sheets
+
+    def counts(area, **by_type):
+        return [{"area": area, "type": kind, "count": n} for kind, n in by_type.items()]
+
+    def roses(area, **by_type):
+        return [{"area": area, "set": f"measured {kind}", "kind": "measurements", "count": n,
+                 "length_km": float("nan")} for kind, n in by_type.items()]  # fmt: skip
+
+    analysis = SimpleNamespace(
+        settings=AnalysisSettings(),
+        orientations=pd.DataFrame(counts("BT-2", joint=2, vein=2) + counts("BT-1", fault=12, joint=3)),
+        rose_summary=pd.DataFrame(
+            roses("BT-2", joint=2, vein=2) + roses("BT-1", fault=12, joint=3)
+            + [{"area": "BT-1", "set": "terrain lineament", "kind": "lines", "count": 4,
+                "length_km": 0.4}]
+        ),
+    )  # fmt: skip
+    drawing = SimpleNamespace(analysis=analysis)
+    assert geology_sheets.net_minimum(drawing) == 10  # ty: ignore[invalid-argument-type]
+    assert geology_sheets._area_sheets(drawing, "BT-2") == []  # ty: ignore[invalid-argument-type]
+    names = [sheet.name for sheet in geology_sheets._area_sheets(drawing, "BT-1")]  # ty: ignore[invalid-argument-type]
+    assert names == ["BT-1_stereonets", "BT-1_roses"]
+    assert geology_sheets._types_in(drawing, "BT-1") == ["fault"]  # ty: ignore[invalid-argument-type]
+    assert geology_sheets._rose_sets(drawing, "BT-1") == ["measured fault"]  # ty: ignore[invalid-argument-type]
+    assert geology_sheets._map_only(drawing, "BT-2") == ["joint (2)", "vein (2)"]  # ty: ignore[invalid-argument-type]
+    assert geology_sheets._map_only(drawing, "BT-1") == ["joint (3)", "terrain lineament (0.4 km)"]  # ty: ignore[invalid-argument-type]
