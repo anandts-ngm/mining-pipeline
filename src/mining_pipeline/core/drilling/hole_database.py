@@ -30,11 +30,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.core_pxrf import CorePXRF, ScaleSpec, read_core_pxrf
-from mining_pipeline.core.drilling.hole_evidence import (
-    censored_composites,
-    recent_log,
-    recent_position,
-)
+from mining_pipeline.core.drilling.hole_analyses import censored_composites
+from mining_pipeline.core.drilling.hole_evidence import recent_log, recent_position
 from mining_pipeline.core.drilling.log_features import (
     LogFeatureSpec,
     read_log_assemblages,
@@ -524,7 +521,7 @@ def pxrf_composites(core: CorePXRF, spacing: dict[str, float], plan: DatabaseSpe
     series, per hole and element, in ppm; the composites keep the range readings below
     detection leave open."""
 
-    from mining_pipeline.core.drilling.hole_evidence import point_supported
+    from mining_pipeline.core.drilling.hole_analyses import point_supported
 
     def composite(frame: pd.DataFrame, label: str) -> pd.DataFrame:
         if frame.empty:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling import hole_evidence
+from mining_pipeline.core.drilling import hole_analyses, hole_evidence
 from mining_pipeline.core.drilling.core_pxrf import read_core_pxrf
 from mining_pipeline.core.drilling.register_readers import sample_depth
 from mining_pipeline.core.geochemistry import pxrf_readers
@@ -55,7 +55,7 @@ def _analyses(recents, notes=None):
         sample_depth=sample_depth,
         scale=None,
     )
-    return hole_evidence.core_pxrf_analyses(core, recents)
+    return hole_analyses.core_pxrf_analyses(core, recents)
 
 
 def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits(monkeypatch):
@@ -65,9 +65,9 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
     }
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
     rows = _analyses([_recent()])
-    table = hole_evidence.point_supported(pd.DataFrame(rows), {"ZHDH2601": 1.0})
+    table = hole_analyses.point_supported(pd.DataFrame(rows), {"ZHDH2601": 1.0})
     # Given its core, a reading carries every column a historical analysis does, and its own.
-    assert set(hole_evidence.READING_COLUMNS) <= set(table.columns)
+    assert set(hole_analyses.READING_COLUMNS) <= set(table.columns)
     table = table.sort_values(["from_m", "to_m"])
     # Each stretch begins where the one above ends: nothing overlaps, so nothing is withheld.
     assert table.from_m.iloc[1:].tolist() == pytest.approx(table.to_m.iloc[:-1].tolist())
@@ -90,11 +90,11 @@ def test_repeat_shots_at_one_depth_are_composited_with_their_neighbours(monkeypa
     exports = {"sparse.csv": _export([180.4, 181.4, 181.4, 181.4, 182.4, 183.4])}
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
     rows = pd.DataFrame(_analyses([_recent(core_pxrf=["sparse.csv"])]))
-    table = hole_evidence.point_supported(rows, {"ZHDH2601": 1.0}).sort_values("from_m")
+    table = hole_analyses.point_supported(rows, {"ZHDH2601": 1.0}).sort_values("from_m")
     assert (table.to_m.to_numpy()[:-1] > table.from_m.to_numpy()[1:]).any()
-    reasons = hole_evidence.withheld_analyses(table)
-    assert reasons.eq("").all() and hole_evidence.withheld_counts(reasons) == {}
-    composites = hole_evidence.censored_composites(table, length_m=1.0, minimum_coverage=0.5)
+    reasons = hole_analyses.withheld_analyses(table)
+    assert reasons.eq("").all() and hole_analyses.withheld_counts(reasons) == {}
+    composites = hole_analyses.censored_composites(table, length_m=1.0, minimum_coverage=0.5)
     assert composites[["from_m", "to_m"]].to_numpy().tolist() == [
         [180.0, 181.0],
         [181.0, 182.0],
@@ -115,7 +115,7 @@ def test_a_reading_below_the_bottom_of_the_hole_is_set_aside_before_the_core_is_
     reasons = beyond_recorded_depth(rows, {"ZHDH2601": 69.0}, point_column="depth_m")
     assert reasons.tolist()[:4] == [""] * 4
     assert reasons.iloc[4] == "read at 69.8 m, below the hole's recorded depth of 69 m"
-    table = hole_evidence.point_supported(rows[reasons.eq("")], {"ZHDH2601": 1.0})
+    table = hole_analyses.point_supported(rows[reasons.eq("")], {"ZHDH2601": 1.0})
     # The last kept reading reaches as far down as it reaches up, not halfway to 69.8 m.
     assert table.to_m.max() == pytest.approx(69.5)
 
