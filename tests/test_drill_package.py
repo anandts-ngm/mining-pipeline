@@ -1714,8 +1714,10 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
         ax.set_ylim(4800, 6600)
         ax.set_aspect("equal")
         view = box(0, 4800, 2400, 6600)
-        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
+        stations: list = []
+        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False, stations)
         assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        assert [label.text for label in stations] == ["0", "500"] * len(lines)
         # The lines and the outlines of ground are written over, as background: kept off as
         # well, Altan Jim's nine IP lines sent its holes' names out on long leaders.
         ground = box(100, 4900, 600, 5400)
@@ -1733,6 +1735,49 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
             assert inside.y0 <= found.y0 and found.y1 <= inside.y1
             # Apart by a space, not merely not overlapping: names side by side read as one.
             assert not any(found.expanded(1.08, 1.0).overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
+def test_an_ip_station_number_is_placed_clear_of_a_body_outline_crossing_its_tick():
+    """BT-1's trench plan wrote station 400 on its body's outline, at a fixed distance from the
+    tick (the documents re-audit of 5 December 2026): the numbers are placed with the plan's
+    other names, by their ticks and clear of the lines drawn."""
+
+    import matplotlib.pyplot as plt
+    import shapely
+    from shapely.geometry import box
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=200.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(900, 1100)
+        ax.set_ylim(4950, 5250)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(900, 4950, 1100, 5250), True, stations
+        )
+        # A body's outline, drawn thick, running along where station 100's number was written.
+        ax.plot([940, 1060, 1060, 940, 940], [5103, 5103, 5160, 5160, 5103], color="k", lw=1.8)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+        (number,) = [text for text in ax.texts if text.get_text() == "100"]
+        seen = number.get_window_extent(renderer)
+        outline = sheet_labels.drawn_marks(ax)
+        assert not any(
+            shapely.box(seen.x0, seen.y0, seen.x1, seen.y1).intersects(o) for o in outline
+        )
     finally:
         plt.close(fig)
 
@@ -2190,6 +2235,7 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     is: chargeability within its line's columns and susceptibility alike, never smoothed. Past
     the line's end electrodes the panel holds no model: it is drawn in no colour and hatched."""
 
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
 
@@ -2240,7 +2286,11 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         labels=[],
     )
     # A figure of its own, drawn by no window backend.
-    axes = Figure().add_subplot()
+    # Drawn on Agg, as the packages draw: a threshold's words are set where they clear what
+    # the panel has drawn, measured by the canvas's renderer.
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axes = figure.add_subplot()
     chi_past = sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     charge_past = sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn

@@ -1296,8 +1296,6 @@ def draw_panel(
         frame.fit_bar_label(bar, ax.get_position(original=True).height * ax.figure.get_figheight())
     ax.set_xlim(*sec.limits[:2])
     ax.set_ylim(*sec.limits[2:])
-    for contour, words in contoured:
-        label_contour(ax, contour, words, 4.6)
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
     clip_to_ground(ax, sec.xs, sec.ground, *drawn)
     if len(picked) > 1:
@@ -1324,6 +1322,8 @@ def draw_panel(
         envelopes |= draw_design(ax, sec, own, own=True, window=window)
     if long_section:
         place_long_labels(ax, sec)
+    for contour, words in contoured:
+        label_contour(ax, contour, words, 4.6)
     ax.set_ylabel("elevation (m)", fontsize=6.2)
     ax.tick_params(labelsize=5.8)
     ax.grid(alpha=0.18, lw=0.4)

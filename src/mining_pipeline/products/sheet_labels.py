@@ -265,14 +265,15 @@ def kept_clear_extents(axes, renderer) -> list:
     ]
 
 
-def drawn_marks(axes) -> list:
+def drawn_marks(axes, ignore: Sequence = ()) -> list:
     """The lines and marks drawn in ``axes`` that an area's name keeps off, as shapely shapes in
     display units: every line (an outline, a contour, a trace, a structure symbol; one thicker than
     :data:`THICK_HALF_PT` either side as the band it covers), the edge of
     every patch drawn unfilled and a square round every marker. Ground drawn filled (a
     geological map's units, a model's areas, the background) and the lines drawn as background
     (:data:`WRITTEN_OVER`) are written over; the furniture is kept clear of as words are
-    (:func:`written_extents`)."""
+    (:func:`written_extents`). The artists in ``ignore`` are left out: a contour's own label
+    lies on it."""
 
     from matplotlib.collections import Collection, LineCollection, PathCollection
     from matplotlib.lines import Line2D
@@ -316,7 +317,7 @@ def drawn_marks(axes) -> list:
         )
 
     for child in axes.get_children():
-        if not child.get_visible() or isinstance(child, Spine):
+        if not child.get_visible() or isinstance(child, Spine) or any(child is i for i in ignore):
             continue
         if child.get_gid() in (FURNITURE, WRITTEN_OVER):
             continue

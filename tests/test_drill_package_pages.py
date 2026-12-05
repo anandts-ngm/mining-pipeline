@@ -335,7 +335,7 @@ def test_a_hole_section_s_colour_bar_caption_keeps_clear_of_panel_b_at_eight_lin
     ax = fig.add_axes(rect)
     cax = frame.colour_bar(ax, rect)
     sections.draw_panel(ax, cax, D, sec, "charge")
-    renderer = fig.canvas.get_renderer()
+    renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
     caption = cax.yaxis.label
     assert caption.get_text().count(chr(10)) <= 3
     b_left = sections.SECTION_PANELS[1][0] * fig.bbox.width
@@ -373,7 +373,7 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
     rect = sections.SECTION_PANELS[0]
     ax = fig.add_axes(rect)
     sections.draw_panel(ax, None, D, sec, "charge")
-    renderer = fig.canvas.get_renderer()
+    renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
     words = [text for text in ax.texts if text.get_text() == "12.0 mV/V"]
     assert words
     panel = ax.get_window_extent(renderer)
@@ -381,6 +381,36 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
         seen = text.get_window_extent(renderer)
         assert panel.x0 <= seen.x0 and seen.x1 <= panel.x1
         assert panel.y0 <= seen.y0 and seen.y1 <= panel.y1
+
+
+def test_a_threshold_contour_s_words_keep_clear_of_a_hole_s_depths_and_lines():
+    """Altan Jim's AJDH-DB01 wrote its "8.0 mV/V" over the hole's depth "50" and across a body's
+    outline, at the middle of each contour (the documents re-audit of 5 December 2026): the
+    words now take the point nearest the middle where they cover no word and no line drawn but
+    their own contour."""
+
+    import shapely
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_section_marks import label_contour
+
+    fig = plt.figure(figsize=sections.A4L)
+    ax = fig.add_axes(sections.SECTION_PANELS[0])
+    xs, zs = np.linspace(0.0, 300.0, 301), np.linspace(0.0, 100.0, 101)
+    field = np.broadcast_to(zs[:, None], (len(zs), len(xs)))
+    contour = ax.contour(xs, zs, field, levels=[50.0], colors="black", linestyles="--")
+    ax.set_xlim(0.0, 300.0)
+    ax.set_ylim(0.0, 100.0)
+    depth = ax.text(150.0, 50.0, "50", fontsize=5.5, ha="center", va="center")
+    ax.plot([175.0, 185.0], [0.0, 100.0], color="black", lw=2.0)
+    label_contour(ax, contour, "8.0 mV/V", 4.6)
+    renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+    (words,) = [text for text in ax.texts if text.get_text() == "8.0 mV/V"]
+    seen = words.get_window_extent(renderer)
+    assert not seen.overlaps(depth.get_window_extent(renderer))
+    others = sheet_labels.drawn_marks(ax, ignore=[contour])
+    assert not any(shapely.box(seen.x0, seen.y0, seen.x1, seen.y1).intersects(o) for o in others)
+    plt.close(fig)
 
 
 def test_strip_names_too_close_to_stand_side_by_side_stand_one_above_the_other():

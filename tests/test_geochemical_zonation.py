@@ -922,7 +922,7 @@ def test_a_proximity_index_map_thins_its_arrows_to_stand_apart_on_the_page():
         axes.set_xlim(frame[0], frame[1])
         axes.set_ylim(frame[2], frame[3])
         axes.set_aspect("equal")
-        drawn, cells = drawn_vectors(axes, population)
+        drawn, cells = drawn_vectors(axes, population)  # ty: ignore[invalid-argument-type]
         across, _ = map_sheets.inches_per_metre(axes, frame)
         apart = cells * 12.1 * across * 72.0
         words = arrow_spacing_words(population, cells)  # ty: ignore[invalid-argument-type]

@@ -233,6 +233,35 @@ def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what
     ) in words
 
 
+def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines(tmp_path):
+    """Once the trench table said how far a trench narrows the interpretations in words, its
+    column broke "interpretations" in two and took four lines a row, which ran Altan Jim's table
+    onto a third page for one row (the documents re-audit of 5 December 2026)."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import drill_package_trenches
+    from mining_pipeline.products.package_pages import table_pages
+    from tests.test_drill_package import DUG
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run, dug=DUG)
+    _searched(run)
+    scene = trench_view(
+        load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
+    )
+    title, columns, rows, note = drill_package_trenches.trench_table(scene, "Area")
+    rows = [row | {"information": "1 of 9; about 95% (2.991 nats)"} for row in rows]
+    (figure,) = table_pages(title, columns, rows, size=6.0, subtitle=note)
+    try:
+        texts = [text.get_text() for text in figure.texts]
+        header = next(text for text in texts if text.startswith("Settles:"))
+        assert "interpretations" in header.split()
+        assert "1 of 9; about 95%\n(2.991 nats)" in texts
+    finally:
+        plt.close(figure)
+
+
 def test_a_geology_run_adds_the_structure_around_the_proposed_trenches(tmp_path):
     import geopandas as gpd
     import matplotlib.pyplot as plt

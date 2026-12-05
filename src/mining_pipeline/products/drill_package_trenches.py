@@ -560,16 +560,18 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "crossing": f"{float(row['crossing_fraction']):.2f}",
             }
         )  # fmt: skip
+    # The settling column is wide enough for "interpretations" whole and for its cell's share
+    # and nats on two lines ("1 of 9; about 95%", "(2.991 nats)").
     columns = [
         ("Trench", 0.07, "trench"),
         ("Ground tested; grounds crossed", 0.11, "region"),
-        ("Azimuth; orientation; strike", 0.15, "azimuth"),
-        (f"Ends (EPSG:{S.epsg})", 0.14, "ends"),
+        ("Azimuth; orientation; strike", 0.13, "azimuth"),
+        (f"Ends (EPSG:{S.epsg})", 0.13, "ends"),
         ("Length (m)", 0.06, "length"),
         ("How dug", 0.13, "dug"),
         ("Volume (m3); samples", 0.07, "volume"),
         ("Cost (USD)", 0.06, "cost"),
-        ("Settles: rank; narrows the interpretations by", 0.06, "information"),
+        ("Settles: rank; narrows the interpretations by", 0.09, "information"),
         ("Expected target m; P10/P50/P90", 0.09, "target"),
         ("Share crossing target", 0.06, "crossing"),
     ]

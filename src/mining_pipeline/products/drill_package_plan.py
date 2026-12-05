@@ -300,7 +300,8 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         draw_polygons(ax, area, color="darkgreen", lw=1.5, ls="--", zorder=3)
     soil_layer(ax, D, view, detail, labels)
     draw_licence(ax, S)
-    line_names = ip_line_layer(ax, S, view, detail)
+    stations: list = []
+    line_names = ip_line_layer(ax, S, view, detail, stations)
     dug_trench_layer(ax, S, view, detail, labels)
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
@@ -413,16 +414,20 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         option_label(ax, text, at, angle)
     # The scale bar and north arrow are drawn first, so the names keep clear of them.
     map_furniture(ax, bounds)
-    place_labels(ax, named + labels + line_names)
+    place_labels(ax, named + labels + line_names + stations)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
 
 
-def ip_line_layer(ax, S, view, detail: bool) -> list:
+def ip_line_layer(ax, S, view, detail: bool, stations: list) -> list:
     """Every IP line over its electrode spread, ticked at its stations. Returns each line's
     name at its start as a label for ``place_labels``, for the caller to place after its own
     labels: lines a survey ran side by side start close together, so their names must be set
-    apart, and a hole's or trench's name keeps the first place by its point."""
+    apart, and a hole's or trench's name keeps the first place by its point. Each labelled
+    station's number is added to ``stations`` as a label by the end of its tick, tried first
+    on the tick's side, for the caller to place after the lines' names: written at a fixed
+    distance from the tick, a number lay on whatever crossed it there, a trench or a body's
+    outline (BT-1's trench plans, the documents re-audit of 5 December 2026)."""
 
     step, label_step = (50, 100) if detail else (100, 500)
     names = []
@@ -449,17 +454,13 @@ def ip_line_layer(ax, S, view, detail: bool) -> list:
                 **UNDER_NAMES,
             )
             if station % label_step == 0:
-                ax.text(
-                    ce - dn / norm * 22,
-                    cn + de / norm * 22,
-                    f"{station:.0f}",
-                    color="purple",
-                    fontsize=5.8,
-                    ha="center",
-                    va="bottom",
-                    path_effects=HALO,
-                    zorder=6,
-                )
+                stations.append(
+                    sheet_labels.Label(
+                        float(ce - dn / norm * tick), float(cn + de / norm * tick),
+                        f"{station:.0f}", {"color": "purple", "fontsize": 5.8, "zorder": 6},
+                        mark_pt=0.0, toward=(float(-dn / norm), float(de / norm)),
+                    )
+                )  # fmt: skip
         start = L.line.xy(L.electrode_from)
         if view.contains(Point(float(start[0]), float(start[1]))):
             style = {"color": "purple", "fontsize": 7.5, "fontweight": "bold", "zorder": 6}

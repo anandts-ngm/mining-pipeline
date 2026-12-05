@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -63,8 +63,9 @@ PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
 #: The order the plan's names are placed in (``sheet_labels.Label.rank``): the trench's start,
-#: its chainage, the stations, holes and trenches named, the IP lines, the geological units.
-START, CHAINAGE, NAMED, IP_LINES, UNITS = range(5)
+#: its chainage, the stations, holes and trenches named, the IP lines, their stations' numbers,
+#: the geological units.
+START, CHAINAGE, NAMED, IP_LINES, IP_STATIONS, UNITS = range(6)
 
 
 @dataclass
@@ -344,7 +345,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
                     continue
                 xs, ys = piece.exterior.xy
                 ax.fill(xs, ys, color=colour, alpha=0.22, lw=0, zorder=1.5)
-                ax.plot(xs, ys, color=colour, lw=0.6, zorder=1.6)
+                ax.plot(xs, ys, color=colour, lw=0.6, zorder=1.6, gid=sheet_labels.WRITTEN_OVER)
                 if piece.area > 0.01 * view.area:
                     point = piece.representative_point()
                     units.append(
@@ -370,7 +371,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         columns = context.grounds.columns.get(body["ground_id"])
         for square in context.grounds.squares(columns if columns is not None else []):
             xs, ys = square.exterior.xy
-            ax.plot(xs, ys, color=colour, lw=0.5, ls="--", zorder=3.2)
+            ax.plot(
+                xs, ys, color=colour, lw=0.5, ls="--", zorder=3.2, gid=sheet_labels.WRITTEN_OVER
+            )
         handles.append(
             plt.Rectangle((0, 0), 1, 1, fc=colour, alpha=0.4, ec="black",
                           label=f"deposit-hypothesis body {body['id']}: "
@@ -382,7 +385,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         squares = context.grounds.squares(columns if columns is not None else [])
         for square in squares:
             xs, ys = square.exterior.xy
-            ax.plot(xs, ys, color="magenta", lw=0.7, ls="--", zorder=3.2)
+            ax.plot(
+                xs, ys, color="magenta", lw=0.7, ls="--", zorder=3.2, gid=sheet_labels.WRITTEN_OVER
+            )
         if squares:
             handles.append(
                 plt.Line2D([], [], color="magenta", lw=0.7, ls="--",
@@ -404,7 +409,8 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             if (shown["type"].astype(str) == kind).any()
         ]  # fmt: skip
     soil_layer(ax, D, view, True, labels)
-    line_names = ip_line_layer(ax, S, view, True)
+    stations: list[sheet_labels.Label] = []
+    line_names = ip_line_layer(ax, S, view, True, stations)
     dug_trench_layer(ax, S, view, True, labels)
     drilled_hole_layer(ax, S, view, labels)
     for other in S.trench_designs:
@@ -427,11 +433,15 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         for rank, group in ((NAMED, labels), (IP_LINES, line_names))
         for x, y, text, style in group
     ]
+    # The names keep off the trench, the body's outline, the soil stations and every other line
+    # but the background (the geological contacts, the grid cells, the IP lines and their ticks,
+    # ``sheet_labels.WRITTEN_OVER``): BT-1's plan wrote a unit's code under its trench and an IP
+    # station's number on its body's outline (the documents re-audit of 5 December 2026).
     sheet_labels.place(
         ax,
         [sheet_labels.Label(*begin, {"fontsize": 7.4, "fontweight": "bold"}, rank=START),
-         *chainage, *named, *units],
-        size=6.0, zorder=18,
+         *chainage, *named, *(replace(label, rank=IP_STATIONS) for label in stations), *units],
+        size=6.0, zorder=18, avoid_drawn=True,
     )  # fmt: skip
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
