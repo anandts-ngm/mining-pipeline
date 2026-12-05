@@ -19,8 +19,13 @@ import numpy as np
 
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import fmt_q, quantiles
-from mining_pipeline.core.drilling.package_tiers import NO_TARGET_ALONG, meets_no_target
+from mining_pipeline.core.drilling.package_tiers import (
+    NO_TARGET_ALONG,
+    expected_target,
+    meets_no_target,
+)
 from mining_pipeline.products import package_frame as frame
+from mining_pipeline.products.drill_package_section_marks import body_key, place_section_labels
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     REGION_COLOUR,
@@ -50,7 +55,8 @@ from mining_pipeline.products.ip_section_display import (
 def section_text(d: dict, width: int = 66) -> list[str]:
     """The text block beside a hole's section: its label, collar and path, its predicted target
     interval (one line where no plausible model makes a target along it) and what it should
-    cut, wrapped to the block's ``width`` in characters."""
+    cut, wrapped to the block's ``width`` in characters. Its information gain in nats is the
+    design page's, where the Methods say what it measures."""
 
     row = d["row"]
     e, n, z = d["collar"]
@@ -68,18 +74,16 @@ def section_text(d: dict, width: int = 66) -> list[str]:
         f"          {d['azimuth_magnetic']:.1f} magnetic",
         f"  dip {dip:.0f}, {d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical)",
     ]
-    information = f"information {num(row.get('information_gain_nats')):.2f} nats"
     if meets_no_target(row):
         # The interval would be all dashes and noughts, so one line says there is none.
-        out += [
-            f"  {information}",
-            "",
-            *w(f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG}"),
-        ]
+        out += ["", *w(f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG}")]
     else:
         out += [
-            f"  hit fraction {num(row.get('hit_fraction')):.2f}; expected {num(row.get('expected_target_m')):.0f} m",
-            f"  in the target; {information}",
+            *w(
+                f"hit fraction {num(row.get('hit_fraction')):.2f}; "
+                f"{expected_target(row.get('expected_target_m'), '.0f', 'in the target')}",
+                "  ",
+            ),
             "",
             "PREDICTED TARGET INTERVAL   p10 / p50 / p90",
             f"  entry along  {fmt_q(d['entry'], '.1f')} m",
@@ -133,6 +137,7 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
 
     S = D.scene
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
+    thick = " (thick = p50 target entry to exit)" if thick_interval(d) else ""
     handles: list[Any] = [
         plt.Line2D(
             [],
@@ -140,7 +145,7 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
             color=design_colour(d),
             lw=2.0,
             path_effects=stroke,
-            label=f"{d['name']}, this section: thick = p50 target entry to exit",
+            label=f"{d['name']}, this section{thick}",
         ),
         plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="its deviation envelope (p5-p95)"),
     ]
@@ -163,6 +168,7 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
         handles.append(
             plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}")
         )
+    handles += body_key(S, drawn)
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
     if drawn.contour:
         handles.append(
@@ -178,6 +184,14 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
     return handles
 
 
+def thick_interval(d: dict) -> bool:
+    """Whether a hole's section draws its p50 target entry to exit thick: where the run
+    predicts both."""
+
+    entry, exit_ = d["entry"][1], d["exit"][1]
+    return bool(np.isfinite(entry) and np.isfinite(exit_) and exit_ > entry)
+
+
 #: DejaVu Sans Mono advances every character 1233/2048 of an em.
 MONO_EM = 0.602
 
@@ -190,6 +204,18 @@ def hole_notes(D: PackageDrawing) -> str:
     S = D.scene
     search = S.spec["designs"]["search"]
     depth = doi_caption(D)
+    marks = (
+        "Thick part = p50 target entry to exit; black bars = p10 and p90 entry and exit; dots "
+        "every 50 m. "
+        if any(thick_interval(d) for d in S.designs)
+        else "Dots every 50 m. "
+    )
+    bodies = (
+        "Each deposit-hypothesis body a hole is aimed at or passes through is outlined where the "
+        "section cuts its cells, in its leading deposit model's colour, and named. "
+        if getattr(S, "deposit_body_cells", None)
+        else ""
+    )
     return (
         "Each hole's section is the vertical plane along its azimuth from behind its collar past "
         "its end, its three panels at one true scale with no vertical exaggeration, each as far "
@@ -197,10 +223,13 @@ def hole_notes(D: PackageDrawing) -> str:
         f"envelope (p5-p95 of {int(search.get('deviation_draws', 64))} paths: "
         f"{search.get('sd_azimuth_deg_per_100m', 2.0)} deg/100 m azimuth, "
         f"{search.get('sd_dip_deg_per_100m', 1.0)} deg/100 m dip, "
-        f"{search.get('setout_sd_m', 2.0)} m set-out). Thick part = p50 target entry to exit; "
-        f"black bars = p10 and p90 entry and exit; dots every 50 m. Magenta = target volume"
-        f"{S.at}. Panels a. and b. draw the IP within each line's electrode spread. "
-        f"{depth[0].upper()}{depth[1:]}."
+        f"{search.get('setout_sd_m', 2.0)} m set-out). {marks}"
+        + (f"Magenta = target volume{S.at}. " if S.volumes else "")
+        + bodies
+        + "Panels a. and b. draw the IP within each line's electrode spread; where the plane "
+        "passes several lines, each strip is the line the drill calculation reads there, named "
+        "over the ground, all on one colour stretch, and the depth of investigation stops at each "
+        f"seam. {depth[0].upper()}{depth[1:]}."
     )
 
 
@@ -226,29 +255,51 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     } | sec.ip_words
     frame.heading(
         fig,
-        f"{S.title}: {d['label']}{S.at} - vertical section along the hole, true scale (1:1); "
-        f"azimuth {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m",
+        f"{S.title}: {d['label']}{S.at} - vertical section along the hole, no vertical "
+        f"exaggeration; azimuth {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, "
+        f"{d['length']:.0f} m",
     )
+    missing = {"chi": "" if S.mag_paths else f"no magnetic survey covers {S.title}"}
+    if not (np.asarray(sec.fine_pick) >= 0).any():
+        why = (
+            f"no IP model reaches this section ({titles['note']})"
+            if titles["note"]
+            else "no IP model reaches this section"
+            if S.ip_lines or S.joint_models
+            else f"no IP survey covers {S.title}"
+        )
+        missing |= {"charge": why, "rho": why}
+        titles["note"] = ""
+    words = {
+        "charge": "a. Chargeability",
+        "rho": "b. Resistivity",
+        "chi": "c. Magnetic susceptibility",
+    }
+    # Where no model reaches the section at all, panel a. still draws the hole on its ground,
+    # with no colour bar, so the page shows where the hole runs.
+    bare = all(missing.get(kind) for kind in words)
     past = []
     for position, kind in zip(SECTION_PANELS, ("charge", "rho", "chi"), strict=True):
-        if kind == "chi" and not S.mag_paths:
-            # An area no magnetic survey covers has no susceptibility to draw: its slot says so
-            # rather than holding an empty panel.
-            frame.fit_text(
-                fig, f"c. Magnetic susceptibility: no magnetic survey covers {S.title}.",
-                position, size=6.4,
-            )  # fmt: skip
+        if missing.get(kind) and not (bare and kind == "charge"):
+            # A quantity no model gives here has nothing to draw: its slot says so in a line
+            # rather than holding an empty panel whose colour bar would read as data.
+            frame.fit_text(fig, f"{words[kind]}: {missing[kind]}.", position, size=6.4)
             continue
         ax = fig.add_axes(position)
         past.append(
             draw_panel(
-                ax, frame.colour_bar(ax, position), D, sec, kind,
+                ax, None if bare else frame.colour_bar(ax, position), D, sec, kind,
                 window=S.settings.section_window_m, own=d,
             )
         )  # fmt: skip
         # A title may run over its panel's colour bar, never past it.
         across = (position[2] + frame.x_room(frame.BAR_IN)) * A4L[0]
-        frame.fit_title(ax, titles[kind], across, SECTION_TITLE_LINES)
+        title = (
+            f"a. The hole on its ground: {missing['charge']}, so no chargeability is drawn"
+            if bare
+            else titles[kind]
+        )
+        frame.fit_title(ax, title, across, SECTION_TITLE_LINES)
         ax.set_xlabel(
             f"distance along azimuth {d['azimuth_grid']:.0f} from the collar (m)", fontsize=6.0
         )
@@ -264,6 +315,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         else:
             chi = [x for x in d["zone_values"] if x.startswith("susceptibility")]
             annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
+        place_section_labels(ax, sec)
     key = section_key(D, d, functools.reduce(operator.or_, past, PanelDrawn()))
     scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
     page = (

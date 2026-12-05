@@ -1,0 +1,412 @@
+"""What a drill or trench package's pages draw and say beside the models: the deposit-hypothesis
+bodies a section cuts, the strips of an IP panel drawing several sources, the plans' licence
+boundary and scale bar, and the words a reader could misread (an expected nought, a fence below
+1 ppm, a page holding a line or two alone)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pytest
+from matplotlib.colors import LogNorm, Normalize
+
+from mining_pipeline.products import drill_package_section_marks as marks
+from mining_pipeline.products import drill_package_sections as sections
+from mining_pipeline.products.drill_package_section_marks import SectionLabel
+
+
+@pytest.fixture(autouse=True)
+def _closed_figures():
+    yield
+    plt.close("all")
+
+
+def _axes():
+    return plt.figure().add_subplot()
+
+
+def _section(ground: float = 990.0):
+    xs = np.arange(0.0, 101.0, 5.0)
+    zs = np.arange(900.0, 1001.0, 5.0)
+    X, Z = np.meshgrid(xs, zs)
+    return SimpleNamespace(
+        xs=xs, zs=zs, X=X, Z=Z, e=600000.0 + xs, n=np.full(len(xs), 5400000.0),
+        ground=np.full(len(xs), ground), air=ground < Z, labels=[],
+    )  # fmt: skip
+
+
+def _cells(eastings, elevations, cell: float = 10.0) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {"easting": e, "northing": 5400000.0, "elevation_m": z, "cell_m": cell}
+            for e in eastings
+            for z in elevations
+        ]
+    )
+
+
+def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground():
+    """A section cuts a deposit-hypothesis body where its points lie in the body's cubic cells:
+    the outline is drawn there, never above the ground, and the body's name joins the section's
+    labels in bold at the middle of its top, able to point at any column of that top. A body the
+    section misses is neither drawn nor keyed."""
+
+    sec = _section()
+    scene = SimpleNamespace(
+        deposit_body_cells={
+            "T1": _cells([600040.0, 600050.0, 600060.0], [950.0, 960.0, 970.0]),
+            # A cell standing half above the ground, which is at 990 m.
+            "T2": _cells([600090.0], [990.0]),
+            "T3": _cells([601000.0], [950.0]),
+        },
+        deposit_bodies={"T1": {"body": "IP3D-05", "leading_label": "Porphyry Cu-Au"}},
+    )
+    D = SimpleNamespace(scene=scene)
+    cuts = marks.body_cuts(D, sec)  # ty: ignore[invalid-argument-type]
+    assert set(cuts) == {"T1", "T2"}
+    rows, columns = np.nonzero(cuts["T1"])
+    # The cubes span 600035-600065 m east and 945-975 m in elevation, faces included.
+    assert sorted(set(sec.xs[columns])) == [35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0]
+    assert sorted(set(sec.zs[rows])) == [945.0, 950.0, 955.0, 960.0, 965.0, 970.0, 975.0]
+    assert not (cuts["T2"] & sec.air).any()
+    assert sec.zs[np.nonzero(cuts["T2"])[0]].max() == 990.0
+    drawn = marks.draw_bodies(_axes(), D, sec)  # ty: ignore[invalid-argument-type]
+    assert drawn == frozenset({"T1", "T2"})
+    first = next(label for label in sec.labels if label.text == "IP3D-05")
+    assert (first.x, first.z, first.bold) == (50.0, 975.0, True)
+    assert first.reach == (35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0)
+    # A body the dimension table does not name keeps its key as its name.
+    assert {label.text for label in sec.labels} == {"IP3D-05", "T2"}
+    key = marks.body_key(scene, sections.PanelDrawn(bodies=frozenset({"T1"})))  # ty: ignore[invalid-argument-type]
+    assert [handle.get_label() for handle in key] == [
+        "deposit-hypothesis body IP3D-05 (Porphyry Cu-Au), where the section cuts its cells"
+    ]
+    assert marks.body_key(scene, sections.PanelDrawn()) == []  # ty: ignore[invalid-argument-type]
+
+
+def test_a_body_s_name_points_at_the_column_of_its_top_clear_of_the_collars():
+    """On a long section a body's leader goes down to the column of its top furthest from the
+    holes' collars, up to a name's width away, nearest the top's middle; holes keep theirs."""
+
+    hole = SectionLabel(50.0, 1000.0, "AJDH-DB01 (0-20 m off)", "black", 5.8)
+    body = SectionLabel(
+        55.0, 975.0, "IP3D-05", "black", 5.8, bold=True,
+        reach=(40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0),
+    )  # fmt: skip
+    kept, moved = marks.clear_of_collars([hole, body], lambda _: 12.0)
+    assert kept == hole
+    # 65 m and 70 m are at least 12 m from the collar at 50 m; 65 m is nearer the middle.
+    assert moved.x == 65.0
+    assert marks.clear_of_collars([hole, body], lambda _: 100.0)[1].x == 70.0
+    assert marks.clear_of_collars([body], lambda _: 12.0) == [body]
+
+
+def test_a_long_section_sets_a_body_s_name_in_bold_with_its_leader_clear_of_the_hole_s():
+    from mining_pipeline.products import package_frame as frame
+
+    fig = plt.figure(figsize=frame.PAGE)
+    ax = fig.add_axes((0.1, 0.1, 0.6, 0.4))
+    across = 0.6 * frame.PAGE[0]
+    ax.set_xlim(0.0, 400.0)
+    ax.set_ylim(1100.0 - 0.4 * frame.PAGE[1] * 400.0 / across, 1100.0)
+    sec = SimpleNamespace(
+        ground=np.full(10, 1000.0),
+        labels=[
+            SectionLabel(200.0, 1000.0, "AJDH-DB01 (0-20 m off)", "black", 5.8),
+            SectionLabel(
+                200.0, 960.0, "IP3D-05", "black", 5.8, bold=True,
+                reach=tuple(float(x) for x in np.arange(150.0, 251.0, 5.0)),
+            ),
+        ],
+    )  # fmt: skip
+    marks.place_long_labels(ax, sec)  # ty: ignore[invalid-argument-type]
+    texts = {text.get_text(): text for text in ax.texts}
+    assert texts["IP3D-05"].get_fontweight() == "bold"
+    assert texts["AJDH-DB01 (0-20 m off)"].get_fontweight() == "normal"
+    # The hole's leader rises from its collar; the body's from a column of its top clear of it.
+    leaders = {float(np.asarray(line.get_xdata())[0]) for line in ax.lines}
+    assert len(leaders) == 2 and 200.0 in leaders
+    fig.canvas.draw()
+    body, hole = (texts[name].get_window_extent() for name in texts)
+    assert not body.overlaps(hole)
+
+
+def test_a_hole_section_places_its_names_within_the_panel_clear_of_what_it_writes():
+    """The names a hole's section gathers stand inside the panel, so none runs over the depth or
+    elevation numbers beside it, and clear of what the panel already writes."""
+
+    fig = plt.figure(figsize=(6.0, 4.0))
+    ax = fig.add_axes((0.15, 0.15, 0.7, 0.7))
+    ax.set_xlim(0.0, 300.0)
+    ax.set_ylim(700.0, 1000.0)
+    written = ax.text(285.0, 905.0, "depth 120 m", fontsize=6.0)
+    sec = SimpleNamespace(
+        labels=[
+            SectionLabel(295.0, 900.0, "AJDH-EX02 (26 m off)", "black", 5.8),
+            SectionLabel(5.0, 705.0, "IP3D-05", "black", 5.8, bold=True),
+        ]
+    )
+    marks.place_section_labels(ax, sec)  # ty: ignore[invalid-argument-type]
+    assert sec.labels == []
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+    inside = ax.get_window_extent(renderer)
+    placed = [text for text in ax.texts if text is not written]
+    assert sorted(text.get_text() for text in placed) == ["AJDH-EX02 (26 m off)", "IP3D-05"]
+    for text in placed:
+        box = text.get_window_extent(renderer)
+        assert inside.x0 <= box.x0 and box.x1 <= inside.x1
+        assert inside.y0 <= box.y0 and box.y1 <= inside.y1
+        assert not box.overlaps(written.get_window_extent(renderer))
+
+
+def _two_source_panel(monkeypatch):
+    drawn: list[tuple[np.ndarray, object]] = []
+    monkeypatch.setattr(
+        sections, "draw_field",
+        lambda ax, sec, values, norm, **kw: drawn.append((values, norm)),
+    )  # fmt: skip
+    for name, none in (
+        ("draw_regions", False),
+        ("draw_historical", set()),
+        ("draw_trenches", False),
+    ):
+        monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
+    lines = [
+        SimpleNamespace(
+            line_id=line_id, chargeable=100.0,
+            display={
+                "charge_norm": Normalize(*charge), "rho_norm": LogNorm(10.0, 100.0),
+                "stretch": (np.linspace(*charge, 50), np.linspace(10.0, 100.0, 50)),
+            },
+        )
+        for line_id, charge in (("L1", (2.0, 10.0)), ("L2", (20.0, 40.0)))
+    ]  # fmt: skip
+    rng = np.random.default_rng(3)
+    columns = 32
+    sec = SimpleNamespace(
+        fine={
+            "chargeability_mv_v": np.zeros((12, columns)),
+            "chargeability_mv_v_display": rng.uniform(2.0, 40.0, size=(12, columns)),
+            "alpha:doi_ip_index": np.ones((12, columns)),
+            "line:doi_ip_index": np.full(columns, 6.0),
+        },
+        fine_pick=np.r_[np.zeros(columns // 2, int), np.ones(columns // 2, int)],
+        ip_sources=lines,
+        fxs=np.arange(float(columns)) * 2.5,
+        fzs=np.arange(12.0) * 2.5,
+        fine_extent=(0.0, columns * 2.5, 0.0, 30.0),
+        limits=(0.0, columns * 2.5, 0.0, 30.0),
+        xs=np.arange(float(columns)) * 2.5,
+        ground=np.full(columns, 30.0),
+        fground=np.full(columns, 30.0),
+        labels=[],
+    )
+    D = SimpleNamespace(scene=SimpleNamespace(designs=[]))
+    return D, sec, drawn
+
+
+def test_an_ip_panel_of_two_lines_draws_one_stretch_names_its_strips_and_breaks_its_doi(
+    monkeypatch,
+):
+    """Where a hole's plane passes two IP lines, the panel draws each line's columns, the line
+    the drill calculation reads there, on one colour stretch over both lines' stretch cells, so
+    one colour is one value across the panel; it names each strip over the ground, and draws each
+    line's depth of investigation over its own strip alone."""
+
+    from mining_pipeline.products.ip_section_display import DOI_LINE
+
+    D, sec, drawn = _two_source_panel(monkeypatch)
+    fig = plt.figure()
+    ax, cax = fig.add_axes((0.1, 0.1, 0.6, 0.8)), fig.add_axes((0.75, 0.1, 0.03, 0.8))
+    sections.draw_panel(ax, cax, D, sec, "charge")
+    (first, one), (second, other) = drawn
+    assert one is other
+    expected = sections.ip_norms(
+        np.r_[np.linspace(2.0, 10.0, 50), np.linspace(20.0, 40.0, 50)],
+        np.r_[np.linspace(10.0, 100.0, 50), np.linspace(10.0, 100.0, 50)],
+    )[0]
+    assert (one.vmin, one.vmax) == pytest.approx((expected.vmin, expected.vmax))
+    assert np.isnan(first[:, 16:]).all() and np.isnan(second[:, :16]).all()
+    assert "one stretch over the 2 models drawn" in cax.get_ylabel()
+    names = {text.get_text(): text for text in ax.texts}
+    assert names["L1"].get_position()[0] == pytest.approx(sec.fxs[:16].mean())
+    assert names["L2"].get_position()[0] == pytest.approx(sec.fxs[16:].mean())
+    assert names["L1"].get_color() == "purple"
+    doi = [line for line in ax.lines if line.get_linewidth() == DOI_LINE["lw"]]
+    assert [np.asarray(line.get_xdata()).tolist() for line in doi] == [
+        sec.fxs[:16].tolist(),
+        sec.fxs[16:].tolist(),
+    ]
+
+
+def test_an_ip_panel_of_one_line_keeps_the_line_s_own_stretch_and_names_no_strip(monkeypatch):
+    D, sec, drawn = _two_source_panel(monkeypatch)
+    sec.fine_pick = np.zeros(len(sec.fxs), int)
+    ax = _axes()
+    sections.draw_panel(ax, None, D, sec, "charge")
+    ((_, norm),) = drawn
+    assert norm is sec.ip_sources[0].display["charge_norm"]
+    assert len(ax.texts) == 0
+
+
+def test_strip_names_too_close_to_stand_side_by_side_stand_one_above_the_other():
+    sec = SimpleNamespace(
+        ip_sources=[
+            SimpleNamespace(line_id="L1", strip_name="joint 3-D fit of the Altan Jim lines"),
+            SimpleNamespace(line_id="L2", strip_name="joint 3-D fit of the Nogoon Tolgoi lines"),
+        ],
+        fxs=np.arange(12.0) * 2.5,
+        fground=np.full(12, 30.0),
+    )
+    # At 100 m across the panel each name is some 30 m wide, and the strips' middles 15 m apart.
+    ax = _axes()
+    ax.set_xlim(0.0, 100.0)
+    marks.name_strips(ax, sec, np.r_[np.zeros(6, int), np.ones(6, int)])  # ty: ignore[invalid-argument-type]
+    low, high = sorted(ax.texts, key=lambda text: text.get_position()[1])
+    assert 30.0 < low.get_position()[1] < high.get_position()[1]
+    assert low.get_text() == "joint 3-D fit of the Altan Jim lines"
+    # Where they stand apart, both stand on the one line over the ground.
+    ax = _axes()
+    ax.set_xlim(0.0, 30.0)
+    marks.name_strips(ax, sec, np.r_[np.zeros(6, int), np.ones(6, int)])  # ty: ignore[invalid-argument-type]
+    assert len({text.get_position()[1] for text in ax.texts}) == 1
+    # A sliver of a strip at a seam is left unnamed.
+    ax = _axes()
+    ax.set_xlim(0.0, 30.0)
+    marks.name_strips(ax, sec, np.r_[np.zeros(9, int), np.ones(3, int)])  # ty: ignore[invalid-argument-type]
+    assert [text.get_text() for text in ax.texts] == ["joint 3-D fit of the Altan Jim lines"]
+
+
+def test_a_hole_section_keys_its_thick_part_only_where_it_draws_one():
+    from mining_pipeline.products.drill_package_hole_section import section_key
+
+    drawing = SimpleNamespace(scene=SimpleNamespace(designs=[], holes=[], spec={}, at=""))
+
+    def label(entry: float, exit_: float) -> str:
+        d = {"name": "AJDH-01", "programme": True, "index": 0, "entry": (0, entry, 0),
+             "exit": (0, exit_, 0)}  # fmt: skip
+        return section_key(drawing, d, sections.PanelDrawn())[0].get_label()  # ty: ignore[invalid-argument-type]
+
+    assert label(80.0, 130.0) == "AJDH-01, this section (thick = p50 target entry to exit)"
+    assert label(np.nan, np.nan) == "AJDH-01, this section"
+
+
+def test_an_expected_nought_of_target_says_no_target_is_expected():
+    from mining_pipeline.core.drilling.package_tiers import expected_target
+
+    assert expected_target(12.46) == "expected 12.5 m of target"
+    assert expected_target(12.46, ".0f", "in the target") == "expected 12 m in the target"
+    assert expected_target(0.04) == "no target expected"
+    assert expected_target(0.4, ".0f") == "no target expected"
+    assert expected_target(None) == "expected target not recorded"
+
+
+def test_why_no_hole_says_a_trench_expected_to_cross_no_target_expects_none():
+    from mining_pipeline.core.drilling.no_hole import _reasons
+
+    def reason(expected: float) -> str:
+        region = {
+            "region_id": "TV01", "cells": 12, "persistence_max": 0.6, "status": "trench_target",
+            "deep_cells": 2, "trench": "TR-01", "trench_status": "trenched",
+        }  # fmt: skip
+        record = {
+            "minimum_cells": 8, "minimum_target_depth_m": 30.0, "persistence_threshold": 0.5,
+            "regions": [region], "undecided": [],
+        }  # fmt: skip
+        trench = {"length_m": 120.0, "azimuth_deg": 45.0, "expected_target_m": expected}
+        (text,) = _reasons(record, {"TR-01": trench})
+        return text
+
+    assert reason(0.0).endswith(
+        "trench TR-01 crosses it (120 m at azimuth 45, no target expected)."
+    )
+    assert reason(12.5).endswith("(120 m at azimuth 45, expected 12.5 m of target).")
+
+
+def test_soil_values_and_fences_are_written_to_three_significant_figures():
+    from mining_pipeline.products.drill_package_plan import ppm_text
+
+    assert [ppm_text(v) for v in (0.639, 0.6391, 12.54, 99.95, 1234.4, 0.0)] == [
+        "0.639", "0.639", "12.5", "100", "1,234", "0",
+    ]  # fmt: skip
+    assert ppm_text(float("nan")) == "-"
+
+
+def test_the_plans_draw_and_key_the_licence_as_every_map_sheet_does_and_keep_the_credit_clear():
+    """The licence boundary is red and dashed as on every map sheet (``map_sheets``), never the
+    black of a mapped fault, and keyed; the scale bar stands in the lower right, clear of the
+    background's credit in the lower left."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_package_plan import (
+        draw_licence,
+        licence_handles,
+        map_furniture,
+    )
+
+    outline = gpd.GeoDataFrame(geometry=[box(0.0, 0.0, 1000.0, 800.0)])  # ty: ignore[no-matching-overload]
+    scene = SimpleNamespace(licence=outline)
+    (handle,) = licence_handles(scene)
+    assert handle.get_label() == "licence boundary"
+    assert handle.get_color() == map_sheets.BOUNDARY_COLOUR
+    assert handle.get_linestyle() != "-"
+    ax = _axes()
+    draw_licence(ax, scene)
+    assert [line.get_color() for line in ax.lines] == [map_sheets.BOUNDARY_COLOUR]
+    assert licence_handles(SimpleNamespace(licence=None)) == []
+    ax = _axes()
+    map_furniture(ax, (0.0, 1000.0, 0.0, 800.0))
+    (bar,) = [line for line in ax.lines if line.get_linewidth() == 3]
+    assert min(bar.get_xdata()) > 500.0 and max(bar.get_ydata()) < 100.0
+
+
+def test_a_last_text_page_of_a_line_or_two_is_set_on_the_page_before():
+    from mining_pipeline.products.package_pages import text_pages
+
+    # Eight lines past a page of 58 are under 15 % of a page: they join the first page, in a
+    # font smaller in proportion.
+    lines = [f"line {k}" for k in range(66)]
+    (page,) = text_pages("Summary", lines, per_page=58)
+    (written,) = [text for text in page.texts if "line 0" in text.get_text()]
+    assert written.get_text().count("\n") == 65
+    assert written.get_fontsize() == pytest.approx(7.0 * 58 / 66)
+    # Twenty-eight are a page of their own.
+    assert len(text_pages("Summary", [*lines, *[f"more {k}" for k in range(20)]], 58)) == 2
+
+
+def test_the_sections_notes_say_how_the_joint_models_are_drawn_once():
+    """A joint 3-D model drawn under five lines' long sections is described once, two models
+    drawn alike in one sentence, and each way a panel shows the chargeable threshold once with
+    the lines whose panels show it so."""
+
+    from mining_pipeline.products.drill_package_long import joint_notes
+
+    drawn = "drawn on the vertical plane through each line's stations"
+    contoured = "dashed: the 3-D fit's chargeable threshold, 10.0"
+    above = "the 3-D fit's chargeable threshold 10.0, above every value drawn"
+
+    def joint(title: str, line: str, threshold: str):
+        source = SimpleNamespace(note=drawn, title=title, threshold=threshold)
+        return SimpleNamespace(joint=source, line=SimpleNamespace(line_id=line), label=line)
+
+    joints = [
+        joint("joint 3-D AJ-north", f"L{k}", contoured if k < 4 else above) for k in range(1, 6)
+    ]
+    assert joint_notes(joints) == (
+        f"The joint 3-D AJ-north is {drawn}. Along L1, L2, L3: {contoured}. Along L4, L5: {above}."
+    )
+    joints.append(joint("joint 3-D AJ-south", "L6", ""))
+    assert joint_notes(joints).startswith(
+        f"The joint 3-D AJ-north and joint 3-D AJ-south are each {drawn}. Along L1, L2, L3: "
+    )
