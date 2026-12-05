@@ -65,9 +65,10 @@ def _polygon(path, bounds, *, crs=True):
     return path
 
 
-def _cells(line_id: str, northing: float) -> pd.DataFrame:
-    """A section 0-500 m long, 25 m cells to 200 m deep, flat ground. The IP index admits the top
-    three layers (to 75 m) and the DC index the top layer (to 25 m) at 0.4."""
+def _cells(line_id: str, northing: float, *, north: bool = False) -> pd.DataFrame:
+    """A section 0-500 m long, 25 m cells to 200 m deep, flat ground, running east from (E0,
+    ``northing``), or north where ``north``. The IP index admits the top three layers (to 75 m)
+    and the DC index the top layer (to 25 m) at 0.4."""
 
     along = np.arange(-87.5, 600.0, 25.0)
     depth = np.arange(12.5, 200.0, 25.0)
@@ -98,8 +99,8 @@ def _cells(line_id: str, northing: float) -> pd.DataFrame:
             "sensitivity_doi_ip_index": ip_index,
             "sensitivity_doi_dc_index": dc_index,
             "in_core": True,
-            "easting": E0 + a,
-            "northing": northing,
+            "easting": E0 if north else E0 + a,
+            "northing": northing + a if north else northing,
         }
     )
 
@@ -134,20 +135,26 @@ def _readings(line_id: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EPSG:{EPSG}"):
-    """A finished ip.process run of one line: its verified 2.5-D collection and its records."""
+def _ip_run(
+    root, line_id: str, *, northing: float = N0, station_crs: str = f"EPSG:{EPSG}",
+    north: bool = False,
+):  # fmt: skip
+    """A finished ip.process run of one line, running east from (E0, ``northing``) or north
+    where ``north``: its verified 2.5-D collection and its records."""
 
     run = root / "runs" / f"ip-{line_id.lower()}" / "phases" / "11" / "scientific"
     scope = run / "inversion" / "IP_2D"
     scope.mkdir(parents=True)
     stem = f"{PREFIX}_Phase11_IP_Inversion_{line_id.replace('-', '_')}"
     stations = np.arange(0.0, 501.0, 50.0)
-    easting, north = E0 + stations, np.full(stations.size, northing)
+    easting, northings = E0 + stations, np.full(stations.size, northing)
+    if north:
+        easting, northings = np.full(stations.size, E0), northing + stations
     if station_crs != f"EPSG:{EPSG}":
         from pyproj import Transformer
 
-        easting, north = Transformer.from_crs(EPSG, station_crs, always_xy=True).transform(
-            easting, north
+        easting, northings = Transformer.from_crs(EPSG, station_crs, always_xy=True).transform(
+            easting, northings
         )
     metadata = {
         "line_id": line_id,
@@ -193,13 +200,13 @@ def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EP
         "station_crs": station_crs,
         "stations": [
             {"station_m": s, "easting": e, "northing": n, "elevation_m": GROUND}
-            for s, e, n in zip(stations, easting, north, strict=True)
+            for s, e, n in zip(stations, easting, northings, strict=True)
         ],
         "terrain_source": "",
         "vertical_datum": "EGM2008",
     }
     (scope / f"{stem}_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
-    _cells(line_id, northing).to_parquet(scope / f"{stem}_Model_v01.parquet")
+    _cells(line_id, northing, north=north).to_parquet(scope / f"{stem}_Model_v01.parquet")
     _readings(line_id).to_parquet(scope / f"{stem}_Data_v01.parquet")
     files = {
         path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
@@ -1351,6 +1358,7 @@ def test_a_joint_3d_model_s_air_cells_leave_no_gap_under_the_line_s_ground(tmp_p
 def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_shows(
     tmp_path, monkeypatch
 ):
+    from mining_pipeline.products import map_sheets, section_frame
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
@@ -1370,7 +1378,14 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
         tuple(round(v, 2) for v in p.drawn[2:]) for p in panels if p.sheet.endswith("Plan.png")
     }
     assert len(plans) == 1
-    assert any(panel.title.endswith("on the licence") for panel in panels)
+    # A line's page draws its locator at the top right, its top on the top of the page's title.
+    width, height = panels[0].page
+    assert any(
+        p.sheet.endswith("_Sections.png") and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width, abs=0.01)
+        and height - p.drawn[1] - p.drawn[3] == pytest.approx(map_sheets.TITLE_TOP_IN, abs=0.01)
+        for p in panels
+    )  # fmt: skip
     pdfs = [*(tmp_path / "out" / "package").glob("*.pdf")]
     pdfs += [*(tmp_path / "volumes" / "package").glob("*.pdf")]
     assert len(pdfs) >= 4 and all(a4_landscape(pdf) for pdf in pdfs)
@@ -1445,6 +1460,31 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
     for name in notes:
         assert any(text.startswith("What each line's page") for text in texts[name])
         assert "..." not in texts[name]
+
+
+def test_every_part_of_a_line_page_keeps_inside_the_pages_margins(tmp_path, monkeypatch):
+    """A line's page wrote its locator's title 2 mm from the page's top edge, where most
+    printers print nothing (documents audit of 5 December 2026). Every part of it keeps inside
+    the margins its titles and footer keep, the locator's top on the top of the page's title
+    and its title left of it."""
+
+    from mining_pipeline.products import map_sheets, section_frame
+    from tests.helpers.sheets import record, record_margins
+
+    margins = record_margins(monkeypatch, "DC/IP sections |")
+    panels = record(monkeypatch)
+    execute(_spec(tmp_path), tmp_path / "out", ip_runs=[_ip_run(tmp_path, "L1")])
+    page = next(name for name in margins if name.endswith("Line_L1_Sections.png"))
+    assert margins[page] == []
+    width, height = map_sheets.SHEET_SIZE_IN
+    (locator,) = [
+        p for p in panels
+        if p.sheet == page and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width, abs=0.01)
+    ]  # fmt: skip
+    assert height - locator.drawn[1] - locator.drawn[3] == pytest.approx(
+        map_sheets.TITLE_TOP_IN, abs=0.01
+    )
 
 
 def test_a_line_page_keys_the_model_base_and_the_hatch_only_where_a_panel_draws_them():

@@ -728,24 +728,22 @@ def test_a_north_south_lines_plan_stands_beside_the_panels_at_a_readable_scale()
     """Nudengiin Khar's north-south lines drew their plan as a thumbnail in the band of the
     titles, a square the band's height at about 1:60,000, its title off the page and its scale
     bar's numbers over each other (documents audit of 5 December 2026). Such a line's plan
-    reaches down beside the panels' names and colour bars, at least as wide as its title, the
-    panels leaving it room; an east-west line keeps its plan in the band, the panels the
-    page's width."""
+    reaches down beside the panels' names and colour bars, the panels leaving it room; an
+    east-west line keeps its plan in the band, the panels the page's width."""
 
     from mining_pipeline.products import line_sheet_panels as panels
-    from mining_pipeline.products import package_frame, section_frame
+    from mining_pipeline.products import map_sheets, section_frame
 
     def corridor(line):
         return line.buffer(50.0, cap_style="flat")
 
     north = LineString([(E0, N0), (E0, N0 + 1_600.0)])
     east = LineString([(E0, N0), (E0 + 1_600.0, N0)])
-    least = panels.plan_least_in(EPSG)
-    assert least >= package_frame.text_width_in(panels.plan_title(EPSG), panels.PLAN_TITLE_SIZE)
+    least = panels.PLAN_LEAST_IN
     tall = panels.plan_size(north, corridor(north), panels.PLAN_IN, least)
     wide = panels.plan_size(east, corridor(east), panels.PLAN_IN, least)
     assert tall.beside and not wide.beside
-    assert wide.height == panels.PLAN_HIGH_IN and tall.height <= panels.PLAN_TALL_IN
+    assert wide.height == section_frame.band_height_in() and tall.height <= panels.PLAN_TALL_IN
     assert tall.width >= least
 
     def inches_per_metre(stretch, size) -> float:
@@ -754,18 +752,42 @@ def test_a_north_south_lines_plan_stands_beside_the_panels_at_a_readable_scale()
 
     # The band alone would draw the north-south line's plan at the band's height.
     west, east_, south, north_ = panels.plan_frame(north, corridor(north))
-    band = panels.PLAN_HIGH_IN / (north_ - south)
+    band = section_frame.band_height_in() / (north_ - south)
     assert inches_per_metre(north, tall) > 3.0 * band
     # The panels leave the plan its width and a gap only where it stands beside them.
     assert panels.plan_room_in(east, corridor(east), least) == 0.0
     assert panels.plan_room_in(north, corridor(north), least) == pytest.approx(
         least + panels.PLAN_GAP_IN
     )
-    # Both stand at the top right of the page, inside its margins, below the page's top.
+    # Both stand at the top right of the page, their tops on the top of the page's title.
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
     for size in (tall, wide):
         left, bottom, width, height = panels.plan_rect(size)
         assert left + width == pytest.approx(section_frame.RIGHT)
-        assert bottom > 0.0 and bottom + height < 1.0
+        assert (1.0 - bottom - height) * height_in == pytest.approx(map_sheets.TITLE_TOP_IN)
+        assert bottom > section_frame.FOOTER_IN / height_in
+
+
+def test_a_band_plan_takes_the_height_of_its_corridor_not_of_its_length():
+    """Zuun's 3.8 km lines drew their plans in the band of the titles, each over a frame with a
+    margin of 6 % of the line's length above and below its 500 m corridor: some 950 m of ground
+    in the band's height. A plan's frame keeps a margin either way of 6 % of its ground's own
+    extent that way."""
+
+    from mining_pipeline.products import line_sheet_panels as panels
+    from mining_pipeline.products import section_frame
+
+    stretch = LineString([(E0, N0), (E0 + 3_750.0, N0 + 100.0)])
+    corridor = stretch.buffer(200.0, cap_style="flat")
+    west, south, east, north = corridor.union(stretch).bounds
+    frame = panels.plan_frame(stretch, corridor)
+    assert frame[3] - frame[2] == pytest.approx((north - south) * 1.12)
+    assert frame[1] - frame[0] == pytest.approx((east - west) * 1.12)
+    size = panels.plan_size(stretch, corridor, 0.0)
+    assert not size.beside and size.height == section_frame.band_height_in()
+    scale = min(size.width / (frame[1] - frame[0]), size.height / (frame[3] - frame[2]))
+    # At 1:55,000 or larger: with the old margin a band this high drew it at about 1:80,000.
+    assert 39.37 / scale < 55_000
 
 
 def test_a_north_south_line_whose_panels_fill_their_width_keeps_its_plan_beside_them(
@@ -784,7 +806,7 @@ def test_a_north_south_line_whose_panels_fill_their_width_keeps_its_plan_beside_
 
     stretch = LineString([(E0, N0), (E0 + 500.0, N0 + 1_600.0)])
     corridor = stretch.buffer(50.0, cap_style="flat")
-    least = panels.plan_least_in(EPSG)
+    least = panels.PLAN_LEAST_IN
     need = panels.plan_room_in(stretch, corridor, least)
     assert need > 0.0
     drawn = []
@@ -808,47 +830,106 @@ def test_a_north_south_line_whose_panels_fill_their_width_keeps_its_plan_beside_
     assert drawn and all(rect == pytest.approx(tall) for rect in drawn)
 
 
-def test_a_plans_end_chainages_keep_clear_of_its_scale_bar():
-    """TD-IP-03's plan wrote its start's chainage, -250, under the scale bar in the plan's lower
-    left corner (documents audit of 5 December 2026). Each end's chainage is set beside its end,
-    clear of the scale bar."""
+def test_a_plans_title_and_scale_bar_stand_left_of_it_and_its_chainages_inside_it():
+    """TD-IP-03's plan wrote its title over it, 2 mm from the page's top edge, and its start's
+    chainage, -250, under the scale bar in its lower left corner (documents audit of 5 December
+    2026), and a plan in the band of the titles is filled by its corridor from top to bottom.
+    The plan's title and its scale bar stand left of it, the bar a round distance at the plan's
+    own scale; each end's chainage is written inside the plan."""
 
     from matplotlib import pyplot
     from matplotlib.text import Text
 
     from mining_pipeline.products import line_sheet_panels as panels
-    from mining_pipeline.products import map_sheets, sheet_labels
+    from mining_pipeline.products import map_sheets
 
-    stretch = LineString([(E0, N0), (E0 + 500.0, N0 + 1_600.0)])
-    corridor = stretch.buffer(50.0, cap_style="flat")
-    size = panels.plan_size(stretch, corridor, panels.PLAN_IN, panels.plan_least_in(EPSG))
-    rect = panels.plan_rect(size)
-    width_in, height_in = map_sheets.SHEET_SIZE_IN
-    frame = panels.plan_frame(stretch, corridor, rect[2] * width_in / (rect[3] * height_in))
-    figure = map_sheets.new_sheet()
     empty = pd.DataFrame({"easting": [], "northing": []})
-    panels.draw_plan(
-        figure, rect, frame=frame, epsg=EPSG, stretch=stretch, corridor=corridor, others=[],
-        areas=[], layers=[], area=None, samples=empty, collars=empty, bodies=[],
-        ends=[((E0, N0), "-250"), ((E0 + 500.0, N0 + 1_600.0), "1400")],
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    for stretch in (
+        LineString([(E0, N0), (E0 + 500.0, N0 + 1_600.0)]),
+        LineString([(E0, N0), (E0 + 3_750.0, N0 + 100.0)]),
+    ):
+        corridor = stretch.buffer(50.0, cap_style="flat")
+        size = panels.plan_size(stretch, corridor, panels.PLAN_IN)
+        rect = panels.plan_rect(size)
+        frame = panels.plan_frame(stretch, corridor, rect[2] * width_in / (rect[3] * height_in))
+        figure = map_sheets.new_sheet()
+        start, end = stretch.coords[0], stretch.coords[-1]
+        panels.draw_plan(
+            figure, rect, frame=frame, epsg=EPSG, stretch=stretch, corridor=corridor,
+            others=[], areas=[], layers=[], area=None, samples=empty, collars=empty, bodies=[],
+            ends=[(start, "-250"), (end, "1400")],
+        )  # fmt: skip
+        (axes,) = figure.axes
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        plan = axes.get_window_extent(renderer)
+        title, *numbers = figure.texts
+        assert title.get_text() == panels.plan_title(EPSG)
+        written = [text.get_window_extent(renderer) for text in figure.texts]
+        bar = [shape.get_window_extent(renderer) for shape in figure.artists]
+        assert len(numbers) == 2 and len(bar) == 4
+        assert all(box.x1 < plan.x0 and not box.overlaps(plan) for box in [*written, *bar])
+        # The title's top is the plan's, the scale bar under it.
+        assert written[0].y1 == pytest.approx(plan.y1, abs=1.0)
+        assert all(box.y1 <= written[0].y0 for box in [*written[1:], *bar])
+        # The bar is as long as its distance at the plan's scale.
+        metres = float(numbers[0].get_text().split()[0]) * (
+            1000.0 if numbers[0].get_text().endswith("km") else 1.0
+        )
+        length = (bar[-1].x1 - bar[0].x0) / figure.dpi
+        assert length == pytest.approx(metres * rect[2] * width_in / (frame[1] - frame[0]), 0.02)
+        chainages = [
+            Text.get_window_extent(text, renderer)
+            for text in axes.findobj(Text)
+            if text.get_text() in ("-250", "1400")
+        ]
+        assert len(chainages) == 2
+        assert all(plan.contains(box.x0, box.y0) and plan.contains(box.x1, box.y1)
+                   for box in chainages)  # fmt: skip
+        pyplot.close(figure)
+
+
+def test_every_part_of_a_line_sheet_keeps_inside_the_pages_margins(tmp_path, monkeypatch):
+    """TD-IP-03's sheet wrote its plan's title 2 mm from the page's top edge, the plan's frame
+    above the page's title, and its geology rows' names from 1.5 mm in from the page's left
+    edge, where most printers print nothing (documents audit of 5 December 2026). Every part of
+    a line sheet keeps inside the margins its titles and footer keep: of an east-west line,
+    whose plan stands in the band of the titles, and of a north-south line, whose plan stands
+    beside the panels, with a long geology map's name beside the strip."""
+
+    from mining_pipeline.engine.workflows.line_sheets import execute
+    from mining_pipeline.products import map_sheets, section_frame
+    from tests.helpers.sheets import record, record_margins
+
+    margins = record_margins(monkeypatch, "Line sheets |")
+    panels = record(monkeypatch)
+    title = "Nudengiin Khar 1:30,000 geological map of the licence, the contractor's compilation"
+    spec = _specification(
+        tmp_path, soils=None, hypotheses=None,
+        geology=[{"title": title, "path": "geology.gpkg", "unit": "code"}],
     )  # fmt: skip
-    (axes,) = figure.axes
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    furniture = [
-        child.get_window_extent(renderer)
-        for child in axes.get_children()
-        if child.get_gid() == sheet_labels.FURNITURE
-    ]
-    # The words alone: a leader line may run under the bar to an end that lies there.
-    chainages = [
-        Text.get_window_extent(text, renderer)
-        for text in axes.findobj(Text)
-        if text.get_text() in ("-250", "1400")
-    ]
-    assert furniture and len(chainages) == 2
-    assert not [(c, f) for c in chainages for f in furniture if c.overlaps(f)]
-    pyplot.close(figure)
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", north=True)]
+    execute(spec, tmp_path / "out", ip_runs=runs)
+    pages = {name: found for name, found in margins.items() if "_Line_L" in name}
+    assert len(pages) == 2
+    assert pages == {name: [] for name in pages}
+    # Each plan's top is on the top of the page's title: the band's height for the east-west
+    # line, taller beside the panels for the north-south one.
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    plans = {
+        p.sheet: p
+        for p in panels
+        if p.sheet in pages and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width_in, abs=0.01)
+    }  # fmt: skip
+    assert len(plans) == 2
+    for sheet, plan in plans.items():
+        assert height_in - plan.drawn[1] - plan.drawn[3] == pytest.approx(
+            map_sheets.TITLE_TOP_IN, abs=0.01
+        )
+        band = plan.drawn[3] == pytest.approx(section_frame.band_height_in(), abs=0.01)
+        assert band == sheet.endswith("Line_L1.png")
 
 
 def test_an_areas_document_carries_the_notes_of_its_own_lines_alone(tmp_path):

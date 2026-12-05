@@ -177,6 +177,27 @@ def wrap(text: str, width_in: float, size: float, **font) -> str:
     return "\n".join(out)
 
 
+def wrap_cut(text: str, width_in: float, size: float, lines: int, **font) -> str:
+    """``text`` wrapped to ``width_in`` inches in type of ``size`` points (:func:`wrap`) in at
+    most ``lines`` lines, its last line ending in "..." where it needs more, after its last
+    whole word that leaves room for it; a word wider than the width alone is cut to it."""
+
+    rows = wrap(text, width_in, size, **font).split("\n")
+    kept = rows[:lines]
+    for index, row in enumerate(kept):
+        more = index == len(kept) - 1 and len(rows) > lines
+        if not more and text_width_in(row, size, **font) <= width_in:
+            continue
+        words = row.split()
+        while len(words) > 1 and text_width_in(" ".join(words) + "...", size, **font) > width_in:
+            words.pop()
+        row = " ".join(words)
+        while len(row) > 1 and text_width_in(f"{row}...", size, **font) > width_in:
+            row = row[:-1].rstrip()
+        kept[index] = f"{row}..."
+    return "\n".join(kept)
+
+
 def _lines(text: str, width_in: float, size: float, font: dict[str, Any]) -> int:
     return wrap(text, width_in, size, **font).count("\n") + 1
 

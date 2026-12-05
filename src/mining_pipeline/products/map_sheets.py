@@ -27,6 +27,7 @@ __all__ = [
     "BOUNDARY_COLOUR",
     "SHEET_DPI",
     "SHEET_SIZE_IN",
+    "TITLE_TOP_IN",
     "Ground",
     "Relief",
     "cell_pixels",
@@ -67,6 +68,9 @@ __all__ = [
 #: A4 landscape at 200 dots per inch.
 SHEET_SIZE_IN = (11.69, 8.27)
 SHEET_DPI = 200
+#: The top of the project's title below the page's top edge (:func:`titles`): the page's top
+#: margin, which nothing on a sheet crosses. Most printers print nothing in the outer 4-5 mm.
+TITLE_TOP_IN = 0.372
 BOUNDARY_COLOUR = "#bf0d0d"
 #: The map panel's background where a grid has no value, as on the PDF map sheets.
 BACKGROUND = "#f7f7f7"
@@ -98,9 +102,10 @@ def titles(figure, project: str, title: str) -> None:
     portrait sheet, each within the sheet's right margin (:func:`fit_width`)."""
 
     height = figure.get_figheight()
+    top = 1 - TITLE_TOP_IN / height
     fit_width(
         figure,
-        figure.text(0.04, 1 - 0.372 / height, project, fontsize=14, fontweight="bold", va="top"),
+        figure.text(0.04, top, project, fontsize=14, fontweight="bold", va="top"),
         smallest=10.0,
     )
     fit_width(

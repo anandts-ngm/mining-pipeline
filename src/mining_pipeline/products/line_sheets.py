@@ -471,9 +471,7 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     s = d.section
     start = float(s.x[0]) - DISPLAY_STEP_M / 2
     left, bottom, across, up = c.layout.sections[0]
-    need = line_sheet_panels.plan_room_in(
-        _plan_path(d), d.sheet.corridor, line_sheet_panels.plan_least_in(c.epsg)
-    )
+    need = line_sheet_panels.plan_room_in(_plan_path(d), d.sheet.corridor)
     slot = (left, bottom, across - need / c.layout.size[0], up)
     ((rect, (_, end, low, high)),) = line_views(
         [(start, start + s.x_span, *d.window)], [slot], c.layout.size
@@ -556,7 +554,7 @@ def _plan(c: _Context, d: _Drawing, figure) -> None:
     sheet, s = d.sheet, d.section
     path = _plan_path(d)
     width_in, height_in = map_sheets.SHEET_SIZE_IN
-    least = line_sheet_panels.plan_least_in(c.epsg)
+    least = line_sheet_panels.PLAN_LEAST_IN
     # At least the room _placed kept for the plan: measured back from the panels' width as a
     # share of the page it comes out a hair short of it, which put the plan of every line whose
     # panels fill their width in the band of the titles again.

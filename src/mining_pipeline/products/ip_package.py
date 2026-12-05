@@ -1115,11 +1115,12 @@ def _map(figure, c: _Context, rect, frame):
 
 def _locator(figure, c: _Context, line_id: str) -> None:
     """Where the line lies: the licence with its detail areas and every line, this one black, at
-    the top right of the page in the band of its titles (``section_frame.band_rect``)."""
+    the top right of the page in the band of its titles (``section_frame.band_rect``), its title
+    left of it."""
 
     west, east, south, north = c.frame
     aspect = (east - west) / max(north - south, 1e-9)
-    rect = section_frame.band_rect(min(section_frame.BAND_IN * aspect, 3.0))
+    rect = section_frame.band_rect(min(section_frame.band_height_in() * aspect, 3.0))
     frame = sheet_package.to_panel(c.frame, rect)
     axes = figure.add_axes(rect)
     axes.set_xlim(frame[0], frame[1])
@@ -1139,7 +1140,7 @@ def _locator(figure, c: _Context, line_id: str) -> None:
             _draw_line(axes, line, FAINT_LINE, width=0.5)
     line = next(item for item in c.lines if item.line_id == line_id)
     _draw_line(axes, line, "black", width=1.6)
-    axes.set_title(f"{line_id} on the licence", fontsize=6.0, loc="left", pad=2)
+    section_frame.band_title(figure, rect, f"{line_id} on the licence", 6.0)
 
 
 def _draw_line(axes, line, colour: str, *, width: float) -> None:

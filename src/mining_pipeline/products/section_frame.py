@@ -9,8 +9,9 @@ what is its own in a key row under its station axis (:func:`key`); its true scal
 system and elevation datum stand in that axis's label (:func:`axis_words`); and where the page
 draws where its line lies, that plan stands at the top right, in the band of the page's titles,
 which the titles leave free, or, where the line's ground needs more height than the band has,
-reaching down from it beside the panels' names and colour bars (:func:`band_rect`). The page keeps the titles and footer every
-map-sheet package draws (``map_sheets.titles``, ``map_sheets.footer``).
+reaching down from it beside the panels' names and colour bars (:func:`band_rect`), its title
+left of it (:func:`band_title`). The page keeps the titles and footer every map-sheet package
+draws (``map_sheets.titles``, ``map_sheets.footer``), and nothing on it crosses their margins.
 """
 
 from __future__ import annotations
@@ -29,7 +30,9 @@ __all__ = [
     "RIGHT",
     "TOP_IN",
     "axis_words",
+    "band_height_in",
     "band_rect",
+    "band_title",
     "bar_words",
     "datum_words",
     "key",
@@ -49,8 +52,11 @@ TOP_IN = 1.0
 #: The foot of the page kept for its footer, which ``map_sheets.footer`` sets 0.2 in up in 7 pt
 #: type, its top about 0.31 in up.
 FOOTER_IN = 0.34
-#: The plan in the titles' band: its height, and its top below the page's top.
-BAND_IN, BAND_TOP_IN = 0.74, 0.14
+#: The foot of the titles' band below the page's top, clear of the first panel, its title and
+#: the bearings of its ends: a plan in the band reaches from the page's top margin to here.
+BAND_FOOT_IN = 0.84
+#: The room between a plan in the band and its title (and scale bar) left of it.
+CAPTION_GAP_IN = 0.06
 #: The room right of a panel for its colour bar, the bar's ticks and its label beside them.
 BAR_IN = package_frame.BAR_IN
 #: The type of a key row and of a panel's title.
@@ -58,14 +64,33 @@ KEY_SIZE = 6.0
 TITLE_SIZE = 7.0
 
 
-def band_rect(width_in: float, height_in: float = BAND_IN) -> tuple[float, float, float, float]:
-    """A plan of ``width_in`` by ``height_in`` inches at the top right of the page, its top in
-    the band of its titles, as (left, bottom, width, height) fractions of the page; one taller
-    than the band reaches down beside the panels, which then leave it room."""
+def band_height_in() -> float:
+    """The height of a plan in the titles' band: from the page's top margin
+    (``map_sheets.TITLE_TOP_IN``) to the band's foot."""
 
-    across, high = width_in / SIZE[0], height_in / SIZE[1]
-    top = 1.0 - BAND_TOP_IN / SIZE[1]
+    return BAND_FOOT_IN - map_sheets.TITLE_TOP_IN
+
+
+def band_rect(width_in: float, height_in: float | None = None) -> tuple[float, float, float, float]:
+    """A plan of ``width_in`` by ``height_in`` inches (the band's height unless given) at the
+    top right of the page, as (left, bottom, width, height) fractions of the page: its top on
+    the top of the page's title, so nothing of it crosses the page's top margin; one taller than
+    the band reaches down beside the panels, which then leave it room. Its title stands left of
+    it (:func:`band_title`): over it, it stood 2 mm from the page's top edge, where most
+    printers print nothing (the documents audit of 5 December 2026)."""
+
+    high_in = band_height_in() if height_in is None else height_in
+    across, high = width_in / SIZE[0], high_in / SIZE[1]
+    top = 1.0 - map_sheets.TITLE_TOP_IN / SIZE[1]
     return (RIGHT - across, top - high, across, high)
+
+
+def band_title(figure, rect, text: str, size: float):
+    """The title of the plan at ``rect`` (:func:`band_rect`) left of the plan, its top on the
+    plan's top, in the row of the project's title; returns it."""
+
+    x = rect[0] - CAPTION_GAP_IN / SIZE[0]
+    return figure.text(x, rect[1] + rect[3], text, fontsize=size, ha="right", va="top")
 
 
 def axis_words(along: str, denominator: float, epsg: int, datum: str) -> str:

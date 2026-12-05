@@ -154,3 +154,66 @@ def record_parts(monkeypatch) -> dict[str, list[Part]]:
 
     monkeypatch.setattr(sheet_package, "save_sheet", saving)
     return sheets
+
+
+def beyond_margins(figure, footer: str, tolerance_in: float = 0.01) -> list[tuple[str, tuple]]:
+    """The parts of a drawn landscape sheet ``figure`` that cross the margins its titles and
+    footer keep, each with its box (x0, y0, x1, y1) in inches: left of the titles' left edge
+    (``section_frame.LEFT``) or right of the right margin (``section_frame.RIGHT``), above the
+    top of the project's title (``map_sheets.TITLE_TOP_IN``) or, but for the footer (the text
+    starting ``footer``), in the foot kept for it (``section_frame.FOOTER_IN``). A part is a
+    text, a key or a shape written on the page, or an axes with all it writes round itself and
+    draws inside its clip."""
+
+    from mining_pipeline.products import map_sheets, section_frame
+
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    width, height = figure.get_size_inches()
+    found = [
+        (f"text {text.get_text()[:40]!r}", text, text.get_text().startswith(footer))
+        for text in figure.texts
+        if text.get_text()
+    ]
+    found += [(f"key {k}", legend, False) for k, legend in enumerate(figure.legends)]
+    found += [
+        (f"axes {axes.get_title(loc='left')[:40]!r}", axes, False)
+        for axes in figure.axes
+        if axes.get_visible()
+    ]
+    shapes = (*figure.artists, *figure.patches, *figure.lines)
+    found += [(f"shape {type(shape).__name__}", shape, False) for shape in shapes]
+    left, right = section_frame.LEFT * width, section_frame.RIGHT * width
+    top = height - map_sheets.TITLE_TOP_IN
+    out = []
+    for name, artist, is_footer in found:
+        box = artist.get_tightbbox(renderer)
+        if box is None or (box.width == 0 and box.height == 0):
+            continue
+        x0, y0, x1, y1 = (value / figure.dpi for value in box.extents)
+        floor = 0.0 if is_footer else section_frame.FOOTER_IN
+        if (
+            x0 < left - tolerance_in
+            or x1 > right + tolerance_in
+            or y1 > top + tolerance_in
+            or y0 < floor - tolerance_in
+        ):
+            out.append((name, (round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3))))
+    return out
+
+
+def record_margins(monkeypatch, footer: str) -> dict[str, list[tuple[str, tuple]]]:
+    """What crosses the page's margins (:func:`beyond_margins`) on every sheet saved through
+    ``sheet_package.save_sheet`` from now on, by file name."""
+
+    from mining_pipeline.products import sheet_package
+
+    sheets: dict[str, list[tuple[str, tuple]]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        sheets[Path(destination).name] = beyond_margins(figure, footer)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    return sheets
