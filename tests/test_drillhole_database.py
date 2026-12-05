@@ -9,6 +9,7 @@ the seconds were lost and one sample relabelled, and a Bruker export in wt.% wit
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -1078,3 +1079,26 @@ def test_a_lithology_is_named_whole_inside_its_interval_or_left_to_the_key():
     column = axes.get_window_extent(renderer)
     assert written[0].get_window_extent(renderer).x1 <= column.x1
     assert [patch.get_label() for patch in key] == [name, "Fault gouge"]
+
+
+def test_the_reference_composites_hold_the_converted_readings_beside_the_reference_instruments():
+    from mining_pipeline.products.drill_database_package import DatabaseRun
+
+    composites = pd.DataFrame(
+        {
+            "hole_id": ["H1", "H1", "H2", "H2"],
+            "element": ["Cu"] * 4,
+            "value_ppm": [10.0, 10.0, 30.0, 31.0],
+            "series": ["Vanta 801119", "Vanta 801119 scale", "Bruker", "Vanta 801119 scale"],
+        }
+    )
+    run = DatabaseRun(
+        folder=Path("."),
+        run_id="r",
+        summary={"core_pxrf": {"reference": "Vanta 801119"}},
+        tables={"pXRF_Composites": composites},
+    )
+    # H2 was read by the Bruker alone: only the reference-scale series carries it, converted.
+    assert run.reference_composites()["hole_id"].tolist() == ["H1", "H2"]
+    without = DatabaseRun(folder=Path("."), run_id="r", summary={}, tables=run.tables)
+    assert len(without.reference_composites()) == 4

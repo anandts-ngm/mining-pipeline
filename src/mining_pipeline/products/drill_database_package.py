@@ -117,6 +117,17 @@ class DatabaseRun:
     def reference(self) -> str | None:
         return (self.summary.get("core_pxrf") or {}).get("reference")
 
+    def reference_composites(self) -> pd.DataFrame:
+        """The run's core pXRF composites on its reference scale: the series it names
+        ``<reference> scale``, which holds the reference instrument's own readings and those of
+        the other instruments converted to it. Every composite where the run has no reference
+        scale."""
+
+        composites = self.table("pXRF_Composites")
+        if not len(composites) or self.reference is None:
+            return composites
+        return composites[composites["series"].astype(str) == f"{self.reference} scale"]
+
     @property
     def holes(self) -> list[dict[str, Any]]:
         return list(self.summary.get("holes") or [])
@@ -256,10 +267,7 @@ def write_package(
     """
 
     run = read_run(Path(run_folder))
-    composites = run.table("pXRF_Composites")
-    series = f"{run.reference} scale" if run.reference else None
-    if len(composites) and series is not None:
-        composites = composites[composites.series == series]
+    composites = run.reference_composites()
     classes = list((run.rock_classes or {}).get("classes") or {})
     context = _Context(
         run=run,
