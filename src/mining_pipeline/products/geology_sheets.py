@@ -328,9 +328,12 @@ def _map_sheet(d: Drawing, area: str | None):
         )
     few = _map_only(d, LICENCE if area is None else area)
     if few:
+        # The legend counts every symbol in the map's window, which reaches past an area's
+        # outline, so the note says the counts are the area's.
+        within = "across the licence" if area is None else f"within {area}"
         notes.append(
-            f"Too few for a stereonet or a rose (fewer than {net_minimum(d)} measurements or "
-            f"pieces of line), so shown on this map only: {listed(few)}."
+            f"Too few {within} for a stereonet or a rose (fewer than {net_minimum(d)} "
+            f"measurements or pieces of line), so shown on this map only: {listed(few)}."
         )
     if deferred:
         which = (

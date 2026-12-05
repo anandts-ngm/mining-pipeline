@@ -195,34 +195,27 @@ def _grids_for(station_line, start: float, end: float, grids):
     return best
 
 
-def _pxrf_name(name: str) -> str:
-    """A pXRF population's name on the sheets: its run's name with the medium the
-    specification declares (``soils``) and the method where the name does not say them. A pXRF
-    run may name a population by its area alone (``Urtiin Gol``), the words a laboratory
-    population of the same soils is named by, so Nergui Undur's become ``Urtiin Gol soil,
-    pXRF``; Nudengiin Khar's ``Soil (Olympus Vanta, Geochem 3-beam)`` takes only the method."""
-
-    words = name.casefold()
-    medium = "" if "soil" in words else " soil"
-    method = "" if "pxrf" in words else ", pXRF"
-    return f"{name}{medium}{method}"
-
-
 def _soils(assay_runs, pxrf_runs, soils: Soils | None, compiled):
     """The declared soil populations' results judged against their fences, and the populations
     drawn with their names, in the order the specification declares them.
 
-    A laboratory population is named as its run names it (``Urtiin Gol soil (SGS IC40A,
-    IC40M and FAE303)``), a pXRF population as :func:`_pxrf_name` names it. Neither is ever
-    named by its key (``assay/soil_2025``); the facts keep the keys."""
+    Each is named as the geochemistry package and the deposit maps name it, from its run's name
+    and method (``geochemistry_package.reader_name``: ``Urtiin Gol soil (SGS IC40A, IC40M and
+    FAE303)``, ``Urtiin Gol soil, pXRF``), never by its key (``assay/soil_2025``); the facts
+    keep the keys."""
 
     from mining_pipeline.core.interpretation.deposit_sources import judged_samples
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+    from mining_pipeline.products.geochemistry_package import (
+        read_assay_run,
+        read_pxrf_run,
+        reader_name,
+    )
 
     if soils is None:
         return pd.DataFrame(), ()
-    named = {p.key: (p, p.name) for run in assay_runs for p in read_assay_run(Path(run))}
-    named |= {p.key: (p, _pxrf_name(p.name)) for run in pxrf_runs for p in read_pxrf_run(Path(run))}
+    populations = [p for run in assay_runs for p in read_assay_run(Path(run))]
+    populations += [p for run in pxrf_runs for p in read_pxrf_run(Path(run))]
+    named = {p.key: (p, reader_name(p.name, p.method)) for p in populations}
     unknown = sorted(set(soils.populations) - set(named))
     if unknown:
         raise ValueError(f"the geochemistry runs hold no populations {unknown}")

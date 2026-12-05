@@ -407,6 +407,20 @@ def drawn_vectors(axes, population: PopulationZonation) -> tuple[pd.DataFrame, i
     return vectors, settings.vector_step_cells * every
 
 
+def arrow_spacing_words(population: PopulationZonation, cells: int) -> str:
+    """How far apart a proximity index's map draws its arrows, one every ``cells`` cells
+    (:func:`drawn_vectors`), and, where the map thinned them, how many the GIS layer keeps."""
+
+    settings = population.settings
+    words = (
+        f"one every {cells} cells along each axis "
+        f"({map_sheets.format_value(cells * settings.cell_m)} m apart"
+    )
+    if cells != settings.vector_step_cells:
+        words += f"; the GIS layer holds one every {settings.vector_step_cells}"
+    return words + ")"
+
+
 def layer_style(quantity: Quantity, layer: str) -> color_ramps.QuantityStyle:
     """The shared colour standard's style of one layer of a quantity's surface: ``p50`` (the
     quantity's own palette), ``probability``, ``relative_variance`` or ``score``."""

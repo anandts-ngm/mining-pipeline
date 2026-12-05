@@ -901,7 +901,11 @@ def test_a_proximity_index_map_thins_its_arrows_to_stand_apart_on_the_page():
     import matplotlib.pyplot as plt
 
     from mining_pipeline.products import map_sheets
-    from mining_pipeline.products.zonation_sheets import ARROW_APART_PT, drawn_vectors
+    from mining_pipeline.products.zonation_sheets import (
+        ARROW_APART_PT,
+        arrow_spacing_words,
+        drawn_vectors,
+    )
 
     step = 12.1 * 4
     east, north = np.meshgrid(272_000.0 + step * np.arange(25), 5_011_000.0 + step * np.arange(20))
@@ -921,9 +925,13 @@ def test_a_proximity_index_map_thins_its_arrows_to_stand_apart_on_the_page():
         drawn, cells = drawn_vectors(axes, population)
         across, _ = map_sheets.inches_per_metre(axes, frame)
         apart = cells * 12.1 * across * 72.0
+        words = arrow_spacing_words(population, cells)  # ty: ignore[invalid-argument-type]
         if thinned:
             assert cells > 4 and cells % 4 == 0 and len(drawn) < len(vectors)
             assert ARROW_APART_PT <= apart < 2 * ARROW_APART_PT
+            assert words.endswith("m apart; the GIS layer holds one every 4)")
         else:
             assert cells == 4 and len(drawn) == len(vectors)
+            # Where the map keeps every arrow it does not say the layer holds as many.
+            assert words == "one every 4 cells along each axis (48.40 m apart)"
         plt.close(figure)

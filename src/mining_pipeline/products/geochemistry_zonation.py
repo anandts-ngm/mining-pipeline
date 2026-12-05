@@ -408,10 +408,9 @@ def _index_notes(population: PopulationZonation, highs: list[dict], cells: int) 
     notes = [
         f"The index is the mean kriged normal score of {names}, each signed so that positive "
         "reads proximal by its declared direction.",
-        f"Arrows point up the index, one every {cells} cells along each axis "
-        f"({map_sheets.format_value(cells * population.settings.cell_m)} m apart; the GIS layer "
-        f"holds one every {population.settings.vector_step_cells}); numbered stars mark the "
-        "peaks of the separate areas in its highest tenth, highest first.",
+        f"Arrows point up the index, {drawing.arrow_spacing_words(population, cells)}; "
+        "numbered stars mark the peaks of the separate areas in its highest tenth, highest "
+        "first.",
         *(
             f"High {high['rank']}: index {high['peak_value']:.2f} at {high['peak'][0]:,.0f} E "
             f"{high['peak'][1]:,.0f} N, {map_sheets.hectares(high['area_ha'])}."

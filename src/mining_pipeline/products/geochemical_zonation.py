@@ -194,9 +194,8 @@ def _index_notes(population: PopulationZonation, cells: int) -> list[str]:
         "side, each signed so that positive reads proximal, over the quantities mapped at a cell "
         "(at least two). It summarises declared readings; it is not a probability or a distance "
         "to a source.",
-        f"Arrows point up the index, towards the proximal side, one every {cells} cells along "
-        f"each axis ({map_sheets.format_value(cells * population.settings.cell_m)} m apart; "
-        f"the GIS layer holds one every {population.settings.vector_step_cells}). Numbered stars "
+        "Arrows point up the index, towards the proximal side, "
+        f"{drawing.arrow_spacing_words(population, cells)}. Numbered stars "
         "mark the peaks of the separate areas where the index is in its highest tenth, highest "
         "first.",
         *(
