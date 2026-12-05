@@ -621,74 +621,150 @@ def test_geochemical_quantities_take_the_shared_scientific_scales():
     assert (scale.minimum, scale.maximum) == (0.0, 1.0)
 
 
-def _drill_spec(root: Path) -> Path:
-    """A drilling specification declaring one historical register and two recent holes, one
-    with core pXRF in per cent, and its geology classes."""
+def _hole_spec(root: Path, **holes) -> dict:
+    """A zonation of the soil campaign that reads the holes a register of record's placement
+    lists and the holes of a drillhole database run (``tests.helpers.database_holes``), and
+    screens logged granodiorite for intrusion affinity; ``holes`` replace keys of its holes
+    block."""
 
-    for name in ("register.xlsx", "map.csv", "controls.gpkg", "collars.xlsx", "log.xlsx",
-                 "core.csv"):  # fmt: skip
-        (root / name).write_text("", encoding="utf-8")
-    spec = {
+    from rasterio.transform import from_origin
+
+    from tests.helpers.database_holes import (
+        HISTORICAL_ANALYSES,
+        REFERENCE,
+        VALUES,
+        database_run,
+        register_of_record,
+    )
+    from tests.helpers.rasters import write_raster
+
+    root.mkdir(parents=True, exist_ok=True)
+    soil_campaign(root)
+    register_of_record(root, epsg=32649, origin=(600_200.0, 5_400_200.0))
+    database_run(root / "database")
+    write_raster(
+        root / "terrain.tif", np.full((30, 30), 1000.0, dtype="float32"), crs="EPSG:32649",
+        transform=from_origin(599_800.0, 5_401_300.0, 50.0, 50.0),
+    )  # fmt: skip
+    elements = {e: {"unit": "ppm", "reliability": 0.35} for e in VALUES}
+    # The three ratios the affinity sheet plots: fractionation (K/Rb, Rb/Sr) and Sr/Y.
+    ratios = [
+        {"name": name, "numerator": top, "denominator": bottom, "points_to": points, "side": side,
+         "level": level, "basis": "b"}
+        for name, top, bottom, points, side, level in (
+            ("K_Rb", "K", "Rb", "Sn-W", "below", 150.0),
+            ("Rb_Sr", "Rb", "Sr", "Sn-W", "above", 1.0),
+            ("Sr_Y", "Sr", "Y", "Cu-Mo", "above", 35.0),
+        )
+    ]  # fmt: skip
+    return zonation_spec() | {
+        "terrain": "terrain.tif",
         "holes": {
-            "historical": {
-                "register_workbook": "register.xlsx",
-                "map_positions": [{"path": "map.csv", "id_column": "hole_id"}],
-                "field_controls": {"path": "controls.gpkg", "layer": "fixes"},
-                "analyses": {"elements": {"Cu": {"unit": "%", "columns": []}}},
-            },
-            "recent": [
-                {"hole_id": "H1", "collar_workbook": "collars.xlsx", "collar_sheet": "c",
-                 "geology_log": {"path": "log.xlsx", "sheet": "l", "text_columns": ["Rock"]},
-                 "core_pxrf": ["core.csv"],
-                 "pxrf_elements": {"Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35}}},
-                {"hole_id": "H2", "collar_workbook": "collars.xlsx", "collar_sheet": "c"},
-            ],
-        },
-        "geology": {"classes": [{"name": "granodiorite", "tokens": ["granodiorite"]}]},
-    }  # fmt: skip
-    path = root / "drill.json"
-    path.write_text(json.dumps(spec), encoding="utf-8")
-    return path
-
-
-def test_holes_a_drill_specification_declares_are_read_with_the_zonation_s_own_analyses(
-    tmp_path,
-):
-    soil_campaign(tmp_path)
-    _drill_spec(tmp_path)
-    analyses = {"elements": {"Cu": {"unit": "ppm", "columns": [{"column": "cu_pct"}]}}}
-    elements = {
-        "Cu": {"unit": "ppm", "reliability": 0.35},
-        "Rb": {"unit": "ppm", "reliability": 0.35},
-    }
-    document = zonation_spec() | {
-        "holes": {"drill_spec": "drill.json", "historical_analyses": analyses,
-                  "pxrf_elements": elements, "basis": "the drill specification's holes"},
+            "historical": {"spec": "register_of_record.json", "analyses": HISTORICAL_ANALYSES},
+            "database": {"reference": REFERENCE, "source": "2026 core pXRF",
+                         "pxrf_elements": elements, "checked_logs": ["ZH1"]},
+            "basis": "test holes",
+        } | holes,
         "hole_sources": {
-            "2026 core pXRF": {"label": "core", "kind": "pxrf", "instrument": "Vanta"}
+            "historical analysis": {"label": "historical", "kind": "laboratory"},
+            "2026 core pXRF": {"label": "core", "kind": "pxrf", "instrument": "Vanta"},
         },
+        "log_classes": [{"name": "granodiorite", "tokens": ["granodiorite", "гранодиорит"]}],
+        "affinity": {"classes": ["granodiorite"], "ratios": ratios, "basis": "b"},
     }  # fmt: skip
-    spec = workflow.ZonationSpec.model_validate(document)
-    block, classes, base = workflow.hole_declaration(spec, tmp_path)
-    assert base == tmp_path
-    assert block["historical"]["analyses"] == analyses
-    assert block["historical"]["register_workbook"] == "register.xlsx"
-    # Only a hole read by core pXRF takes the zonation's elements, in ppm.
-    assert block["recent"][0]["pxrf_elements"] == elements
-    assert "pxrf_elements" not in block["recent"][1]
-    assert [item["name"] for item in classes] == ["granodiorite"]
+
+
+def _zonation(root: Path, document: dict, **runs):
+    path = root / "zonation.json"
+    path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return workflow.execute(
+        path, root / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=root / "assay_run", **runs,
+    )  # fmt: skip
+
+
+def test_the_holes_are_the_database_run_s_and_the_register_of_record_s(tmp_path):
+    """The 2026 holes come from the drillhole database run, every one of them, on its reference
+    scale; the historical holes from the register of record, only those its placements list and
+    stand; and only the logs a geologist checked are screened for affinity."""
+
+    document = _hole_spec(tmp_path)
+
+    result = _zonation(tmp_path, document, database_run=tmp_path / "database")
+
+    out = tmp_path / "out"
+    summary = json.loads((out / "T_Geochemical_Zonation_Summary.json").read_text("utf-8"))
+    drill = summary["drill"]
+    # ZH1's eleven readings within the hole (not the one at 60 m, below it) and ZH2's four on
+    # the reference scale; the historical holes' three analysed samples.
+    assert drill["intervals_by_source"] == {"core": 15, "historical": 3}
+    assert result["drill_intervals"] == 18 and drill["holes"] == 4
+    read = drill["holes_from"]
+    assert read["database"]["database_run"] == "database"
+    assert read["database"]["logs_not_classed"] == ["ZH2"]
+    assert read["historical"]["specification"] == "register_of_record.json"
+    assert read["historical"]["holes"] == 2 and list(read["historical"]["not_read"]) == [
+        "DH-3694-5"
+    ]
+    assert any(
+        note.startswith("historical hole DH-3694-5 is not read") for note in summary["notes"]
+    )
+    drilled = pd.read_csv(out / "T_Geochemical_Zonation_Drill_Intervals.csv")
+    assert sorted(drilled.hole_id.unique()) == ["DH-3694-1", "DH-3694-7", "ZH1", "ZH2"]
+    assert set(drilled.loc[drilled.hole_id == "ZH2", "log_class"]) == {"unlogged"}
+    assert set(drilled.loc[drilled.hole_id == "ZH1", "log_class"]) == {"granodiorite"}
+    # ZH2's unchecked log reads granodiorite too, but only ZH1's checked one is screened.
+    assert summary["affinity"]["screened_intervals"] == 11
+    assert list(summary["affinity"]["by_hole"]) == ["ZH1"]
+    # A hole's summary row stands at its collar, not at its first interval down the hole.
+    holes = pd.read_csv(out / "T_Geochemical_Zonation_Hole_Summary.csv").set_index("hole_id")
+    assert holes.loc["ZH1", "collar_easting"] == 600_450.0
+
+
+def test_a_database_s_holes_and_the_database_run_go_together_on_its_reference_scale(tmp_path):
+    document = _hole_spec(tmp_path)
+    with pytest.raises(ValueError, match="no database_run is given"):
+        _zonation(tmp_path, document)
+    historical = _hole_spec(tmp_path / "historical", database=None)
+    with pytest.raises(ValueError, match="but a database_run is given"):
+        _zonation(tmp_path / "historical", historical, database_run=tmp_path / "database")
+    other = _hole_spec(tmp_path / "other")
+    other["holes"]["database"]["reference"] = "Bruker"
+    with pytest.raises(ValueError, match="not on the Bruker scale"):
+        _zonation(tmp_path / "other", other, database_run=tmp_path / "database")
+    unlogged = _hole_spec(tmp_path / "unlogged")
+    unlogged["holes"]["database"]["checked_logs"] = ["ZH1", "ZH3"]
+    with pytest.raises(ValueError, match=r"no log of: \['ZH3'\]"):
+        _zonation(tmp_path / "unlogged", unlogged, database_run=tmp_path / "database")
+
+
+def test_a_hole_declaration_is_refused_where_its_classes_or_source_do_not_hold(tmp_path):
+    document = _hole_spec(tmp_path)
+    nothing = document | {"holes": {"basis": "no holes"}}
+    with pytest.raises(ValueError, match="neither historical holes nor"):
+        workflow.ZonationSpec.model_validate(nothing)
+    with pytest.raises(ValueError, match="need log_classes"):
+        workflow.ZonationSpec.model_validate(document | {"log_classes": []})
+    granite = document | {"affinity": document["affinity"] | {"classes": ["granite"]}}
+    with pytest.raises(ValueError, match="not log_classes"):
+        workflow.ZonationSpec.model_validate(granite)
+    laboratory = json.loads(json.dumps(document))
+    laboratory["holes"]["database"]["source"] = "historical analysis"
+    with pytest.raises(ValueError, match="not a pXRF hole source"):
+        workflow.ZonationSpec.model_validate(laboratory)
+
+
+def test_a_zonation_binds_the_register_of_record_and_the_database_run_as_a_run(tmp_path):
+    document = _hole_spec(tmp_path)
+
     names = {path.name for path in workflow.source_paths(document, tmp_path)}
-    assert {"drill.json", "register.xlsx", "log.xlsx", "core.csv", "soil.xlsx"} <= names
-    unknown = document | {
-        "affinity": {
-            "classes": ["granite"],
-            "ratios": [{"name": "Sr_Y", "numerator": "Sr", "denominator": "Y",
-                        "points_to": "Cu-Mo", "side": "above", "level": 35.0, "basis": "b"}],
-            "basis": "b",
-        }
-    }  # fmt: skip
-    with pytest.raises(ValueError, match="not log classes"):
-        workflow.hole_declaration(workflow.ZonationSpec.model_validate(unknown), tmp_path)
+
+    assert {"register_of_record.json", "register.xlsx", "drill_spec.json",
+            "map_positions.csv", "controls.gpkg", "soil.xlsx"} <= names  # fmt: skip
+    assert not names & {"Collars.csv", "pXRF_Reference_Scale.csv"}
+    operation = operation_spec("interpretation.geochemical-zonation")
+    assert "database_run" in operation.input_keys
+    assert set(operation.run_folder_inputs) == set(operation.input_keys)
 
 
 def test_the_affinity_of_each_screened_hole_is_counted_on_its_own():
