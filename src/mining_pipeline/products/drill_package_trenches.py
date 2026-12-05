@@ -27,6 +27,7 @@ import pandas as pd
 from matplotlib.collections import PatchCollection
 
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
+from mining_pipeline.core.drilling.package_tiers import expected_target
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
@@ -291,8 +292,8 @@ def trench_handles(D: PackageDrawing) -> list[Any]:
                     label=f"{t['name']} (programme trench"
                     + ("" if t["kind"] == "target" else f"; {KIND_WORDS.get(t['kind'], t['kind'])}")
                     + "): "
-                    f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, expected "
-                    f"{float(row['expected_target_m']):.0f} m of target",
+                    f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, "
+                    f"{expected_target(row['expected_target_m'], '.0f')}",
                 )
             )  # fmt: skip
     if any(t["programme"] and t["pits"] for t in S.trench_designs):
@@ -376,8 +377,8 @@ def trench_words(t: dict) -> str:
         f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "
         f"{t['azimuth_magnetic']:.1f} magnetic), {row['orientation']}; from E "
         f"{float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} to E "
-        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; expected "
-        f"{float(row['expected_target_m']):.1f} m of target (P10/P50/P90 "
+        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; "
+        f"{expected_target(row['expected_target_m'])} (P10/P50/P90 "
         f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
         f"{_fmt(row['target_m_p90'], '.0f')} m), {float(row['expected_target_m_per_m']):.2f} m "
         f"per metre dug; crosses target in {float(row['crossing_fraction']):.0%} of the plausible "

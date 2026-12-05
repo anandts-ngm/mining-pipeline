@@ -21,7 +21,8 @@ import numpy as np
 from mining_pipeline.core.drilling.package_models import StraightPlane, num
 from mining_pipeline.core.drilling.package_scene import PackageScene, composite_words
 from mining_pipeline.products import package_frame as frame
-from mining_pipeline.products.drill_package_hole_section import hole_notes
+from mining_pipeline.products.drill_package_hole_section import hole_notes, thick_interval
+from mining_pipeline.products.drill_package_section_marks import body_key
 from mining_pipeline.products.drill_package_sections import (
     OPTION_COLOUR,
     PANEL_QUANTITIES,
@@ -166,7 +167,8 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
             z1 = top
         deepest = min(limits[2] for drawn_views in views.values() for _, limits in drawn_views)
         zs = np.arange(z1, deepest - 5.0, -5.0)[::-1]
-        section = Section(D, name, drawn, along, zs, limits=views[1][0][1])
+        own = next((k for k, L in enumerate(S.ip_lines) if L is line), None)
+        section = Section(D, name, drawn, along, zs, limits=views[1][0][1], ip_only=own)
         out.append(LongSection(name, label, axis, section, views, floor=z0, line=line))
     return out
 
@@ -317,7 +319,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         fig,
         [
             f"{S.title}: long section {ls.label}, {quantity},",
-            f"ground to at least {LONG_DEPTH_M:.0f} m below it, true scale (1:1)"
+            f"ground to at least {LONG_DEPTH_M:.0f} m below it, no vertical exaggeration"
             f"{S.at.replace(' at ', '; targets and designs at ')}",
         ],
     )
@@ -376,8 +378,20 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
             else ". "
         )
         + (
-            "Programme holes thick with their deviation envelope and p50 target entry to exit. "
+            "Programme holes thick with their deviation envelope"
+            + (
+                ", the p50 target entry to exit thicker"
+                if any(d["programme"] and thick_interval(d) for d in S.designs)
+                else ""
+            )
+            + ". "
             if programme
+            else ""
+        )
+        + (
+            "Each deposit-hypothesis body a hole is aimed at or passes through is outlined where "
+            "the section cuts its cells, in its leading deposit model's colour, and named. "
+            if getattr(S, "deposit_body_cells", None)
             else ""
         )
         + ("Pareto-optimal options thin blue. " if options else "")
@@ -385,6 +399,33 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
         f"(IP and DC index {S.ip_doi_level}, magnetic sensitivity index {S.mag_doi_level})."
     )
+
+
+def joint_notes(joints: list[LongSection]) -> str:
+    """What the sections' notes page says of the joint models' panels on the long sections
+    ``joints`` (``drill_package_joint``): how they are drawn, once for every model drawn alike,
+    then how the panels show each chargeable threshold, the lines whose panels show it alike
+    named together, so a model holding five lines is not described five times."""
+
+    drawn: dict[str, list[str]] = {}
+    for j in joints:
+        drawn.setdefault(j.joint.note, []).append(j.joint.title)
+    sentences = []
+    for note, titles in drawn.items():
+        names = list(dict.fromkeys(titles))
+        sentences.append(
+            f"The {names[0]} is {note}."
+            if len(names) == 1
+            else f"The {', '.join(names[:-1])} and {names[-1]} are each {note}."
+        )
+    alike: dict[str, list[str]] = {}
+    for j in joints:
+        if j.joint.threshold:
+            name = j.line.line_id if j.line is not None else j.label
+            alike.setdefault(j.joint.threshold, []).append(name)
+    for words, lines in alike.items():
+        sentences.append(f"Along {', '.join(dict.fromkeys(lines))}: {words}.")
+    return " ".join(sentences)
 
 
 def notes_figure(D: PackageDrawing, longs: list[LongSection], *, holes: bool):
@@ -405,9 +446,9 @@ def notes_figure(D: PackageDrawing, longs: list[LongSection], *, holes: bool):
     first: list = []
     if longs:
         first += said("Long sections", long_notes(D, longs))
-        joint = list(dict.fromkeys(j.joint.note for ls in longs for j in ls.joints))
-        if joint:
-            first += said("Joint 3-D IP models on the long sections", " ".join(joint))
+        joints = [j for ls in longs for j in ls.joints if j.joint is not None]
+        if joints:
+            first += said("Joint 3-D IP models on the long sections", joint_notes(joints))
     second = said("Hole sections", hole_notes(D)) if holes else []
     colours = colour_caption(D).removeprefix("Colours: ")
     second += said("Colours", colours[0].upper() + colours[1:])
@@ -431,6 +472,7 @@ def _key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
     handles: list[Any] = _drilled_key(S, "vertical", drawn.campaigns)
     if drawn.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
+    handles += body_key(S, drawn)
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
     handles += no_model_key(based=drawn.based, hatched=drawn.hatched)
     if drawn.contour:

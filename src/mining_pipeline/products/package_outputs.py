@@ -306,7 +306,8 @@ def _methods_pages(notes: list[str]) -> list[list[str]]:
     """The Methods notes on as many sheets as they need. Notes that fit on one sheet at the
     smallest size ``map_sheets.wrapped`` shrinks to stay on one; a longer lineage (a package
     drawing a run that read many others) continues at full size on further sheets, so no run of
-    it is cut off the report."""
+    it is cut off the report. A last sheet whose notes also fit on the one before at the smallest
+    size is folded into it, so no sheet holds a line or two alone."""
 
     room = METHODS_TOP - METHODS_FLOOR
     if _methods_height(notes, METHODS_SMALLEST) <= room:
@@ -316,6 +317,9 @@ def _methods_pages(notes: list[str]) -> list[list[str]]:
         if pages[-1] and _methods_height([*pages[-1], note], 1.0) > room:
             pages.append([])
         pages[-1].append(note)
+    if len(pages) > 1 and _methods_height([*pages[-2], *pages[-1]], METHODS_SMALLEST) <= room:
+        last = pages.pop()
+        pages[-1].extend(last)
     return pages
 
 

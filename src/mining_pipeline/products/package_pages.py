@@ -16,6 +16,9 @@ __all__ = ["fitted_text_page", "table_pages", "text_page", "text_pages"]
 
 #: Where a text page's lines start: one line of the heading below the top margin.
 TEXT_TOP = frame.TOP - frame.y_room(frame.HEADING_SIZE * frame.LINE_SPACING / 72) - 0.02
+#: The largest share of a page's lines that :func:`text_pages` folds onto the page before
+#: rather than set alone: at most 15 % more lines, so the font keeps at least 87 % of its size.
+FOLD_SHARE = 0.15
 
 
 def text_page(title: str, lines: list[str], size: float = 7.4):
@@ -38,11 +41,20 @@ def fitted_text_page(title: str, lines: list[str], size: float = 7.0, per_page: 
 
 
 def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7.0) -> list:
-    pages = []
-    for start in range(0, max(1, len(lines)), per_page):
-        heading = title if start == 0 else f"{title} (continued)"
-        pages.append(text_page(heading, lines[start : start + per_page], size=size))
-    return pages
+    """``lines`` on pages of ``per_page`` lines. The lines of a last page holding no more than
+    :data:`FOLD_SHARE` of a page are set on the page before it instead, in a font smaller in
+    proportion (:func:`fitted_text_page`), so no page holds a line or two alone."""
+
+    starts = list(range(0, max(1, len(lines)), per_page))
+    if len(starts) > 1 and len(lines) - starts[-1] <= per_page * FOLD_SHARE:
+        starts.pop()
+    ends = [*starts[1:], len(lines)]
+    return [
+        fitted_text_page(
+            title if k == 0 else f"{title} (continued)", lines[start:end], size, per_page
+        )
+        for k, (start, end) in enumerate(zip(starts, ends, strict=True))
+    ]
 
 
 def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> list:

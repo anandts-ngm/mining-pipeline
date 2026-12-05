@@ -25,6 +25,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.package_tiers import expected_target
+
 __all__ = ["attainability", "persistence_reason", "undecided_reasons", "why_no_hole"]
 
 
@@ -262,8 +264,8 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
         if trench:
             text += (
                 f"; trench {region['trench']} crosses it ({float(trench['length_m']):.0f} m at "
-                f"azimuth {float(trench['azimuth_deg']):.0f}, expected "
-                f"{float(trench['expected_target_m']):.1f} m of target)"
+                f"azimuth {float(trench['azimuth_deg']):.0f}, "
+                f"{expected_target(trench['expected_target_m'])})"
             )
         elif region["trench_status"] == CONSIDERED:
             text += f"; its trench is considered, not proposed: {region['trench_reason']}"

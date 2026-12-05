@@ -11,6 +11,7 @@ every package of a drill calculation; the trench package (``drilling.trench-pack
 from __future__ import annotations
 
 import glob
+import json
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -199,8 +200,10 @@ def _hypotheses_files(spec: dict[str, Any], resolve) -> tuple[Path | None, list[
 def _deposit_bodies(scene) -> None:
     """Give the scene the depth below ground and size of the bodies of the deposit-hypotheses
     run its deposit-body tier read (``PackageScene.deposit_bodies``, by body key), measured as
-    that run's package measures them (``HypothesesRun.dimensions``), where it draws a
-    deposit-body hole or trench; a run that is no longer there is noted and given none."""
+    that run's package measures them (``HypothesesRun.dimensions``), and the cells of the bodies
+    its holes and trenches test or its holes cross (``PackageScene.deposit_body_cells``), where
+    it draws a deposit-body hole or trench; a run that is no longer there is noted and given
+    none."""
 
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -227,6 +230,20 @@ def _deposit_bodies(scene) -> None:
     barren = str((run.facts.get("licence") or {}).get("barren") or "")
     tested = {str(t["row"].get("body_target")) for t in scene.trench_designs}
     tested |= {str(d["row"].get("body_target")) for d in scene.designs}
+    # The sections outline the bodies a hole is aimed at and those its path crosses on the way.
+    crossed = {
+        str(item.get("target"))
+        for d in scene.designs
+        if isinstance(d["row"].get("bodies_crossed"), str)
+        for item in json.loads(d["row"]["bodies_crossed"])
+    }
+    cells = run.body_cells
+    if cells is not None and len(cells):
+        scene.deposit_body_cells = {
+            str(target): part.reset_index(drop=True)
+            for target, part in cells.groupby(cells["target"].astype(str))
+            if str(target) in tested | crossed
+        }
     if barren:
         scene.deposit_rankings = {
             target: run.ranking(target, "body", barren)["models"]
