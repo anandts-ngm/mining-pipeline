@@ -7,7 +7,8 @@
 # directory, which git never tracks and `git worktree remove` deletes. `merge`, run in the main
 # checkout, brings the worktree's edits back by a three-way merge from that base (git merge-file),
 # so whatever main gained since the pull is kept. Documents are copied and merged byte for byte,
-# so each keeps its own line endings, CRLF, LF or mixed.
+# so each keeps its own line endings, CRLF, LF or mixed; a worktree's copy that an editor saved
+# with one ending on every line takes each line's ending from the copy it was pulled as again.
 #
 # Settings live in the repository's own git config:
 #   localDocs.document   a document's path from the top level, written with /; repeatable.
@@ -126,6 +127,74 @@ replace_file() {
 # The number of conflict-marker lines, as git merge-file writes them, in a file.
 markers() { grep -c -E '^(<<<<<<<|>>>>>>>) ' -- "$1" || true; }
 
+# Writes to $3 the worktree's copy $1 with each line ending as in its base $2, where every line
+# of $1 ends alike. An editor that saves a whole document with one line ending (an agent's, which
+# writes LF) would otherwise carry that ending into main, and in a three-way merge every line
+# would differ from the base and conflict with any edit main made. Lines are paired with the
+# base's by diff, ignoring carriage returns: a line the base holds takes the base's ending, a line
+# the worktree wrote takes that of the base line it replaces or follows. A copy that mixes endings
+# was saved by an editor that keeps them, and is written unchanged.
+follow_base_endings() {
+    local dir status=0
+    dir=$(mktemp -d)
+    tr -d '\r' <"$1" >"$dir/copy"
+    tr -d '\r' <"$2" >"$dir/base"
+    diff -- "$dir/base" "$dir/copy" >"$dir/hunks" || status=$?
+    ((status <= 1)) || { rm -rf -- "$dir"; fail "diff could not compare $1 with its base"; }
+    perl - "$1" "$2" "$dir/hunks" "$3" <<'PERL' || status=$?
+use strict;
+use warnings;
+use List::Util qw(min max);
+
+my ($copy_path, $base_path, $hunks_path, $out_path) = @ARGV;
+sub slurp {
+    open(my $in, '<:raw', $_[0]) or die "cannot read $_[0]: $!\n";
+    local $/;
+    my $text = <$in>;
+    return defined $text ? $text : '';
+}
+sub lines_of { return $_[0] =~ /([^\n]*\n|[^\n]+\z)/g; }
+
+my @copy = lines_of(slurp($copy_path));
+my %kinds = map { $_ => 1 } map { /(\r?\n)\z/ ? $1 : () } @copy;
+my @base = lines_of(slurp($base_path));
+my @out = @copy;
+if (keys %kinds == 1 && @base) {
+    my ($only) = keys %kinds;
+    # The base's last line may have no ending; it takes the one before it.
+    my ($last, @ending) = ($only);
+    for my $line (@base) {
+        $last = $1 if $line =~ /(\r?\n)\z/;
+        push @ending, $last;
+    }
+    my ($i, $j, @from) = (0, 0);
+    for my $hunk (slurp($hunks_path) =~ /^(\d+(?:,\d+)?[acd]\d+(?:,\d+)?)\r?$/mg) {
+        my ($b1, $b2, $op, $c1, $c2) = $hunk =~ /^(\d+)(?:,(\d+))?([acd])(\d+)(?:,(\d+))?$/;
+        $b2 //= $b1;
+        $c2 //= $c1;
+        my $unchanged_to = $op eq 'd' ? $c1 : $c1 - 1;
+        $from[$j++] = $i++ while $j < $unchanged_to;
+        if ($op ne 'd') {
+            for my $k (0 .. $c2 - $c1) {
+                $from[$j++] = $op eq 'c' ? min($b1 - 1 + $k, $b2 - 1) : max($b1 - 1, 0);
+            }
+        }
+        $i = $op eq 'a' ? $b1 : $b2;
+    }
+    $from[$j++] = $i++ while $j < @copy;
+    for my $k (0 .. $#copy) {
+        my $ending = $ending[min($from[$k], $#base)];
+        $out[$k] =~ s/\r?\n\z/$ending/;
+    }
+}
+open(my $out, '>:raw', $out_path) or die "cannot write $out_path: $!\n";
+print {$out} @out;
+close $out or die "cannot write $out_path: $!\n";
+PERL
+    rm -rf -- "$dir"
+    ((status <= 1)) || fail "could not set the line endings of $1 by its base"
+}
+
 # Describes how $2 differs from $1: the lines added and removed and, unless $3 is "count", where,
 # each place under the Markdown heading it falls in.
 describe_change() {
@@ -177,6 +246,13 @@ cmd_pull() {
         # main's copy is read once, so the base recorded is exactly the copy merged or copied.
         cp -- "$source" "$scratch/main"
         mkdir -p -- "$(dirname -- "$copy")" "$(dirname -- "$base")"
+        if [[ -f $copy && -f $base ]]; then
+            follow_base_endings "$copy" "$base" "$scratch/copy"
+            if ! same "$scratch/copy" "$copy"; then
+                cp -- "$scratch/copy" "$copy"
+                echo "$doc: this copy ended every line alike, unlike its base; each line takes the base's ending again"
+            fi
+        fi
         if [[ ! -e $copy ]]; then
             cp -- "$scratch/main" "$copy"
             cp -- "$scratch/main" "$base"
@@ -247,12 +323,14 @@ cmd_merge() {
         mkdir -p -- "$work"
         # Both copies are read once, so main's can be checked unchanged before it is replaced, and
         # the worktree's copy merged is the one recorded as the next base.
-        cp -- "$copy" "$work/worktree"
+        follow_base_endings "$copy" "$base" "$work/worktree"
         cp -- "$main/$doc" "$work/main"
         if same "$work/worktree" "$base"; then
             echo "$doc: unchanged in the worktree"
             continue
         fi
+        same "$work/worktree" "$copy" ||
+            echo "$doc: the worktree's copy ends every line alike, unlike its base; each line takes the base's ending"
         (($(markers "$work/worktree") <= $(markers "$base"))) ||
             fail "$doc in $name holds unresolved conflict markers; resolve them first"
         if same "$work/main" "$base"; then
@@ -346,6 +424,7 @@ cmd_status() {
             return 0
         fi
     fi
+    scratch=$(mktemp -d)
     for worktree in "${worktrees[@]}"; do
         store=$(store_of "$worktree")
         echo "$worktree:"
@@ -354,6 +433,11 @@ cmd_status() {
             if [[ ! -f $base ]]; then
                 echo "  $doc: not pulled"
                 continue
+            fi
+            # Judged as merge would take it, with the base's line endings.
+            if [[ -f $copy ]]; then
+                follow_base_endings "$copy" "$base" "$scratch/copy"
+                copy=$scratch/copy
             fi
             if [[ ! -f $copy ]]; then
                 here="missing from the worktree"
