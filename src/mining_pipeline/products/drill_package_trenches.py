@@ -29,7 +29,7 @@ from matplotlib.collections import PatchCollection
 from mining_pipeline.core.drilling.information import information_words, narrowed
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_tiers import expected_target
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
 from mining_pipeline.products.hole_value import information_usd
@@ -109,9 +109,15 @@ def near_miss_classes(S: PackageScene) -> list[tuple[float, float]]:
     return list(zip(edges, [*edges[1:], 1.0], strict=True))
 
 
+#: The room below the near-miss key's bar for its tick marks and numbers, and a gap, in points.
+NEAR_MISS_TICKS_PT = 11.0
+
+
 def near_miss_key(ax, D: PackageDrawing) -> None:
-    """The near-miss classes' key, a short colour bar in the corner of the plan's overview, the
-    persistence bar marked on it."""
+    """The near-miss classes' key, a short colour bar in the lower right corner of the plan's
+    overview, the persistence bar marked on it, above the scale bar's white ground there
+    (``drill_package_plan.map_furniture``): drawn at a fixed height, the key lay under that
+    ground, which hid its right end and its title (Nogoon Tolgoi's plan)."""
 
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import BoundaryNorm, ListedColormap
@@ -123,7 +129,16 @@ def near_miss_key(ax, D: PackageDrawing) -> None:
     edges = [classes[0][0], *(high for _, high in classes)]
     cmap = _persistence_colours()
     colours = ListedColormap([cmap((low + high) / 2) for low, high in classes])
-    key = ax.inset_axes((0.56, 0.035, 0.4, 0.03))
+    bottom = 0.035
+    ax.apply_aspect()
+    to_axes = ax.transAxes.inverted()
+    ticks = NEAR_MISS_TICKS_PT * ax.figure.dpi / 72.0 / ax.get_window_extent().height
+    for patch in ax.patches:
+        if patch.get_gid() == sheet_labels.FURNITURE:
+            (west, _), (east, top) = to_axes.transform(patch.get_window_extent().get_points())
+            if east > 0.56 and west < 0.96:
+                bottom = max(bottom, float(top) + ticks)
+    key = ax.inset_axes((0.56, bottom, 0.4, 0.03))
     bar = ax.figure.colorbar(
         ScalarMappable(BoundaryNorm(edges, len(classes)), colours), cax=key,
         orientation="horizontal", ticks=edges, alpha=NEAR_MISS_ALPHA,

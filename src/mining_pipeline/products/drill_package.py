@@ -727,20 +727,16 @@ def interval_lines(d: dict) -> list[str]:
 
 
 def run_lines(S: PackageScene) -> list[str]:
-    """The summary's opening: the run drawn by its id (its folder is in the package's facts, not
-    on a page) and the frame of every page. Its specification's file, whose name a chain extends
-    with the run's id, is listed with the package's sources rather than named here."""
+    """The summary's opening: the run by its id (its folder is in the package's facts) and the
+    frame of every page; its specification's file, named after the run, is with the sources."""
 
+    variant = (
+        f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
+    )
     return _wrap(
-        f"Drill calculation run {S.run_id}."
-        + (
-            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
-            if S.variant
-            else ""
-        )
-        + " Every figure is drawn from this run's outputs and the models its specification "
-        "names; the specification is listed with the sources. Coordinates "
-        f"EPSG:{S.epsg}; elevations {S.vertical_datum}.",
+        f"Drill calculation run {S.run_id}.{variant if S.variant else ''} Every figure is drawn "
+        "from this run's outputs and the models its specification names; the specification is "
+        f"listed with the sources. Coordinates EPSG:{S.epsg}; elevations {S.vertical_datum}.",
         "",
     )
 

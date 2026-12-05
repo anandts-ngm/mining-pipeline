@@ -554,6 +554,33 @@ def test_a_plan_scale_bar_stands_on_a_white_ground_over_its_words():
         assert held.y0 < inside.y0 and inside.y1 < held.y1
 
 
+def test_the_near_miss_key_stands_above_the_plan_s_scale_bar():
+    """Nogoon Tolgoi's overview drew its near-miss key in the lower right corner at a fixed
+    height, under the scale bar's white ground, which hid the key's right end and its title."""
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import map_furniture
+    from mining_pipeline.products.drill_package_trenches import near_miss_key
+
+    scene = SimpleNamespace(
+        near_miss={"floor": 0.1, "persistence": [0.15, 0.25]},
+        no_hole={"persistence_threshold": 0.3},
+    )
+    ax = _axes()
+    ax.set_xlim(0.0, 1000.0)
+    ax.set_ylim(0.0, 800.0)
+    ax.set_aspect("equal")
+    map_furniture(ax, (0.0, 1000.0, 0.0, 800.0))
+    near_miss_key(ax, SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
+    renderer = ax.figure.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+    (ground,) = [patch for patch in ax.patches if patch.get_gid() == sheet_labels.FURNITURE]
+    (key,) = ax.child_axes
+    held = ground.get_window_extent(renderer)
+    drawn = key.get_tightbbox(renderer)
+    assert drawn.x0 < held.x1 and held.x0 < drawn.x1
+    assert drawn.y0 > held.y1
+
+
 def test_a_last_text_page_of_a_line_or_two_is_set_on_the_page_before():
     from mining_pipeline.products.package_pages import text_pages
 
