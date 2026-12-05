@@ -45,6 +45,7 @@ from mining_pipeline.products import (
     package_outputs,
     section_frame,
     sheet_package,
+    sheet_tables,
     table1,
 )
 from mining_pipeline.products.ip_depth_slices import read_slice_values
@@ -994,7 +995,6 @@ def _licence_sheet(c: _Context):
     for line in c.lines:
         _draw_line(axes, line, c.colour_of(line.line_id), width=1.6)
     _line_labels(axes, [(line, 6.2, "black") for line in c.lines], frame, names)
-    map_sheets.north_arrow(figure, x=0.71, y=0.10, height=0.06)
     _legend(figure, c, (0.69, 0.80), include_areas=True)
     table = [("Line", "Area", "Length m", "Electrodes", "Readings")]
     for line in c.lines:
@@ -1008,9 +1008,16 @@ def _licence_sheet(c: _Context):
                 f"{qc.get('input_readings', '')}",
             )
         )
-    map_sheets.table(
-        figure, table, x=0.69, y=0.62, widths=(0.055, 0.065, 0.05, 0.065, 0.045), size=6.4
+    bottom = sheet_tables.table(
+        figure, table, x=0.69, y=0.62, widths=(0.055, 0.065, 0.05, 0.06, 0.05), size=6.4
     )
+    # The arrow stands under the table, as on the area plans, where the table leaves it room
+    # (the area plans' notes stop at 0.20 for it); a licence of many lines takes that room, and
+    # the arrow then stands right of the key, clear of its labels.
+    if bottom >= 0.2:
+        map_sheets.north_arrow(figure, x=0.71, y=0.10, height=0.06)
+    else:
+        map_sheets.north_arrow(figure, x=0.93, y=0.72, height=0.06)
     return figure
 
 
@@ -1256,9 +1263,9 @@ def _summary_sheet(c: _Context):
                 f"{reciprocity.get('observations', '-')}",
             )
         )
-    y = map_sheets.table(
+    y = sheet_tables.table(
         figure, table, x=0.04, y=0.675,
-        widths=(0.055, 0.065, 0.05, 0.06, 0.05, 0.06, 0.16, 0.045, 0.09, 0.09, 0.065, 0.06, 0.06),
+        widths=(0.055, 0.065, 0.05, 0.06, 0.05, 0.06, 0.195, 0.05, 0.07, 0.07, 0.065, 0.06, 0.06),
         size=6.3,
     )  # fmt: skip
     notes = [

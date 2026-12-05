@@ -17,6 +17,7 @@ import pytest
 
 from mining_pipeline.core.drilling import core_pxrf
 from mining_pipeline.core.drilling.register_readers import read_interval_table, sample_depth
+from mining_pipeline.products import sheet_tables
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.sheets import a4_landscape
 
@@ -1142,7 +1143,7 @@ def test_every_cell_of_the_summary_table_ends_clear_of_the_next_column(monkeypat
     monkeypatch.setattr(package, "_holes_table", lambda _c: holes)
     monkeypatch.setattr(package, "_instruments_table", lambda _c: instruments)
     drawn: list = []
-    original = map_sheets.table
+    original = sheet_tables.table
 
     def table(figure, rows, **kwargs):
         before = len(figure.texts)
@@ -1150,7 +1151,7 @@ def test_every_cell_of_the_summary_table_ends_clear_of_the_next_column(monkeypat
         drawn.append((figure.texts[before:], kwargs))
         return bottom
 
-    monkeypatch.setattr(map_sheets, "table", table)
+    monkeypatch.setattr(sheet_tables, "table", table)
     context = SimpleNamespace(
         spec=SimpleNamespace(project="Test"), classes=("granitoid", "skarn"),
         run=SimpleNamespace(reference="Vanta 801119", holes=[]),

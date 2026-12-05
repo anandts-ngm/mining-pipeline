@@ -33,6 +33,7 @@ from mining_pipeline.products import (
     mineral_systems,
     package_outputs,
     sheet_package,
+    sheet_tables,
     table1,
 )
 from mining_pipeline.products.mineral_systems import (
@@ -54,7 +55,14 @@ __all__ = ["FOLDER", "write_package"]
 
 FOLDER = "package"
 _MAP = (0.05, 0.09, 0.52, 0.80)
-_ZONE_ROWS = 50
+#: The ranked zones' table: its type, its columns' widths as shares of the sheet's width, its
+#: heading, and the height a sheet gives it, as a share of the sheet's: what 50 rows of one line
+#: take under a heading of one.
+_ZONE_SIZE = 6.4
+_ZONE_WIDTHS = (0.07, 0.09, 0.04, 0.05, 0.09, 0.04, 0.05, 0.11, 0.45)
+_ZONE_HEADER = ("Zone", "Most like", "Share", "Chance pct", "Runner-up", "Share", "Area ha",
+                "Centre E, N", "All")  # fmt: skip
+_ZONE_ROOM = sheet_tables.table_line(_ZONE_SIZE) * (1 + sheet_tables.HEADING_GAP + 50)
 #: Characters a line of a map's key holds. A mapped line layer's name is wrapped at it, not
 #: cut: a contractor's interpretation names its source and that it is a draft not checked in
 #: the field, and a key cut to 'contractor's 1:25 000 han...' lost that caveat.
@@ -275,15 +283,17 @@ def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
     ]
     zones = layers.get("assemblage_ranking")
     if zones is not None and len(zones):
-        for start in range(0, len(zones), _ZONE_ROWS):
-            rows = zones.iloc[start : start + _ZONE_ROWS]
-            page = start // _ZONE_ROWS + 1
-            makers.append(
-                (
-                    f"Zones_{page}" if len(zones) > _ZONE_ROWS else "Zones",
-                    lambda rows=rows, page=page: _zone_sheet(context, rows, page),
-                )
+        pages = sheet_tables.table_pages(
+            [_ZONE_HEADER, *_zone_rows(zones)], widths=_ZONE_WIDTHS, size=_ZONE_SIZE,
+            room=_ZONE_ROOM,
+        )  # fmt: skip
+        makers += [
+            (
+                f"Zones_{page}" if len(pages) > 1 else "Zones",
+                lambda rows=rows, page=page: _zone_sheet(context, rows, page),
             )
+            for page, rows in enumerate(pages, start=1)
+        ]
     return makers
 
 
@@ -376,7 +386,7 @@ def _summary_sheet(c: _Context):
         hectares = float(candidates["area_ha"].sum()) if candidates is not None else 0.0
         rows.append(
             (
-                map_sheets.shortened(item["label"], 24),
+                item["label"],
                 f"{len(item['groups'])} ({item['minimum_groups']})",
                 str(item["candidates"]),
                 f"{hectares:,.1f}",
@@ -385,16 +395,17 @@ def _summary_sheet(c: _Context):
             )
         )
     figure.text(0.5, 0.86, "Systems", fontsize=10, fontweight="bold", va="top")
-    map_sheets.table(
-        figure, rows, x=0.5, y=0.83, widths=(0.15, 0.07, 0.06, 0.07, 0.04, 0.09), size=7.2
+    bottom = sheet_tables.table(
+        figure, rows, x=0.5, y=0.83, widths=(0.15, 0.065, 0.07, 0.065, 0.04, 0.09), size=7.2
     )
     groups = [
         f"{_group(name)}: observed over {100 * item['observed_fraction']:.1f} % of the area, "
         f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}"
         for name, item in s["groups"].items()
     ]
-    figure.text(0.5, 0.62, "Mineral groups", fontsize=10, fontweight="bold", va="top")
-    map_sheets.wrapped(figure, groups, x=0.5, y=0.59, width=86, bottom=0.07, size=7.0)
+    top = min(0.62, bottom - 0.03)
+    figure.text(0.5, top, "Mineral groups", fontsize=10, fontweight="bold", va="top")
+    map_sheets.wrapped(figure, groups, x=0.5, y=top - 0.03, width=86, bottom=0.07, size=7.0)
     return figure
 
 
@@ -779,17 +790,12 @@ def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
     return why
 
 
-def _zone_sheet(c: _Context, rows, page: int):
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, c.project, "Ranked zones" + (f" ({page})" if page > 1 else ""))
-    table = [
-        ("Zone", "Most like", "Share", "Chance pct", "Runner-up", "Share", "Area ha", "Centre E, N",
-         "All"),
-    ]  # fmt: skip
-    for row in rows.to_dict("records"):
+def _zone_rows(zones) -> list[tuple[str, ...]]:
+    rows = []
+    for row in zones.to_dict("records"):
         centre = row["geometry"].representative_point()
         percentile = row.get("null_percentile")
-        table.append(
+        rows.append(
             (
                 row["zone_id"],
                 SYSTEM_COLOURS.get(row["most_like"], (row["most_like"], ""))[0],
@@ -802,10 +808,14 @@ def _zone_sheet(c: _Context, rows, page: int):
                 row["ranking"],
             )
         )
-    map_sheets.table(
-        figure, table, x=0.04, y=0.88,
-        widths=(0.07, 0.09, 0.04, 0.05, 0.09, 0.04, 0.05, 0.11, 0.45), size=6.4,
-    )  # fmt: skip
+    return rows
+
+
+def _zone_sheet(c: _Context, rows, page: int):
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Ranked zones" + (f" ({page})" if page > 1 else ""))
+    sheet_tables.table(figure, [_ZONE_HEADER, *rows], x=0.04, y=0.88, widths=_ZONE_WIDTHS,
+                       size=_ZONE_SIZE)  # fmt: skip
     return figure
 
 

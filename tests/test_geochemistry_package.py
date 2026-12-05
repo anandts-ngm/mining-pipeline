@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mining_pipeline.products import sheet_tables
 from tests.helpers.assays import laboratory
 from tests.helpers.pxrf_campaign import spec_for
 
@@ -574,7 +575,12 @@ def test_table_1_states_each_comparison_s_r_with_its_interval_and_says_where_it_
 def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
     from types import SimpleNamespace
 
-    from mining_pipeline.products.geochemistry_package import ACCURACY_ROWS, _accuracy_pages
+    from mining_pipeline.products.geochemistry_package import (
+        ACCURACY_ROOM,
+        ACCURACY_SIZE,
+        _accuracy_pages,
+        _spanned,
+    )
 
     elements = [f"E{n}" for n in range(50)]
 
@@ -584,18 +590,32 @@ def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
              "laboratory_population": laboratory}
         )  # fmt: skip
 
-    def pages(*blocks: pd.DataFrame) -> list[int]:
+    def pages(*blocks: pd.DataFrame) -> list[list[tuple[str, ...]]]:
         population = SimpleNamespace(
             key="pxrf/field", name="Field", accuracy=pd.concat(blocks, ignore_index=True),
             excluded={},
         )  # fmt: skip
         context = SimpleNamespace(populations=[population], spec=SimpleNamespace(elements=elements))
-        return [len(page) for page in _accuracy_pages(context)]  # ty: ignore[invalid-argument-type]
+        return _accuracy_pages(context)  # ty: ignore[invalid-argument-type]
 
-    assert ACCURACY_ROWS == 36
-    assert pages(compared(12, "a"), compared(12, "b"), compared(12, "c")) == [36]
-    assert pages(compared(20, "a"), compared(20, "b")) == [20, 20]
-    assert pages(compared(50, "a")) == [36, 14]
+    def counts(*blocks: pd.DataFrame) -> list[int]:
+        return [len(page) for page in pages(*blocks)]
+
+    # A sheet holds what 36 rows of one line take under a heading of one.
+    line = sheet_tables.table_line(ACCURACY_SIZE)
+    assert line * (1 + sheet_tables.HEADING_GAP + 36) == pytest.approx(ACCURACY_ROOM)
+    assert counts(compared(12, "a"), compared(12, "b"), compared(12, "c")) == [36]
+    assert counts(compared(20, "a"), compared(20, "b")) == [20, 20]
+    assert counts(compared(50, "a")) == [36, 14]
+    # A laboratory population's long name is written once down its rows, a line to a row, so
+    # its rows stay one line each and the sheet still holds them all.
+    name = "Accredited laboratory four-acid digest with ICP-MS finish, 2026 resampling"
+    (page,) = pages(compared(10, name))
+    spanned = _spanned(page)
+    assert page[0][0].count("\n") >= 1
+    assert all(cell.count("\n") == 0 for row in spanned for cell in row)
+    assert " ".join(row[0] for row in spanned if row[0]) == page[0][0].replace("\n", " ")
+    assert [row[2] for row in spanned] == elements[:10]
 
 
 def test_identifiers_are_read_as_written(tmp_path):

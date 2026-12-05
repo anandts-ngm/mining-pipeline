@@ -26,6 +26,7 @@ from mining_pipeline.products import (
     map_sheets,
     sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 
 __all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "listed", "net_minimum", "sheets"]
@@ -665,8 +666,8 @@ def _summary(d: Drawing):
         rows.append((s["title"], s["kind"], f"{s['files']:,}", f"{s['rows']:,}",
                      f"{s['kept']:,}", "-" if set_aside is None else f"{set_aside:,}",
                      f"{undeclared:,}"))  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
-                         0.07, 0.08), size=6.8, wrap=True)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
+                           0.07, 0.08), size=6.8)  # fmt: skip
     licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
     rows = [("Type (licence)", "Planes", "Mean dip dir/dip", "Pole trend/plunge", "k", "a95",
              "Woodcock K")]  # fmt: skip
@@ -677,8 +678,8 @@ def _summary(d: Drawing):
          _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
         for r in licence
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
-                         0.06, 0.08), size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
+                           0.06, 0.08), size=6.8)  # fmt: skip
     folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
     rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
     rows += [
@@ -687,8 +688,8 @@ def _summary(d: Drawing):
          _number(r.get("cone_deg")), r["status"])
         for r in folds
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
-                         size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
+                           size=6.8)  # fmt: skip
     roses = [r for r in a.rose_summary.to_dict("records") if r["area"] == LICENCE]
     rows = [("Rose (licence)", "Planes or km", "Mean strike", "R", "Strongest bins")]
     rows += [
@@ -698,8 +699,8 @@ def _summary(d: Drawing):
          r["strongest_bins"])
         for r in roses
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
-                         size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
+                           size=6.8)  # fmt: skip
     notes = list(a.notes)
     if len(d.set_aside):
         counts = d.set_aside["check"].value_counts()
@@ -720,7 +721,14 @@ def _number(value) -> str:
     )  # fmt: skip
 
 
-_TABLE_ROWS = 44
+#: The orientation table: its type, its columns' widths as shares of the sheet's width, its
+#: heading, and the height a sheet gives it, as a share of the sheet's: what 44 rows of one line
+#: take under a heading of one.
+_TABLE_SIZE = 6.8
+_TABLE_WIDTHS = (0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08)
+_TABLE_HEADER = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
+                 "Woodcock K")  # fmt: skip
+_TABLE_ROOM = sheet_tables.table_line(_TABLE_SIZE) * (1 + sheet_tables.HEADING_GAP + 44)
 
 
 def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
@@ -734,7 +742,9 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
          _number(r["alpha95_deg"]), _number(r["s1"]), _number(r["s3"]), _number(r["woodcock_k"]))
         for r in table.to_dict("records")
     ]  # fmt: skip
-    pages = [rows[i : i + _TABLE_ROWS] for i in range(0, len(rows), _TABLE_ROWS)]
+    pages = sheet_tables.table_pages(
+        [_TABLE_HEADER, *rows], widths=_TABLE_WIDTHS, size=_TABLE_SIZE, room=_TABLE_ROOM
+    )
     return [
         sheet_package.Sheet(
             "Orientations" if len(pages) == 1 else f"Orientations_{n}",
@@ -747,8 +757,6 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
 def _orientation_table(d: Drawing, rows):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, d.project, "Mean orientation of each structure type, by area")
-    header = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
-              "Woodcock K")  # fmt: skip
-    map_sheets.table(figure, [header, *rows], x=0.04, y=0.86,
-                     widths=(0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08), size=6.8)  # fmt: skip
+    sheet_tables.table(figure, [_TABLE_HEADER, *rows], x=0.04, y=0.86, widths=_TABLE_WIDTHS,
+                       size=_TABLE_SIZE)  # fmt: skip
     return figure

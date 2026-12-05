@@ -38,6 +38,8 @@ from mining_pipeline.products.map_sheets import (
     BOUNDARY_COLOUR,
     SHEET_DPI,
     SHEET_SIZE_IN,
+    plain_number,
+    tick_label,
 )
 
 #: The footer's reading of the campaign status, which the run's own status word would not give.
@@ -175,10 +177,10 @@ def contour_words(contours: GridContours, unit: str) -> str:
         return f"{drawing_note(contoured=False)} No contours: the colour stretch is empty."
     every = levels.interval * between_centres.display_standard().continuous_grids.index_every
     return (
-        f"{BETWEEN_CENTRES_NOTE} Contours every {levels.interval:g}{unit_text(unit)}, every "
-        f"{every:g}{unit_text(unit)} heavier and labelled"
+        f"{BETWEEN_CENTRES_NOTE} Contours every {plain_number(levels.interval)}{unit_text(unit)}, every "
+        f"{plain_number(every)}{unit_text(unit)} heavier and labelled"
         + (", below zero dashed" if contours.signed else "")
-        + f"; beyond the colour stretch only every {levels.outer_interval:g}{unit_text(unit)}."
+        + f"; beyond the colour stretch only every {plain_number(levels.outer_interval)}{unit_text(unit)}."
     )
 
 
@@ -208,7 +210,7 @@ def draw_contours(axes, contours: GridContours, frame, unit: str) -> list:
         )  # fmt: skip
         if index:
             map_sheets.label_lines(
-                axes, geometry, f"{level:g}", colour=INDEX_COLOUR, frame=frame, size=5.5
+                axes, geometry, tick_label(level), colour=INDEX_COLOUR, frame=frame, size=5.5
             )
     if contours.contouring == "zero" and contours.lines:
         return [
@@ -221,10 +223,12 @@ def draw_contours(axes, contours: GridContours, frame, unit: str) -> list:
     every = contours.interval * between_centres.display_standard().continuous_grids.index_every
     return [
         map_sheets.line_handle(
-            CONTOUR_COLOUR, CONTOUR_WIDTH, f"Contour every {contours.interval:g}{unit_text(unit)}"
+            CONTOUR_COLOUR,
+            CONTOUR_WIDTH,
+            f"Contour every {plain_number(contours.interval)}{unit_text(unit)}",
         ),
         map_sheets.line_handle(
-            INDEX_COLOUR, INDEX_WIDTH, f"Index contour every {every:g}{unit_text(unit)}"
+            INDEX_COLOUR, INDEX_WIDTH, f"Index contour every {plain_number(every)}{unit_text(unit)}"
         ),
     ]
 

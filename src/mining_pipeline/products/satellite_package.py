@@ -221,7 +221,7 @@ def _rasters(folder: Path, d: Drawing, pages: Sequence[Page]):
     groups: list[str] = []
     placed: set[tuple[str, str]] = set()
     for page in pages:
-        group = map_sheets.shortened(page.title, 80)
+        group = page.title
         if page.kind == "coverage":
             for scene in page.scenes:
                 for product in scene.products:

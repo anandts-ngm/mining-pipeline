@@ -1071,8 +1071,6 @@ def affinity_figure(
                 )  # fmt: skip
         axes.set_xscale("log")
         axes.set_yscale("log")
-        map_sheets.plain_log_ticks(axes.xaxis, *axes.get_xlim())
-        map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
         axes.set_xlabel(f"{x_label} (as read)", fontsize=8)
         axes.set_ylabel(f"{y_label} (as read)", fontsize=8)
         axes.tick_params(labelsize=7)
@@ -1080,6 +1078,8 @@ def affinity_figure(
             # The narrow panel spans as many decades as the wide one, so its labels stand
             # upright to keep them apart.
             axes.tick_params(axis="x", labelrotation=90)
+        map_sheets.plain_log_ticks(axes.xaxis, *axes.get_xlim())
+        map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
         for ratio, draw in ((x_label, axes.axvline), (y_label, axes.axhline)):
             level = levels.get(ratio.replace("/", "_"))
             if level is not None:
