@@ -64,7 +64,7 @@ def test_a_reading_below_detection_leaves_the_interval_open_up_to_its_limit():
 
 
 def test_a_converted_reading_spans_its_conversion_and_can_leave_the_interval_open():
-    from mining_pipeline.core.drilling.hole_evidence import (
+    from mining_pipeline.core.drilling.hole_analyses import (
         CONVERSION_RANGE_SD,
         censored_composites,
         composite_range,
@@ -703,12 +703,8 @@ def test_an_undrilled_area_reads_no_hole_and_writes_its_tables_empty(tmp_path):
 
 
 def test_an_undrilled_area_s_tables_have_the_columns_of_a_drilled_one():
-    from mining_pipeline.core.drilling.hole_evidence import (
-        HOLE_COLUMNS,
-        READING_COLUMNS,
-        censored_composites,
-        no_hole_evidence,
-    )
+    from mining_pipeline.core.drilling.hole_analyses import READING_COLUMNS, censored_composites
+    from mining_pipeline.core.drilling.hole_evidence import HOLE_COLUMNS, no_hole_evidence
 
     evidence = no_hole_evidence(())
     assert list(evidence.holes.columns) == HOLE_COLUMNS
