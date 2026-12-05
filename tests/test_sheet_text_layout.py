@@ -501,17 +501,45 @@ def test_notes_that_no_size_can_hold_are_named_and_returned_not_dropped():
     assert all("..." not in line for line in drawn)
 
 
-def test_a_web_address_breaks_after_a_slash_never_inside_a_word():
+def test_a_web_address_is_never_broken_and_too_long_for_the_column_stands_alone_on_its_line():
+    """Audit L9 of 5 December 2026: a web address broken after 'https://' or at a slash cannot
+    be copied whole from the PDF. One that does not fit the rest of a line starts the next; one
+    longer than a line stands alone on it, set smaller to keep the column's width."""
+
     address = (
         "https://asterweb.jpl.nasa.gov/content/03_data/04_Documents/ASTER%20QA%20Plan%20v2.0.pdf"
     )
     lines = map_sheets.wrap_note(
         f"Quality screening applied as the QA plan sets out; {address}.", 40
     )
-    first = next(index for index, line in enumerate(lines) if "https://" in line)
-    assert all(len(line) <= 40 for line in lines)
-    assert address in "".join(lines[first:])
-    assert all(line.endswith("/") for line in lines[first:-1])
+    assert f"{address}." in lines
+    assert all(len(line) <= 40 for line in lines if address not in line)
+    short = "https://example.org/a-long-name/v2"
+    lines = map_sheets.wrap_note(f"{'word ' * 6}see {short} for the method.", 40)
+    assert any(short in line for line in lines)
+    assert all(len(line) <= 40 and not line.endswith(("//", "/", "-")) for line in lines)
+    # A path is not an address: it still breaks after a slash when too long for its line.
+    path = "phases/11/scientific/package/rasters/a_long_raster_name.tif"
+    assert all(len(line) <= 40 for line in map_sheets.wrap_note(f"Read from {path}.", 40))
+
+    # The satellite sheets' side column: 70 characters at 6.8 points.
+    note = (
+        "Quality screening applied: ASTER first-plane good category and second-plane per-band "
+        f"good-from-good-input code; {address}."
+    )
+    for width, smallest in ((70, False), (40, True)):
+        figure = _sheet()
+        map_sheets.wrapped(figure, [note], x=0.1, y=0.6, width=width, bottom=0.3, size=6.8)
+        texts = _texts(figure)
+        (alone,) = [text for text in texts if text.get_text() == f"{address}."]
+        prose = [text for text in texts if text is not alone]
+        assert all(text.get_fontsize() == 6.8 for text in prose)
+        if smallest:
+            assert alone.get_fontsize() == map_sheets.SMALLEST_NOTE_SIZE
+        else:
+            assert map_sheets.SMALLEST_NOTE_SIZE < alone.get_fontsize() < 6.8
+            column = max(map_sheets._drawn_width_in(text) for text in prose)
+            assert map_sheets._drawn_width_in(alone) <= column * 1.03
 
 
 def test_a_table_heading_too_wide_for_its_column_wraps_rather_than_being_cut():

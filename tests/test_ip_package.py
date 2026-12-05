@@ -1226,7 +1226,7 @@ def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_models_record_s
         slices=(
             (25, 30.0, 0.1, 0.1),
             (100, 5.0, west, 0.9),  # the chargeability resolved over its western half
-            (150, 5.0, 0.9, 0.1),  # the resistivity resolved, the chargeability not
+            (150, 8.0, 0.9, 0.1),  # the resistivity resolved, the chargeability not
             (200, 5.0, 0.9, 0.9),
             (250, 5.0, 0.9, 0.9),
         ),
@@ -1258,19 +1258,24 @@ def test_a_depth_slice_that_repeats_the_one_above_has_no_page_and_the_models_rec
     tmp_path,
 ):
     """Nergui Undur's Urtiin Gol model drew the same picture at 200 and 250 m below ground. A
-    slice whose cells keep their colours and their side of the depth of investigation, in both
-    quantities, gets no page, and the model's record in the notes says so; a slice that only
-    crosses the DOI keeps it."""
+    slice whose resolved cells keep their colours, in both quantities, gets no page, and the
+    model's record in the notes says so. Audit L11 of 5 December 2026: Zuun's, Khargant's and
+    Sant's deepest slices looked alike, kept because the test counted cells beyond the depth of
+    investigation, where the model drifts with depth toward its reference, and cells that only
+    crossed the DOI; neither counts now. A slice whose resolved ground changes keeps its page."""
 
     line_run = _ip_run(tmp_path, "L1")
     west = np.where(np.arange(32) < 16, 0.1, 0.9)
+    drifting = np.where(np.arange(32) < 16, 5.0, 9.0)
     volume_run = _volume_run(
         tmp_path,
         slices=(
             (25, 30.0, 0.1, 0.1),
             (100, 5.0, 0.1, 0.1),
             (150, 5.0, 0.1, 0.1),  # the 100 m slice again
-            (200, 5.0, west, 0.1),  # its values again, but half of it beyond the DOI
+            # Its eastern half beyond the DOI, where both quantities drift; the west repeats.
+            (200, drifting, west, west),
+            (250, 12.0, 0.1, 0.1),  # resolved ground that changes
         ),
     )
     out = tmp_path / "out"
@@ -1278,17 +1283,18 @@ def test_a_depth_slice_that_repeats_the_one_above_has_no_page_and_the_models_rec
     facts = _facts(out, VOLUME_FACTS)
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
     assert [page for page in pages if "_3D_Depth_" in page] == [
-        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_200m.png",
+        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_250m.png",
     ]  # fmt: skip
-    assert facts["volumes"][0]["depths_repeating_m"] == [150.0]
-    assert (out / "package" / "rasters" / "ip-3d_Chargeability_150m.tif").is_file()
+    assert facts["volumes"][0]["depths_repeating_m"] == [150.0, 200.0]
+    assert (out / "package" / "rasters" / "ip-3d_Chargeability_200m.tif").is_file()
     words = [
         "".join(page.extract_text().split())
         for page in PdfReader(out / "package" / facts["pdf"]).pages
     ]
-    left_out = "Nopagedrawsthesliceat150mbelowground:itrepeatstheslicedrawnaboveit"
+    left_out = "Nopagedrawstheslicesat150and200mbelowground:eachrepeatstheslicedrawnaboveit"
     (saying,) = [page for page in words if left_out in page]
     assert "Line_Notes" in saying
+    assert "Groundbeyondthedepthofinvestigationisnotcompared" in saying
 
 
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
