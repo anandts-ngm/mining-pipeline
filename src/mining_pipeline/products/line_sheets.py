@@ -802,7 +802,9 @@ def _soil_note(c: _Context, sheet: LineSheet) -> str:
     else:
         samples = sheet.soils.drop_duplicates(["population", "sample_id"])
         names = dict(sheet.populations)
-        counts = ", ".join(
+        # A population's name may hold commas (``Urtiin Gol soil, pXRF``), so the populations
+        # are set apart by semicolons.
+        counts = "; ".join(
             f"{names.get(key, key)} {count}"
             for key, count in samples.population.value_counts(sort=False).items()
         )

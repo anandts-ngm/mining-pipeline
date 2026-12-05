@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
@@ -1060,3 +1061,120 @@ def test_the_operation_declares_its_specification_and_binds_its_runs(project, tm
     assert deposit_runs.CATALOGUE.resolve() in bound
     assert (tmp_path / "geology.gpkg").resolve() in bound
     assert (tmp_path / "area.gpkg").resolve() in bound
+
+
+def _population(key: str, name: str, method: str):
+    from mining_pipeline.products.geochemistry_package import Population
+
+    empty = pd.DataFrame()
+    return Population(
+        key=key, name=name, method=method, run_id="run", values=empty, fences=empty,
+        controls=empty, duplicates=empty,
+    )  # fmt: skip
+
+
+def test_a_pxrf_population_is_named_by_its_method_and_drawn_with_a_marker_of_its_own(
+    monkeypatch,
+):
+    """Nergui Undur's UT-LN2 named its two soil populations "Urtiin Gol soil (SGS ...)" and
+    "Urtiin Gol" and drew both as one grey circle: the pXRF run names a population by its area
+    alone, and the seventh of seven populations took the first one's marker (documents audit of
+    5 December 2026). A pXRF population is named by its run's name with the medium the
+    specification declares and the method where that name does not say them, and every
+    declared population has a marker of its own, in the order the specification declares
+    them."""
+
+    from mining_pipeline.core.interpretation import deposit_sources
+    from mining_pipeline.engine.workflows import line_sheets
+    from mining_pipeline.products import geochemistry_package, line_sheet_panels, map_sheets
+    from mining_pipeline.products import line_sheets as sheets
+
+    laboratory = [
+        _population("assay/sant", "Sant soil (SGS IC40A)", "laboratory (IC40A)"),
+        _population("assay/urtiin_gol", "Urtiin Gol soil (SGS IC40A)", "laboratory (IC40A)"),
+    ]
+    areas = ["Zuun", "Kheseg Uul", "Sant (Bruker GeoMining)", "Sant (Bruker GeoExploration)"]
+    pxrf = [_population(f"pxrf/{index}", area, "pXRF (Bruker)") for index, area in enumerate(areas)]
+    pxrf.append(_population("pxrf/urtiin_gol", "Urtiin Gol", "pXRF (Bruker)"))
+    # Nudengiin Khar's pXRF run names its population with its medium and instrument.
+    pxrf.append(_population("pxrf/soil", "Soil (Olympus Vanta, Geochem 3-beam)", "pXRF (Vanta)"))
+    monkeypatch.setattr(geochemistry_package, "read_assay_run", lambda _run: laboratory)
+    monkeypatch.setattr(geochemistry_package, "read_pxrf_run", lambda _run: pxrf)
+    monkeypatch.setattr(deposit_sources, "judged_samples", lambda *_args: pd.DataFrame())
+    declared = ("pxrf/urtiin_gol", "assay/urtiin_gol", "pxrf/0", "pxrf/1", "pxrf/2", "pxrf/3")
+    soils = line_sheets.Soils(populations=(*declared, "assay/sant", "pxrf/soil"), basis="test")
+    _judged, populations = line_sheets._soils(
+        ["assays"], ["pxrf"], soils, SimpleNamespace(kind_cuts=lambda _kind: None)
+    )
+    assert populations == (
+        ("pxrf/urtiin_gol", "Urtiin Gol soil, pXRF"),
+        ("assay/urtiin_gol", "Urtiin Gol soil (SGS IC40A)"),
+        ("pxrf/0", "Zuun soil, pXRF"),
+        ("pxrf/1", "Kheseg Uul soil, pXRF"),
+        ("pxrf/2", "Sant (Bruker GeoMining) soil, pXRF"),
+        ("pxrf/3", "Sant (Bruker GeoExploration) soil, pXRF"),
+        ("assay/sant", "Sant soil (SGS IC40A)"),
+        ("pxrf/soil", "Soil (Olympus Vanta, Geochem 3-beam), pXRF"),
+    )
+    keys = [key for key, _name in populations]
+    handles = line_sheet_panels.population_handles(populations, set(keys))
+    assert [handle.get_label() for handle in handles] == [name for _key, name in populations]
+    assert len({handle.get_marker() for handle in handles}) == len(populations)
+    # The laboratory and the pXRF results of one station are drawn each with its own marker.
+    station = pd.DataFrame(
+        {
+            "population": ["pxrf/urtiin_gol", "assay/urtiin_gol", "assay/sant"],
+            "element": "Mo", "chainage_m": 100.0, "value_ppm": 4.0, "fence_ppm": 2.0,
+            "censored": False, "anomalous": True,
+        }
+    )  # fmt: skip
+    figure = map_sheets.new_sheet()
+    axes = line_sheet_panels.draw_soils(
+        figure, (0.1, 0.2, 0.7, 0.6), station, ("Mo",), populations,
+        line_sheet_panels.ratio_scale(), x_limits=(0.0, 200.0), empty="none",
+    )  # fmt: skip
+    drawn = [c for c in axes.collections if len(c.get_offsets())]
+    shapes = {c.get_paths()[0].vertices.round(3).tobytes() for c in drawn}
+    assert len(drawn) == len(shapes) == 3
+    # The line's notes count each population's samples, the names apart by semicolons since a
+    # name may hold a comma.
+    sheet = SimpleNamespace(
+        soils=station.assign(sample_id=["S1", "S1", "S2"]), populations=populations,
+        elements=("Mo",), element_basis="declared",
+    )  # fmt: skip
+    note = sheets._soil_note(SimpleNamespace(corridor=(25.0,)), sheet)  # ty: ignore[invalid-argument-type]
+    assert note.startswith(
+        "Soil samples within 25 m: Urtiin Gol soil, pXRF 1; Urtiin Gol soil (SGS IC40A) 1; "
+        "Sant soil (SGS IC40A) 1. Elements Mo"
+    )
+    with pytest.raises(ValueError, match="a marker of its own"):
+        line_sheets.Soils(
+            populations=tuple(f"pxrf/{n}" for n in range(11)), basis="too many to tell apart"
+        )
+
+
+def test_a_geology_rows_name_is_its_maps_title_without_the_details_in_brackets():
+    """The strip's rows were named "Nergui Undur 1:50,000..." and "Heseg Uul geology...", cut
+    mid-phrase (documents audit of 5 December 2026). A row is named by its map's place, scale
+    and kind, its title without the details in brackets that the notes give in full, whole in
+    the room left of the strip."""
+
+    from mining_pipeline.products import package_frame
+    from mining_pipeline.products.line_sheet_panels import ROW_NAME_IN, ROW_NAME_SIZE, row_name
+
+    titles = {
+        "Nergui Undur 1:50,000 geology (F-3694 digitisation, register input 13)": (
+            "Nergui Undur\n1:50,000 geology"
+        ),
+        "Heseg Uul geology master v3 (F-3694 1:10,000 digitisation)": (
+            "Heseg Uul geology\nmaster v3"
+        ),
+        "Sant 1:10,000 geology (1984 map, integrated 2026-08-11)": "Sant 1:10,000\ngeology",
+        "Nudengiin Khar 1:30,000 map (2026 digitisation)": "Nudengiin Khar\n1:30,000 map",
+    }
+    for title, name in titles.items():
+        assert row_name(title) == name
+        for line in name.split("\n"):
+            assert package_frame.text_width_in(line, ROW_NAME_SIZE) <= ROW_NAME_IN
+    # A title too long even without its brackets is still cut after a whole word.
+    assert row_name("Nudengiin Khar 1:30,000 geological map of the licence").endswith("...")

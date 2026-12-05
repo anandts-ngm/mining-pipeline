@@ -39,6 +39,7 @@ from mining_pipeline.products import (
     drill_model_sheets,
     geology_map,
     map_sheets,
+    package_frame,
     package_outputs,
     sheet_labels,
     sheet_package,
@@ -569,6 +570,32 @@ def _tables(c: _Context) -> list[package_outputs.Table]:
 
 
 # ---- summary ---------------------------------------------------------------------------------
+#: The summary table's type, its columns' widths as shares of the page's width from its left
+#: margin to its right, and the room kept clear between a cell's text and the next column, in
+#: inches. Each cell is wrapped to its column's width less that room as ``package_frame``
+#: measures type, unhinted and widened for hinting (:func:`_fitted`): ``map_sheets.table``
+#: measures it as drawn at 200 dpi, a few per cent narrower than the PDF sets the same words,
+#: which ran DTDH2601's ``Vanta 804716 19.1`` into the rock classes and set ``Length (m)``
+#: against ``Sheet depth (m)`` (documents audit of 5 December 2026).
+SUMMARY_SIZE, SUMMARY_GUTTER_IN = 6.6, 0.08
+SUMMARY_WIDTHS = (0.055, 0.05, 0.055, 0.05, 0.052, 0.05, 0.058, 0.19, 0.05, 0.2, 0.11)
+
+
+def _fitted(text: str, room_in: float, **font) -> str:
+    """``text`` wrapped to ``room_in`` inches of the summary's type at its spaces, never at a
+    no-break space, which holds an instrument or a rock class to its number; a word wider than
+    the room stands on a line of its own."""
+
+    lines: list[str] = []
+    for word in text.split(" "):
+        joined = f"{lines[-1]} {word}" if lines else word
+        if lines and package_frame.text_width_in(joined, SUMMARY_SIZE, **font) <= room_in:
+            lines[-1] = joined
+        else:
+            lines.append(word)
+    return "\n".join(lines)
+
+
 def _summary_sheet(c: _Context):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "Drill holes: the record of every hole")
@@ -620,8 +647,15 @@ def _summary_sheet(c: _Context):
                 rock,
             )
         )
-    widths = (0.06, 0.05, 0.06, 0.045, 0.055, 0.05, 0.05, 0.2, 0.045, 0.2, 0.11)
-    bottom = map_sheets.table(figure, rows, x=0.03, y=0.86, widths=widths, size=6.6, wrap=True)
+    rooms = [width * map_sheets.SHEET_SIZE_IN[0] - SUMMARY_GUTTER_IN for width in SUMMARY_WIDTHS]
+    header, *values = rows
+    rows = [
+        tuple(_fitted(text, room, weight="bold") for text, room in zip(header, rooms, strict=True))
+    ]
+    rows += [tuple(map(_fitted, row, rooms, strict=True)) for row in values]
+    bottom = map_sheets.table(
+        figure, rows, x=0.04, y=0.86, widths=SUMMARY_WIDTHS, size=SUMMARY_SIZE, wrap=True
+    )
     notes = [
         f"Collars from the collar sheet, traces straight from the collar in its azimuth and dip "
         f"(no downhole survey). Core pXRF on the {c.run.reference} scale where the run converted "
