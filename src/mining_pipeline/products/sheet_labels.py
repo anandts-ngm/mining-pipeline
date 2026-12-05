@@ -133,7 +133,11 @@ class Label:
     call's ``marker_pt``; 0 where nothing marks it), tried first towards ``toward`` (a direction
     on the page) where given, and placed before every label of a larger ``rank``. An area's name
     gives the box round the area's outline as ``around`` (west, south, east, north in data
-    units) and is written outside it, beside one of its sides."""
+    units) and is written outside it, beside one of its sides. A label without a ``leader`` is
+    only set beside its point, in the least covered of those places where none is clear: an IP
+    station's number marks a distance along its line, and one led off between the lines of a
+    survey reads as a neighbouring line's (Tsagaan Del's drill plan, where the numbers kept off
+    the soil stations went out on leaders among the lines)."""
 
     x: float
     y: float
@@ -143,6 +147,7 @@ class Label:
     toward: tuple[float, float] | None = None
     rank: int = 0
     around: tuple[float, float, float, float] | None = None
+    leader: bool = True
 
 
 def _label_offsets(toward: tuple[float, float] | None = None):
@@ -546,6 +551,8 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
             tries = _beside_box(outline, width, height, pixels)
         best = None
         for box, target, anchor, align, far, distance in tries:
+            if far and not label.leader:
+                continue
             if not inside.contains(box.x0, box.y0) or not inside.contains(box.x1, box.y1):
                 continue
             # A name over another name is the fault to avoid first, then a name over a mark or

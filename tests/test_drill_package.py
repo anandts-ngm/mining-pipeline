@@ -1782,6 +1782,48 @@ def test_an_ip_station_number_is_placed_clear_of_a_body_outline_crossing_its_tic
         plt.close(fig)
 
 
+def test_an_ip_station_number_among_soil_stations_stays_beside_its_tick():
+    """Tsagaan Del's drill plan: kept off the soil stations, the numbers in the sampled grid
+    went out on leaders among the survey's lines, where they read as a neighbour's. A number
+    covers a soil station rather than leave its tick."""
+
+    import matplotlib.pyplot as plt
+    from matplotlib.text import Annotation
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=400.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(800, 1200)
+        ax.set_ylim(4950, 5450)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(800, 4950, 1200, 5450), True, stations
+        )
+        east, north = np.meshgrid(np.arange(810.0, 1200.0, 12.0), np.arange(4960.0, 5450.0, 12.0))
+        ax.scatter(east.ravel(), north.ravel(), s=9, color="orange", zorder=3)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        numbers = [
+            text
+            for text in ax.texts
+            if isinstance(text, Annotation) and text.get_text() in {"0", "100", "200", "300", "400"}
+        ]
+        assert len(numbers) == 5
+        assert all(number.arrow_patch is None for number in numbers)
+    finally:
+        plt.close(fig)
+
+
 def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     from types import SimpleNamespace
 

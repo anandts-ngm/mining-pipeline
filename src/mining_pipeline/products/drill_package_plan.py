@@ -425,7 +425,8 @@ def ip_line_layer(ax, S, view, detail: bool, stations: list) -> list:
     labels: lines a survey ran side by side start close together, so their names must be set
     apart, and a hole's or trench's name keeps the first place by its point. Each labelled
     station's number is added to ``stations`` as a label by the end of its tick, tried first
-    on the tick's side, for the caller to place after the lines' names: written at a fixed
+    on the tick's side and never led off on a leader (``sheet_labels.Label.leader``), for the
+    caller to place after the lines' names: written at a fixed
     distance from the tick, a number lay on whatever crossed it there, a trench or a body's
     outline (BT-1's trench plans, the documents re-audit of 5 December 2026)."""
 
@@ -458,7 +459,7 @@ def ip_line_layer(ax, S, view, detail: bool, stations: list) -> list:
                     sheet_labels.Label(
                         float(ce - dn / norm * tick), float(cn + de / norm * tick),
                         f"{station:.0f}", {"color": "purple", "fontsize": 5.8, "zorder": 6},
-                        mark_pt=0.0, toward=(float(-dn / norm), float(de / norm)),
+                        mark_pt=0.0, toward=(float(-dn / norm), float(de / norm)), leader=False,
                     )
                 )  # fmt: skip
         start = L.line.xy(L.electrode_from)
