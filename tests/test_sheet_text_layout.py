@@ -100,6 +100,77 @@ def test_a_name_beside_a_line_drawn_over_the_furniture_stays_beside_its_point():
     assert all(math.hypot(*offset) < 6.0 for offset in offsets.values())
 
 
+def test_a_hole_name_reads_as_its_own_collar_s_and_its_leader_passes_no_other_collar_or_name():
+    """Nergui Undur's drillhole plan set DTDH2602's name under ZHDH2604's collar, ran ZHDH2604's
+    leader line over ZHDH2601's collar and ZHDH2605's under ZHDH2606's name (documents
+    re-audit of 5 December 2026): no name now stands beside another collar unless nearer its
+    own, and every leader runs clear of the other collars and names and stops nearest its own
+    collar."""
+
+    from matplotlib.text import Text
+
+    figure = _sheet()
+    axes = figure.add_axes((0.06, 0.08, 0.66, 0.79))
+    axes.set_xlim(668_080.0, 689_600.0)
+    axes.set_ylim(5_440_650.0, 5_458_930.0)
+    axes.set_aspect("equal")
+    # The collars of Zuun and Dorniin Tumur, where the plan crowds them: ZHDH2605 and ZHDH2606
+    # are 87 m apart, under a marker's width on a 21 km plan.
+    collars = {
+        "DTDH2601": (686_451.8, 5_452_041.4), "DTDH2602": (686_452.0, 5_452_250.0),
+        "DTDH2603": (686_385.1, 5_452_435.9), "DTDH2605": (686_254.0, 5_450_911.0),
+        "DTDH2606": (686_152.0, 5_450_727.7), "DTDH2607": (686_353.1, 5_450_877.3),
+        "ZHDH2601": (685_524.0, 5_452_508.1), "ZHDH2602": (686_280.0, 5_453_249.0),
+        "ZHDH2603": (684_071.4, 5_453_270.7), "ZHDH2604": (685_264.0, 5_452_318.0),
+        "ZHDH2605": (683_751.2, 5_452_395.8), "ZHDH2606": (683_668.7, 5_452_369.7),
+    }  # fmt: skip
+    for x, y in collars.values():
+        axes.plot(x, y, "o", ms=5, zorder=9)
+    sheet_labels.place(
+        axes, [sheet_labels.Label(x, y, hole) for hole, (x, y) in collars.items()],
+        size=7.0, marker_pt=3.0, zorder=8,
+    )  # fmt: skip
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    pixels = figure.dpi / 72.0
+    points = {hole: axes.transData.transform(xy) for hole, xy in collars.items()}
+    boxes = {text.get_text(): Text.get_window_extent(text, renderer) for text in axes.texts}
+
+    def away(box, at) -> float:
+        return math.hypot(
+            max(box.x0 - at[0], 0.0, at[0] - box.x1), max(box.y0 - at[1], 0.0, at[1] - box.y1)
+        )
+
+    assert sorted(boxes) == sorted(collars)
+    beside_another = [
+        (name, other)
+        for name, box in boxes.items()
+        for other, at in points.items()
+        if other != name
+        and away(box, at) < min(away(box, points[name]), sheet_labels.BESIDE_PT * pixels)
+    ]
+    assert beside_another == []
+    leaders = [text for text in axes.texts if text.arrow_patch is not None]
+    assert leaders, "the cluster needs some names set out on leader lines"
+    misleading = []
+    for text in leaders:
+        name = text.get_text()
+        ends = text.arrow_patch.get_path().vertices
+        line = np.concatenate([np.linspace(a, b, 40) for a, b in itertools.pairwise(ends)])
+        stop = min(line, key=lambda at: math.hypot(*(at - points[name])))
+        misleading += [
+            (name, other)
+            for other, at in points.items()
+            if other != name
+            and (
+                (np.hypot(*(line - at).T) < 2.5 * pixels).any()
+                or math.hypot(*(stop - at)) < math.hypot(*(stop - points[name]))
+                or any(boxes[other].contains(x, y) for x, y in line)
+            )
+        ]
+    assert misleading == []
+
+
 def _overlapping(axes) -> list:
     """The pairs of words written in ``axes`` whose drawn extents overlap, an annotation's
     without its leader line."""
@@ -424,6 +495,43 @@ def test_a_table_heading_too_wide_for_its_column_wraps_rather_than_being_cut():
     printed = [text.get_text() for text in _texts(figure)]
     assert "..." not in " ".join(printed)
     assert any(text.replace("\n", " ") == "Named as logged" for text in printed)
+
+
+def test_a_table_that_wraps_keeps_every_value_whole_and_its_rows_apart():
+    figure = _sheet()
+    # The drillhole summary's cell: each instrument held together by no-break spaces.
+    instruments = [item.replace(" ", "\xa0") for item in ("Bruker 219.4", "Vanta 801119 21",
+                                                           "Vanta 804716 80")]  # fmt: skip
+    pxrf = "; ".join(instruments)
+    rows = [
+        ("Hole", "Core pXRF (m read)", "Rock class (composites)"),
+        ("DTDH2601", pxrf, "granitoid 21, skarn 0, a class with a long name 4"),
+        ("DTDH2602", "Vanta 801119 284.2", "granitoid 93\nskarn 60"),
+    ]
+    bottom = map_sheets.table(
+        figure, rows, x=0.04, y=0.8, widths=(0.07, 0.09, 0.08), size=6.6, wrap=True
+    )
+    printed = [text.get_text() for text in _texts(figure)]
+    assert "..." not in " ".join(printed)
+    # A long value wraps to its column, and only between the instruments it lists.
+    wrapped = next(text for text in printed if text.startswith("Bruker"))
+    assert "\n" in wrapped
+    lines = wrapped.split("\n")
+    assert [part.rstrip(";") for line in lines for part in line.split("; ")] == instruments
+    long = next(text for text in printed if text.startswith("granitoid 21"))
+    assert long.count("\n") >= 1 and long.replace("\n", " ") == rows[1][2]
+    # A line the value starts itself stays a line of its own.
+    assert "granitoid 93\nskarn 60" in printed
+    # The next row starts below the three lines of the first.
+    second = next(text for text in _texts(figure) if text.get_text() == "DTDH2602")
+    first = next(text for text in _texts(figure) if text.get_text() == "DTDH2601")
+    line = 6.6 * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
+    assert first.get_position()[1] - second.get_position()[1] >= 3 * line
+    assert bottom < second.get_position()[1]
+    # Without wrapping, the same table still cuts its values to their column.
+    cut = _sheet()
+    map_sheets.table(cut, rows, x=0.04, y=0.8, widths=(0.07, 0.09, 0.08), size=6.6)
+    assert "..." in " ".join(text.get_text() for text in _texts(cut))
 
 
 def test_a_small_panel_carries_its_coordinates_and_a_scale_bar():

@@ -52,6 +52,7 @@ from mining_pipeline.core.drilling.package_tiers import (
     NOT_TARGET_NOTE,
     body_size_lines,
     chance,
+    expected_target,
     meets_no_target,
     programme_heading,
     targeted,
@@ -707,8 +708,8 @@ def interval_lines(d: dict) -> list[str]:
         f"  exit, along the hole (m)      {_cells(exit_)}",
         f"  exit, vertical (m)            {_cells([vertical(v, dip) for v in exit_])}",
         f"  metres in the target          {_cells(metres)}",
-        f"  hit fraction {num(row.get('hit_fraction')):.3f}; expected {num(row.get('expected_target_m')):.1f} m in the target; "
-        f"{gain}",
+        f"  hit fraction {num(row.get('hit_fraction')):.3f}; "
+        f"{expected_target(row.get('expected_target_m'), '.1f', 'in the target')}; {gain}",
     ]
     if np.isfinite(num(row.get("deviated_hit_fraction"))):
         out.append(

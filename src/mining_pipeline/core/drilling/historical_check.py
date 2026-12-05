@@ -4,11 +4,12 @@ The historical holes stand in the licence's drill calculation specifications: ea
 register, the maps and field fixes that place the holes, and the correction and error of each
 map sheet (``holes.historical``, read by ``hole_evidence.read_hole_evidence``). The check names,
 for each set of holes, the specification whose placement they take (:class:`HistoricalPlacement`),
-as the geochemical zonation names one (``geochemical_zonation.DrillSpecHoles``), so a hole stands
-where its drill calculation puts it. One sheet's placement is never applied to another sheet's
-holes, because each sheet carries its own offset. The check's own register and ``analyses``
-replace each placement's, so every hole's log and assays come from one register, and every
-element it reports is read, each by its own method.
+so a hole stands where its drill calculation puts it. One sheet's placement is never applied to
+another sheet's holes, because each sheet carries its own offset. The check's own register and
+``analyses`` replace each placement's, so every hole's log and assays come from one register, and
+every element it reports is read, each by its own method. This register of record is the
+licence's one source of historical holes: the 3-D view draws them and the geochemical zonation
+reads them from it (:func:`place_historical`, :meth:`PlacedRegister.listed`).
 
 A placed hole is read as a recent hole is, as far as its record allows:
 
@@ -46,6 +47,7 @@ from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+    from mining_pipeline.core.drilling.logged_holes import ClassRule
 
 __all__ = [
     "CAMPAIGN",
@@ -64,6 +66,7 @@ __all__ = [
     "judged_assays",
     "place_historical",
     "read_historical",
+    "register_of_record",
 ]
 
 #: ``campaign`` of a historical hole and of a database run's hole.
@@ -246,6 +249,19 @@ def _drill_block(path: Path, epsg: int | None = None) -> tuple[dict[str, Any], d
     return declared, cast(dict[str, Any], historical)
 
 
+def register_of_record(path: Path) -> HistoricalHoles:
+    """The register of record the specification at ``path`` declares in its ``historical``
+    block (the deposit check's); refused where it declares none."""
+
+    from mining_pipeline.strict_json import load_json
+
+    document = load_json(path)
+    block = document.get("historical") if isinstance(document, dict) else None
+    if not isinstance(block, dict):
+        raise ValueError(f"{Path(path).name} declares no historical block of a register of record")
+    return HistoricalHoles.model_validate(block)
+
+
 def historical_sources(declared: HistoricalHoles, base: Path) -> list[Path]:
     """Every file the historical holes are read from: the register, and each placement's
     specification with the map positions, field fixes and terrain it names."""
@@ -386,6 +402,22 @@ class PlacedRegister:
         listed = {hole for item in self.placements for hole in item.placement.holes}
         return sorted(self.registered - listed, key=lambda hole: hole_number(hole) or 0)
 
+    def listed(self) -> tuple[HoleEvidence, dict[str, str]]:
+        """Every hole each placement lists and stands, as one ``hole_evidence.HoleEvidence``
+        (each placement's reading of its own holes, joined), and each listed hole it does not
+        stand, with why: no map position or field fix places it, or no record gives its depth."""
+
+        from mining_pipeline.core.drilling.hole_evidence import joined_evidence
+
+        parts, unplaced = [], {}
+        for item in self.placements:
+            located = set(item.evidence.positions())
+            parts.append(item.evidence.only(set(item.placement.holes) & located))
+            unplaced |= {
+                hole: item.unlocated(hole) for hole in item.placement.holes if hole not in located
+            }
+        return joined_evidence(parts), unplaced
+
 
 def place_historical(
     declared: HistoricalHoles,
@@ -393,6 +425,8 @@ def place_historical(
     base: Path,
     epsg: int,
     resolve: Callable[[Any], Path] = Path,
+    rules: Sequence[ClassRule] = (),
+    analyses: dict[str, Any] | None = None,
 ) -> PlacedRegister:
     """Every placement's drill specification read with the declared register and ``analyses``
     in place of its own, over unbounded ground, so each locates its holes as its drill
@@ -401,7 +435,10 @@ def place_historical(
     ``base`` is the folder of the specification that declares ``declared``; ``resolve`` turns a
     path a drill specification names into a file. A placement's reading locates more holes
     than it lists; only the holes it lists take its placement, since each map sheet carries an
-    offset of its own.
+    offset of its own. ``rules`` class the register's descriptions (none by default: the check
+    classes them by its rock units) and ``analyses``, where given, replaces the declared
+    ``analyses`` for a reader that takes the register's assays its own way (the geochemical
+    zonation reads one method per element, in ppm).
     """
 
     from mining_pipeline.core.datasets.paths import beside
@@ -417,7 +454,7 @@ def place_historical(
         path = beside(placement.drill_spec, base)
         document, block = _drill_block(path, epsg)
         block = copy.deepcopy(block)
-        block["analyses"] = copy.deepcopy(declared.analyses)
+        block["analyses"] = copy.deepcopy(declared.analyses if analyses is None else analyses)
         block["register_workbook"] = str(register)
         block["register_columns"] = declared.register_columns
 
@@ -428,7 +465,7 @@ def place_historical(
         read: list[str] = []
         evidence = read_hole_evidence(
             {"historical": block},
-            rules=(),
+            rules=rules,
             epsg=epsg,
             bounds=(-math.inf, -math.inf, math.inf, math.inf),
             resolve=located,

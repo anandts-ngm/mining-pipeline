@@ -28,7 +28,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
@@ -64,6 +63,7 @@ __all__ = [
     "level_colours",
     "lithology_column",
     "lithology_names",
+    "plan_extent",
     "read_run",
     "write_package",
 ]
@@ -124,6 +124,49 @@ class DatabaseRun:
     @property
     def rock_classes(self) -> dict[str, Any] | None:
         return self.summary.get("rock_classes")
+
+    def reference_series(self, columns: Sequence[str] | None = None) -> pd.DataFrame | None:
+        """The run's core pXRF readings on its reference scale (:data:`REFERENCE_SERIES`), each
+        hole id read as text and ``censored`` and ``converted`` as flags; ``columns`` (with
+        ``scale``) where only those are wanted. ``None`` where the run holds no reference scale.
+        """
+
+        path = self.folder / REFERENCE_SERIES
+        if self.reference is None or not path.is_file():
+            return None
+        wanted = None if columns is None else list(dict.fromkeys([*columns, "scale"]))
+        frame = pd.read_csv(path, usecols=wanted, low_memory=False)
+        frame = frame[frame["scale"].astype(str) == self.reference]
+        flags = {
+            name: frame[name].astype(str).str.lower().isin(("true", "1"))
+            for name in ("censored", "converted")
+            if name in frame
+        }
+        return frame.assign(hole_id=frame["hole_id"].astype(str), **flags).reset_index(drop=True)
+
+    def native_spec(self) -> dict[str, Any]:
+        """The native specification the run was made with, as the run keeps it."""
+
+        from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC
+
+        path = self.folder / NATIVE_SPEC
+        if not path.is_file():
+            raise ValueError(f"{self.folder} keeps no {NATIVE_SPEC} to read its settings from")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def reading_spacing(self) -> dict[str, float]:
+        """Each hole's widest declared core pXRF reading spacing, by which the run gave every
+        point reading the core it stands for."""
+
+        return {
+            str(hole["hole_id"]): float(hole["pxrf_maximum_spacing_m"])
+            for hole in self.native_spec().get("holes") or []
+            if hole.get("core_pxrf")
+        }
+
+
+#: The table of a run's core pXRF readings on its reference instrument's scale.
+REFERENCE_SERIES = "csv/pXRF_Reference_Scale.csv"
 
 
 def read_run(folder: Path) -> DatabaseRun:
@@ -539,13 +582,18 @@ def _summary_sheet(c: _Context):
     instruments = _instruments_table(c)
     for row in _holes_table(c).to_dict("records"):
         hole = row["hole_id"]
+        # An instrument or class and its number are held together by no-break spaces, so a
+        # cell too long for its column wraps between instruments, never inside one, and a row
+        # stays one line where it fits.
         pxrf = "; ".join(
-            f"{item['instrument']} {_metres(item['metres_read'])}"
+            f"{item['instrument']} {_metres(item['metres_read'])}".replace(" ", "\xa0")
             for item in instruments[instruments.hole_id == hole].to_dict("records")
         )
         counts = [row[f"{name}_composites"] for name in c.classes]
         rock = (
-            ", ".join(f"{n} {k}" for n, k in zip(c.classes, counts, strict=True))
+            ", ".join(
+                f"{n} {k}".replace(" ", "\xa0") for n, k in zip(c.classes, counts, strict=True)
+            )
             if any(counts)
             else ""
         )
@@ -564,8 +612,8 @@ def _summary_sheet(c: _Context):
                 rock,
             )
         )
-    widths = (0.06, 0.06, 0.07, 0.05, 0.055, 0.055, 0.06, 0.19, 0.04, 0.2, 0.09)
-    bottom = map_sheets.table(figure, rows, x=0.03, y=0.86, widths=widths, size=6.6)
+    widths = (0.06, 0.05, 0.06, 0.045, 0.055, 0.05, 0.05, 0.2, 0.045, 0.2, 0.11)
+    bottom = map_sheets.table(figure, rows, x=0.03, y=0.86, widths=widths, size=6.6, wrap=True)
     notes = [
         f"Collars from the collar sheet, traces straight from the collar in its azimuth and dip "
         f"(no downhole survey). Core pXRF on the {c.run.reference} scale where the run converted "
@@ -583,6 +631,14 @@ def _summary_sheet(c: _Context):
 
 
 # ---- plan ------------------------------------------------------------------------------------
+#: Half the width of a collar's mark on the plan (5 points across and its ring), in points: a
+#: hole's name is kept this far off every collar (``sheet_labels.place``).
+COLLAR_MARK_PT = 3.0
+#: The share of the plan's ground added on every side for the scale bar and the names written
+#: beside the holes and areas nearest the frame.
+PLAN_FURNITURE_SHARE = 0.03
+
+
 def _plan_sheet(c: _Context):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -591,13 +647,13 @@ def _plan_sheet(c: _Context):
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "Drill holes: collars and traces")
-    collars = pd.DataFrame(list(c.collars.values()))
-    xs = np.r_[collars.easting.to_numpy(float), collars.toe_easting.to_numpy(float)]
-    ys = np.r_[collars.northing.to_numpy(float), collars.toe_northing.to_numpy(float)]
     rect = (0.06, 0.08, 0.66, 0.79)
-    margin = c.spec.plan_margin_m
     frame = sheet_package.to_panel(
-        (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), rect
+        sheet_package.padded(
+            plan_extent(pd.DataFrame(list(c.collars.values())), c.areas, c.spec.plan_margin_m),
+            PLAN_FURNITURE_SHARE,
+        ),
+        rect,
     )
     relief = sheet_package.FrameShade(c.terrain, c.spec.epsg, c.background)(frame)
     axes = map_sheets.base_map(
@@ -605,7 +661,6 @@ def _plan_sheet(c: _Context):
         labels=False, geology=geology_map.for_sheet(c.geology),
     )  # fmt: skip
     classified = c.run.table("pXRF_Rock_Classes")
-    span = max(frame[1] - frame[0], frame[3] - frame[2])
     for hole, collar in c.collars.items():
         start = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
         azimuth, dip = float(collar["azimuth_deg"]), float(collar["dip_deg"])
@@ -625,7 +680,15 @@ def _plan_sheet(c: _Context):
             start[0], start[1], "o", ms=5, mec=TRACE_COLOUR, mew=1.0,
             mfc=TRACE_COLOUR if drilled else "white", zorder=9,
         )  # fmt: skip
-    _collar_labels(axes, c.collars, span)
+    # The holes' names first, nearest their collars, then the areas' names clear of them.
+    sheet_labels.place(
+        axes,
+        [
+            sheet_labels.Label(float(collar["easting"]), float(collar["northing"]), hole)
+            for hole, collar in c.collars.items()
+        ],
+        size=7.0, marker_pt=COLLAR_MARK_PT, zorder=8,
+    )  # fmt: skip
     sheet_labels.name_areas(axes, c.areas, colour=map_sheets.AREA_COLOUR)
     handles: list[Any] = [
         Line2D([], [], marker="o", ls="", mfc=TRACE_COLOUR, mec=TRACE_COLOUR, label="collar, depth in the collar sheet"),
@@ -646,32 +709,21 @@ def _plan_sheet(c: _Context):
     return figure
 
 
-def _collar_labels(axes, collars: dict[str, dict[str, Any]], span: float) -> None:
-    """Each hole's name beside its collar, on the first side clear of the other collars and of
-    the names already placed."""
+def plan_extent(collars: pd.DataFrame, areas, margin: float) -> tuple[float, float, float, float]:
+    """The ground the plan holds (west, east, south, north): every collar and toe (``collars``'
+    ``easting``, ``northing``, ``toe_easting``, ``toe_northing``) and every declared area
+    (``areas``: name, geometry) whole, each with ``margin`` metres round it, so that no outline
+    is cut by the frame and no hole stands on its edge."""
 
-    points = {hole: (float(r["easting"]), float(r["northing"])) for hole, r in collars.items()}
-    placed: list[tuple[float, float]] = []
-    step = span * 0.012
-    for hole, (x, y) in sorted(points.items(), key=lambda item: (-item[1][1], item[1][0])):
-        options = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 3), (1, -3), (-1, 3), (-1, -3)]
-        others = [p for name, p in points.items() if name != hole]
-        chosen = options[0]
-        for dx, dy in options:
-            centre = (x + dx * span * 0.04, y + dy * step)
-            if all(
-                abs(centre[0] - p[0]) > span * 0.045 or abs(centre[1] - p[1]) > step * 1.6
-                for p in [*others, *placed]
-            ):
-                chosen = (dx, dy)
-                break
-        dx, dy = chosen
-        placed.append((x + dx * span * 0.04, y + dy * step))
-        axes.text(
-            x + dx * span * 0.006, y + dy * step, hole, fontsize=7, zorder=8,
-            ha="left" if dx > 0 else "right", va="center",
-            bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.75},
-        )  # fmt: skip
+    xs = [*collars.easting.astype(float), *collars.toe_easting.astype(float)]
+    ys = [*collars.northing.astype(float), *collars.toe_northing.astype(float)]
+    for _name, geometry in areas:
+        if geometry is None or geometry.is_empty:
+            continue
+        west, south, east, north = geometry.bounds
+        xs += [west, east]
+        ys += [south, north]
+    return (min(xs) - margin, max(xs) + margin, min(ys) - margin, max(ys) + margin)
 
 
 # ---- strip log -------------------------------------------------------------------------------

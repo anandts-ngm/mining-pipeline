@@ -1,7 +1,8 @@
 """The names written on a sheet's map: a point's beside its point and an area's beside the box
 round its outline, each set clear of the words already written and of the map's furniture, an
 area's name also of the lines and marks drawn, so that no name covers another and none is
-dropped (the documents audit of 4 December 2026)."""
+dropped (the documents audit of 4 December 2026), and a point's name where it reads as its own
+point's, not a neighbour's (the re-audit of 5 December 2026)."""
 
 from __future__ import annotations
 
@@ -79,6 +80,27 @@ AREA_PARTS_APART_PT = 12.0
 #: A part of an area smaller than this share of its largest part is not named on its own (a
 #: sliver left by clipping an outline to the licence); it is named with a group it lies near.
 AREA_PART_SHARE = 0.01
+#: How near its point a name is set without a leader line, in points: within this a name reads
+#: as the name of the point beside it, and further out it needs a line back to its point.
+BESIDE_PT = 6.0
+#: What a point's name costs where it reads as another point's, against 10 for each mark it
+#: covers: set beside another marked point (within :data:`BESIDE_PT`) no nearer its own point
+#: (:data:`NEARER_PT`), or on a leader line that runs through another point's mark or stops
+#: nearer another point than its own. Charged once however many points it misleads to, so that
+#: in a tight cluster covering a name (100) stays the fault avoided first.
+MISREAD = 10
+#: How much nearer its own point than any other marked point a name is kept, in points. A name
+#: as near one point as another reads as either's, and the box a name is placed by is the ink of
+#: its letters while the name as drawn takes its font's whole line height, up to about a point
+#: further up and down.
+NEARER_PT = 1.0
+#: The space kept between the ends of two names on one line, as a share of the name's size: a
+#: word space of the sheets' font (DejaVu Sans's is 0.32 em), so that two names set end to end,
+#: as ZHDH2605 and ZHDH2604 were on Nergui Undur's plan, do not read as one word.
+WORD_SPACE_EM = 0.32
+#: Where on a name, by how it is aligned, its leader line starts (as a share of its width and
+#: height): the middle of the end that faces its point.
+LEADER_START = {"left": (0.0, 0.5), "right": (1.0, 0.5), "center": (0.5, 0.5)}
 
 
 @dataclass(frozen=True)
@@ -144,8 +166,14 @@ def _beside_point(
         middle = point[1] + dy * pixels
         box = Bbox.from_bounds(x0, middle - height / 2, width, height)
         anchor = np.array([box.x1 if dx < 0 else box.x0, middle])
-        far = math.hypot(dx, dy) > 6.0 + extra
-        yield box, point, anchor, "right" if dx < 0 else "left", far, 0
+        yield (
+            box,
+            point,
+            anchor,
+            "right" if dx < 0 else "left",
+            math.hypot(dx, dy) > BESIDE_PT + extra,
+            0,
+        )
 
 
 def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator[_Try]:
@@ -165,7 +193,7 @@ def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator
         return box, inner, np.array([x, middle]), align, far, cost
 
     for gap_pt, cost in AREA_PLACES:
-        gap, far = gap_pt * pixels, gap_pt > 6.0
+        gap, far = gap_pt * pixels, gap_pt > BESIDE_PT
         for middle in (outline.y1 + gap + height / 2, outline.y0 - gap - height / 2):
             for x, align in ((centre[0], "center"), (outline.x0, "left"), (outline.x1, "right")):
                 yield at(x, middle, align, far, cost)
@@ -334,9 +362,12 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
     furniture), of the names already placed and of their leader lines, inside the axes, and,
     where ``avoid_drawn``, of the lines and marks drawn in them (:func:`drawn_marks`); else
     further out with a thin leader line back to its point, one that crosses no name. Points a
-    few metres apart then do not print their names over each other. An area's name
-    (``Label.around``) is tried round the box of its outline instead, where it lies nearer that
-    box than another area's (:data:`NEARER_ANOTHER_COST`). Labels are placed by
+    few metres apart then do not print their names over each other. A point's name is not set
+    beside another marked point unless it is nearer its own, and its leader line keeps off the
+    other points' marks and stops nearest its own, so that it never reads as another point's
+    (:data:`MISREAD`). An area's name (``Label.around``) is tried round the box of its outline
+    instead, where it lies nearer that box than another area's (:data:`NEARER_ANOTHER_COST`).
+    Labels are placed by
     rank, and within a rank those of the most crowded points first, nearest their points. A
     name with no clear place takes the one where it covers the fewest others: every name is
     written. Each has a white edge to read on any ground.
@@ -394,6 +425,26 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
     def crosses(start, end, box) -> bool:
         return any(box.contains(x, y) for x, y in start + along * (end - start))
 
+    def away(box, at) -> float:
+        return math.hypot(
+            max(box.x0 - at[0], 0.0, at[0] - box.x1), max(box.y0 - at[1], 0.0, at[1] - box.y1)
+        )
+
+    def misleads(target, anchor, undrawn: float, others, neighbours) -> bool:
+        # A leader stops ``undrawn`` short of its point (its ``shrinkB``). Only what is drawn
+        # can run over another point's mark, so a neighbour's mark reaching into that gap, as
+        # two collars a marker apart do, is not crossed; but where the leader stops must be
+        # nearer its own point than any other, or it seems to lead to that one.
+        course = anchor - target
+        end = target + course * min(1.0, undrawn / max(math.hypot(*course), 1e-9))
+        if any(math.hypot(*(end - at)) < undrawn for at in neighbours):
+            return True
+        return any(
+            mark.contains(x, y) and math.hypot(x - target[0], y - target[1]) > undrawn
+            for mark in others
+            for x, y in target + along * course
+        )
+
     def crossed(box) -> float:
         if drawn is None:
             return 0.0
@@ -414,7 +465,11 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
         )
         # The name's white edge and the line spacing a reader needs between two names.
         width, height = width + 1.6 * pixels, height + 1.6 * pixels
+        # A word space at each end, so two names set end to end on one line read as two.
+        word = WORD_SPACE_EM * style["fontsize"] * pixels
         others = [mark for k, mark in enumerate(marks) if k != index and halves[k] > 0]
+        neighbours = [points[k] for k in range(len(points)) if k != index and halves[k] > 0]
+        undrawn = halves[index] + 0.5 * pixels
         outline = outlines[index]
         if outline is None:
             tries = _beside_point(
@@ -427,20 +482,25 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
             if not inside.contains(box.x0, box.y0) or not inside.contains(box.x1, box.y1):
                 continue
             # A name over another name is the fault to avoid first, then a name over a mark or
-            # a drawn line, then an area's name further out from its outline, then a leader
-            # line through a name.
-            covered = 100 * sum(box.overlaps(other) for other in placed)
+            # a drawn line or one that reads as another point's, then an area's name further
+            # out from its outline, then a leader line through a name.
+            worded = Bbox.from_extents(box.x0 - word, box.y0, box.x1 + word, box.y1)
+            covered = 100 * sum(worded.overlaps(other) for other in placed)
             if label.around is not None:
                 spaced = Bbox.from_extents(
                     box.x0 - spacing, box.y0 - spacing, box.x1 + spacing, box.y1 + spacing
                 )
                 covered += 100 * sum(spaced.overlaps(other) for other in named)
                 covered += NEARER_ANOTHER_COST * nearer_another(index, box)
+            else:
+                beside = min(away(box, point) + NEARER_PT * pixels, BESIDE_PT * pixels)
+                covered += MISREAD * any(away(box, at) < beside for at in neighbours)
             covered += 10 * (sum(box.overlaps(other) for other in others) + crossed(box))
             covered += distance
             covered += sum(crosses(start, end, box) for start, end in leaders)
             if far:
                 covered += sum(crosses(target, anchor, other) for other in placed)
+                covered += MISREAD * misleads(target, anchor, undrawn, others, neighbours)
             if best is None or covered < best[0]:
                 best = (covered, box, target, anchor, align, far)
             if covered == 0:
@@ -450,12 +510,16 @@ def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float 
             box = Bbox.from_bounds(anchor[0], anchor[1] - height / 2, width, height)
             best = (0, box, point, anchor, "left", False)
         _covered, box, target, anchor, align, far = best
+        # The leader leaves the name from its anchor, the end nearest the point, as it was
+        # checked against the names and marks above; from the name's centre, matplotlib's
+        # default, it could run under a name set beside it.
         axes.annotate(
             label.text, tuple(to_data.transform(target)),
             xytext=tuple((anchor - target) / pixels), textcoords="offset points",
             ha=align, va="center", path_effects=halo,
             arrowprops={"arrowstyle": "-", "lw": 0.35, "color": "#444444", "shrinkA": 0,
-                        "shrinkB": halves[index] / pixels + 0.5} if far else None,
+                        "shrinkB": undrawn / pixels, "relpos": LEADER_START[align]}
+            if far else None,
             annotation_clip=False, **style,
         )  # fmt: skip
         placed.append(box)

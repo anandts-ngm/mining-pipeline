@@ -23,7 +23,7 @@ from matplotlib.ticker import MultipleLocator
 from mining_pipeline.core.drilling.trench_strip import SOIL_BUFFER_M, StripLog
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
 from mining_pipeline.products import color_ramps
-from mining_pipeline.products.drill_package_plan import SOIL_CLASSES
+from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, ppm_text
 from mining_pipeline.products.drill_package_sections import A4L, PackageDrawing
 from mining_pipeline.products.drill_package_trenches import GROUND_WORDS
 from mining_pipeline.products.trench_field_pages import (
@@ -179,21 +179,35 @@ def _profile(ax, D: PackageDrawing, t: dict, log: StripLog, scale: int) -> None:
 
 
 def _samples(ax, log: StripLog) -> str:
+    """The channel samples, alternating light and dark so each sample's ends show; the key
+    names only the shades drawn."""
+
     shades = {
         "in the ground tested": ("#525252", "#bdbdbd"),
         "background": ("#2171b5", "#9ecae1"),
         "ground not recorded by the run": ("#525252", "#bdbdbd"),
     }
+    drawn = set()
     for k, row in enumerate(log.samples.to_dict("records")):
         if row["dug_as"] == "pit":
             ax.plot((row["from_m"] + row["to_m"]) / 2, 0.5, "s", ms=4.2, mfc="black", mec="black")
             continue
         colour = shades[row["ground"]][k % 2]
         ax.add_patch(Rectangle((row["from_m"], 0.15), row["length_m"], 0.7, fc=colour, lw=0))
+        drawn.add(row["ground"])
     if not len(log.samples):
         _none(ax)
-    return f"{len(log.samples)} samples: grey in the\nground tested, blue in background" + (
-        ",\nsquares from pits" if log.pits else ""
+    words = [
+        text
+        for ground, text in (
+            ("in the ground tested", "grey in the ground tested"),
+            ("ground not recorded by the run", "grey where the run recorded no ground"),
+            ("background", "blue in background"),
+        )
+        if ground in drawn
+    ] + (["squares from pits"] if log.pits else [])
+    return textwrap.fill(
+        f"{len(log.samples)} samples" + (": " + ", ".join(words) if words else ""), 34
     )
 
 
@@ -298,7 +312,7 @@ def _soil(ax, D: PackageDrawing, log: StripLog, elements: list[str]) -> str:
         y = len(elements) - 1 - k
         rows = log.soil[log.soil.element == element]
         fence = S.soil_fences.get(element, math.nan)
-        ax.text(-0.004, y, f"{element} ({fence:.3g})", transform=ax.get_yaxis_transform(),
+        ax.text(-0.004, y, f"{element} ({ppm_text(fence)})", transform=ax.get_yaxis_transform(),
                 ha="right", va="center", fontsize=5.4)  # fmt: skip
         if not len(rows):
             ax.text(0.5, y, NONE, transform=ax.get_yaxis_transform(), ha="center", va="center",
@@ -310,7 +324,7 @@ def _soil(ax, D: PackageDrawing, log: StripLog, elements: list[str]) -> str:
             ax.plot(row["chainage_m"], y, "D" if row["infill"] else "s", ms=4.4, mfc=colour,
                     mec="black", mew=0.4)  # fmt: skip
             if ratio >= 1.0:
-                ax.text(row["chainage_m"], y + 0.32, f"{float(row['value_ppm']):.3g}",
+                ax.text(row["chainage_m"], y + 0.32, ppm_text(row["value_ppm"]),
                         ha="center", va="bottom", fontsize=4.8, color="#7f0000")  # fmt: skip
     ax.set_ylim(-0.6, len(elements) - 0.4)
     ax.set_yticks([])

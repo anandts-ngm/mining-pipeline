@@ -700,22 +700,29 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
         )  # fmt: skip
 
 
-def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True):
+def table(
+    figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True,
+    wrap: bool = False,
+):  # fmt: skip
     """A table set as text from figure position ``x``, ``y`` down: the first row is the header,
     each heading wrapped onto as many lines as its column's width (``widths`` in figure
-    fractions) needs, every value cut to that width. Returns the ``y`` below the last row."""
+    fractions) needs, every value cut to that width, or, where ``wrap``, wrapped as a heading
+    is, each row as tall as its longest cell and a third of a line apart from the next. A line
+    a value starts itself (a newline in it) stays a line of its own. Returns the ``y`` below
+    the last row."""
 
     line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
     renderer = figure.canvas.get_renderer()
     for index, row in enumerate(rows):
         left = x
         heading = index == 0 and bold_first
+        whole = heading or wrap
         lines = 1
         for value, width in zip(row, widths, strict=True):
             chars = max(3, int(width * SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
             text = str(value)
             item = figure.text(
-                left, y, text if heading else shortened(text, chars), fontsize=size, va="top",
+                left, y, text if whole else shortened(text, chars), fontsize=size, va="top",
                 fontweight="bold" if heading else "normal",
             )  # fmt: skip
             # The character estimate suits average text; a value of wide letters can still run
@@ -724,11 +731,20 @@ def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: 
             room = 0.98 * width * figure.bbox.width
             while chars > 3 and item.get_window_extent(renderer).width > room:
                 chars -= max(1, chars // 20)
-                item.set_text(textwrap.fill(text, chars) if heading else shortened(text, chars))
+                item.set_text(_filled(text, chars) if whole else shortened(text, chars))
             lines = max(lines, item.get_text().count("\n") + 1)
             left += width
-        y -= line * (lines + 0.4 if heading else 1.0)
+        if heading:
+            y -= line * (lines + 0.4)
+        else:
+            y -= line * (lines + (0.3 if wrap else 0.0))
     return y
+
+
+def _filled(text: str, chars: int) -> str:
+    """``text`` wrapped to ``chars`` a line, each of its own lines on its own."""
+
+    return "\n".join(textwrap.fill(part, chars) or part for part in text.split("\n"))
 
 
 def shortened(text: str, limit: int) -> str:

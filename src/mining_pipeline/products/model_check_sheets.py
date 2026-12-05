@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,16 @@ from mining_pipeline.products.drill_database_package import (
 )
 from mining_pipeline.strict_json import dump_json, finite_or_none
 
-__all__ = ["FOLDER", "VERDICT_COLOURS", "ZONE_COLOURS", "methods", "write_package"]
+__all__ = [
+    "FOLDER",
+    "VERDICT_COLOURS",
+    "ZONE_COLOURS",
+    "Curve",
+    "curve_key",
+    "methods",
+    "model_trace",
+    "write_package",
+]
 
 FOLDER = "package"
 SUMMARY_ROWS = 24
@@ -60,6 +70,10 @@ SOURCE_STYLES = {"magnetics 3-D": "-", "IP 2.5-D": "-", "IP 3-D": "--"}
 #: The core pXRF curve beside a model: dark on the geochemistry ramp, so it never reads as a model
 #: line or as one beyond its depth of investigation.
 ELEMENT_COLOUR = "#7f2704"
+#: A model's values beyond its depth of investigation, in the model's own line style.
+BEYOND_COLOUR = "#999999"
+#: The threshold a model is judged at, dotted down its panel.
+THRESHOLD_COLOUR = "#000000"
 
 
 def write_package(
@@ -251,11 +265,32 @@ def methods(
         "resamples of the holes, since what one hole shows is correlated. Where fewer than "
         f"{MINIMUM_HOLES_WITH_BOTH} holes hold both a unit with the mineral and one without, "
         "the counts are given and no AUC: a figure from one or two holes has no interval.",
+        "Hole sheets: each model's values down the hole, each sample's value drawn over the "
+        f"{settings.step_m:g} m it stands for, in its quantity's colour inside its DOI and grey "
+        f"beyond it, {_line_styles()}; the threshold it is judged "
+        "at is dotted and its intersections are shaded by verdict. A model's line is broken "
+        "where the model gives no value or another of its blocks or lines takes over, as the "
+        "first element's core pXRF composites (brown, on the top axis) are broken where no core "
+        "was measured. The key under each sheet names the model of every curve as the summary "
+        "names it, by its source and the blocks or lines read.",
         f"Basis: {settings.basis}",
         "GeoPackage: the hole traces cut into intersections and logged zones by verdict, as 3-D "
         "lines from and to their depths; every sample as a 3-D point with each model's value, DOI "
         "index and threshold; the collars and traces. The QGIS project groups them by comparison "
         "and model, each model's samples on its quantity's colour standard.",
+    )
+
+
+def _line_styles() -> str:
+    """Which model sources the hole sheets draw solid and which dashed, in words."""
+
+    words = {"-": "solid", "--": "dashed", ":": "dotted"}
+    by_style: dict[str, list[str]] = {}
+    for source, style in SOURCE_STYLES.items():
+        by_style.setdefault(style, []).append(source)
+    return ", ".join(
+        f"{words.get(style, style)} for {' and '.join(sources)}"
+        for style, sources in by_style.items()
     )
 
 
@@ -466,7 +501,12 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
     comparisons = tables["comparisons"]
     crossings, zones = tables["intersections"], tables["logged_zones"]
     rows: list[tuple[str, ...]] = []
-    for row in comparisons.to_dict("records"):
+    # The holes in area and number order, as the hole sheets follow them; a hole's comparisons
+    # and models keep the order the run wrote them in.
+    ordered = sorted(
+        comparisons.to_dict("records"), key=lambda row: natural_key(str(row["hole_id"]))
+    )
+    for row in ordered:
 
         def mine(frame: pd.DataFrame, row=row) -> pd.DataFrame:
             if frame.empty:
@@ -614,6 +654,7 @@ def _summary_sheet(
 
 
 def _hole_sheet(project, settings, hole, collar, geology, features, composites, log_top, tables):
+    from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
     figure = map_sheets.new_sheet()
@@ -667,6 +708,7 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
     lithology.set_ylabel("down-hole depth (m)", fontsize=7)
     lithology.tick_params(labelsize=6)
     colours = level_colours(log_top)
+    curves: list[Curve] = []
     for k, comparison in enumerate(comparisons):
         strip = figure.add_subplot(grid[0, 1 + 2 * k], sharey=lithology)
         written = logged[logged.feature.isin(comparison.features)]
@@ -678,13 +720,18 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
         strip.tick_params(labelleft=False)
         strip.set_title("\n".join(comparison.features) or "-", fontsize=6, rotation=90, va="bottom")
         panel = figure.add_subplot(grid[0, 2 + 2 * k], sharey=lithology)
-        _model_panel(panel, comparison, samples, crossings, mine, settings)
-    legend += [
+        curves += _model_panel(panel, comparison, samples, crossings, mine, settings)
+    # The curves first, each named by its model, then the shading and the logged lithology.
+    key: list[Any] = [
+        Line2D([], [], color=colour, ls=style, lw=1.0, label=label)
+        for colour, style, label in curve_key(curves)
+    ]
+    key += [
         Patch(fc=colour, ec="none", alpha=0.35, label=f"intersection {verdict.replace('_', ' ')}")
         for verdict, colour in VERDICT_COLOURS.items()
     ]
-    legend += [Patch(fc="none", ec="#bbbbbb", hatch="////", label="not logged in this hole")]
-    map_sheets.key_under(figure, legend, grid, x=0.07)
+    key += [Patch(fc="none", ec="#bbbbbb", hatch="////", label="not logged in this hole")]
+    map_sheets.key_under(figure, [*key, *legend], grid, x=0.07)
     return figure
 
 
@@ -716,23 +763,110 @@ def composite_steps(rows: pd.DataFrame, *, gap_m: float = 0.5) -> tuple[np.ndarr
     return np.asarray(values, float), np.asarray(depths, float)
 
 
-def _model_panel(axes, comparison, samples, crossings, composites, settings) -> None:
+def model_trace(
+    rows: pd.DataFrame, column: str = "value", *, step_m: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """One model's samples down a hole (``depth_m``, ``part`` and ``column``) as the stepped line
+    drawn through them, each sample's value over the ``step_m`` it stands for (the sample lies
+    at its centre), as the core pXRF composites are drawn (:func:`composite_steps`). The line
+    is broken where the model gives no value between two samples, which then lie more than
+    ``step_m`` apart (a sample is written only where the model reaches it), and where another
+    part of the model (another magnetic block or IP line, each with a scale of its own) takes
+    over, so that no line is drawn across depths the model does not speak for, and a lone
+    sample still shows as its own step. Returns the values and depths, NaN at each break."""
+
+    rows = rows.sort_values("depth_m", kind="stable")
+    depths = rows.depth_m.to_numpy(float)
+    values = rows[column].to_numpy(float)
+    parts = rows.part.astype(str).to_numpy()
+    breaks = np.flatnonzero((np.diff(depths) > 1.5 * step_m) | (parts[1:] != parts[:-1])) + 1
+    stepped = np.repeat(values, 2)
+    spans = np.column_stack([depths - step_m / 2, depths + step_m / 2]).ravel()
+    return np.insert(stepped, 2 * breaks, np.nan), np.insert(spans, 2 * breaks, np.nan)
+
+
+@dataclass(frozen=True)
+class Curve:
+    """A curve a hole sheet draws: its colour and line style, the quantity of its panel, the
+    model it is drawn from (its source and parts, as the summary names it, or the core pXRF
+    element) and what it shows: the model's values ``inside`` or ``beyond`` its depth of
+    investigation, its ``threshold``, or the ``core pxrf``."""
+
+    colour: str
+    style: str
+    quantity: str
+    model: str
+    kind: str
+
+
+def curve_key(curves: Sequence[Curve]) -> list[tuple[str, str, str]]:
+    """The key of a hole sheet's curves (colour, line style, label), each curve named by the
+    model it is drawn from. A model's values inside its depth of investigation are named with
+    the quantities of the panels that draw them in one colour and style; the values beyond it
+    (grey, in their model's style), the threshold and the core pXRF take one entry each."""
+
+    def joined(names) -> str:
+        names = list(dict.fromkeys(names))
+        return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+
+    inside: dict[tuple[str, str, str], list[str]] = {}
+    beyond: dict[str, list[str]] = {}
+    for curve in curves:
+        if curve.kind == "inside":
+            inside.setdefault((curve.colour, curve.style, curve.model), []).append(curve.quantity)
+        elif curve.kind == "beyond":
+            beyond.setdefault(curve.style, []).append(curve.model)
+    key = [
+        (colour, style, f"{model}: {joined(quantities)}, inside its DOI")
+        for (colour, style, model), quantities in inside.items()
+    ]
+    key += [
+        (BEYOND_COLOUR, style, f"{joined(models)}: beyond its DOI")
+        for style, models in beyond.items()
+    ]
+    if any(curve.kind == "threshold" for curve in curves):
+        key.append((THRESHOLD_COLOUR, ":", "the threshold the model is judged at"))
+    elements = [curve.model for curve in curves if curve.kind == "core pxrf"]
+    if elements:
+        words = f"core pXRF {joined(elements)} (top axis), broken where not measured"
+        key.append((ELEMENT_COLOUR, "-", words))
+    return key
+
+
+def _model_panel(axes, comparison, samples, crossings, composites, settings) -> list[Curve]:
+    """One comparison's panel: each model's values down the hole, in the quantity's colour
+    inside its DOI and grey beyond it, its threshold, the intersections shaded by verdict and
+    the first element's core pXRF. Returns the curves drawn, for the sheet's key."""
+
+    from matplotlib.colors import to_hex
+
     label, unit = QUANTITY_LABELS[comparison.quantity]
     shown = samples[samples.quantity == comparison.quantity]
-    colour = color_ramps.colormap(comparison.quantity)(0.7)
-    for source, part in shown.groupby("source", sort=False):
-        depth, value = part.depth_m.to_numpy(float), part.value.to_numpy(float)
-        inside = part.inside_doi.to_numpy(bool)
-        style = SOURCE_STYLES.get(source, "-")
-        axes.plot(np.where(inside, value, np.nan), depth, style, color=colour, lw=1.0,
-                  label=f"{source}, inside DOI")  # fmt: skip
-        axes.plot(np.where(~inside, value, np.nan), depth, style, color="#999999", lw=0.8,
-                  label=f"{source}, beyond DOI")  # fmt: skip
-        limit = part.threshold.to_numpy(float)
+    colour = to_hex(color_ramps.colormap(comparison.quantity)(0.7))
+    curves: list[Curve] = []
+    for source, rows in shown.groupby("source", sort=False):
+        style = SOURCE_STYLES.get(str(source), "-")
+        model = f"{source} ({', '.join(dict.fromkeys(rows.part.astype(str)))})"
+        inside = rows.inside_doi.astype(bool).to_numpy()
+        value = rows.value.to_numpy(float)
+        limit = rows.threshold.to_numpy(float)
         if comparison.threshold is not None:
-            limit = np.full(len(part), comparison.threshold)
-        if np.isfinite(limit).any():
-            axes.plot(limit, depth, ":", color="black", lw=0.7)
+            limit = np.full(len(rows), comparison.threshold)
+        traced = rows.assign(
+            inside_value=np.where(inside, value, np.nan),
+            beyond_value=np.where(~inside, value, np.nan),
+            limit=limit,
+        )
+        for column, line, width, kind in (
+            ("inside_value", colour, 1.0, "inside"),
+            ("beyond_value", BEYOND_COLOUR, 0.8, "beyond"),
+            ("limit", THRESHOLD_COLOUR, 0.7, "threshold"),
+        ):
+            values, depths = model_trace(traced, column, step_m=settings.step_m)
+            if not np.isfinite(values).any():
+                continue
+            axes.plot(values, depths, ":" if kind == "threshold" else style, color=line, lw=width)
+            curves.append(Curve(line, style, label, model, kind))
     mine = crossings[crossings.comparison == comparison.name] if len(crossings) else crossings
     for row in mine.to_dict("records"):
         axes.axhspan(row["from_m"], row["to_m"], color=VERDICT_COLOURS[row["verdict"]], alpha=0.35,
@@ -754,9 +888,11 @@ def _model_panel(axes, comparison, samples, crossings, composites, settings) -> 
         twin = axes.twiny()
         values, depths = composite_steps(rows)
         twin.plot(values, depths, color=ELEMENT_COLOUR, lw=0.6, alpha=0.9)
+        curves.append(Curve(ELEMENT_COLOUR, "-", label, element, "core pxrf"))
         _log_axis(twin.xaxis, values)
         twin.tick_params(axis="x", labelsize=5, labelrotation=90, colors=ELEMENT_COLOUR)
         twin.set_xlabel(f"core pXRF {element} (ppm)", fontsize=5.5, color=ELEMENT_COLOUR)
+    return curves
 
 
 def _log_axis(axis, values: np.ndarray) -> None:

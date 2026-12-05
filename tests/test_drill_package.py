@@ -480,7 +480,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         assert panel.page == (11.69, 8.27)
         assert panel.title.lower().startswith(quantity)
         assert (
-            f", {quantity},\nground to at least 350 m below it, true scale (1:1)"
+            f", {quantity},\nground to at least 350 m below it, no vertical exaggeration"
             in (words[page][0])
         )
         # The section is long for its depth, so it fills its slot's width, and reaches down to
@@ -561,8 +561,9 @@ def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, mon
         if "_Long_Section_" in name:
             right, beside = frame.RIGHT, [key_row]
         elif "_Section_AR" in name:
-            # The synthetic area has no magnetic model: panel c.'s slot holds a note saying so.
-            right, beside = frame.RIGHT, [SECTION_KEY, SECTION_PANELS[2]]
+            # The synthetic area has no IP and no magnetic model: panel a. draws the hole on its
+            # ground alone, and the slots of b. and c. each hold a line saying why they are empty.
+            right, beside = frame.RIGHT, [SECTION_KEY, SECTION_PANELS[1], SECTION_PANELS[2]]
         else:
             right, beside = frame.FIGURE_RIGHT, [frame.COLUMN]
         for part in parts:
@@ -574,7 +575,11 @@ def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, mon
             assert figure or any(inside(part.box, rect) for rect in beside), (name, part)
     for name in kinds["_Section_AR"]:
         drawn = [p for p in panels if p.sheet == name and p.title[:3] in ("a. ", "b. ")]
-        assert len(drawn) == 2
+        assert len(drawn) == 1
+        assert drawn[0].title.startswith("a. The hole on its ground: no IP survey covers Test")
+        said = [part.name for part in sheets[name] if part.name.startswith("text ")]
+        for slot in ("b. Resistivity: no IP survey", "c. Magnetic susceptibility: no magnetic"):
+            assert any(words.startswith(f"text '{slot}") for words in said), (slot, said)
         for panel, slot in zip(drawn, SECTION_PANELS, strict=False):
             assert not panel.shrunk
             assert panel.drawn[2:] == pytest.approx((slot[2] * 11.69, slot[3] * 8.27), abs=0.01)
@@ -1632,7 +1637,10 @@ def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
     import matplotlib.pyplot as plt
 
     from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_sections import place_long_labels
+    from mining_pipeline.products.drill_package_section_marks import (
+        SectionLabel,
+        place_long_labels,
+    )
 
     fig = plt.figure(figsize=frame.PAGE)
     try:
@@ -1643,8 +1651,10 @@ def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
         ax.set_xlim(0.0, 1100.0)
         ax.set_ylim(1819.0 - high, 1819.0)
         texts = [f"AJDH-DB0{k} (0-99 m off)" for k in range(1, 5)]
-        labels = [(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)]
-        labels.append((1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
+        labels = [
+            SectionLabel(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)
+        ]
+        labels.append(SectionLabel(1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
         sec = SimpleNamespace(labels=labels, ground=np.full(10, 1750.0))
         place_long_labels(ax, sec)  # ty: ignore[invalid-argument-type]
         assert sec.labels == []
@@ -1676,7 +1686,8 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
     import matplotlib.pyplot as plt
     from shapely.geometry import box
 
-    from mining_pipeline.products.drill_package_plan import ip_line_layer, place_labels
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
 
     class NorthLine:
         def __init__(self, easting):
@@ -2094,6 +2105,23 @@ def test_the_ip_panels_read_each_pixel_s_cell_on_the_package_ground():
         assert set(np.unique(fields[name])) <= set(cells[name])
 
 
+def test_a_section_along_an_ip_line_draws_that_line_alone():
+    """Given the line it runs along, a section draws that line's model and no other: columns
+    another line would take hold no model, so a crossing line is never drawn inside the hatched
+    ground past the line's ends."""
+
+    from mining_pipeline.products.drill_package_sections import ip_section_cells
+
+    drawing, _ = _two_by_two_line()
+    along = np.array([92.5, 107.5])
+    z = np.array([1003.0, 996.0])[:, None] * np.ones(len(along))
+    e, n = 600000.0 + along, np.full(len(along), 5400000.0)
+    fields, drawn = ip_section_cells(drawing, e, n, z, only=0)
+    assert drawn.tolist() == [0, 0] and np.isfinite(fields["chargeability_mv_v"]).all()
+    fields, drawn = ip_section_cells(drawing, e, n, z, only=1)
+    assert drawn.tolist() == [-1, -1] and np.isnan(fields["chargeability_mv_v"]).all()
+
+
 def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_package_ground():
     """The IP panels are drawn interpolated between the line's cell centres in its station and
     elevation, on the package's ground: at a centre the drawn value is the cell's as recorded,
@@ -2275,7 +2303,7 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
 
     def words(sec):
         marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
-        return marks, _threshold_bar_words(sec, marks, 0)
+        return marks, _threshold_bar_words(sec, marks)
 
     marks, said = words(section(10.0))
     assert marks[0].contour and marks[0].mark
@@ -2283,11 +2311,17 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     marks, said = words(section(40.0))
     assert not marks[0].contour and not marks[0].mark and marks[0].above
     assert said == "chargeable threshold 40.0, above every value drawn"
+    # Each threshold is named once, a line to each, with the lines it is drawn or not drawn on.
     marks, said = words(section(8.0, 40.0))
     assert marks[0].contour and not marks[1].contour
     assert said == (
-        "dashed contours: chargeable thresholds, 8.0 L1; not reached: 40.0 L2; "
-        "dashed mark: L1's threshold"
+        "chargeable threshold 8.0, dashed mark: dashed contour on L1\n"
+        "chargeable threshold 40.0: above every value on L2"
+    )
+    # L1 draws 2 to 15 mV/V and L2 17 to 30, so one threshold of 10 crosses L1's values alone.
+    marks, said = words(section(10.0, 10.0))
+    assert said == (
+        "chargeable threshold 10.0, dashed mark: dashed contour on L1; below every value on L2"
     )
 
 
@@ -2511,7 +2545,11 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     from mining_pipeline.products import drill_package_long as sections
 
     monkeypatch.setattr(
-        sections, "Section", lambda D, name, plane, xs, zs, limits: SimpleNamespace(name=name)
+        sections,
+        "Section",
+        lambda D, name, plane, xs, zs, limits, ip_only=None: SimpleNamespace(
+            name=name, ip_only=ip_only
+        ),
     )
 
     def line(easting: float) -> StraightPlane:
@@ -2542,6 +2580,9 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     scene.designs = []
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
     assert [item.name for item in drawn] == ["L-near", "L-far"]
+    # Each line's long section draws that line's model alone, never a crossing line's inside
+    # its hatched ground past its ends.
+    assert [item.sec.ip_only for item in drawn] == [0, 1]  # ty: ignore[unresolved-attribute]
 
 
 def test_a_design_table_counts_more_than_three_alternatives_rather_than_naming_them():
@@ -2693,7 +2734,7 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     ]
     assert not any("collar E" in line for line in lines)
     first = scene.designs[0]
-    assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET; design EX01-0004)"
+    assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET)"
     assert first["purpose"].startswith("No target volume and no near miss gave a hole, so it is")
     assert first["intervals"][0]["kind"] == "aimed ground"
     assert first["intervals"][0]["statement"] == "the ground it is aimed at, EX01"
@@ -2777,7 +2818,7 @@ def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(
     scene = load_scene(spec, run, settings, tmp_path / "cache_near")
     near = scene.designs[0]
     assert near["tier"] == "near miss"
-    assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET; design D-0001)"
+    assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET)"
     assert near["purpose"].startswith("Tests near miss NM01, ground whose persistence came near")
     # A hole some plausible models make a target along keeps its interval table.
     text = "\n".join(design_lines(scene, near))
@@ -2819,7 +2860,7 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     held = " ".join(lines[programme + 1 : lines.index("", programme)])
     first = scene.designs[0]
     assert held.startswith(
-        "AR-01 (programme hole 1, design D-0001): aimed at target volume "
+        "AR-01 (programme hole 1): aimed at target volume "
         f"{first['volume']['name']} ({first['region_id']}), p50 entry {first['entry'][1]:.0f} m"
     )
     assert f"chance of meeting target {chance(first['row']):.2f}. AR-02 (" in held
@@ -2904,9 +2945,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
-    assert body["label"] == (
-        "AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET; design DB01-0001)"
-    )
+    assert body["label"] == ("AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET)")
     assert body["purpose"].startswith(
         "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
         "model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 against barren ground, strong "

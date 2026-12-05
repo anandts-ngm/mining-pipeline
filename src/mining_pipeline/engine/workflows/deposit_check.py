@@ -35,9 +35,6 @@ from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["DepositCheckSpec", "execute", "reference_readings", "source_paths"]
 
-#: The reference-scale readings ``drilling.database`` writes beside its other tables.
-READINGS = "csv/pXRF_Reference_Scale.csv"
-
 
 class DepositCheckSpec(CheckSettings):
     """The native specification: the licence's hypotheses (``deposit_models`` form), what the
@@ -75,18 +72,12 @@ def reference_readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
     """The database run's core pXRF readings on its reference scale, without the ``unusable``
     elements, and the name of that scale (``None`` where the run holds none)."""
 
-    path = database.folder / READINGS
-    reference = database.reference
-    if reference is None or not path.is_file():
-        return pd.DataFrame(), None
     columns = ["hole_id", "depth_m", "element", "value_ppm", "censored", "detection_limit_ppm"]
-    frame = pd.read_csv(path, usecols=[*columns, "scale"], low_memory=False)
-    frame = frame[(frame["scale"].astype(str) == reference) & ~frame["element"].isin(unusable)]
-    frame = frame.assign(
-        hole_id=frame["hole_id"].astype(str),
-        censored=frame["censored"].astype(str).str.lower().isin(("true", "1")),
-    )
-    return frame[columns].reset_index(drop=True), reference
+    frame = database.reference_series(columns)
+    if frame is None:
+        return pd.DataFrame(), None
+    frame = frame[~frame["element"].isin(unusable)]
+    return frame[columns].reset_index(drop=True), database.reference
 
 
 def _predictions(
