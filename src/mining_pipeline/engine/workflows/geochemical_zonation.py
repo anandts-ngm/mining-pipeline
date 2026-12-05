@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -41,13 +41,13 @@ from mining_pipeline.core.geochemistry.zonation import (
     vector_lattice,
 )
 from mining_pipeline.core.processing_standard import read_specification
-from mining_pipeline.strict_json import load_json
 
 __all__ = [
-    "DrillSpecHoles",
+    "DatabaseHoles",
+    "HistoricalRegister",
+    "ZonationHoles",
     "ZonationSpec",
     "execute",
-    "hole_declaration",
     "load_spec",
     "source_paths",
 ]
@@ -218,20 +218,52 @@ class AffinitySpec(_Contract):
     basis: str = Field(min_length=1)
 
 
-class DrillSpecHoles(_Contract):
-    """Holes read as a drilling specification declares them.
+class HistoricalRegister(_Contract):
+    """The licence's historical holes, read from its register of record.
 
-    ``drill_spec`` names the specification whose ``holes`` block (collars, logs, core pXRF files
-    and the instrument scale) and log ``geology.classes`` are read, so the zonation reads the
-    same holes as the drill calculation. ``historical_analyses`` replaces that block's
-    historical analyses and ``pxrf_elements`` every recent hole's core pXRF elements: a ratio
+    ``spec`` names the specification whose ``historical`` block
+    (``historical_check.HistoricalHoles``, the deposit check's) holds the register and the drill
+    specifications that place its holes, so the zonation reads the holes the deposit check tests
+    and the 3-D view draws, each standing where its own map sheet's placement puts it.
+    ``analyses`` replaces that block's analyses (the ``holes.historical.analyses`` form): a ratio
     takes one analytical method per source, and every element is read in ppm.
     """
 
-    drill_spec: Path
-    historical_analyses: dict[str, Any]
+    spec: Path
+    analyses: dict[str, Any]
+
+
+class DatabaseHoles(_Contract):
+    """How the holes of the drillhole database run (the operation's ``database_run``) are read.
+
+    The run's core pXRF is read on its reference scale, which must be ``reference``, the scale
+    the hole source's instrument calibration judges; ``pxrf_elements`` gives each element read
+    its unit, factor and reliability (every element in ppm), and ``source`` names the
+    ``hole_sources`` entry the readings fall under. Only the logs of ``checked_logs`` are
+    classed: a log no geologist has checked labels nothing (the owner's rule of 11 November
+    2026), so a hole whose log is an unchecked transcription enters the downhole sheets and
+    hole medians but not the intrusion-affinity screen.
+    """
+
+    reference: str = Field(min_length=1)
+    source: str = Field(min_length=1)
     pxrf_elements: dict[str, dict[str, Any]] = Field(min_length=1)
+    checked_logs: tuple[str, ...] = ()
+
+
+class ZonationHoles(_Contract):
+    """The holes the zonation reads: the historical holes of a register of record, the holes
+    of a drillhole database run, or both."""
+
+    historical: HistoricalRegister | None = None
+    database: DatabaseHoles | None = None
     basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _some(self) -> ZonationHoles:
+        if self.historical is None and self.database is None:
+            raise ValueError("holes declares neither historical holes nor a database's holes")
+        return self
 
 
 class ZonationSpec(_Contract):
@@ -246,10 +278,9 @@ class ZonationSpec(_Contract):
     surface: tuple[SurfaceSpec, ...] = Field(min_length=1)
     quantities: tuple[QuantitySpec, ...] = Field(min_length=1)
     grid: GridSpec
-    #: A drill-hole evidence ``holes`` block, or a :class:`DrillSpecHoles` naming the drilling
-    #: specification that declares the holes.
-    holes: dict[str, Any] | None = None
+    holes: ZonationHoles | None = None
     hole_sources: dict[str, HoleSource] = Field(default_factory=dict)
+    #: The classes every hole's logged intervals are read in (``hole_evidence.class_rules``).
     log_classes: tuple[dict[str, Any], ...] = ()
     trenches: TrenchSpec | None = None
     affinity: AffinitySpec | None = None
@@ -270,52 +301,23 @@ class ZonationSpec(_Contract):
         undeclared = sorted(instruments - set(self.calibration.instruments))
         if undeclared:
             raise ValueError(f"instruments without a calibration population: {undeclared}")
-        if self.holes is not None and "drill_spec" in self.holes:
-            DrillSpecHoles.model_validate(self.holes)
-        elif self.holes is not None and not self.log_classes:
+        if self.holes is None:
+            return self
+        if not self.log_classes:
             raise ValueError("holes need log_classes to classify their logged intervals")
+        if self.affinity is not None:
+            names = {str(item["name"]) for item in self.log_classes}
+            unknown = sorted(set(self.affinity.classes) - names)
+            if unknown:
+                raise ValueError(f"affinity classes {unknown} are not log_classes")
+        database = self.holes.database
+        if database is not None:
+            source = self.hole_sources.get(database.source)
+            if source is None or source.kind != "pxrf":
+                raise ValueError(
+                    f"holes.database.source {database.source!r} is not a pXRF hole source"
+                )
         return self
-
-
-def hole_declaration(
-    spec: ZonationSpec, base: Path
-) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], Path]:
-    """The ``holes`` block the zonation reads, the classes its logs are read in, and the folder
-    the block's paths are relative to.
-
-    A block naming a drilling specification (:class:`DrillSpecHoles`) is that specification's
-    ``holes`` with the zonation's historical analyses and core pXRF elements, its logs classed
-    by the specification's ``geology.classes`` unless the zonation declares ``log_classes``.
-    """
-
-    import copy
-
-    if spec.holes is None:
-        raise ValueError("the zonation specification declares no holes")
-    if "drill_spec" not in spec.holes:
-        return spec.holes, spec.log_classes, base
-    declared = DrillSpecHoles.model_validate(spec.holes)
-    path = beside(declared.drill_spec, base)
-    document = load_json(path)
-    if not isinstance(document, dict) or not isinstance(document.get("holes"), dict):
-        raise ValueError(f"{path.name} declares no holes block")
-    drill = cast(dict[str, Any], document)
-    block: dict[str, Any] = copy.deepcopy(drill["holes"])
-    block["historical"]["analyses"] = declared.historical_analyses
-    block["recent"] = [
-        {**recent, "pxrf_elements": declared.pxrf_elements} if recent.get("core_pxrf") else recent
-        for recent in block.get("recent", [])
-    ]
-    classes: tuple[dict[str, Any], ...] = spec.log_classes or tuple(
-        drill.get("geology", {}).get("classes", ())
-    )
-    if not classes:
-        raise ValueError(f"{path.name} declares no geology classes to class the hole logs in")
-    if spec.affinity is not None:
-        unknown = sorted(set(spec.affinity.classes) - {str(item["name"]) for item in classes})
-        if unknown:
-            raise ValueError(f"affinity classes {unknown} are not log classes of {path.name}")
-    return block, classes, path.parent
 
 
 def load_spec(path: Path) -> ZonationSpec:
@@ -335,8 +337,11 @@ def _campaign(spec: ZonationSpec, base: Path):
 def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs."""
 
+    from mining_pipeline.core.drilling.historical_check import (
+        historical_sources,
+        register_of_record,
+    )
     from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
-    from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
 
     spec = ZonationSpec.model_validate(document)
     found = [beside(spec.boundary, base), beside(spec.pxrf_spec, base)]
@@ -350,11 +355,13 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
         if (declared := campaign.population(population).laboratory_gate_from) is not None
     }
     found.extend(campaign_source_paths(campaign, read))
-    if spec.holes is not None:
-        block, _, hole_base = hole_declaration(spec, base)
-        if "drill_spec" in spec.holes:
-            found.append(beside(spec.holes["drill_spec"], base))
-        found.extend(hole_source_paths({"holes": block}, hole_base))
+    historical = spec.holes.historical if spec.holes is not None else None
+    if historical is not None:
+        # The database run is bound as a run folder; the register of record and every file its
+        # placements' drill specifications place its holes by are read from here.
+        path = beside(historical.spec, base)
+        found.append(path)
+        found.extend(historical_sources(register_of_record(path), path.parent))
     if spec.trenches is not None:
         found.append(beside(spec.trenches.lines.path, base))
         found.extend(beside(item.path, base) for item in spec.trenches.readings)
@@ -505,19 +512,23 @@ def _surface_population(
     )
 
 
-def _hole_summary(intervals: pd.DataFrame, bounds: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Per hole and source: counts and the median and range of each measured quantity."""
+def _hole_summary(
+    intervals: pd.DataFrame, bounds: dict[str, pd.DataFrame], positions: dict[str, Any]
+) -> pd.DataFrame:
+    """Per hole and source: its collar, counts and the median and range of each measured
+    quantity."""
 
     rows = []
     for (hole, source), block in intervals.groupby(["hole_id", "label"], sort=True):
+        collar = positions[str(hole)]
         row: dict[str, Any] = {
             "hole_id": hole,
             "source": source,
             "intervals": len(block),
             "from_m": float(block.from_m.min()),
             "to_m": float(block.to_m.max()),
-            "collar_easting": float(block.easting.iloc[0]),
-            "collar_northing": float(block.northing.iloc[0]),
+            "collar_easting": float(collar.easting),
+            "collar_northing": float(collar.northing),
         }
         for name, frame in bounds.items():
             part = frame.loc[block.index]
@@ -546,23 +557,106 @@ def _highest_medians(hole_summary: pd.DataFrame, quantities, count: int = 4) -> 
     return ranking
 
 
-def _drill(spec: ZonationSpec, base: Path, calibration, terrain, boundary, notes: list[str]):
-    from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
+def _historical_holes(declared: HistoricalRegister, base: Path, *, epsg: int, rules, notes):
+    """The historical holes the register of record's placements list and stand, read with the
+    zonation's own analyses and log classes, and what was read."""
+
+    from mining_pipeline.core.drilling.historical_check import (
+        place_historical,
+        register_of_record,
+    )
+
+    path = beside(declared.spec, base)
+    placed = place_historical(
+        register_of_record(path),
+        base=path.parent,
+        epsg=epsg,
+        rules=rules,
+        analyses=declared.analyses,
+    )
+    evidence, unplaced = placed.listed()
+    not_read = {hole: why.removeprefix(f"{hole}: ") for hole, why in unplaced.items()}
+    notes.extend(f"historical hole {hole} is not read: {why}" for hole, why in not_read.items())
+    return evidence, {
+        "specification": path.name,
+        "register": placed.register.name,
+        "holes": len(evidence.records),
+        "not_read": not_read,
+        "placement_notes": placed.notes,
+    }
+
+
+def _database_holes(declared: DatabaseHoles, folder: Path, *, rules):
+    """The holes of the drillhole database run in ``folder``, their core pXRF on the declared
+    reference scale and only their checked logs classed, and what was read."""
+
+    from mining_pipeline.core.drilling.hole_evidence import database_evidence
+    from mining_pipeline.products.drill_database_package import read_run
+
+    database = read_run(Path(folder))
+    if database.reference != declared.reference:
+        raise ValueError(
+            f"database run {database.run_id} holds its core pXRF on the {database.reference} "
+            f"scale, not on the {declared.reference} scale holes.database declares"
+        )
+    series = database.reference_series()
+    if series is None:
+        raise ValueError(f"database run {database.run_id} holds no reference-scale core pXRF")
+    geology = database.table("Geology_Intervals")
+    logged = set(geology["hole_id"].astype(str)) if len(geology) else set()
+    unlogged = sorted(set(declared.checked_logs) - logged)
+    if unlogged:
+        raise ValueError(
+            f"holes.database.checked_logs names holes database run {database.run_id} holds no "
+            f"log of: {unlogged}"
+        )
+    logs = (
+        geology[geology["hole_id"].astype(str).isin(declared.checked_logs)]
+        if len(geology)
+        else pd.DataFrame(columns=["hole_id", "from_m", "to_m", "text"])
+    )
+    settings = database.native_spec()
+    evidence = database_evidence(
+        database.table("Collars"),
+        logs,
+        series,
+        reference=declared.reference,
+        spacing=database.reading_spacing(),
+        elements=declared.pxrf_elements,
+        source=declared.source,
+        rules=rules,
+        composite_length_m=float(settings["composite_length_m"]),
+        minimum_coverage=float(settings["minimum_coverage"]),
+    )
+    return evidence, {
+        "database_run": database.run_id,
+        "reference_scale": database.reference,
+        "holes": len(evidence.records),
+        "checked_logs": list(declared.checked_logs),
+        "logs_not_classed": sorted(logged - set(declared.checked_logs)),
+    }
+
+
+def _drill(spec: ZonationSpec, base: Path, calibration, terrain, database_run, notes: list[str]):
+    from mining_pipeline.core.drilling.hole_evidence import class_rules, joined_evidence
     from mining_pipeline.core.geochemistry.zonation_sources import drill_intervals, interval_classes
 
-    block, classes, hole_base = hole_declaration(spec, base)
-    holes = read_hole_evidence(
-        block,
-        rules=class_rules(classes),
-        epsg=spec.epsg,
-        bounds=_bounds(boundary),
-        resolve=lambda value: beside(value, hole_base),
-        notes=notes,
-    )
+    assert spec.holes is not None
+    rules = class_rules(spec.log_classes)
+    parts, read = [], {}
+    if spec.holes.historical is not None:
+        evidence, read["historical"] = _historical_holes(
+            spec.holes.historical, base, epsg=spec.epsg, rules=rules, notes=notes
+        )
+        parts.append(evidence)
+    if spec.holes.database is not None:
+        evidence, read["database"] = _database_holes(spec.holes.database, database_run, rules=rules)
+        parts.append(evidence)
+    holes = joined_evidence(parts)
     sources = {name: item.model_dump() for name, item in spec.hole_sources.items()}
     intervals, wide = drill_intervals(holes, terrain=terrain, sources=sources)
     if intervals.empty:
-        return intervals, wide, pd.DataFrame(), holes, {}
+        return intervals, wide, pd.DataFrame(), holes, {}, read
     quantities = [q.quantity() for q in spec.quantities]
     gated = wide.copy()
     reasons: dict[str, dict[str, str]] = {}
@@ -578,12 +672,7 @@ def _drill(spec: ZonationSpec, base: Path, calibration, terrain, boundary, notes
     bounds = _quantity_bounds(gated, quantities)
     intervals = intervals.assign(log_class=interval_classes(intervals, holes.classes).to_numpy())
     points = _point_table(intervals, wide, bounds)
-    return points, wide, _hole_summary(intervals, bounds), holes, reasons
-
-
-def _bounds(frame) -> tuple[float, float, float, float]:
-    x0, y0, x1, y1 = (float(v) for v in frame.total_bounds)
-    return x0, y0, x1, y1
+    return points, wide, _hole_summary(intervals, bounds, holes.positions()), holes, reasons, read
 
 
 def _trench_lines(spec: TrenchSpec, base: Path) -> pd.DataFrame:
@@ -809,13 +898,15 @@ def execute(
     project_name: str,
     run_id: str,
     assay_run: Path | None = None,
+    database_run: Path | None = None,
 ) -> dict[str, Any]:
     """Map, vector and screen the zonation specification at ``spec_path`` into ``output``.
 
     ``assay_run`` is the finished ``assays.process`` run whose results the surface pXRF
     populations' declared ``laboratory_populations`` name. A population naming some is refused
     without it; one naming none has no element that passes the laboratory gate, so none of its
-    quantities is mapped.
+    quantities is mapped. ``database_run`` is the finished ``drilling.database`` run whose holes
+    ``holes.database`` reads; the two go together.
     """
 
     import geopandas as gpd
@@ -832,6 +923,13 @@ def execute(
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
     base = spec_path.parent
     spec = load_spec(spec_path)
+    reads_database = spec.holes is not None and spec.holes.database is not None
+    if reads_database != (database_run is not None):
+        raise ValueError(
+            "holes.database and the database_run input go together: the specification "
+            + ("reads a database run's holes, but no database_run is given"
+               if reads_database else "reads no database run, but a database_run is given")
+        )  # fmt: skip
     output.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
     boundary = gpd.read_file(beside(spec.boundary, base)).to_crs(spec.epsg)
@@ -881,9 +979,10 @@ def execute(
     affinity_table, affinity_summary = pd.DataFrame(), None
     traces = pd.DataFrame()
     drill_gates: dict[str, dict[str, str]] = {}
+    holes_from: dict[str, Any] = {}
     if spec.holes is not None:
-        drilled, drill_wide, hole_summary, holes, drill_gates = _drill(
-            spec, base, calibration, terrain, boundary, notes
+        drilled, drill_wide, hole_summary, holes, drill_gates, holes_from = _drill(
+            spec, base, calibration, terrain, database_run, notes
         )
         traces = hole_traces(holes, terrain=terrain)
         if not drilled.empty:
@@ -924,9 +1023,7 @@ def execute(
         "laboratory_gate": laboratory_gate,
         "surface": [p.summary for p in surfaces],
         "drill": {
-            "holes_from": None
-            if spec.holes is None or "drill_spec" not in spec.holes
-            else Path(str(spec.holes["drill_spec"])).name,
+            "holes_from": holes_from | {"basis": spec.holes.basis} if spec.holes else None,
             "holes": int(drilled.hole_id.nunique()) if not drilled.empty else 0,
             "intervals_by_source": drilled.label.value_counts().to_dict()
             if not drilled.empty

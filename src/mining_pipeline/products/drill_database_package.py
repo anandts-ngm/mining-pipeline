@@ -125,6 +125,49 @@ class DatabaseRun:
     def rock_classes(self) -> dict[str, Any] | None:
         return self.summary.get("rock_classes")
 
+    def reference_series(self, columns: Sequence[str] | None = None) -> pd.DataFrame | None:
+        """The run's core pXRF readings on its reference scale (:data:`REFERENCE_SERIES`), each
+        hole id read as text and ``censored`` and ``converted`` as flags; ``columns`` (with
+        ``scale``) where only those are wanted. ``None`` where the run holds no reference scale.
+        """
+
+        path = self.folder / REFERENCE_SERIES
+        if self.reference is None or not path.is_file():
+            return None
+        wanted = None if columns is None else list(dict.fromkeys([*columns, "scale"]))
+        frame = pd.read_csv(path, usecols=wanted, low_memory=False)
+        frame = frame[frame["scale"].astype(str) == self.reference]
+        flags = {
+            name: frame[name].astype(str).str.lower().isin(("true", "1"))
+            for name in ("censored", "converted")
+            if name in frame
+        }
+        return frame.assign(hole_id=frame["hole_id"].astype(str), **flags).reset_index(drop=True)
+
+    def native_spec(self) -> dict[str, Any]:
+        """The native specification the run was made with, as the run keeps it."""
+
+        from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC
+
+        path = self.folder / NATIVE_SPEC
+        if not path.is_file():
+            raise ValueError(f"{self.folder} keeps no {NATIVE_SPEC} to read its settings from")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def reading_spacing(self) -> dict[str, float]:
+        """Each hole's widest declared core pXRF reading spacing, by which the run gave every
+        point reading the core it stands for."""
+
+        return {
+            str(hole["hole_id"]): float(hole["pxrf_maximum_spacing_m"])
+            for hole in self.native_spec().get("holes") or []
+            if hole.get("core_pxrf")
+        }
+
+
+#: The table of a run's core pXRF readings on its reference instrument's scale.
+REFERENCE_SERIES = "csv/pXRF_Reference_Scale.csv"
+
 
 def read_run(folder: Path) -> DatabaseRun:
     """The run in ``folder``: its ``Drillhole_Database.json`` and the tables under ``csv``.
