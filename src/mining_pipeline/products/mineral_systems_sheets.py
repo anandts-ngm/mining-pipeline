@@ -1,14 +1,16 @@
 """The mineral-system package: A4 map sheets of a mineral-system mapping, one PNG per sheet and
 one PDF of them all, with the package's standard outputs beside them.
 
-The sheets draw what ``core.remote_sensing.mineral_systems`` wrote: the deposit-type ranking of
-the area's zones, one map per system with its groups anomalous and its candidate areas, the
-silica anomalies and their trends beside the mapped structures, the mineral-group maps, a closer
-view of every declared detail area and the table of every ranked zone, closing with its Table 1
+The sheets draw what ``core.remote_sensing.mineral_systems`` wrote into a mapping's run, read
+from the run by ``interpretation.mineral-systems-package``: the deposit-type ranking of the
+area's zones, one map per system with its groups anomalous and its candidate areas, the silica
+anomalies and their trends beside the mapped structures, the mineral-group maps, a closer view
+of every declared detail area and the table of every ranked zone, closing with its Table 1
 (``products.table1``) and the Methods and Sources sheets every package ends with. Maps lie on
-the hillshade of the terrain when one is given. Beside the sheets lie the GeoPackage, class rasters, tables and QGIS project of
-``products.mineral_systems``, the sources list and the index. Nothing here computes a scientific
-quantity.
+the hillshade of the terrain when one is given. Beside the sheets lie the GeoPackage, class
+rasters, tables and QGIS project of ``products.mineral_systems``, the sources list and the
+index. Nothing here computes a scientific quantity, and nothing is written into the mapping's
+run.
 """
 
 from __future__ import annotations
@@ -95,10 +97,9 @@ class _Context:
 
 
 def write_package(
-    summary: dict[str, Any],
+    mapping: mineral_systems.MappingRun,
     output: Path,
     *,
-    area,
     terrain: Path | None = None,
     structures: Sequence[tuple[str, Sequence]] = (),
     details: Sequence[tuple[str, Any]] = (),
@@ -107,22 +108,22 @@ def write_package(
     geology_run: Path | None = None,
     background=None,
 ) -> dict[str, Any]:
-    """Draw the sheets of the mapping in ``output`` into ``output/package`` with the package's
-    standard outputs.
+    """Draw the sheets of ``mapping`` (``mineral_systems.read_run``) into ``output/package``
+    with the package's standard outputs; the mapping's run is only read.
 
-    ``area`` is the mapped area in the run's CRS; ``structures`` are the mapped line layers
-    (description, geometries) and ``details`` the named areas to draw closer (name, geometry),
-    both in the run's CRS. ``provenance`` is the package's lineage, its run records and source
-    files (``package_layers.package_lineage``). ``satellite_run`` and ``geology_run`` are the
-    scientific folders the mapping read; their layers join the project as its evidence.
-    ``background``, a ``satellite_background.Background``, lies faded under the maps and at the
-    bottom of the QGIS project. Returns the package's facts, also written beside it.
+    ``structures`` are the mapped line layers (description, geometries) and ``details`` the
+    named areas to draw closer (name, geometry), both in the run's CRS. ``provenance`` is the
+    package's lineage, its run records and source files (``package_layers.package_lineage``).
+    ``satellite_run`` and ``geology_run`` are the scientific folders the mapping read; their
+    layers join the project as its evidence. ``background``, a
+    ``satellite_background.Background``, lies faded under the maps and at the bottom of the QGIS
+    project. Returns the package's facts, also written beside it.
     """
 
-    output = Path(output)
-    folder = output / FOLDER
+    summary, area = mapping.summary, mapping.area
+    folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    context = _context(summary, output, area, terrain, structures, details, background)
+    context = _context(mapping, terrain, structures, details, background)
     stem = sheet_package.safe_name(summary["project"], "Area")
     package_stem = f"{stem}_Mineral_Systems"
     lineage_runs, lineage_files = provenance
@@ -148,7 +149,7 @@ def write_package(
         ),
     )
     rasters = mineral_systems.write_rasters(
-        output, summary["rasters"], folder / "rasters", context.inside
+        mapping.folder, summary["rasters"], folder / "rasters", context.inside
     )
     evidence, evidence_groups = mineral_systems.evidence_rasters(
         folder, satellite_run=satellite_run, geology_run=geology_run
@@ -195,17 +196,21 @@ def write_package(
     return facts
 
 
-def _context(summary, output: Path, area, terrain, structures, details, background) -> _Context:
-    import geopandas as gpd
+def _context(mapping, terrain, structures, details, background) -> _Context:
     import pyogrio
     import rasterio
     from rasterio.features import geometry_mask
 
-    package = output / summary["package"]
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written
+
+    summary, run, area = mapping.summary, mapping.folder, mapping.area
+    package = run / summary["package"]
     names = {str(name) for name, _ in pyogrio.list_layers(package)}
-    layers = {name: gpd.read_file(package, layer=name) for name in names if name != "layer_styles"}
-    rasters = {(r["kind"], r["name"]): r | {"path": output / r["path"]} for r in summary["rasters"]}
-    first = output / summary["rasters"][0]["path"]
+    layers = {
+        name: read_layer_as_written(package, name) for name in names if name != "layer_styles"
+    }
+    rasters = {(r["kind"], r["name"]): r | {"path": run / r["path"]} for r in summary["rasters"]}
+    first = run / summary["rasters"][0]["path"]
     with rasterio.open(first) as dataset:
         inside = geometry_mask(
             [g for g in area.geometry if g is not None],

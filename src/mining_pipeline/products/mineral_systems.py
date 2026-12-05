@@ -7,17 +7,17 @@ outputs (``products.package_outputs``) are the GeoPackage of every vector the sh
 table carrying the style it is drawn in; the class rasters the sheets draw; the tables of the
 numbers behind the sheets; and a QGIS project of them all, grouped and coloured as the sheets are.
 The project also carries the satellite and ASTER layers the mapping was read from
-(``evidence_rasters``), so a mapped assemblage can be checked against its scenes.
-Nothing here computes a scientific quantity.
+(``evidence_rasters``), so a mapped assemblage can be checked against its scenes. The package
+reads the mapping from its run (``read_run``) and computes no scientific quantity.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict
@@ -64,9 +64,14 @@ STRUCTURE_STYLES = (("#222222", None), ("#1f5aa6", None), ("#6b3fa0", (4, 2)), (
 OUTSIDE = -1
 
 
+#: The operation whose runs the package draws.
+MAPPING = "interpretation.mineral-systems"
+
+
 class PackageSpec(BaseModel):
-    """The settings of a mineral-system mapping that serve its package alone; none enters the
-    mapping.
+    """The native specification of ``interpretation.mineral-systems-package``: the settings that
+    serve the drawing alone. Everything the mapping decided (its area, systems, structures and
+    the runs it read) is read from the mapping's run, not from here.
 
     ``terrain`` is the hillshade under the maps and ``detail_areas`` the areas drawn closer.
     ``archive_root`` is the root the package's Sources give archive paths from, and
@@ -79,6 +84,34 @@ class PackageSpec(BaseModel):
     detail_areas: tuple[sheet_package.AreaOutline, ...] = ()
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
+
+
+@dataclass(frozen=True)
+class MappingRun:
+    """A finished mineral-system mapping as its package reads it: the run's scientific
+    ``folder`` and ``run_id``, its ``summary`` (``Mineral_Systems.json``, which names the run's
+    rasters and GeoPackage relative to the folder) and the ``area`` it mapped, in its CRS."""
+
+    folder: Path
+    run_id: str
+    summary: dict[str, Any]
+    area: Any
+
+
+def read_run(folder: Path) -> MappingRun:
+    """The mapping in ``folder``, the scientific folder of an ``interpretation.mineral-systems``
+    run. The area is the one the mapping wrote into its GeoPackage, so the package draws the
+    ground the mapping covered. Refused: a folder without the summary and a run of another
+    operation (``sheet_package.run_folder``)."""
+
+    from mining_pipeline.core.remote_sensing.mineral_systems import SUMMARY_FILE
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written, to_target_crs
+    from mining_pipeline.strict_json import load_json
+
+    folder, run_id = sheet_package.run_folder(Path(folder), MAPPING, SUMMARY_FILE)
+    summary = cast(dict[str, Any], load_json(folder / SUMMARY_FILE, label="mineral systems"))
+    area = read_layer_as_written(folder / summary["package"], "area")
+    return MappingRun(folder, run_id, summary, to_target_crs(area, int(summary["epsg"])))
 
 
 def system_classes(groups: int, minimum: int) -> dict[int, tuple[str, float, str]]:
