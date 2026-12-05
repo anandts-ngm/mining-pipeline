@@ -572,7 +572,7 @@ def test_the_near_miss_key_stands_above_the_plan_s_scale_bar():
     ax.set_aspect("equal")
     map_furniture(ax, (0.0, 1000.0, 0.0, 800.0))
     near_miss_key(ax, SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
-    renderer = ax.figure.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+    renderer = ax.figure.canvas.get_renderer()
     (ground,) = [patch for patch in ax.patches if patch.get_gid() == sheet_labels.FURNITURE]
     (key,) = ax.child_axes
     held = ground.get_window_extent(renderer)
