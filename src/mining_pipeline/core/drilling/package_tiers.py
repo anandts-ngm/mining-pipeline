@@ -43,6 +43,7 @@ __all__ = [
     "body_size_lines",
     "body_words",
     "chance",
+    "expected_target",
     "meets_no_target",
     "programme_heading",
     "read_tiers",
@@ -82,6 +83,19 @@ NOT_TARGET_NOTE = (
 #: What a design page and a hole's section say in place of the predicted target interval where
 #: no plausible model makes a target along the hole (:func:`meets_no_target`).
 NO_TARGET_ALONG = "no plausible model makes a target along the hole"
+
+
+def expected_target(metres, spec: str = ".1f", words: str = "of target") -> str:
+    """A hole's or a trench's expected target metres in words: ``expected 12.5 m of target``, or
+    where they round to nought at ``spec``, that no target is expected, rather than a nought a
+    reader could take for a measured length."""
+
+    value = num(metres)
+    if not math.isfinite(value):
+        return "expected target not recorded"
+    if float(format(value, spec)) == 0:
+        return "no target expected"
+    return f"expected {value:{spec}} m {words}"
 
 
 def read_tiers(S: PackageScene) -> None:
@@ -217,7 +231,7 @@ def tier_label(d: dict[str, Any], rank: int, *, programme: bool = True) -> str:
     if not programme:
         return f"{d['name']} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
     through = f" through {d['row'].get('body_id')}" if d["tier"] == DEPOSIT_BODY else ""
-    return f"{d['name']} ({tier_kind(d, rank)}{through}, NOT A TARGET; design {d['design_id']})"
+    return f"{d['name']} ({tier_kind(d, rank)}{through}, NOT A TARGET)"
 
 
 def tier_aim(d: dict[str, Any]) -> str:

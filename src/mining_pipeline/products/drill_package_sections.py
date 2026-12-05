@@ -44,6 +44,14 @@ from mining_pipeline.core.drilling.package_scene import (
 )
 from mining_pipeline.products import color_ramps, section_interpolation
 from mining_pipeline.products import package_frame as frame
+from mining_pipeline.products.drill_package_section_marks import (
+    SectionLabel,
+    draw_bodies,
+    metres_per_point,
+    name_strips,
+    place_long_labels,
+    strips,
+)
 from mining_pipeline.products.ip_section_display import (
     BASE_LINE,
     CONTOUR_DASHES,
@@ -340,7 +348,7 @@ IP_SECTION_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m", "doi_ip_index", 
 IP_DRAWN_FIELDS = ("chargeability_mv_v", "resistivity_ohm_m")
 
 
-def ip_section_cells(D: PackageDrawing, e, n, z):
+def ip_section_cells(D: PackageDrawing, e, n, z, only: int | None = None):
     """The IP fields on a section grid (rows of elevations z under columns at e, n): each pixel
     the value of the model cell that contains it, and the drawn chargeability and resistivity
     (``<field>_display``) interpolated between the line's cell centres in its station
@@ -350,13 +358,17 @@ def ip_section_cells(D: PackageDrawing, e, n, z):
 
     Each column takes the nearest line whose lateral support reaches it, as the drill calculation
     does, and only stations inside that line's electrode spread; a line's values are interpolated
-    among its own cells only. A pixel is read at its station and at its elevation less the line's
-    datum shift there (``IPModel.shift``: the package's ground less the model's surface), so the
-    model's top meets the ground the holes are drawn on, as the drill calculation reads it.
+    among its own cells only. Given ``only`` (an index into the scene's IP lines), the section
+    draws that line alone, the columns another line would take holding no model. A pixel is read
+    at its station and at its elevation less the line's datum shift there (``IPModel.shift``: the
+    package's ground less the model's surface), so the model's top meets the ground the holes are
+    drawn on, as the drill calculation reads it.
     """
 
     S = D.scene
     pick, station, _ = ip_columns(S.ip_lines, S.lateral, e, n)
+    if only is not None:
+        pick = np.where(pick == only, pick, -1)
     inside = within_spread(S.ip_lines, pick, station)
     names = (
         *IP_SECTION_FIELDS,
@@ -420,10 +432,12 @@ class Section:
 
     The run's own cells (target, grade, geology) are sampled on the section's grid; the
     geophysical models are drawn on a finer display grid, interpolated between their cell
-    centres (``<field>_display``), beside each pixel's containing cell's value.
+    centres (``<field>_display``), beside each pixel's containing cell's value. A section along
+    an IP line draws that line's 2.5-D model alone (``ip_only``, its index among the scene's
+    lines): past its ends it holds no model, however near another line passes.
     """
 
-    def __init__(self, D: PackageDrawing, name: str, plane, xs, zs, limits=None):
+    def __init__(self, D: PackageDrawing, name: str, plane, xs, zs, limits=None, ip_only=None):
         S = D.scene
         self.D, self.name, self.plane = D, name, plane
         self.xs, self.zs = np.asarray(xs, float), np.asarray(zs, float)
@@ -440,6 +454,8 @@ class Section:
         values.pop("geo_probs")
         self.fields = {k: v.reshape(self.X.shape) for k, v in values.items()}
         self.ip_pick, _, self.ip_offset = ip_columns(S.ip_lines, S.lateral, self.e, self.n)
+        if ip_only is not None:
+            self.ip_pick = np.where(self.ip_pick == ip_only, self.ip_pick, -1)
         for key, v in self.fields.items():
             v[self.air] = (
                 0.0 if key in ("region", "union") else (-1.0 if key == "geo_class" else np.nan)
@@ -451,7 +467,7 @@ class Section:
         FX, FZ = np.meshgrid(self.fxs, self.fzs)
         self.fground = S.ground(fe, fn)
         self.fair = self.fground[None, :] < FZ
-        self.fine, self.fine_pick = ip_section_cells(D, fe, fn, FZ)
+        self.fine, self.fine_pick = ip_section_cells(D, fe, fn, FZ, ip_only)
         # What each column's IP is drawn from: the IP lines its picks index, or the joint 3-D
         # models drawn in their place (``drill_package_joint``), which also name the panels.
         self.ip_sources: list[Any] = S.ip_lines
@@ -462,7 +478,7 @@ class Section:
                 v[self.fair] = np.nan
         FE, FN = np.broadcast_to(fe[None, :], FX.shape), np.broadcast_to(fn[None, :], FX.shape)
         self.mag_points: np.ndarray | None = np.c_[FE[~self.fair], FN[~self.fair], FZ[~self.fair]]
-        self.labels: list = []
+        self.labels: list[SectionLabel] = []
 
     def take_magnetics(self, sampled: dict) -> None:
         """The susceptibility and its DOI index of the section's ground pixels
@@ -614,10 +630,31 @@ def line_norms(D: PackageDrawing, L) -> None:
         kept_cells(cells, L.electrode_from, L.electrode_to, L.bounds),
         ip_admitted(S, cells, S.ip_doi_level),
     )
-    L.display["charge_norm"], L.display["rho_norm"] = ip_norms(
+    L.display["stretch"] = (
         cells.chargeability_mv_v[chosen].to_numpy(float),
         cells.resistivity_ohm_m[chosen].to_numpy(float),
     )
+    L.display["charge_norm"], L.display["rho_norm"] = ip_norms(*L.display["stretch"])
+
+
+def panel_norm(sec: Section, picked: list[int], kind: str):
+    """The one colour stretch of an IP panel drawing the sources ``picked`` (indices into
+    ``Section.ip_sources``): a source's own where it draws one, else one over the 2nd to the 98th
+    percentile of every drawn source's stretch cells together (``display["stretch"]``), so one
+    colour is one value in every strip the panel draws; for sources that keep no cells, the span
+    of their own stretches."""
+
+    sources = [sec.ip_sources[k] for k in picked]
+    key = "charge_norm" if kind == "charge" else "rho_norm"
+    if len(sources) == 1:
+        return sources[0].display[key]
+    if all("stretch" in source.display for source in sources):
+        charge, rho = (
+            np.concatenate([source.display["stretch"][i] for source in sources]) for i in (0, 1)
+        )
+        return ip_norms(charge, rho)[0 if kind == "charge" else 1]
+    norms = [source.display[key] for source in sources]
+    return type(norms[0])(min(n.vmin for n in norms), max(n.vmax for n in norms))
 
 
 def ip_norms(charge, rho) -> tuple[Normalize, LogNorm]:
@@ -667,15 +704,6 @@ def draw_field(ax, sec, values, norm, *, cmap, alpha=1.0, extent=None):
         zorder=1,
         alpha=alpha,
     )
-
-
-def metres_per_point(ax) -> float:
-    fig = ax.figure
-    ax.apply_aspect()
-    position = ax.get_position()
-    width_in = position.width * fig.get_size_inches()[0]
-    x0, x1 = ax.get_xlim()
-    return abs(x1 - x0) / (width_in * 72.0)
 
 
 def cuts_volumes(sec: Section) -> bool:
@@ -785,27 +813,19 @@ def draw_historical(
         ax.plot(x, h["tz"], color=colour, lw=1.0, zorder=8)
         draw_hole_strips(ax, D, h, x, h["tz"], spacing)
         side = f"{np.abs(o[view]).min():.0f} m off"
-        if long_section:
-            sec.labels.append(
-                (
-                    float(x[0]),
-                    float(h["tz"][0]),
-                    f"{h['hole_id']} ({side}, {h['length']:.1f} m)",
-                    colour,
-                    5.6,
-                )
+        # A long section stacks its labels in rows above the ground (:func:`place_long_labels`);
+        # a hole's section places them clear of its other words (:func:`place_section_labels`).
+        sec.labels.append(
+            SectionLabel(
+                float(x[0]),
+                float(h["tz"][0]),
+                f"{h['hole_id']} ({side}, {h['length']:.1f} m)"
+                if long_section
+                else f"{h['hole_id']} ({side})",
+                colour if long_section else "black",
+                5.6 if long_section else 5.5,
             )
-        else:
-            ax.text(
-                x[0],
-                h["tz"][0] + 10,
-                f"{h['hole_id']}\n({side})",
-                fontsize=5.5,
-                ha="center",
-                va="bottom",
-                zorder=10,
-                path_effects=HALO,
-            )
+        )
     return campaigns
 
 
@@ -849,20 +869,11 @@ def draw_trenches(
             )
         first = int(np.flatnonzero(view)[0])
         label = f"{T['id']} trench ({np.abs(o[view]).min():.0f} m off)"
-        if long_section:
-            sec.labels.append((float(x[first]), float(z[first]), label, TRENCH_COLOUR, 5.6))
-        else:
-            ax.text(
-                x[first],
-                z[first] + 6,
-                label,
-                fontsize=5.5,
-                color=TRENCH_COLOUR,
-                ha="center",
-                va="bottom",
-                zorder=10,
-                path_effects=HALO,
+        sec.labels.append(
+            SectionLabel(
+                float(x[first]), float(z[first]), label, TRENCH_COLOUR, 5.6 if long_section else 5.5
             )
+        )
     return drawn
 
 
@@ -979,18 +990,19 @@ def draw_design(ax, sec: Section, d: dict, *, own, window, long_section=False, t
             )
     if long_section:
         side = f"{np.abs(o[view]).min():.0f}-{np.abs(o[view]).max():.0f} m off"
-        sec.labels.append((float(x[0]), float(d["z"][0]), f"{d['name']} ({side})", "black", 5.8))
+        sec.labels.append(
+            SectionLabel(float(x[0]), float(d["z"][0]), f"{d['name']} ({side})", "black", 5.8)
+        )
     elif not own:
         last = int(np.flatnonzero(view)[-1])
-        ax.text(
-            x[last],
-            d["z"][last] - 6,
-            f"{d['name']} ({np.abs(o[view]).min():.0f} m off)",
-            fontsize=5.3,
-            ha="center",
-            va="top",
-            zorder=13 + lift,
-            path_effects=HALO,
+        sec.labels.append(
+            SectionLabel(
+                float(x[last]),
+                float(d["z"][last]),
+                f"{d['name']} ({np.abs(o[view]).min():.0f} m off)",
+                "black",
+                5.3,
+            )
         )
     return True
 
@@ -1048,67 +1060,19 @@ def annotate_value(ax, sec: Section, d: dict, text: str, anchor) -> None:
     )
 
 
-def place_long_labels(ax, sec: Section) -> None:
-    """Hole labels of a long section, in rows above the ground with a thin leader down to each
-    collar.
-
-    Each label is centred over its collar, moved in where that would run past the panel's side,
-    and takes the lowest row in which it clears the labels already placed, its width measured as
-    the page sets it. The rows stand a line apart from just above the highest ground; where they
-    would rise past the panel's top, every label is set smaller, which narrows them into fewer
-    rows and closes the rows up, down to the page frame's smallest type.
-    """
-
-    labels = sorted(sec.labels, key=lambda label: label[0])
-    sec.labels = []
-    if not labels:
-        return
-    (x_low, x_high), (_, z_high) = ax.get_xlim(), ax.get_ylim()
-    # The panel is at true scale, so a point is as many metres across as up.
-    per_point = (x_high - x_low) / (ax.get_position().width * ax.figure.get_figwidth() * 72.0)
-    base = float(np.nanmax(sec.ground)) + 14.0
-    share = 1.0
-    while True:
-        line = max(size for *_, size in labels) * share * frame.LINE_SPACING * per_point
-        placed, ends = [], []
-        for x0, z0, text, colour, size in labels:
-            width = frame.text_width_in(text, size * share) * 72.0 * per_point
-            centre = min(max(x0, x_low + width / 2), x_high - width / 2)
-            left = centre - width / 2
-            row = next((i for i, end in enumerate(ends) if left > end + 3 * per_point), len(ends))
-            if row == len(ends):
-                ends.append(-math.inf)
-            ends[row] = left + width
-            placed.append((x0, z0, centre, base + line * row, text, colour, size * share))
-        if base + line * len(ends) <= z_high or share <= frame.SMALLEST:
-            break
-        share = max(frame.SMALLEST, share - 0.05)
-    for x0, z0, centre, z_text, text, colour, size in placed:
-        ax.plot([x0, x0], [z0 + 2.0, z_text - 1.0], color="0.35", lw=0.5, zorder=12)
-        ax.text(
-            centre,
-            z_text,
-            text,
-            fontsize=size,
-            ha="center",
-            va="bottom",
-            color=colour,
-            zorder=13,
-            path_effects=HALO,
-        )
-
-
 @dataclass(frozen=True)
 class PanelDrawn:
     """What a page's section panels draw, so its key names only that (:func:`draw_panel`): a
     model's base (``based``), the hatch over ground no model reaches (``hatched``), a target
-    volume's outline, a chargeable threshold's contour, the drilled holes' campaigns (each as
-    whether it is the historical one), a trench, the programme holes drawn beside the page's own
-    by name, a design option and a deviation envelope. Two panels' together are ``a | b``."""
+    volume's outline, the deposit-hypothesis bodies outlined (by their keys), a chargeable
+    threshold's contour, the drilled holes' campaigns (each as whether it is the historical
+    one), a trench, the programme holes drawn beside the page's own by name, a design option and
+    a deviation envelope. Two panels' together are ``a | b``."""
 
     based: bool = False
     hatched: bool = False
     volumes: bool = False
+    bodies: frozenset[str] = frozenset()
     contour: bool = False
     campaigns: frozenset[bool] = frozenset()
     trenches: bool = False
@@ -1125,36 +1089,50 @@ class PanelDrawn:
         )
 
 
-def chargeable_marks(sec: Section, k: int) -> ThresholdMarks:
+def chargeable_marks(sec: Section, k: int, norm=None) -> ThresholdMarks:
     """How a section's chargeability panel shows the chargeable threshold of its ``k``-th IP
     source (``Section.ip_sources``): a dashed contour over the model drawn in the source's
-    columns, a dashed mark on a colour bar of the source's stretch
-    (``ip_section_display.threshold_marks``)."""
+    columns, a dashed mark on a colour bar of ``norm``'s stretch, the source's own where none is
+    given (``ip_section_display.threshold_marks``)."""
 
     source = sec.ip_sources[k]
     own = (np.asarray(sec.fine_pick) == k)[None, :]
     values = np.ma.masked_invalid(np.where(own, sec.fine["chargeability_mv_v_display"], np.nan))
-    norm = source.display["charge_norm"]
+    norm = source.display["charge_norm"] if norm is None else norm
     return threshold_marks(source.chargeable, values, (norm.vmin, norm.vmax))
 
 
-def _threshold_bar_words(sec: Section, marks: dict[int, ThresholdMarks], bar: int) -> str:
-    """The chargeable thresholds as a chargeability panel's colour bar names them: the bar's own
-    line's marks (``ip_section_display.threshold_bar_words``) where the panel draws one line,
-    else the lines whose threshold is contoured and those whose is not reached."""
+def _threshold_bar_words(sec: Section, marks: dict[int, ThresholdMarks]) -> str:
+    """The chargeable thresholds as a chargeability panel's colour bar names them: its one
+    source's marks (``ip_section_display.threshold_bar_words``) where the panel draws one, else
+    each threshold once with the sources whose columns contour it and those whose values all lie
+    above or below it, and whether the bar marks it."""
 
-    source = sec.ip_sources[bar]
     if len(marks) == 1:
-        return threshold_bar_words(source.chargeable, marks[bar])
-    named = {k: f"{sec.ip_sources[k].chargeable:.1f} {sec.ip_sources[k].line_id}" for k in marks}
-    reached = [named[k] for k, found in marks.items() if found.contour]
-    missed = [named[k] for k, found in marks.items() if not found.contour]
-    words = [f"dashed contours: chargeable thresholds, {', '.join(reached)}"] if reached else []
-    if missed:
-        words.append(f"not reached: {', '.join(missed)}")
-    if marks[bar].mark:
-        words.append(f"dashed mark: {source.line_id}'s threshold")
-    return "; ".join(words)
+        ((k, found),) = marks.items()
+        return threshold_bar_words(sec.ip_sources[k].chargeable, found)
+    shown = ("dashed contour", "above every value", "below every value")
+    groups: dict[float | None, dict[str, list[str]]] = {}
+    marked: set[float | None] = set()
+    for k, found in marks.items():
+        source = sec.ip_sources[k]
+        level = float(source.chargeable) if math.isfinite(source.chargeable) else None
+        how = shown[0] if found.contour else shown[1] if found.above else shown[2]
+        groups.setdefault(level, {}).setdefault(how, []).append(source.line_id)
+        if found.mark:
+            marked.add(level)
+    words = []
+    for level, by in sorted(
+        groups.items(), key=lambda item: math.inf if item[0] is None else item[0]
+    ):
+        names = [name for how in shown for name in by.get(how, [])]
+        if level is None:
+            words.append(f"no chargeable threshold recorded: {', '.join(names)}")
+            continue
+        parts = [f"{how} on {', '.join(by[how])}" for how in shown if how in by]
+        mark = ", dashed mark" if level in marked else ""
+        words.append(f"chargeable threshold {level:.1f}{mark}: {'; '.join(parts)}")
+    return "\n".join(words)
 
 
 def draw_panel(
@@ -1169,15 +1147,21 @@ def draw_panel(
     own=None,
 ) -> PanelDrawn:
     """One geophysical panel: chargeability, resistivity or susceptibility, each on its own colour
-    map, with the DOI line, the target volumes and the holes over it. The field is drawn
-    interpolated between its model's cell centres (``<field>_display``), and the chargeable
-    contour follows it at the line's threshold, which, like the stretch, is the cells', with a
-    dashed mark on the colour bar where its range holds the bar's line's threshold
-    (:func:`chargeable_marks`). The panel keeps its whole frame past the model
-    (``section_interpolation.carried``): the ground below its last cells, past an IP line's end
-    electrodes and between lines holds no model and is hatched over no colour
-    (``ip_section_display.hatch_unmodelled``), the model's base a thin dashed line; the contour
-    is drawn on the model alone. Returns what the panel draws, for its page's key."""
+    map, with the DOI line, the target volumes, the deposit-hypothesis bodies and the holes over
+    it. The field is drawn interpolated between its model's cell centres (``<field>_display``).
+    An IP panel draws each source's columns (a 2.5-D line's or a joint 3-D fit's) on one colour
+    stretch over every source it draws (:func:`panel_norm`), so one colour is one value across
+    the panel; where it draws more than one, each strip is named over the ground and the depth
+    of investigation breaks at the seams between strips, as each source's is its own. Each
+    source's columns are contoured at its own chargeable threshold, with a dashed mark on the
+    colour bar where the bar's range holds it (:func:`chargeable_marks`). The panel keeps its
+    whole frame past the model (``section_interpolation.carried``): the ground below its last
+    cells, past an IP line's end electrodes and between lines holds no model and is hatched over
+    no colour (``ip_section_display.hatch_unmodelled``), the model's base a thin dashed line;
+    the contour is drawn on the model alone. A long section places its holes' labels in rows
+    above the ground (:func:`place_long_labels`); a hole's section leaves them in
+    ``Section.labels`` for its page to place once its value boxes are written
+    (:func:`place_section_labels`). Returns what the panel draws, for its page's key."""
 
     S = D.scene
     name, doi_name = PANEL_FIELDS[kind]
@@ -1189,7 +1173,8 @@ def draw_panel(
     alpha = np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
     drawn = [hatch_unmodelled(ax, sec.fxs, sec.fzs, shown.unmodelled)]
     marks: dict[int, ThresholdMarks] = {}
-    mark = math.nan
+    levels: list[float] = []
+    picked = sorted(set(picks[picks >= 0].tolist())) if kind != "chi" else []
     if kind == "chi":
         drawn.append(
             draw_field(
@@ -1198,67 +1183,68 @@ def draw_panel(
         )
         image = plt.cm.ScalarMappable(norm=D.norms["chi"], cmap=cmap)
         unit = f"SI, linear, 0-{D.chi_top:g} SI\nhigher values saturate"
-    else:
-        # Every line keeps its own colour stretch, so a section crossing two lines draws each
-        # line's columns with that line's scale; the colour bar shows the line drawn over most of
-        # the section.
-        for k in sorted(set(picks[picks >= 0].tolist())):
-            L = sec.ip_sources[k]
+    elif picked:
+        norm = panel_norm(sec, picked, kind)
+        for k in picked:
             this_line = np.where((picks == k)[None, :], values, np.nan)
-            norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             drawn.append(
                 draw_field(ax, sec, this_line, norm, alpha=alpha, extent=sec.fine_extent, cmap=cmap)
             )
-        drawn_picks = sec.fine_pick[sec.fine_pick >= 0]
-        if len(drawn_picks):
-            bar_line = int(np.bincount(drawn_picks).argmax())
-            L = sec.ip_sources[bar_line]
-            norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
-            if kind == "charge":
-                # Each model's columns are contoured at its own chargeable threshold, and the
-                # bar, the stretch of the line drawn over most of the section, marks that line's.
-                marks = {k: chargeable_marks(sec, k) for k in sorted(set(drawn_picks.tolist()))}
-                if marks[bar_line].mark:
-                    mark = L.chargeable
-                unit = (
-                    f"mV/V ({L.line_id}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
-                    "lower and higher values saturate\n"
-                    + _threshold_bar_words(sec, marks, bar_line)
+        whose = (
+            sec.ip_sources[picked[0]].line_id
+            if len(picked) == 1
+            else f"one stretch over the {len(picked)} models drawn"
+        )
+        if kind == "charge":
+            marks = {k: chargeable_marks(sec, k, norm) for k in picked}
+            levels = sorted(
+                {sec.ip_sources[k].chargeable for k, found in marks.items() if found.mark}
+            )
+            unit = (
+                f"mV/V ({whose}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
+                "lower and higher values saturate\n" + _threshold_bar_words(sec, marks)
+            )
+            for k, found in marks.items():
+                if not found.contour:
+                    continue
+                source = sec.ip_sources[k]
+                its = np.where((picks == k)[None, :], model, np.nan)
+                contour = ax.contour(
+                    sec.fxs,
+                    sec.fzs,
+                    np.ma.masked_invalid(its),
+                    levels=[source.chargeable],
+                    colors="black",
+                    linewidths=0.6,
+                    linestyles=[CONTOUR_DASHES],
+                    zorder=4,
                 )
-                for k, found in marks.items():
-                    if not found.contour:
-                        continue
-                    source = sec.ip_sources[k]
-                    its = np.where((sec.fine_pick == k)[None, :], model, np.nan)
-                    contour = ax.contour(
-                        sec.fxs,
-                        sec.fzs,
-                        np.ma.masked_invalid(its),
-                        levels=[source.chargeable],
-                        colors="black",
-                        linewidths=0.6,
-                        linestyles=[CONTOUR_DASHES],
-                        zorder=4,
-                    )
-                    drawn.append(contour)
-                    for text in ax.clabel(
-                        contour,
-                        fmt=lambda v: f"{v:.1f} mV/V",
-                        fontsize=4.6,
-                        inline=True,
-                        inline_spacing=2,
-                    ):
-                        text.set_path_effects(HALO)
-            else:
-                ends = [f"{v:,.0f}" if v >= 10 else f"{v:.2g}" for v in (norm.vmin, norm.vmax)]
-                unit = f"ohm m ({L.line_id}), log10 {ends[0]}-{ends[1]} (2-98 %)\nlower and higher values saturate"
+                drawn.append(contour)
+                for text in ax.clabel(
+                    contour,
+                    fmt=lambda v: f"{v:.1f} mV/V",
+                    fontsize=4.6,
+                    inline=True,
+                    inline_spacing=2,
+                ):
+                    text.set_path_effects(HALO)
         else:
-            norm = D.norms[name]
-            unit = "mV/V" if kind == "charge" else "ohm m, log10"
+            ends = [f"{v:,.0f}" if v >= 10 else f"{v:.2g}" for v in (norm.vmin, norm.vmax)]
+            unit = (
+                f"ohm m ({whose}), log10 {ends[0]}-{ends[1]} (2-98 %)\n"
+                "lower and higher values saturate"
+            )
+        image = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+    else:
+        norm = D.norms[name]
+        unit = "mV/V" if kind == "charge" else "ohm m, log10"
         image = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
     line = sec.fine.get(f"line:{doi_name}")
     if line is not None and np.isfinite(line).any():
-        ax.plot(sec.fxs, line, zorder=4, **DOI_LINE)
+        # Each IP source's depth of investigation is its own, so the line stops at a seam
+        # rather than jumping to the next source's.
+        for a, b in [(0, len(sec.fxs))] if kind == "chi" else [r[:2] for r in strips(picks)]:
+            ax.plot(sec.fxs[a:b], line[a:b], zorder=4, **DOI_LINE)
     based = bool(np.isfinite(base).any() and np.nanmax(base) > sec.limits[2])
     if based:
         ax.plot(sec.fxs, base, zorder=4, **BASE_LINE)
@@ -1269,16 +1255,19 @@ def draw_panel(
         elif kind == "chi":
             bar.ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
         bar.ax.tick_params(labelsize=5.5)
-        if math.isfinite(mark):
-            bar.ax.axhline(mark, color="black", lw=0.9, ls=CONTOUR_DASHES)
+        for level in levels:
+            bar.ax.axhline(level, color="black", lw=0.9, ls=CONTOUR_DASHES)
         bar.set_label(unit, fontsize=6)
         frame.fit_bar_label(bar, ax.get_position(original=True).height * ax.figure.get_figheight())
     ax.set_xlim(*sec.limits[:2])
     ax.set_ylim(*sec.limits[2:])
     ax.plot(sec.xs, sec.ground, color="black", lw=1.0, zorder=5)
     clip_to_ground(ax, sec.xs, sec.ground, *drawn)
+    if len(picked) > 1:
+        name_strips(ax, sec, picks)
     volumes = draw_regions(ax, D, sec)
     sec.labels = []
+    bodies = draw_bodies(ax, D, sec)
     campaigns = draw_historical(ax, D, sec, window, long_section=long_section)
     trenches = draw_trenches(ax, D, sec, window, long_section=long_section)
     designs, options, envelopes = set(), False, False
@@ -1302,7 +1291,7 @@ def draw_panel(
     ax.tick_params(labelsize=5.8)
     ax.grid(alpha=0.18, lw=0.4)
     return PanelDrawn(
-        based=based, hatched=drawn[0] is not None, volumes=volumes,
+        based=based, hatched=drawn[0] is not None, volumes=volumes, bodies=bodies,
         contour=any(found.contour for found in marks.values()), campaigns=frozenset(campaigns),
         trenches=trenches, designs=frozenset(designs), options=options, envelopes=envelopes,
     )  # fmt: skip
@@ -1364,11 +1353,12 @@ def colour_caption(D: PackageDrawing) -> str:
         else "; no magnetic survey covers the area, so no susceptibility is drawn"
     )
     return (
-        f"Colours: chargeability {palette_name('chargeability')}, linear, each IP line over the 2nd-98th "
-        "percentile of its cells inside the DOI, its chargeable threshold a dashed contour where its "
-        "cells cross it and a dashed mark on the colour bar where the bar's range holds it, each "
-        "panel's colour bar naming which it draws; resistivity "
-        f"{palette_name('resistivity')}, log10, each line over the same percentiles (cells held at an inversion "
+        f"Colours: chargeability {palette_name('chargeability')}, linear, over the 2nd-98th "
+        "percentile of the cells inside the DOI of the IP models a panel draws, one stretch for "
+        "all of them so one colour is one value across the panel, each model's chargeable "
+        "threshold a dashed contour where its cells cross it and a dashed mark on the colour bar "
+        "where the bar's range holds it, the colour bar naming which; resistivity "
+        f"{palette_name('resistivity')}, log10, over the same percentiles (cells held at an inversion "
         f"bound saturate at the ends){magnetic}. {INTERPOLATED_WORDS}."
     )
 

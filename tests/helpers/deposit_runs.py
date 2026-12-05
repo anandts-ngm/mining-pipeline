@@ -361,7 +361,8 @@ def database_run(folder: Path) -> Path:
         json.dumps({"operation": "drilling.database"}), encoding="utf-8"
     )
     holes = [
-        {"hole_id": hole, "pxrf_maximum_spacing_m": 1.0} for hole in ("SKARN", "GRANITE", "BLIND")
+        {"hole_id": hole, "core_pxrf": True, "pxrf_maximum_spacing_m": 1.0}
+        for hole in ("SKARN", "GRANITE", "BLIND")
     ]
     (folder / "Operation_Native_Spec.json").write_text(
         json.dumps({"project": "Test licence", "holes": holes}), encoding="utf-8"

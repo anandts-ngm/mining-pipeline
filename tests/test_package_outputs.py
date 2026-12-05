@@ -213,6 +213,33 @@ def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run(
     assert [sheet.name for sheet in short if sheet.name.startswith("Methods")] == ["Methods"]
 
 
+def test_a_last_methods_sheet_that_fits_on_the_one_before_is_set_there():
+    """A lineage's notes run on over sheets at full size, but a last sheet whose notes also fit
+    on the sheet before at the smallest size is set there, so no sheet holds a note alone that
+    the sheet before could hold; every note is kept, in order, and every sheet holds its notes
+    at the smallest size or larger."""
+
+    from mining_pipeline.products.package_outputs import (
+        METHODS_FLOOR,
+        METHODS_SMALLEST,
+        METHODS_TOP,
+        _methods_height,
+        _methods_pages,
+    )
+
+    room = METHODS_TOP - METHODS_FLOOR
+    notes = [f"Run run-{k:02d}: " + "a method statement of the lineage. " * 6 for k in range(80)]
+    folded = 0
+    for count in range(1, len(notes) + 1):
+        pages = _methods_pages(notes[:count])
+        assert [note for page in pages for note in page] == notes[:count]
+        assert all(_methods_height(page, METHODS_SMALLEST) <= room for page in pages)
+        if len(pages) > 1 and len(pages[-1]) == 1:
+            assert _methods_height([*pages[-2], *pages[-1]], METHODS_SMALLEST) > room
+        folded += any(_methods_height(page, 1.0) > room for page in pages[1:])
+    assert folded
+
+
 def test_a_project_opens_on_features_along_one_straight_line():
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"hole_id": ["H1", "H2"]},

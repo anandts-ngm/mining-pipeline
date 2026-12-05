@@ -199,7 +199,7 @@ def _drilling(database_run: Path | None, validation: ValidationChoice | None, de
     collars = database.table("Collars")
     intervals = check.drilled_intervals(
         collars, readings, cuts, depth_from_m=depth[0], depth_to_m=depth[1],
-        spacing=database.reading_spacing,
+        spacing=database.reading_spacing(),
     )  # fmt: skip
     reached = check.reaching(intervals, list(cuts), validation.minimum_intersection_m)
     record = {

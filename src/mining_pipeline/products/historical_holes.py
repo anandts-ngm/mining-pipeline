@@ -401,17 +401,13 @@ def _register_of_record(path: Path | None, epsg: int, terrain) -> dict[str, Any]
 
     if path is None:
         return None
-    from mining_pipeline.core.drilling.historical_check import HistoricalHoles, place_historical
-    from mining_pipeline.strict_json import load_json
+    from mining_pipeline.core.drilling.historical_check import (
+        place_historical,
+        register_of_record,
+    )
 
     path = Path(path).resolve()
-    document = load_json(path)
-    block = document.get("historical") if isinstance(document, dict) else None
-    if not isinstance(block, dict):
-        raise ValueError(
-            f"{path.name} declares no historical block to draw the register of record from"
-        )
-    declared = HistoricalHoles.model_validate(block)
+    declared = register_of_record(path)
     placed = place_historical(declared, base=path.parent, epsg=epsg)
     drawn = register_holes(placed, declared.rock_units, terrain)
     return {

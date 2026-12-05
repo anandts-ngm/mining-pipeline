@@ -55,8 +55,43 @@ def test_a_box_of_cells_measures_its_volume_depths_height_thickness_and_plan():
     assert turned.long_axis_bearing_deg == pytest.approx(0.0)
     assert turned.depth_to_top_m is None and turned.depth_basis.startswith("not measured")
     words = bd.dimension_words(found)
-    assert words.startswith("120 cells of 25 m (1,875,000 m3); from 10.0 to 85.0 m below ground")
+    assert words.startswith(
+        "120 cells of 25 m (1,875,000 m3); from 10.0 m to 85.0 m below ground; 75 m high from its "
+        "highest cell top to its lowest cell base, 75 m thick"
+    )
+    # On level ground the height is the depths' difference, so nothing more is said of it.
+    assert "in elevation" not in words
     assert "250 m long and 100 m wide in plan, its long axis bearing 90 degrees" in words
+
+
+def test_a_body_reaching_the_ground_on_a_slope_says_why_its_height_exceeds_its_depths():
+    """A body two cells deep whose top cells stand partly above the ground: its top is at the
+    surface, and where its base lies less deep than its cells are high, the words say the height
+    is read in elevation and each depth from the ground over its own cell."""
+
+    points = np.array(
+        [(0.0, 0.0, 1000.0 - CELL / 2 - CELL * k) for k in range(2)]
+        + [(CELL, 0.0, 1000.0 - CELL / 2 - CELL * k) for k in range(2)]
+    )
+    # Ground 7.3 m below the top face over the first column and 5 m above it over the second.
+    ground = np.array([992.7, 992.7, 1005.0, 1005.0])
+    found = bd.of_cells(points, CELL, depths=ground - points[:, 2])
+    assert found.depth_to_top_m == 0.0
+    assert found.depth_to_base_m == pytest.approx(55.0)
+    assert found.vertical_extent_m == pytest.approx(50.0)
+    words = bd.dimension_words(found)
+    assert "from the ground surface to 55.0 m below ground" in words
+    assert "0.0 to" not in words
+    # Its base lies deeper than its cells are high here, so the words say nothing more.
+    assert "in elevation" not in words
+    level = bd.of_cells(points[:2], CELL, depths=ground[:2] - points[:2, 2])
+    assert (level.depth_to_top_m, level.depth_to_base_m) == pytest.approx((0.0, 42.7))
+    words = bd.dimension_words(level)
+    assert words.startswith(
+        "2 cells of 25 m (31,250 m3); from the ground surface to 42.7 m below ground; 50 m high "
+        "from its highest cell top to its lowest cell base (in elevation, while each depth is from "
+        "the ground over its own cell)"
+    )
 
 
 def test_a_diagonal_body_bears_along_its_diagonal_and_a_round_one_has_no_long_axis():
