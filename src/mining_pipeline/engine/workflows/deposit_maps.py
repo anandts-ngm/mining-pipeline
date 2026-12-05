@@ -65,20 +65,20 @@ class SatelliteChoice(_Block):
 
 
 class MineralisedCut(_Block):
-    """The reading (ppm) at or above which a drilled interval reaches the cut in one element."""
+    """The value (ppm) at or above which a drilled composite reaches the cut in one element."""
 
     ppm: float = Field(gt=0)
     basis: str = Field(min_length=1)
 
 
 class ValidationChoice(_Block):
-    """The cut a drilled reading reaches, per element (``mineralised``), the length of core
-    along which readings must reach it for a hole to count (``minimum_intersection_m``, as the
-    drill back-test's own; zero: a single reading), and the draws of each chance reference with
-    their seed. ``basis`` gives the reasons for all of them."""
+    """The cut a drilled composite reaches, per element (``mineralised``), the length of core
+    along which composites must reach it for a hole to count (``minimum_intersection_m``, as
+    the drill back-test's own; zero: a single composite), and the draws of each chance
+    reference with their seed. ``basis`` gives the reasons for all of them."""
 
     mineralised: dict[str, MineralisedCut] = Field(min_length=1)
-    # Judgement: where most holes hold a single reading at the cut, so that nearly every hole
+    # Judgement: where most holes hold a single composite at the cut, so that nearly every hole
     # counts and the test rests on the few that do not, a specification asks for an
     # intersection of at least this length instead, as the back-test does
     # (``backtest.BacktestSettings.minimum_intersection_m``).
@@ -178,34 +178,55 @@ def _magnetic_grid(run: Path, choice: MagneticGridChoice, epsg: int, notes: list
 
 def _drilling(database_run: Path | None, validation: ValidationChoice | None, depth: tuple):
     """The drilled intervals the maps are tested on, the collars of their holes, and what was
-    read."""
+    read: the database run's core pXRF on its reference scale, composited as the drill
+    calculation composites its holes (``hole_evidence.database_evidence``, the code the drill
+    back-test's composites come from), at the length and coverage the database run declared."""
 
     import pandas as pd
 
+    from mining_pipeline.core.drilling.hole_evidence import database_evidence
     from mining_pipeline.core.interpretation import deposit_map_validation as check
-    from mining_pipeline.engine.workflows.deposit_check import reference_readings
     from mining_pipeline.products.drill_database_package import read_run
 
     if database_run is None or validation is None:
         why = (
             "no drilling database was given for this licence"
             if database_run is None
-            else "no cut was declared for the drilled readings to reach"
+            else "no cut was declared for the drilled composites to reach"
         )
         return pd.DataFrame(), pd.DataFrame(), None, {"read": False, "reason": why}
     database = read_run(Path(database_run))
-    readings, reference = reference_readings(database, set())
+    series = database.reference_series()
+    if series is None:
+        why = f"drilling database {database.run_id} holds no core pXRF on a reference scale"
+        return pd.DataFrame(), pd.DataFrame(), database.run_id, {"read": False, "reason": why}
     cuts = {element: item.ppm for element, item in validation.mineralised.items()}
     collars = database.table("Collars")
-    intervals = check.drilled_intervals(
-        collars, readings, cuts, depth_from_m=depth[0], depth_to_m=depth[1],
+    settings = database.native_spec()
+    length = float(settings["composite_length_m"])
+    holes = database_evidence(
+        collars,
+        pd.DataFrame(columns=["hole_id", "from_m", "to_m", "text"]),
+        series,
+        reference=str(database.reference),
         spacing=database.reading_spacing(),
-    )  # fmt: skip
+        # The test asks only whether a composite reaches its cut, in ppm; the reliability every
+        # analysis must carry to be composited weighs nothing here.
+        elements=dict.fromkeys(cuts, {"unit": "ppm", "factor": 1.0, "reliability": 1.0}),
+        source="core pXRF",
+        rules=(),
+        composite_length_m=length,
+        minimum_coverage=float(settings["minimum_coverage"]),
+    )
+    intervals = check.drilled_intervals(
+        collars, holes.composites, cuts, depth_from_m=depth[0], depth_to_m=depth[1]
+    )
     reached = check.reaching(intervals, list(cuts), validation.minimum_intersection_m)
     record = {
         "read": True,
         "run": database.run_id,
-        "reference_scale": reference,
+        "reference_scale": database.reference,
+        "composite_m": length,
         "holes": int(collars["hole_id"].nunique()),
         "holes_with_intervals": int(intervals["hole_id"].nunique()) if len(intervals) else 0,
         "intervals": int(len(intervals)),
@@ -390,6 +411,7 @@ def execute(
             },
             cuts=cuts,
             minimum_intersection_m=minimum,
+            composite_m=drilling.get("composite_m"),
             satellite=fitted if spec.satellite is not None else None,
             draws=spec.validation.draws if spec.validation else 999,
             seed=spec.validation.seed if spec.validation else 0,

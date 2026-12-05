@@ -251,6 +251,19 @@ def _scored_run(folder: Path, licence_path: Path, targets, project: str = "Test 
 AREA = box(684_000, 5_451_000, 688_000, 5_454_000)
 
 
+#: What every core pXRF reading of the database run records besides its value: read by the
+#: reference instrument itself, so on its scale without conversion.
+READING = {
+    "scale": "Vanta T",
+    "instrument": "Vanta T",
+    "mode": "GeoChem",
+    "source_file": "core.csv",
+    "converted": False,
+    "conversion_factor": 1.0,
+    "conversion_log_sd": 0.0,
+}
+
+
 def _readings(hole: str, depths, values: dict[str, float], seed: int) -> list[dict]:
     rng = np.random.default_rng(seed)
     rows = []
@@ -259,13 +272,14 @@ def _readings(hole: str, depths, values: dict[str, float], seed: int) -> list[di
             rows.append(
                 {
                     "hole_id": hole,
+                    "sample_id": f"{hole}-{depth:g}",
                     "depth_m": float(depth),
                     "element": element,
                     "value_ppm": float(rng.lognormal(np.log(centre), 0.2)),
                     "censored": False,
                     "detection_limit_ppm": np.nan,
-                    "scale": "Vanta T",
                 }
+                | READING
             )
     return rows
 
@@ -287,6 +301,9 @@ def database_run(folder: Path) -> Path:
             "azimuth_deg": [90.0, 90.0, 90.0],
             "dip_deg": [90.0, 60.0, 60.0],
             "length_m": [100.0, 100.0, 100.0],
+            "position_sd_m": [5.0, 5.0, 5.0],
+            "elevation_sd_m": [3.0, 3.0, 3.0],
+            "position_basis": ["set-out collar, not surveyed"] * 3,
         }
     )
     collars.to_csv(csv / "Collars.csv", index=False)
@@ -344,13 +361,14 @@ def database_run(folder: Path) -> Path:
             rows.append(
                 {
                     "hole_id": hole,
+                    "sample_id": f"{hole}-{depth:g}",
                     "depth_m": float(depth),
                     "element": "W",
                     "value_ppm": 40.0 if depth < 3 else np.nan,
                     "censored": depth >= 3,
                     "detection_limit_ppm": np.nan if depth < 3 else 1_000.0,
-                    "scale": "Vanta T",
                 }
+                | READING
             )
     pd.DataFrame(rows).to_csv(csv / "pXRF_Reference_Scale.csv", index=False)
     (folder / "Drillhole_Database.json").write_text(
@@ -365,7 +383,15 @@ def database_run(folder: Path) -> Path:
         for hole in ("SKARN", "GRANITE", "BLIND")
     ]
     (folder / "Operation_Native_Spec.json").write_text(
-        json.dumps({"project": "Test licence", "holes": holes}), encoding="utf-8"
+        json.dumps(
+            {
+                "project": "Test licence",
+                "composite_length_m": 2.0,
+                "minimum_coverage": 0.5,
+                "holes": holes,
+            }
+        ),
+        encoding="utf-8",
     )
     return folder
 

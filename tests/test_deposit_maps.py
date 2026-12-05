@@ -334,105 +334,105 @@ def test_drilled_intervals_are_judged_against_their_cuts_and_label_the_holes():
             "length_m": [300.0, 300.0],
         }
     )  # fmt: skip
-    readings = pd.DataFrame(
+    composites = pd.DataFrame(
         {
-            "hole_id": ["A", "A", "A", "B", "B", "B"],
-            "depth_m": [10.0, 20.0, 250.0, 10.0, 10.0, 20.0],
-            "element": ["Zn", "Zn", "Zn", "Zn", "Cu", "Cu"],
-            "value_ppm": [6_000.0, 100.0, 9_000.0, 50.0, np.nan, np.nan],
-            "censored": [False, False, False, False, True, True],
-            "detection_limit_ppm": [np.nan, np.nan, np.nan, np.nan, 50.0, 5_000.0],
+            "hole_id": ["A", "A", "A", "B", "B", "B", "B"],
+            "from_m": [8.0, 18.0, 248.0, 8.0, 8.0, 18.0, 28.0],
+            "to_m": [12.0, 22.0, 252.0, 12.0, 12.0, 22.0, 32.0],
+            "element": ["Zn", "Zn", "Zn", "Zn", "Cu", "Cu", "Cu"],
+            "value": [6_000.0, 100.0, 9_000.0, 50.0, 0.0, 0.0, 600.0],
+            "censored_bound": [0.0, 0.0, 0.0, 0.0, 50.0, 5_000.0, np.nan],
         }
     )  # fmt: skip
     cuts = {"Zn": 5_000.0, "Cu": 1_000.0}
     intervals = check.drilled_intervals(
-        collars, readings, cuts, depth_from_m=0.0, depth_to_m=200.0, spacing={"A": 10, "B": 10}
+        collars, composites, cuts, depth_from_m=0.0, depth_to_m=200.0
     )
-    # The reading at 250 m lies below the map's evidence and is not read.
+    # The composite at 248-252 m lies below the map's evidence and is not read.
     assert sorted(intervals.depth_m[intervals.hole_id == "A"]) == [10.0, 20.0]
     row = intervals.set_index(["hole_id", "depth_m"])
     assert bool(row.loc[("A", 10.0), check.REACHES])
-    # Each reading stands for the core halfway to its neighbours.
-    assert (row.loc[("A", 10.0), "from_m"], row.loc[("A", 10.0), "to_m"]) == (5.0, 15.0)
-    # Below a detection limit under the cut does not reach it; above it, unknown.
+    assert (row.loc[("A", 10.0), "from_m"], row.loc[("A", 10.0), "to_m"]) == (8.0, 12.0)
+    # Readings below a detection limit under the cut leave the composite below it; a limit
+    # above the cut, or one nobody recorded, leaves it open, as the back-test judges it.
     assert row.loc[("B", 10.0), "Cu"] == False  # noqa: E712
     assert pd.isna(row.loc[("B", 20.0), "Cu"]) and pd.isna(row.loc[("B", 20.0), check.REACHES])
+    assert pd.isna(row.loc[("B", 30.0), "Cu"])
     labels = check.hole_labels(intervals, {"skarn": ("Zn", "Fe"), "gold": ("Au",)})
     assert labels == {"skarn": {"A": True, "B": False}}
-    # Without the hole's declared reading spacing the core a reading stands for is unknown.
-    with pytest.raises(ValueError, match="B has core pXRF readings"):
-        check.drilled_intervals(
-            collars, readings, cuts, depth_from_m=0.0, depth_to_m=200.0, spacing={"A": 10}
-        )
 
 
 def _readings_down(hole: str, values: list[float], element: str = "Zn") -> pd.DataFrame:
-    """One reading of ``element`` a metre apart down ``hole`` from 0.5 m, each value given."""
+    """One reading of ``element`` a metre apart down ``hole`` from 0.5 m, each value given, as a
+    drilling database keeps its reference-scale series."""
 
+    depths = np.arange(len(values)) + 0.5
     return pd.DataFrame(
         {
-            "hole_id": hole, "depth_m": np.arange(len(values)) + 0.5, "element": element,
-            "value_ppm": values, "censored": False, "detection_limit_ppm": np.nan,
+            "hole_id": hole, "depth_m": depths, "element": element, "value_ppm": values,
+            "censored": False, "detection_limit_ppm": np.nan, "instrument": "T", "mode": "test",
+            "sample_id": [f"{hole}-{depth:g}" for depth in depths], "source_file": "core.csv",
+            "converted": False, "conversion_factor": 1.0, "conversion_log_sd": 0.0,
         }
     )  # fmt: skip
 
 
-def test_a_hole_reaches_the_cut_over_the_declared_length_as_the_back_test_counts_it():
-    """A hole reaches the cut for a model where its readings reach it along at least the
-    declared length without a break, measured as the drill back-test measures its intersections
-    (``drillholes.intersections``): one reading at the cut no longer labels a hole once a
-    length is declared, and the same run of core counts at the same minimum in both."""
+def test_a_hole_reaches_the_cut_on_the_composites_and_length_the_back_test_counts():
+    """The holes are read on the drilling database's reference-scale series, composited by the
+    code that composites the drill calculation's analyses, and a hole reaches the cut where its
+    composites reach it along at least the declared length without a break: the drill
+    back-test's ``hole_outcomes`` counts the same composites alike at every minimum, and one
+    rich reading no longer labels a hole once a length is declared."""
 
     from mining_pipeline.core.drilling.backtest import hole_outcomes
     from mining_pipeline.core.drilling.drillholes import intersections
+    from mining_pipeline.core.drilling.hole_evidence import database_evidence
 
     collars = pd.DataFrame(
         {
             "hole_id": ["LONG", "SPOT", "LOW"], "easting": [0.0, 100.0, 200.0],
             "northing": 0.0, "elevation_m": 500.0, "azimuth_deg": 0.0, "dip_deg": 90.0,
-            "length_m": 40.0,
+            "length_m": 40.0, "position_sd_m": 5.0, "elevation_sd_m": 3.0,
+            "position_basis": "test",
         }
     )  # fmt: skip
-    high, low = 900.0, 10.0
-    readings = pd.concat(
+    high, low = 1_500.0, 10.0
+    series = pd.concat(
         [
             # Eight metres at the cut, from 2 to 10 m, then background.
             _readings_down("LONG", [low, low, *[high] * 8, *[low] * 10]),
-            # One reading at the cut among background ones.
+            # One reading at the cut among background ones, rich enough to carry its composite.
             _readings_down("SPOT", [low] * 5 + [high] + [low] * 14),
             _readings_down("LOW", [low] * 20),
         ]
     )
+    composites = database_evidence(
+        collars, pd.DataFrame(columns=["hole_id", "from_m", "to_m", "text"]), series,
+        reference="T", spacing=dict.fromkeys(collars.hole_id, 1.0),
+        elements={"Zn": {"unit": "ppm", "factor": 1.0, "reliability": 0.7}}, source="core pXRF",
+        rules=(), composite_length_m=2.0, minimum_coverage=0.5,
+    ).composites  # fmt: skip
     intervals = check.drilled_intervals(
-        collars, readings, {"Zn": 500.0}, depth_from_m=0.0, depth_to_m=200.0,
-        spacing=dict.fromkeys(collars.hole_id, 1.0),
-    )  # fmt: skip
-    commodities = {"skarn": ("Zn",)}
-    assert check.hole_labels(intervals, commodities) == {
-        "skarn": {"LONG": True, "SPOT": True, "LOW": False}
-    }
-    at_eight = check.hole_labels(intervals, commodities, minimum_intersection_m=8.0)
-    assert at_eight == {"skarn": {"LONG": True, "SPOT": False, "LOW": False}}
-    at_ten = check.hole_labels(intervals, commodities, minimum_intersection_m=10.0)
-    assert at_ten == {"skarn": {"LONG": False, "SPOT": False, "LOW": False}}
-    # Per reading, only those inside an intersection of the length count.
-    inside = check.reaching(intervals, ["Zn"], 8.0).fillna(False).to_numpy(bool)
-    assert set(intervals.depth_m[inside & (intervals.hole_id == "LONG")]) == set(
-        np.arange(2, 10) + 0.5
+        collars, composites, {"Zn": 500.0}, depth_from_m=0.0, depth_to_m=200.0
     )
-    assert not inside[intervals.hole_id.to_numpy() == "SPOT"].any()
-    # The back-test counts the same 8 m of core, 2-10 m, at the same minima.
-    composites = pd.DataFrame(
-        {
-            "hole_id": "LONG", "element": "Zn", "from_m": [0.0, 2.0, 6.0, 10.0],
-            "to_m": [2.0, 6.0, 10.0, 20.0], "value": [low, high, high, low], "reliability": 0.7,
-            "source": "core pXRF", "censored": 0.0, "censored_bound": 0.0,
-        }
-    )  # fmt: skip
     rule = {"Zn": {"threshold": 500.0, "width_log10": 0.1}}
-    for minimum, reached in ((8.0, True), (10.0, False)):
-        counted = hole_outcomes(composites, rule, 0.5, minimum_intersection_m=minimum)
-        assert bool(counted.loc["LONG"].mineralised_m > 0) is reached
+    expected = {
+        0.0: {"LONG": True, "SPOT": True, "LOW": False},
+        8.0: {"LONG": True, "SPOT": False, "LOW": False},
+        10.0: {"LONG": False, "SPOT": False, "LOW": False},
+    }
+    for minimum, labels in expected.items():
+        found = check.hole_labels(intervals, {"skarn": ("Zn",)}, minimum_intersection_m=minimum)
+        assert found == {"skarn": labels}, minimum
+        outcomes = hole_outcomes(composites, rule, 0.5, minimum_intersection_m=minimum)
+        assert {str(hole): bool(m > 0) for hole, m in outcomes.mineralised_m.items()} == labels
+    # Per composite, only those inside an intersection of the length count: 2-10 m of LONG.
+    inside = check.reaching(intervals, ["Zn"], 8.0).fillna(False).to_numpy(bool)
+    assert set(intervals.hole_id[inside]) == {"LONG"}
+    assert sorted(intervals.from_m[inside]) == [2.0, 4.0, 6.0, 8.0]
+    assert check.rule_text(10.0, 2.0).endswith(
+        "along at least 10 m of 2 m composites without a break"
+    )
     # Stretches meeting only to rounding are one run, and a run at the minimum counts.
     assert intersections([(0.0, 1.0), (1.0 + 1e-12, 2.0)], 2.0) == [(0.0, 2.0)]
     assert intersections([(0.0, 1.0), (1.5, 2.0)], 1.0) == [(0.0, 1.0)]
@@ -670,6 +670,8 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
     assert all(row.get("reason") or row.get("auc") is not None for row in results.values())
     drilling = summary["inputs"]["drilling"]
     assert drilling["minimum_intersection_m"] == 0.0 and drilling["intervals_reaching_cut"] > 0
+    # The database declared 2 m composites, and the holes are read on them.
+    assert drilling["composite_m"] == 2.0 and drilling["reference_scale"] == "Vanta T"
     places = pd.read_csv(package / "tables" / "validation_places.csv")
     assert set(places.place) == {"SKARN", "GRANITE", "BLIND"}
     assert set(places["reaches:polymetallic_vein"]) == {"reaches", "does not"}
@@ -736,6 +738,8 @@ def test_the_drilled_test_sheet_states_its_rule_and_names_models_and_places(tmp_
     assert labels["polymetallic_vein"] in words and "polymetallic_vein" not in words
     assert "---" not in text and "Mineral." not in words and "mineralised" not in text
     assert "1 hole reaches the cut (SKARN) and 2 do not (BLIND, GRANITE)" in text
+    assert "one of its 2 m composites of core pXRF reaches the declared cut" in text
+    assert "2 m composites of core pXRF in that depth on the Vanta T scale" in text
     for name, (words, keys, _clashes) in pages.items():
         if "_Model_" in name:
             assert not any(word.endswith("drilled holes: .") for word in words), name

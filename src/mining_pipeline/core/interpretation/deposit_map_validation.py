@@ -1,27 +1,30 @@
 """The deposit maps against drilled holes: the satellite systems' reliability fitted on drilled
 intervals, and each model's map tested on the holes it did not see.
 
-A drilled reading reaches the cut in an element where it is at or above the declared cut, and
-stands for the core halfway to its neighbouring readings, no farther than the hole's declared
-widest reading spacing (``drillholes.point_supports``). The readings that reach the cut in one
-of a model's commodities make the hole's intersections for that model, merged and measured as
-the drill back-test measures its own (``drillholes.intersections``). A hole reaches the cut for
-a model where one of its intersections within the depth the map's evidence reads (the
-catalogue's ``area_depth_m``) is at least the declared ``minimum_intersection_m`` long (zero: a
-single reading), and does not where its readings of those commodities are judged and no such
-intersection is found. The label says only that core pXRF read the metal above a background
-fence over that length of core: it is not an assayed intercept and implies no grade or tonnage,
-which the JORC Code governs, so the outputs never call such a hole mineralised.
+The holes are read on the support the drill back-test reads them on: the drilling database's
+reference-scale core pXRF series composited as the drill calculation composites its holes'
+analyses (``hole_evidence.database_evidence``), at the composite length the database run
+declared. A composite reaches the cut in an element where the lower end of the range its
+readings leave open (``hole_evidence.composite_range``) is at or above the declared cut. The
+composites that reach the cut in one of a model's commodities make the hole's intersections for
+that model, merged and measured as the back-test measures its own (``drillholes.intersections``).
+A hole reaches the cut for a model where one of its intersections within the depth the map's
+evidence reads (the catalogue's ``area_depth_m``) is at least the declared
+``minimum_intersection_m`` long (zero: a single composite), and does not where its composites
+of those commodities are judged and no such intersection is found. The label says only that
+core pXRF read the metal above a background fence over that length of core: it is not an
+assayed intercept and implies no grade or tonnage, which the JORC Code governs, so the outputs
+never call such a hole mineralised.
 
 Holes that read the same cells of the map are one place (:func:`drilled_places`): scored once,
 over the cells of all of them, and reaching the cut where any of them does, so that a pair of
 holes drilled into the same ground does not count its evidence twice.
 
 The satellite systems enter a map only at the reliability their support earns on the drilled
-intervals: the lift of the support-weighted share of intervals in an intersection at the cut
-over the share of all intervals, shrunk towards a declared value
+composites: the lift of the support-weighted share of composites in an intersection at the cut
+over the share of all composites, shrunk towards a declared value
 (``source_calibration.fit_reliability``, the drill calculation's fit). A system no drilled
-interval lies under, or one every interval of which reaches the cut, is untested and is not
+composite lies under, or one every composite of which reaches the cut, is untested and is not
 read: the mineral-systems mapping is review context until the drilling measures it.
 
 Each model's map is tested leave one place out: the satellite reliabilities are fitted again
@@ -64,13 +67,13 @@ __all__ = [
 
 #: Judgement: a model's map is tested only where at least three places reach the cut and at
 #: least three do not, as the model check asks of its holes. With one or two of an outcome the
-#: AUC is the rank of that place, or of those two, among the others, so one hole's reading
-#: decides it: Nergui Undur's first test rested on one hole that did not reach the cut (documents
+#: AUC is the rank of that place, or of those two, among the others, so one hole decides it:
+#: Nergui Undur's first test rested on one hole that did not reach the cut (documents
 #: audit of 5 December 2026).
 MINIMUM_HOLES = 3
 #: Judgement: two holes are one place where at least half of each one's score comes from cells
 #: the other's score reads with the same weight (the overlap of the shares of their scored
-#: readings in each cell, one less their total-variation distance). Their scores are then
+#: composites in each cell, one less their total-variation distance). Their scores are then
 #: mostly the same cells counted twice, as for Nergui Undur's DTDH2605 and DTDH2607, collared
 #: about 105 m apart and drilled towards each other. Holes in neighbouring cells still share part
 #: of their windows' evidence; that weaker dependence is not removed.
@@ -85,52 +88,53 @@ NAMED = 5
 #: The scores a model's map is tested by: its Bayes factor against the other models together,
 #: the map's own question, and against barren ground.
 SCORES = ("against_others", "against_barren")
-#: The column that says whether a reading reaches the cut of any element.
+#: The column that says whether a composite reaches the cut of any element.
 REACHES = "reaches_cut"
 
 
 def drilled_intervals(
     collars: pd.DataFrame,
-    readings: pd.DataFrame,
+    composites: pd.DataFrame,
     cuts: Mapping[str, float],
     *,
     depth_from_m: float,
     depth_to_m: float,
-    spacing: Mapping[str, float],
 ) -> pd.DataFrame:
-    """One row per hole and reading depth whose straight-trace position lies between
-    ``depth_from_m`` and ``depth_to_m`` below its collar, with the core it stands for
-    (``from_m``, ``to_m``: halfway to its neighbours, no farther than the hole's declared widest
-    reading ``spacing``), its plan position and, per element of ``cuts`` (ppm), whether it
-    reaches its cut: true, false, or missing where a reading below detection has its limit at or
-    above the cut. ``reaches_cut`` is any element reaching its cut, and missing where none does
-    and an element is not judged there; an element no reading of the run judges anywhere is left
-    out of that test, since it would leave every interval that does not reach a cut unknown. A
-    hole read without a declared spacing is refused: the stretch of core its readings stand for
-    would be a guess."""
+    """One row per hole and composite whose middle, on the hole's straight trace, lies between
+    ``depth_from_m`` and ``depth_to_m`` below its collar, with its plan position there and, per
+    element of ``cuts`` (ppm), whether it reaches its cut.
 
-    from mining_pipeline.core.drilling.drillholes import point_supports
+    ``composites`` are the holes' composites in ppm as the drill calculation composites its
+    analyses (``hole_evidence.censored_composites``: ``hole_id``, ``element``, ``from_m``,
+    ``to_m``, ``value``, ``censored_bound`` and, for readings converted from another
+    instrument's scale, ``conversion_below`` and ``conversion_above``). A composite is judged by
+    the range its readings leave open (``hole_evidence.composite_range``), as the drill
+    back-test judges its own: it reaches the cut where the range's lower end does, does not
+    where its upper end lies below the cut, and is missing where the range straddles the cut or
+    has no upper end. ``reaches_cut`` is any element reaching its cut, and missing where none
+    does and an element is not judged there; an element no composite of the run judges anywhere
+    is left out of that test, since it would leave every interval that does not reach a cut
+    unknown."""
+
     from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.hole_evidence import composite_range
 
     columns = [
         "hole_id", "depth_m", "from_m", "to_m", "easting", "northing", "vertical_m", *cuts,
         REACHES,
     ]  # fmt: skip
-    readings = readings[readings["element"].isin(list(cuts))]
-    if readings.empty or collars.empty:
+    composites = composites[composites["element"].isin(list(cuts))]
+    if composites.empty or collars.empty:
         return pd.DataFrame(columns=columns)
     placed = {str(row["hole_id"]): row for row in collars.to_dict("records")}
-    cut = readings["element"].map(cuts).to_numpy(float)
-    value = readings["value_ppm"].to_numpy(float)
-    limit = readings["detection_limit_ppm"].to_numpy(float)
-    censored = readings["censored"].to_numpy(bool)
-    reached = pd.array([pd.NA] * len(readings), dtype="boolean")
-    detected = ~censored & np.isfinite(value)
-    reached[detected] = value[detected] >= cut[detected]
-    reached[censored & np.isfinite(limit) & (limit < cut)] = False
+    cut = composites["element"].map(cuts).to_numpy(float)
+    lower, upper = composite_range(composites)
+    reached = pd.array([pd.NA] * len(composites), dtype="boolean")
+    reached[lower >= cut] = True
+    reached[upper < cut] = False
     judged = (
-        readings.assign(hole_id=readings["hole_id"].astype(str), reached=reached)
-        .groupby(["hole_id", "depth_m", "element"])["reached"]
+        composites.assign(hole_id=composites["hole_id"].astype(str), reached=reached)
+        .groupby(["hole_id", "from_m", "to_m", "element"])["reached"]
         .max()
         .unstack("element")
     )
@@ -139,13 +143,9 @@ def drilled_intervals(
         collar = placed.get(str(hole))
         if collar is None:
             continue
-        if str(hole) not in spacing:
-            raise ValueError(
-                f"{hole} has core pXRF readings but no declared widest reading spacing, so the "
-                "core each reading stands for is not known"
-            )
-        depths = rows.index.get_level_values("depth_m").to_numpy(float)
-        starts, ends = point_supports(depths, maximum_spacing_m=float(spacing[str(hole)]))
+        starts = rows.index.get_level_values("from_m").to_numpy(float)
+        ends = rows.index.get_level_values("to_m").to_numpy(float)
+        depths = (starts + ends) / 2
         top = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
         points = trace_points(top, float(collar["azimuth_deg"]), float(collar["dip_deg"]), depths)
         frames.append(
@@ -192,7 +192,7 @@ def reaching(
     long of intervals at which one of ``elements`` reaches its cut (``drillholes.intersections``);
     missing where none of them reaches its cut there and one is not judged there (an element no
     interval judges is left out). With a minimum of zero an interval reaches where one of its
-    readings does."""
+    composites does."""
 
     from mining_pipeline.core.drilling.drillholes import intersections
 
@@ -222,7 +222,7 @@ def hole_labels(
     minimum_intersection_m: float = 0.0,
 ) -> dict[str, dict[str, bool]]:
     """Per model, each hole reaching the cut (true) or not (false) in the model's commodities
-    that have a cut (:func:`reaching`); a hole none of whose readings of them can be judged, and
+    that have a cut (:func:`reaching`); a hole none of whose composites of them can be judged, and
     a model with no such commodity, are left out."""
 
     found: dict[str, dict[str, bool]] = {}
@@ -248,7 +248,7 @@ def drilled_places(
     intervals: pd.DataFrame, grid: MapGrid, *, overlap: float = PLACE_OVERLAP
 ) -> list[tuple[str, ...]]:
     """The holes on the grid grouped into places: two holes are one place where the shares of
-    their scored readings in each cell overlap by at least ``overlap`` (:data:`PLACE_OVERLAP`),
+    their scored composites in each cell overlap by at least ``overlap`` (:data:`PLACE_OVERLAP`),
     and a place holds every hole linked to another of it so. Holes are in natural order, and the
     places by their first hole."""
 
@@ -286,14 +286,19 @@ def drilled_places(
     return [tuple(members) for members in groups.values()]
 
 
-def rule_text(minimum_intersection_m: float) -> str:
-    """What reaching the cut means: one reading, or an intersection of at least the minimum."""
+def rule_text(minimum_intersection_m: float, composite_m: float | None = None) -> str:
+    """What reaching the cut means: one composite, or an intersection of at least the minimum,
+    in composites ``composite_m`` long where that is known."""
 
+    composites = f"{composite_m:g} m composites" if composite_m else "composites"
     if minimum_intersection_m <= 0:
-        return "a core pXRF reading reaches the declared cut of one of the model's commodities"
+        return (
+            f"one of its {composites} of core pXRF reaches the declared cut of one of the model's "
+            "commodities"
+        )
     return (
         "core pXRF reaches the declared cut of one of the model's commodities along at least "
-        f"{minimum_intersection_m:g} m of core without a break"
+        f"{minimum_intersection_m:g} m of {composites} without a break"
     )
 
 
@@ -423,6 +428,7 @@ def validate(
     *,
     cuts: Sequence[str],
     minimum_intersection_m: float = 0.0,
+    composite_m: float | None = None,
     satellite: Callable[[np.ndarray], Mapping[str, float]] | None = None,
     draws: int = 999,
     seed: int = 0,
@@ -431,6 +437,7 @@ def validate(
 
     ``commodities`` gives each deposit model's commodities and ``cuts`` the elements with a
     declared cut; a model none of whose commodities has one is not tested, and says so.
+    ``composite_m`` is the length of the composites the intervals are, for the rule's words.
     ``satellite`` gives the systems' weights fitted on the intervals a boolean mask keeps; each
     place's fold refits them without it. Returns per place its holes, intervals, those on the
     scored grid, its fold's satellite weights, its score per model and whether it reaches the
@@ -575,8 +582,9 @@ def validate(
         "places": place_rows,
         "results": results,
         "unit": unit,
-        "rule": rule_text(minimum_intersection_m),
+        "rule": rule_text(minimum_intersection_m, composite_m),
         "minimum_intersection_m": float(minimum_intersection_m),
+        "composite_m": composite_m,
         "intervals": int(len(intervals)),
         "intervals_off_grid": int((place < 0).sum()),
         "draws": int(draws),

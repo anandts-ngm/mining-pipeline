@@ -817,16 +817,16 @@ def _validation_sheet(context):
     )  # fmt: skip
     uncut = [model for model, scored in by_model.items()
              if not next(iter(scored.values())).get("elements")]  # fmt: skip
-    readings = [
+    sentences = [
         _reading(label[model]["label"], scored, unit)
         for model, scored in by_model.items()
         if model not in uncut
     ]
     if uncut:
-        readings.append(_uncut(context, uncut))
+        sentences.append(_uncut(context, uncut))
     one = unit.removesuffix("s")
-    readings.append(
-        f"Each {one} is scored by the mean of a model's map over its scored readings, with the "
+    sentences.append(
+        f"Each {one} is scored by the mean of a model's map over its scored composites, with the "
         f"satellite reliabilities fitted again without it. AUC: how often a {one} that reaches "
         f"the cut scores above one that does not (0.5 is chance, ties count half); its 95 % "
         f"interval resamples whole {unit}. p: the share of {validation.get('draws')} references "
@@ -834,7 +834,7 @@ def _validation_sheet(context):
         f"a torus off them; the test decides where both fall to "
         f"{validation.get('significance', 0.05):g} or below on the same side."
     )
-    y = _notes_down(figure, readings, x=0.04, y=y - 0.012, width=200, size=6.6)
+    y = _notes_down(figure, sentences, x=0.04, y=y - 0.012, width=200, size=6.6)
     _place_table(figure, context, by_model, y=y - 0.005)
     return figure
 
@@ -870,15 +870,17 @@ def _test_rules(context) -> list[str]:
         "an assayed intercept and implies no grade or tonnage (JORC Code)."
     ]
     if drilling.get("read"):
+        length = drilling.get("composite_m")
         line = (
             f"Drilling: {drilling.get('run')}, {drilling.get('holes_with_intervals')} holes with "
-            f"{drilling.get('intervals')} core pXRF readings in that depth on the "
-            f"{drilling.get('reference_scale')} scale; {drilling.get('intervals_reaching_cut')} "
-            "of them reach a cut"
+            f"{drilling.get('intervals')} {f'{length:g} m ' if length else ''}composites of core "
+            f"pXRF in that depth on the {drilling.get('reference_scale')} scale, made as the drill "
+            f"calculation composites its analyses; {drilling.get('intervals_reaching_cut')} of "
+            "them reach a cut"
         )
         if minimum > 0:
             line += (
-                f", {drilling.get('intervals_in_intersections')} of them along at least "
+                f", {drilling.get('intervals_in_intersections')} of them in runs of at least "
                 f"{minimum:g} m without a break"
             )
         rules.append(f"{line}. {drilling.get('basis') or ''}".strip())
@@ -886,7 +888,7 @@ def _test_rules(context) -> list[str]:
     merged = [row["place"] for row in places if len(row["holes"]) > 1]
     if merged:
         rules.append(
-            "Holes whose scored readings lie mostly in the same cells of the map (at least "
+            "Holes whose scored composites lie mostly in the same cells of the map (at least "
             f"{validation.get('place_overlap', 0.5):.0%} of each one's score) count as one "
             f"place, scored once and reaching the cut where any of them does: "
             f"{'; '.join(merged)}. The {sum(len(row['holes']) for row in places)} holes are "
@@ -937,7 +939,7 @@ def _reading(name: str, scored: Mapping[str, Mapping[str, Any]], unit: str) -> s
 
 
 def _place_table(figure, context, by_model, *, y: float) -> None:
-    """Each place's holes, readings scored and, per model with a cut, whether it reaches the
+    """Each place's holes, composites scored and, per model with a cut, whether it reaches the
     cut and its map's score against the other models, as many as the sheet holds."""
 
     validation = context["validation"]
@@ -949,7 +951,7 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
     label = context["compiled"].model.hypotheses
     unit = validation.get("unit", "holes")
     rows = [[
-        unit.removesuffix("s").capitalize(), "Readings scored",
+        unit.removesuffix("s").capitalize(), "Composites scored",
         *(f"{label[model]['label']}: reaches the cut; log10 Bayes factor against the others"
           for model in models),
     ]]  # fmt: skip
@@ -1160,7 +1162,7 @@ def _reach_word(value) -> str | None:
 
 
 def _places_table(validation: Mapping[str, Any]) -> pd.DataFrame:
-    """The places tested, one row each: its holes, readings, satellite weights, scores and
+    """The places tested, one row each: its holes, composites, satellite weights, scores and
     whether it reaches the cut for each model."""
 
     rows = []
