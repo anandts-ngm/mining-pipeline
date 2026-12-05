@@ -673,6 +673,19 @@ def test_a_long_line_layers_name_is_wrapped_in_the_key_not_cut():
     assert max(len(line) for line in label.splitlines()) <= sheets.KEY_WIDTH
 
 
+def test_the_keys_name_the_mapped_outline_as_the_licence_boundary():
+    """Nergui Undur's silica map keyed its licence boundary as "Area"."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import mineral_systems_sheets as sheets
+
+    context = cast(Any, SimpleNamespace(layers={}, structures=[]))
+    assert [handle.get_label() for handle in sheets._context_handles(context)] == [
+        "Licence boundary"
+    ]
+
+
 @pytest.mark.parametrize(
     ("cells", "words"),
     [(0, "none anomalous"), (3, "0.27 ha anomalous"), (2967, "267 ha anomalous")],

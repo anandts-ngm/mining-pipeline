@@ -285,6 +285,12 @@ def test_only_control_results_a_rule_judged_are_counted():
     unjudged = controls.assign(verdict=["NOT_CERTIFIED"] * 3 + ["NO_CERTIFICATE"] * 4)
     population.controls = _controls(unjudged)
     assert _judged(population) == ("-", "-")
+    # Buduunkhad's 2026 soils counted "1174 / 2 / 3" reference results (documents audit of 5
+    # December 2026, N-L12): a count is written with its thousands separated.
+    many = pd.DataFrame({"kind": ["crm"] * 1176 + ["blank"], "verdict": ["PASS"] * 1174
+                         + ["FAIL"] * 2 + ["PASS"]})  # fmt: skip
+    population.controls = _controls(many)
+    assert _judged(population) == ("1,174 / 0 / 2", "1 / 0")
 
 
 def test_an_element_panel_names_its_fence_or_why_it_has_none():
@@ -777,6 +783,58 @@ def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
     assert section._high_rows(run).empty
     names = [sheet.name for sheet in section.zonation_sheets(run, None, project="Test")]  # ty: ignore[invalid-argument-type]
     assert names == ["Zonation_Summary", "Zonation_soil_Cu_Zn", "Zonation_soil_Cu_Zn_Variance"]
+
+
+def test_the_zonation_summary_names_each_population_whole_and_explains_only_what_it_drew(
+    tmp_path,
+):
+    from dataclasses import replace
+
+    from mining_pipeline.products import geochemistry_zonation as section
+    from tests.helpers.zonation import zonation_run
+
+    run = section.read_zonation_run(zonation_run(tmp_path))
+    long = "Buduunkhad soil, Vanta pXRF (8-11 June 2026, the 50 x 25 m grid of the south block)"
+    run = replace(run, populations=[replace(p, label=long) for p in run.populations])
+
+    def texts(zonation):
+        figure = section._summary_sheet(zonation, "Test")
+        return [" ".join(text.get_text().split()) for text in figure.texts]
+
+    # The population is named whole on every row it heads, and no cell is cut.
+    drawn = texts(run)
+    assert drawn.count(long) == len(section._surface_rows(run)) + len(section._high_rows(run))
+    assert not [text for text in drawn if text.endswith("...")]
+    # A run that read no hole says so, and does not explain an intrusion-affinity table it
+    # does not have; one that screened holes explains it.
+    assert "No drill hole was read." in drawn
+    assert not [text for text in drawn if "Intrusion affinity counts" in text]
+    assert [text for text in texts(_with_holes(run)) if "Intrusion affinity counts" in text]
+
+
+def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
+    """Buduunkhad's geochemistry summary cut its populations to "Soil, 8-11 June 2026 (Olympus
+    Vanta 840502, Geo..." and their methods likewise (documents audit of 5 December 2026,
+    NU-L8): both tables wrap a long name instead."""
+
+    from dataclasses import replace
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+
+    spec = package.PackageSpec.model_validate_json(_runs(tmp_path).read_text(encoding="utf-8"))
+    long = "2026 hand specimens, штуф (SGS GE_ICP40Q12, GE_IMS40Q12, FAA303 and the 2025 repeats)"
+    soil = replace(package.read_assay_run(tmp_path / "assay_run")[0], name=long)
+    context = package._Context(
+        spec=spec, populations=[soil], boundary=[], areas=[], shade=None,  # ty: ignore[invalid-argument-type]
+        colours={}, created="2026-12-05",
+    )  # fmt: skip
+    figure = package._summary_sheet(context)
+    drawn = [" ".join(text.get_text().split()) for text in figure.texts]
+    plt.close(figure)
+    assert drawn.count(long) == 2
+    assert not [text for text in drawn if text.endswith("...")]
 
 
 def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):

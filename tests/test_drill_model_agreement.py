@@ -220,6 +220,32 @@ def test_each_hole_is_set_against_the_hypotheses_its_area_held_before_drilling(c
     assert "deposit_check_run" in operation.run_folder_inputs
 
 
+def test_a_hole_page_names_the_levels_in_words(checked, tmp_path, monkeypatch):
+    """Nergui Undur's hole pages printed the check's levels by their keys ("Host rock:
+    carbonate or felsic_intrusive; felsic_intrusive 18 m", "not_expressed") (documents audit,
+    5 December 2026); the other evidence a hole page lists names each level in words."""
+
+    from mining_pipeline.engine.workflows import drill_database_package
+    from mining_pipeline.products import drill_model_agreement
+
+    read = drill_model_agreement.read_deposit_models
+    found = []
+
+    def reading(*args, **kwargs):
+        found.append(read(*args, **kwargs))
+        return found[-1]
+
+    monkeypatch.setattr(drill_model_agreement, "read_deposit_models", reading)
+    spec, database, check, _hypotheses = checked
+    drill_database_package.execute(spec, database, tmp_path / "drawn", deposit_check_run=check)
+    others = [line for hole in found[0].holes.values() for line in hole.others]
+    assert any(line.startswith("Host rock:") for line in others)
+    assert not [line for line in others if "_" in line]
+    assert drill_model_agreement.level_words(
+        "carbonate or felsic_intrusive; felsic_intrusive 18 m"
+    ) == ("carbonate or felsic intrusive; felsic intrusive 18 m")
+
+
 def test_a_check_of_other_holes_or_another_hypotheses_run_is_refused(checked, tmp_path):
     from mining_pipeline.engine.workflows import drill_database_package
 

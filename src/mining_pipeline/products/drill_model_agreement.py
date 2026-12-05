@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -70,6 +71,20 @@ KIND_WORDS = {
     "magnetic": "Magnetite (magnetic)",
     "ip": "Sulphides (chargeable)",
 }
+
+
+def level_words(text: str) -> str:
+    """``text`` with each catalogue level written as words ("felsic_intrusive" becomes "felsic
+    intrusive"); the check records the levels by their keys."""
+
+    from mining_pipeline.core.interpretation.deposit_models import LEVELS
+
+    keyed = sorted({level for levels in LEVELS.values() for level in levels if "_" in level})
+    return re.sub(
+        r"\b(" + "|".join(map(re.escape, keyed)) + r")\b",
+        lambda found: found.group(1).replace("_", " "),
+        str(text),
+    )
 
 
 @dataclass(frozen=True)
@@ -383,7 +398,7 @@ def _hole(models, hole, own, tested, observations, rankings, hypotheses, commodi
                 else evidence.replace("_", " ").capitalize()
             )
             if observed:
-                others.append(f"{name}: {row['levels']}; {row['reason']}")
+                others.append(f"{name}: {level_words(row['levels'])}; {level_words(row['reason'])}")
             else:
                 unread.setdefault(str(row.get("reason") or ""), []).append(name)
     others += [f"Not read: {', '.join(names)} ({why})" for why, names in unread.items()]

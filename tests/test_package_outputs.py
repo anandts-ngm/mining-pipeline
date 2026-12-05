@@ -131,7 +131,8 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
     # However many files the runs read, the Sources sheet lists the runs, one a row.
     assert [sheet.name for sheet in sheets] == ["Methods", "Sources"]
     methods, sources = (
-        " ".join(text.get_text() for text in sheet.draw().texts) for sheet in sheets
+        " ".join(" ".join(text.get_text().split()) for text in sheet.draw().texts)
+        for sheet in sheets
     )
     assert "As reported." in methods and "EPSG:32649" in methods
     archive = package_outputs.SOURCE_ROWS + 4
@@ -170,6 +171,52 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     # Every run is set once, and more runs than a sheet holds continue on a second sheet.
     assert sorted(seen) == sorted(tokens)
     assert [sheet.name for sheet in sources] == ["Sources", "Sources_2"]
+
+
+def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousands():
+    sections = (
+        "0. Data Governance & Control",
+        "1. Geospatial Framework & Historical Data",
+        "2. Remote Sensing & Satellite Imagery Archive",
+    )
+    runs = [
+        RunRecord(
+            f"nergui-mineral-systems-r{i}", "interpretation.mineral-systems", "2026-12-04T01:00",
+            "1", "f",
+        )
+        for i in range(package_outputs.SOURCE_ROWS)
+    ]  # fmt: skip
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/A/{section}/b{i}.gpkg", f"{i:064x}", 7_000_000_000, "native_source",
+            run.run_id, archive_path=f"lic/A/{section}/b{i}.gpkg",
+        )
+        for run in runs
+        for i, section in enumerate(sections)
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    pages = [sheet.draw() for sheet in sheets if sheet.name.startswith("Sources")]
+    texts = [text.get_text() for figure in pages for text in figure.texts]
+    # Every folder is named whole, however long, on as many lines as its column needs; no cell
+    # is cut, and the size, over a thousand megabytes, is set with its thousands separated.
+    assert not [text for text in texts if "..." in text]
+    folders = [" ".join(text.split()) for text in texts if "Governance" in text]
+    assert len(folders) == len(runs)
+    assert set(folders) == {"; ".join(sections)}
+    assert "21,000.0" in texts
+    # The taller rows take more of a sheet: the lineage continues on further sheets, and no row runs
+    # below the sheet's floor into its notes.
+    assert len(pages) > 1
+    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(package_outputs.SOURCE_SIZE)
+    for figure in pages:
+        renderer = figure.canvas.get_renderer()
+        for text in figure.texts:
+            if "Governance" in text.get_text():
+                box = text.get_window_extent(renderer).transformed(figure.transFigure.inverted())
+                assert box.y0 >= lowest and box.x1 <= 0.96
 
 
 def test_the_sources_sheet_prints_a_long_run_id_whole():

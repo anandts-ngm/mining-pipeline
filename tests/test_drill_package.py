@@ -1683,10 +1683,12 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
     import matplotlib
 
     matplotlib.use("Agg")
+    import geopandas as gpd
     import matplotlib.pyplot as plt
     from shapely.geometry import box
 
-    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import draw_polygons, ip_line_layer
     from mining_pipeline.products.drill_package_section_marks import place_labels
 
     class NorthLine:
@@ -1714,6 +1716,12 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
         view = box(0, 4800, 2400, 6600)
         names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
         assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        # The lines and the outlines of ground are written over, as background: kept off as
+        # well, Altan Jim's nine IP lines sent its holes' names out on long leaders.
+        ground = box(100, 4900, 600, 5400)
+        outline = gpd.GeoDataFrame(geometry=[ground])  # ty: ignore[no-matching-overload]
+        draw_polygons(ax, outline, color="k")
+        assert {line.get_gid() for line in ax.lines} == {sheet_labels.WRITTEN_OVER}
         place_labels(ax, names)
         fig.canvas.draw()
         drawn = [t for t in ax.texts if t.get_text().startswith("AJ-2")]

@@ -244,9 +244,12 @@ def _rasters(folder: Path, d: Drawing, pages: Sequence[Page]):
                 )
                 found.append(Raster(_place(folder, product), title, group, style))
             elif product.quantity == "mineral_identification":
+                # A class drawn clear on the sheets (one naming no mineral) is left out of the
+                # palette, which QGIS draws clear.
                 categories = tuple(
                     (code, label, colour)
-                    for code, (colour, _opacity, label) in provider_classes(d, product).items()
+                    for code, (colour, opacity, label) in provider_classes(d, product).items()
+                    if opacity
                 )
                 style = qgis_project.RasterStyle(kind="paletted", categories=categories)
                 found.append(Raster(_place(folder, product), title, group, style))
@@ -443,8 +446,8 @@ def tables(d: Drawing, pages: Sequence[Page], frames) -> list[package_outputs.Ta
         if product.quantity == "mineral_identification" and product.key in on:
             classes += [
                 {"scene_id": product.scene, "product": product.name, "code": code,
-                 "label": label, "colour": colour}
-                for code, (colour, _opacity, label) in provider_classes(d, product).items()
+                 "label": label, "colour": colour if opacity else "none"}
+                for code, (colour, opacity, label) in provider_classes(d, product).items()
             ]  # fmt: skip
     _, grounds = frames
     return [

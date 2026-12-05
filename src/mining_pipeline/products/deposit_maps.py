@@ -95,6 +95,18 @@ QUALIFICATION = (
     "nothing at a cell are left out there. The satellite systems count only at the reliability "
     "drilled intervals give them. No tonnage, grade or resource is derived."
 )
+#: Each kind of evidence of a family (``core.interpretation.deposit_maps.FAMILIES``), as the
+#: coverage sheet names it.
+KIND_WORDS = {
+    "magnetic": "magnetic level",
+    "ip": "chargeability level",
+    "resistivity": "resistivity level",
+    "geochemistry": "soil suites",
+    "rock_geochemistry": "rock-chip suites",
+    "host_rock": "host rock",
+    "intrusion_proximity": "intrusion proximity",
+    "mineral_system": "mineral systems",
+}
 _MAP = (0.05, 0.09, 0.55, 0.80)
 _GROUP_OTHERS = "Deposit models against the others"
 _GROUP_BARREN = "Deposit models against barren ground"
@@ -244,10 +256,10 @@ def between_centres_note(cell_m: float) -> str:
     """What every page and layer drawn between the cell centres says of it."""
 
     return (
-        "Drawn between cell centres (the owner's decision of 2 December 2026): colours "
-        f"interpolated bilinearly between the centres of the {cell_m:g} m cells, lines and areas "
-        "contoured there, never into a cell nothing observes; a display only. The cells, the "
-        "package's rasters, are the values every number is read from."
+        "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
+        f"{cell_m:g} m cells, lines and areas contoured there, never into a cell nothing "
+        "observes; a display only. The cells, the package's rasters, are the values every "
+        "number is read from."
     )
 
 
@@ -619,11 +631,18 @@ def _model_sheet(context, model: str):
         f"{label} against the licence's other models together (each by its prior): above "
         "1 (red) the window's evidence is likelier under this model, below 1 (blue) under the "
         "others. 2 on the scale is a factor of 100, -2 one of 1/100.",
-        f"Cells observed: {int(seen.sum())} of {seen.size}; factor above 1 in "
-        f"{int((cells[seen] > 0).sum())}, above 10 in {int((cells[seen] > 1).sum())}.",
+        f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+        f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         f"Prior {compiled.model.priors[model]:.2f}; suite "
-        f"{', '.join(compiled.model.hypotheses[model]['suite']) or 'none'}; systems "
-        f"{', '.join(compiled.model.hypotheses[model]['mineral_systems']) or 'none'}.",
+        f"{', '.join(compiled.model.hypotheses[model]['suite']) or 'none'}; mineral systems "
+        + (
+            "; ".join(
+                compiled.system_label(system)
+                for system in compiled.model.hypotheses[model]["mineral_systems"]
+            )
+            or "none"
+        )
+        + ".",
         "Lines: the model's Bayes factor against barren ground at the bounds of Kass and "
         "Raftery's bands of evidence (3 positive, 20 strong, 150 very strong), its relative "
         "weight, and the edge of the ground where it ranks first.",
@@ -722,7 +741,11 @@ def _summary_sheet(context):
         "relative weight, interpolated between the cell centres, is at least every other "
         "model's, so neighbouring areas meet where two weights are equal.",
         between_centres_note(context["cell"]),
-        f"Catalogue {compiled.catalogue.version}: {compiled.catalogue.status}",
+        # The catalogue's own status is its change record, kept in the result facts; the reader
+        # needs only which version scored the maps and what kind of numbers its rows are.
+        f"Deposit-model catalogue version {compiled.catalogue.version}: its likelihoods are "
+        "drafted judgement, each a stated belief from the literature the catalogue cites beside "
+        "it, none a frequency measured at a licence.",
         context["satellite_text"],
     ]
     map_sheets.wrapped(
@@ -757,7 +780,10 @@ def _coverage_sheet(context):
     rows = [["Family", "Kinds", "Cells", "Share"]]
     for name, kinds in FAMILIES.items():
         seen = int(values.observed[name].sum())
-        rows.append([name.replace("_", " "), ", ".join(kinds), str(seen), f"{seen / total:.2f}"])
+        rows.append([
+            name.replace("_", " "), ", ".join(KIND_WORDS.get(kind, kind) for kind in kinds),
+            f"{seen:,}", f"{seen / total:.2f}",
+        ])  # fmt: skip
     map_sheets.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
     map_sheets.wrapped(
         figure,
@@ -878,16 +904,21 @@ def _test_rules(context) -> list[str]:
     ]
     if drilling.get("read"):
         length = drilling.get("composite_m")
+
+        def count(key: str) -> str:
+            value = drilling.get(key)
+            return f"{value:,}" if isinstance(value, int) else str(value)
+
         line = (
-            f"Drilling: {drilling.get('run')}, {drilling.get('holes_with_intervals')} holes with "
-            f"{drilling.get('intervals')} {f'{length:g} m ' if length else ''}composites of core "
+            f"Drilling: {drilling.get('run')}, {count('holes_with_intervals')} holes with "
+            f"{count('intervals')} {f'{length:g} m ' if length else ''}composites of core "
             f"pXRF in that depth on the {drilling.get('reference_scale')} scale, made as the drill "
-            f"calculation composites its analyses; {drilling.get('intervals_reaching_cut')} of "
+            f"calculation composites its analyses; {count('intervals_reaching_cut')} of "
             "them reach a cut"
         )
         if minimum > 0:
             line += (
-                f", {drilling.get('intervals_in_intersections')} of them in runs of at least "
+                f", {count('intervals_in_intersections')} of them in runs of at least "
                 f"{minimum:g} m without a break"
             )
         rules.append(f"{line}. {drilling.get('basis') or ''}".strip())
@@ -989,11 +1020,11 @@ def _methods(context) -> list[str]:
     compiled = context["compiled"]
     return [
         "Each cell of the grid is scored as the centre of a disc of the window radius, read by "
-        "interpretation.deposit-hypotheses' rules for a detail area (deposit_evidence.assemble): "
-        "the magnetic models' high and halo ground and the IP fits' chargeable ground against "
-        "each run's ground outside the window, the resistivity shells, the soils against their "
-        "fences, the rock chips at their own percentiles, the map units and intrusion bands, "
-        "and the mineral systems against their run's share.",
+        "the deposit-hypotheses operation's rules for a detail area: the magnetic models' high "
+        "and halo ground and the IP fits' chargeable ground against each run's ground outside "
+        "the window, the resistivity shells, the soils against their fences, the rock chips at "
+        "their own percentiles, the map units and intrusion bands, and the mineral systems "
+        "against their run's share.",
         "Each level is scored by the catalogue's likelihood rows "
         f"({compiled.catalogue.version}); the families' members are weighted to count once "
         "together; the kinds are treated as independent given the model, as in the area "
@@ -1011,11 +1042,11 @@ def _methods(context) -> list[str]:
         *_reach_lines(context["surface_reach"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
-        "Drawn between cell centres (the owner's decision of 2 December 2026): a cell is the "
-        "centre of a window wider than itself, so the sheets and the 3-D view draw each map "
-        "interpolated bilinearly between the cell centres, its weights taken over the centres "
-        "that hold a value, and contour it there by marching squares, no line entering a cell "
-        "nothing observes: each deposit model's Bayes factor against barren ground at "
+        "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
+        "sheets and the 3-D view draw each map interpolated bilinearly between the cell "
+        "centres, its weights taken over the centres that hold a value, and contour it there by "
+        "marching squares, no line entering a cell nothing observes: each deposit model's "
+        "Bayes factor against barren ground at "
         + ", ".join(f"{level:g}" for level in context["display"].factor_levels)
         + " (the bounds of Kass and Raftery's bands of evidence, 1995) and its relative weight "
         "at "
@@ -1043,7 +1074,7 @@ def _reach_lines(reach: Sequence[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def _satellite_text(record: Mapping[str, Any]) -> str:
+def _satellite_text(record: Mapping[str, Any], compiled) -> str:
     systems = record.get("systems") or {}
     if not systems:
         return f"Satellite systems: not read ({record.get('reason', 'none supplied')})."
@@ -1055,7 +1086,10 @@ def _satellite_text(record: Mapping[str, Any]) -> str:
         )
     return (
         "Satellite systems read at their fitted reliabilities: "
-        + ", ".join(f"{key} {value['weight']:.2f}" for key, value in sorted(read.items()))
+        + "; ".join(
+            f"{compiled.system_label(key)} {value['weight']:.2f}"
+            for key, value in sorted(read.items())
+        )
         + "."
     )
 
@@ -1265,7 +1299,8 @@ def write_maps(
         "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
         "validation_reason": reason, "leading_classes": raster_records["coverage"][
-            "leading_classes"], "satellite_text": _satellite_text(record.get("satellite") or {}),
+            "leading_classes"],
+        "satellite_text": _satellite_text(record.get("satellite") or {}, compiled),
         "surface_reach": list(record.get("surface_reach") or []),
         "drilling": dict(record.get("drilling") or {}), "contours": contours, "display": between_centres.display_standard().deposit_maps,
     }  # fmt: skip

@@ -21,6 +21,7 @@ from mining_pipeline.products import (
     color_ramps,
     drill_package_trenches,
     map_sheets,
+    sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products import package_frame as frame
@@ -108,7 +109,17 @@ def map_furniture(ax, bounds) -> None:
                 fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
 
 
+#: The lines a plan's names are written over rather than kept off (``sheet_labels.WRITTEN_OVER``):
+#: the outlines of ground (the licence, the areas, the extent and coverage, a target volume's
+#: footprint) and the IP lines, which cross the whole plan, so that a hole's name stays by its
+#: collar, as before; the names keep off the hole traces, trenches, faults, veins and marks.
+UNDER_NAMES = {"gid": sheet_labels.WRITTEN_OVER}
+
+
 def draw_polygons(ax, frame, **style) -> None:
+    """The outline of each of ``frame``'s shapes, names written over it (:data:`UNDER_NAMES`)."""
+
+    style = {**UNDER_NAMES, **style}
     for geometry in frame.geometry:
         if geometry is None:
             continue
@@ -282,12 +293,12 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         for part in getattr(footprint, "geoms", [footprint]):
             xs, ys = part.exterior.xy
             ax.fill(xs, ys, color=REGION_COLOUR, alpha=0.25, zorder=4)
-            ax.plot(xs, ys, color=REGION_COLOUR, lw=1.2, zorder=4)
+            ax.plot(xs, ys, color=REGION_COLOUR, lw=1.2, zorder=4, **UNDER_NAMES)
         spread = region_footprint(S, volume["union"])
         if detail and spread is not None and not spread.equals(footprint):
             for part in getattr(spread, "geoms", [spread]):
                 xs, ys = part.exterior.xy
-                ax.plot(xs, ys, color=REGION_COLOUR, lw=0.8, ls="--", zorder=4)
+                ax.plot(xs, ys, color=REGION_COLOUR, lw=0.8, ls="--", zorder=4, **UNDER_NAMES)
         row = volume["row"]
         if view.contains(Point(row["centroid_easting"], row["centroid_northing"])):
             labels.append(
@@ -340,11 +351,10 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                 else math.pi / 2
             )
             numbered.append(("\n".join(textwrap.wrap(", ".join(ids), 22)), (e, n), angle))
-    for d in S.designs:
-        if not d["programme"]:
-            continue
-        # As on the sections, the best hole (green) lies over every other hole, and its label is
-        # placed first.
+    # As on the sections, the best hole (green) lies over every other hole, and the holes' names
+    # are placed first, the best hole's before the others.
+    named = []
+    for d in sorted([d for d in S.designs if d["programme"]], key=lambda d: not d["best"]):
         lift = 1.0 if d["best"] else 0.0
         colour = design_colour(d)
         ax.plot(
@@ -372,22 +382,24 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                     zorder=15 + 0.7 * lift,
                 )
         if detail and view.contains(Point(d["e"][0], d["n"][0])):
-            label = (
-                d["e"][0],
-                d["n"][0],
-                d["name"],
-                {"fontsize": 8.0, "fontweight": "bold", "zorder": 18 + 0.5 * lift},
+            named.append(
+                (
+                    d["e"][0],
+                    d["n"][0],
+                    d["name"],
+                    {"fontsize": 8.0, "fontweight": "bold", "zorder": 18 + 0.5 * lift},
+                )
             )
-            labels.insert(0 if d["best"] else len(labels), label)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
     for text, at, angle in numbered:
         option_label(ax, text, at, angle)
-    place_labels(ax, labels + line_names)
+    # The scale bar and north arrow are drawn first, so the names keep clear of them.
+    map_furniture(ax, bounds)
+    place_labels(ax, named + labels + line_names)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    map_furniture(ax, bounds)
 
 
 def ip_line_layer(ax, S, view, detail: bool) -> list:
@@ -401,7 +413,7 @@ def ip_line_layer(ax, S, view, detail: bool) -> list:
     for L in S.ip_lines:
         s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
         e, n = L.line.xy(s)
-        ax.plot(e, n, color="purple", lw=1.6, zorder=5)
+        ax.plot(e, n, color="purple", lw=1.6, zorder=5, **UNDER_NAMES)
         for station in np.arange(
             math.ceil(L.electrode_from / step) * step, L.electrode_to + 0.1, step
         ):
@@ -418,6 +430,7 @@ def ip_line_layer(ax, S, view, detail: bool) -> list:
                 color="purple",
                 lw=0.8,
                 zorder=5,
+                **UNDER_NAMES,
             )
             if station % label_step == 0:
                 ax.text(

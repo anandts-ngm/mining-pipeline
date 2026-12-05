@@ -318,3 +318,55 @@ def test_the_licence_map_leaves_the_dips_of_an_area_with_its_own_map_to_that_map
     assert written["alone"][0] == 0 and len(written["alone"][1]) == len(points)
     empty = (X0 + 5000.0, X0 + 6000.0, Y0, Y0 + 1000.0)
     assert geology_sheets._draw_attitudes(None, measurements, empty, [west]) == ([], [], 0)
+
+
+def test_the_methods_write_counts_with_thousands_separated():
+    """Nergui Undur's geology Methods read "3823 of 3823 rows kept" and "1000 resamplings"
+    (documents audit of 5 December 2026, N-L12): counts are written with their thousands
+    separated, as the sheets' other numbers are."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.geology.structural_analysis import AnalysisSettings
+    from mining_pipeline.products import geology_package
+
+    analysis = SimpleNamespace(settings=AnalysisSettings())
+    sources = [
+        {"title": "terrain lineament", "kept": 3823, "rows": 3823},
+        {"title": "QField field attitudes", "kept": 1, "rows": 1795, "set_aside": 1789},
+    ]
+    text = " ".join(geology_package.methods(analysis, sources, ()))
+    assert "terrain lineament: 3,823 of 3,823 rows kept" in text
+    assert "QField field attitudes: 1 of 1,795 rows kept, 1,789 set aside" in text
+    assert "1,000 resamplings of the poles" in text
+
+
+def test_the_summary_wraps_a_long_source_name_and_separates_kilometres():
+    """Nergui Undur's geology summary cut its magnetic source to "..._tilt_derivati..." and read
+    "3207.3 km" for the terrain lineaments (documents audit of 5 December 2026, NU-L8 and
+    N-L12): a source's name is wrapped whole and lengths keep their thousands separated."""
+
+    from types import SimpleNamespace
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.core.geology.structural_analysis import LICENCE as WHOLE
+    from mining_pipeline.products import geology_sheets
+
+    title = "magnetic edge: XV023099_Nergui_Undur_Phase11_Magnetic_Merged_tilt_derivative_v01.tif"
+    rose = {"area": WHOLE, "set": "terrain lineament", "kind": "lines", "count": 0,
+            "length_km": 3207.3, "axial_mean_strike_deg": 146.0, "mean_resultant_length": 0.14,
+            "strongest_bins": "0-10 (8%)"}  # fmt: skip
+    analysis = SimpleNamespace(
+        orientations=pd.DataFrame(columns=["area"]), fold_axes=pd.DataFrame(columns=["area"]),
+        rose_summary=pd.DataFrame([rose]), notes=[],
+    )  # fmt: skip
+    source = {"title": title, "kind": "lineaments", "files": 1, "rows": 463, "kept": 463}
+    drawing = SimpleNamespace(analysis=analysis, project="Lic", sources=[source],
+                              set_aside=pd.DataFrame(columns=["check"]))  # fmt: skip
+    figure = geology_sheets._summary(drawing)  # ty: ignore[invalid-argument-type]
+    texts = [text.get_text() for text in figure.texts]
+    plt.close(figure)
+    named = [text for text in texts if "XV023099" in text]
+    assert len(named) == 1 and "\n" in named[0] and named[0].endswith("_v01.tif")
+    assert "3,207.3 km" in texts

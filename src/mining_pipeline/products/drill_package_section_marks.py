@@ -1,7 +1,7 @@
 """The marks a drill package's section draws over its models beside the holes and trenches:
 the deposit-hypothesis bodies it cuts, the names of an IP panel's strips, and the placing of
 every name the section gathers (``Section.labels``: holes', trenches' and bodies') clear of one
-another and of what the panel already writes, with the same ring placement the plans use for
+another, of what the panel already writes and of the traces drawn, placed as the plans place
 their names (:func:`place_labels`). ``drill_package_sections`` draws the panels and calls these;
 they read a section only through the attributes they name."""
 
@@ -13,7 +13,7 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.ip_section_display import HALO, clip_to_ground
 
@@ -195,82 +195,44 @@ def name_strips(ax, sec: Section, picks) -> None:
         )  # fmt: skip
 
 
-def place_labels(ax, labels, avoid=()) -> None:
-    """Labels on a plan or a hole's section, each at the first of a ring of offsets around its
-    point where it lies within the axes and covers neither a label placed before nor any of
-    ``avoid`` (display boxes of what the axes already write); where none does, at the first
-    within the axes, so a label never runs out over the ticks and numbers beside them."""
+#: The half-width of the mark at a plan's or a section's labelled point, in points: a collar's
+#: circle and a drilled hole's square, drawn 7 points across.
+LABEL_MARK_PT = 3.5
 
-    ax.apply_aspect()
-    renderer = ax.figure.canvas.get_renderer()
-    bounds = ax.get_window_extent(renderer)
-    placed = list(avoid)
-    ring = [
-        (7, 6),
-        (7, -6),
-        (-7, 6),
-        (-7, -6),
-        (0, 12),
-        (0, -12),
-        (12, 18),
-        (12, -18),
-        (-12, 18),
-        (-12, -18),
-        (0, 26),
-        (0, -26),
-        (20, 32),
-        (20, -32),
-        (-20, 32),
-        (-20, -32),
-    ]
 
-    def label(text, x, y, i, style):
-        dx, dy = ring[i]
-        return ax.annotate(
-            text,
-            (x, y),
-            xytext=(dx, dy),
-            textcoords="offset points",
-            ha="left" if dx > 0 else "right" if dx < 0 else "center",
-            va="bottom" if dy > 0 else "top",
-            path_effects=HALO,
-            arrowprops={"arrowstyle": "-", "color": "0.3", "lw": 0.4} if i >= 4 else None,
-            **style,
-        )
+def place_labels(ax, labels) -> None:
+    """Labels on a plan or a hole's section (``labels``: easting or distance, northing or
+    elevation, text and its style), placed by ``sheet_labels.place`` in the order given, so a
+    caller's first labels take the places nearest their points: each beside its point where it
+    covers no word the panel writes, no label placed before it and no line or mark drawn (a
+    hole's trace, a fault, a body's outline; not the lines drawn as background,
+    ``sheet_labels.WRITTEN_OVER``), else further out on a thin leader back to its point, and
+    always within the panel. Every label is written."""
 
-    # A label keeps a space of about its own height's tenth above and below it and of a
-    # character beside it from those placed before, so two names side by side never read as one.
-    room = (1.12, 1.1)
-    for x, y, text, style in labels:
-        style = {"zorder": 18, **style}
-        within = None
-        for i in range(len(ring)):
-            item = label(text, x, y, i, style)
-            extent = item.get_window_extent(renderer).expanded(*room)
-            inside = bounds.x0 <= extent.x0 and extent.x1 <= bounds.x1
-            inside = inside and bounds.y0 <= extent.y0 and extent.y1 <= bounds.y1
-            if inside and not any(extent.overlaps(other) for other in placed):
-                placed.append(extent)
-                break
-            if inside and within is None:
-                within = i
-            item.remove()
-        else:
-            item = label(text, x, y, 0 if within is None else within, style)
-            placed.append(item.get_window_extent(renderer).expanded(*room))
+    sheet_labels.place(
+        ax,
+        [
+            sheet_labels.Label(float(x), float(y), str(text), dict(style), rank=rank)
+            for rank, (x, y, text, style) in enumerate(labels)
+        ],
+        size=6.0,
+        marker_pt=LABEL_MARK_PT,
+        zorder=18.0,
+        avoid_drawn=True,
+    )
 
 
 def place_section_labels(ax, sec: Section) -> None:
     """The labels a hole's section gathered (the bodies it cuts and the holes and trenches drawn
     beside its own, ``Section.labels``), each by its body's top, its hole's end or its collar,
-    within the panel and clear of every word the panel already writes: the depths along its own
-    hole, the value boxes and the names of the volumes and strips (:func:`place_labels`)."""
+    within the panel and clear of every word the panel already writes (the depths along its own
+    hole, the value boxes and the names of the volumes and strips) and of the lines it draws:
+    its own hole's trace, the holes projected onto it and the bodies' outlines
+    (:func:`place_labels`)."""
 
     labels, sec.labels = sec.labels, []
     if not labels:
         return
-    renderer = ax.figure.canvas.get_renderer()
-    written = [text.get_window_extent(renderer) for text in ax.texts if text.get_visible()]
     place_labels(
         ax,
         [
@@ -286,7 +248,6 @@ def place_section_labels(ax, sec: Section) -> None:
             )
             for label in labels
         ],
-        avoid=written,
     )
 
 

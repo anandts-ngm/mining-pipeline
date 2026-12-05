@@ -137,6 +137,51 @@ def test_provider_classes_are_drawn_cell_by_cell_in_their_own_colours(built):
     ]
 
 
+def test_a_class_that_names_no_mineral_is_drawn_clear_and_the_depth_stretched_where_found(
+    tmp_path,
+):
+    """Nergui Undur's EMIT group 1 painted class 0, where EMIT found no feature over 98.8 % of the
+    licence, as its largest class, stretched the depth beside it from 0 to 1e-06 and said each
+    'holds a value over 99% of the licence'. Class 0 is now named for what it is and drawn
+    clear, the depth is stretched over the cells where the feature was found, and a group found
+    nowhere in the licence draws no map."""
+
+    from mining_pipeline.products.satellite_sheets import plan, prepare, product_sheet
+    from mining_pipeline.products.satellite_sheets import provider_classes as classes_of
+
+    # Columns 0 to 11 of 20 hold class 0 and a depth of 0: ten of the licence's sixteen.
+    drawing = _drawing(fixture.satellite_run(tmp_path, featureless=12))
+    pages = plan(drawing.run, [], drawing.frame)
+    prepare(drawing, pages)
+    page = next(page for page in pages if page.kind == "classes")
+    identification, depth = page.products
+    classes = classes_of(drawing, identification)
+    assert classes[0][1:] == (0.0, "0: no feature found (band depth 0)")
+    assert [code for code, (_, opacity, _) in classes.items() if opacity] == [36, 8]
+    # The stretch is the depths' where the feature was found (rows 1 to 19 hold 0.01 to 0.19),
+    # never down to the zeros that fill most of the licence.
+    assert drawing.scales[depth.key].minimum > 0
+    figure = product_sheet(drawing, page)
+    words = " ".join(text.get_text() for text in figure.texts)
+    assert "holds a value over" not in words
+    assert "mineral_band_depth" not in words and "EMIT_group_1_band_depth" not in words
+    assert "found over 37.5% of the licence" in " ".join(words.split())
+    # Where the depth is zero the map is clear, in the classes and in the depth.
+    for axes in figure.axes:
+        for image in axes.get_images():
+            if image.get_array().shape[:2] == (fixture.CELLS, fixture.CELLS):
+                pixels = np.asarray(image.get_array())
+                assert not pixels[3:17, 3:10, 3].any()
+    # A group found nowhere in the licence says so and draws no map.
+    nothing = _drawing(fixture.satellite_run(tmp_path / "none", featureless=fixture.CELLS))
+    pages = plan(nothing.run, [], nothing.frame)
+    prepare(nothing, pages)
+    page = next(page for page in pages if page.kind == "classes")
+    figure = product_sheet(nothing, page)
+    assert not [image for axes in figure.axes for image in axes.get_images()]
+    assert "no map is drawn" in " ".join(" ".join(t.get_text() for t in figure.texts).split())
+
+
 def test_a_raster_in_latitude_and_longitude_is_drawn_in_the_package_crs(built):
     run, _, _, _ = built
     drawing = _drawing(run)

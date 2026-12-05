@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -571,6 +571,7 @@ def draw_sheet(
     frame=None,
     relief=None,
     legend: Sequence[Any] = (),
+    marks: Callable[[Any], None] | None = None,
 ):
     """One A4 sheet of a grid: the map, its colour bar, legend and notes. Returns the figure and
     the map axes, so a caller can draw more on the map before saving it.
@@ -581,7 +582,10 @@ def draw_sheet(
     satellite background over it (``map_sheets.draw_relief``), is drawn under the grid and the
     grid at :data:`RELIEF_GRID_ALPHA` over it.
     ``legend`` adds handles after the boundary, the outline and the contours. The grid is drawn
-    between its cell centres and contoured there (:func:`grid_contours`).
+    between its cell centres and contoured there (:func:`grid_contours`). ``marks`` draws a
+    caller's marks on the map (its anomaly picks) before the contours' values are written,
+    which keep clear of the marks drawn as ``sheet_labels.KEPT_CLEAR``: written first, a value
+    covered Urtiin Gol's pick GN-008.
     """
 
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -611,6 +615,8 @@ def draw_sheet(
         frame=frame,
         alpha=RELIEF_GRID_ALPHA if relief is not None else None,
     )
+    if marks is not None:
+        marks(axes)
     contours = grid_contours(values, extent, colour_scale, product=product.name)
     contour_handles = draw_contours(axes, contours, frame, product.unit)
     for geometry in boundary:

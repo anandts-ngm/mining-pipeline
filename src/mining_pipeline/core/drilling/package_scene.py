@@ -692,8 +692,8 @@ def _read_trenches(S: PackageScene, path: Path | None, tables: tuple[Path, ...])
 # ---- structure ---------------------------------------------------------------------------------
 #: What each source of the structure sheet draws, by the name the sheet gives it.
 STRUCTURE_SOURCES = {
-    "mapped fault": "fault traces of the geological map (STD_CLASS FAULT)",
-    "mapped quartz vein": "quartz veins and stockworks of the geological map (STD_CLASS ORE_VEIN)",
+    "mapped fault": "fault traces of the geological map",
+    "mapped quartz vein": "quartz veins and stockworks of the geological map",
     "magnetic edge": "zero line of the magnetic tilt derivative: the edge of a magnetised body",
     "terrain lineament": "machine-drafted straight break in the terrain relief, not reviewed",
     "ASTER edge": "ASTER spectral edge: a contact, fracture, drainage or cultural edge",

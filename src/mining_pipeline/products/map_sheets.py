@@ -558,12 +558,15 @@ def label_lines(
     """Write ``text`` along the longest parts of ``geometry`` inside ``frame`` (at most
     ``most``, each at least a twentieth of the frame's width long), turned along each part, on a
     pale ground: at the part's middle, or, where that would cover a text already written (an
-    area's name, another line's label, the furniture: ``sheet_labels.written_extents``) or run
-    out of the map, at the nearest place along the part that does neither. A part with no such
-    place leaves its label to the next longest; where no part has one, the longest carries it at
-    its middle, so that a line keeps its label. Returns how many labels were written."""
+    area's name, another line's label, the furniture, a mark kept clear:
+    ``sheet_labels.written_extents``) or run out of the map, at the nearest place along the part
+    that does neither. A part with no such place leaves its label to the next longest; where no
+    part has one, the longest carries it at its middle, so that a line keeps its label, over a
+    word if it must but never over a mark kept clear (``sheet_labels.KEPT_CLEAR``) nor within
+    the label's own height of one: then at the first place that misses every such mark, and
+    nowhere where none does (a small loop round an anomaly's pick, as round Urtiin Gol's GN-008,
+    whose value the index lines beside it give). Returns how many labels were written."""
 
-    from matplotlib.text import Text
     from shapely.geometry import box
 
     window = box(frame[0], frame[2], frame[1], frame[3])
@@ -595,25 +598,41 @@ def label_lines(
                   "alpha": 0.75},
         )  # fmt: skip
 
+    def ground(item):
+        # The pale ground reaches past the letters and hides what it covers as they do.
+        item.update_bbox_position_size(renderer)
+        return item.get_bbox_patch().get_window_extent(renderer)
+
+    # A value set closer to a pick's mark than its own height reads as part of the mark (a
+    # triangle and "0" read as one sign on Urtiin Gol's GN-008), so the marks are kept that far.
+    room = size * axes.figure.dpi / 72.0
+    marks = [mark.padded(room) for mark in sheet_labels.kept_clear_extents(axes, renderer)]
+    shares = (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9)
     written = 0
     for part in parts:
         if written == most:
             break
-        taken = sheet_labels.written_extents(axes, renderer)
+        taken = [*sheet_labels.written_extents(axes, renderer), *marks]
         item = write()
-        for share in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9):
+        for share in shares:
             set_along(item, part, share)
-            extent = Text.get_window_extent(item, renderer)
+            extent = ground(item)
             clear = inside.contains(extent.x0, extent.y0) and inside.contains(extent.x1, extent.y1)
             if clear and not any(extent.overlaps(other) for other in taken):
                 written += 1
                 break
         else:
             item.remove()
-    if not written:
-        set_along(write(), parts[0], 0.5)
-        written = 1
-    return written
+    if written:
+        return written
+    item = write()
+    for part, share in [(parts[0], 0.5), *((part, share) for part in parts for share in shares)]:
+        set_along(item, part, share)
+        extent = ground(item)
+        if not any(extent.overlaps(mark) for mark in marks):
+            return 1
+    item.remove()
+    return 0
 
 
 def draw_areas(axes, geometry, *, colour, edge, width: float = 0.4, alpha=None, zorder=1.0):
@@ -705,6 +724,11 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
         )  # fmt: skip
 
 
+#: The gap a wrapped table leaves between its rows, in lines, so a row of several lines reads
+#: as one.
+WRAPPED_ROW_GAP = 0.3
+
+
 def table(
     figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True,
     wrap: bool = False,
@@ -712,9 +736,9 @@ def table(
     """A table set as text from figure position ``x``, ``y`` down: the first row is the header,
     each heading wrapped onto as many lines as its column's width (``widths`` in figure
     fractions) needs, every value cut to that width, or, where ``wrap``, wrapped as a heading
-    is, each row as tall as its longest cell and a third of a line apart from the next. A line
-    a value starts itself (a newline in it) stays a line of its own. Returns the ``y`` below
-    the last row."""
+    is, each row as tall as its longest cell and ``WRAPPED_ROW_GAP`` of a line apart from the
+    next. A line a value starts itself (a newline in it) stays a line of its own. Returns the
+    ``y`` below the last row."""
 
     line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
     renderer = figure.canvas.get_renderer()
@@ -742,7 +766,7 @@ def table(
         if heading:
             y -= line * (lines + 0.4)
         else:
-            y -= line * (lines + (0.3 if wrap else 0.0))
+            y -= line * (lines + (WRAPPED_ROW_GAP if wrap else 0.0))
     return y
 
 

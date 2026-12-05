@@ -220,7 +220,7 @@ def layers(
     outline = gpd.GeoDataFrame(geometry=area.geometry.values, crs=area.crs)  # ty: ignore[no-matching-overload]
     found = [
         package_outputs.Layer(
-            name="area", frame=outline, title="Area", group=package_outputs.OUTLINES,
+            name="area", frame=outline, title="Licence boundary", group=package_outputs.OUTLINES,
             style=_outline(map_sheets.BOUNDARY_COLOUR, 0.5, dash=True),
         )
     ]  # fmt: skip

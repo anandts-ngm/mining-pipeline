@@ -598,8 +598,8 @@ def _summary_sheet(run: ZonationRun, project: str):
             row["population"],
             _ratio_label(row["quantity"]),
             row["method"],
-            str(row["measured"]),
-            str(row["bounds"]),
+            f"{int(row['measured']):,}",
+            f"{int(row['bounds']):,}",
             _number(row["nugget_share"], 2),
             _number(row["range_m"], 0),
             _number(row["skill"], 2),
@@ -608,7 +608,9 @@ def _summary_sheet(run: ZonationRun, project: str):
         for row in surfaces.to_dict("records")
     ]
     widths = (0.2, 0.08, 0.17, 0.07, 0.06, 0.08, 0.07, 0.05, 0.07)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
+    # A population is named whole (its source, instrument and survey dates), on as many lines
+    # as its column needs.
+    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0, wrap=True)
     highs = _high_rows(run)
     if len(highs):
         high_rows = [("Proximity index", "High", "Peak E", "Peak N", "Index", "Area (ha)")]
@@ -620,7 +622,7 @@ def _summary_sheet(run: ZonationRun, project: str):
         ]  # fmt: skip
         bottom = map_sheets.table(
             figure, high_rows, x=0.04, y=bottom - 0.03, widths=(0.2, 0.05, 0.09, 0.1, 0.06, 0.07),
-            size=7.0,
+            size=7.0, wrap=True,
         )  # fmt: skip
     holes = _affinity_rows(run)
     if len(holes):
@@ -642,9 +644,12 @@ def _summary_sheet(run: ZonationRun, project: str):
         "Skill is the share of a withheld sample's score variance the kriging explains. A "
         "population's proximity index averages its signed quantities whose skill reaches the "
         "run's declared minimum, where it has enough of them.",
-        "Intrusion affinity counts each screened hole's intervals by class as read, and its Cu-Mo "
-        "intervals after the one-point reference-material correction.",
     ]
+    if len(holes):
+        notes.append(
+            "Intrusion affinity counts each screened hole's intervals by class as read, and its "
+            "Cu-Mo intervals after the one-point reference-material correction."
+        )
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.0)
     return figure
 
