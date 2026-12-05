@@ -9,7 +9,9 @@ or an overlap with another interval of the same hole are withheld rather than gu
 Readings taken at points down the core (field pXRF) have no interval of their own; each is given
 the stretch of core it stands for by :func:`point_supports` before it is composited. An interval
 or reading recorded below the bottom of its hole is named by :func:`beyond_recorded_depth` so
-that it can be set aside rather than composited.
+that it can be set aside rather than composited. The stretches that reach a level make a hole's
+intersections (:func:`intersections`), which the back-test and the deposit maps' drilled test
+both count.
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ __all__ = [
     "UNIDENTIFIED",
     "beyond_recorded_depth",
     "composites",
+    "intersections",
+    "merged_spans",
     "point_supports",
     "whole_share",
     "withheld_intervals",
@@ -148,6 +152,35 @@ def point_supports(depths, *, maximum_spacing_m: float) -> tuple[np.ndarray, np.
     share = (end - start)[slot] / sharing[slot]
     first = start[slot] + rank * share
     return first, first + share
+
+
+def merged_spans(spans) -> list[tuple[float, float]]:
+    """``spans`` ``(from_m, to_m)`` joined where they overlap or touch, deepest last: a stretch
+    two analysis sources share counts once, and touching stretches make one run. Two stretches
+    touch where one starts within :data:`OVERLAP_TOLERANCE_M` of the other's end, since the core
+    point readings stand for (:func:`point_supports`) meets its neighbour's only to rounding."""
+
+    runs: list[list[float]] = []
+    for start, stop in sorted((float(a), float(b)) for a, b in spans if b > a):
+        if runs and start <= runs[-1][1] + OVERLAP_TOLERANCE_M:
+            runs[-1][1] = max(runs[-1][1], stop)
+        else:
+            runs.append([start, stop])
+    return [(start, stop) for start, stop in runs]
+
+
+def intersections(spans, minimum_m: float = 0.0) -> list[tuple[float, float]]:
+    """The runs of ``spans`` (:func:`merged_spans`) at least ``minimum_m`` long: a hole's
+    intersections where ``spans`` are the stretches that reach a level.
+
+    Rounding of the depths must not drop a run at exactly the minimum, so a run counts where it
+    falls short of it by no more than :data:`OVERLAP_TOLERANCE_M`."""
+
+    return [
+        (start, stop)
+        for start, stop in merged_spans(spans)
+        if stop - start >= minimum_m - OVERLAP_TOLERANCE_M
+    ]
 
 
 def composites(
