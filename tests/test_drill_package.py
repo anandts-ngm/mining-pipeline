@@ -1603,9 +1603,24 @@ def test_renumbering_by_hit_puts_initial_holes_first_by_their_deviated_hit_fract
 
 
 def test_the_first_programme_hole_alone_is_green():
-    colours = [design_colour({"programme": True, "index": i}) for i in range(9)]
-    assert colours[0] == "lime" and "lime" not in colours[1:]
-    assert design_colour({"programme": False, "index": 0}) == "deepskyblue"
+    """A drawn hole's colour is the shared standard's by its programme rank in its run
+    (``color_ramps.proposed_hole_colour``), whatever the package names it: the run's first hole
+    alone is lime, and a design option is deep sky blue."""
+
+    from mining_pipeline.products import color_ramps
+
+    def hole(i, row):
+        return {"programme": True, "index": i, "row": row}
+
+    colours = [design_colour(hole(i, {"run_programme_rank": i + 1})) for i in range(9)]
+    assert colours[0] == "#00ff00" and "#00ff00" not in colours[1:]
+    assert colours == [color_ramps.proposed_hole_colour(rank) for rank in range(1, 10)]
+    assert colours[1:8] == [*color_ramps.PROPOSED_HOLE_COLOURS[1:], "#ffa500"]
+    # A package renumbering its holes keeps each hole's run colour.
+    assert design_colour(hole(0, {"run_programme_rank": 3, "programme_rank": 1})) == "#ffd700"
+    assert design_colour(hole(4, {})) == colours[4]
+    option = {"programme": False, "index": 0, "row": {}}
+    assert design_colour(option) == color_ramps.PROPOSED_OPTION_COLOUR == "#00bfff"
 
 
 def test_the_package_colours_come_from_the_shared_standard():

@@ -240,6 +240,27 @@ def test_where_two_magnetic_models_meet_each_is_outlined_lettered_and_keyed(tmp_
     handles, texts = _key(drawing)
     assert "edge of a magnetic model's cells, lettered" in [h.get_label() for h in handles]
     assert texts == ["magnetic models: A coarse, B fine"]
+    # A body the line crosses is drawn in the outline every section draws a body in, a black
+    # dotted line over a white casing (the owner's decision of 7 December 2026).
+    from matplotlib.collections import LineCollection
+
+    from mining_pipeline.products import section_panel
+
+    body = {"from_m": 60.0, "to_m": 90.0, "depth_from_m": 20.0, "depth_to_m": 60.0, "number": 1}
+    axes = draw_section(
+        figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(x[0], x[-1]), window=(800.0, 1000.0),
+        holes=None, bodies=[body], label_holes=False,
+    )  # fmt: skip
+    dotted = [
+        c
+        for c in axes.collections
+        if isinstance(c, LineCollection)
+        and c.get_linewidth()[0] == section_panel.BODY_LINE_WIDTH
+        and c.get_linestyle()[0][1] is not None
+    ]
+    (ring,) = dotted[0].get_segments()
+    assert (ring[:, 0].min(), ring[:, 0].max()) == (60.0, 90.0)
+    assert (ring[:, 1].min(), ring[:, 1].max()) == (940.0, 980.0)
 
 
 def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):

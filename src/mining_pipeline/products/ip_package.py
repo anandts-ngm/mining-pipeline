@@ -525,9 +525,7 @@ def _key(figure, drawn: Sequence[section_panel.Drawn], ground: str) -> None:
         Line2D([], [], **DOI_LINE, label="depth of investigation, by each run's rule"),
     ]
     if any(panel.contoured for panel in drawn):
-        handles.append(
-            Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
-        )
+        handles.append(section_panel.threshold_key())
     if any(panel.based for panel in drawn):
         handles.append(Line2D([], [], **BASE_LINE, label="model base: no model below it"))
     if any(panel.hatched for panel in drawn):

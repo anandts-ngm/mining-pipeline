@@ -253,11 +253,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
     from skimage.color import deltaE_ciede2000, rgb2lab
 
     from mining_pipeline.products import color_ramps, dug_trenches, map_sheets
-    from mining_pipeline.products.drill_package_sections import (
-        OPTION_COLOUR,
-        PROGRAMME_COLOURS,
-        REGION_COLOUR,
-    )
+    from mining_pipeline.products.drill_package_sections import REGION_COLOUR
     from mining_pipeline.products.scene_compose import shell_colour
 
     def lab(colours):
@@ -303,7 +299,14 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         "surveys": (list(color_ramps.PROPOSED_SURVEY_COLOURS.values()), 40.1),
         "boundary": ([map_sheets.BOUNDARY_COLOUR], 46.3),
         "areas": ([map_sheets.AREA_COLOUR], 47.1),
-        "package holes": ([*PROGRAMME_COLOURS, OPTION_COLOUR, REGION_COLOUR], 12.6),
+        "package holes": (
+            [
+                *color_ramps.PROPOSED_HOLE_COLOURS,
+                color_ramps.PROPOSED_OPTION_COLOUR,
+                REGION_COLOUR,
+            ],
+            12.6,
+        ),
         "YlOrRd": (ramp("geochemistry"), 37.4),
         "viridis": (ramp("resistivity"), 16.2),
         "plasma": (ramp("chargeability"), 12.7),

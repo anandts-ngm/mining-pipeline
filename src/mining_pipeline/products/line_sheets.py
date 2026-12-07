@@ -46,12 +46,12 @@ from mining_pipeline.products import (
     package_outputs,
     section_frame,
     section_interpolation,
+    section_panel,
     sheet_package,
 )
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.ip_package_outputs import fit_words
 from mining_pipeline.products.ip_section_display import (
-    CONTOUR_DASHES,
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
     DOI_LINE,
@@ -650,9 +650,7 @@ def _key(d: _Drawing) -> tuple[list, list[str]]:
     handles = panels.population_handles(sheet.populations, drawn)
     handles.append(Line2D([], [], label="depth of investigation", **DOI_LINE))
     if any(panels.chargeable_marks(d.section, panel).contour for panel in d.panels):
-        handles.append(
-            Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
-        )
+        handles.append(section_panel.threshold_key())
     if any(panel.unmodelled is not None and panel.unmodelled.any() for panel in d.panels):
         handles.append(unmodelled_key("no model: hatched, drawn in no colour"))
     if len(sheet.holes):
@@ -664,7 +662,7 @@ def _key(d: _Drawing) -> tuple[list, list[str]]:
             )
         )  # fmt: skip
     if d.bodies:
-        handles.append(Line2D([], [], color=panels.BODY_COLOUR, lw=0.9, label="body, numbered"))
+        handles.append(section_panel.outline_key("body, numbered"))
     models = _models_drawn(d)
     if models:
         handles.append(panels.model_handle())

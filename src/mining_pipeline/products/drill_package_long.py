@@ -21,11 +21,11 @@ import numpy as np
 
 from mining_pipeline.core.drilling.package_models import StraightPlane, num
 from mining_pipeline.core.drilling.package_scene import PackageScene, composite_words
+from mining_pipeline.products import color_ramps, section_panel
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_hole_section import hole_notes, thick_interval
-from mining_pipeline.products.drill_package_section_marks import body_key
+from mining_pipeline.products.drill_package_section_marks import body_key, body_words
 from mining_pipeline.products.drill_package_sections import (
-    OPTION_COLOUR,
     PANEL_QUANTITIES,
     REGION_COLOUR,
     TRENCH_COLOUR,
@@ -43,7 +43,6 @@ from mining_pipeline.products.drill_package_sections import (
     palette_name,
 )
 from mining_pipeline.products.ip_section_display import (
-    CONTOUR_DASHES,
     DISPLAY_STEP_M,
     DOI_LINE,
     line_views,
@@ -567,12 +566,7 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
             if programme
             else ""
         )
-        + (
-            "Each deposit-hypothesis body a hole is aimed at or passes through is outlined where "
-            "the section cuts its cells, in its leading deposit model's colour, and named. "
-            if getattr(S, "deposit_body_cells", None)
-            else ""
-        )
+        + body_words(S)
         + ("Pareto-optimal options thin blue. " if options else "")
         + ("Magenta = target volume. " if any(cuts_volumes(ls.sec) for ls in longs) else "")
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
@@ -655,11 +649,7 @@ def _key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
     handles += no_model_key(based=drawn.based, hatched=drawn.hatched)
     if drawn.contour:
-        handles.append(
-            plt.Line2D(
-                [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold"
-            )
-        )
+        handles.append(section_panel.threshold_key())
     if drawn.trenches:
         handles.append(
             plt.Line2D([], [], color=TRENCH_COLOUR, lw=3.0, label="trench (logged zones in colour)")
@@ -669,7 +659,7 @@ def _key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
             plt.Line2D(
                 [],
                 [],
-                color=OPTION_COLOUR,
+                color=color_ramps.PROPOSED_OPTION_COLOUR,
                 lw=0.7,
                 path_effects=[pe.withStroke(linewidth=1.5, foreground="black")],
                 label="Pareto-optimal design option",

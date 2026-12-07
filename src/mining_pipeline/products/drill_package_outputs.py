@@ -50,7 +50,6 @@ from mining_pipeline.products.drill_package_sections import (
     DISPLAY_STEP_M,
     DOI_MEDIAN_MAG_CELLS,
     DOI_MEDIAN_STATIONS,
-    OPTION_COLOUR,
     REGION_COLOUR,
     PackageDrawing,
     design_colour,
@@ -869,7 +868,7 @@ def _designs(colours: dict[str, str], symbol, geometry_type: int):
     def style(frame) -> str:
         categories = [
             (row.design_id, row.drill_hole_id or f"{row.design_id} (option)",
-             symbol(colours.get(row.design_id, OPTION_COLOUR), bool(row.drill_hole_id)))
+             symbol(colours.get(row.design_id, color_ramps.PROPOSED_OPTION_COLOUR), bool(row.drill_hole_id)))
             for row in frame.drop_duplicates("design_id").itertuples()
         ]  # fmt: skip
         return _by("design_id", categories, geometry_type)

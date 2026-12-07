@@ -108,10 +108,6 @@ def _section_slots():
 SECTION_PANELS, SECTION_KEY = _section_slots()
 # The drilled composites are geochemistry, coloured by the shared standard's palette for it.
 COMPOSITE_CMAP = color_ramps.colormap("concentration")
-OPTION_COLOUR = "deepskyblue"
-# Programme holes in order; the first (the best, once renumbered, or the first declared) alone is
-# green.
-PROGRAMME_COLOURS = ("lime", "orange", "gold", "darkorchid", "chocolate", "hotpink", "slateblue")
 REGION_COLOUR = "magenta"
 #: The trenches of the record, in the colour every view, sheet and project draws them in.
 TRENCH_COLOUR = color_ramps.TRENCH_COLOUR
@@ -189,14 +185,15 @@ def _drilled_key(S: PackageScene, detail: str, drawn: Collection[bool] | None = 
 
 
 def design_colour(d: dict) -> str:
+    """A drawn design's colour (``color_ramps.proposed_hole_colour``): a programme hole's by its
+    programme rank in its run, whatever the package names it, so it is the colour the 3-D view
+    records for the hole; a design option's the options' one."""
+
     if not d["programme"]:
-        return OPTION_COLOUR
-    i = d["index"]
-    return (
-        PROGRAMME_COLOURS[0]
-        if i == 0
-        else PROGRAMME_COLOURS[1 + (i - 1) % (len(PROGRAMME_COLOURS) - 1)]
-    )
+        return color_ramps.proposed_hole_colour(None)
+    row = d.get("row") or {}
+    rank = num(row.get("run_programme_rank", row.get("programme_rank")))
+    return color_ramps.proposed_hole_colour(int(rank) if math.isfinite(rank) else d["index"] + 1)
 
 
 def prepare_drawing(S: PackageScene) -> PackageDrawing:

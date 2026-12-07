@@ -275,6 +275,68 @@ def test_the_hole_statuses_stay_apart_for_every_reader():
             assert seen(a, b, kind) >= floor, (first, second, kind)
 
 
+def package_hole_colours() -> dict[str, tuple[float, float, float]]:
+    """The proposed holes' colours in the drill packages (``color_ramps.proposed_hole_colour``),
+    which the view records beside each hole."""
+
+    holes = {
+        f"package hole {rank}": hex_rgb(colour)
+        for rank, colour in enumerate(color_ramps.PROPOSED_HOLE_COLOURS, start=1)
+    }
+    return holes | {"package option": hex_rgb(color_ramps.PROPOSED_OPTION_COLOUR)}
+
+
+def test_each_proposed_hole_has_one_package_colour_from_the_shared_standard():
+    """The drill packages and the view's record of a proposed hole take its colour from one
+    place, by its programme rank in its run: the run's first hole alone lime."""
+
+    colours = [color_ramps.proposed_hole_colour(rank) for rank in range(1, 16)]
+    assert colours[0] == color_ramps.PROPOSED_HOLE_COLOURS[0]
+    assert colours[0] not in colours[1:]
+    assert set(colours[1:]) == set(color_ramps.PROPOSED_HOLE_COLOURS[1:])
+    assert color_ramps.proposed_hole_colour(None) == color_ramps.PROPOSED_OPTION_COLOUR
+    assert color_ramps.PROPOSED_OPTION_COLOUR not in color_ramps.PROPOSED_HOLE_COLOURS
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The drill packages' hole colours lie near colours the view keeps for other meanings: "
+    "the third hole's gold 3.9 CIEDE2000 from the chargeability body fill, the options' deep sky "
+    "blue 3.0 from the coincidence blue, the fifth hole's chocolate 7.5 from the trench brown, "
+    "the fourth's dark orchid 13.9 and the seventh's slate blue 12.6 from the proposed trenches' "
+    "blue (BACKLOG.md, 3-D view).",
+)
+def test_the_package_hole_colours_stay_apart_from_the_colours_the_view_keeps():
+    kept = {
+        **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
+        **{f"fill {name}": hex_rgb(c) for name, c in color_ramps.BODY_FILL_COLOURS.items()},
+        "coincidence": hex_rgb(color_ramps.COINCIDENCE_COLOUR),
+        "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
+        "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
+        "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
+    }
+    near = [
+        (hole, name, round(seen(colour, other), 1))
+        for hole, colour in package_hole_colours().items()
+        for name, other in kept.items()
+        if seen(colour, other) < APART
+    ]
+    assert not near, near
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Two drill-package hole colours lie close together: dark orchid and slate blue 11.9 "
+    "CIEDE2000 apart, and lime, orange and gold below the colour-blind floor for a "
+    "deuteranope (BACKLOG.md, 3-D view).",
+)
+def test_the_package_hole_colours_stay_apart_from_one_another():
+    for (first, a), (second, b) in combinations(package_hole_colours().items(), 2):
+        assert seen(a, b) >= APART, (first, second)
+        for kind, floor in COLOUR_BLIND_FLOOR.items():
+            assert seen(a, b, kind) >= floor, (first, second, kind)
+
+
 def _sleeve_palettes() -> dict[str, list[tuple[float, float, float]]]:
     style = drill_style.drillhole_style({})
     return {

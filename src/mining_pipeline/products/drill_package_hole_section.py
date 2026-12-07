@@ -25,8 +25,10 @@ from mining_pipeline.core.drilling.package_tiers import (
     meets_no_target,
 )
 from mining_pipeline.products import package_frame as frame
+from mining_pipeline.products import section_panel
 from mining_pipeline.products.drill_package_section_marks import (
     body_key,
+    body_words,
     draw_crossings,
     place_section_labels,
 )
@@ -49,11 +51,7 @@ from mining_pipeline.products.drill_package_sections import (
     ip_note,
     no_model_key,
 )
-from mining_pipeline.products.ip_section_display import (
-    CONTOUR_DASHES,
-    DOI_LINE,
-    scale_denominator,
-)
+from mining_pipeline.products.ip_section_display import DOI_LINE, scale_denominator
 
 
 def section_text(d: dict, width: int = 66) -> list[str]:
@@ -175,11 +173,7 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
     handles += body_key(S, drawn)
     handles.append(plt.Line2D([], [], label="depth of investigation", **DOI_LINE))
     if drawn.contour:
-        handles.append(
-            plt.Line2D(
-                [], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold (a.)"
-            )
-        )
+        handles.append(section_panel.threshold_key("chargeable threshold (a.)"))
     handles += no_model_key(based=drawn.based, hatched=drawn.hatched)
     if drawn.trenches:
         handles.append(
@@ -214,12 +208,7 @@ def hole_notes(D: PackageDrawing) -> str:
         if any(thick_interval(d) for d in S.designs)
         else "Dots every 50 m. "
     )
-    bodies = (
-        "Each deposit-hypothesis body a hole is aimed at or passes through is outlined where the "
-        "section cuts its cells, in its leading deposit model's colour, and named. "
-        if getattr(S, "deposit_body_cells", None)
-        else ""
-    )
+    bodies = body_words(S)
     return (
         "Each hole's section is the vertical plane along its azimuth from behind its collar past "
         "its end, its three panels at one true scale with no vertical exaggeration, each as far "
@@ -232,7 +221,7 @@ def hole_notes(D: PackageDrawing) -> str:
         + bodies
         + (
             "Where a joint 3-D IP model holds the hole's plane, panels a. and b. draw it "
-            "continuously wherever it does, each 2.5-D line crossing it a thin dotted vertical "
+            "continuously wherever it does, each 2.5-D line crossing it a thin dash-dotted vertical "
             "named with its id; elsewhere they draw "
             if S.joint_models
             else "Panels a. and b. draw "

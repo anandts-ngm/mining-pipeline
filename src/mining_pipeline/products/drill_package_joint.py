@@ -6,7 +6,7 @@ and resistivity below the line's own 2.5-D panel of each, on the same page at on
 (``drill_package_long.panels_of``), on the line's own colour stretch, so one colour is one value
 in both. A hole section draws a joint model continuously in its IP panels wherever the model's
 lines reach the plane, in place of the 2.5-D lines there, each 2.5-D line crossing it marked
-with a dotted vertical (``Section.crossings``), and the 2.5-D lines elsewhere; the values the
+with a dash-dotted vertical (``Section.crossings``), and the 2.5-D lines elsewhere; the values the
 hole's text quotes are the drill calculation's own readings (``drill_package_ip``), each named
 with its model. A long section through a target volume draws one only where no 2.5-D line
 reaches it at all. Each fit is drawn on its own stretch over the cells the package draws inside
@@ -369,7 +369,8 @@ def _shared_norms(D: PackageDrawing, sections: list[Section], sources: list[Join
 
 def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> dict[str, str]:
     """What a section's IP panels say they draw where joint models fill them, beside the 2.5-D
-    lines the section still draws, if any, and the 2.5-D lines whose crossings are dotted."""
+    lines the section still draws, if any, and the 2.5-D lines whose crossings are drawn
+    dash-dotted."""
 
     S = D.scene
     names = ", ".join(source.line_id for source in sources)
@@ -379,7 +380,7 @@ def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> 
     crossing = list(dict.fromkeys(line_id for _, line_id in sec.crossings))
     several = len(crossing) > 1
     dotted = (
-        f"; dotted: where 2.5-D line{'s' if several else ''} {', '.join(crossing)} "
+        f"; dash-dotted: where 2.5-D line{'s' if several else ''} {', '.join(crossing)} "
         f"cross{'' if several else 'es'} it"
         if crossing
         else ""
@@ -463,7 +464,7 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "chargeability and its resistivity below the line's resistivity, on one page at one "
         "scale and on the line's own stretch; a hole's section draws the model continuously in "
         "its IP panels wherever the model's lines reach the plane, in place of the 2.5-D lines "
-        "there, each 2.5-D line crossing it a thin dotted vertical named with its id, and the "
+        "there, each 2.5-D line crossing it a thin dash-dotted vertical named with its id, and the "
         "2.5-D lines elsewhere; a long section through a target volume draws it where no 2.5-D "
         "line reaches it. The values a hole's text quotes are the drill calculation's readings "
         "along the hole, each named with the model it is read from: a 2.5-D line's within its "
