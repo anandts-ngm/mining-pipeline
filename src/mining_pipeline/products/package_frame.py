@@ -36,7 +36,6 @@ from matplotlib.transforms import Bbox
 
 __all__ = [
     "BAR_IN",
-    "BAR_WIDTH_IN",
     "BOTTOM",
     "COLUMN",
     "CONTENT_TOP",
@@ -53,8 +52,6 @@ __all__ = [
     "TOP",
     "X_AXIS_IN",
     "Y_AXIS_IN",
-    "colour_bar",
-    "fit_bar_label",
     "fit_text",
     "fit_title",
     "heading",
@@ -105,11 +102,6 @@ X_AXIS_IN = 0.36
 BAR_IN = 0.9
 #: The room an axis's tick marks take outside its panel where it writes no tick labels.
 TICK_IN = 0.07
-#: The colour bar's own width and its distance from its panel.
-BAR_WIDTH_IN = 0.11
-BAR_PAD_IN = 0.06
-#: The room a colour bar's tick labels and their ticks take beside it.
-BAR_TICKS_IN = 0.3
 #: A panel's title.
 TITLE_SIZE = 6.4
 TITLE_PAD_PT = 4.0
@@ -288,27 +280,6 @@ def fit_title(ax, text: str, width_in: float, lines: int, *, size: float = TITLE
         if _lines(text, width_in, value, {}) <= lines:
             break
     ax.set_title(wrap(text, width_in, value), fontsize=value, loc="left", pad=TITLE_PAD_PT)
-
-
-def colour_bar(ax, rect: Sequence[float]):
-    """The axes of the colour bar beside a panel at ``rect`` (as fractions of the page), as
-    thick on the page whatever the panel's width."""
-
-    across = rect[2] * PAGE[0]
-    return ax.inset_axes((1.0 + BAR_PAD_IN / across, 0.0, BAR_WIDTH_IN / across, 1.0))
-
-
-def fit_bar_label(bar, length_in: float, *, size: float = 6.0) -> None:
-    """A colour bar's label wrapped to the bar's length (``length_in`` inches, its panel's
-    height), each of its lines on its own, in at most as many lines as :data:`BAR_IN` keeps
-    beside the bar's tick labels; in smaller type where it would need more."""
-
-    text = bar.ax.get_ylabel()
-    room = (BAR_IN - BAR_PAD_IN - BAR_WIDTH_IN - BAR_TICKS_IN) * 72.0
-    for value in shrunk(size):
-        if _lines(text, length_in, value, {}) * value * LINE_SPACING <= room:
-            break
-    bar.set_label(wrap(text, length_in, value), fontsize=value)
 
 
 def fit_text(fig, text: str, box: Sequence[float], *, size: float, **kwargs):

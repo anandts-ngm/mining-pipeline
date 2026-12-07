@@ -18,8 +18,10 @@ model page draws its cells whole (:func:`cells_to_grid`). Nothing here changes a
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -56,6 +58,9 @@ __all__ = [
     "flush",
     "hatch_unmodelled",
     "line_views",
+    "carried_terrain",
+    "run_terrain",
+    "widen",
     "resolved_base",
     "running_median",
     "scale_denominator",
@@ -384,7 +389,7 @@ def _inches_per_metre(pairs, size) -> float:
     )
 
 
-def section_views(windows, rects, size) -> list[tuple[float, float, float, float]]:
+def section_views(windows, rects, size) -> list[Box]:
     """What each panel of a section with no ends of its own shows, such as a plane along a hole,
     every panel at one true scale and in its whole rectangle.
 
@@ -406,32 +411,118 @@ def section_views(windows, rects, size) -> list[tuple[float, float, float, float
     ]
 
 
-def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
-    """Where each panel of a page of sections along a line lies and what it shows: every panel
-    at one true scale, spanning its line's own extent.
+def line_views(windows, rects, size) -> list[Box]:
+    """What each panel of a page of sections along a line shows: every panel at one true scale
+    and in its slot's whole width, so every page of a package keeps its panels' size whatever
+    its line's length (the owner's decision of 7 December 2026).
 
-    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's electrode
-    spread and as deep as it must be drawn, and ``rects`` their slots (left, bottom, width,
-    height as fractions of a sheet ``size`` inches wide and high). The scale is the larger at
-    which every window fits its slot, the same along the line and in elevation, so no section is
-    exaggerated vertically: a line fills its slot's width unless its depth needs more height than
-    the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
-    than its slot where the line is shorter than the slot at that scale, so nothing past the
-    line's ends is drawn; it shows from its window's top as far down as its slot reaches, the
-    ground below its model's last cells hatched as holding no model (:func:`flush`). Returns
-    each panel's rectangle and its (x0, x1, z0, z1).
+    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's extent and as
+    deep as it must be drawn, and ``rects`` their slots (left, bottom, width, height as
+    fractions of a sheet ``size`` inches wide and high). The scale is the larger at which every
+    window fits its slot, the same along the line and in elevation, so no section is
+    exaggerated vertically: a line fills its slot's width unless its depth needs more height
+    than the slot has. There the panel runs on past both ends of its line alike, the ground past
+    them holding no model (:func:`widen`, hatched by :func:`flush`). Each panel shows from its
+    window's top as far down as its slot reaches. Returns each panel's (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
     inches = _inches_per_metre(pairs, size)
-    return [
-        (
-            (left, bottom, min(across, (x1 - x0) * inches / width), up),
-            (x0, x1, z1 - up * height / inches, z1),
+    views = []
+    for (x0, x1, _z0, z1), (_left, _bottom, across, up) in pairs:
+        run_on = max(0.0, across * width / inches - (x1 - x0)) / 2
+        views.append((x0 - run_on, x1 + run_on, z1 - up * height / inches, z1))
+    return views
+
+
+def run_terrain(line) -> Path | None:
+    """The elevation raster a line's run took its ground from (``terrain_source`` in the line's
+    record), where the run recorded one and the file is there."""
+
+    source = (getattr(line, "metadata", None) or {}).get("terrain_source")
+    path = Path(str(source)) if source else None
+    return path if path is not None and path.is_file() else None
+
+
+@functools.cache
+def _terrain(path: str, epsg: int):
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+
+    return SceneRasterTerrain(path, epsg=epsg, fallback=np.nan, bilinear=True)
+
+
+def carried_terrain(stations: pd.DataFrame, terrain: Path, epsg: int, along) -> np.ndarray:
+    """The elevation of ``terrain`` at the positions ``along`` a line whose located stations are
+    ``stations`` (``station_m``, ``easting``, ``northing`` in ``epsg``), the line carried on
+    straight past its ends (``StationLine.reaching``), read bilinearly between the raster's
+    cells as the drill package's long sections read their ground past a line's ends
+    (``SceneRasterTerrain``); NaN where the raster holds no value."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+
+    along = np.atleast_1d(np.asarray(along, float))
+    if not along.size:
+        return np.zeros(0)
+    line = StationLine(stations).reaching(float(along.min()), float(along.max()))
+    return np.asarray(_terrain(str(terrain), int(epsg))(*line.xy(along)), float)
+
+
+def widen(
+    s: Section, start: float, end: float, *, epsg: int | None = None, top: float | None = None
+) -> Section:
+    """``s`` on a display grid carried on past its line's ends to ``start`` and ``end``
+    (positions along the line), where its panel runs on past them (:func:`line_views`): the
+    columns added hold no model and no depth of investigation, so :func:`flush` hatches the
+    ground there as holding no model. Their ground is the terrain the line's run took its ground
+    from (:func:`run_terrain`) along the line carried on past its ends (:func:`carried_terrain`,
+    in ``epsg``, the coordinate system of the line's stations); where no such terrain is given
+    or it holds no value, the model's surface held level from the line's end.
+
+    That ground never sets the panel: the panel's scale and top are the section's own
+    (:func:`line_views`), and ground rising above the top (``top``) is cut at the frame. Where
+    it stands higher than the grid's top, rows are added above up to it or to ``top``, so the
+    hatch reaches the frame under it; they are left in the order :func:`flush` sorts them in."""
+
+    step = DISPLAY_STEP_M
+    x = np.asarray(s.x, float)
+    before = np.arange(x[0] - step, start - step / 2.0, -step)[::-1]
+    after = np.arange(x[-1] + step, end + step / 2.0, step)
+    if not len(before) and not len(after):
+        return s
+    ground = np.r_[np.full(len(before), s.ground[0]), s.ground, np.full(len(after), s.ground[-1])]
+    terrain = run_terrain(s.line) if epsg is not None else None
+    if terrain is not None and epsg is not None:
+        added = np.r_[np.arange(len(before)), len(before) + len(x) + np.arange(len(after))]
+        sampled = carried_terrain(s.line.stations, terrain, epsg, np.r_[before, after])
+        ground[added] = np.where(np.isfinite(sampled), sampled, ground[added])
+    z = np.asarray(s.z, float)
+    reach = float(ground.max()) if top is None else min(float(ground.max()), top)
+    above = np.arange(z.max() + step, reach + step, step)
+
+    def padded(values) -> np.ndarray:
+        values = np.asarray(values, float)
+        shape = values.shape[:-1]
+        return np.concatenate(
+            [np.full((*shape, len(before)), np.nan), values, np.full((*shape, len(after)), np.nan)],
+            axis=-1,
         )
-        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
-    ]
+
+    def grown(values) -> np.ndarray:
+        values = padded(values)
+        return np.vstack([values, np.full((len(above), values.shape[1]), np.nan)])
+
+    return replace(
+        s,
+        x=np.r_[before, x, after],
+        z=np.r_[z, above],
+        ground=ground,
+        fields={name: grown(values) for name, values in s.fields.items()},
+        cell_fields={name: grown(values) for name, values in s.cell_fields.items()},
+        doi={name: padded(values) for name, values in s.doi.items()},
+        base=None,
+        unmodelled=None,
+    )
 
 
 def flush(s: Section, low: float) -> Section:

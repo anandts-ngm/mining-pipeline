@@ -144,7 +144,8 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     s = SimpleNamespace(
         x=x, z=z, ground=np.full(len(x), 1000.0), stations=stations.station_m.to_numpy(float)
     )
-    panel, used = _magnetic_panel(sheet, s)  # ty: ignore[invalid-argument-type]
+    spread = (float(x[0]), float(x[-1]))
+    panel, used = _magnetic_panel(sheet, s, spread)  # ty: ignore[invalid-argument-type]
     assert panel is not None and used == ["mag-r1"]
 
     def chi(along, elevation):
@@ -168,7 +169,7 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     # up to the ground, and nothing above it.
     high = np.arange(902.5, 1020.0, DISPLAY_STEP_M)
     raised = SimpleNamespace(**{**vars(s), "z": high, "ground": np.full(len(x), 1010.0)})
-    lifted, _ = _magnetic_panel(sheet, raised)  # ty: ignore[invalid-argument-type]
+    lifted, _ = _magnetic_panel(sheet, raised, spread)  # ty: ignore[invalid-argument-type]
     assert lifted is not None
     gap = (high > 1000.0) & (high <= 1010.0)
     for along in (12.5, 62.5, 137.5):
@@ -207,7 +208,7 @@ def test_where_two_magnetic_models_meet_each_is_outlined_lettered_and_keyed(tmp_
         x=x, z=z, ground=np.full(len(x), 1000.0), stations=along,
         station_ground=np.full(len(along), 1000.0),
     )  # fmt: skip
-    panel, used = _magnetic_panel(sheet, s)
+    panel, used = _magnetic_panel(sheet, s, (float(x[0]), float(x[-1])))
     assert panel is not None and panel.models is not None and used == ["coarse", "fine"]
     assert panel.title.endswith("3-D magnetic models")
 
@@ -233,7 +234,7 @@ def test_where_two_magnetic_models_meet_each_is_outlined_lettered_and_keyed(tmp_
     assert len(axes.collections) >= 2
     drawing: Any = SimpleNamespace(
         sheet=SimpleNamespace(soils=pd.DataFrame(), populations=(), holes=pd.DataFrame()),
-        panels=[panel], bodies=[], magnetic_used=used,
+        panels=[panel], bodies=[], magnetic_used=used, section=s,
     )  # fmt: skip
     assert _models_drawn(drawing) == [("A", "coarse"), ("B", "fine")]
     handles, texts = _key(drawing)
@@ -577,23 +578,24 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     assert keyed.sections[-1][1] == pytest.approx((FOOTER_IN + 0.4 + AXIS_IN + GAP_IN) / size[1])
     assert keyed.sections[0][3] == pytest.approx(place.sections[0][3] - 0.4 / 3 / size[1])
     width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
-    # A short deep section and a long shallow one take the same slot, each at its own true
-    # scale and each over its own line alone: the short one on a narrower panel, the long one
-    # across the slot, showing more below its window.
+    # A short deep section and a long shallow one take the same whole slot, each at its own
+    # true scale: the short one running on past both its line's ends alike, the long one
+    # spanning its line and showing more below its window.
     for x_span, z_span in ((300.0, 400.0), (5000.0, 100.0)):
         window = (-10.0, x_span - 10.0, 1000.0 - z_span, 1000.0)
-        ((rect, (x0, x1, z0, z1)),) = line_views([window], [place.sections[0]], size)
-        assert (x0, x1, z1) == (-10.0, x_span - 10.0, 1000.0)
-        across = rect[2] * size[0]
-        assert rect[3] * size[1] == pytest.approx(height) and across <= width + 1e-9
-        assert (x1 - x0) / across == pytest.approx((z1 - z0) / height)
+        ((x0, x1, z0, z1),) = line_views([window], [place.sections[0]], size)
+        assert z1 == 1000.0 and x0 <= -10.0 and x1 >= x_span - 10.0
+        assert -10.0 - x0 == pytest.approx(x1 - (x_span - 10.0))
+        assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
         assert z1 - z0 >= z_span - 1e-9
-        assert across == pytest.approx(width) or z1 - z0 == pytest.approx(z_span)
-        assert (across < width) == (x_span == 300.0)
+        assert (x1 - x0 > x_span + 1.0) == (x_span == 300.0)
+        assert (z1 - z0 > z_span + 1.0) == (x_span == 5000.0)
 
 
 @pytest.mark.parametrize("deep", [False, True])
-def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, monkeypatch, deep):
+def test_every_panel_takes_the_page_s_width_however_long_and_deep_the_line(
+    tmp_path, monkeypatch, deep
+):
     from mining_pipeline.engine.workflows.line_sheets import execute
     from mining_pipeline.products import sheet_package
     from mining_pipeline.products.line_sheet_panels import LEFT_IN, RIGHT_IN, SOILS_MIN_IN
@@ -635,11 +637,14 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
     assert (x1 - x0) / width == pytest.approx((z1 - z0) / height)
     start, end = line["chainage_m"]
     low, _high = line["elevation_m"]
-    # Every panel spans the line's electrode spread and nothing past it.
+    # Every panel shows the same stretch of the line, the line's electrode spread and, where
+    # the window sets the scale, as much again past both its ends alike.
     assert {(round(p.limits[0], 2), round(p.limits[1], 2)) for p in stack} == {
         (round(x0, 2), round(x1, 2))
     }
-    assert x1 - x0 == pytest.approx(end - start + DISPLAY)
+    first, last = start - DISPLAY / 2, end + DISPLAY / 2
+    assert x0 <= first + 1e-6 and x1 >= last - 1e-6
+    assert first - x0 == pytest.approx(x1 - last, abs=1e-6)
     # The chainage axis states the sheet's true scale, coordinate system and datum, and no
     # paragraph of notes stands on the sheet: they are on the notes sheets ahead of it.
     page = next(name for name in labels if name.endswith("Line_L1.png"))
@@ -648,14 +653,16 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
     assert f"EPSG:{EPSG}, elevations above EGM2008" in stated
     assert f"1:{line['scale_denominator']:,.0f}," in stated
     assert not any(len(text) > 200 for text in texts[page])
+    # Whatever the line's window, its panels take the page's whole width.
+    assert width == pytest.approx(across, abs=0.01)
     if not deep:
         # Two sections over a window some 100 m deep: the line fills the page's width, and the
         # panel shows more below the window, under its DOI line.
-        assert width == pytest.approx(across, abs=0.01) and z0 < low
+        assert x1 - x0 == pytest.approx(end - start + DISPLAY) and z0 < low
     else:
         # Two sections over a window to the model's foot: the window sets the scale, and the
-        # panels are narrowed to the line rather than drawn blank past its end.
-        assert z0 == pytest.approx(low, abs=0.1) and width < across - 0.1
+        # panels run on past both the line's ends, hatched there as holding no model.
+        assert z0 == pytest.approx(low, abs=0.1) and x1 - x0 > end - start + DISPLAY + 10.0
 
 
 def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
@@ -673,9 +680,10 @@ def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
         x=x, z=z, ground=np.full(len(x), 797.5), stations=x[::4],
         station_ground=np.full(len(x[::4]), 797.5),
     )  # fmt: skip
+    # The threshold's contour is drawn only above the DOI, where 8 mV/V lies.
     panel = SimpleNamespace(
-        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1",
-        models=None,
+        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=8.0, title="L1",
+        models=None, base=None, unmodelled=None,
     )  # fmt: skip
     figure = map_sheets.new_sheet()
     axes = draw_section(
@@ -823,7 +831,7 @@ def test_a_north_south_line_whose_panels_fill_their_width_keeps_its_plan_beside_
                 corridor=corridor, soils=pd.DataFrame(), holes=pd.DataFrame(), area=None,
                 line=SimpleNamespace(line_id="L1"),
             ),
-            section=SimpleNamespace(x=np.array([0.0, 1_670.0])),
+            section=SimpleNamespace(x=np.array([0.0, 1_670.0])), along=(0.0, 1_670.0),
             width=across - need / map_sheets.SHEET_SIZE_IN[0], bodies=[],
         )  # fmt: skip
         line_sheets._plan(cast(Any, context), cast(Any, drawing), None)

@@ -13,8 +13,10 @@ line's ground, in the band of the titles where the line runs east-west and else 
 from it at the page's right edge, beside the panels' names and colour bars
 (:func:`plan_size`), its title and scale bar left of it. Nothing on the sheet crosses the
 margins its titles and footer keep. Every colour is the shared colour standard's
-(``products.color_ramps``); a section is drawn in full colour with its model's depth of
-investigation as a line, as the IP sections draw it. Where more than one 3-D magnetic model
+(``products.color_ramps``); a section is drawn by the shared section renderer
+(``products.section_panel``), as the IP and drill packages draw theirs: in full colour with its
+model's depth of investigation as a line, the ground no model reaches hatched. Where more than
+one 3-D magnetic model
 gives the magnetic section, each pixel is the finest model's there, never a blend, and a thin
 outline with a letter marks where each model is drawn (:func:`_draw_models`). Nothing here
 computes a scientific quantity.
@@ -37,19 +39,17 @@ from mining_pipeline.products import (
     package_frame,
     pdf_map,
     section_frame,
+    section_panel,
     sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products.geology_sheets import LINE_STYLES
 from mining_pipeline.products.ip_section_display import (
-    CONTOUR_DASHES,
     DISPLAY_STEP_M,
-    DOI_LINE,
     HALO,
     ThresholdMarks,
     clip_to_ground,
     decade_ticks,
-    threshold_marks,
 )
 
 __all__ = [
@@ -77,6 +77,7 @@ __all__ = [
     "population_handles",
     "ratio_scale",
     "row_name",
+    "section_of",
 ]
 
 #: The soil results are coloured by their value over their population's fence, a tenth to ten
@@ -158,9 +159,9 @@ def layout(
     """The panels of a package's line sheets: ``profiles`` (name, height in inches) stacked from
     the top across the page, then ``sections`` section slots sharing the height left above the
     chainage labels and a key row ``key_in`` high. Every sheet of the package takes this layout,
-    whatever its own line's length, window and number of sections, its panels narrowed from
-    their left edge to its line where the window at the sheet's true scale needs more height
-    than the slots have (``ip_section_display.line_views``)."""
+    whatever its own line's length, window and number of sections, its panels running on past
+    the line's ends where the window at the sheet's true scale needs more height than the slots
+    have (``ip_section_display.line_views``)."""
 
     width_in, height_in = size
     stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + sections)
@@ -215,92 +216,94 @@ def _label(figure, axes, text: str) -> float:
     return (text.count("\n") + 1) * 5.8 * 1.25 / 72 / figure.get_figheight()
 
 
-def _bar(
-    figure, axes, scale, *, below: float, threshold: float = math.nan, decades: bool = False
-) -> None:
-    """The panel's colour bar right of it, under its name (``below`` of the figure's height)
-    and the unit over the bar, with a dashed mark at ``threshold`` where the bar's range holds
-    it; a logarithmic bar ticked at the ``decades`` alone where asked."""
+def _bar_rect(figure, axes, below: float) -> tuple[float, float, float, float]:
+    """Where a panel's colour bar stands: right of the panel, under its name (``below`` of the
+    figure's height) and the unit over the bar."""
 
     box = axes.get_position()
     unit = 5.6 * 2.2 / 72 / figure.get_figheight()
     top = box.y1 - below - unit
     bottom = box.y0 + min(0.04 * box.height, 0.004)
-    bar = map_sheets.ramp_bar(
-        figure, scale, (box.x1 + 0.010, bottom, 0.009, max(top - bottom, 0.012)),
-        title=scale.unit, size=5.0,
-    )  # fmt: skip
+    return (box.x1 + 0.010, bottom, 0.009, max(top - bottom, 0.012))
+
+
+def _tidy_bar(bar, scale, *, decades: bool = False) -> None:
+    """A sheet's short colour bar: its unit's title in the bar's type, a linear bar with at most
+    five values, which a bar about an inch tall reads (the sheet bars' eight crowd it), and a
+    logarithmic bar ticked at the ``decades`` alone where asked."""
+
     bar.title.set_fontsize(5.4)
     bar.title.set_y(1.0)
     if scale.normalization != "log":
         from matplotlib.ticker import MaxNLocator
 
-        # A bar about an inch tall reads five values; the sheet bars' eight crowd it.
         bar.yaxis.set_major_locator(MaxNLocator(nbins=5))
-    decade_ticks(bar, scale)
     if decades and scale.normalization == "log":
         from matplotlib.ticker import LogLocator
 
         bar.yaxis.set_major_locator(LogLocator(base=10.0, subs=(1.0,), numticks=12))
-    if scale.minimum < threshold < scale.maximum:
-        bar.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
 
 
-def chargeable_marks(panel) -> ThresholdMarks:
-    """How a section panel shows its chargeable threshold (``panel.threshold``, NaN for a panel
-    of another quantity): a dashed contour where its values cross it, a dashed mark on its
-    colour bar where the bar's range holds it (``ip_section_display.threshold_marks``)."""
+def _bar(figure, axes, scale, *, below: float, decades: bool = False) -> None:
+    """A colour bar right of a panel that is not a section (the soils), under its name
+    (:func:`_bar_rect`), with the unit over the bar."""
 
-    return threshold_marks(
-        panel.threshold, np.ma.masked_invalid(panel.field),
-        (panel.scale.minimum, panel.scale.maximum),
+    bar = map_sheets.ramp_bar(
+        figure, scale, _bar_rect(figure, axes, below), title=scale.unit, size=5.0
+    )
+    decade_ticks(bar, scale)
+    _tidy_bar(bar, scale, decades=decades)
+
+
+def section_of(s, panel) -> section_panel.SectionPanel:
+    """A sheet's section ``panel`` on the 2.5-D display grid, ground and electrodes of ``s``,
+    as the shared section renderer draws it: contoured at its chargeable threshold
+    (``panel.threshold``, NaN for a panel of another quantity)."""
+
+    return section_panel.SectionPanel(
+        x=s.x, z=s.z, field=panel.field, scale=panel.scale, ground=s.ground, doi=panel.doi,
+        base=panel.base, unmodelled=panel.unmodelled,
+        contours=(section_panel.Contour(float(panel.threshold)),)
+        if math.isfinite(panel.threshold)
+        else (),
+        stations=s.stations,
     )  # fmt: skip
+
+
+def chargeable_marks(s, panel) -> ThresholdMarks:
+    """How a section panel shows its chargeable threshold (``panel.threshold``, NaN for a panel
+    of another quantity): a dashed contour where its values above its depth of investigation
+    cross it, a dashed mark on its colour bar where the bar's range holds it
+    (``section_panel.marks``)."""
+
+    found = section_panel.marks(section_of(s, panel))
+    return found[0] if found else ThresholdMarks()
 
 
 def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, label_holes: bool):
-    """One section panel: the field in full colour, its DOI line, the ground, the electrodes, the
-    chargeable threshold as a dashed contour where the values cross it (:func:`chargeable_marks`),
-    the projected holes, the numbered bodies drawn on this panel and, where several magnetic
-    models give it, where each is drawn (:func:`_draw_models`), with its colour bar. ``s`` is
-    the 2.5-D section whose display grid, ground and stations every panel shares."""
+    """One section panel, drawn by the shared section renderer (``products.section_panel``):
+    the field in full colour, its DOI line, the ground, the electrodes, the ground no model
+    reaches hatched, the chargeable threshold as a dashed contour where the values above the
+    DOI cross it (:func:`chargeable_marks`); over it the projected holes, the numbered bodies
+    drawn on this panel and, where several magnetic models give it, where each is drawn
+    (:func:`_draw_models`); and its colour bar under its name. ``s`` is the 2.5-D section whose
+    display grid, ground and stations every panel shares."""
 
     axes = _axes(figure, rect, x_limits)
-    half = DISPLAY_STEP_M / 2
-    rgba = color_ramps.colourize(panel.field, panel.scale)
-    drawn = [
-        map_sheets.draw_cells(
-            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-            origin="lower", zorder=1, aspect="auto",
-        )
-    ]  # fmt: skip
-    marks = chargeable_marks(panel)
-    if marks.contour:
-        drawn.append(
-            axes.contour(
-                s.x, s.z, np.ma.masked_invalid(panel.field), levels=[panel.threshold],
-                colors="black", linewidths=0.5, linestyles=[CONTOUR_DASHES], zorder=4,
-            )
-        )  # fmt: skip
-    clip_to_ground(axes, s.x, s.ground, *drawn)
-    if panel.doi is not None:
-        axes.plot(s.x, panel.doi, zorder=4, **DOI_LINE)
-    axes.plot(s.x, s.ground, color="black", lw=0.8, zorder=5)
-    axes.plot(
-        s.stations, s.station_ground, ls="none", marker="|", markersize=2.5, color="black",
-        markeredgewidth=0.5, zorder=5,
-    )  # fmt: skip
+    shown = section_of(s, panel)
+    drawn = section_panel.draw(axes, shown, limits=(*x_limits, *window))
     if panel.models is not None:
         _draw_models(axes, s, panel.models, clip=(s.x, s.ground))
     _draw_bodies(axes, s, bodies)
     _draw_holes(axes, holes, label=label_holes)
+    axes.set_xlim(*x_limits)
     axes.set_ylim(*window)
     axes.set_ylabel("elevation (m)", fontsize=5.8, labelpad=1.5)
-    axes.grid(alpha=0.15, lw=0.4)
     below = _label(figure, axes, panel.title)
-    _bar(
-        figure, axes, panel.scale, below=below,
-        threshold=panel.threshold if marks.mark else math.nan,
-    )  # fmt: skip
+    bar = section_panel.bar(
+        figure, axes, shown, drawn, size=5.0, rect=_bar_rect(figure, axes, below)
+    )
+    _tidy_bar(bar, panel.scale)
     return axes
 
 

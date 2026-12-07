@@ -13,8 +13,9 @@ package (``products.ip_package``) draws it beside the line's 2.5-D model, and le
 here gives the sections the page's height. Every section is at one true scale over one elevation
 window (``products.line_sheet_panels``), in full colour with its model's depth of
 investigation as a line. Every panel lies in the same place on every sheet of a package and
-spans its line's electrode spread, at the scale at which the line fills the page's width, or
-narrower where the window needs more height than the panels have. A sheet keeps the frame of the
+takes its slot's whole width: the line's electrode spread fills it, or, where the window needs
+more height than the panels have, the panels run on past both ends of the line, the sections
+hatched there as holding no model. A sheet keeps the frame of the
 map-sheet section pages (``products.section_frame``): no column beside its panels, its true
 scale, coordinate system and datum under its chainage axis, its key in a row under that and the
 plan of its line in the band of its titles; what every sheet draws, each area's ranking of its
@@ -60,11 +61,15 @@ from mining_pipeline.products.ip_section_display import (
     Section,
     crop,
     doi_window,
+    flush,
     line_section,
     line_views,
+    run_terrain,
     scale_denominator,
     threshold_words,
+    unmodelled_key,
     volume_doi,
+    widen,
 )
 
 __all__ = ["FOLDER", "KIND", "LineSheet", "body_name", "model_words", "write_package"]
@@ -135,6 +140,10 @@ class _Panel:
     scale: color_ramps.ColorScale
     threshold: float = math.nan
     models: np.ndarray | None = None
+    #: The pixels under the ground no model reaches, hatched, and the model's base
+    #: (``section_interpolation.carried``).
+    unmodelled: np.ndarray | None = None
+    base: np.ndarray | None = None
 
 
 @dataclass
@@ -148,6 +157,9 @@ class _Drawing:
     profile_scale: color_ramps.ColorScale | None
     magnetic_used: list[str]
     bodies: list[dict[str, Any]]
+    #: The line's own first and last display columns (chainage), within which its models and
+    #: profiles are read; the panels may run on past them (:func:`_placed`).
+    along: tuple[float, float] = (math.nan, math.nan)
     #: The sheet's true scale, one to this, the width of its panels (a fraction of the page's)
     #: and the chainage and elevations they show, set when the package is laid out
     #: (:func:`_placed`).
@@ -295,16 +307,28 @@ def write_package(
 
 
 # ---- what each sheet draws ------------------------------------------------------------------------
-def drawing(sheet: LineSheet, depth_m: float | None, *, reach: float | None = None) -> _Drawing:
+def drawing(
+    sheet: LineSheet, depth_m: float | None, *, reach: float | None = None,
+    span: tuple[float, float] | None = None, epsg: int | None = None,
+) -> _Drawing:  # fmt: skip
     """The panels of one line's sheet on its 2.5-D display grid, cut to the sheet's window, or
-    down to ``reach`` where its panels show more below the window."""
+    down to ``reach`` where its panels show more below the window, and carried on past the
+    line's ends to ``span`` (chainages) where its panels run on past them
+    (``ip_section_display.widen``, under the terrain the line's run took its ground from, read
+    in ``epsg`` and cut at the window's top): every section hatched where no model reaches,
+    past the line's ends and below its model's last cells (``ip_section_display.flush``)."""
 
     full = line_section(sheet.line)
     low, high, basis = _window(full, depth_m)
-    s = crop(full, low if reach is None else min(low, reach), high)
+    foot = low if reach is None else min(low, reach)
+    s = crop(full, foot, high)
+    along = (float(s.x[0]), float(s.x[-1]))
+    if span is not None:
+        s = widen(s, *span, epsg=epsg, top=high)
+    s = flush(s, foot)
     line = sheet.line
     panels = []
-    magnetic, used = _magnetic_panel(sheet, s)
+    magnetic, used = _magnetic_panel(sheet, s, along)
     if magnetic is not None:
         panels.append(magnetic)
     for name, label in (("chargeability", "Chargeability"), ("resistivity", "Resistivity")):
@@ -313,9 +337,10 @@ def drawing(sheet: LineSheet, depth_m: float | None, *, reach: float | None = No
                 f"{name}_2d", f"{label}\n2.5-D model", s.fields[name], s.doi[name],
                 s.scales[name],
                 line.chargeable_mv_v if name == "chargeability" else math.nan,
+                unmodelled=(s.unmodelled or {}).get(name), base=(s.base or {}).get(name),
             )
         )  # fmt: skip
-    profile, scale = _profile(sheet, s)
+    profile, scale = _profile(sheet, s, along)
     return _Drawing(
         sheet=sheet,
         section=s,
@@ -326,6 +351,7 @@ def drawing(sheet: LineSheet, depth_m: float | None, *, reach: float | None = No
         profile_scale=scale,
         magnetic_used=used,
         bodies=_numbered_bodies(sheet, [panel.key for panel in panels]),
+        along=along,
     )
 
 
@@ -341,11 +367,15 @@ def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
     return low, top + max(10.0, 0.03 * (top - low)), basis
 
 
-def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
-    """The 3-D magnetic models on the section below the line's ground, drawn interpolated in three
-    dimensions between the centres of the models' cells around it, each model's among its own
-    (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the ground,
-    with their DOI line from each cell's own model and level and their colour stretch over the
+def _magnetic_panel(
+    sheet: LineSheet, s: Section, along: tuple[float, float]
+) -> tuple[_Panel | None, list[str]]:
+    """The 3-D magnetic models on the section below the line's ground between the line's own
+    first and last columns (``along``), drawn interpolated in three dimensions between the
+    centres of the models' cells around it, each model's among its own
+    (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the ground
+    and the ground no model reaches hatched, past the line's ends as on the 2.5-D panels, with
+    their DOI line from each cell's own model and level and their colour stretch over the
     cells, and the labels of the models drawn."""
 
     from mining_pipeline.core.interpretation.line_profiles import model_section
@@ -353,11 +383,12 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
     if not sheet.magnetic_models:
         return None, []
     line = sheet.line
-    along = line.stations.station_m.to_numpy(float)
-    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
-    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
+    stations = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, stations, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, stations, line.stations.northing.to_numpy(float))
     rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
-    below = s.z[:, None] <= s.ground[None, :]
+    own = (s.x >= along[0]) & (s.x <= along[1])
+    below = (s.z[:, None] <= s.ground[None, :]) & own[None, :]
     points = np.c_[east[columns[below]], north[columns[below]], s.z[rows[below]]]
     found = model_section(sheet.magnetic_models, points, cells=True)
     value = np.full(below.shape, np.nan)
@@ -389,20 +420,27 @@ def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[s
         which, which, s.z, s.ground, held=np.isfinite(value), reach=DISPLAY_STEP_M / 2
     )
     which = np.where(np.isfinite(drawn), which, np.nan)
+    shown = section_interpolation.carried(drawn, s.z, s.ground, step=DISPLAY_STEP_M)
     resolved = np.isfinite(index) & (index <= 1.0)
     chosen = value[resolved] if resolved.sum() >= MINIMUM_STRETCH_CELLS else value
     model = sheet.magnetic_models[int(found["model"][found["model"] >= 0][0])]
     quantity = "susceptibility_si" if "susceptibility" in model.field else model.field
     scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit="SI"), chosen)
-    doi = volume_doi(s, index, 1.0) if np.isfinite(index).any() else None
+    doi = None
+    if np.isfinite(index).any():
+        doi = np.where(own, volume_doi(s, index, 1.0), np.nan)
     words = "Susceptibility" if "susceptibility" in model.field else "Magnetisation"
     title = f"{words}\n3-D magnetic model" + ("s" if len(used) > 1 else "")
-    return _Panel("magnetic", title, drawn, doi, scale, models=which), used
+    return _Panel(
+        "magnetic", title, shown.field, doi, scale, models=which, unmodelled=shown.unmodelled,
+        base=shown.base,
+    ), used  # fmt: skip
 
 
-def _profile(sheet: LineSheet, s: Section):
-    """The magnetic grids under each point of the line, and the colours of the first on its
-    grid's own stretch, as the magnetics package draws it."""
+def _profile(sheet: LineSheet, s: Section, along: tuple[float, float]):
+    """The magnetic grids under each point of the line between its own first and last columns
+    (``along``), and the colours of the first on its grid's own stretch, as the magnetics
+    package draws it."""
 
     import rasterio
 
@@ -411,10 +449,14 @@ def _profile(sheet: LineSheet, s: Section):
     if not sheet.magnetic_grids:
         return {}, None
     line = sheet.line
-    along = line.stations.station_m.to_numpy(float)
-    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
-    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
-    profile = {name: grid_profile(path, east, north) for name, path in sheet.magnetic_grids.items()}
+    stations = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, stations, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, stations, line.stations.northing.to_numpy(float))
+    own = (s.x >= along[0]) & (s.x <= along[1])
+    profile = {
+        name: np.where(own, grid_profile(path, east, north), np.nan)
+        for name, path in sheet.magnetic_grids.items()
+    }
     first = next(name for name in ("residual_tmi", "reduced_to_pole") if name in profile)
     with rasterio.open(sheet.magnetic_grids[first]) as source:
         grid = source.read(1, masked=True).astype(float).filled(np.nan)
@@ -464,8 +506,9 @@ def _layout(c: _Context) -> line_sheet_panels.Layout:
 
 def _placed(c: _Context, d: _Drawing) -> _Drawing:
     """``d`` at its sheet's true scale in the package's layout (``ip_section_display.line_views``):
-    the panels' width, the chainage and elevations they show, drawn again down to the foot of
-    the panels where they reach below its window."""
+    the panels take the slots' whole width, less the room the line's plan needs beside them,
+    so every sheet's panels have one size; ``d`` is drawn again as far along and as deep as
+    they then reach, past the line's ends and below its window hatched where no model is."""
 
     assert c.layout is not None
     s = d.section
@@ -473,13 +516,12 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     left, bottom, across, up = c.layout.sections[0]
     need = line_sheet_panels.plan_room_in(_plan_path(d), d.sheet.corridor)
     slot = (left, bottom, across - need / c.layout.size[0], up)
-    ((rect, (_, end, low, high)),) = line_views(
+    ((x0, x1, low, high),) = line_views(
         [(start, start + s.x_span, *d.window)], [slot], c.layout.size
     )
-    if low < d.window[0] - DISPLAY_STEP_M / 2:
-        d = drawing(d.sheet, c.depth_m, reach=low)
-    d.scale_denominator = scale_denominator((start, end), rect, c.layout.size)
-    d.x_limits, d.shown, d.width = (start, end), (low, high), rect[2]
+    d = drawing(d.sheet, c.depth_m, reach=low, span=(x0, x1), epsg=c.epsg)
+    d.scale_denominator = scale_denominator((x0, x1), slot, c.layout.size)
+    d.x_limits, d.shown, d.width = (x0, x1), (low, high), slot[2]
     return d
 
 
@@ -529,7 +571,7 @@ def _line_sheet(c: _Context, d: _Drawing):
     bearings = panels.bearing_words(stations.easting.to_numpy(), stations.northing.to_numpy())
     top_axes = figure.axes[0]
     half = DISPLAY_STEP_M / 2
-    panels.end_labels(figure, top_axes, bearings, (s.x[0] - half, s.x[-1] + half))
+    panels.end_labels(figure, top_axes, bearings, (d.along[0] - half, d.along[1] + half))
     _plan(c, d, figure)
     section_frame.key(figure, c.layout.key, *_key(d))
     return figure
@@ -541,8 +583,7 @@ def _plan_path(d: _Drawing):
     from mining_pipeline.core.drilling.package_models import StationLine
     from mining_pipeline.core.interpretation.line_profiles import stretch
 
-    s = d.section
-    return stretch(StationLine(d.sheet.line.stations), float(s.x[0]), float(s.x[-1]))
+    return stretch(StationLine(d.sheet.line.stations), *d.along)
 
 
 def _plan(c: _Context, d: _Drawing, figure) -> None:
@@ -551,7 +592,7 @@ def _plan(c: _Context, d: _Drawing, figure) -> None:
     (``line_sheet_panels.plan_size``)."""
 
     assert c.layout is not None
-    sheet, s = d.sheet, d.section
+    sheet = d.sheet
     path = _plan_path(d)
     width_in, height_in = map_sheets.SHEET_SIZE_IN
     least = line_sheet_panels.PLAN_LEAST_IN
@@ -581,7 +622,7 @@ def _plan(c: _Context, d: _Drawing, figure) -> None:
         others=[trace for key, trace in c.traces.items() if key != sheet.line.line_id],
         areas=c.areas, layers=c.geology, area=sheet.area, samples=samples, collars=collars,
         bodies=list({body["target"]: body for body in d.bodies}.values()),
-        ends=[(start, f"{s.x[0]:.0f}"), (end, f"{s.x[-1]:.0f}")],
+        ends=[(start, f"{d.along[0]:.0f}"), (end, f"{d.along[1]:.0f}")],
     )  # fmt: skip
 
 
@@ -612,10 +653,12 @@ def _key(d: _Drawing) -> tuple[list, list[str]]:
     drawn = set(sheet.soils.population.astype(str)) if len(sheet.soils) else set()
     handles = panels.population_handles(sheet.populations, drawn)
     handles.append(Line2D([], [], label="depth of investigation", **DOI_LINE))
-    if any(panels.chargeable_marks(panel).contour for panel in d.panels):
+    if any(panels.chargeable_marks(d.section, panel).contour for panel in d.panels):
         handles.append(
-            Line2D([], [], color="black", lw=0.5, ls=CONTOUR_DASHES, label="chargeable threshold")
+            Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
         )
+    if any(panel.unmodelled is not None and panel.unmodelled.any() for panel in d.panels):
+        handles.append(unmodelled_key("no model: hatched, drawn in no colour"))
     if len(sheet.holes):
         handles.append(
             Line2D(
@@ -679,8 +722,10 @@ def _notes(c: _Context, sheets: Sequence[LineSheet]) -> list[str]:
         "the line crosses, numbered along it between their top and base below ground. Every "
         "section is at one true scale, the same along the line and in elevation, over one "
         f"elevation window reaching at least {window}, and as deep as the panels then hold, in "
-        "full colour; the panels span the line's electrode spread at the scale at which it "
-        "fills the page's width, narrower where the window needs more height than the page has. "
+        "full colour; the panels take the page's whole width on every sheet: the line's "
+        "electrode spread fills it, or, where the window needs more height than the page has, "
+        "the panels run on past both ends of the line, the sections hatched there as holding no "
+        "model, and the ground below a model's last cells is hatched too. "
         "The chainage axis states the sheet's true scale, coordinate system and elevation "
         "datum; the key under it names what the sheet draws, its bodies by number and its "
         "magnetic models by letter; at the top right, a plan of the line's ground.",
@@ -735,7 +780,7 @@ def _line_notes(c: _Context, d: _Drawing) -> list[str]:
     line = sheet.line
     meta = line.metadata
     panels = {panel.key: panel for panel in d.panels}
-    marks = line_sheet_panels.chargeable_marks(panels["chargeability_2d"])
+    marks = line_sheet_panels.chargeable_marks(s, panels["chargeability_2d"])
     notes = [
         f"Sections {d.shown[0]:,.0f}-{d.shown[1]:,.0f} m elevation, at least to {d.depth_basis}; "
         f"true scale 1:{d.scale_denominator:,.0f}.",
@@ -872,9 +917,10 @@ def methods(c: _Context) -> list[str]:
         "3-D magnetic model, the 2.5-D chargeability and resistivity, the drill traces in the "
         "corridor and the deposit-hypothesis bodies the line crosses. Every section is at one "
         "true scale, the same along the line and in elevation, over one elevation window, "
-        f"{window}; every panel spans the line's electrode spread, at the scale at which the "
-        "line fills the panels' width, or narrower where the window needs more height than the "
-        "panels have. The joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
+        f"{window}; every panel takes the panels' whole width: the line's electrode spread "
+        "fills it, or, where the window needs more height than the panels have, the panels run "
+        "on past both ends of the line, the sections hatched there as holding no model. The "
+        "joint 3-D DC/IP model that fitted a line is named in its notes and drawn "
         "beside the line's 2.5-D model in the IP 3-D package. What every sheet draws, each "
         "area's ranking and each line's record are on the notes sheets ahead of the sheets.",
         "Sections: on a 2.5 m grid, interpolated for display between the centres of the 2.5-D "
@@ -917,6 +963,7 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
         d = c.drawings[sheet.line.line_id]
         line = sheet.line
         inputs |= set(line.files)
+        inputs |= {path for path in [run_terrain(line)] if path is not None}
         inputs |= {Path(model.path) for model in sheet.magnetic_models}
         inputs |= set(sheet.magnetic_grids.values())
         lines.append(
@@ -926,7 +973,7 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
                 "area": sheet.area,
                 "decision_use": (line.metadata.get("model_support") or {}).get("decision_use"),
                 "sheet": pages[line.line_id],
-                "chainage_m": [float(d.section.x[0]), float(d.section.x[-1])],
+                "chainage_m": [float(d.along[0]), float(d.along[1])],
                 "elevation_m": [round(d.window[0], 1), round(d.window[1], 1)],
                 "window_basis": d.depth_basis,
                 "scale_denominator": round(d.scale_denominator),
@@ -1013,7 +1060,7 @@ def _layers(c: _Context, sheets, pages) -> list[package_outputs.Layer]:
     for sheet in sheets:
         d = c.drawings[sheet.line.line_id]
         frame = StationLine(sheet.line.stations)
-        x0, x1 = float(d.section.x[0]), float(d.section.x[-1])
+        x0, x1 = d.along
         lines.append(
             {
                 "line_id": sheet.line.line_id,
@@ -1145,8 +1192,8 @@ def _tables(c: _Context, sheets) -> list[package_outputs.Table]:
                 "line_id": line_id,
                 "area": sheet.area,
                 "run_id": sheet.line.run_id,
-                "chainage_from_m": float(d.section.x[0]),
-                "chainage_to_m": float(d.section.x[-1]),
+                "chainage_from_m": float(d.along[0]),
+                "chainage_to_m": float(d.along[1]),
                 "elevation_from_m": d.window[0],
                 "elevation_to_m": d.window[1],
                 "window_basis": d.depth_basis,

@@ -25,7 +25,11 @@ from mining_pipeline.core.drilling.package_tiers import (
     meets_no_target,
 )
 from mining_pipeline.products import package_frame as frame
-from mining_pipeline.products.drill_package_section_marks import body_key, place_section_labels
+from mining_pipeline.products.drill_package_section_marks import (
+    body_key,
+    draw_crossings,
+    place_section_labels,
+)
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     REGION_COLOUR,
@@ -226,12 +230,23 @@ def hole_notes(D: PackageDrawing) -> str:
         f"{search.get('setout_sd_m', 2.0)} m set-out). {marks}"
         + (f"Magenta = target volume{S.at}. " if S.volumes else "")
         + bodies
-        + "Panels a. and b. draw the IP within each line's electrode spread; where the plane "
-        "passes several lines, each strip is the line the drill calculation reads there, named "
-        "over the ground, all on one colour stretch over the 2nd to 98th percentiles of the "
-        "values the panel draws above the depth of investigation (values beyond take the end "
-        "colours), each line's chargeable threshold is listed beside the key, and the depth of "
-        f"investigation stops at each seam. {depth[0].upper()}{depth[1:]}."
+        + (
+            "Where a joint 3-D IP model holds the hole's plane, panels a. and b. draw it "
+            "continuously wherever it does, each 2.5-D line crossing it a thin dotted vertical "
+            "named with its id; elsewhere they draw "
+            if S.joint_models
+            else "Panels a. and b. draw "
+        )
+        + f"each 2.5-D line's model within its electrode spread and {S.lateral:.0f} m of it, "
+        "the ground no model reaches hatched between; where the plane passes several models, "
+        "each strip is named over the ground, all on one colour stretch over the 2nd to 98th "
+        "percentiles of the values the panel draws above the depth of investigation (values "
+        "beyond take the end colours), each model's chargeable threshold is listed beside the "
+        "key, and the depth of investigation stops at each seam. The values a hole's text "
+        "quotes are the drill calculation's readings along the hole, each named with the model "
+        "it is read from: a 2.5-D line's within its electrode spread"
+        + (", the joint 3-D model's elsewhere" if S.joint_models else "")
+        + f". {depth[0].upper()}{depth[1:]}."
     )
 
 
@@ -244,9 +259,11 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
 
     S = D.scene
     fig = plt.figure(figsize=A4L)
+    picks = np.asarray(sec.fine_pick)
     ip_names = (
         ", ".join(
-            S.ip_lines[k].line_id for k in sorted(set(sec.ip_pick[sec.ip_pick >= 0].tolist()))
+            S.ip_lines[k].line_id
+            for k in sorted(set(picks[(picks >= 0) & (picks < len(S.ip_lines))].tolist()))
         )
         or "IP"
     )
@@ -292,6 +309,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         raised = SECTION_PANELS[0][1] - SECTION_PANELS[2][1]
         key_slot = (SECTION_KEY[0], SECTION_KEY[1] + raised, *SECTION_KEY[2:])
     past = []
+    crossed = False
     for kind, position in slots.items():
         if missing.get(kind) and not (bare and kind == "charge"):
             # A quantity no model gives here has nothing to draw: its slot says so in a line
@@ -302,10 +320,11 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         ax = fig.add_axes(position)
         past.append(
             draw_panel(
-                ax, None if bare else frame.colour_bar(ax, position), D, sec, kind,
-                window=S.settings.section_window_m, own=d,
+                ax, D, sec, kind, window=S.settings.section_window_m, own=d, bar=not bare,
             )
         )  # fmt: skip
+        if kind != "chi" and not bare:
+            crossed |= draw_crossings(ax, sec)
         # A title may run over its panel's colour bar, never past it.
         across = (position[2] + frame.x_room(frame.BAR_IN)) * A4L[0]
         title = (
@@ -331,12 +350,22 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
             annotate_value(ax, sec, d, f"target zone {chi[0]}" if chi else "", (0.98, 0.04))
         place_section_labels(ax, sec)
     key = section_key(D, d, functools.reduce(operator.or_, past, PanelDrawn()))
+    if crossed:
+        key.append(
+            plt.Line2D([], [], color="black", lw=0.6, ls=":", label="2.5-D IP line crossing, named")
+        )
     scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
     page = (
         (f"{words['charge']} and {words['rho']}: {missing['charge']}. " if no_ip else "")
         + f"Scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, elevations "
         f"{S.vertical_datum}."
         + (f" IP of a. and b.: {titles['note']}." if titles["note"] else "")
+        + (
+            " The values quoted beside the hole are the drill calculation's readings along it, "
+            "each named with its model."
+            if not missing.get("charge")
+            else ""
+        )
         + (f" {sec.threshold_note}" if sec.threshold_note else "")
     )
     # The slot below b. holds the hole's text on its left and the key on its right.

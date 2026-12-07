@@ -58,6 +58,28 @@ def nice(value: float, up: bool) -> float:
     return pick * 10**exponent
 
 
+@dataclass(frozen=True)
+class Tangent:
+    """A straight line through the point at ``station`` (``e``, ``n``) of a section's plane,
+    along its horizontal direction (``ue``, ``un``) there, with ``per_metre`` stations to the
+    metre along it: the line a path is laid along onto the section (:meth:`StationLine.path`)."""
+
+    station: float
+    e: float
+    n: float
+    ue: float
+    un: float
+    per_metre: float = 1.0
+
+    def along(self, e, n) -> np.ndarray:
+        """Each point's position on the section: its distance along the tangent from the
+        tangent's point, in the section's stations."""
+
+        de = np.atleast_1d(np.asarray(e, float)) - self.e
+        dn = np.atleast_1d(np.asarray(n, float)) - self.n
+        return self.station + (de * self.ue + dn * self.un) * self.per_metre
+
+
 class StationLine:
     """A surveyed line as its station polyline. Offsets are positive to the left of increasing
     station."""
@@ -116,6 +138,34 @@ class StationLine:
         offset = np.copysign(np.hypot(a - qx, b - qy), side)
         return station.reshape(e.shape), offset.reshape(e.shape)
 
+    def tangent(self, e, n) -> Tangent:
+        """The line's tangent at the foot of the point of ``e``, ``n`` (a path) nearest the
+        line: the direction of the leg that foot lies on."""
+
+        station, offset = self.project(e, n)
+        nearest = int(np.argmin(np.abs(np.ravel(offset))))
+        foot = float(np.ravel(station)[nearest])
+        leg = int(np.clip(np.searchsorted(self.s, foot), 1, len(self.s) - 1))
+        de, dn = self.e[leg] - self.e[leg - 1], self.n[leg] - self.n[leg - 1]
+        metres = math.hypot(de, dn) or 1.0
+        fe, fn = self.xy(foot)
+        return Tangent(
+            foot, float(fe), float(fn), de / metres, dn / metres,
+            (self.s[leg] - self.s[leg - 1]) / metres,
+        )  # fmt: skip
+
+    def path(self, e, n) -> tuple[np.ndarray, np.ndarray]:
+        """A path (a hole's trace, a trench) laid onto the line's section: each point's position
+        along the line's tangent at the path's point nearest the line (:meth:`tangent`), so a
+        straight path stays straight where the line bends or wanders under it, which the
+        nearest-point :meth:`project` would kink wherever the leg nearest the path changes; and
+        each point's own distance off the line (:meth:`project`)."""
+
+        e, n = np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
+        if not e.size:
+            return np.zeros(0), np.zeros(0)
+        return self.tangent(e, n).along(e, n), self.project(e, n)[1]
+
 
 class StraightPlane:
     """A vertical plane through a point along an azimuth; x is horizontal distance from it."""
@@ -137,6 +187,16 @@ class StraightPlane:
         de = np.atleast_1d(np.asarray(e, float)) - self.e0
         dn = np.atleast_1d(np.asarray(n, float)) - self.n0
         return de * self.ue + dn * self.un, -de * self.un + dn * self.ue
+
+    def tangent(self, e=None, n=None) -> Tangent:
+        """The plane's one direction (:meth:`StationLine.tangent`)."""
+
+        return Tangent(0.0, self.e0, self.n0, self.ue, self.un)
+
+    def path(self, e, n) -> tuple[np.ndarray, np.ndarray]:
+        """A path laid onto the plane, which is straight (:meth:`StationLine.path`)."""
+
+        return self.project(e, n)
 
 
 def straight_trace(e0, n0, z0, azimuth, dip, length, step=2.5):
@@ -222,11 +282,10 @@ def source_ranges(values, where, pick, sources) -> list[tuple[Any, float, float]
 
 def source_words(values, where, pick, sources, fmt: Callable[[float, float], str]) -> str:
     """``fmt``'s words for the range of ``values`` where ``where`` holds, each IP model's range
-    named after it where they are read from several (:func:`source_ranges`)."""
+    named after it (:func:`source_ranges`), so a quoted value always says which model it is
+    read from, whichever model the hole's section draws there."""
 
     found = source_ranges(values, where, pick, sources)
-    if len(found) == 1:
-        return fmt(*found[0][1:])
     return ", ".join(f"{fmt(lo, hi)} ({source.model_name})" for source, lo, hi in found)
 
 
@@ -235,7 +294,7 @@ def threshold_words(sources) -> str:
     them."""
 
     return "; ".join(
-        f"{source.line_id}; chargeable from {source.chargeable:.1f} mV/V, weakly chargeable "
+        f"{source.model_name}: chargeable from {source.chargeable:.1f} mV/V, weakly chargeable "
         f"from {source.weak:.1f} mV/V"
         for source in sources
     )
