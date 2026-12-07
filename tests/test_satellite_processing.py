@@ -186,6 +186,33 @@ def test_native_aster_wrapper_resolves_corrected_bands_masks_and_preserves_owned
     assert len(processing.load_evidence(moved / processing.MANIFEST)) == first["layers"]
 
 
+@pytest.mark.parametrize(("declared", "applied"), [(None, 0.3), (0.5, 0.5)])
+def test_the_vegetation_cut_off_reaches_the_aster_vnir_flag(
+    tmp_path, monkeypatch, declared, applied
+):
+    """One NDVI cut-off, 0.3 unless the specification states another, flags ASTER vegetation
+    as it masks Sentinel-2 vegetation (the owner's decision of 11 November 2026)."""
+
+    from tests.helpers.aster import synthetic_scene
+
+    source, geometry = synthetic_scene(tmp_path, monkeypatch)
+    spec = {
+        "epsg": 32649,
+        "boundary": str(_boundary(tmp_path / "boundary.gpkg", geometry, 32649)),
+        "scenes": [{"id": "aster", "sensor": "ASTER", "source": source.name}],
+    }
+    if declared is not None:
+        spec["vegetation_ndvi"] = declared
+    processing.process(spec, tmp_path / "out", base=tmp_path)
+    record = json.loads(
+        (tmp_path / "out" / "aster" / "native" / "ASTER_Support_Processing.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert record["dependencies"]["vegetation_ndvi"] == applied
+    assert record["scene"]["qa_bits"]["2"] == f"NDVI > {applied:g}"
+
+
 def test_mixed_hyperspectral_and_thermal_sources_share_a_portable_inventory(tmp_path):
     from rasterio.transform import from_origin
 

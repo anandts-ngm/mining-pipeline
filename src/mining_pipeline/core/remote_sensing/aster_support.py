@@ -144,6 +144,7 @@ def process_support_scene(
     gpu_memory_budget_bytes: int = 64 * 1024**2,
     gpu_device_ordinal: int = 0,
     products=None,
+    vegetation_ndvi: float = satellite_common.VEGETATION_NDVI,
 ) -> AsterSupportResult:
     """Reuse the calibrated native-telescope method and install its verified outputs together."""
     if has_symlink_component(Path(output)):
@@ -206,6 +207,7 @@ def process_support_scene(
         "data_prefix": data_prefix,
         "percentile": percentile,
         "min_area_m2": min_area_m2,
+        "vegetation_ndvi": vegetation_ndvi,
         "corrected_products": corrected_products,
         "corrected_files": corrected_files,
         "spectral_backend": spectral_backend,
@@ -257,6 +259,7 @@ def process_support_scene(
             gpu_memory_budget_bytes=gpu_memory_budget_bytes,
             gpu_device_ordinal=gpu_device_ordinal,
             products=products,
+            vegetation_ndvi=vegetation_ndvi,
         )
         polygon_path = (
             staging

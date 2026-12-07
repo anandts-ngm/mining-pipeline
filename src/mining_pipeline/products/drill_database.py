@@ -18,13 +18,13 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import optional_finite
-from mining_pipeline.strict_json import finite_or_none
+from mining_pipeline.strict_json import finite_or_none, write_json
 
 __all__ = [
     "DATABASE_SUMMARY",
@@ -265,11 +265,8 @@ def write_database(
         if len(tables[name]):
             _table(tables[name], package, name.casefold())
 
-    summary = cast(dict[str, Any], finite_or_none(_summary(database, project=project)))
-    (output / DATABASE_SUMMARY).write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False, default=str) + "\n",
-        encoding="utf-8",
-    )
+    summary = finite_or_none(_summary(database, project=project))
+    write_json(output / DATABASE_SUMMARY, summary)
     log_spec = log_specification(database, scene_elements=scene_elements)
     (output / LOG_SPECIFICATION).write_text(
         json.dumps(log_spec, indent=2, ensure_ascii=False, allow_nan=False) + "\n",

@@ -65,11 +65,6 @@ def test_legacy_body_without_a_unit_keeps_its_known_quantity_convention(quantity
     assert unit in bodies.body_label(record)
 
 
-def test_json_safe_turns_non_finite_values_into_null():
-    payload = {"a": float("nan"), "b": [1.0, np.float64("inf"), np.int64(3)], "c": (2.5, "x")}
-    assert bodies._json_safe(payload) == {"a": None, "b": [1.0, None, 3], "c": [2.5, "x"]}
-
-
 def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
     data = np.full((4, 4), 850, dtype="int16")
     data[0, 0] = 32767

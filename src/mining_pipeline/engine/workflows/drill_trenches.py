@@ -21,8 +21,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.engine.workflows.drill_adaptive import _finite
 from mining_pipeline.engine.workflows.drill_context import Context, declared_sites
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["LAYER_FILE", "TRENCH_FILES", "retrench", "trench_programme"]
 
@@ -293,30 +293,22 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
         **({"deposit_bodies": bodies} if bodies is not None else {}),
         **sited,
     }
-    summary = _finite(json.loads(json.dumps(summary, default=_plain)))
+    summary = finite_or_none(summary)
     _record(ctx, summary)
     return {"trenches": summary, "programme": programme}
-
-
-def _plain(value):
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    return str(value)
 
 
 def _record(ctx: Context, summary: dict[str, Any]) -> None:
     """Add the trenches to the designs stage's summary (``Designs_Summary.json``), with the
     run's notes as they now stand."""
 
-    from mining_pipeline.engine.workflows.drill_targeting import _json
+    from mining_pipeline.strict_json import write_json
 
     path = ctx.output / "06_designs" / "Designs_Summary.json"
     record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     record["trenches"] = summary
     record["notes"] = ctx.notes
-    _json(path, record)
+    write_json(path, record)
 
 
 def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:

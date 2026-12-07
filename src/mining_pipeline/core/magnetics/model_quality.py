@@ -116,7 +116,7 @@ def fit_quality(
     is not settled when it spent its iterations (``ITERATION_LIMIT``), missed its target
     (``MISFIT_ABOVE_TARGET``), ran its IRLS cycles out (``IRLS_CYCLE_LIMIT``) or ended below
     ``minimum_nrms`` (``MISFIT_BELOW_TARGET``); only ``FIT_TARGET_REACHED`` is. ``stop_reason``
-    says what ended it (``regularization.stop_reason``).
+    says what ended it (``inversion_directives.stop_reason``).
     """
 
     observed, predicted, uncertainty = (

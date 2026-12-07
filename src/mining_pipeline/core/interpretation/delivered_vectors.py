@@ -114,7 +114,7 @@ def discover_delivered_vectors(root, *, exclude: Iterable[Path] = ()) -> tuple[P
     drilling specification: neither they nor a copy of their bytes is collected.
     """
 
-    from mining_pipeline.core.magnetics.acquisition import as_roots
+    from mining_pipeline.core.datasets.paths import as_roots
 
     excluded = {Path(path).resolve() for path in exclude}
     found: list[Path] = []

@@ -85,7 +85,6 @@ __all__ = [
     "VolumeModel",
     "bodies_in_regions",
     "ip_volume_models",
-    "json_safe",
     "magnetic_models",
     "open_base_fraction",
     "persistence",
@@ -1324,22 +1323,6 @@ def _section_fraction(section: SectionModel, basis: str, rows: np.ndarray) -> fl
         section.cells[section.dois[basis]].to_numpy(float)[rows], section.doi_threshold
     )
     return value if math.isfinite(value) else None
-
-
-def json_safe(value: Any) -> Any:
-    """A JSON-safe copy: arrays become lists and non-finite numbers ``None``."""
-
-    if isinstance(value, Mapping):
-        return {str(key): json_safe(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [json_safe(item) for item in value]
-    if isinstance(value, np.ndarray):
-        return json_safe(value.tolist())
-    if isinstance(value, np.integer | np.bool_):
-        return value.item()
-    if isinstance(value, float | np.floating):
-        return float(value) if math.isfinite(float(value)) else None
-    return value
 
 
 def plan_footprint(points: np.ndarray, cell: float):

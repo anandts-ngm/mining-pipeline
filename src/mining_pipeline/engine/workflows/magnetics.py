@@ -10,7 +10,9 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from mining_pipeline.core.datasets.files import dataset_components
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.paths import as_roots
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.ip.contracts import InversionSettings
 from mining_pipeline.core.magnetics import (
@@ -107,7 +109,7 @@ def process_campaign(
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
     drill_sources = magnetic_context.drill_spec_sources(drill_spec, target_epsg)
-    roots = acquisition.as_roots(source_root)
+    roots = as_roots(source_root)
     inputs = acquisition.discover_campaign(roots)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
     if settings.dem_vertical_offset_m is None:
@@ -1532,14 +1534,9 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                     }
                 )
                 if role == "airborne point survey":
-                    from mining_pipeline.core.magnetics.points import fingerprint
-
-                    digest, components = fingerprint(path)
-                    row.update(
-                        sha256=digest,
-                        bytes=sum(c["bytes"] for c in components),
-                        source_components=json.dumps(components),
-                    )
+                    # The row names the file as the register does; a shapefile's sidecars,
+                    # which hold its attributes and CRS, are listed beside it.
+                    row["source_components"] = json.dumps(dataset_components(path))
                 record = point_record_by_source.get(path)
                 if record is not None:
                     row.update(

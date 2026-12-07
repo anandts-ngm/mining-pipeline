@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -42,7 +41,7 @@ from mining_pipeline.products.radiometrics import (
     write_ratio_grids,
     write_records,
 )
-from mining_pipeline.strict_json import dump_json, finite_or_none
+from mining_pipeline.strict_json import dump_json, finite_or_none, write_json
 
 LIMITATIONS = (
     "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
@@ -411,10 +410,7 @@ def _invert(
         tags=tags,
         title=title,
     )
-    atomic_bytes(
-        output_dir / f"{data_prefix}_Phase11_Radiometric_Inversion.json",
-        dump_json(finite_or_none(result.report)).encode("utf8"),
-    )
+    write_json(output_dir / f"{data_prefix}_Phase11_Radiometric_Inversion.json", result.report)
     return {
         "acceptance": result.report["acceptance"],
         "sheets": sheets,
@@ -716,31 +712,25 @@ def process_campaign(
         median_relative[name] = {
             "relative_sigma": float(np.median(finite)) if finite.size else None
         }
-    grids_report = cast(
-        dict,
-        finite_or_none(
-            {
-                "frame": {
-                    "west": grids.frame.west,
-                    "north": grids.frame.north,
-                    "cell_m": grids.frame.cell_m,
-                    "columns": grids.frame.columns,
-                    "rows": grids.frame.rows,
-                    "epsg": target_epsg,
-                },
-                "blocks": grids.blocks,
-                "block_agreement": agreement,
-                "median_relative_sigma": median_relative,
-                "interpretation": interpreted,
-                "sigma_use": "anomaly_sigma (and a ratio's relative_sigma) judges whether a place "
-                "stands out from others; total_sigma is the uncertainty of an absolute value",
-            }
-        ),
+    grids_report = finite_or_none(
+        {
+            "frame": {
+                "west": grids.frame.west,
+                "north": grids.frame.north,
+                "cell_m": grids.frame.cell_m,
+                "columns": grids.frame.columns,
+                "rows": grids.frame.rows,
+                "epsg": target_epsg,
+            },
+            "blocks": grids.blocks,
+            "block_agreement": agreement,
+            "median_relative_sigma": median_relative,
+            "interpretation": interpreted,
+            "sigma_use": "anomaly_sigma (and a ratio's relative_sigma) judges whether a place "
+            "stands out from others; total_sigma is the uncertainty of an absolute value",
+        }
     )
-    atomic_bytes(
-        output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",
-        dump_json(grids_report).encode("utf8"),
-    )
+    write_json(output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json", grids_report)
     replaced = {
         "levelling": levelling.ledger_entry(report, settings),
         "timing and lag": lag.ledger_entry(timing, settings),
@@ -765,29 +755,18 @@ def process_campaign(
             str(kind): int(count) for kind, count in crossovers.kind.value_counts().items()
         },
     }
-    corrections_report = cast(
-        dict,
-        finite_or_none(
-            {
-                "ledger": ledger,
-                "height_response": {
-                    name: item.as_dict() for name, item in processed.responses.items()
-                },
-                "records": processed.summary,
-            }
-        ),
+    corrections_report = finite_or_none(
+        {
+            "ledger": ledger,
+            "height_response": {name: item.as_dict() for name, item in processed.responses.items()},
+            "records": processed.summary,
+        }
     )
-    atomic_bytes(
-        output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json",
-        dump_json(corrections_report).encode("utf8"),
+    write_json(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json", corrections_report
     )
-    levelling_report = cast(
-        dict, finite_or_none({"lines": line_summary, "lag_test": timing, **report})
-    )
-    atomic_bytes(
-        output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json",
-        dump_json(levelling_report).encode("utf8"),
-    )
+    levelling_report = finite_or_none({"lines": line_summary, "lag_test": timing, **report})
+    write_json(output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json", levelling_report)
     summary["records"] = processed.summary
     summary["lines"] = line_summary
     summary["lag_test"] = timing.get("all_blocks")
@@ -825,8 +804,5 @@ def process_campaign(
         ),
     )
     summary["qaqc_workbook"] = workbook.name
-    atomic_bytes(
-        output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
-        dump_json(finite_or_none(summary)).encode("utf8"),
-    )
+    write_json(output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json", summary)
     return summary

@@ -38,7 +38,6 @@ from mining_pipeline.engine.workflows.drill_falsification import variant_test
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     SharedEvidence,
-    _json,
     _with_overrides,
     design_programme,
     geophysical_members,
@@ -48,6 +47,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     target_model,
     variant_rebuilds,
 )
+from mining_pipeline.strict_json import write_json
 
 __all__ = [
     "BLIND_SKILL_FILE",
@@ -184,7 +184,7 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
         # it always wrote.
         if found is not None:
             summary["backtest"] = found
-    _json(out / "Blind_Test_Summary.json", summary)
+    write_json(out / "Blind_Test_Summary.json", summary)
     return {
         "holes": [scores for scores, _, _, _ in scored],
         "summary": summary,
@@ -394,7 +394,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         )
         scores["observed_target_bins"] = int(np.nansum(observed_target))
     scores["reliability_fits"] = [fit.as_record() for fit in blind["fits"]]
-    _json(out / f"Blind_Test_{hole_id}.json", scores)
+    write_json(out / f"Blind_Test_{hole_id}.json", scores)
     bins = pd.concat(
         [
             forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
@@ -566,7 +566,7 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         summary["source_skill"] = _source_skill(
             ctx, table, table.mineralised, readings, out=out / HOLDOUT_SKILL_FILE
         )
-    _json(out / "Historical_Holdout_Summary.json", summary)
+    write_json(out / "Historical_Holdout_Summary.json", summary)
     return {"summary": summary, "table": table, "held_out": held}
 
 

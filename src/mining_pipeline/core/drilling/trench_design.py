@@ -70,6 +70,7 @@ from mining_pipeline.core.drilling.trench_grounds import (
     grown_columns,
     reach_cells,
 )
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = [
     "CONSIDERED",
@@ -571,14 +572,6 @@ REFUSALS = ("too_long", "outside_boundary", "off_terrain", "too_steep")
 #: where one is declared: its dug stretch touches a no-go area, or lies wholly farther than the
 #: declared distance from every track.
 ACCESS_REFUSALS = ("in_no_go", "beyond_track")
-
-
-def _plain(value):
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    return str(value)
 
 
 # --------------------------------------------------------------------------- footprints and strike
@@ -1179,7 +1172,9 @@ def design_trenches(
         )
         record["strike_deg"] = strike
         record["strike_source"] = source
-        record["strike_record"] = json.dumps(strike_record, default=_plain) if strike_record else ""
+        record["strike_record"] = (
+            json.dumps(finite_or_none(strike_record), allow_nan=False) if strike_record else ""
+        )
         azimuths = _azimuths(ground, footprint, layer, strike, search)
         found: list[dict[str, Any]] = []
         for azimuth, words, start, end, inside, offset in _lines(footprint, azimuths, search, cell):

@@ -20,8 +20,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.engine.workflows.drill_adaptive import _finite
 from mining_pipeline.engine.workflows.drill_context import Context
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["SURVEY_FILES", "survey_options"]
 
@@ -161,20 +161,10 @@ def survey_options(ctx: Context, targets: dict[str, Any], geophysics) -> dict[st
         "method": METHOD,
         "files": files,
     }
-    record = _finite(json.loads(json.dumps(record, default=_plain)))
+    record = finite_or_none(record)
     _record(ctx, record)
     ctx.notes.append(_note(table, focus, refused))
     return {"surveys": record}
-
-
-def _plain(value):
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, tuple):
-        return list(value)
-    return str(value)
 
 
 def _run_reliability(ctx: Context, targets, name: str) -> tuple[float | None, str]:
@@ -413,11 +403,11 @@ def _recommended_record(table: pd.DataFrame) -> list[dict]:
 def _record(ctx: Context, record: dict[str, Any]) -> None:
     """Add the surveys to the designs stage's summary (``Designs_Summary.json``)."""
 
-    from mining_pipeline.engine.workflows.drill_targeting import _json
+    from mining_pipeline.strict_json import write_json
 
     path = ctx.output / "06_designs" / "Designs_Summary.json"
     summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    _json(path, {**summary, "surveys": record})
+    write_json(path, {**summary, "surveys": record})
 
 
 def _note(table: pd.DataFrame, focus, refused) -> str:

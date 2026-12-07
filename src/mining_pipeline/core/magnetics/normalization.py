@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.files import dataset_files
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.magnetics import acquisition, field_columns, points
 from mining_pipeline.core.magnetics.contracts import (
@@ -122,9 +123,12 @@ def reader_identity():
 
 
 def _components(path):
+    # These records, sizes included, are what a normalized source's id is the digest of, and that
+    # id names the lines of sources whose line numbers collide (``qaqc``), so they stay as they
+    # are rather than become ``files.dataset_components``: delivered line names would change.
     return [
         {"suffix": p.suffix.casefold(), "sha256": sha256_file(p), "bytes": p.stat().st_size}
-        for p in points.dataset_files(Path(path))
+        for p in dataset_files(Path(path))
     ]
 
 

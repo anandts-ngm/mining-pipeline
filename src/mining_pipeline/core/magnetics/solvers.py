@@ -262,7 +262,7 @@ def _scalar_fit(
     from simpeg.potential_fields import magnetics
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
-    from mining_pipeline.core.magnetics.regularization import (
+    from mining_pipeline.core.inversion_directives import (
         CoolingPath,
         ObjectiveSettled,
         TargetMisfitIRLS,
@@ -563,7 +563,7 @@ def _vector_fit(
         regularization,
     )
 
-    from mining_pipeline.core.magnetics.regularization import (
+    from mining_pipeline.core.inversion_directives import (
         CoolingPath,
         ObjectiveSettled,
         stop_reason,
@@ -763,7 +763,7 @@ def _spherical_fit(
         utils,
     )
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS, stop_reason
+    from mining_pipeline.core.inversion_directives import TargetMisfitIRLS, stop_reason
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,

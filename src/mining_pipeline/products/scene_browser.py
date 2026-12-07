@@ -2,14 +2,12 @@
 
 import html
 import json
-import math
 import re
 from collections.abc import Mapping
 from pathlib import Path
 
-import numpy as np
-
 from mining_pipeline.core.datasets.scene_transport import CONTINUES
+from mining_pipeline.strict_json import finite_or_none
 
 #: The viewer's JavaScript, compiled from the TypeScript beside it and committed, so rendering a
 #: page never needs Node.
@@ -163,20 +161,6 @@ def _credits() -> str:
     return "<!--\n" + "\n\n".join(texts) + "\n-->"
 
 
-def _json_safe(value):
-    if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, np.ndarray)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, np.generic):
-        return _json_safe(value.item())
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, Path):
-        return str(value)
-    return value
-
-
 def licence_names(scene: Mapping) -> dict[str, str]:
     """The name of the scene's project (its licence, in a licence's view) in each language the
     view offers: the project in English and its own entry in the scene's translations; none for a
@@ -252,7 +236,7 @@ def render_scene_html(scene: dict) -> str:
                 raise ValueError(
                     "local hole geometry requires its own explicit local spatial path basis"
                 )
-    payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
+    payload = json.dumps(finite_or_none(scene), allow_nan=False).replace("</", "<\\/")
     logs_payload = build_scene_logs(scene)
     style = drillhole_style(scene)
     paths = {

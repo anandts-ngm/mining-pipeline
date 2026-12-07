@@ -157,7 +157,7 @@ def _run(
         regularization,
     )
 
-    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled
+    from mining_pipeline.core.inversion_directives import ObjectiveSettled
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,

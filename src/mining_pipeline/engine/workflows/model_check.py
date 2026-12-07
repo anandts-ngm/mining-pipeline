@@ -62,7 +62,7 @@ def execute(
     from mining_pipeline.products.drill_database_package import read_run
     from mining_pipeline.products.model_check_sheets import write_package
     from mining_pipeline.products.sheet_package import run_folder
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
@@ -226,9 +226,7 @@ def execute(
         facts=summary,
         provenance=package_lineage(spec, base, read, own),
     )
-    (output / "Model_Check_Summary.json").write_text(
-        dump_json(finite_or_none(facts)), encoding="utf-8"
-    )
+    write_json(output / "Model_Check_Summary.json", facts)
     return {
         "holes": len(collars),
         "models": {key: len(value) for key, value in inputs.items()},

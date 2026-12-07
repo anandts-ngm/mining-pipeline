@@ -24,6 +24,7 @@ from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation import body_inventory as inventory
 from mining_pipeline.core.interpretation.inventory_sections import section_model
 from mining_pipeline.core.processing_standard import read_specification
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["execute", "source_paths"]
 
@@ -211,7 +212,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
             "basis": sheets.basis,
             "statement": sheets.statement(),
         },
-        "models": [inventory.json_safe(result.facts) for result in results],
+        "models": [finite_or_none(result.facts) for result in results],
         "notes": notes,
     }
     written = product.write_inventory(

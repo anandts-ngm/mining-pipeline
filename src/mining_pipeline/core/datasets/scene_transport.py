@@ -98,13 +98,27 @@ def declared_fields(asset: dict) -> tuple[str, ...]:
     return tuple(fields)
 
 
-def _local_path(parent, reference):
+def local_reference(parent, reference, *, absolute: bool = False) -> Path:
+    """The file a scene's local reference names: a URL-quoted path relative to ``parent``.
+
+    A reference with a scheme, host, query or fragment is refused: the readers open files, not
+    URLs, and would otherwise read another file or drop the rest without a word. An absolute or
+    rooted path is refused unless ``absolute`` is set. A portable view loads only files beside
+    it; only the native readers on this machine set ``absolute``, because the scene builders
+    record each model a body was drawn from by its absolute path in its run (``authoritative_vtu``).
+    """
+
     if not isinstance(reference, str) or not reference.strip():
         raise ValueError("scene asset requires a local file reference")
-    link = urlsplit(reference.replace("\\", "/"))
-    if link.scheme or link.netloc or link.query or link.fragment or Path(reference).is_absolute():
+    portable = reference.replace("\\", "/")
+    if Path(reference).is_absolute() or portable.startswith("/"):
+        if absolute:
+            return Path(reference)
         raise ValueError("scene assets must use relative local file references")
-    return (Path(parent) / unquote(link.path)).resolve(strict=True)
+    link = urlsplit(portable)
+    if link.scheme or link.netloc or link.query or link.fragment:
+        raise ValueError("scene assets must use relative local file references")
+    return Path(parent) / unquote(link.path)
 
 
 def _validate_geometry(value):
@@ -183,7 +197,7 @@ def _validate_payload(value, kind):
 
 
 def _read_part(part, parent, kind):
-    path = _local_path(parent, part["path"])
+    path = local_reference(parent, part["path"]).resolve(strict=True)
     # Escaping the outer JavaScript string can expand Unicode and quotes. The
     # decoded JSON text has its own tighter bound and is never evaluated as code.
     if path.stat().st_size > 8 * MAX_SCENE_ASSET_PAYLOAD_BYTES + 1024:

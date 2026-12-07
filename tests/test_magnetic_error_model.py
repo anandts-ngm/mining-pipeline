@@ -298,7 +298,7 @@ def test_a_cap_spent_or_reached_unsettled_counts_against_decision_use():
 def test_the_stop_reason_names_the_budget_before_the_directive():
     from types import SimpleNamespace
 
-    from mining_pipeline.core.magnetics.regularization import (
+    from mining_pipeline.core.inversion_directives import (
         ObjectiveSettled,
         TargetMisfitIRLS,
         stop_reason,

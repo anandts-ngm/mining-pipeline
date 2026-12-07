@@ -137,23 +137,14 @@ def normalize(
         ):
             raise ValueError("normalized input parameters differ from the requested declaration")
         return data
-    from mining_pipeline.core.datasets.files import dataset_files
-
     if not source.is_file():
         raise FileNotFoundError(source)
 
     def components():
-        return [
-            {"suffix": path.suffix.casefold(), "sha256": sha256_file(path)}
-            for path in dataset_files(source)
-        ]
+        return files.dataset_components(source)
 
     source_components = components()
-    digest = (
-        source_components[0]["sha256"]
-        if len(source_components) == 1
-        else sha256_value(source_components)
-    )
+    digest = files.components_sha256(source_components)
     dependency = {
         "source_id": digest,
         "components": source_components,

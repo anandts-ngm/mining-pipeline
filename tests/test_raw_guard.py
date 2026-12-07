@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from mining_pipeline.core.datasets import raw_guard, run_artifacts
+from mining_pipeline.core.datasets.files import dataset_sha256
 
 
 def test_sha256_file_stable(tmp_path):
@@ -123,9 +124,9 @@ def test_registered_file_geodatabase_is_one_directory_dataset(tmp_path):
 
     assert raw_guard.registered_input_index(tmp_path, [record]) == {"project.gdb": geodatabase}
     assert raw_guard.dataset_size_bytes(geodatabase) == len(b"boundary featuresindex")
-    before = raw_guard.compute_dataset_sha256(geodatabase)
+    before = dataset_sha256(geodatabase)
     table.write_bytes(b"changed boundary features")
-    assert raw_guard.compute_dataset_sha256(geodatabase) != before
+    assert dataset_sha256(geodatabase) != before
 
 
 def test_registered_legacy_duplicates_must_be_content_identical(tmp_path):
@@ -148,6 +149,30 @@ def test_registered_legacy_duplicates_must_be_content_identical(tmp_path):
     assert raw_guard.registered_input_index(tmp_path, [record]) == {"unit.shp": original}
 
     duplicate.write_bytes(b"conflicting geological feature")
+    with pytest.raises(raw_guard.RawIntegrityError, match="byte-different candidate paths"):
+        raw_guard.registered_input_index(tmp_path, [record])
+
+
+# A delivered name can hold glob characters; the sidecars must still be found beside it.
+@pytest.mark.parametrize("name", ["unit.shp", "unit [a].shp"])
+@pytest.mark.parametrize("sidecar", [".dbf", ".prj"])
+def test_duplicate_shapefiles_are_told_apart_by_their_sidecars(tmp_path, sidecar, name):
+    from mining_pipeline.config import InputRecord
+
+    original = tmp_path / "geology" / name
+    duplicate = tmp_path / "geology" / "copy (1)" / name
+    for copy in (original, duplicate):
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(b"same geometry")
+        for suffix in (".shx", ".dbf", ".prj"):
+            copy.with_suffix(suffix).write_bytes(b"same " + suffix.encode())
+    record = InputRecord(
+        no=1, evidence_group="geology", filename=name, file_type="vector", primary_phase="03"
+    )
+    assert raw_guard.registered_input_index(tmp_path, [record]) == {name: original}
+
+    # Same size, other attributes or CRS: the copies are different datasets, so neither is chosen.
+    duplicate.with_suffix(sidecar).write_bytes(b"diff " + sidecar.encode())
     with pytest.raises(raw_guard.RawIntegrityError, match="byte-different candidate paths"):
         raw_guard.registered_input_index(tmp_path, [record])
 

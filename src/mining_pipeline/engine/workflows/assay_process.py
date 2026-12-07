@@ -30,7 +30,7 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         read_assay_population,
         screen_results,
     )
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     spec = load_assay_spec(Path(spec_path), input_root=input_root)
     output = Path(output)
@@ -66,7 +66,7 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
     for name, frames in tables.items():
         _write(output / f"Assay_{name}.csv", frames)
     summary = {"name": spec.name, "epsg": spec.epsg, "populations": facts}
-    (output / "Assay_Summary.json").write_text(dump_json(finite_or_none(summary)), encoding="utf-8")
+    write_json(output / "Assay_Summary.json", summary)
     return {
         "populations": [population.id for population in spec.populations],
         "routine_samples": {key: value["routine_located"] for key, value in facts.items()},

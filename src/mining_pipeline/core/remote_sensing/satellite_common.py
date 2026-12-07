@@ -28,6 +28,13 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
     read_spectral_processing,
 )
 
+#: The NDVI above which a pixel is vegetation, not exposed ground, and is left out of the
+#: geological products: the ASTER VNIR quality flag (bit 2), the Sentinel-2 vegetation mask and
+#: the mineral-system mapping's ASTER mask (the owner's decision of 11 November 2026: one cut-off
+#: everywhere). The processing standard states it for each operation that masks vegetation
+#: (``vegetation_ndvi``); this value applies only where a caller states none.
+VEGETATION_NDVI = 0.3
+
 
 class NoUsableData(ValueError):
     """A valid acquisition has no observed, qualified pixels in the requested area."""

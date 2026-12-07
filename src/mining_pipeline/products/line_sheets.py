@@ -27,7 +27,6 @@ Nothing here computes a scientific quantity.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -38,7 +37,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -66,6 +64,7 @@ from mining_pipeline.products.ip_section_display import (
     threshold_words,
     volume_doi,
 )
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["FOLDER", "KIND", "LineSheet", "body_name", "model_words", "write_package"]
 
@@ -281,10 +280,7 @@ def write_package(
         sheet.line.line_id: files[maker.name] for sheet, maker in zip(sheets, makers, strict=True)
     }
     facts = _facts(c, sheets, pdf, area_pdfs, pages, list(files.values()))
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        (json.dumps(facts, indent=2, ensure_ascii=False, default=_plain) + "\n").encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_outputs(
         folder, stem, title=f"{project}: line sheets", epsg=c.epsg,
         layers=_layers(c, sheets, pages), tables=_tables(c, sheets), files=lineage_files,
@@ -899,14 +895,6 @@ def methods(c: _Context) -> list[str]:
         "chargeability.",
     ]
     return [*statements, *geology_map.statement(c.geology, drawn=geology_map.FILLED)]
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    return str(value)
 
 
 def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:

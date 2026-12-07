@@ -59,6 +59,7 @@ from mining_pipeline.core.remote_sensing.mineral_features import (
     zone_groups,
     zone_share,
 )
+from mining_pipeline.core.remote_sensing.satellite_common import VEGETATION_NDVI
 
 __all__ = [
     "GROUP_PRESENCE_SHARE",
@@ -250,7 +251,7 @@ class MineralSystemsSpec(Contract):
     resolution_m: float = Field(default=30.0, gt=0)
     percentile: float = Field(default=95.0, gt=50, lt=100)
     minimum_polygon_area_m2: float = Field(default=20000.0, ge=0)
-    vegetation_ndvi: float = Field(default=0.3, gt=0, lt=1)
+    vegetation_ndvi: float = Field(default=VEGETATION_NDVI, gt=0, lt=1)
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)

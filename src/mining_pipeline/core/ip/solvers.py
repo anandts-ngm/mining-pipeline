@@ -120,7 +120,7 @@ def solve(
 
     from simpeg import directives, inverse_problem, inversion, optimization
 
-    from mining_pipeline.core.magnetics.regularization import (
+    from mining_pipeline.core.inversion_directives import (
         CoolingPath,
         ObjectiveSettled,
         TargetMisfitIRLS,

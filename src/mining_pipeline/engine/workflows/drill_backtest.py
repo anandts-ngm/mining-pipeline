@@ -33,7 +33,7 @@ from mining_pipeline.core.drilling.backtest import (
     run_backtest,
 )
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
-from mining_pipeline.engine.workflows.drill_targeting import _json
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["backtest", "check_backtest", "drilling_dates", "plans_from_blind_model"]
 
@@ -260,7 +260,7 @@ def backtest(
             ctx, holes, blind, [ids[i] for i in order], outcomes, settings, out=out
         )
         summary["sentences"] = [*summary["sentences"], *summary["plan"]["sentences"]]
-    _json(out / SUMMARY_FILE, summary)
+    write_json(out / SUMMARY_FILE, summary)
     note = "Back-test: " + " ".join(summary["sentences"])
     if left_out:
         note += f" Left out for want of a decided analysis: {', '.join(left_out)}."

@@ -32,6 +32,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     canonical_parameters,
 )
 from mining_pipeline.core.remote_sensing import spectral_contract
+from mining_pipeline.core.remote_sensing.satellite_common import VEGETATION_NDVI
 from mining_pipeline.core.remote_sensing.spectral_contract import (
     SpectralBand,
     SpectralProcessing,
@@ -621,11 +622,6 @@ def _safe_ratio(numerator, denominator):
 
 def _normalized_difference(first, second):
     return _safe_ratio(first - second, first + second)
-
-
-#: The NDVI above which a pixel is vegetation and not exposed ground, where the specification
-#: states none (the processing standard does, ``vegetation_ndvi``).
-VEGETATION_NDVI = 0.3
 
 
 def _build_products(

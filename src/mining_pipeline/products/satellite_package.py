@@ -14,7 +14,6 @@ own. Nothing here computes a scientific quantity.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -25,7 +24,6 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import (
     color_ramps,
     map_sheets,
@@ -50,6 +48,7 @@ from mining_pipeline.products.satellite_sheets import (
     usable_text,
 )
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["PACKAGE", "PackageSpec", "write_package"]
 
@@ -143,10 +142,7 @@ def write_package(
     facts = _facts(spec, drawing, pages, records, runs, rasters, created)
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=spec.project, package=PACKAGE)
     return facts
 
