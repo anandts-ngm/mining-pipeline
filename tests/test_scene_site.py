@@ -12,12 +12,12 @@ from mining_pipeline.engine.publication.site_documents import MONGOLIAN
 from mining_pipeline.engine.publication.web_site import LicenceState, WebSite, site_front
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
-    SRC_PRODUCTS,
     before_first_draw,
     browser_result,
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.helpers.scenes import _scene
 
@@ -156,13 +156,10 @@ const served=(body,ok=true)=>{{const asked=[];const fetcher=(url,init)=>{{asked.
  finished=true;
 }})().catch(error=>{{console.error(error);process.exitCode=1;}});
 """
-    viewer = SRC_PRODUCTS / "viewer"
     run_node(
         node,
         tmp_path,
-        (viewer / "scene_i18n.js").read_text(encoding="utf-8")
-        + (viewer / "scene_site.js").read_text(encoding="utf-8")
-        + checks,
+        viewer_scripts("scene_site.js") + checks,
     )
 
 
@@ -527,7 +524,7 @@ const groups={json.dumps(MONGOLIAN, ensure_ascii=False)};
 SceneI18n.set('mn');
 assert.deepEqual(Object.fromEntries(Object.keys(groups).map(name=>[name,SceneI18n.t(name)])),groups);
 """
-    script = (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks
+    script = viewer_scripts() + checks
     run_node(node, tmp_path, script)
 
 

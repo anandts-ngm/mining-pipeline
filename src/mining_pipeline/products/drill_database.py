@@ -27,6 +27,7 @@ from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.strict_json import finite_or_none, write_json
 
 __all__ = [
+    "COLLAR_SURVEY_RECORD",
     "DATABASE_SUMMARY",
     "LOG_SPECIFICATION",
     "depth_points",
@@ -38,6 +39,9 @@ __all__ = [
 DATABASE_SUMMARY = "Drillhole_Database.json"
 LOG_SPECIFICATION = "Drill_Log_Specification.json"
 GEOPACKAGE = "{prefix}_Drillhole_Database.gpkg"
+#: What a database hole's details say of its path, which no downhole survey gives
+#: (``scene_i18n.ts`` holds its Mongolian).
+COLLAR_SURVEY_RECORD = "No downhole survey: the collar's azimuth and dip only."
 
 
 def _slug(text: str) -> str:
@@ -403,7 +407,7 @@ def log_specification(database, *, scene_elements: list[str]) -> dict[str, Any]:
                 "depth_m": float(collar["length_m"]),
                 "position_basis": collar["position_basis"],
                 "elevation_basis": collar["elevation_basis"],
-                "survey_record": "No downhole survey: the collar's azimuth and dip only.",
+                "survey_record": COLLAR_SURVEY_RECORD,
                 "path_basis": collar["trace_basis"],
                 "azimuth_reference": "grid",
                 "surveys": [

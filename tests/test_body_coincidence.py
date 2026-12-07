@@ -503,7 +503,7 @@ def test_every_sentence_the_view_writes_of_coincidence_and_certainty_has_its_mon
 
     from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
     from mining_pipeline.products.scene_coincidence import COINCIDENCE_METHOD, COINCIDENCE_NOTE
-    from tests.helpers.browser import SRC_PRODUCTS, require_node, run_node
+    from tests.helpers.browser import require_node, run_node, viewer_scripts
 
     node = require_node("the coincidence and certainty sentences in Mongolian")
     sentences = [
@@ -538,5 +538,5 @@ for(const sentence of {json.dumps(sentences)}){{const said=SceneI18n.t(sentence)
     run_node(
         node,
         tmp_path,
-        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+        viewer_scripts() + checks,
     )

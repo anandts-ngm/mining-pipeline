@@ -113,7 +113,7 @@ const SceneInspection = (() => {
         return [['path_basis','Display trajectory'],['position_basis','Position basis'],
             ['elevation_basis','Elevation basis'],['survey_record','Survey / trajectory source'],
             ['azimuth_reference','Display north reference']]
-            .filter(([key])=>hole[key]!=null&&hole[key]!=='').map(([key,label]): DetailRow=>[label,value(hole[key])]);
+            .filter(([key])=>hole[key]!=null&&hole[key]!=='').map(([key,label]): DetailRow=>[label,say(value(hole[key]))]);
     }
 
     function evidenceSections(record: EvidenceRecord, attributes: Record<string, unknown> = {}) {
@@ -123,7 +123,7 @@ const SceneInspection = (() => {
             rows.push([key.replaceAll('_', ' '), typeof item === 'object' ? JSON.stringify(item) : String(item)]);
         }
         for (const [key, label] of [['role', 'Evidence role'], ['qualification', 'Qualification'], ['dataset_manifest', 'Canonical scientific contract'], ['scientific_metadata', 'Source and scientific metadata']] as const) {
-            if (record[key] != null) rows.push([label, typeof record[key] === 'object' ? JSON.stringify(record[key], null, 2) : String(record[key])]);
+            if (record[key] != null) rows.push([label, typeof record[key] === 'object' ? JSON.stringify(record[key], null, 2) : say(String(record[key]))]);
         }
         return rows.length ? [{title: 'Source and qualification', rows}] : [];
     }
@@ -291,7 +291,7 @@ const SceneInspection = (() => {
         const updated=Array.isArray(hole.model_intervals);
         if(proposed && !updated && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
         const collar: DetailRow[]=[["CRS",local?say('LOCAL metres — CRS unknown'):`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
-        if(local)collar.push(['Elevation basis',hole.elevation_basis||say('Relative origin; RL and vertical datum unknown')]);
+        if(local)collar.push(['Elevation basis',say(hole.elevation_basis)||say('Relative origin; RL and vertical datum unknown')]);
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
@@ -346,7 +346,7 @@ const SceneInspection = (() => {
     function heading(item: SceneCoincidenceBody) { return [item.heading.scope_area && say(item.heading.scope_area), item.heading.scope_method && say(item.heading.scope_method)].filter(Boolean).join(" — "); }
     // What a decision may take from a shell's model, as its run records it.
     function decisionRows(body: SceneBody): DetailRow[] {
-        return ([["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const).filter(([key]) => body[key]).map(([key, label]): DetailRow => [label, body[key]]);
+        return ([["decision_use", "Decision use"], ["decision_basis", "Decision basis"]] as const).filter(([key]) => body[key]).map(([key, label]): DetailRow => [label, say(String(body[key]))]);
     }
     function locationRows(epsg: number | null | undefined, bounds: number[] | null): DetailRow[] {
         const location: DetailRow[] = [["CRS", `EPSG:${epsg}`]];
@@ -561,7 +561,7 @@ const SceneInspection = (() => {
         }
         // The title names the shell in words; the run's own name for it holds its model's identifier.
         const model: DetailRow[]=body.scope?[["Model",body.scope]]:[];
-        for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"]] as const)if(body[key])model.push([label,body[key]]);
+        for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"]] as const)if(body[key])model.push([label,say(String(body[key]))]);
         model.push(["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):say("Unknown")],...decisionRows(body));
         if(body.exclusion_reason) model.push(["Exclusion reason",body.exclusion_reason]);
         if(body.planning_use) model.push(["Planning",body.planning_use]);
@@ -711,7 +711,7 @@ const SceneInspection = (() => {
         const holeShown = (index: number | undefined) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
         holes.forEach((hole, i) => add(`hole:${i}`, () => holeShown(i), () => {
             const details=drillDetails(hole.h, scene.epsg);
-            details.rows.push(['Display trajectory',hole.path_basis||say('Not displayed — collar or trajectory coordinates incomplete')]);
+            details.rows.push(['Display trajectory',say(hole.path_basis)||say('Not displayed — collar or trajectory coordinates incomplete')]);
             if(!hole.path)for(const channel of hole.h.logs||[])details.sections!.push({title:`${channel.label} · source intervals, spatial position unavailable`,table:{
                 columns:[['sample_id','Sample'],['from_m','From m'],['to_m','To m'],['value',channel.unit?format('Source value ({0})',channel.unit):'Source value'],['qualifier','Qualifier'],['method','Method'],['source','Source'],['source_sha256','Source SHA256'],['source_locator','Source locator'],['notes','Notes']],records:channel.intervals||[]}});
             return details;

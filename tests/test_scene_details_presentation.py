@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
-    SRC_PRODUCTS,
     before_first_draw,
     browser_result,
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.test_scene_colour_bars import colour_bar_view
 
@@ -36,10 +36,7 @@ def test_a_drill_or_trench_design_carries_the_exploration_note_and_a_drilled_hol
     tmp_path,
 ):
     node = require_node("the designs' details")
-    scripts = "".join(
-        (SRC_PRODUCTS / "viewer" / name).read_text(encoding="utf-8")
-        for name in ("scene_i18n.js", "scene_inspection.js")
-    )
+    scripts = viewer_scripts("scene_inspection.js")
     run_node(node, tmp_path, scripts + DESIGNS, name="designs.cjs", timeout=20)
 
 

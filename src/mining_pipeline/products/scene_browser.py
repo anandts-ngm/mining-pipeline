@@ -562,6 +562,10 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #labels .tick.floor{color:#e8c6a3}
 #labels .area{font-size:13px;font-weight:650;letter-spacing:.02em;color:#fff}
 #labels .deposit{font-size:11.5px;font-weight:600;color:#fff2de}
+#labels svg.leaders{position:absolute;left:0;top:0;overflow:visible}
+#labels svg.leaders path{fill:none;stroke:#fff2de;stroke-width:1;stroke-opacity:.85}
+#labels svg.leaders path.under{stroke:rgba(9,12,16,.85);stroke-width:3;stroke-opacity:1}
+#labels svg.leaders circle{fill:#fff2de;stroke:rgba(9,12,16,.85);stroke-width:1}
 #labels .deposit::before{content:'';display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;vertical-align:1px;background:var(--swatch,#e0a0c0);box-shadow:0 0 0 1px rgba(9,12,16,.85)}
 #labels .line{color:#e4d3ff;font-size:10.5px}
 #labels .feature{color:#d4dce5;font-size:10px;font-weight:400}

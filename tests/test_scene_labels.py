@@ -59,17 +59,22 @@ console.log(JSON.stringify(placed.map(label=>[names[label.text],label.shift||nul
     assert shift == [0, -1.4] and x == 200 and abs(y - (200 - 1.4 * 12)) < 1e-9
 
 
-def test_a_label_written_always_takes_its_place_over_others_where_none_is_clear(tmp_path):
-    """A deposit body's name is written at all times (the owner's request of 2 December 2026): one
-    whose places beside its point are taken tries them twice and three times as far out, one that
-    finds no clear place even there is written at its own place over the labels there, one
-    whose places are all under a panel or partly off the screen is left out (it could not be
-    read), and a label not written always is still left out where it finds no room."""
+def test_a_label_written_always_moves_to_a_clear_row_with_a_line_back_or_else_over_others(
+    tmp_path,
+):
+    """Every deposit body's name is written at all times (the owner's requests of 2 and 7 December
+    2026): one whose places beside its point are taken tries them twice and three times as far
+    out, then the nearest clear place in the rows above and below its point out to REACH, a line
+    leading back to the point from any place more than its height away. One that finds no clear
+    place within REACH is written at its own place over the labels there; one whose places are
+    all under a panel or partly off the screen is left out (it could not be read), and a label
+    not written always is still left out where it finds no room."""
 
     node = require_node("label placement")
     labels = {
         "area": _label("Area", 200, 200, 1, width=300, height=120),
-        # Every place beside its point, near and far, lies on the area's name: written over it.
+        # Every place beside its point, near and far, lies on the area's name: it moves to a
+        # clear row beyond it, with a line back.
         "always": _label("#1 Body", 200, 200, 2, beside=True, always=True),
         # A small name covers the places beside this point; twice as far above is clear.
         "small": _label("Small", 450, 300, 1, width=60, height=30),
@@ -81,21 +86,48 @@ def test_a_label_written_always_takes_its_place_over_others_where_none_is_clear(
         # Wholly off the screen at its own place: left out even though written always.
         "off": _label("#4 Body", 700, 200, 2, order=3, always=True),
     }
+    crowded = {
+        # A name that fills the screen leaves no clear place: the body's is written over it.
+        "screen": _label("Screen", 300, 200, 1, width=600, height=400),
+        "over": _label("#1 Body", 300, 200, 2, beside=True, always=True),
+    }
     checks = f"""
-const labels={json.dumps(labels)};
-const obstacles=[{{x0:0,y0:0,x1:100,y1:100}}];
-const placed=SceneLabels.place(Object.values(labels),600,400,obstacles);
-const names=Object.fromEntries(Object.entries(labels).map(([name,label])=>[label.text,name]));
-console.log(JSON.stringify(placed.map(label=>[names[label.text],label.shift||null])));
+const run=(labels,obstacles)=>{{
+ const placed=SceneLabels.place(Object.values(labels),600,400,obstacles);
+ const names=Object.fromEntries(Object.entries(labels).map(([name,label])=>[label.text,name]));
+ return placed.map(label=>{{const [x,y]=SceneLabels.at(label);
+  return [names[label.text],label.shift||null,!!label.leader,SceneLabels.leader(label),[x-label.width/2,y-label.height/2,x+label.width/2,y+label.height/2]];}});
+}};
+console.log(JSON.stringify({{open:run({json.dumps(labels)},[{{x0:0,y0:0,x1:100,y1:100}}]),crowded:run({json.dumps(crowded)},[]),reach:SceneLabels.REACH}}));
 """
     result = run_product_script(node, tmp_path, "viewer/scene_labels.js", checks)
-    placed = json.loads(result.stdout.strip().splitlines()[-1])
-    assert placed == [
-        ["area", None],
-        ["small", None],
-        ["always", None],
-        ["farther", [0, -2.8]],
-    ], placed
+    found = json.loads(result.stdout.strip().splitlines()[-1])
+    placed = {name: rest for name, *rest in found["open"]}
+    assert [name for name, *_ in found["open"]] == ["area", "small", "always", "farther"], found
+    assert placed["area"][:3] == [None, False, None] and placed["small"][:3] == [None, False, None]
+    assert placed["farther"][:2] == [[0, -2.8], True], placed
+
+    shift, leader, line, (x0, y0, x1, y1) = placed["always"]
+    area = (50, 140, 350, 260)
+    assert shift is not None and leader is True, placed
+    # Clear of the area's name and of the gap kept around every label.
+    gap = 3
+    assert x1 + gap <= area[0] or x0 - gap >= area[2] or y1 + gap <= area[1] or y0 - gap >= area[3]
+    # The line runs from the body's point to the nearest point of its name's place, within REACH.
+    start, end = line[:2], line[2:]
+    assert (
+        start == [200, 200]
+        and x0 - 1e-9 <= end[0] <= x1 + 1e-9
+        and y0 - 1e-9 <= end[1] <= y1 + 1e-9
+    )
+    assert 12 < ((end[0] - 200) ** 2 + (end[1] - 200) ** 2) ** 0.5 <= found["reach"]
+    # The nearest such place: just below or above the area's name, not farther.
+    assert min(abs(y0 - area[3]), abs(area[1] - y1)) <= gap + 12, placed
+
+    assert [[name, *rest[:3]] for name, *rest in found["crowded"]] == [
+        ["screen", None, False, None],
+        ["over", None, False, None],
+    ], found
 
 
 def test_each_axis_keeps_the_round_ticks_that_clear_each_other(tmp_path):
@@ -237,6 +269,59 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     # still none overlaps another.
     assert result["lines"] == 0 and result["linesNear"] > 0 and not result["overlapsNear"], result
     assert "#1 Олон металлын судал · 37%" in result["mongolian"], result
+
+
+#: Once the page has loaded: every deposit body's label and how it looks, the labels that overlap,
+#: the lines leading moved names back, and the lines the snapshot strokes.
+CROWD_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  draw();
+  const written=[...document.querySelectorAll('#labels div')],deposits=written.filter(l=>l.classList.contains('deposit'));
+  const boxes=written.map(l=>l.getBoundingClientRect());
+  result.overlaps=boxes.flatMap((a,i)=>boxes.map((b,j)=>j>i&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom?[written[i].textContent,written[j].textContent]:null)).filter(Boolean);
+  result.deposits=deposits.length;
+  result.looks=[...new Set(deposits.map(l=>{const s=getComputedStyle(l);return [s.fontSize,s.fontWeight,s.color,s.opacity].join(' ');}))];
+  result.leaders=[document.querySelectorAll('#labels svg.leaders path:not(.under)').length,document.querySelectorAll('#labels svg.leaders circle').length];
+  const lines=[];const lineTo=CanvasRenderingContext2D.prototype.lineTo;
+  CanvasRenderingContext2D.prototype.lineTo=function(...args){lines.push(args);return lineTo.apply(this,args);};
+  HTMLAnchorElement.prototype.click=function(){result.snapshotLines=lines.length;finish();};
+  document.getElementById('tool-snapshot').click();
+ }catch(e){result.error=String(e&&e.stack||e);finish();}
+ function finish(){if(document.getElementById('crowd-result'))return;const out=document.createElement('pre');out.id='crowd-result';out.textContent=JSON.stringify(result);document.body.append(out);}
+},200));
+"""
+
+
+def test_every_body_is_named_in_one_style_each_readable_with_a_line_back_where_it_moved(tmp_path):
+    """Twenty-four deposit bodies within a few metres of one another, eight of them ranked barren
+    ground first and glowing not at all: every body is named (the owner's request of 7 December
+    2026), each name in the same size, weight, colour and opacity, none over another, the names
+    moved from their bodies led back by a line ending in a dot at the body, and the snapshot
+    draws those lines as well."""
+
+    browser = require_browser("a crowd of deposit bodies' names")
+    scene = _crowded_scene()
+    scene["overlays"] = scene["overlays"][:1]
+    body = scene["bodies"][0]
+    scene["bodies"] = []
+    for k in range(24):
+        deposit = _deposit(k + 1, "polymetallic_vein", "Polymetallic Ag-Pb-Zn(-Cu) vein or replacement", 0.3, "Altan Jim")  # fmt: skip
+        if k % 3 == 2:
+            deposit.update(barren_first=True, evidence="barren", glow="none")
+        centre = (8 * (k % 6) - 20, 8 * (k // 6) - 12, -40)
+        scene["bodies"].append({**body, "name": f"IP3D-{k + 1:02d}", "deposit": deposit, **encode_display_surface(*_cube(centre, 3.0))})  # fmt: skip
+    page = before_first_draw(render_scene_html(scene), CROWD_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "crowd-result", window="1200,800", budget_ms=5000
+    )
+    assert "error" not in result, result
+    assert result["deposits"] == 24 and len(result["looks"]) == 1, result
+    assert result["overlaps"] == [], result
+    paths, dots = result["leaders"]
+    assert paths == dots and paths > 0, result
+    assert result["snapshotLines"] >= 2 * paths, result
 
 
 TICK_CHECKS = r"""

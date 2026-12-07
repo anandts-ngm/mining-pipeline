@@ -320,7 +320,7 @@ HTMLCanvasElement.prototype.getContext=(get=>function(kind,...rest){return kind=
 localStorage.setItem('mining-pipeline.scene.language','__LANGUAGE__');
 const raised=[];addEventListener('error',e=>raised.push(String(e.message)));addEventListener('unhandledrejection',e=>raised.push(String(e.reason)));
 addEventListener('load',()=>setTimeout(()=>{const warning=document.getElementById('warn'),out=document.createElement('pre');
- out.id='no-webgl2';out.textContent=JSON.stringify({shown:!warning.hidden,text:warning.textContent,raised});document.body.append(out);},300));
+ out.id='no-webgl2';out.textContent=JSON.stringify({shown:!warning.hidden,text:warning.textContent,missing:warning.dataset.missing,raised});document.body.append(out);},300));
 </script>"""
 
 
@@ -342,11 +342,40 @@ addEventListener('load',()=>setTimeout(()=>{const warning=document.getElementByI
 def test_a_browser_without_webgl2_is_told_the_view_needs_it(tmp_path, language, words):
     """three.js draws the view with WebGL 2. A browser that gives none (Safari before 15, or one
     with WebGL switched off) draws no view: the page says so in the reader's language, names the
-    browsers that draw it, and raises no error."""
+    browsers that draw it, and raises no error. The notice is marked, so the site's check before
+    publishing (``view_check``) knows it in either language."""
 
     browser = require_browser("a browser without WebGL 2")
     page = render_scene_html(_licence())
     assert page.count("<head>") == 1
     page = page.replace("<head>", "<head>" + NO_WEBGL2.replace("__LANGUAGE__", language))
-    result = browser_result(browser, tmp_path, page, "no-webgl2", budget_ms=3000)
-    assert result == {"shown": True, "text": words, "raised": []}, result
+    result = browser_result(browser, tmp_path, page, "no-webgl2", budget_ms=3000, language=None)
+    assert result == {"shown": True, "text": words, "missing": "webgl2", "raised": []}, result
+
+
+#: Once the page has loaded: the language it names itself in, its title, the words of its layer
+#: panel's title and of its measuring button, and the language it keeps as the reader's choice.
+FRESH_READER = r"""
+window.addEventListener('load',()=>setTimeout(()=>{const out=document.createElement('pre');out.id='fresh';
+ out.textContent=JSON.stringify({lang:document.documentElement.lang,language:SceneI18n.language,
+  layers:document.querySelector('[data-panel=layers]').getAttribute('aria-label'),
+  saved:localStorage.getItem('mining-pipeline.scene.language')});document.body.append(out);},400));
+"""
+
+
+def test_a_reader_who_has_never_chosen_reads_the_view_in_mongolian(tmp_path):
+    """A fresh browser, with no language chosen and none in the link, opens the view in Mongolian
+    (the owner's request of 7 December 2026); a reader's own choice is kept and wins."""
+
+    browser = require_browser("the view's language for a new reader")
+    page = before_first_draw(render_scene_html(_licence()), FRESH_READER)
+    (tmp_path / "fresh").mkdir()
+    (tmp_path / "chosen").mkdir()
+    fresh = browser_result(browser, tmp_path / "fresh", page, "fresh", language=None)
+    assert fresh["lang"] == "mn" and fresh["language"] == "mn" and fresh["saved"] is None, fresh
+    assert fresh["layers"] == "Давхаргууд", fresh
+
+    chosen = "<script>localStorage.setItem('mining-pipeline.scene.language','en');</script>"
+    page = page.replace("<head>", "<head>" + chosen, 1)
+    english = browser_result(browser, tmp_path / "chosen", page, "fresh", language=None)
+    assert english["lang"] == "en" and english["layers"] == "Layers", english

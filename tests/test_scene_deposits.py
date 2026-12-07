@@ -653,8 +653,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
   result.barrenGlowing=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.className]);
   S.bodies[other].deposit.glow=glow;draw();
-  // Which names are written over others where they find no clear place (SceneLabels.place's
-  // ``always``): not the barren-first body's while it does not glow; given a glow, it is.
+  // Which names are written always (SceneLabels.place's ``always``): every body's, the
+  // barren-first body's whether it glows or not.
   const place=SceneLabels.place;let asked=[];
   SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
   const always=()=>asked.filter(c=>c.kind==='deposit').map(c=>[c.text.slice(0,2),!!c.always]).sort();
@@ -687,8 +687,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     December 2026). The one whose run ranks a deposit model first is labelled by its
     rank, its leading model's short name, weight and band of evidence (the full name its label's
     hover); the barren-first one, which does not glow, in the same style with "barren ground first" and
-    barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), though
-    where the names crowd it gives way unless it glows. Nothing in the tree, the
+    barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), and
+    written always, as every body's name is (the owner's request of 7 December 2026). Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
     is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
@@ -735,10 +735,9 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert re.search(r" · positive evidence · barren ground first \(\d+%\)$", glowing[1][0]), (
         glowing
     )
-    # Where the names crowd, the barren-first body's gives way while it does not glow, and is
-    # written over the others given a glow (a label not written always gives way where it finds
-    # no clear place: tests/test_scene_labels.py).
-    assert result["crowd"] == [["#1", True], ["#2", False]]
+    # Every body's name is written always, the barren-first body's whether it glows or not; where
+    # the names crowd, each finds a clear row with a line back (tests/test_scene_labels.py).
+    assert result["crowd"] == [["#1", True], ["#2", True]]
     assert result["crowdGlowing"] == [["#1", True], ["#2", True]]
     styles = {rank: (size, opacity) for rank, size, opacity in result["labelStyles"]}
     assert styles["#1"] == styles["#2"] and styles["#1"][1] == 1, result["labelStyles"]
