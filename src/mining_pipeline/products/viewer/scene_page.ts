@@ -14,9 +14,6 @@ type RestoredState = {
     selected?: number;
     panel?: string | null;
 };
-/** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
-    (idle), on its way (loading), or could not be loaded or verified (error). */
-type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
 /** A shell as the page draws it. Its outline (feature edges) is made from ``outlineSource``, the
     surface it draws, the first time it is drawn outlined. A magnetic shell's part beyond its
     depth of investigation is ``beyond``, the buffers drawn and picked (none until its geometry
@@ -237,9 +234,9 @@ precision highp float;
 precision mediump float;
 #endif
 uniform vec2 pad;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int ground;uniform vec3 sun;uniform int unlit;uniform int lit;uniform vec3 up;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;uniform int stripes;uniform vec3 dots;uniform vec3 glow;varying vec3 vpos;varying float vd;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}${SceneShading.GLSL}${DOTTED_GLSL}${TRENCH_CUT_GLSL}${SceneValueDrape.glsl(gl)}${STIPPLE_GLSL}${haloFadeGlsl(DERIVATIVES)}
-void main(){if(clipped(wp)||(ground>0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
- if(ground>0&&vdOn==1)c=valueDrape(c,vuv,wp);
- if(ground>0){if(ground==2)c.a=c.a<0.5?0.:1.;vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1-GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(stipple.x>0.)rgb*=mix(1.,.55,stippled(normalize(vn)));if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`);
+void main(){if(clipped(wp)||(ground!=0&&inCut(wp.xy)))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){bool outside=pad.x>0.&&(vuv.x<0.||vuv.x>1.||vuv.y<0.||vuv.y>1.);c=texture2D(tex,pad.x>0.?vuv*pad:vuv);if(c.a>0.)c.rgb/=c.a;if(outside){if(ground>0)c=vec4(0.);else discard;}}
+ if(ground!=0&&vdOn==1)c=valueDrape(c,vuv,wp);
+ if(ground==2||ground==-2)c.a=c.a<0.5?0.:1.;if(ground>0){vec3 relief=vec3(${GROUND_RELIEF.join(',')});if(unlit==1)relief*=${GROUND_SHADOW}+${1-GROUND_SHADOW}*max(dot(normalize(vn),sun),0.);c=vec4(mix(relief,c.rgb,c.a),1.);}float a=clamp(alpha*c.a,0.,1.);if(dots.z>0.)a*=dotted(vuv.y);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(unlit!=1&&lit==1){vec3 m=normalize(vn);if(m.z<0.)m=-m;rgb=shaded(c.rgb,m,up);}${GLOW_GLSL}if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;if(stipple.x>0.)rgb*=mix(1.,.55,stippled(normalize(vn)));if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`);
 function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=ownWebGL(()=>{const made=gl.createProgram()!;gl.attachShader(made,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(made,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(made);gl.useProgram(made);return made;});
 const transparency=ownWebGL(()=>SceneTransparency.create(gl)),transparencyPass=ownWebGL(()=>gl.getUniformLocation(prog,'transparencyPass'));
@@ -249,12 +246,19 @@ const A=ownWebGL(()=>({p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(p
 const OUTLINES=ownWebGL(()=>SceneShading.outlines(gl)),backdrop=ownWebGL(()=>SceneShading.backdrop(gl));if(ownGL)gl.useProgram(prog);
 const U=ownWebGL(()=>({mvp:gl.getUniformLocation(prog,'mvp'),mv:gl.getUniformLocation(prog,'mv'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),lit:gl.getUniformLocation(prog,'lit'),up:gl.getUniformLocation(prog,'up'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol'),stripes:gl.getUniformLocation(prog,'stripes'),box:gl.getUniformLocation(prog,'box'),pad:gl.getUniformLocation(prog,'pad'),ground:gl.getUniformLocation(prog,'ground'),sun:gl.getUniformLocation(prog,'sun'),dots:gl.getUniformLocation(prog,'dots'),glow:gl.getUniformLocation(prog,'glow'),inflate:gl.getUniformLocation(prog,'inflate'),marker:gl.getUniformLocation(prog,'marker'),stipple:gl.getUniformLocation(prog,'stipple'),east:gl.getUniformLocation(prog,'east'),north:gl.getUniformLocation(prog,'north')}));
 const DRILL=ownWebGL(()=>SceneDrillLogs.drillLocations(gl,prog));
-// The surfaces the ground draws from their values, with their contours (scene_value_drape.ts).
-// Under three.js there are none, and the page offers no contours' switch.
-const valueDrape=ownGL?SceneValueDrape.create(gl,prog,{draw:()=>draw(),refresh:()=>updateLegend(),listOf:i=>drapeList(i),shown:()=>groundOpacity>0?surfaceIndex:-1}):null;
+// The surfaces the ground draws from their values, with their contours (scene_value_drape.ts):
+// what the page knows of them under either engine, and their textures on its own WebGL.
+const valueDrape=SceneValueDrape.create({draw:()=>draw(),refresh:()=>updateLegend(),listOf:i=>drapeList(i),shown:()=>groundOpacity>0?surfaceIndex:-1,supported:ownGL?SceneValueDrape.capable(gl):true});
+const valueDrapeGL=ownGL?SceneValueDrape.webgl(gl,prog,valueDrape):null;
 const CUT=ownWebGL(()=>({cells:gl.getUniformLocation(prog,'cutCells'),list:gl.getUniformLocation(prog,'cutList'),segs:gl.getUniformLocation(prog,'cutSegs'),grid:gl.getUniformLocation(prog,'cutGrid'),size:gl.getUniformLocation(prog,'cutSize'),rows:gl.getUniformLocation(prog,'cutRows')}));
 function localPositions(arr: ArrayLike<number>){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
 function positionBuffer(arr: ArrayLike<number>){return ownGL?buf(localPositions(arr)):null;}
+// Lines of the view's frame (the ground grid, the RL post, the floor, the droppers, the MVI
+// arrows), in pairs of points: their buffer on the page's own WebGL, their points under three.js.
+function lineSet(arr: number[]){return {vb:positionBuffer(arr),count:arr.length/3,points:ownGL?null:arr};}
+// The frame lines' colours and opacities, as either engine draws them.
+const FRAME_LINES: Record<'grid' | 'floor' | 'arrows' | 'droppers', {colour: Colour; alpha: number}>={grid:{colour:[0.55,0.72,0.88],alpha:0.5},floor:{colour:[0.90,0.72,0.55],alpha:0.35},
+ arrows:{colour:[0.10,0.95,1.0],alpha:0.95},droppers:{colour:[1.0,0.88,0.54],alpha:0.95}};
 // A mesh's world positions: 16-bit steps within its bounding box (quantized_uint16, each axis's
 // step at most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64
 // origin (local_float32), or absolute float32 (views written before either).
@@ -266,8 +270,8 @@ function normals(v: ArrayLike<number>,f: ArrayLike<number>){const n=new Float32A
 const meshes: BodyMesh[]=[];
 // Geological model unit surfaces (GemPy): solid, toggled per unit.
 const geoMeshes: GeoMesh[]=[];const geoVisible: boolean[]=[];
-// Under three.js, which does not yet draw them, a surface keeps its name and colour unread, so
-// its row's zoom has no box to frame.
+// Under three.js, which reads a surface's geometry itself as it first draws it, a surface keeps
+// its name and colour, and its box is read the first time its row's zoom asks for it (layerPoints).
 (S.geology||[]).forEach((gd,i)=>{if(!ownGL){geoMeshes.push({name:gd.name,colour:gd.colour,bounds:null,vb:null,count:0});geoVisible[i]=gd.visible_default!==false;return;}const v=surfaceVertices(gd);const f=meshFaces(gd);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  if(!ok){gl.getExtension('OES_element_index_uint');}
  geoMeshes.push({name:gd.name,colour:gd.colour,bounds:SceneInspection.vertexBounds(v),vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
@@ -489,7 +493,8 @@ const GROUND=GRID&&ownGL?(()=>{const nodes=groundNodes(GRID);return {...GRID,vb:
 // the terrain's relief beyond them (the fragment shader's ``ground``), so all images share one
 // set of triangles, which reach the graphics card the first time an image is shown
 // (drapeBuffers). An image whose extent the terrain does not reach is not drawn. Without terrain
-// an image lies flat at the median ground elevation.
+// an image lies flat at the median ground elevation, drawn as over the terrain but with no relief
+// beneath it, so what it leaves clear is left clear (the shader's ``ground`` below zero).
 const drapeShapes: Record<string, DrapeShape>={};
 let groundIndices: WebGLBuffer | null=null;
 const GROUND_TRIANGLES=GRID?6*GRID.supported.reduce((sum,ok)=>sum+ok,0):0;
@@ -578,7 +583,7 @@ const listSuffix=(list: string)=>list?`-${list}`:'';
 function surfaceTextureStatus(){const list=surfaceIndex>=0?drapeList(surfaceIndex):null;
  for(const each of DRAPE_LISTS){const panel=document.getElementById('surface-status'+listSuffix(each));if(!panel)continue;const own=each===list?surfaceStatusText():'';if(panel.textContent!==own)panel.textContent=own;}}
 function surfaceStatusText(){const status=surfaces[surfaceIndex]?.status;return status==='unsupported'?say('No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.'):status==='loading'?say('Loading draped image…'):status==='error'?say('The selected draped image could not be displayed. Select it again to retry.'):'';}
-function releaseSurfaceTexture(index: number){const surface=surfaces[index];if(!surface)return;valueDrape?.release(index);surface.loadToken=null;if(surface.image){surface.image.onload=surface.image.onerror=null;surface.image.removeAttribute('src');surface.image=null;}if(surface.tex&&!contextLost)gl.deleteTexture(surface.tex);surface.tex=null;surface.status=surface.count?'idle':'unsupported';}
+function releaseSurfaceTexture(index: number){const surface=surfaces[index];if(!surface)return;valueDrapeGL?.release(index);surface.loadToken=null;if(surface.image){surface.image.onload=surface.image.onerror=null;surface.image.removeAttribute('src');surface.image=null;}if(surface.tex&&!contextLost)gl.deleteTexture(surface.tex);surface.tex=null;surface.status=surface.count?'idle':'unsupported';}
 function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!surface||!surface.count||surface.tex||surface.image||surface.status==='loading'||surface.status==='error'||contextLost)return;
  const generation=textureGeneration,token={};surface.loadToken=token;surface.status='loading';surfaceTextureStatus();
  const selected=()=>!contextLost&&!gl.isContextLost()&&generation===textureGeneration&&surface.loadToken===token&&surfaceIndex===index&&groundOpacity>0;
@@ -596,8 +601,8 @@ function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!s
  }
  // A surface drawn from its values has no image: the page colours its values (valueDrape).
  const record=S.surfaces![index];
- if(valueDrape!.drawn(record)){valueDrape!.load(record).then(cells=>{if(!selected())return;
-  try{drapeBuffers(surface.shape);const made=valueDrape!.upload(index,record,cells);surface.tex=made.tex;surface.pad=made.pad;surface.status='ready';}catch{surface.status='error';}
+ if(valueDrape.drawn(record)){valueDrape.load(record).then(cells=>{if(!selected())return;
+  try{drapeBuffers(surface.shape);const made=valueDrapeGL!.upload(index,record,cells);surface.tex=made.tex;surface.pad=made.pad;surface.status='ready';}catch{surface.status='error';}
   surfaceTextureStatus();updateLegend();draw();}).catch(()=>{if(!selected())return;surface.loadToken=null;surface.status='error';surfaceTextureStatus();});return;}
  const source=record.image;
  if(source&&typeof source==='object')SceneAssets.load<string>(source).then(loadImage).catch(()=>{if(!selected())return;surface.loadToken=null;surface.status='error';surfaceTextureStatus();});
@@ -636,7 +641,7 @@ const MARKER_PX=8;
 function markerOffsets(v: ArrayLike<number>){const n=new Float32Array(v.length);for(let i=0;i+12<=v.length;i+=12)for(let k=0;k<3;k++){const c=(v[i+k]+v[i+3+k]+v[i+6+k]+v[i+9+k])/4;for(let j=0;j<12;j+=3)n[i+j+k]=v[i+j+k]-c;}return n;}
 const textured=(S.textured||[]).map((td,i)=>{const group=td.group||td.name,area=layerArea(td);
  const m: TexturedMesh={name:td.name,group,area,toggle:area?`${area} / ${group}`:group,vb:null,nb:null,uvb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,tex:null,image:null,status:'idle',index:i,alpha:td.alpha==null?1:td.alpha,geometry:'idle',pad:[0,0],marker:td.marker_radius_m&&td.marker_radius_m>0?td.marker_radius_m:0};
- // Under three.js, which does not yet draw them, their geometry is not read.
+ // Under three.js, which reads their geometry itself, the page reads none.
  if(!td.geometry&&ownGL)installTextured(m,td as SceneTextured & SceneMeshRecord & {uv: string});
  (texturedGroups[m.group]=texturedGroups[m.group]||[]).push(i);(texturedToggles[m.toggle]=texturedToggles[m.toggle]||[]).push(i);return m;});
 const isTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench;
@@ -809,7 +814,7 @@ function rimRibbon(pts: number[][],half: number){const d=groundSplit(pts),v: num
   const cx=-uy/L,cy=ux/L,az=drawnZ(a[0],a[1]),bz=drawnZ(b[0],b[1]);
   for(const [p,z,side,end] of [[a,az,-1,-1],[a,az,1,-1],[b,bz,1,1],[a,az,-1,-1],[b,bz,1,1],[b,bz,-1,1]] as [number[],number,number,number][]){
    v.push(p[0]+cx*half*side,p[1]+cy*half*side,z);n.push(cx,cy,0);uv.push(side,end);}}
- return v.length?{vb:positionBuffer(v),nb:buf(new Float32Array(n)),uvb:buf(new Float32Array(uv)),count:v.length/3,tri:true,drill:3,radius:half,minimum_px:RIM_PX}:null;}
+ return v.length?{positions:v,normals:n,uvs:uv,radius:half,minimum_px:RIM_PX}:null;}
 // A trench shown is left out of the ground (TRENCH_CUT_GLSL) and outlined around its opening by a
 // rim that keeps RIM_PX pixels' width far off, lifted RIM_LIFT_PX pixels' worth of metres, so a
 // trench a few metres across shows at licence scale while its channel shows open close up. Both
@@ -822,12 +827,12 @@ function groundDashes(line: number[][]){const out: number[][][]=[];if(line.lengt
  for(let s=0;s<L;s+=DASH_M+DASH_GAP_M){const e=Math.min(L,s+DASH_M),at=(d: number)=>[a[0]+(b[0]-a[0])*d/L,a[1]+(b[1]-a[1])*d/L];out.push([at(s),at(e)]);}return out;}
 const cutTextures=ownWebGL(()=>({cells:gl.createTexture(),list:gl.createTexture(),segs:gl.createTexture()}));
 let cutKey: string | null=null,cutGrid=[0,0,1,0],cutSize=[1,1,1,1],cutRows=1,rims: (DrawableMesh & {col: Colour})[]=[];
-function byteTexture(texture: WebGLTexture | null,width: number,height: number,data: Uint8Array){gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
+function byteTexture(texture: WebGLTexture | null,{width,height,data}: ByteImage){gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,0);
  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
  for(const name of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,name,gl.NEAREST);
  for(const name of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,name,gl.CLAMP_TO_EDGE);}
 // Each texture holds a texel before any trench is shown, so a ground draw never samples an empty one.
-if(ownGL){for(const texture of Object.values(cutTextures))byteTexture(texture,1,1,new Uint8Array(4));
+if(ownGL){for(const texture of Object.values(cutTextures))byteTexture(texture,{width:1,height:1,data:new Uint8Array(4)});
  gl.bindTexture(gl.TEXTURE_2D,null);}
 // A whole number in a texel's red, green and blue, as cutNumber reads it.
 function put24(data: Uint8Array,at: number,value: number){const v=Math.max(0,Math.min(16777215,Math.round(value)));data[at]=(v>>16)&255;data[at+1]=(v>>8)&255;data[at+2]=v&255;}
@@ -836,19 +841,19 @@ function footprintRing(line: number[][],half: number){const left: number[][]=[],
  for(let i=0;i<line.length;i++){const a=line[Math.max(0,i-1)],b=line[Math.min(line.length-1,i+1)];let ux=b[0]-a[0],uy=b[1]-a[1];const L=Math.hypot(ux,uy)||1;ux/=L;uy/=L;
   left.push([line[i][0]-uy*half,line[i][1]+ux*half]);right.push([line[i][0]+uy*half,line[i][1]-ux*half]);}
  return [...left,...right.reverse(),left[0]];}
-function trenchCut(){if(contextLost)return;
- const shown=textured.filter(m=>isTrench(m)&&texturedVisible[m.toggle]&&m.count>0),key=shown.map(m=>m.index).join(',');if(key===cutKey)return;cutKey=key;
- for(const rim of rims)for(const buffer of [rim.vb,rim.nb,rim.uvb])if(buffer)gl.deleteBuffer(buffer);rims=[];
- const legs: number[][]=[];
- for(const m of shown){const trench=S.textured![m.index].trench!,col=trench.outline_rgb||trench.footprint?.outline_rgb||drillStyle.trench_color;
+// The cut and the rims of the trenches ``shown`` (their indices among the textured layers), the
+// legs laid in textures of at most ``most`` texels a side; both engines draw from it.
+function trenchCutOf(shown: number[],most: number): TrenchCut{
+ const legs: number[][]=[],rims: TrenchCut['rims']=[];
+ for(const index of shown){const trench=S.textured![index].trench!,colour=trench.outline_rgb||trench.footprint?.outline_rgb||drillStyle.trench_color;
   for(const f of trench.openings??(trench.footprint?[trench.footprint]:[])){if(!(f.half_width_m>0)||f.line.length<2)continue;
    for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
    const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
-   if(ring)rims.push(Object.assign(ring,{lift_px:RIM_LIFT_PX,col}));}
+   if(ring)rims.push({...ring,lift_px:RIM_LIFT_PX,colour});}
   // The stretches of a proposed trench's line dug neither way, dashed on the ground.
-  for(const line of trench.undug||[])for(const dash of groundDashes(line)){const ribbon=rimRibbon(dash,UNDUG_HALF_M);if(ribbon)rims.push(Object.assign(ribbon,{lift_px:RIM_LIFT_PX,col}));}}
- legs.splice(MAX_TEXTURE);
- if(!legs.length){cutGrid=[0,0,1,0];return;}
+  for(const line of trench.undug||[])for(const dash of groundDashes(line)){const ribbon=rimRibbon(dash,UNDUG_HALF_M);if(ribbon)rims.push({...ribbon,lift_px:RIM_LIFT_PX,colour});}}
+ legs.splice(most);
+ if(!legs.length)return {textures:null,grid:[0,0,1,0],size:[1,1,1,1],rows:1,rims};
  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
  for(const [ax,ay,bx,by,h] of legs){x0=Math.min(x0,ax-h,bx-h);y0=Math.min(y0,ay-h,by-h);x1=Math.max(x1,ax+h,bx+h);y1=Math.max(y1,ay+h,by+h);}
  // Cells of at least 4 m, at most 256 along either side of the legs' box.
@@ -861,8 +866,15 @@ function trenchCut(){if(contextLost)return;
  const cells=new Uint8Array(nx*ny*4),list=new Uint8Array(width*height*4),segs=new Uint8Array(5*legs.length*4);let next=0;
  lists.forEach((own,c)=>{put24(cells,4*c,next);cells[4*c+3]=own.length;for(const k of own){put24(list,4*next,k);next++;}});
  legs.forEach(([ax,ay,bx,by,h],k)=>[ax-x0,ay-y0,bx-x0,by-y0,h].forEach((value,j)=>put24(segs,4*(5*k+j),value*100)));
- byteTexture(cutTextures.cells,nx,ny,cells);byteTexture(cutTextures.list,width,height,list);byteTexture(cutTextures.segs,5,legs.length,segs);
- gl.bindTexture(gl.TEXTURE_2D,null);cutGrid=[x0,y0,cell,1];cutSize=[nx,ny,width,height];cutRows=legs.length;}
+ return {textures:{cells:{width:nx,height:ny,data:cells},list:{width,height,data:list},segs:{width:5,height:legs.length,data:segs}},grid:[x0,y0,cell,1],size:[nx,ny,width,height],rows:legs.length,rims};}
+function trenchCut(){if(contextLost)return;
+ const shown=textured.filter(m=>isTrench(m)&&texturedVisible[m.toggle]&&m.count>0),key=shown.map(m=>m.index).join(',');if(key===cutKey)return;cutKey=key;
+ for(const rim of rims)for(const buffer of [rim.vb,rim.nb,rim.uvb])if(buffer)gl.deleteBuffer(buffer);
+ const cut=trenchCutOf(shown.map(m=>m.index),MAX_TEXTURE);
+ rims=cut.rims.map(r=>({vb:positionBuffer(r.positions),nb:buf(new Float32Array(r.normals)),uvb:buf(new Float32Array(r.uvs)),count:r.positions.length/3,tri:true,drill:3,radius:r.radius,minimum_px:r.minimum_px,lift_px:r.lift_px,col:r.colour}));
+ cutGrid=cut.grid;cutSize=cut.size;cutRows=cut.rows;if(!cut.textures)return;
+ byteTexture(cutTextures.cells,cut.textures.cells);byteTexture(cutTextures.list,cut.textures.list);byteTexture(cutTextures.segs,cut.textures.segs);
+ gl.bindTexture(gl.TEXTURE_2D,null);}
 // The cut's textures on units 1-3 and its numbers, for a ground draw; unit 0 stays the active one.
 function applyCut(){gl.uniform4f(CUT.grid,cutGrid[0],cutGrid[1],cutGrid[2],cutGrid[3]);gl.uniform4f(CUT.size,cutSize[0],cutSize[1],cutSize[2],cutSize[3]);gl.uniform1f(CUT.rows,cutRows);
  [cutTextures.cells,cutTextures.list,cutTextures.segs].forEach((texture,i)=>{gl.activeTexture(gl.TEXTURE1+i);gl.bindTexture(gl.TEXTURE_2D,texture);});
@@ -903,7 +915,7 @@ function gridOn(drop: number){const arr: number[]=[];
  gridN.forEach(y=>seg(GEXT[0],y,GEXT[2],y));
  seg(GEXT[0],GEXT[1],GEXT[2],GEXT[1]);seg(GEXT[2],GEXT[1],GEXT[2],GEXT[3]);
  seg(GEXT[2],GEXT[3],GEXT[0],GEXT[3]);seg(GEXT[0],GEXT[3],GEXT[0],GEXT[1]);
- return {vb:positionBuffer(arr),count:arr.length/3};}
+ return lineSet(arr);}
 // The grid lines are lifted a little off the ground, which is drawn opaque where nothing lies
 // beneath it: the ground's triangles and the lines' interpolated heights part by a fraction of
 // a terrain cell's relief, and lines laid exactly on it would break up behind it.
@@ -914,7 +926,7 @@ const RL_TOP=TER?Math.max(TER.max,B.zmax):B.zmax,RL_STEP=niceStep(Math.max(1,RL_
 // stands. The RL post runs from it to the top of the ground.
 const FLOOR_RL=Math.floor(B.zmin/RL_STEP)*RL_STEP;
 for(let z=FLOOR_RL;z<=RL_TOP;z+=RL_STEP)rlTicks.push(z);
-const rlPost=(()=>{if(localHole||rlTicks.length<2)return null;const x=GEXT[0],y=GEXT[1],d=STEP*0.12,arr=[x,y,rlTicks[0],x,y,rlTicks[rlTicks.length-1]];rlTicks.forEach(z=>arr.push(x,y,z,x+d,y,z));return {vb:positionBuffer(arr),count:arr.length/3};})();
+const rlPost=(()=>{if(localHole||rlTicks.length<2)return null;const x=GEXT[0],y=GEXT[1],d=STEP*0.12,arr=[x,y,rlTicks[0],x,y,rlTicks[rlTicks.length-1]];rlTicks.forEach(z=>arr.push(x,y,z,x+d,y,z));return lineSet(arr);})();
 // Body contouring stops about this far below the ground, so a part whose base lies there was cut
 // by it, not by geology (``onFloor``).
 const FLOOR_M=(S.core_depth_m!=null&&isFinite(S.core_depth_m))?S.core_depth_m:0;
@@ -928,7 +940,7 @@ function floorNote(){return FLOOR_M>0?format("A level floor at RL {0} under ever
 // 2026). The ground grid's labels name the lines; the floor names its RL.
 function floorFrame(z: number){const arr: number[]=[];const corners=[[GEXT[0],GEXT[1]],[GEXT[2],GEXT[1]],[GEXT[2],GEXT[3]],[GEXT[0],GEXT[3]]];
  corners.forEach(([x,y],i)=>{const [nx,ny]=corners[(i+1)%4];arr.push(x,y,z,nx,ny,z);if(!(rlPost&&i===0))arr.push(x,y,z,x,y,GZ(x,y));});
- return {vb:positionBuffer(arr),count:arr.length/3};}
+ return lineSet(arr);}
 const floorGrid=localHole?null:floorFrame(FLOOR_RL);
 let showFloor=true;
 // One dropper per measured part: a vertical line from its shallowest point up to the ground.
@@ -946,7 +958,7 @@ ranked.slice(0,LABELLED).forEach(i=>{parts[i].major=true;});
 const dropVerts: number[]=[];
 parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_elevation_m,
                                  p.p.top_easting_m,p.p.top_northing_m,p.p.ground_elevation_m);});
-const droppers=dropVerts.length?{vb:positionBuffer(dropVerts),count:dropVerts.length/3}:null;
+const droppers=dropVerts.length?lineSet(dropVerts):null;
 const holes: SceneHole[]=(S.drillholes||[]).map((h,i)=>({h,z:h.z,d:h.depth_m,e1:h.e1,n1:h.n1,z1:h.z1,kind:h.kind||'historical',path:drillLogData.paths[String(i)]||null,path_basis:drillLogData.path_basis[String(i)]||null}));
 function drillMesh(geometry: MeshGeometry,colour: Colour): DrillMesh | null{
  let {positions:P,normals:N,indices:I}=geometry,UV=geometry.uvs||null;if(!I.length)return null;
@@ -956,18 +968,21 @@ function drillMesh(geometry: MeshGeometry,colour: Colour): DrillMesh | null{
 }
 // A tube is at least trace_minimum_px across however far off, a logged interval's sleeve two
 // pixels more, so it still shows around the trace.
-// Under three.js, which builds its own tubes, the page builds none: every builder gives null.
+// Under three.js, which builds its own tubes, tracks and markers, the page builds no geometry: each
+// builder gives what three.js draws (DrillMesh's paths, shape and point) and no buffer.
+const threeDrill=(colour: Colour,made: Partial<DrillMesh>): DrillMesh=>({vb:null,nb:null,ib:null,count:0,type:0,mode:0,tri:true,colour,...made});
 function holeMesh(list: HoleSegment[],colour: Colour,radius=drillStyle.radius_m,minimumPx=drillStyle.trace_minimum_px+(radius>drillStyle.radius_m?2:0)){
- if(!ownGL)return null;
- const mesh=drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o=>o.path).map(o=>o.path!),radius,drillStyle.tube_sides),colour);
+ const paths=list.filter(o=>o.path&&o.path.length>1).map(o=>o.path!);
+ if(!ownGL)return paths.length?threeDrill(colour,{drill:1,radius,minimum_px:minimumPx,paths}):null;
+ const mesh=drillMesh(SceneDrillLogs.tubeGeometry(paths,radius,drillStyle.tube_sides),colour);
  if(mesh){mesh.drill=1;mesh.radius=radius;mesh.minimum_px=minimumPx;}
  return mesh;
 }
 function ribbonMesh(geometry: MeshGeometry,colour: Colour,hatch: boolean){
- if(!ownGL)return null;const mesh=drillMesh(geometry,colour);if(mesh){mesh.drill=2;mesh.hatch=hatch;}return mesh;
+ if(!ownGL)return geometry.indices.length?threeDrill(colour,{drill:2,hatch,shape:geometry}):null;const mesh=drillMesh(geometry,colour);if(mesh){mesh.drill=2;mesh.hatch=hatch;}return mesh;
 }
 function pointMesh(point: Vec3,colour: Colour){
- if(!ownGL)return null;return drillMesh(SceneDrillLogs.pointGeometry(point,drillStyle.point_radius_m,drillStyle.sphere_theta_resolution,drillStyle.sphere_phi_resolution),colour);
+ if(!ownGL)return threeDrill(colour,{point});return drillMesh(SceneDrillLogs.pointGeometry(point,drillStyle.point_radius_m,drillStyle.sphere_theta_resolution,drillStyle.sphere_phi_resolution),colour);
 }
 // The drill holes switch (showHoles) shows every hole; each area's recorded holes have a switch
 // of their own (holeAreaOn), and so do its proposed holes (proposedAreaOn). The tubes and logs
@@ -1020,7 +1035,7 @@ const arrowVerts: number[]=[];parts.forEach(p=>{const q=p.p;p.arrowOk=q.mean_inc
  const dx=Math.cos(inc)*Math.sin(dec)*L,dy=Math.cos(inc)*Math.cos(dec)*L,dz=-Math.sin(inc)*L;const cx=q.centroid_easting_m,cy=q.centroid_northing_m,cz=q.centroid_elevation_m!;
  const tx=cx+dx,ty=cy+dy,tz=cz+dz;const hx=cx+dx*0.8,hy=cy+dy*0.8,hz=cz+dz*0.8;const s=L*0.08;
  arrowVerts.push(cx,cy,cz,tx,ty,tz, tx,ty,tz,hx+s,hy,hz, tx,ty,tz,hx-s,hy,hz);});
-const arrows=arrowVerts.length?{vb:positionBuffer(arrowVerts),count:arrowVerts.length/3}:null;let showArrows=false;
+const arrows=arrowVerts.length?lineSet(arrowVerts):null;let showArrows=false;
 let selected=-1;let currentMvp: Float32Array | null=null,viewW=1,viewH=1;
 function mulVec(m: ArrayLike<number>,v: number[]){const o=[0,0,0,0];for(let i=0;i<4;i++){let s=0;for(let j=0;j<4;j++)s+=m[j*4+i]*v[j];o[i]=s;}return o;}
 function project(e: number,n: number,z: number): ScreenPoint | null{if(!currentMvp)return null;const c=mulVec(currentMvp,[e-O[0],n-O[1],(z-O[2])*vexag,1]);
@@ -1084,7 +1099,7 @@ function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThr
  // itself is drawn; each pass writes its own bit alone.
  const stencil=transparency.supported;
  const mark=()=>{if(!stencil)return;gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.ALWAYS,MARKED,0xff);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);gl.stencilMask(MARKED);};
- function drawGround(alpha: number){if(!ground)return;applyCut();valueDrape!.bind(ground.tex?surfaceIndex:-1);const {shape,tex,pad,edge}=ground,ex=shape.extent;gl.uniform1i(U.useTex,tex?1:0);gl.uniform4f(U.col,0,0,0,0);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.uniform1i(U.ground,shape.cells?(edge?2:1):0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,alpha);
+ function drawGround(alpha: number){if(!ground)return;applyCut();valueDrapeGL!.bind(ground.tex?surfaceIndex:-1);const {shape,tex,pad,edge}=ground,ex=shape.extent;gl.uniform1i(U.useTex,tex?1:0);gl.uniform4f(U.col,0,0,0,0);gl.uniform1i(U.unlit,shadeDrapes?0:1);gl.uniform1i(U.ground,(shape.cells?1:-1)*(edge?2:1));gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,alpha);
   gl.uniform4f(U.box,ex[0]-O[0],ex[1]-O[1],ex[2]-O[0],ex[3]-O[1]);gl.uniform2f(U.pad,pad[0],pad[1]);
   gl.bindBuffer(gl.ARRAY_BUFFER,shape.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,shape.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shape.ib);gl.drawElements(gl.TRIANGLES,shape.count,shape.type,0);gl.uniform4f(U.box,0,0,0,0);gl.uniform2f(U.pad,0,0);gl.uniform1i(U.unlit,0);gl.uniform1i(U.ground,0);}
@@ -1202,14 +1217,15 @@ function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThr
   gl.uniform1i(U.unlit,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);SceneDrillLogs.applyView(gl,DRILL,drillView);}
  // A dotted outline is widened on the screen and drawn in dots (dottedRibbon), unlit, so its dots
  // are its legend's colour from every side.
- {gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{if(!overlayVisible[l.ov]||valueDrape!.covers(S.overlays?.[l.ov],ground?surfaceIndex:-1))return;gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
+ {gl.uniform1f(U.alpha,0.95);overlayBufs.forEach(l=>{if(!overlayVisible[l.ov]||valueDrape.covers(S.overlays?.[l.ov],ground?surfaceIndex:-1))return;gl.uniform4f(U.col,l.col[0],l.col[1],l.col[2],1);gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   if(l.drill){SceneDrillLogs.applyMesh(gl,DRILL,l,drillStyle);gl.bindBuffer(gl.ARRAY_BUFFER,l.nb!);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,l.uvb!);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.uniform3f(U.dots,DOT_PX,DOT_SPACING_PX,drillView!.pxm);gl.uniform1i(U.unlit,1);}
   gl.drawArrays(l.tri?gl.TRIANGLES:gl.LINE_STRIP,0,l.count);
   if(l.drill){gl.uniform3f(U.dots,0,0,0);gl.uniform1i(U.unlit,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);SceneDrillLogs.applyView(gl,DRILL,drillView);}});}
- if(showGround){gl.uniform4f(U.col,0.55,0.72,0.88,1);gl.uniform1f(U.alpha,0.5);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);if(rlPost){gl.bindBuffer(gl.ARRAY_BUFFER,rlPost.vb);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,rlPost.count);}}
- if(floorGrid&&showFloor){gl.uniform4f(U.col,0.90,0.72,0.55,1);gl.uniform1f(U.alpha,0.35);gl.bindBuffer(gl.ARRAY_BUFFER,floorGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,floorGrid.count);}
- if(arrows&&showArrows){gl.uniform4f(U.col,0.10,0.95,1.0,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,arrows.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,arrows.count);}
- if(droppers&&showDepths){gl.uniform4f(U.col,1.0,0.88,0.54,1);gl.uniform1f(U.alpha,0.95);gl.bindBuffer(gl.ARRAY_BUFFER,droppers.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
+ const frameLine=(lines: {colour: Colour; alpha: number})=>{gl.uniform4f(U.col,...lines.colour,1);gl.uniform1f(U.alpha,lines.alpha);};
+ if(showGround){frameLine(FRAME_LINES.grid);gl.bindBuffer(gl.ARRAY_BUFFER,groundGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,groundGrid.count);if(rlPost){gl.bindBuffer(gl.ARRAY_BUFFER,rlPost.vb);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,rlPost.count);}}
+ if(floorGrid&&showFloor){frameLine(FRAME_LINES.floor);gl.bindBuffer(gl.ARRAY_BUFFER,floorGrid.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,floorGrid.count);}
+ if(arrows&&showArrows){frameLine(FRAME_LINES.arrows);gl.bindBuffer(gl.ARRAY_BUFFER,arrows.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,arrows.count);}
+ if(droppers&&showDepths){frameLine(FRAME_LINES.droppers);gl.bindBuffer(gl.ARRAY_BUFFER,droppers.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  // Below full opacity the ground over the pixels nothing marked is laid at the ground opacity
  // over everything drawn so far, a little behind its own depth so the lines laid on it stay in
@@ -1228,30 +1244,52 @@ function draw(){syncCertainty();syncIsolation();if(engineName==='three'){drawThr
  updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,cssW/cssH));
  transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();linkChanged?.();}
 // The view drawn by three.js (SceneThree), made the first time it is drawn, when every layer the
-// page reads is in place. It draws what the page shows of the ground and its image at its
-// opacity, the shells and the deposit bodies at theirs (isolation's ghosts among them) with their
-// feature outlines, the drill holes, the outlines and the licence boundary; the page's other
-// layers and tools are the first stage's open work (BACKLOG.md).
+// page reads is in place. It draws what the page shows: the ground and its image at its opacity
+// (an image drawn from its values with its contours, flat where there is no terrain), the shells,
+// deposit bodies and geological surfaces at theirs (isolation's ghosts among them) with their
+// feature outlines, the sections, sample markers and trenches with the ground cut open over them,
+// the drill holes with their logs, core pXRF tracks and stretches inside the deposit bodies, the
+// outlines, the licence boundary, the frame's lines, the slice and the measured line.
 let three: ReturnType<typeof SceneThree.create> | null=null;
 function threeEngine(){return three??=SceneThree.create({canvas,context:threeContext!,scene:S,holes,drillStyle,vertices:surfaceVertices,faces:meshFaces,
  drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
- ground:GRID&&{nx:GRID.nx,ny:GRID.ny,supported:GRID.supported,nodes:()=>groundNodes(GRID)},relief:{colour:GROUND_RELIEF,shadow:GROUND_SHADOW,sun:GROUND_SUN},groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
+ ground:GRID&&{nx:GRID.nx,ny:GRID.ny,supported:GRID.supported,nodes:()=>groundNodes(GRID)},flat:SZ,valueDrape,
+ lines:{grid:{points:[...groundGrid.points!,...rlPost?.points??[]],...FRAME_LINES.grid},floor:floorGrid&&{points:floorGrid.points!,...FRAME_LINES.floor},
+  arrows:arrows&&{points:arrows.points!,...FRAME_LINES.arrows},droppers:droppers&&{points:droppers.points!,...FRAME_LINES.droppers}},relief:{colour:GROUND_RELIEF,shadow:GROUND_SHADOW,sun:GROUND_SUN},groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
  stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},dotted:{glsl:DOTTED_GLSL,px:DOT_PX,spacing:DOT_SPACING_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA,glsl:haloFadeGlsl(true)},
  rank:{body:i=>GROUND_RANK-BODY_RANK[i],beyond:i=>2*GROUND_RANK-BODY_RANK[i]},
- installed:(i,bounds,source)=>{Object.assign(meshes[i],{bounds,geometry:'ready',outlineSource:source});},changed:()=>draw()});}
+ installed:(i,bounds,source)=>{Object.assign(meshes[i],{bounds,geometry:'ready',outlineSource:source});},changed:()=>draw(),
+ textured:{uvs:record=>b64f(record.uv!),markerOffsets,markerGlsl:MARKER_GLSL,markerPx:MARKER_PX,stretched:()=>sectionStretch},
+ trenches:{glsl:TRENCH_CUT_GLSL,rimPx:RIM_PX,cut:trenchCutOf},
+ logs:()=>({meshes:[...drillLogs.meshes,...drillLogs.trackMeshes],picks:drillLogs.picks}),crossings:crossings.map(x=>x.mesh)});}
 // The key of the feature whose details are open, which three.js outlines.
 function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
-function drawThree(){if(applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
+function drawThree(){if(contextLost||applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
  const engine=threeEngine(),{view,proj,near,far,drill}=viewFrame();
  S.bodies.forEach((_,i)=>{const ghost=ghostBody(i);engine.show(`body:${i}`,!!visible[i]);engine.show(`beyond:${i}`,!!visible[i]&&showBeyond);
   engine.opacity(`body:${i}`,ghost?GHOST_ALPHA:bodyOpacity(i));engine.show(`edges:${i}`,!!visible[i]&&showOutlines&&!ghost);
   if(isDeposit(i))engine.colour(`body:${i}`,meshes[i].colour);});
- holes.forEach((_,i)=>engine.show(`hole:${i}`,showHoles&&holeAreaShown(i)));
- (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
- engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0);engine.opacity('ground',groundOpacity);engine.show(`ground:${surfaceIndex}`,true);
+ geoMeshes.forEach((_,i)=>{engine.show(`geology:${i}`,!!geoVisible[i]);engine.opacity(`geology:${i}`,ghostGeology(i)?GHOST_ALPHA:1);});
+ holes.forEach((_,i)=>engine.show(`hole:${i}`,showHoles&&holeAreaShown(i)));engine.show('logs',showHoles);
+ crossings.forEach((x,k)=>engine.show(`crossing:${k}`,crossingShown(x)));
+ textured.forEach(m=>engine.show(`textured:${m.index}`,!!texturedVisible[m.toggle]));
+ // An outline layer the ground image's contours draw is left undrawn while that image is shown.
+ (S.overlays||[]).forEach((ov,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]&&!valueDrape.covers(ov,groundOpacity>0?surfaceIndex:-1)));
+ // The ground is drawn where the page's own WebGL draws it: under an image the terrain reaches
+ // (or lying flat without terrain), else the relief alone where the view has ground images.
+ const groundDrawn=groundOpacity>0&&(surfaceIndex>=0?surfaces[surfaceIndex].count>0:!!RELIEF?.count);
+ engine.show('boundary',showBoundary);engine.show('ground',groundDrawn);engine.opacity('ground',groundOpacity);engine.show(`ground:${surfaceIndex}`,true);engine.show('shade',shadeDrapes);
+ engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('arrows',showArrows);parts.forEach((p,i)=>engine.show(`dropper:${i}`,!!(showDepths&&shown(p,i))));
+ engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);
  engine.outline(openFeature());
  engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,distance:camera.distance,width:canvas.clientWidth,height:canvas.clientHeight});
  engine.redraw();
+ // The tree's loading marks and the status line under it follow the engine's loads.
+ meshes.forEach((m,i)=>{m.geometry=engine.state(`body:${i}`);});textured.forEach(m=>{m.geometry=engine.state(`textured:${m.index}`);});layerLoadStatus();
+ // The ground images' states, which the status under their list says; an image drawn from its
+ // values once ready brings its contours' words and switch to the legend.
+ surfaces.forEach((s,i)=>{if(!s.count)return;const status=engine.state(`ground:${i}`);if(status===s.status)return;s.status=status;if(i===surfaceIndex){surfaceTextureStatus();if(status==='ready')updateLegend();}});
+ document.getElementById('transparency-status')!.textContent=engine.transparency?'':say('Opaque surfaces: this device does not support blended transparency.');
  updateStatus();updateCompass();if(minimap&&!minimapHost.hidden)minimap.draw(minimapLines(),minimapCamera(view,canvas.clientWidth/canvas.clientHeight));
  drawLabels();linkChanged?.();}
 // Whether the layer a key names is drawn as a ghost while another is isolated: a ghost is never
@@ -1495,10 +1533,10 @@ function drapeOptions(list: string){let out='',current: string | null=null,opene
 // A list's choice and the ground opacity, outside the list's area groups. One ground image shows
 // at a time, so every list shows it where it holds it and None where another list does.
 function groundImages(list: string){if(!(S.surfaces||[]).some((_,i)=>drapeList(i)===list))return '';const suffix=listSuffix(list);
- return `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape${suffix}" data-drape="${list}">${drapeOptions(list)}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status${suffix}" class="grpnote" role="status"></div>${valueDrape?.controls(list)??''}`
+ return `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape${suffix}" data-drape="${list}">${drapeOptions(list)}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status${suffix}" class="grpnote" role="status"></div>${valueDrape.controls(list)}`
   +`<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp${suffix}" data-alpha type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;}
 function syncDrapeLists(){const list=surfaceIndex>=0?drapeList(surfaceIndex):null;
- hud.querySelectorAll<HTMLSelectElement>('select[data-drape]').forEach(select=>{select.value=select.dataset.drape===list?String(surfaceIndex):'-1';});valueDrape?.sync();}
+ hud.querySelectorAll<HTMLSelectElement>('select[data-drape]').forEach(select=>{select.value=select.dataset.drape===list?String(surfaceIndex):'-1';});valueDrape.sync();}
 // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
 function inArea(record: Parameters<typeof layerArea>[0],area: string | null){return area===null||layerArea(record)===area;}
 function overlayRows(category: string,area: string | null=null){return (S.overlays||[]).map((ov,oi): [SceneOverlay, number]=>[ov,oi]).filter(([ov])=>categoryOf(ov,'overlay')===category&&inArea(ov,area)).map(([ov,oi])=>`<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi]?'checked':''}> ${escapeHTML(say(ov.name||ov.title))}</label>${rowActions(`ov:${oi}`)}</div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join('');}
@@ -1747,7 +1785,7 @@ function wireHud(){
   if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;syncDrapeLists();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(input=>input.addEventListener('input',()=>{groundOpacity=parseFloat(input.value);
   hud.querySelectorAll<HTMLInputElement>('input[data-alpha]').forEach(other=>{if(other!==input){other.value=input.value;fillRange(other);}});draw();}));
- syncDrapeLists();valueDrape?.wire(hud);
+ syncDrapeLists();valueDrape.wire(hud);
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
  hud.querySelectorAll<HTMLButtonElement>('button[data-row-action]').forEach(button=>button.addEventListener('click',()=>rowAction(button)));
@@ -1777,7 +1815,7 @@ function rowActions(key: string){const [kind,first]=key.split(':'),i=+first,body
 // Where a layer of the tree lies: a shell's or a surface's box, the extents of a group of
 // sections or trenches, or the rings of an outline layer.
 function layerPoints(key: string): number[][] | null{const [kind,...rest]=key.split(':'),index=+rest[0];
- if(kind==='geology'){const b=geoMeshes[index]?.bounds;return b?[[b[0],b[1],b[2]],[b[3],b[4],b[5]]]:null;}
+ if(kind==='geology'){const m=geoMeshes[index];if(!m)return null;const b=m.bounds??=SceneInspection.vertexBounds(surfaceVertices(S.geology![index]));return b?[[b[0],b[1],b[2]],[b[3],b[4],b[5]]]:null;}
  if(kind==='tx'){const points=(texturedToggles[rest.join(':')]||[]).flatMap(k=>featurePoints(`${isTrench(textured[k])?'trench':'section'}:${textured[k].index}`)||[]);return points.length?points:null;}
  if(kind==='ov'){const rings=overlayRings[index]||(Array.isArray(S.overlays![index].rings)?S.overlays![index].rings as OverlayRing[]:[]);const points=rings.flatMap((_,r)=>featurePoints(`overlay:${index}:${r}`)||[]);return points.length?points:null;}
  return featurePoints(key);}
@@ -1837,7 +1875,7 @@ function updateSurfaceLegend(index=surfaceIndex){
  if(colours.length>1){const bar=document.createElement('div');bar.className='ramp';bar.style.background='linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} · ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` · ${say('centre 0')}`:''}`;values.className='range';panel.append(values);
  if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
- valueDrape?.legend(panel,index);
+ valueDrape.legend(panel,index);
  const surface=S.surfaces![index];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
 // What a proposed hole's colour and drawing mean, and the classes of the holes shown with their
@@ -2133,11 +2171,16 @@ function cursorReading(point: Vec3){const east=point[0]+O[0],north=point[1]+O[1]
  if(cursorLayer.startsWith('body:')){const bd=S.bodies[+cursorLayer.slice(5)];return shellName(bd)+(scopeWhere(bd)?` · ${scopeWhere(bd)}`:'');}
  if(cursorLayer.startsWith('beyond:')){const bd=S.bodies[+cursorLayer.slice(7)];return shellName(bd)+(scopeWhere(bd)?` · ${scopeWhere(bd)}`:'')+` · ${say('below the depth of investigation')}`;}
  if(cursorLayer.startsWith('geology:'))return geoMeshes[+cursorLayer.slice(8)].name;
- if(cursorLayer.startsWith('textured:')){const record=S.textured![+cursorLayer.slice(9)],trench=record.trench;
+ // three.js names a trench by its details' key, the page's own WebGL by its layer's.
+ const layer=cursorLayer.startsWith('trench:')?`textured:${cursorLayer.slice(7)}`:cursorLayer;
+ if(layer.startsWith('textured:')){const record=S.textured![+layer.slice(9)],trench=record.trench;
   if(trench)return `${trench.id} · ${say(trench.proposed?'Proposed trench':trench.historical?'Historical trench':'Dug trench')}`;
   return `${say(record.group||record.name)} · ${say('image')}`;}
  if(cursorLayer.startsWith('hole:'))return `${S.drillholes![+cursorLayer.slice(5)].id} · ${say('Drill hole')}`;
- if(cursorLayer==='drill')return say('Drill hole');
+ // three.js names a drill log, a core pXRF track or a point log by its details' key.
+ const log=/^(interval|point|track):/.test(cursorLayer)?drillLogs.picks.find(p=>p.key===cursorLayer):undefined;
+ if(log?.hole!=null)return `${S.drillholes![log.hole].id} · ${say('Drill hole')}`;
+ if(cursorLayer==='drill'||log)return say('Drill hole');
  return '';}
 // What the heights are measured from, where the terrain declares it.
 function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`${say('RL')} ${d}`:'';}
@@ -2472,8 +2515,10 @@ const linked=link.read();
 if(linked&&restoredState){if(linked.pose)placeCamera(linked.pose);}else if(linked)applyLink(linked);
 linkChanged=link.changed;
 started=true;
-if(ownGL)canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent=say('The graphics context was lost. The view will recover when the device is available.');});
-if(ownGL)canvas.addEventListener('webglcontextrestored',()=>{
+// A lost context stops the drawing under either engine; once restored, the page is opened again
+// with its controls, camera and panel as they were.
+canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent=say('The graphics context was lost. The view will recover when the device is available.');});
+canvas.addEventListener('webglcontextrestored',()=>{
  // Shaders, picking targets and mesh buffers are invalid too. A fresh document
  // rebuilds all GPU objects and event handlers from the unchanged shared payload.
  const controls=Array.from(hud.querySelectorAll<HTMLInputElement>('input,select')).map(control=>({selector:tickSelector(control),value:control.value,checked:control.checked})).filter(item=>item.selector);

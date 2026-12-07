@@ -160,9 +160,7 @@ def execute(
             "diagnostic model with a basis"
         )
 
-    composites = database.table("pXRF_Composites")
-    if len(composites) and database.reference:
-        composites = composites[composites.series.astype(str) == database.reference]
+    composites = database.reference_composites()
     features = database.table("Log_Features")
     tables = model_check.check_holes(samples, series, features, composites, spec)
     tables["collars"] = collars[

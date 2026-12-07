@@ -334,28 +334,137 @@ def test_drilled_intervals_are_judged_against_their_cuts_and_label_the_holes():
             "length_m": [300.0, 300.0],
         }
     )  # fmt: skip
-    readings = pd.DataFrame(
+    composites = pd.DataFrame(
         {
-            "hole_id": ["A", "A", "A", "B", "B", "B"],
-            "depth_m": [10.0, 20.0, 250.0, 10.0, 10.0, 20.0],
-            "element": ["Zn", "Zn", "Zn", "Zn", "Cu", "Cu"],
-            "value_ppm": [6_000.0, 100.0, 9_000.0, 50.0, np.nan, np.nan],
-            "censored": [False, False, False, False, True, True],
-            "detection_limit_ppm": [np.nan, np.nan, np.nan, np.nan, 50.0, 5_000.0],
+            "hole_id": ["A", "A", "A", "B", "B", "B", "B"],
+            "from_m": [8.0, 18.0, 248.0, 8.0, 8.0, 18.0, 28.0],
+            "to_m": [12.0, 22.0, 252.0, 12.0, 12.0, 22.0, 32.0],
+            "element": ["Zn", "Zn", "Zn", "Zn", "Cu", "Cu", "Cu"],
+            "value": [6_000.0, 100.0, 9_000.0, 50.0, 0.0, 0.0, 600.0],
+            "censored_bound": [0.0, 0.0, 0.0, 0.0, 50.0, 5_000.0, np.nan],
         }
     )  # fmt: skip
+    cuts = {"Zn": 5_000.0, "Cu": 1_000.0}
     intervals = check.drilled_intervals(
-        collars, readings, {"Zn": 5_000.0, "Cu": 1_000.0}, depth_from_m=0.0, depth_to_m=200.0
+        collars, composites, cuts, depth_from_m=0.0, depth_to_m=200.0
     )
-    # The reading at 250 m lies below the map's evidence and is not read.
+    # The composite at 248-252 m lies below the map's evidence and is not read.
     assert sorted(intervals.depth_m[intervals.hole_id == "A"]) == [10.0, 20.0]
     row = intervals.set_index(["hole_id", "depth_m"])
-    assert bool(row.loc[("A", 10.0), "mineralised"])
-    # Below a detection limit under the cut is barren; above it, unknown.
+    assert bool(row.loc[("A", 10.0), check.REACHES])
+    assert (row.loc[("A", 10.0), "from_m"], row.loc[("A", 10.0), "to_m"]) == (8.0, 12.0)
+    # Readings below a detection limit under the cut leave the composite below it; a limit
+    # above the cut, or one nobody recorded, leaves it open, as the back-test judges it.
     assert row.loc[("B", 10.0), "Cu"] == False  # noqa: E712
-    assert pd.isna(row.loc[("B", 20.0), "Cu"]) and pd.isna(row.loc[("B", 20.0), "mineralised"])
+    assert pd.isna(row.loc[("B", 20.0), "Cu"]) and pd.isna(row.loc[("B", 20.0), check.REACHES])
+    assert pd.isna(row.loc[("B", 30.0), "Cu"])
     labels = check.hole_labels(intervals, {"skarn": ("Zn", "Fe"), "gold": ("Au",)})
     assert labels == {"skarn": {"A": True, "B": False}}
+
+
+def _readings_down(hole: str, values: list[float], element: str = "Zn") -> pd.DataFrame:
+    """One reading of ``element`` a metre apart down ``hole`` from 0.5 m, each value given, as a
+    drilling database keeps its reference-scale series."""
+
+    depths = np.arange(len(values)) + 0.5
+    return pd.DataFrame(
+        {
+            "hole_id": hole, "depth_m": depths, "element": element, "value_ppm": values,
+            "censored": False, "detection_limit_ppm": np.nan, "instrument": "T", "mode": "test",
+            "sample_id": [f"{hole}-{depth:g}" for depth in depths], "source_file": "core.csv",
+            "converted": False, "conversion_factor": 1.0, "conversion_log_sd": 0.0,
+        }
+    )  # fmt: skip
+
+
+def test_a_hole_reaches_the_cut_on_the_composites_and_length_the_back_test_counts():
+    """The holes are read on the drilling database's reference-scale series, composited by the
+    code that composites the drill calculation's analyses, and a hole reaches the cut where its
+    composites reach it along at least the declared length without a break: the drill
+    back-test's ``hole_outcomes`` counts the same composites alike at every minimum, and one
+    rich reading no longer labels a hole once a length is declared."""
+
+    from mining_pipeline.core.drilling.backtest import hole_outcomes
+    from mining_pipeline.core.drilling.drillholes import intersections
+    from mining_pipeline.core.drilling.hole_evidence import database_evidence
+
+    collars = pd.DataFrame(
+        {
+            "hole_id": ["LONG", "SPOT", "LOW"], "easting": [0.0, 100.0, 200.0],
+            "northing": 0.0, "elevation_m": 500.0, "azimuth_deg": 0.0, "dip_deg": 90.0,
+            "length_m": 40.0, "position_sd_m": 5.0, "elevation_sd_m": 3.0,
+            "position_basis": "test",
+        }
+    )  # fmt: skip
+    high, low = 1_500.0, 10.0
+    series = pd.concat(
+        [
+            # Eight metres at the cut, from 2 to 10 m, then background.
+            _readings_down("LONG", [low, low, *[high] * 8, *[low] * 10]),
+            # One reading at the cut among background ones, rich enough to carry its composite.
+            _readings_down("SPOT", [low] * 5 + [high] + [low] * 14),
+            _readings_down("LOW", [low] * 20),
+        ]
+    )
+    composites = database_evidence(
+        collars, pd.DataFrame(columns=["hole_id", "from_m", "to_m", "text"]), series,
+        reference="T", spacing=dict.fromkeys(collars.hole_id, 1.0),
+        elements={"Zn": {"unit": "ppm", "factor": 1.0, "reliability": 0.7}}, source="core pXRF",
+        rules=(), composite_length_m=2.0, minimum_coverage=0.5,
+    ).composites  # fmt: skip
+    intervals = check.drilled_intervals(
+        collars, composites, {"Zn": 500.0}, depth_from_m=0.0, depth_to_m=200.0
+    )
+    rule = {"Zn": {"threshold": 500.0, "width_log10": 0.1}}
+    expected = {
+        0.0: {"LONG": True, "SPOT": True, "LOW": False},
+        8.0: {"LONG": True, "SPOT": False, "LOW": False},
+        10.0: {"LONG": False, "SPOT": False, "LOW": False},
+    }
+    for minimum, labels in expected.items():
+        found = check.hole_labels(intervals, {"skarn": ("Zn",)}, minimum_intersection_m=minimum)
+        assert found == {"skarn": labels}, minimum
+        outcomes = hole_outcomes(composites, rule, 0.5, minimum_intersection_m=minimum)
+        assert {str(hole): bool(m > 0) for hole, m in outcomes.mineralised_m.items()} == labels
+    # Per composite, only those inside an intersection of the length count: 2-10 m of LONG.
+    inside = check.reaching(intervals, ["Zn"], 8.0).fillna(False).to_numpy(bool)
+    assert set(intervals.hole_id[inside]) == {"LONG"}
+    assert sorted(intervals.from_m[inside]) == [2.0, 4.0, 6.0, 8.0]
+    assert check.rule_text(10.0, 2.0).endswith(
+        "along at least 10 m of 2 m composites without a break"
+    )
+    # Stretches meeting only to rounding are one run, and a run at the minimum counts.
+    assert intersections([(0.0, 1.0), (1.0 + 1e-12, 2.0)], 2.0) == [(0.0, 2.0)]
+    assert intersections([(0.0, 1.0), (1.5, 2.0)], 1.0) == [(0.0, 1.0)]
+
+
+def test_holes_reading_the_same_cells_are_one_place():
+    """Two holes drilled into the same ground read the same cells: they are one place, scored
+    once over the cells of both and reaching the cut where either does; a hole sharing a little
+    of another's cells stays its own place."""
+
+    grid = maps.MapGrid.over(box(0, 0, 1_000, 100), 100.0, EPSG)
+    intervals = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "B", "B", "C", "C", "C", "C", "C"],
+            "easting": [150.0, 250.0, 160.0, 240.0, 250.0, 350.0, 450.0, 550.0, 650.0],
+            "northing": 50.0,
+        }
+    )
+    assert check.drilled_places(intervals, grid) == [("A", "B"), ("C",)]
+    scores = _scored_line(np.arange(10, dtype=float))
+    intervals["from_m"] = np.arange(len(intervals), dtype=float)
+    intervals["to_m"] = intervals["from_m"] + 1.0
+    intervals["Zn"] = pd.array([False, False, True, False, False, False, False, False, False])
+    found = check.validate(scores, grid, intervals, {"model": ("Zn",)}, cuts=["Zn"], draws=19)
+    places = {row["place"]: row for row in found["places"]}
+    assert set(places) == {"A + B", "C"} and found["unit"] == "places"
+    assert places["A + B"]["holes"] == ["A", "B"] and places["A + B"]["reaches:model"] is True
+    assert places["C"]["reaches:model"] is False
+    # One score over the cells of both holes.
+    assert places["A + B"]["against_barren:model"] == pytest.approx(
+        np.mean([1.0, 2.0, 1.0, 2.0]) / math.log(10)
+    )
 
 
 def test_a_satellite_system_counts_only_where_drilled_intervals_measure_it():
@@ -390,36 +499,122 @@ def _scored_line(values: np.ndarray) -> maps.Scores:
     )  # fmt: skip
 
 
+def _line_holes(reaching: list[bool]) -> pd.DataFrame:
+    """One reading per hole, 250 m apart along the line's cells, reaching the Zn cut or not."""
+
+    count = len(reaching)
+    return pd.DataFrame(
+        {
+            "hole_id": [f"H{k}" for k in range(count)],
+            "easting": [50.0 + 250 * k for k in range(count)],
+            "northing": [50.0] * count,
+            "from_m": 0.0,
+            "to_m": 1.0,
+            "Zn": pd.array(reaching, dtype="boolean"),
+        }
+    )
+
+
 def test_each_map_is_tested_on_held_out_holes_against_two_chance_references():
     grid = maps.MapGrid.over(box(0, 0, 2_000, 100), 100.0, EPSG)
     values = np.where(np.arange(20) < 10, 2.0, -2.0)
     scores = _scored_line(values)
-    holes = [f"H{k}" for k in range(8)]
-    intervals = pd.DataFrame(
-        {
-            "hole_id": holes,
-            "easting": [50.0 + 250 * k for k in range(8)],
-            "northing": [50.0] * 8,
-        }
-    )
-    labels = {"model": {hole: k < 4 for k, hole in enumerate(holes)}}
+    intervals = _line_holes([k < 4 for k in range(8)])
     folds = []
 
     def satellite(keep):
         folds.append(keep.copy())
         return {}
 
-    found = check.validate(scores, grid, intervals, labels, satellite=satellite, draws=199)
+    found = check.validate(
+        scores, grid, intervals, {"model": ("Zn",)}, cuts=["Zn"], satellite=satellite,
+        draws=199,
+    )  # fmt: skip
     (row,) = [r for r in found["results"] if r["score"] == "against_others"]
-    assert row["auc"] == 1.0 and (row["mineralised_holes"], row["barren_holes"]) == (4, 4)
+    assert row["auc"] == 1.0 and (row["reaching"], row["not_reaching"]) == (4, 4)
     assert row["permutation_p_value"] < 0.05 and row["permutation_median"] < 0.8
     assert 0.0 <= row["shift_p_value"] <= 1.0
+    assert found["unit"] == "holes" and row["reaching_places"] == ["H0", "H1", "H2", "H3"]
     # Each fold refits the satellite without its own hole.
     assert len(folds) == 8 and all((~keep).sum() == 1 for keep in folds)
-    # Too few holes of one outcome give no AUC, with the reason.
-    one = {"model": {hole: k == 0 for k, hole in enumerate(holes[:2])}}
-    found = check.validate(scores, grid, intervals[:2], one, draws=19)
-    assert all(r["auc"] is None and "at least" in r["reason"] for r in found["results"])
+
+
+def test_each_outcome_needs_three_places_and_the_reason_names_the_few():
+    """Nergui Undur's first test gave an AUC over 16 holes reaching the cut and the one that did
+    not: the gate asks for three places of each outcome, and the reason counts both and names
+    the smaller."""
+
+    grid = maps.MapGrid.over(box(0, 0, 2_000, 100), 100.0, EPSG)
+    scores = _scored_line(np.where(np.arange(20) < 10, 2.0, -2.0))
+    lopsided = check.validate(
+        scores, grid, _line_holes([True] * 7 + [False]), {"model": ("Zn",)}, cuts=["Zn"],
+        draws=19,
+    )  # fmt: skip
+    assert all(row["auc"] is None for row in lopsided["results"])
+    assert lopsided["results"][0]["reason"] == (
+        "7 holes reach the cut and 1 does not (H7); the test needs at least 3 of each"
+    )
+    over = check.validate(
+        scores, grid, _line_holes([True] * 7 + [False]), {"model": ("Zn",)}, cuts=["Zn"],
+        minimum_intersection_m=10.0, draws=19,
+    )  # fmt: skip
+    assert over["results"][0]["reason"].startswith(
+        "0 holes reach the cut over at least 10 m and 8 do not;"
+    )
+    three = check.validate(
+        scores, grid, _line_holes([True] * 5 + [False] * 3), {"model": ("Zn",)}, cuts=["Zn"],
+        draws=19,
+    )  # fmt: skip
+    assert all(row["auc"] is not None for row in three["results"])
+    assert {row["verdict"] for row in three["results"]} <= {"above chance", "undecided"}
+
+
+def test_a_model_with_no_cut_commodity_says_which_it_lacks():
+    """The deposit maps of Nergui Undur ended four model pages with 'Not yet tested on drilled
+    holes: .': a model none of whose commodities has a declared cut now says so, naming them."""
+
+    grid = maps.MapGrid.over(box(0, 0, 2_000, 100), 100.0, EPSG)
+    scores = _scored_line(np.zeros(20))
+    found = check.validate(
+        scores, grid, _line_holes([True] * 4 + [False] * 4), {"model": ("Mo", "W")},
+        cuts=["Zn", "Cu"], draws=19,
+    )  # fmt: skip
+    assert [row["reason"] for row in found["results"]] == [
+        "none of its commodities (Mo, W) has a declared cut; cuts are declared for Zn, Cu"
+    ] * 2
+
+
+def test_the_test_sheet_names_each_model_in_its_own_sentence():
+    """Each model's sentence on the test sheet starts with its name, whether or not it was
+    tested, and the models no declared cut can test share one sentence naming their commodities
+    (Nergui Undur's has four, which a sentence each crowded the places off the page)."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import deposit_maps as product
+
+    tested = {
+        score: {"auc": 0.46, "permutation_p_value": 0.6, "shift_p_value": 0.59,
+                "verdict": "undecided", "reaching": 3, "not_reaching": 13, "elements": ["Zn"]}
+        for score in check.SCORES
+    }  # fmt: skip
+    sentence = product._reading("Polymetallic vein", tested, "places")
+    assert sentence.startswith("Polymetallic vein: AUC 0.46 against the other models (p 0.60")
+    assert "over 3 places that reach the cut and 13 that do not" in sentence
+    assert "cannot decide" in sentence
+    untested = {score: {"auc": None, "reason": "why"} for score in check.SCORES}
+    assert product._reading("Greisen", untested, "places") == "Greisen is not tested: why."
+    compiled = SimpleNamespace(
+        model=SimpleNamespace(hypotheses={"greisen": {"label": "Greisen Sn-W"},
+                                          "gold": {"label": "Intrusion-related gold"}}),
+        catalogue=SimpleNamespace(models={"greisen": SimpleNamespace(commodities=("Sn", "W")),
+                                          "gold": SimpleNamespace(commodities=("Au",))}),
+    )  # fmt: skip
+    context = {"compiled": compiled, "drilling": {"cuts": {"Cu": {}, "Pb": {}, "Zn": {}}}}
+    assert product._uncut(context, ["greisen", "gold"]) == (
+        "Not tested, since no cut is declared for any of their commodities: Greisen Sn-W, with "
+        "Sn, W; Intrusion-related gold, with Au. Cuts are declared for Cu, Pb, Zn."
+    )
 
 
 def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
@@ -465,17 +660,109 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
     assert (package / "tables" / "surface_reach.csv").is_file()
     cells = pd.read_parquet(out / "Deposit_Maps_Cells.parquet")
     assert "factor:soils:porphyry_cu_mo" in cells and "weight:soils" in cells
-    # The three holes stand on the grid: each model with commodities cut is tested or says why.
+    # The three holes stand on the grid: each model is tested or says why.
     results = {(row["model"], row["score"]): row for row in summary["validation"]["results"]}
-    assert results[("polymetallic_vein", "against_others")]["mineralised_holes"] == 1
+    vein = results[("polymetallic_vein", "against_others")]
+    assert (vein["reaching"], vein["reaching_places"]) == (1, ["SKARN"])
+    assert vein["auc"] is None and "the test needs at least 3 of each" in vein["reason"]
     porphyry = results[("porphyry_cu_mo", "against_others")]
-    assert porphyry["auc"] is None and porphyry["mineralised_holes"] == 0
+    assert porphyry["auc"] is None and porphyry["reaching"] == 0
+    assert all(row.get("reason") or row.get("auc") is not None for row in results.values())
+    drilling = summary["inputs"]["drilling"]
+    assert drilling["minimum_intersection_m"] == 0.0 and drilling["intervals_reaching_cut"] > 0
+    # The database declared 2 m composites, and the holes are read on them.
+    assert drilling["composite_m"] == 2.0 and drilling["reference_scale"] == "Vanta T"
+    places = pd.read_csv(package / "tables" / "validation_places.csv")
+    assert set(places.place) == {"SKARN", "GRANITE", "BLIND"}
+    assert set(places["reaches:polymetallic_vein"]) == {"reaches", "does not"}
+    # The holes are drawn at their collars with their straight traces in plan.
+    gpkg = package / f"{STEM}.gpkg"
+    collars = gpd.read_file(gpkg, layer="drilled_holes").set_index("hole_id")
+    assert collars.loc["SKARN"].geometry.x == 600_700.0
+    traces = gpd.read_file(gpkg, layer="drilled_hole_traces").set_index("hole_id")
+    # GRANITE dips 60 degrees east over 100 m: its trace ends 50 m east of its collar.
+    assert traces.loc["GRANITE"].geometry.length == pytest.approx(50.0)
     satellite = summary["inputs"]["satellite"]
     assert set(satellite["systems"]) and all("reason" in v for v in satellite["systems"].values())
     assert result["cells_scored"] == summary["grid"]["cells_scored"]
     index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
     titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
     assert "Families observing each cell" in titles and "Model ranked first" in titles
+
+
+def test_the_drilled_test_sheet_states_its_rule_and_names_models_and_places(tmp_path, monkeypatch):
+    """The documents audit of 5 December 2026 found the test sheet giving raw model ids, an
+    abbreviated header, '---' for a missing interval and two headers run together, and four model
+    sheets ending 'Not yet tested on drilled holes: .': the sheet now states the rule and the
+    cuts, names each model as the licence does, writes no word over another, and every model
+    sheet says what the test found or why it did not run; every map keys the drilled holes."""
+
+    from matplotlib.text import Text
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_package
+
+    pages: dict[str, tuple[list[str], list[str], list]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        words = [text for text in figure.texts if text.get_text().strip()]
+        keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        extents = [Text.get_window_extent(text, renderer) for text in words]
+        clashes = [
+            (words[a].get_text()[:30], words[b].get_text()[:30])
+            for a, b in itertools.combinations(range(len(words)), 2)
+            if extents[a].overlaps(extents[b])
+        ]
+        pages[Path(destination).name] = ([t.get_text() for t in words], keys, clashes)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    spec = _map_specification(tmp_path, validation=VALIDATION)
+    out = tmp_path / "out"
+    execute(
+        spec, out, assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+        magnetic_runs=[Path(p) for p in runs["magnetic_runs"]], database_run=_database(tmp_path),
+    )  # fmt: skip
+    summary = json.loads((out / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    labels = {row["model"]: row["label"] for row in summary["models"]}
+    (test,) = [name for name in pages if name.endswith("_Drilled_Test.png")]
+    words, _keys, clashes = pages[test]
+    text = " ".join(words)
+    assert clashes == []
+    assert "Cuts: Zn 3000 ppm, Pb 400 ppm, Cu 1000 ppm" in text and "JORC" in text
+    assert labels["polymetallic_vein"] in words and "polymetallic_vein" not in words
+    assert "---" not in text and "Mineral." not in words and "mineralised" not in text
+    assert "1 hole reaches the cut (SKARN) and 2 do not (BLIND, GRANITE)" in text
+    assert "one of its 2 m composites of core pXRF reaches the declared cut" in text
+    assert "2 m composites of core pXRF in that depth on the Vanta T scale" in text
+    for name, (words, keys, _clashes) in pages.items():
+        if "_Model_" in name:
+            assert not any(word.endswith("drilled holes: .") for word in words), name
+            assert any(word.startswith(("Drilled test", "Not tested")) for word in words), name
+        if "_Model_" in name or name.endswith(("_Summary.png", "_Coverage.png")):
+            assert "Drilled hole tested: collar and straight trace in plan" in keys, name
+
+
+def test_the_drilled_tests_counts_are_written_with_thousands_separators():
+    """Nergui Undur's test sheet read "17 holes with 1762 2 m composites", the count running
+    into the composites' length; a count is written with its thousands separated (N-L12)."""
+
+    from mining_pipeline.products.deposit_maps import _test_rules
+
+    drilling = {
+        "read": True, "run": "nu-drillholes-r1", "holes_with_intervals": 17, "intervals": 1762,
+        "composite_m": 2.0, "reference_scale": "Vanta T", "intervals_reaching_cut": 1243,
+        "intervals_in_intersections": 73, "cuts": {"Cu": {"ppm": 81.0}}, "depth_m": [0, 200],
+    }  # fmt: skip
+    validation = {"rule": "core pXRF reaches the cut", "minimum_intersection_m": 10.0}
+    text = " ".join(_test_rules({"validation": validation, "drilling": drilling}))
+    assert "17 holes with 1,762 2 m composites" in text
+    assert "1,243 of them reach a cut, 73 of them in runs of at least 10 m" in text
 
 
 def test_the_maps_are_contoured_between_cell_centres_and_the_cells_stay_the_values(mapped):
@@ -565,7 +852,7 @@ def test_without_drilling_the_satellite_is_not_read_and_the_maps_say_so(tmp_path
     assert summary["satellite_reliabilities"] == dict.fromkeys(
         summary["satellite_reliabilities"], 0.0
     )
-    assert result["validation_reason"] == "no drilling.database run was supplied"
+    assert result["validation_reason"] == "no drilling database was given for this licence"
     assert any("satellite systems are not read" in note for note in result["notes"])
 
 
@@ -588,6 +875,154 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     assert len({tuple(round(value, 2) for value in panel.drawn) for panel in maps}) == 1
     (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
     assert a4_landscape(pdf)
+
+
+def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monkeypatch):
+    """Nudengiin Khar's model sheets wrote the colour bar's two-line title over the first lines
+    of the notes beside it, and every area's name across its own outline (documents audit, 5
+    December 2026): on every page the bar's title and values stand clear of the notes, and each
+    area's name keeps off every outline, contour line and symbol drawn."""
+
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_labels, sheet_package
+
+    names = {"Slab", "Soils", "Porphyry"}
+    pages: dict[str, tuple[list, list, int]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        notes = [text for text in figure.texts if text.get_text()]
+        clashes, crossing, named = [], [], 0
+        for axes in figure.axes:
+            if axes.get_title(loc="left").startswith("log10 Bayes factor"):
+                own = [child for child in axes.get_children() if isinstance(child, Text)]
+                for word in [*own, *axes.yaxis.get_ticklabels()]:
+                    if not word.get_text():
+                        continue
+                    extent = word.get_window_extent(renderer)
+                    clashes += [
+                        (word.get_text(), note.get_text()[:30])
+                        for note in notes
+                        if extent.overlaps(note.get_window_extent(renderer))
+                    ]
+            marks = sheet_labels.drawn_marks(axes)
+            for text in axes.texts:
+                if text.get_text() not in names:
+                    continue
+                named += 1
+                extent = Text.get_window_extent(text, renderer)
+                shape = box(extent.x0, extent.y0, extent.x1, extent.y1)
+                crossing += [text.get_text() for mark in marks if shape.intersects(mark)]
+        pages[Path(destination).name] = (clashes, crossing, named)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    spec = _map_specification(
+        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
+    )
+    execute(
+        spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    models = [name for name in pages if "_Model_" in name]
+    assert models and all(pages[name][2] == len(names) for name in models)
+    assert {name: page[:2] for name, page in pages.items() if page[0] or page[1]} == {}
+
+
+def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeypatch):
+    """Buduunkhad's summary map keyed all twelve deposit models of the catalogue where three
+    colours were drawn (documents audit of 5 December 2026). The key lists the models ranked
+    first somewhere on the map, those with an area, and no other."""
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_package
+
+    keyed: dict[str, list[str]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        keyed[Path(destination).name] = [
+            text.get_text() for legend in figure.legends for text in legend.get_texts()
+        ]
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    execute(
+        _map_specification(tmp_path), tmp_path / "out",
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    summary = json.loads((tmp_path / "out" / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    labels = {row["model"]: row["label"] for row in summary["models"]}
+    areas = summary["between_centres"]["leading_area_ha"]
+    drawn = {labels[model] for model, area in areas.items() if area > 0}
+    (page,) = [name for name in keyed if name.endswith("_Summary.png")]
+    assert drawn and set(keyed[page]) == drawn
+    assert len(drawn) < len(labels)
+
+
+def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
+    """The deposit-map sheets printed the catalogue's dated change record with its setting keys
+    ("evidence.intrusion_proximity.given", "priors.barren.from_map"), "the owner's decision of 2
+    December 2026", evidence kinds and mineral systems by their keys ("host_rock",
+    "quartz_veins") and code names ("deposit_evidence.assemble") (documents audit, 5 December
+    2026). Every word on the summary, coverage and model sheets is the reader's: the catalogue
+    by its version, the kinds and systems by name."""
+
+    import re
+
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import sheet_package
+
+    words: dict[str, str] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        found = [text.get_text() for text in figure.texts]
+        found += [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        for axes in figure.axes:
+            found += [text.get_text() for text in axes.texts]
+        words[Path(destination).name] = " ".join(" ".join(found).split())
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    spec = _map_specification(
+        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
+    )
+    execute(
+        spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    pages = {
+        name: text.split("Surface populations, read within:")[0]
+        for name, text in words.items()
+        if any(part in name for part in ("_Summary", "_Coverage", "_Model_"))
+    }
+    assert len(pages) > 2
+    keys = {name: re.findall(r"\b[a-z]+_[a-z_]+\b|\b[a-z_]+\.[a-z_]+\b", text)
+            for name, text in pages.items()}  # fmt: skip
+    assert {name: found for name, found in keys.items() if found} == {}
+    joined = " ".join(pages.values())
+    assert "owner's decision" not in joined
+    assert compiled.catalogue.status[:60] not in joined
+    assert f"catalogue version {compiled.catalogue.version}" in joined
+    assert "host rock, intrusion proximity" in joined
+    linked = {system for item in compiled.model.hypotheses.values()
+              for system in item["mineral_systems"]}  # fmt: skip
+    assert linked and all(compiled.system_label(system) in joined for system in linked)
 
 
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
@@ -639,3 +1074,44 @@ def test_the_standard_sets_the_grid_and_a_licence_changes_it_only_with_a_reason(
     path.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="restates"):
         read_specification(path, OPERATION_ID)
+
+
+def test_the_surface_populations_are_named_by_their_runs_records_not_their_keys():
+    """Nudengiin Khar's deposit maps listed "assay/soil_2025 (soil, 798 stations, spacing
+    300 m) 336 m" (the documents re-audit of 5 December 2026, N-L13): each population is named
+    as its run's records name it, a pXRF population named by its area alone with its medium and
+    method added."""
+
+    from mining_pipeline.products.deposit_maps import _reach_lines
+    from mining_pipeline.products.geochemistry_package import reader_name
+
+    reach = [
+        {"population": "assay/soil_2025", "role": "soil", "stations": 798,
+         "neighbour_spacing_m": 300.0, "radius_m": 336.0},
+        {"population": "pxrf/urtiin_gol", "role": "soil", "stations": 402,
+         "neighbour_spacing_m": 51.17, "radius_m": 250.0},
+    ]  # fmt: skip
+    populations = [
+        {"population": "assay/soil_2025", "role": "soil",
+         "name": "2025 contractor soil (SGS IC40A, IC40M and FAE303)",
+         "method": "laboratory (FAE303, IC40A, IC40M)"},
+        {"population": "pxrf/urtiin_gol", "role": "soil", "name": "Urtiin Gol",
+         "method": "pXRF (Vanta)"},
+    ]  # fmt: skip
+    (line,) = _reach_lines(reach, populations)
+    assert line == (
+        "Surface populations, read within: 2025 contractor soil (SGS IC40A, IC40M and FAE303), "
+        "798 soil stations 300 m apart: 336 m; Urtiin Gol soil, pXRF, 402 soil stations 51.17 m "
+        "apart: 250 m."
+    )
+    assert "assay/" not in line and "pxrf/" not in line
+    assert reader_name("Soil (Olympus Vanta, Geochem 3-beam)", "pXRF (Vanta)") == (
+        "Soil (Olympus Vanta, Geochem 3-beam), pXRF"
+    )
+    assert reader_name("Sant (Bruker GeoMining)", "pXRF (Bruker)") == (
+        "Sant (Bruker GeoMining) soil, pXRF"
+    )
+    assert reader_name("Urtiin Gol soil (SGS IC40A)", "laboratory (IC40A)") == (
+        "Urtiin Gol soil (SGS IC40A)"
+    )
+    assert reader_name("Urtiin Gol", "laboratory (IC40A)") == "Urtiin Gol soil, laboratory"

@@ -53,7 +53,9 @@ from mining_pipeline.products import (
     color_ramps,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 
 __all__ = [
@@ -80,6 +82,10 @@ CELLS_FILE = "Deposit_Maps_Cells.parquet"
 FACTOR_LIMIT = 2.0
 #: Codes of the leading-model and coverage rasters beyond the models' own.
 NO_EVIDENCE, OUTSIDE = 254, 255
+#: What a sheet writes where a table has no value.
+EMPTY = "—"
+#: The lowest a table on the test sheet reaches, in figure fractions: clear of the footer.
+PAGE_FLOOR = 0.07
 QUALIFICATION = (
     "Each cell is scored as the centre of a window treated as a detail area is: the evidence "
     "inside the window, judged by the deposit catalogue's rules against each run's ground "
@@ -90,6 +96,18 @@ QUALIFICATION = (
     "nothing at a cell are left out there. The satellite systems count only at the reliability "
     "drilled intervals give them. No tonnage, grade or resource is derived."
 )
+#: Each kind of evidence of a family (``core.interpretation.deposit_maps.FAMILIES``), as the
+#: coverage sheet names it.
+KIND_WORDS = {
+    "magnetic": "magnetic level",
+    "ip": "chargeability level",
+    "resistivity": "resistivity level",
+    "geochemistry": "soil suites",
+    "rock_geochemistry": "rock-chip suites",
+    "host_rock": "host rock",
+    "intrusion_proximity": "intrusion proximity",
+    "mineral_system": "mineral systems",
+}
 _MAP = (0.05, 0.09, 0.55, 0.80)
 _GROUP_OTHERS = "Deposit models against the others"
 _GROUP_BARREN = "Deposit models against barren ground"
@@ -102,6 +120,9 @@ REGIONS_LAYER = "leading_model_regions"
 FACTOR_WIDTHS = (1.1, 1.5, 1.9)
 WEIGHT_WIDTH = 1.0
 WEIGHT_DASHES = (3.0, 1.6)
+#: How a drilled hole is drawn on the maps: its trace's width and its collar's size in points.
+HOLE_TRACE_WIDTH = 1.1
+HOLE_COLLAR_SIZE = 3.2
 
 
 def _factor_scale(values) -> color_ramps.ColorScale:
@@ -236,10 +257,10 @@ def between_centres_note(cell_m: float) -> str:
     """What every page and layer drawn between the cell centres says of it."""
 
     return (
-        "Drawn between cell centres (the owner's decision of 2 December 2026): colours "
-        f"interpolated bilinearly between the centres of the {cell_m:g} m cells, lines and areas "
-        "contoured there, never into a cell nothing observes; a display only. The cells, the "
-        "package's rasters, are the values every number is read from."
+        "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
+        f"{cell_m:g} m cells, lines and areas contoured there, never into a cell nothing "
+        "observes; a display only. The cells, the package's rasters, are the values every "
+        "number is read from."
     )
 
 
@@ -518,16 +539,63 @@ def _map(figure, context, rect):
         axes, map_sheets.exterior(context["boundary"]), colour=map_sheets.BOUNDARY_COLOUR,
         width=1.0, dashes=(5, 3),
     )  # fmt: skip
-    for name, geometry in context["areas"]:
+    for _name, geometry in context["areas"]:
         map_sheets.draw_outline(axes, geometry, colour=map_sheets.AREA_COLOUR, width=0.8)
-        point = geometry.representative_point()
-        axes.text(point.x, point.y, name, fontsize=6.5, color=map_sheets.AREA_COLOUR,
-                  ha="center", weight="bold", zorder=4)  # fmt: skip
-    holes = context["holes"]
-    if holes is not None and len(holes):
-        axes.scatter(holes["easting"], holes["northing"], s=6, c=color_ramps.DRILL_TRACE_COLOUR,
-                     edgecolors="black", linewidths=0.3, zorder=5)  # fmt: skip
+    _draw_holes(axes, context["holes"])
     return axes
+
+
+def _draw_holes(axes, holes) -> None:
+    """Each drilled hole as the drillhole database's plan draws it: its collar, and its trace in
+    plan, straight to the end of the hole, in the colour of the current drilling. A thin dark
+    edge keeps both legible on either end of the maps' diverging scale."""
+
+    import matplotlib.patheffects as effects
+
+    if holes is None or not len(holes):
+        return
+    edge = [effects.withStroke(linewidth=HOLE_TRACE_WIDTH + 0.8, foreground="#202020")]
+    for row in holes.itertuples():
+        axes.plot(
+            [row.easting, row.toe_easting], [row.northing, row.toe_northing],
+            color=color_ramps.DRILL_TRACE_COLOUR, lw=HOLE_TRACE_WIDTH, solid_capstyle="round",
+            path_effects=edge, zorder=5,
+        )  # fmt: skip
+    axes.plot(
+        holes["easting"], holes["northing"], "o", ms=HOLE_COLLAR_SIZE, ls="",
+        mfc=color_ramps.DRILL_TRACE_COLOUR, mec="#202020", mew=0.4, zorder=5.1,
+    )  # fmt: skip
+
+
+def _hole_key(figure, context, above, *, size: float) -> float:
+    """The drilled holes' entry in a sheet's key, set just below the legend ``above`` and lined
+    up with it; returns the bottom of the key, in figure fractions."""
+
+    from matplotlib.lines import Line2D
+
+    figure.canvas.draw()
+    inverse = figure.transFigure.inverted()
+    box = above.get_window_extent().transformed(inverse)
+    if context["holes"] is None or not len(context["holes"]):
+        return box.y0
+    handle = Line2D(
+        [], [], color=color_ramps.DRILL_TRACE_COLOUR, lw=HOLE_TRACE_WIDTH, marker="o",
+        ms=HOLE_COLLAR_SIZE, mfc=color_ramps.DRILL_TRACE_COLOUR, mec="#202020", mew=0.4,
+        label="Drilled hole tested: collar and straight trace in plan",
+    )  # fmt: skip
+    key = figure.legend(
+        handles=[handle], loc="upper left", bbox_to_anchor=(box.x0, box.y0), borderaxespad=0.0,
+        fontsize=size, frameon=False,
+    )  # fmt: skip
+    figure.canvas.draw()
+    return key.get_window_extent().transformed(inverse).y0
+
+
+def _name_areas(axes, context) -> None:
+    """The areas' names outside their outlines, written once the map is drawn so that they keep
+    off its contour lines and the words along them."""
+
+    sheet_labels.name_areas(axes, context["areas"], colour=map_sheets.AREA_COLOUR, size=6.5)
 
 
 def _model_sheet(context, model: str):
@@ -545,15 +613,18 @@ def _model_sheet(context, model: str):
         frame=context["frame"], alpha=0.85,
     )  # fmt: skip
     handles = _draw_contours(axes, context, model)
+    _name_areas(axes, context)
     map_sheets.north_arrow(figure, x=0.62, y=0.12, height=0.06)
-    map_sheets.ramp_bar(
-        figure, scale, (0.65, 0.62, 0.015, 0.25),
+    # Its two-line title ends below the sheet's title, which a long model name runs across.
+    bar = map_sheets.ramp_bar(
+        figure, scale, (0.65, 0.585, 0.015, 0.25),
         title="log10 Bayes factor against\nthe other models",
     )  # fmt: skip
-    figure.legend(
+    lines = figure.legend(
         handles=handles, loc="upper left", bbox_to_anchor=(0.645, 0.335), fontsize=6.3,
         frameon=False, title="Lines", title_fontsize=6.8, alignment="left",
     )  # fmt: skip
+    _hole_key(figure, context, lines, size=6.3)
     seen = np.isfinite(cells)
     test = [row for row in context["validation"].get("results", []) if row["model"] == model]
     notes = [
@@ -561,11 +632,18 @@ def _model_sheet(context, model: str):
         f"{label} against the licence's other models together (each by its prior): above "
         "1 (red) the window's evidence is likelier under this model, below 1 (blue) under the "
         "others. 2 on the scale is a factor of 100, -2 one of 1/100.",
-        f"Cells observed: {int(seen.sum())} of {seen.size}; factor above 1 in "
-        f"{int((cells[seen] > 0).sum())}, above 10 in {int((cells[seen] > 1).sum())}.",
+        f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+        f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         f"Prior {compiled.model.priors[model]:.2f}; suite "
-        f"{', '.join(compiled.model.hypotheses[model]['suite']) or '-'}; systems "
-        f"{', '.join(compiled.model.hypotheses[model]['mineral_systems']) or '-'}.",
+        f"{', '.join(compiled.model.hypotheses[model]['suite']) or 'none'}; mineral systems "
+        + (
+            "; ".join(
+                compiled.system_label(system)
+                for system in compiled.model.hypotheses[model]["mineral_systems"]
+            )
+            or "none"
+        )
+        + ".",
         "Lines: the model's Bayes factor against barren ground at the bounds of Kass and "
         "Raftery's bands of evidence (3 positive, 20 strong, 150 very strong), its relative "
         "weight, and the edge of the ground where it ranks first.",
@@ -573,27 +651,61 @@ def _model_sheet(context, model: str):
     ]
     for row in test:
         if row["score"] == "against_others":
-            notes.append(_test_text(row))
+            notes.append(_test_text(row, context["validation"].get("unit", "holes")))
     if not test:
-        notes.append(f"Not tested on drilled holes: {context['validation_reason']}.")
-    map_sheets.wrapped(figure, notes, x=0.70, y=0.86, width=50, bottom=0.35, size=6.6)
+        notes.append(f"Not yet tested on drilled holes: {context['validation_reason']}.")
+    # The notes beside the bar start level with its top, below its title, which runs across
+    # their column.
+    top = bar.get_position().y1
+    map_sheets.wrapped(figure, notes, x=0.70, y=top, width=50, bottom=0.35, size=6.6)
     return figure
 
 
-def _test_text(row: Mapping[str, Any]) -> str:
+def _test_text(row: Mapping[str, Any], unit: str) -> str:
+    """What the drilled test found for one model and score, in a sentence or two."""
+
     if row.get("auc") is None:
-        return f"Drilled test: {row.get('reason', 'not tested')}."
-    interval = row.get("interval") or [None, None]
+        return f"Not tested on the drilled holes: {row.get('reason', 'no reason recorded')}."
+    span = _interval(row)
     return (
-        f"Drilled test, each hole held out: AUC {row['auc']:.2f} over "
-        f"{row['mineralised_holes']} mineralised and {row['barren_holes']} barren holes "
-        f"(95 % interval {map_sheets.format_value(interval[0])}-"
-        f"{map_sheets.format_value(interval[1])}); labels permuted give a median "
-        f"{map_sheets.format_value(row.get('permutation_median'))} (p "
-        f"{map_sheets.format_value(row.get('permutation_p_value'))}), the map shifted "
-        f"{map_sheets.format_value(row.get('shift_median'))} (p "
-        f"{map_sheets.format_value(row.get('shift_p_value'))})."
+        f"Drilled test, each of the {row['places']} {unit} held out (see the test sheet): AUC "
+        f"{row['auc']:.2f} over {row['reaching']} that reach the cut and {row['not_reaching']} "
+        f"that do not ({f'95 % interval {span}' if span else 'no 95 % interval'}), p "
+        f"{_p(row.get('permutation_p_value'))} against permuted labels and "
+        f"{_p(row.get('shift_p_value'))} against the map shifted. "
+        f"{VERDICTS.get(row.get('verdict'), VERDICTS['undecided'])}"
     )
+
+
+#: What each verdict of the drilled test (``deposit_map_validation._auc_test``) says, plainly.
+VERDICTS = {
+    "above chance": "Those that reach the cut score higher, more than chance explains.",
+    "below chance": (
+        "Those that reach the cut score lower, more than chance explains: the map points away "
+        "from them."
+    ),
+    "undecided": (
+        "Chance ranks them as well, so the test cannot decide: the drilling neither supports "
+        "nor contradicts this map."
+    ),
+}
+
+
+def _p(value) -> str:
+    """A p-value to two places, or to three below 0.01 (999 draws resolve 0.001)."""
+
+    if value is None:
+        return EMPTY
+    return f"{float(value):.3f}" if float(value) < 0.01 else f"{float(value):.2f}"
+
+
+def _interval(row: Mapping[str, Any]) -> str | None:
+    """An AUC's 95 % interval as 'low to high', or ``None`` where no resample gave one."""
+
+    low, high = row.get("interval") or [None, None]
+    if low is None or high is None:
+        return None
+    return f"{float(low):.2f} to {float(high):.2f}"
 
 
 def _summary_sheet(context):
@@ -605,15 +717,22 @@ def _summary_sheet(context):
     for model, region in context["contours"].regions.items():
         colour = color_ramps.deposit_colour(model, barren=model == compiled.barren)
         map_sheets.draw_areas(axes, region, colour=colour, edge="#3a3a3a", width=0.3, alpha=0.85)
+    _name_areas(axes, context)
     from matplotlib.patches import Patch
 
+    # The key lists the models the map colours, those ranked first somewhere, not the catalogue.
+    labels = compiled.model.hypotheses
+    drawn = {
+        labels[model]["label"]
+        for model, region in context["contours"].regions.items()
+        if not region.is_empty
+    }
     key = figure.legend(
         handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes
-                 if _c != NO_EVIDENCE],
+                 if _c != NO_EVIDENCE and label in drawn],
         loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
     )  # fmt: skip
-    figure.canvas.draw()
-    below = key.get_window_extent().transformed(figure.transFigure.inverted()).y0
+    below = _hole_key(figure, context, key, size=6.5)
     notes = [
         QUALIFICATION,
         f"Grid {context['cell']:g} m; window radius {context['window']:g} m; evidence from "
@@ -623,7 +742,11 @@ def _summary_sheet(context):
         "relative weight, interpolated between the cell centres, is at least every other "
         "model's, so neighbouring areas meet where two weights are equal.",
         between_centres_note(context["cell"]),
-        f"Catalogue {compiled.catalogue.version}: {compiled.catalogue.status}",
+        # The catalogue's own status is its change record, kept in the result facts; the reader
+        # needs only which version scored the maps and what kind of numbers its rows are.
+        f"Deposit-model catalogue version {compiled.catalogue.version}: its likelihoods are "
+        "drafted judgement, each a stated belief from the literature the catalogue cites beside "
+        "it, none a frequency measured at a licence.",
         context["satellite_text"],
     ]
     map_sheets.wrapped(
@@ -646,18 +769,23 @@ def _coverage_sheet(context):
         # it: two neighbouring counts meet half-way between their cells' centres.
         area = between_centres.band(count, context["grid"].transform, code - 0.5, code + 0.5)
         map_sheets.draw_areas(axes, area, colour=colour, edge=colour, width=0.2, alpha=0.85)
+    _name_areas(axes, context)
     from matplotlib.patches import Patch
 
-    figure.legend(
+    key = figure.legend(
         handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes],
         loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
     )  # fmt: skip
+    _hole_key(figure, context, key, size=6.5)
     total = values.families_observed.size
     rows = [["Family", "Kinds", "Cells", "Share"]]
     for name, kinds in FAMILIES.items():
         seen = int(values.observed[name].sum())
-        rows.append([name.replace("_", " "), ", ".join(kinds), str(seen), f"{seen / total:.2f}"])
-    map_sheets.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
+        rows.append([
+            name.replace("_", " "), ", ".join(KIND_WORDS.get(kind, kind) for kind in kinds),
+            f"{seen:,}", f"{seen / total:.2f}",
+        ])  # fmt: skip
+    sheet_tables.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
     map_sheets.wrapped(
         figure,
         [
@@ -667,7 +795,7 @@ def _coverage_sheet(context):
             "kind of evidence; the rock chips together weigh "
             f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one (the "
             "catalogue's rock-family weight).",
-            *_reach_lines(context["surface_reach"]),
+            *_reach_lines(context["surface_reach"], context["populations"]),
             between_centres_note(context["cell"]),
         ],
         x=0.62, y=0.30, width=70, bottom=0.07, size=6.6,
@@ -676,59 +804,228 @@ def _coverage_sheet(context):
 
 
 def _validation_sheet(context):
+    from mining_pipeline.core.interpretation.deposit_map_validation import SCORES
+
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, context["project"], "The maps against the drilled holes")
-    results = context["validation"].get("results", [])
+    validation = context["validation"]
+    results = validation.get("results", [])
     if not results:
         map_sheets.wrapped(
-            figure, [f"No map was tested on drilled holes: {context['validation_reason']}."],
+            figure, [f"Not yet tested on drilled holes: {context['validation_reason']}."],
             x=0.04, y=0.85, width=150, bottom=0.07, size=8,
         )  # fmt: skip
         return figure
-    rows = [["Model", "Score", "Holes", "Mineral.", "Barren", "AUC", "95 % interval",
-             "Permuted median", "p", "Shifted median", "p"]]  # fmt: skip
+    label = context["compiled"].model.hypotheses
+    unit = validation.get("unit", "holes")
+    y = _notes_down(figure, _test_rules(context), x=0.04, y=0.86, width=200, size=6.8)
+    by_model: dict[str, dict[str, Mapping[str, Any]]] = {}
     for row in results:
-        interval = row.get("interval") or [None, None]
-        rows.append(
-            [
-                row["model"], row["score"].replace("_", " "), str(row["holes"]),
-                str(row["mineralised_holes"]), str(row["barren_holes"]),
-                map_sheets.format_value(row.get("auc")),
-                f"{map_sheets.format_value(interval[0])}-{map_sheets.format_value(interval[1])}",
-                map_sheets.format_value(row.get("permutation_median")),
-                map_sheets.format_value(row.get("permutation_p_value")),
-                map_sheets.format_value(row.get("shift_median")),
-                map_sheets.format_value(row.get("shift_p_value")),
-            ]
-        )  # fmt: skip
-    bottom = map_sheets.table(
-        figure, rows[:45], x=0.04, y=0.86,
-        widths=(0.17, 0.09, 0.04, 0.05, 0.05, 0.04, 0.08, 0.08, 0.04, 0.08, 0.04), size=6.4,
+        by_model.setdefault(row["model"], {})[row["score"]] = row
+    rows = [[
+        "Model", f"{unit.capitalize()} that reach the cut", f"{unit.capitalize()} that do not",
+        "AUC against the other models", "p, labels permuted", "p, map shifted", "95 % interval",
+        "AUC against barren ground", "p, labels permuted", "p, map shifted", "95 % interval",
+    ]]  # fmt: skip
+    for model, scored in by_model.items():
+        first = next(iter(scored.values()))
+        cut = bool(first.get("elements"))
+        cells = [
+            label[model]["label"],
+            str(first["reaching"]) if cut else EMPTY,
+            str(first["not_reaching"]) if cut else EMPTY,
+        ]
+        for name in SCORES:
+            row = scored.get(name, {})
+            if row.get("auc") is None:
+                cells += ["not tested", EMPTY, EMPTY, EMPTY]
+                continue
+            cells += [
+                f"{row['auc']:.2f}", _p(row.get("permutation_p_value")),
+                _p(row.get("shift_p_value")), _interval(row) or EMPTY,
+            ]  # fmt: skip
+        rows.append(cells)
+    y = sheet_tables.table(
+        figure, rows, x=0.04, y=y - 0.005,
+        widths=(0.255, 0.07, 0.075, 0.075, 0.055, 0.055, 0.07, 0.075, 0.055, 0.055, 0.07), size=6.8,
     )  # fmt: skip
-    map_sheets.wrapped(
-        figure,
-        [
-            "Each hole is scored by the mean of a model's map over its trace within the "
-            "evidence's depth, with the satellite reliabilities fitted again without it. A hole "
-            "is mineralised for a model where an interval reaches the declared cut in one of the "
-            "model's commodities. AUC: how often a mineralised hole scores above a barren one "
-            "(0.5 is chance). The references permute the holes' labels and shift the map on a "
-            f"torus, {context['validation'].get('draws')} times each.",
-        ],
-        x=0.04, y=min(bottom, 0.3) - 0.02, width=150, bottom=0.07, size=6.8,
-    )  # fmt: skip
+    uncut = [model for model, scored in by_model.items()
+             if not next(iter(scored.values())).get("elements")]  # fmt: skip
+    sentences = [
+        _reading(label[model]["label"], scored, unit)
+        for model, scored in by_model.items()
+        if model not in uncut
+    ]
+    if uncut:
+        sentences.append(_uncut(context, uncut))
+    one = unit.removesuffix("s")
+    sentences.append(
+        f"Each {one} is scored by the mean of a model's map over its scored composites, with the "
+        f"satellite reliabilities fitted again without it. AUC: how often a {one} that reaches "
+        f"the cut scores above one that does not (0.5 is chance, ties count half); its 95 % "
+        f"interval resamples whole {unit}. p: the share of {validation.get('draws')} references "
+        f"doing at least as well, the {unit}' labels permuted among them and the map shifted on "
+        f"a torus off them; the test decides where both fall to "
+        f"{validation.get('significance', 0.05):g} or below on the same side."
+    )
+    y = _notes_down(figure, sentences, x=0.04, y=y - 0.012, width=200, size=6.6)
+    _place_table(figure, context, by_model, y=y - 0.005)
     return figure
+
+
+def _notes_down(figure, notes: Sequence[str], *, x: float, y: float, width: int,
+                size: float) -> float:  # fmt: skip
+    """``notes`` from ``y`` down, wrapped to ``width`` characters, half a line apart, as
+    ``map_sheets.wrapped`` sets them; returns the ``y`` below the last."""
+
+    step = size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
+    for note in notes:
+        for line in map_sheets.wrap_note(note, width):
+            figure.text(x, y, line, fontsize=size, va="top", color="#222222")
+            y -= step
+        y -= step * 0.5
+    return y
+
+
+def _test_rules(context) -> list[str]:
+    """The test sheet's opening notes: what reaching the cut means, the cuts, the drilling read
+    and the holes counted as one place."""
+
+    validation, drilling = context["validation"], context["drilling"]
+    cuts = drilling.get("cuts") or {}
+    depth = drilling.get("depth_m") or list(context["depth"])
+    minimum = float(validation.get("minimum_intersection_m") or 0.0)
+    rules = [
+        f"A hole reaches the cut for a model where {validation.get('rule')}, between "
+        f"{depth[0]:g} and {depth[1]:g} m below its collar (the depth the maps' geophysical "
+        "evidence reads). Cuts: "
+        + ", ".join(f"{element} {item['ppm']:g} ppm" for element, item in cuts.items())
+        + ". This says only that core pXRF read the metal above a background fence; it is not "
+        "an assayed intercept and implies no grade or tonnage (JORC Code)."
+    ]
+    if drilling.get("read"):
+        length = drilling.get("composite_m")
+
+        def count(key: str) -> str:
+            value = drilling.get(key)
+            return f"{value:,}" if isinstance(value, int) else str(value)
+
+        line = (
+            f"Drilling: {drilling.get('run')}, {count('holes_with_intervals')} holes with "
+            f"{count('intervals')} {f'{length:g} m ' if length else ''}composites of core "
+            f"pXRF in that depth on the {drilling.get('reference_scale')} scale, made as the drill "
+            f"calculation composites its analyses; {count('intervals_reaching_cut')} of "
+            "them reach a cut"
+        )
+        if minimum > 0:
+            line += (
+                f", {count('intervals_in_intersections')} of them in runs of at least "
+                f"{minimum:g} m without a break"
+            )
+        rules.append(f"{line}. {drilling.get('basis') or ''}".strip())
+    places = validation.get("places", [])
+    merged = [row["place"] for row in places if len(row["holes"]) > 1]
+    if merged:
+        rules.append(
+            "Holes whose scored composites lie mostly in the same cells of the map (at least "
+            f"{validation.get('place_overlap', 0.5):.0%} of each one's score) count as one "
+            f"place, scored once and reaching the cut where any of them does: "
+            f"{'; '.join(merged)}. The {sum(len(row['holes']) for row in places)} holes are "
+            f"{len(places)} places."
+        )
+    return rules
+
+
+def _uncut(context, models: Sequence[str]) -> str:
+    """One sentence for every model none of whose commodities has a declared cut, naming each
+    model's commodities, rather than a sentence each that repeats the cuts."""
+
+    compiled = context["compiled"]
+    label = compiled.model.hypotheses
+    named = "; ".join(
+        f"{label[model]['label']}, with {', '.join(compiled.catalogue.models[model].commodities)}"
+        for model in models
+    )
+    cuts = ", ".join(context["drilling"].get("cuts") or {})
+    return (
+        f"Not tested, since no cut is declared for any of their commodities: {named}. Cuts are "
+        f"declared for {cuts}."
+    )
+
+
+def _reading(name: str, scored: Mapping[str, Mapping[str, Any]], unit: str) -> str:
+    """One model's result in words: why it is not tested, or its AUCs with their p-values and
+    what they decide."""
+
+    first = next(iter(scored.values()))
+    if first.get("auc") is None:
+        return f"{name} is not tested: {first.get('reason', 'no reason recorded')}."
+    parts = []
+    for score, title in (("against_others", "against the other models"),
+                         ("against_barren", "against barren ground")):  # fmt: skip
+        row = scored.get(score)
+        if row is not None and row.get("auc") is not None:
+            parts.append(
+                f"AUC {row['auc']:.2f} {title} (p {_p(row.get('permutation_p_value'))} and "
+                f"{_p(row.get('shift_p_value'))})"
+            )
+    verdicts = {row.get("verdict", "undecided") for row in scored.values()}
+    verdict = verdicts.pop() if len(verdicts) == 1 else "undecided"
+    return (
+        f"{name}: {' and '.join(parts)} over {first['reaching']} {unit} that reach the cut and "
+        f"{first['not_reaching']} that do not. {VERDICTS.get(verdict, VERDICTS['undecided'])}"
+    )
+
+
+def _place_table(figure, context, by_model, *, y: float) -> None:
+    """Each place's holes, composites scored and, per model with a cut, whether it reaches the
+    cut and its map's score against the other models, as many as the sheet holds."""
+
+    validation = context["validation"]
+    places = validation.get("places", [])
+    models = [model for model, scored in by_model.items()
+              if next(iter(scored.values())).get("elements")]  # fmt: skip
+    if not places or not models:
+        return
+    label = context["compiled"].model.hypotheses
+    unit = validation.get("unit", "holes")
+    rows = [[
+        unit.removesuffix("s").capitalize(), "Composites scored",
+        *(f"{label[model]['label']}: reaches the cut; log10 Bayes factor against the others"
+          for model in models),
+    ]]  # fmt: skip
+    for place in places:
+        cells = [place["place"], str(place["intervals_scored"])]
+        for model in models:
+            reached = place.get(f"reaches:{model}")
+            word = EMPTY if reached is None else ("reaches" if reached else "does not")
+            cells.append(f"{word}; {place[f'against_others:{model}']:+.2f}")
+        rows.append(cells)
+    size = 6.4
+    widths = (0.14, 0.07, *([min(0.2, 0.72 / len(models))] * len(models)))
+    # A line is kept under the table for the word on the places it leaves out.
+    room = y - PAGE_FLOOR - sheet_tables.table_line(size)
+    heading = sheet_tables.table_rows(rows[:1], widths=widths, size=size)
+    shown = sheet_tables.table_pages(rows, widths=widths, size=size, room=room)[0]
+    if shown and sheet_tables.table_height([*heading, shown[0]], size=size) > room:
+        shown = []
+    bottom = sheet_tables.table(figure, [*heading, *shown], x=0.04, y=y, widths=widths, size=size)
+    if len(rows) - 1 > len(shown):
+        figure.text(
+            0.04, bottom, f"and {len(rows) - 1 - len(shown)} more {unit} in the drilled test's "
+            "table that comes with the package", fontsize=size, va="top", style="italic",
+        )  # fmt: skip
 
 
 def _methods(context) -> list[str]:
     compiled = context["compiled"]
     return [
         "Each cell of the grid is scored as the centre of a disc of the window radius, read by "
-        "interpretation.deposit-hypotheses' rules for a detail area (deposit_evidence.assemble): "
-        "the magnetic models' high and halo ground and the IP fits' chargeable ground against "
-        "each run's ground outside the window, the resistivity shells, the soils against their "
-        "fences, the rock chips at their own percentiles, the map units and intrusion bands, "
-        "and the mineral systems against their run's share.",
+        "the deposit-hypotheses operation's rules for a detail area: the magnetic models' high "
+        "and halo ground and the IP fits' chargeable ground against each run's ground outside "
+        "the window, the resistivity shells, the soils against their fences, the rock chips at "
+        "their own percentiles, the map units and intrusion bands, and the mineral systems "
+        "against their run's share.",
         "Each level is scored by the catalogue's likelihood rows "
         f"({compiled.catalogue.version}); the families' members are weighted to count once "
         "together; the kinds are treated as independent given the model, as in the area "
@@ -743,14 +1040,14 @@ def _methods(context) -> list[str]:
         "its stations. The spacing is the median distance from a station to its third "
         "nearest, the spacing of a square grid and the longer side of a rectangular one. Rock "
         "chips are taken where rock crops out, not on a grid, and keep the window.",
-        *_reach_lines(context["surface_reach"]),
+        *_reach_lines(context["surface_reach"], context["populations"]),
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
-        "Drawn between cell centres (the owner's decision of 2 December 2026): a cell is the "
-        "centre of a window wider than itself, so the sheets and the 3-D view draw each map "
-        "interpolated bilinearly between the cell centres, its weights taken over the centres "
-        "that hold a value, and contour it there by marching squares, no line entering a cell "
-        "nothing observes: each deposit model's Bayes factor against barren ground at "
+        "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
+        "sheets and the 3-D view draw each map interpolated bilinearly between the cell "
+        "centres, its weights taken over the centres that hold a value, and contour it there by "
+        "marching squares, no line entering a cell nothing observes: each deposit model's "
+        "Bayes factor against barren ground at "
         + ", ".join(f"{level:g}" for level in context["display"].factor_levels)
         + " (the bounds of Kass and Raftery's bands of evidence, 1995) and its relative weight "
         "at "
@@ -762,23 +1059,38 @@ def _methods(context) -> list[str]:
     ]
 
 
-def _reach_lines(reach: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Each surface population's radius, for the sheets."""
+def _reach_lines(
+    reach: Sequence[Mapping[str, Any]], populations: Sequence[Mapping[str, Any]] = ()
+) -> list[str]:
+    """Each surface population's radius, for the sheets, the population named as its run's
+    records name it (``populations``, the run's record of what it read;
+    ``geochemistry_package.reader_name``), not by its key."""
+
+    from mining_pipeline.products.geochemistry_package import reader_name
 
     if not reach:
         return []
+    names = {
+        str(item["population"]): reader_name(
+            str(item.get("name") or item["population"]),
+            str(item.get("method") or ""),
+            str(item.get("role") or "soil"),
+        )
+        for item in populations
+    }
     return [
         "Surface populations, read within: "
         + "; ".join(
-            f"{item['population']} ({item['role']}, {item['stations']} stations, spacing "
-            f"{map_sheets.format_value(item['neighbour_spacing_m'])} m) {item['radius_m']:.0f} m"
+            f"{names.get(str(item['population']), item['population'])}, {item['stations']} "
+            f"{item['role']} stations {map_sheets.format_value(item['neighbour_spacing_m'])} m "
+            f"apart: {item['radius_m']:.0f} m"
             for item in reach
         )
         + "."
     ]
 
 
-def _satellite_text(record: Mapping[str, Any]) -> str:
+def _satellite_text(record: Mapping[str, Any], compiled) -> str:
     systems = record.get("systems") or {}
     if not systems:
         return f"Satellite systems: not read ({record.get('reason', 'none supplied')})."
@@ -790,7 +1102,10 @@ def _satellite_text(record: Mapping[str, Any]) -> str:
         )
     return (
         "Satellite systems read at their fitted reliabilities: "
-        + ", ".join(f"{key} {value['weight']:.2f}" for key, value in sorted(read.items()))
+        + "; ".join(
+            f"{compiled.system_label(key)} {value['weight']:.2f}"
+            for key, value in sorted(read.items())
+        )
         + "."
     )
 
@@ -821,6 +1136,7 @@ def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
     import geopandas as gpd
 
     from mining_pipeline.products.qgis_project import (
+        line_symbol,
         point_symbol,
         polygon_outline,
         single_symbol_qml,
@@ -854,32 +1170,100 @@ def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
             )
         )  # fmt: skip
     if holes is not None and len(holes):
-        layers.append(
+        from shapely.geometry import LineString
+
+        traces = [
+            LineString([(row.easting, row.northing), (row.toe_easting, row.toe_northing)])
+            for row in holes.itertuples()
+        ]
+        layers += [
+            package_outputs.Layer(
+                name="drilled_hole_traces",
+                frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                    holes[["hole_id", "place"]], geometry=traces, crs=epsg
+                ),
+                title="Drilled holes tested, straight traces in plan",
+                group=package_outputs.OUTLINES,
+                style=single_symbol_qml(
+                    line_symbol(rgba(color_ramps.DRILL_TRACE_COLOUR), 0.4), geometry_type=1
+                ),
+            ),
             package_outputs.Layer(
                 name="drilled_holes",
                 frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
                     holes, geometry=gpd.points_from_xy(holes["easting"], holes["northing"]),
                     crs=epsg,
                 ),
-                title="Drilled holes tested", group=package_outputs.OUTLINES,
+                title="Drilled holes tested, collars", group=package_outputs.OUTLINES,
                 style=single_symbol_qml(
                     point_symbol(rgba(color_ramps.DRILL_TRACE_COLOUR), 2.0), geometry_type=0
                 ),
                 label="hole_id", label_scale=package_outputs.DETAIL_LABEL_SCALE,
-            )
-        )  # fmt: skip
+            ),
+        ]  # fmt: skip
     return layers
 
 
-def _holes(intervals: pd.DataFrame, validation: Mapping[str, Any]) -> pd.DataFrame | None:
-    if intervals is None or not len(intervals):
+def _joined(value):
+    """A list of a record as one cell of a table: its items joined by semicolons."""
+
+    return "; ".join(map(str, value)) if isinstance(value, list) else value
+
+
+def _reach_word(value) -> str | None:
+    """Whether a place reaches the cut, as a table writes it."""
+
+    if value is None or value is pd.NA:
         return None
-    places = intervals.groupby("hole_id")[["easting", "northing"]].mean().reset_index()
-    scored = pd.DataFrame(validation.get("holes") or [])
-    if len(scored):
-        scored = scored.drop(columns=["satellite_weights"], errors="ignore")
-        places = places.merge(scored, on="hole_id", how="left")
-    return places.rename(columns=lambda column: str(column).replace(":", "__"))
+    return "reaches" if value else "does not"
+
+
+def _places_table(validation: Mapping[str, Any]) -> pd.DataFrame:
+    """The places tested, one row each: its holes, composites, satellite weights, scores and
+    whether it reaches the cut for each model."""
+
+    rows = []
+    for place in validation.get("places") or []:
+        row = {key: _joined(value) for key, value in place.items() if key != "satellite_weights"}
+        row.update(
+            {key: _reach_word(value) for key, value in place.items() if key.startswith("reaches:")}
+        )
+        row.update({f"satellite:{k}": v for k, v in (place.get("satellite_weights") or {}).items()})
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _holes(collars: pd.DataFrame | None, validation: Mapping[str, Any]) -> pd.DataFrame | None:
+    """Each hole tested: its collar and the end of its straight trace in plan, the place it
+    belongs to, that place's score per model and whether it reaches the cut for each."""
+
+    from mining_pipeline.core.drilling.hole_database import trace_points
+
+    if collars is None or not len(collars):
+        return None
+    rows = []
+    for collar in collars.to_dict("records"):
+        top = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
+        end = trace_points(
+            top, float(collar["azimuth_deg"]), float(collar["dip_deg"]), [collar["length_m"]]
+        )[0]
+        rows.append(
+            {"hole_id": str(collar["hole_id"]), "easting": top[0], "northing": top[1],
+             "toe_easting": float(end[0]), "toe_northing": float(end[1])}
+        )  # fmt: skip
+    holes = pd.DataFrame(rows)
+    scored = [
+        {"hole_id": hole, **{key: _reach_word(value) if key.startswith("reaches:") else value
+                             for key, value in place.items()
+                             if key not in ("holes", "satellite_weights")}}
+        for place in validation.get("places") or []
+        for hole in place["holes"]
+    ]  # fmt: skip
+    if scored:
+        holes = holes.merge(pd.DataFrame(scored), on="hole_id", how="left")
+    else:
+        holes["place"] = holes["hole_id"]
+    return holes.rename(columns=lambda column: str(column).replace(":", "__"))
 
 
 def write_maps(
@@ -893,14 +1277,14 @@ def write_maps(
     boundary,
     areas: Sequence[tuple[str, Any]],
     terrain: Path | None,
-    intervals: pd.DataFrame,
+    collars: pd.DataFrame | None,
     validation: Mapping[str, Any],
     provenance: tuple[Sequence[Any], Sequence[Any]],
     record: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Write the maps of ``scores`` (``core.interpretation.deposit_maps``) with the satellite
-    systems at ``reliabilities``, the test of each on the drilled holes and the package, into
-    ``output``; returns the operation's result facts."""
+    systems at ``reliabilities``, the test of each on the drilled holes (``collars``: those
+    tested) and the package, into ``output``; returns the operation's result facts."""
 
     from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
     from mining_pipeline.strict_json import dump_json, finite_or_none
@@ -920,7 +1304,7 @@ def write_maps(
     )
     cells = _cells_table(grid, scores, values)
     atomic_bytes(output / CELLS_FILE, cells.to_parquet(index=False))
-    holes = _holes(intervals, validation)
+    holes = _holes(collars, validation)
     depth = (spec.grid.depth_from_m, compiled.cut("magnetic", "area_depth_m"))
     reason = validation.get("reason", "")
     west, south, east, north = boundary.bounds
@@ -931,9 +1315,11 @@ def write_maps(
         "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
         "validation_reason": reason, "leading_classes": raster_records["coverage"][
-            "leading_classes"], "satellite_text": _satellite_text(record.get("satellite") or {}),
+            "leading_classes"],
+        "satellite_text": _satellite_text(record.get("satellite") or {}, compiled),
         "surface_reach": list(record.get("surface_reach") or []),
-        "contours": contours, "display": between_centres.display_standard().deposit_maps,
+        "populations": list(record.get("populations") or []),
+        "drilling": dict(record.get("drilling") or {}), "contours": contours, "display": between_centres.display_standard().deposit_maps,
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]
     sheets = [
@@ -1002,7 +1388,7 @@ def write_maps(
             pd.DataFrame(
                 [
                     {
-                        **{k: v for k, v in row.items() if k != "interval"},
+                        **{k: _joined(v) for k, v in row.items() if k != "interval"},
                         "interval_low": (row.get("interval") or [None, None])[0],
                         "interval_high": (row.get("interval") or [None, None])[1],
                     }
@@ -1010,12 +1396,7 @@ def write_maps(
                 ]
             ),
         ),
-        package_outputs.Table(
-            "validation_holes",
-            pd.DataFrame(validation.get("holes") or []).drop(
-                columns=["satellite_weights"], errors="ignore"
-            ),
-        ),
+        package_outputs.Table("validation_places", _places_table(validation)),
     ]
     package_outputs.write_outputs(
         folder, stem, title=f"{spec.project}: deposit maps", epsg=spec.epsg,

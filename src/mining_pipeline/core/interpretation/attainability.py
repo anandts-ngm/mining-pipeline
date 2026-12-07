@@ -109,8 +109,15 @@ def target_attainability(model: RealisationSet) -> dict[str, Any]:
 
 
 def _masses(largest: Mapping[str, float]) -> str:
-    committing = [f"{name} {value:.3f}" for name, value in largest.items() if value > 0]
-    silent = [name for name, value in largest.items() if value <= 0]
+    """Each source's largest target mass in words; a source's key (``modelled_structure``,
+    ``ip``) is written as words (modelled structure, IP), since the statement is printed on the
+    packages' pages."""
+
+    def said(name: str) -> str:
+        return " ".join("IP" if part == "ip" else part for part in name.split("_"))
+
+    committing = [f"{said(name)} {value:.3f}" for name, value in largest.items() if value > 0]
+    silent = [said(name) for name, value in largest.items() if value <= 0]
     words = ", ".join(committing) or "no source commits any"
     if silent:
         words += f"; {', '.join(silent)} commit{'s' if len(silent) == 1 else ''} none"

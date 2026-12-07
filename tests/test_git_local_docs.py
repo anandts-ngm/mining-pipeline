@@ -239,6 +239,95 @@ def test_merge_takes_the_worktree_copy_where_main_has_not_moved(pulled: Checkout
     assert (pulled.main / "architecture.md").read_bytes() == ARCHITECTURE
 
 
+def _saved_with_lf(checkout: Path, name: str, old: bytes, new: bytes) -> None:
+    """Edit a document as an editor that writes LF on every line would save it."""
+    path = checkout / name
+    content = path.read_bytes().replace(b"\r\n", b"\n")
+    assert content.count(old) == 1
+    path.write_bytes(content.replace(old, new))
+
+
+def test_merge_gives_a_copy_saved_with_lf_its_base_line_endings_again(pulled: Checkouts) -> None:
+    _saved_with_lf(
+        pulled.worktree,
+        "architecture.md",
+        b"numeric files.\n",
+        b"numeric files.\nIt refuses scans.\n",
+    )
+
+    result = pulled.merge("wt")
+
+    assert result.returncode == 0, result.stderr
+    assert "each line takes the base's ending" in result.stdout
+    assert "architecture.md: merged from wt; main's copy has not changed since the pull" in (
+        result.stdout
+    )
+    assert "+1 -0 lines, in 1 place:" in result.stdout
+    assert (pulled.main / "architecture.md").read_bytes() == ARCHITECTURE.replace(
+        b"numeric files.\r\n", b"numeric files.\r\nIt refuses scans.\r\n"
+    )
+    assert pulled.merge("wt").stdout.startswith("architecture.md: unchanged in the worktree")
+
+
+def test_merge_of_a_copy_saved_with_lf_keeps_main_edits_without_conflict(
+    pulled: Checkouts,
+) -> None:
+    _saved_with_lf(pulled.worktree, "architecture.md", b"the holes.\n", b"the holes in colour.\n")
+    pulled.replace(pulled.main, "architecture.md", b"## Viewer\r\n", b"## The 3-D view\r\n")
+
+    result = pulled.merge("wt")
+
+    assert result.returncode == 0, result.stderr
+    assert (pulled.main / "architecture.md").read_bytes() == ARCHITECTURE.replace(
+        b"## Viewer\r\n", b"## The 3-D view\r\n"
+    ).replace(b"the holes.\n", b"the holes in colour.\n")
+
+
+def test_merge_gives_an_lf_document_saved_with_crlf_its_lf_again(pulled: Checkouts) -> None:
+    path = pulled.worktree / "AGENTS.md"
+    path.write_bytes(
+        AGENTS.replace(b"- Test every change.\n", b"- Test every change.\n- Pull first.\n").replace(
+            b"\n", b"\r\n"
+        )
+    )
+
+    result = pulled.merge("wt")
+
+    assert result.returncode == 0, result.stderr
+    assert (pulled.main / "AGENTS.md").read_bytes() == AGENTS.replace(
+        b"- Test every change.\n", b"- Test every change.\n- Pull first.\n"
+    )
+
+
+def test_a_copy_saved_with_lf_alone_is_unchanged(pulled: Checkouts) -> None:
+    _saved_with_lf(pulled.worktree, "architecture.md", b"# Architecture\n", b"# Architecture\n")
+
+    status = pulled.run("status", cwd=pulled.main)
+    merged = pulled.merge("wt")
+
+    assert "architecture.md: unchanged in the worktree since its last pull or merge" in (
+        status.stdout
+    )
+    assert "Nothing to merge from wt." in merged.stdout
+    assert (pulled.main / "architecture.md").read_bytes() == ARCHITECTURE
+
+
+def test_pull_gives_a_copy_saved_with_lf_its_base_line_endings_and_merges_main(
+    pulled: Checkouts,
+) -> None:
+    _saved_with_lf(pulled.worktree, "architecture.md", b"the holes.\n", b"the holes in colour.\n")
+    pulled.replace(pulled.main, "architecture.md", b"## Viewer\r\n", b"## The 3-D view\r\n")
+
+    result = pulled.pull()
+
+    assert result.returncode == 0, result.stderr
+    assert "each line takes the base's ending again" in result.stdout
+    assert "architecture.md: main's changes merged into the edits here" in result.stdout
+    assert (pulled.worktree / "architecture.md").read_bytes() == ARCHITECTURE.replace(
+        b"## Viewer\r\n", b"## The 3-D view\r\n"
+    ).replace(b"the holes.\n", b"the holes in colour.\n")
+
+
 def test_conflicting_edits_refuse_and_leave_main_untouched(pulled: Checkouts) -> None:
     old = b"`git publish` publishes committed main.\r\n"
     pulled.replace(

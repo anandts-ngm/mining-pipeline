@@ -563,12 +563,21 @@ def test_dry_vegetation_hides_the_swir_depths_of_its_own_scene(tmp_path):
     assert any("has no EMIT_Cellulose_2p10um" in note for note in summary["notes"])
 
 
-def _package(tmp_path, *, provenance=((), ())):
-    """A mapping of porphyry, greisen and quartz veins drawn as its package, with a terrain, a
-    mapped vein and a detail area; the grid's north-east corner lies outside the area."""
+def _package(
+    tmp_path,
+    *,
+    provenance=((), ()),
+    systems=("porphyry", "greisen", "quartz_veins"),
+    details=(),
+):
+    """A mapping of porphyry, greisen and quartz veins (or ``systems``) in ``out``, drawn as its
+    package into ``drawn`` from the mapping's files, with a terrain, a mapped vein and a detail
+    area over the porphyry block before ``details``; the grid's north-east corner lies outside
+    the area. Returns the summary, the two folders and the package's facts."""
 
     from shapely.geometry import LineString, Polygon
 
+    from mining_pipeline.products.mineral_systems import read_run
     from mining_pipeline.products.mineral_systems_sheets import write_package
 
     corner = [
@@ -578,7 +587,7 @@ def _package(tmp_path, *, provenance=((), ())):
     area = gpd.GeoDataFrame(geometry=[Polygon(corner)], crs=EPSG)  # ty: ignore[no-matching-overload]
     out = tmp_path / "out"
     summary = ms.map_mineral_systems(
-        _spec(systems=["porphyry", "greisen", "quartz_veins"]),
+        _spec(systems=list(systems)),
         ms.load_library(LIBRARY),
         area,
         _scene(tmp_path),
@@ -596,16 +605,16 @@ def _package(tmp_path, *, provenance=((), ())):
     )
     vein = LineString([(X0 + 40 * CELL, Y1 - 71.5 * CELL), (X0 + 80 * CELL, Y1 - 71.5 * CELL)])
     block = box(X0 + 15 * CELL, Y1 - 40 * CELL, X0 + 40 * CELL, Y1 - 15 * CELL)
+    drawn = tmp_path / "drawn"
     facts = write_package(
-        summary,
-        out,
-        area=area,
+        read_run(out),
+        drawn,
         terrain=terrain,
         structures=[("Mapped quartz vein", [vein])],
-        details=[("Porphyry block", block)],
+        details=[("Porphyry block", block), *details],
         provenance=provenance,
     )
-    return summary, out, facts
+    return summary, out, drawn, facts
 
 
 def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
@@ -616,7 +625,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
-    _, out, facts = _package(tmp_path)
+    _, _, drawn, facts = _package(tmp_path)
     names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
     assert names == [
         "Summary",
@@ -631,7 +640,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
         "Methods",
         "Sources",
     ]
-    folder = out / facts["folder"]
+    folder = drawn / facts["folder"]
     assert facts["pdf"] == "Test_Mineral_Systems.pdf"
     assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"])
     width, height = map_sheets.SHEET_SIZE_IN
@@ -648,6 +657,119 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
     assert len({tuple(round(value, 2) for value in p.drawn) for p in maps}) == 1
 
 
+def test_a_long_line_layers_name_is_wrapped_in_the_key_not_cut():
+    """Buduunkhad's keys cut its contractor's lineaments to "(contractor's 1:25 000 han...",
+    dropping that they are a draft not checked in the field."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import mineral_systems_sheets as sheets
+
+    name = (
+        "Interpreted fault or lineament (contractor's 1:25 000 hand interpretation of "
+        "satellite imagery, draft, not field checked)"
+    )
+    context = cast(Any, SimpleNamespace(layers={}, structures=[(name, [])]))
+    label = sheets._context_handles(context)[-1].get_label()
+    assert " ".join(label.split()) == name
+    assert max(len(line) for line in label.splitlines()) <= sheets.KEY_WIDTH
+
+
+def test_the_keys_name_the_mapped_outline_as_the_licence_boundary():
+    """Nergui Undur's silica map keyed its licence boundary as "Area"."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import mineral_systems_sheets as sheets
+
+    context = cast(Any, SimpleNamespace(layers={}, structures=[]))
+    assert [handle.get_label() for handle in sheets._context_handles(context)] == [
+        "Licence boundary"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cells", "words"),
+    [(0, "none anomalous"), (3, "0.27 ha anomalous"), (2967, "267 ha anomalous")],
+)
+def test_a_groups_anomalous_area_is_never_written_0_ha(cells, words):
+    """Nudengiin Khar's group maps wrote "kaolinite observed 100 %, 0 ha anomalous"."""
+
+    from mining_pipeline.products.mineral_systems_sheets import anomalous_words
+
+    assert anomalous_words(cells, 0.09) == words
+
+
+def test_a_system_without_a_candidate_and_an_empty_area_are_said_on_one_page(tmp_path, monkeypatch):
+    """Nergui Undur's systems had no candidate area and two of its detail areas no zone, so
+    their pages showed outlines alone; one page now says why, and their maps stay in the
+    package's rasters. Banded iron needs two of ferric oxide, ferrous iron and silica together;
+    the scene observes no ferrous iron and puts its ferric oxide in the porphyry block and its
+    silica in a strip apart, so the two meet in no patch of a candidate area's size."""
+
+    from mining_pipeline.products import map_sheets
+
+    said: list[str] = []
+    wrapped = map_sheets.wrapped
+
+    def record(figure, notes, **values):
+        said.extend(str(note) for note in notes)
+        return wrapped(figure, notes, **values)
+
+    monkeypatch.setattr(map_sheets, "wrapped", record)
+    empty = box(X0 + 5 * CELL, Y1 - 60 * CELL, X0 + 15 * CELL, Y1 - 50 * CELL)
+    summary, _, drawn, facts = _package(
+        tmp_path,
+        systems=("porphyry", "greisen", "quartz_veins", "bif"),
+        details=[("Empty ground", empty)],
+    )
+
+    names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
+    assert summary["systems"]["bif"]["candidates"] == 0
+    assert names[2:8] == [
+        "System_porphyry",
+        "System_greisen",
+        "System_quartz_veins",
+        "Not_mapped",
+        "Silica",
+        "Groups",
+    ]
+    assert "Detail_Porphyry_block" in names and "Detail_Empty_ground" not in names
+    label = summary["systems"]["bif"]["label"]
+    (reason,) = [note for note in said if note.startswith(f"{label}: ")]
+    assert "where at least 2 of its 3 groups are anomalous cover" in reason
+    assert "in connected patches each smaller than the 2 ha a candidate area needs" in reason
+    assert reason.endswith("; no indicator observes ferrous-iron over the area.")
+    assert any(
+        note.startswith("Empty ground holds none of the area's ranked zones") for note in said
+    )
+    assert (drawn / facts["folder"] / "rasters").is_dir()
+    assert any("bif" in name for name in facts["rasters"])
+
+
+def test_a_system_short_of_its_minimum_everywhere_says_the_most_any_cell_shows():
+    from mining_pipeline.products.mineral_systems_sheets import _no_candidate
+
+    porphyry = {"minimum_groups": 3, "groups": ["a", "b", "c", "d", "e"],
+                "area_ha_by_groups_anomalous": {"1": 516.78, "2": 6.66},
+                "groups_not_observed": []}  # fmt: skip
+    summary = {"minimum_polygon_area_m2": 20000.0}
+
+    assert _no_candidate(porphyry, summary) == (
+        "no cell shows 3 of its 5 groups anomalous together; the most any cell shows is 2, "
+        "over 6.66 ha"
+    )
+    nothing = porphyry | {"area_ha_by_groups_anomalous": {}}
+    assert (
+        _no_candidate(nothing, summary) == "none of its 5 groups is anomalous anywhere in the area"
+    )
+    veins = {"minimum_groups": 1, "groups": ["silica"], "groups_not_observed": [],
+             "area_ha_by_groups_anomalous": {"1": 18.09}}  # fmt: skip
+    assert _no_candidate(veins, summary).startswith(
+        "the cells where its one group is anomalous cover 18.09 ha in all"
+    )
+
+
 def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path):
     import csv
     import zipfile
@@ -662,8 +784,8 @@ def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path)
 
     runs = [RunRecord("sat-r1", "remote-sensing.process", "2026-11-03T01:00:00", "0.8.1", "f")]
     files = [SourceFile("C:/INPUTS/lic/scene.tif", "a" * 64, 10, "native_source", "sat-r1")]
-    summary, out, facts = _package(tmp_path, provenance=(runs, files))
-    package = out / "package"
+    summary, out, drawn, facts = _package(tmp_path, provenance=(runs, files))
+    package = drawn / "package"
     index = json.loads((package / "Test_Mineral_Systems_Index.json").read_text(encoding="utf-8"))
     roles = {item["file"]: item["role"] for item in index["outputs"]}
     assert roles["Test_Mineral_Systems.gpkg"] == "layers"
@@ -673,10 +795,10 @@ def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path)
     assert roles["rasters/system_porphyry.tif"] == roles["rasters/group_silica.tif"] == "raster"
     assert roles["tables/systems.csv"] == roles["tables/zones.csv"] == "table"
     assert facts["runs"] == ["sat-r1"] and facts["project"] == "Test_Mineral_Systems.qgz"
-    # The run's own outputs stay where the drill calculation and the 3-D view read them; the run
-    # writes no project of its own beside the package's.
+    # The mapping's own outputs stay where the drill calculation and the 3-D view read them, and
+    # the package writes nothing beside them.
     assert (out / "systems" / "porphyry.tif").is_file()
-    assert (out / "Mineral_Systems.gpkg").is_file() and not (out / "Mineral_Systems.qgz").exists()
+    assert (out / "Mineral_Systems.gpkg").is_file() and not (out / "package").exists()
     # Every vector the sheets draw is a GeoPackage table carrying its style.
     gpkg = package / "Test_Mineral_Systems.gpkg"
     held = {str(name) for name, _ in pyogrio.list_layers(gpkg)}
@@ -744,8 +866,8 @@ def test_table_1_gathers_the_scenes_indicators_grid_and_systems_the_mapping_read
 
     from mining_pipeline.products import table1
 
-    summary, out, _ = _package(tmp_path)
-    package = out / "package"
+    summary, _, drawn, _ = _package(tmp_path)
+    package = drawn / "package"
     index = json.loads((package / "Test_Mineral_Systems_Index.json").read_text(encoding="utf-8"))
     roles = {item["file"]: item["role"] for item in index["outputs"]}
     assert roles["Test_Mineral_Systems_JORC_Table1.csv"] == "jorc table 1"
@@ -773,69 +895,44 @@ def test_table_1_gathers_the_scenes_indicators_grid_and_systems_the_mapping_read
         assert held(criterion) == table1.NOT_HELD
 
 
-def test_the_native_specification_splits_into_the_mapping_and_its_package(tmp_path):
-    from mining_pipeline.engine.workflows.mineral_systems import read_spec, source_paths
+def test_the_mapping_leaves_the_package_settings_aside(tmp_path):
+    """A licence file written before the package became an operation of its own holds the
+    package's settings beside the mapping's and stays valid; the mapping neither reads nor binds
+    them, and the package's own specification names those files."""
 
+    from mining_pipeline.engine.workflows import mineral_systems_package
+    from mining_pipeline.engine.workflows.mineral_systems import (
+        PACKAGE_SETTINGS,
+        mapping_spec,
+        source_paths,
+    )
+    from mining_pipeline.products.mineral_systems import PackageSpec
+
+    assert set(PackageSpec.model_fields) == PACKAGE_SETTINGS
     governance = tmp_path / "governance"
     governance.mkdir()
     (governance / "NU_File_Inventory.csv").write_text("current_path\n", encoding="utf-8")
-    document = {
-        "project": "Test", "epsg": EPSG, "boundary": "area.gpkg", "library": str(LIBRARY),
+    for name in ("area.gpkg", "veins.gpkg", "dem.tif", "block.gpkg"):
+        (tmp_path / name).write_bytes(b"file")
+    package = {
         "terrain": "dem.tif", "detail_areas": [{"name": "Block", "path": "block.gpkg"}],
         "archive_root": str(tmp_path),
         "provenance": [{"folder": str(governance), "root": str(tmp_path)}],
     }  # fmt: skip
-    mapping, package = read_spec(document)
-    assert mapping.boundary == "area.gpkg" and package.terrain == "dem.tif"
-    assert package.detail_areas[0].name == "Block" and package.provenance[0].root == str(tmp_path)
-    # The governance records the package's Sources read are bound with the run.
-    assert governance / "NU_File_Inventory.csv" in source_paths(document, tmp_path)
+    document = {
+        "project": "Test", "epsg": EPSG, "boundary": "area.gpkg", "library": str(LIBRARY),
+        "structures": [{"path": "veins.gpkg", "description": "Mapped quartz vein"}], **package,
+    }  # fmt: skip
+    mapping = mapping_spec(document)
+    assert mapping.boundary == "area.gpkg" and mapping.structures[0].path == "veins.gpkg"
+    assert set(source_paths(document, tmp_path)) == {
+        tmp_path / "area.gpkg", tmp_path / "veins.gpkg", LIBRARY.resolve(),
+    }  # fmt: skip
+    assert set(mineral_systems_package.source_paths(package, tmp_path)) == {
+        tmp_path / "dem.tif", tmp_path / "block.gpkg", governance / "NU_File_Inventory.csv",
+    }  # fmt: skip
     with pytest.raises(ValueError, match="score"):
-        read_spec({**document, "score": 1})
-
-
-def test_the_package_sources_follow_the_runs_the_mapping_read(tmp_path, monkeypatch):
-    """The workflow traces the files behind its runs and its specification itself."""
-
-    from mining_pipeline.engine.workflows import mineral_systems as workflow
-    from mining_pipeline.engine.workflows import package_layers
-    from mining_pipeline.products import mineral_systems_sheets
-
-    area = box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)
-    gpd.GeoDataFrame(geometry=[area], crs=EPSG).to_file(tmp_path / "area.gpkg")  # ty: ignore[no-matching-overload]
-    spec = tmp_path / "systems.json"
-    spec.write_text(
-        json.dumps({"project": "Test", "epsg": EPSG, "boundary": "area.gpkg",
-                    "library": str(LIBRARY)}),
-        encoding="utf-8",
-    )  # fmt: skip
-    satellite = tmp_path / "satellite-run"
-    traced, drawn = [], []
-    summary = {"systems": {}, "indicators": [], "indicators_not_found": [], "silica_trends": [],
-               "qualification": ""}  # fmt: skip
-    monkeypatch.setattr(ms, "satellite_products", lambda run: [])
-    monkeypatch.setattr(ms, "map_mineral_systems", lambda *args, **kwargs: summary)
-    monkeypatch.setattr(
-        package_layers,
-        "package_lineage",
-        lambda package, base, runs, own: traced.append((runs, own)) or (["record"], ["file"]),
-    )
-    # The stand-in satellite run holds no natural colour to draw beneath the maps.
-    monkeypatch.setattr(package_layers, "background", lambda run, **layers: None)
-    monkeypatch.setattr(
-        mineral_systems_sheets,
-        "write_package",
-        lambda summary, output, **drawing: (
-            drawn.append(drawing["provenance"])
-            or {"folder": "package", "project": "Test.qgz", "pdf": "Test.pdf", "pdf_pages": 1}
-        ),
-    )
-
-    workflow.execute(spec, tmp_path / "out", satellite_run=satellite)
-
-    ((runs, own),) = traced
-    assert runs == [satellite] and own[0] == spec.resolve()
-    assert drawn == [(["record"], ["file"])]
+        mapping_spec({**document, "score": 1})
 
 
 def test_a_structure_layer_without_a_crs_is_refused_not_stamped(tmp_path):

@@ -33,7 +33,6 @@ that a result resting on one lucky hole shows itself.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -42,6 +41,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.values import natural_key
 from mining_pipeline.core.drilling.information import LoggingChannel, realised_information
 
 __all__ = [
@@ -191,19 +191,6 @@ class DrilledHoles:
         )
 
 
-def _merged(spans: np.ndarray) -> list[tuple[float, float]]:
-    """``spans`` (N, 2) joined where they overlap or touch, so an interval two analysis sources
-    share counts once and touching intervals make one run."""
-
-    runs: list[list[float]] = []
-    for start, stop in sorted((float(a), float(b)) for a, b in spans if b > a):
-        if runs and start <= runs[-1][1]:
-            runs[-1][1] = max(runs[-1][1], stop)
-        else:
-            runs.append([start, stop])
-    return [(start, stop) for start, stop in runs]
-
-
 def hole_outcomes(
     composites: pd.DataFrame,
     elements: dict[str, Any],
@@ -223,32 +210,32 @@ def hole_outcomes(
     several analysis sources that overlap count once.
     """
 
+    from mining_pipeline.core.drilling.drillholes import intersections
+
     columns = ["hole_id", "mineralised_m", "longest_intersection_m", "measured_m"]
     rows = []
     for hole, mineralised, measured in _outcome_spans(composites, elements, level):
-        lengths = [stop - start for start, stop in mineralised]
         rows.append(
             {
                 "hole_id": hole,
                 "mineralised_m": sum(
-                    length for length in lengths if _long_enough(length, minimum_intersection_m)
+                    stop - start
+                    for start, stop in intersections(mineralised, minimum_intersection_m)
                 ),
-                "longest_intersection_m": max(lengths, default=0.0),
+                "longest_intersection_m": max(
+                    (stop - start for start, stop in mineralised), default=0.0
+                ),
                 "measured_m": sum(stop - start for start, stop in measured),
             }
         )
     return pd.DataFrame(rows, columns=columns).set_index("hole_id")
 
 
-def _long_enough(length: float, minimum_m: float) -> bool:
-    # Rounding of composite depths must not drop an intersection at the minimum.
-    return length >= minimum_m - 1e-9
-
-
 def _outcome_spans(composites: pd.DataFrame, elements: dict[str, Any], level: float):
     """Per hole: its mineralised intersections and the stretches whose outcome is known, each a
     list of merged (from, to) spans, as :func:`hole_outcomes` counts them."""
 
+    from mining_pipeline.core.drilling.drillholes import merged_spans
     from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
 
     intervals = downhole_favour(composites, elements)
@@ -258,7 +245,7 @@ def _outcome_spans(composites: pd.DataFrame, elements: dict[str, Any], level: fl
     for hole, block in intervals.groupby("hole_id"):
         spans = block[["from_m", "to_m"]].to_numpy(float)
         known = block.known.to_numpy(float)
-        yield str(hole), _merged(spans[known == 1.0]), _merged(spans[np.isfinite(known)])
+        yield str(hole), merged_spans(spans[known == 1.0]), merged_spans(spans[np.isfinite(known)])
 
 
 def mineralised_intersections(
@@ -272,11 +259,12 @@ def mineralised_intersections(
     each run of intervals at the outcome ``level`` at least ``minimum_intersection_m`` long, with
     its ``hole_id``, ``from_m``, ``to_m`` and ``length_m``."""
 
+    from mining_pipeline.core.drilling.drillholes import intersections
+
     rows = [
         {"hole_id": hole, "from_m": start, "to_m": stop, "length_m": stop - start}
         for hole, mineralised, _ in _outcome_spans(composites, elements, level)
-        for start, stop in mineralised
-        if _long_enough(stop - start, minimum_intersection_m)
+        for start, stop in intersections(mineralised, minimum_intersection_m)
     ]
     return pd.DataFrame(rows, columns=["hole_id", "from_m", "to_m", "length_m"])
 
@@ -442,14 +430,6 @@ def sequential_order(
     return np.asarray(order, dtype=int), steps
 
 
-def _natural(hole_id: str) -> tuple:
-    """A hole id's sort key with its numbers compared as numbers, so DH-9 comes before DH-10."""
-
-    return tuple(
-        int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", hole_id)
-    )
-
-
 def drilled_order(
     hole_ids: Sequence[str], roles: Sequence[str], dates: Sequence[Any]
 ) -> tuple[np.ndarray, str]:
@@ -470,7 +450,12 @@ def drilled_order(
         historical = role == "historical"
         dated = not historical and not pd.isna(stamp)
         keys.append(
-            (0 if historical else 1, 0 if dated else 1, stamp.value if dated else 0, _natural(hole))
+            (
+                0 if historical else 1,
+                0 if dated else 1,
+                stamp.value if dated else 0,
+                natural_key(hole),
+            )  # fmt: skip
         )
     order = np.asarray(sorted(range(len(keys)), key=keys.__getitem__), dtype=int)
     register = sum(role == "historical" for role in roles)

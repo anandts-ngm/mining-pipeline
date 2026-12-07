@@ -20,9 +20,16 @@ import numpy as np
 from mining_pipeline.core.geology import orientation_statistics as stats
 from mining_pipeline.core.geology.structural_analysis import LICENCE, StructuralAnalysis
 from mining_pipeline.core.geology.structures import FABRIC_TYPES, TYPES
-from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    geology_map,
+    map_sheets,
+    sheet_labels,
+    sheet_package,
+    sheet_tables,
+)
 
-__all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "sheets"]
+__all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "listed", "net_minimum", "sheets"]
 
 #: One colour per structure type, on the sheets and in the QGIS project (Matplotlib's tab10).
 TYPE_COLOURS = dict(zip(TYPES, color_ramps.categorical_colours(len(TYPES)), strict=True))
@@ -44,6 +51,9 @@ LINE_WORDS = {
     "terrain lineament": "terrain lineament (machine draft from the hillshades, not reviewed)",
     "magnetic edge": "magnetic edge (zero line of the tilt derivative)",
 }
+#: The line sets drawn across the whole licence by machine, which the areas' names are written
+#: over rather than kept off (:data:`sheet_labels.WRITTEN_OVER`).
+BACKGROUND_LINES = frozenset({"terrain lineament", "magnetic edge"})
 BEND_COLOURS = {"dextral": "#e41a1c", "sinistral": "#377eb8"}
 DENSITY_QUANTITY = "crossing_density"
 _MAP = (0.05, 0.08, 0.56, 0.80)
@@ -93,7 +103,8 @@ def sheets(d: Drawing) -> list[sheet_package.Sheet]:
         sheet_package.Sheet("Structure_map", lambda: _map_sheet(d, None)),
     ]
     if d.analysis.density is not None:
-        found.append(sheet_package.Sheet("Crossings_and_bends", lambda: _density_sheet(d)))
+        name = "Crossings_and_bends" if _bends_drawn(d) else "Crossings"
+        found.append(sheet_package.Sheet(name, lambda: _density_sheet(d)))
     found += _area_sheets(d, LICENCE)
     for name, _ in d.areas:
         if _has_data(d, name):
@@ -132,19 +143,54 @@ def _area_sheets(d: Drawing, area: str) -> list[sheet_package.Sheet]:
     return found
 
 
+def net_minimum(d: Drawing) -> int:
+    """The measurements a structure type needs in the licence or an area, and the straight
+    pieces a line set needs, for its stereonet and its rose: the analysis's Kamb minimum
+    (``AnalysisSettings.kamb_minimum``). Kamb's counting cone, sized so that uniform poles read
+    k standard deviations, covers k^2 / (n + k^2) of the net for n poles (Kamb 1959, Journal of
+    Geophysical Research 64, 1891-1909): at k = 3, half the net or more below 10 poles, so a net
+    or a rose of fewer says little that the map, which writes each measurement's dip, does
+    not."""
+
+    return d.analysis.settings.kamb_minimum
+
+
 def _types_in(d: Drawing, area: str) -> list[str]:
+    """The structure types of ``area`` with a stereonet: those measured at least
+    :func:`net_minimum` times there."""
+
     table = d.analysis.orientations
     if not len(table):
         return []
-    present = set(table.loc[table["area"] == area, "type"])
+    enough = (table["area"] == area) & (table["count"] >= net_minimum(d))
+    present = set(table.loc[enough, "type"])
     return [kind for kind in TYPES if kind in present]
 
 
 def _rose_sets(d: Drawing, area: str) -> list[str]:
+    """The strike sets of ``area`` with a rose: measured types and line sets of at least
+    :func:`net_minimum` measurements or pieces there."""
+
     table = d.analysis.rose_summary
     if not len(table):
         return []
-    return list(table.loc[table["area"] == area, "set"])
+    return list(table.loc[(table["area"] == area) & (table["count"] >= net_minimum(d)), "set"])
+
+
+def _map_only(d: Drawing, area: str) -> list[str]:
+    """The structure types and line sets of ``area`` too few for a stereonet or a rose
+    (:func:`net_minimum`), each with how many there are: shown on its structure map alone."""
+
+    table = d.analysis.rose_summary
+    if not len(table):
+        return []
+    few = table[(table["area"] == area) & (table["count"] < net_minimum(d))]
+    return [
+        f"{row['set']} ({row['length_km']:,.1f} km)"
+        if row["kind"] == "lines"
+        else f"{row['set'].removeprefix('measured ')} ({row['count']:,})"
+        for row in few.to_dict("records")
+    ]
 
 
 # ---- maps -----------------------------------------------------------------------------------
@@ -165,6 +211,8 @@ def _draw_lines(axes, lines, frame) -> list:
         for geometry in part.geometry:
             xs, ys = geometry.xy
             line = axes.plot(xs, ys, color=colour, lw=width, zorder=4)[0]
+            if source in BACKGROUND_LINES:
+                line.set_gid(sheet_labels.WRITTEN_OVER)
             if dashes:
                 line.set_dashes(dashes)
         handle = Line2D(
@@ -176,19 +224,28 @@ def _draw_lines(axes, lines, frame) -> list:
     return handles
 
 
-def _draw_attitudes(axes, measurements, frame) -> list:
-    """Each measurement as a strike line with a tick towards its dip, in its type's colour; the
-    dips are written where few enough are drawn to read them."""
+def _draw_attitudes(
+    axes, measurements, frame, elsewhere=()
+) -> tuple[list, list[sheet_labels.Label], int]:
+    """Each measurement as a strike line with a tick towards its dip, in its type's colour, and
+    its dip as a label to write beside its symbol towards its dip where few enough are drawn to
+    read them. A measurement within one of the frames ``elsewhere`` (the areas drawn on their
+    own structure maps) has its dip written on that map alone: on the licence's map a cluster a
+    few millimetres across would fan its dips out on leaders too long to tell which symbol each
+    belongs to. Returns the legend entries, the dips to write and how many were left to those
+    maps."""
 
     from matplotlib.collections import LineCollection
     from matplotlib.lines import Line2D
 
     shown = _in_frame(frame, measurements)
     if not len(shown):
-        return []
+        return [], [], 0
     span = max(frame[1] - frame[0], frame[3] - frame[2])
     half, tick = span * 0.007, span * 0.0035
     handles = []
+    dips: list[sheet_labels.Label] = []
+    deferred = 0
     for kind in TYPES:
         part = shown[shown["type"] == kind]
         if not len(part):
@@ -206,9 +263,16 @@ def _draw_attitudes(axes, measurements, frame) -> list:
         colour = TYPE_COLOURS[kind]
         axes.add_collection(LineCollection(segments, colors=colour, linewidths=0.9, zorder=6))
         if len(shown) <= 150:
-            for xi, yi, t, dip in zip(x, y, toward, part["dip_deg"], strict=True):
-                axes.text(xi + 2.2 * tick * math.sin(t), yi + 2.2 * tick * math.cos(t), f"{dip:.0f}",
-                          fontsize=4.2, color=colour, ha="center", va="center", zorder=6)  # fmt: skip
+            mapped = np.zeros(len(x), dtype=bool)
+            for west, east, south, north in elsewhere:
+                mapped |= (x >= west) & (x <= east) & (y >= south) & (y <= north)
+            deferred += int(mapped.sum())
+            dips += [
+                sheet_labels.Label(xi, yi, f"{dip:.0f}", {"color": colour},
+                                 toward=(math.sin(t), math.cos(t)))
+                for xi, yi, t, dip, there in zip(x, y, toward, part["dip_deg"], mapped, strict=True)
+                if not there
+            ]  # fmt: skip
         handles.append(
             Line2D(
                 [],
@@ -220,14 +284,14 @@ def _draw_attitudes(axes, measurements, frame) -> list:
                 label=f"{kind}: strike, tick to the dip ({len(part)})",
             )  # fmt: skip
         )
-    return handles
+    return handles, dips, deferred
 
 
 def _base(figure, d: Drawing, frame, area: str | None):
     rect = _MAP
     return map_sheets.base_map(
         figure, rect, frame, epsg=d.epsg, relief=d.shade(frame),
-        boundary=list(d.boundary.geometry), areas=d.areas, labels=area is None,
+        boundary=list(d.boundary.geometry), areas=d.areas, labels=False,
         geology=geology_map.for_sheet(d.geology, area),
     )  # fmt: skip
 
@@ -239,16 +303,49 @@ def _map_sheet(d: Drawing, area: str | None):
     frame = d.frame(area)
     axes = _base(figure, d, frame, area)
     handles = _draw_lines(axes, d.lines, frame)
-    handles += _draw_attitudes(axes, d.measurements, frame)
+    elsewhere = [] if area is not None else [d.frame(n) for n, _ in d.areas if _has_data(d, n)]
+    attitudes, dips, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere)
+    handles += attitudes
+    # The areas' names are written once the traces and symbols are drawn, so they keep off
+    # them, and before the dips, which then keep off the names.
+    if area is None:
+        sheet_labels.name_areas(axes, d.areas, colour=map_sheets.AREA_COLOUR)
+    # A symbol's strike line reaches about three points either side of its centre on the sheet.
+    sheet_labels.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
     map_sheets.north_arrow(figure, x=0.655, y=0.80)
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.78), fontsize=6.4,
                   frameon=False, title="Structures", title_fontsize=7.2, alignment="left")  # fmt: skip
     notes = [
         "Mapped traces and measured attitudes as delivered; the dip direction is measured from "
         f"grid north of EPSG:{d.epsg} after each layer's declared azimuth reference.",
-        "Terrain lineaments are machine drafts for geological review; magnetic edges are the "
-        "zero lines of the tilt derivative, the edges of magnetised bodies.",
     ]
+    drawn = _sources_in(d.lines, frame)
+    if "terrain lineament" in drawn:
+        notes.append("Terrain lineaments are machine drafts for geological review.")
+    if "magnetic edge" in drawn:
+        notes.append(
+            "Magnetic edges are the zero lines of the tilt derivative, the edges of magnetised "
+            "bodies."
+        )
+    few = _map_only(d, LICENCE if area is None else area)
+    if few:
+        # The legend counts every symbol in the map's window, which reaches past an area's
+        # outline, so the note says the counts are the area's.
+        within = "across the licence" if area is None else f"within {area}"
+        notes.append(
+            f"Too few {within} for a stereonet or a rose (fewer than {net_minimum(d)} "
+            f"measurements or pieces of line), so shown on this map only: {listed(few)}."
+        )
+    if deferred:
+        which = (
+            "dip of the one measurement within an area that has its own structure map is"
+            if deferred == 1
+            else f"dips of the {deferred} measurements within an area that has its own "
+            "structure map are"
+        )
+        notes.append(
+            f"The {which} written on that map, at a scale where each can be read beside its symbol."
+        )
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
 
@@ -260,8 +357,10 @@ def _density_sheet(d: Drawing):
     density = a.density
     assert density is not None
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, "Crossings of faults and lineaments, and fault bends")
     frame = d.frame(None)
+    bends = _bends_in(frame, a.bends)
+    title = "Crossings of faults and lineaments" + (", and fault bends" if len(bends) else "")
+    map_sheets.titles(figure, d.project, title)
     axes = map_sheets.base_map(
         figure, _MAP, frame, epsg=d.epsg, relief=d.shade(frame),
         boundary=list(d.boundary.geometry), areas=d.areas,
@@ -274,15 +373,18 @@ def _density_sheet(d: Drawing):
               transform.f + transform.e * rows, transform.f)  # fmt: skip
     shown = np.ma.masked_less_equal(array, 0.0)
     map_sheets.draw_cells(axes, color_ramps.colourize(shown, scale), extent, alpha=0.75, zorder=1)
-    sources = set(a.settings.density_sources)
+    present = _sources_in(d.lines, frame)
+    sources = [source for source in a.settings.density_sources if source in present]
     handles = _draw_lines(axes, d.lines[d.lines["source"].isin(sources)], frame)
     crossings = _in_frame(frame, a.intersections)
     if len(crossings):
-        axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=1.6, mfc="white", mec="black",
-                  mew=0.3, ls="", zorder=7)  # fmt: skip
+        # Thousands of crossings drawn at one size covered the density they make and the area
+        # names; the marks shrink with their number and lie under the names.
+        size = crossing_marker_size(len(crossings))
+        axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=size, mfc="white",
+                  mec="black", mew=0.3 * size / 1.6, ls="", zorder=3.5)  # fmt: skip
         handles.append(Line2D([], [], marker="o", ls="", ms=3, mfc="white", mec="black",
-                              label=f"crossing ({len(a.intersections)})"))  # fmt: skip
-    bends = _in_frame(frame, a.bends)
+                              label=f"crossing ({len(a.intersections):,})"))  # fmt: skip
     for sense, colour in BEND_COLOURS.items():
         part = bends[bends["opens_under"] == sense] if len(bends) else bends
         for geometry in part.geometry:
@@ -291,24 +393,63 @@ def _density_sheet(d: Drawing):
         if len(part):
             handles.append(Line2D([], [], color=colour, lw=3.2, alpha=0.75,
                                   label=f"fault bend opening under {sense} slip ({len(part)})"))  # fmt: skip
+    map_sheets.north_arrow(figure, x=0.655, y=0.80)
     map_sheets.ramp_bar(figure, scale, (0.68, 0.62, 0.22, 0.025), horizontal=True,
                         title=f"Crossings per km² within {density['radius_m']:g} m")  # fmt: skip
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.56), fontsize=6.4,
                   frameon=False, alignment="left")  # fmt: skip
     s = a.settings
     notes = [
-        f"Crossings counted between {', '.join(s.density_sources)}, each pair of lines once where "
-        f"they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
+        f"Crossings counted between {listed([f'{source}s' for source in sources])}, each pair "
+        f"of lines once where they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
         f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
         "the circle's area. Near the frame's edge part of each circle lies outside the data.",
-        f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees from "
-        "its fault's length-weighted trend is a bend: turned clockwise it would open under "
-        "dextral slip, anticlockwise under sinistral. No slip sense is mapped, so each bend is a "
-        f"candidate dilational site under one sense only. Faults shorter than "
-        f"{s.bend_minimum_length_m:g} m are not measured.",
     ]
+    if len(bends):
+        notes.append(
+            f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees "
+            "from its fault's length-weighted trend is a bend: turned clockwise it would open "
+            "under dextral slip, anticlockwise under sinistral. No slip sense is mapped, so each "
+            "bend is a candidate dilational site under one sense only. Faults shorter than "
+            f"{s.bend_minimum_length_m:g} m are not measured."
+        )
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
+
+
+def _sources_in(lines, frame) -> set[str]:
+    """The line sets (``source``) with a line in ``frame``: the ones its map draws."""
+
+    shown = _in_frame(frame, lines)
+    return set(shown["source"]) if len(shown) else set()
+
+
+def _bends_in(frame, pieces):
+    """The fault pieces in ``frame`` that are bends: the analysis keeps every piece it measured,
+    a bend flagged with the slip that would open it."""
+
+    shown = _in_frame(frame, pieces)
+    return shown[shown["bend"].astype(bool)] if len(shown) else shown
+
+
+def _bends_drawn(d: Drawing) -> bool:
+    """Whether the crossing density's sheet draws a fault bend, within the licence's frame."""
+
+    return bool(len(_bends_in(d.frame(None), d.analysis.bends)))
+
+
+def listed(words: Sequence[str]) -> str:
+    """``words`` as a list in a sentence: "a", "a and b", "a, b and c"."""
+
+    return " and ".join(words) if len(words) < 3 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def crossing_marker_size(count: int) -> float:
+    """The size, in points, of the mark of each of ``count`` crossings on a map: 1.6 up to 1,500
+    of them, smaller in proportion to the square root of their number beyond, so their marks
+    cover about as much of the map however many there are, and never below 0.5."""
+
+    return float(np.clip(1.6 * math.sqrt(1500 / max(count, 1)), 0.5, 1.6))
 
 
 def density_scale(array) -> color_ramps.ColorScale:
@@ -490,9 +631,9 @@ def _roses(d: Drawing, area: str, sets: Sequence[str]):
         axes.tick_params(labelsize=5.5)
         s = summary[name]
         amount = (
-            f"{s['length_km']:.1f} km"
+            f"{s['length_km']:,.1f} km"
             if s["kind"] == "lines"
-            else f"{s['count']} plane{'' if s['count'] == 1 else 's'}"
+            else f"{s['count']:,} plane{'' if s['count'] == 1 else 's'}"
         )
         axes.set_title(f"{name} ({amount})\nmean strike {s['axial_mean_strike_deg']:03.0f}, "
                        f"R {s['mean_resultant_length']:.2f}", fontsize=6.4, pad=8)  # fmt: skip
@@ -521,46 +662,50 @@ def _summary(d: Drawing):
     rows = [("Source", "Kind", "Files", "Rows", "Kept", "Set aside", "Not declared")]
     for s in d.sources:
         undeclared = sum(s.get("undeclared_type_values", {}).values())
-        rows.append((s["title"], s["kind"], str(s["files"]), str(s["rows"]), str(s["kept"]),
-                     str(s.get("set_aside", "-")), str(undeclared)))  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
-                         0.07, 0.08), size=6.8)  # fmt: skip
+        set_aside = s.get("set_aside")
+        rows.append((s["title"], s["kind"], f"{s['files']:,}", f"{s['rows']:,}",
+                     f"{s['kept']:,}", "-" if set_aside is None else f"{set_aside:,}",
+                     f"{undeclared:,}"))  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
+                           0.07, 0.08), size=6.8)  # fmt: skip
     licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
     rows = [("Type (licence)", "Planes", "Mean dip dir/dip", "Pole trend/plunge", "k", "a95",
              "Woodcock K")]  # fmt: skip
     rows += [
-        (r["type"], str(r["count"]), f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
+        (r["type"], f"{r['count']:,}",
+         f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
          f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
          _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
         for r in licence
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
-                         0.06, 0.08), size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
+                           0.06, 0.08), size=6.8)  # fmt: skip
     folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
     rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
     rows += [
-        (r["fabric"], str(r["count"]),
+        (r["fabric"], f"{r['count']:,}",
          f"{r['plunge_deg']:.0f}/{r['trend_deg']:03.0f}" if _finite(r.get("trend_deg")) else "-",
          _number(r.get("cone_deg")), r["status"])
         for r in folds
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
-                         size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
+                           size=6.8)  # fmt: skip
     roses = [r for r in a.rose_summary.to_dict("records") if r["area"] == LICENCE]
     rows = [("Rose (licence)", "Planes or km", "Mean strike", "R", "Strongest bins")]
     rows += [
-        (r["set"], str(r["count"]) if r["kind"] == "measurements" else f"{r['length_km']:.1f} km",
+        (r["set"],
+         f"{r['count']:,}" if r["kind"] == "measurements" else f"{r['length_km']:,.1f} km",
          f"{r['axial_mean_strike_deg']:03.0f}", f"{r['mean_resultant_length']:.2f}",
          r["strongest_bins"])
         for r in roses
     ]  # fmt: skip
-    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
-                         size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
+                           size=6.8)  # fmt: skip
     notes = list(a.notes)
     if len(d.set_aside):
         counts = d.set_aside["check"].value_counts()
         notes.append(
-            f"{len(d.set_aside)} rows set aside: "
+            f"{len(d.set_aside):,} rows set aside: "
             + "; ".join(f"{reason} ({count})" for reason, count in counts.items())
             + " (tables/set_aside.csv lists each with its values)."
         )
@@ -576,7 +721,14 @@ def _number(value) -> str:
     )  # fmt: skip
 
 
-_TABLE_ROWS = 44
+#: The orientation table: its type, its columns' widths as shares of the sheet's width, its
+#: heading, and the height a sheet gives it, as a share of the sheet's: what 44 rows of one line
+#: take under a heading of one.
+_TABLE_SIZE = 6.8
+_TABLE_WIDTHS = (0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08)
+_TABLE_HEADER = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
+                 "Woodcock K")  # fmt: skip
+_TABLE_ROOM = sheet_tables.table_line(_TABLE_SIZE) * (1 + sheet_tables.HEADING_GAP + 44)
 
 
 def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
@@ -590,7 +742,9 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
          _number(r["alpha95_deg"]), _number(r["s1"]), _number(r["s3"]), _number(r["woodcock_k"]))
         for r in table.to_dict("records")
     ]  # fmt: skip
-    pages = [rows[i : i + _TABLE_ROWS] for i in range(0, len(rows), _TABLE_ROWS)]
+    pages = sheet_tables.table_pages(
+        [_TABLE_HEADER, *rows], widths=_TABLE_WIDTHS, size=_TABLE_SIZE, room=_TABLE_ROOM
+    )
     return [
         sheet_package.Sheet(
             "Orientations" if len(pages) == 1 else f"Orientations_{n}",
@@ -603,8 +757,6 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
 def _orientation_table(d: Drawing, rows):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, d.project, "Mean orientation of each structure type, by area")
-    header = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
-              "Woodcock K")  # fmt: skip
-    map_sheets.table(figure, [header, *rows], x=0.04, y=0.86,
-                     widths=(0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08), size=6.8)  # fmt: skip
+    sheet_tables.table(figure, [_TABLE_HEADER, *rows], x=0.04, y=0.86, widths=_TABLE_WIDTHS,
+                       size=_TABLE_SIZE)  # fmt: skip
     return figure

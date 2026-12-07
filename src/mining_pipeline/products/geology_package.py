@@ -118,7 +118,7 @@ def write_package(
         [
             *geology_sheets.sheets(drawing),
             *package_outputs.provenance_sheets(
-                spec.project, statements=methods(analysis, sources, geology), runs=runs,
+                spec.project, statements=methods(analysis, sources, geology, lines), runs=runs,
                 files=files, epsg=spec.epsg, terrain=terrain, sources_name=sources_name,
                 background=background,
             ),
@@ -350,13 +350,13 @@ def tables(analysis, measurements, sources) -> list:
 
 
 # ---- methods and facts ------------------------------------------------------------------------
-def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
+def methods(analysis, sources: Sequence[dict[str, Any]], geology, lines) -> list[str]:
     """What the package does, for the Methods sheet."""
 
     s = analysis.settings
     read = [
-        f"{item['title']}: {item['kept']} of {item['rows']} rows kept"
-        + (f", {item['set_aside']} set aside" if item.get("set_aside") else "")
+        f"{item['title']}: {item['kept']:,} of {item['rows']:,} rows kept"
+        + (f", {item['set_aside']:,} set aside" if item.get("set_aside") else "")
         + (f" ({item['convention']}, {item['azimuth_reference']} north)" if "convention" in item else "")
         for item in sources
     ]  # fmt: skip
@@ -371,22 +371,47 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
         "the principal eigenvector of the orientation tensor; Woodcock's K tells clusters "
         "(K > 1) from girdles (K < 1). Kamb contours count the poles within a cone sized so "
         f"that uniform poles read {s.kamb_sigma:g} standard deviations, on the "
-        f"lower-hemisphere equal-area net, for types with at least {s.kamb_minimum} poles: "
-        f"lines every 2 standard deviations, filled above {s.kamb_sigma + 2:g}.",
+        f"lower-hemisphere equal-area net: lines every 2 standard deviations, filled above "
+        f"{s.kamb_sigma + 2:g}. The cone covers {s.kamb_sigma:g}² / (n + {s.kamb_sigma:g}²) of "
+        "the net for n poles (Kamb 1959, Journal of Geophysical Research 64, 1891-1909), half "
+        f"of it or more below {s.kamb_minimum}, so the licence and each detail area draw a "
+        f"stereonet and a rose only for a structure type measured at least {s.kamb_minimum} "
+        f"times there (a line set, at least {s.kamb_minimum} pieces); a type measured fewer "
+        "times is shown on the structure map only, each measurement with its dip.",
         "The fold axis is the pole of the best-fit great circle (pi-girdle) through the poles of "
         "bedding, of foliation and of both: the eigenvector of the smallest eigenvalue. Its "
-        f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples} resamplings of the "
+        f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples:,} resamplings of the "
         f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed.",
         f"Roses count strikes in {s.rose_bin_deg:g}-degree bins: measured planes one each, "
         f"traces and lineaments by length in {s.piece_m:g} m pieces.",
-        f"Crossings of {', '.join(s.density_sources)} meeting at {s.crossing_minimum_angle_deg:g} "
-        f"degrees or more are counted within {s.density_radius_m:g} m of each "
-        f"{s.density_cell_m:g} m cell, per square kilometre. A piece of a mapped fault "
-        f"turned at least {s.bend_threshold_deg:g} degrees from its fault's trend is a bend that "
-        "would open under dextral slip where turned clockwise and sinistral where turned "
-        "anticlockwise.",
+        *_crossing_words(analysis, lines),
         *geology_map.statement(geology),
     ]
+
+
+def _crossing_words(analysis, lines) -> list[str]:
+    """What the Methods say of the crossings and the fault bends: of the line sets the package
+    has and draws alone, so a licence with no magnetic survey is not said to count its
+    magnetic edges, and of bends only where a mapped fault is long enough to have them."""
+
+    s = analysis.settings
+    if analysis.density is None:
+        return []
+    present = set(lines["source"]) if len(lines) else set()
+    counted = [f"{source}s" for source in s.density_sources if source in present]
+    words = [
+        f"Crossings of {geology_sheets.listed(counted) or 'no line set'} meeting at "
+        f"{s.crossing_minimum_angle_deg:g} degrees or more are counted within "
+        f"{s.density_radius_m:g} m of each {s.density_cell_m:g} m cell, per square kilometre."
+    ]
+    bends = analysis.bends
+    if len(bends) and bends["bend"].astype(bool).any():
+        words.append(
+            f"A piece of a mapped fault turned at least {s.bend_threshold_deg:g} degrees from its "
+            "fault's trend is a bend that would open under dextral slip where turned clockwise "
+            "and sinistral where turned anticlockwise."
+        )
+    return words
 
 
 def _facts(spec, analysis, measurements, lines, pages, runs, sources, created) -> dict[str, Any]:

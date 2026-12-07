@@ -65,9 +65,10 @@ def _polygon(path, bounds, *, crs=True):
     return path
 
 
-def _cells(line_id: str, northing: float) -> pd.DataFrame:
-    """A section 0-500 m long, 25 m cells to 200 m deep, flat ground. The IP index admits the top
-    three layers (to 75 m) and the DC index the top layer (to 25 m) at 0.4."""
+def _cells(line_id: str, northing: float, *, north: bool = False) -> pd.DataFrame:
+    """A section 0-500 m long, 25 m cells to 200 m deep, flat ground, running east from (E0,
+    ``northing``), or north where ``north``. The IP index admits the top three layers (to 75 m)
+    and the DC index the top layer (to 25 m) at 0.4."""
 
     along = np.arange(-87.5, 600.0, 25.0)
     depth = np.arange(12.5, 200.0, 25.0)
@@ -98,8 +99,8 @@ def _cells(line_id: str, northing: float) -> pd.DataFrame:
             "sensitivity_doi_ip_index": ip_index,
             "sensitivity_doi_dc_index": dc_index,
             "in_core": True,
-            "easting": E0 + a,
-            "northing": northing,
+            "easting": E0 if north else E0 + a,
+            "northing": northing + a if north else northing,
         }
     )
 
@@ -134,20 +135,26 @@ def _readings(line_id: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EPSG:{EPSG}"):
-    """A finished ip.process run of one line: its verified 2.5-D collection and its records."""
+def _ip_run(
+    root, line_id: str, *, northing: float = N0, station_crs: str = f"EPSG:{EPSG}",
+    north: bool = False,
+):  # fmt: skip
+    """A finished ip.process run of one line, running east from (E0, ``northing``) or north
+    where ``north``: its verified 2.5-D collection and its records."""
 
     run = root / "runs" / f"ip-{line_id.lower()}" / "phases" / "11" / "scientific"
     scope = run / "inversion" / "IP_2D"
     scope.mkdir(parents=True)
     stem = f"{PREFIX}_Phase11_IP_Inversion_{line_id.replace('-', '_')}"
     stations = np.arange(0.0, 501.0, 50.0)
-    easting, north = E0 + stations, np.full(stations.size, northing)
+    easting, northings = E0 + stations, np.full(stations.size, northing)
+    if north:
+        easting, northings = np.full(stations.size, E0), northing + stations
     if station_crs != f"EPSG:{EPSG}":
         from pyproj import Transformer
 
-        easting, north = Transformer.from_crs(EPSG, station_crs, always_xy=True).transform(
-            easting, north
+        easting, northings = Transformer.from_crs(EPSG, station_crs, always_xy=True).transform(
+            easting, northings
         )
     metadata = {
         "line_id": line_id,
@@ -193,13 +200,13 @@ def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EP
         "station_crs": station_crs,
         "stations": [
             {"station_m": s, "easting": e, "northing": n, "elevation_m": GROUND}
-            for s, e, n in zip(stations, easting, north, strict=True)
+            for s, e, n in zip(stations, easting, northings, strict=True)
         ],
         "terrain_source": "",
         "vertical_datum": "EGM2008",
     }
     (scope / f"{stem}_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
-    _cells(line_id, northing).to_parquet(scope / f"{stem}_Model_v01.parquet")
+    _cells(line_id, northing, north=north).to_parquet(scope / f"{stem}_Model_v01.parquet")
     _readings(line_id).to_parquet(scope / f"{stem}_Data_v01.parquet")
     files = {
         path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
@@ -334,6 +341,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert sheets == [
         "Summary.png",
         "Licence_Plan.png",
+        "Line_Notes.png",
         "Line_L1_Sections.png",
         "Line_L2_Sections.png",
         "Area_A_Plan.png",
@@ -344,17 +352,24 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
-    # The area's own document opens with its plan, then gives its lines' sheets, one line a
-    # page, and closes with the package's Methods and Sources.
+    # The area's own document opens with its plan, then its own notes to the line pages, drawn
+    # for it alone and of its line alone (Altan Jim's held all the licence's lines, documents
+    # audit of 5 December 2026), then its lines' sheets, one line a page, and closes with the
+    # package's Methods and Sources.
+    document = facts["area_pdfs"]["Area A"]
     area = [
-        page.extract_text().replace(" ", "")
-        for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
+        page.extract_text().replace(" ", "") for page in PdfReader(out / "package" / document).pages
     ]
-    assert [next(name for name in pages if name in text) for text in area] == [
-        pages[4],
-        pages[2],
-        *pages[5:],
+    assert [next(name for name in [*pages, document] if name in text) for text in area] == [
+        pages[5],
+        document,
+        pages[3],
+        *pages[6:],
     ]
+    package_notes = PdfReader(out / "package" / facts["pdf"]).pages[2].extract_text()
+    assert "L2" in package_notes.replace(" ", "")
+    assert "NotestothelinepagesofAreaA" in area[1]
+    assert "L1" in area[1] and "L2" not in area[1]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
     assert line["dc_fit"]["normalised_rms"] == 1.01
@@ -1006,13 +1021,26 @@ def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet
     assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
 
 
+#: The depth slices of the joint 3-D run of :func:`_volume_run`: each depth with its
+#: chargeability (resistivity 30 times it) and its IP and DC DOI indices, a value or a row of the
+#: slice's 32 columns. The 150 m slice lies wholly beyond the run's DOI threshold of 0.4.
+SLICES = ((25, 30.0, 0.1, 0.1), (150, 5.0, 0.9, 0.9))
+
+
 def _volume_run(
-    root, line_ids=("L1",), resistivity_only=(), *, resistors=True, second_fit=(), air_above=None
+    root,
+    line_ids=("L1",),
+    resistivity_only=(),
+    *,
+    resistors=True,
+    second_fit=(),
+    air_above=None,
+    slices=SLICES,
 ):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
-    900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
-    depth slices of each quantity and the footprints of two shells of each body set, all listed in
-    its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
+    900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with the
+    depth slices ``slices`` (:data:`SLICES`) of each quantity and the footprints of two shells of
+    each body set, all listed in its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
     Without ``resistors`` it is a run written before the resistor shells, which has none.
     ``second_fit`` lines measured chargeability over another decay window and are fitted on their
     own (``IP_3D_2``, threshold 9 mV/V, 12 mV/V at 25 m). Cells centred above ``air_above`` are
@@ -1043,12 +1071,12 @@ def _volume_run(
         "driver": "GTiff", "width": 32, "height": 8, "count": 1, "dtype": "float32",
         "crs": f"EPSG:{EPSG}", "transform": from_origin(E0 - 100.0, N0 + 100.0, 25.0, 25.0),
     }  # fmt: skip
-    for depth, charge, doi in ((25, 30.0, 0.1), (150, 5.0, 0.9)):
+    for depth, charge, doi_ip, doi_dc in slices:
         for name, value in (
             ("Chargeability", charge),
             ("Resistivity", charge * 30.0),
-            ("DOI_IP", doi),
-            ("DOI_DC", doi),
+            ("DOI_IP", doi_ip),
+            ("DOI_DC", doi_dc),
         ):
             with rasterio.open(
                 scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
@@ -1058,7 +1086,7 @@ def _volume_run(
                 with rasterio.open(
                     scope / f"IP_3D_2_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
                 ) as out:
-                    out.write(np.full((8, 32), 12.0 if name == "Chargeability" else doi), 1)
+                    out.write(np.full((8, 32), 12.0 if name == "Chargeability" else doi_ip), 1)
     metadata: dict[str, object] = {
         "chargeable_threshold_mv_v": 17.5,
         "depth_of_investigation": {"threshold": 0.4},
@@ -1179,6 +1207,96 @@ def _volume_run(
     return run
 
 
+def test_a_depth_slice_wholly_beyond_the_doi_has_no_page_and_the_models_record_says_so(
+    tmp_path,
+):
+    """Audit L11: a slice whose every cell of both quantities lies beyond the model's depth of
+    investigation draws the same unresolved picture as the slice below it, so it gets no page,
+    and the model's record in the notes names the depths left out and why, where a depth page's
+    notes may have no room for it (Urtiin Gol's had none). A slice of which either quantity is
+    partly resolved keeps its page; the package's rasters keep every slice."""
+
+    from mining_pipeline.core.ip.package import read_volumes
+    from mining_pipeline.products.ip_depth_slices import beyond_doi
+
+    west = np.where(np.arange(32) < 16, 0.1, 0.9)
+    line_run = _ip_run(tmp_path, "L1")
+    volume_run = _volume_run(
+        tmp_path,
+        slices=(
+            (25, 30.0, 0.1, 0.1),
+            (100, 5.0, west, 0.9),  # the chargeability resolved over its western half
+            (150, 8.0, 0.9, 0.1),  # the resistivity resolved, the chargeability not
+            (200, 5.0, 0.9, 0.9),
+            (250, 5.0, 0.9, 0.9),
+        ),
+    )
+    volume = read_volumes(volume_run)[0]
+    assert [beyond_doi(volume, depth) for depth in volume.slices] == [
+        False, False, False, True, True,
+    ]  # fmt: skip
+    out = tmp_path / "out"
+    execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert [page for page in pages if "_3D_Depth_" in page] == [
+        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_150m.png",
+    ]  # fmt: skip
+    assert facts["volumes"][0]["depths_beyond_doi_m"] == [200.0, 250.0]
+    assert (out / "package" / "rasters" / "ip-3d_Chargeability_250m.tif").is_file()
+
+    words = [
+        "".join(page.extract_text().split())
+        for page in PdfReader(out / "package" / facts["pdf"]).pages
+    ]
+    left_out = "Nopagedrawstheslicesat200and250mbelowground:theyliewhollybeyondthemodel's"
+    (saying,) = [page for page in words if left_out in page]
+    assert "Line_Notes" in saying
+
+
+def test_a_depth_slice_that_repeats_the_one_above_has_no_page_and_the_models_record_says_so(
+    tmp_path,
+):
+    """Nergui Undur's Urtiin Gol model drew the same picture at 200 and 250 m below ground. A
+    slice whose resolved cells keep their colours, in both quantities, gets no page, and the
+    model's record in the notes says so. Audit L11 of 5 December 2026: Zuun's, Khargant's and
+    Sant's deepest slices looked alike, kept because the test counted cells beyond the depth of
+    investigation, where the model drifts with depth toward its reference, and cells that only
+    crossed the DOI; neither counts now. A slice whose resolved ground changes keeps its page."""
+
+    line_run = _ip_run(tmp_path, "L1")
+    west = np.where(np.arange(32) < 16, 0.1, 0.9)
+    drifting = np.where(np.arange(32) < 16, 5.0, 9.0)
+    volume_run = _volume_run(
+        tmp_path,
+        slices=(
+            (25, 30.0, 0.1, 0.1),
+            (100, 5.0, 0.1, 0.1),
+            (150, 5.0, 0.1, 0.1),  # the 100 m slice again
+            # Its eastern half beyond the DOI, where both quantities drift; the west repeats.
+            (200, drifting, west, west),
+            (250, 12.0, 0.1, 0.1),  # resolved ground that changes
+        ),
+    )
+    out = tmp_path / "out"
+    execute_volumes(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    facts = _facts(out, VOLUME_FACTS)
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert [page for page in pages if "_3D_Depth_" in page] == [
+        "ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_100m.png", "ip-3d_3D_Depth_250m.png",
+    ]  # fmt: skip
+    assert facts["volumes"][0]["depths_repeating_m"] == [150.0, 200.0]
+    assert (out / "package" / "rasters" / "ip-3d_Chargeability_200m.tif").is_file()
+    words = [
+        "".join(page.extract_text().split())
+        for page in PdfReader(out / "package" / facts["pdf"]).pages
+    ]
+    left_out = "Nopagedrawstheslicesat150and200mbelowground:eachrepeatstheslicedrawnaboveit"
+    (saying,) = [page for page in words if left_out in page]
+    assert "Line_Notes" in saying
+    assert "Groundbeyondthedepthofinvestigationisnotcompared" in saying
+
+
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
     from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.products.ip_section_display import line_section, volume_section
@@ -1191,12 +1309,20 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert result["package"] == "package/Test_licence_IP_3D_Package.pdf"
     facts = _facts(out, VOLUME_FACTS)
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    # The IP 3-D package draws the 3-D model; the 2.5-D sections are the IP package's.
-    assert pages[:2] == ["Licence_Plan.png", "Line_L1_3D_Model.png"]
+    # The IP 3-D package draws the 3-D model, a page of each quantity of each line; the 2.5-D
+    # sections are the IP package's.
+    assert pages[:4] == [
+        "Licence_Plan.png",
+        "Line_Notes.png",
+        "Line_L1_3D_Chargeability.png",
+        "Line_L1_3D_Resistivity.png",
+    ]
     assert not any("Sections" in page or "Summary" in page for page in pages)
-    assert {"ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_150m.png"} <= set(pages)
+    # The 150 m slice lies wholly beyond the model's DOI, so only the 25 m slice has a page.
+    assert [page for page in pages if "_3D_Depth_" in page] == ["ip-3d_3D_Depth_025m.png"]
     volume = facts["volumes"][0]
     assert volume["lines"] == ["L1"] and volume["depths_m"] == [25.0, 150.0]
+    assert volume["depths_beyond_doi_m"] == [150.0]
     assert volume["chargeable_threshold_mv_v"] == 17.5
     # The depth slices share one stretch over their resolved cells only: the 25 m slice.
     assert volume["colour_scales"]["chargeability"]["minimum"] == pytest.approx(30.0, abs=1e-6)
@@ -1208,7 +1334,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     )
-    assert "Line_L1_3D_Model" in area and "ip-3d_3D_Depth_025m" in area
+    assert "Line_L1_3D_Chargeability" in area and "ip-3d_3D_Depth_025m" in area
 
     # The 3-D panel holds the model along the line on the line's own frame and stretch, with its
     # DOI where the resolved cells end (850 m) and the 3-D run's threshold.
@@ -1274,6 +1400,7 @@ def test_a_joint_3d_model_s_air_cells_leave_no_gap_under_the_line_s_ground(tmp_p
 def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_shows(
     tmp_path, monkeypatch
 ):
+    from mining_pipeline.products import map_sheets, section_frame
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
@@ -1293,7 +1420,14 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
         tuple(round(v, 2) for v in p.drawn[2:]) for p in panels if p.sheet.endswith("Plan.png")
     }
     assert len(plans) == 1
-    assert any(panel.title.endswith("on the licence") for panel in panels)
+    # A line's page draws its locator at the top right, its top on the top of the page's title.
+    width, height = panels[0].page
+    assert any(
+        p.sheet.endswith("_Sections.png") and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width, abs=0.01)
+        and height - p.drawn[1] - p.drawn[3] == pytest.approx(map_sheets.TITLE_TOP_IN, abs=0.01)
+        for p in panels
+    )  # fmt: skip
     pdfs = [*(tmp_path / "out" / "package").glob("*.pdf")]
     pdfs += [*(tmp_path / "volumes" / "package").glob("*.pdf")]
     assert len(pdfs) >= 4 and all(a4_landscape(pdf) for pdf in pdfs)
@@ -1302,22 +1436,22 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
 def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, monkeypatch):
     """Every section panel of a line's page, in the IP package and the IP 3-D package, spans the
     line's electrode spread (0 to 500 m, with half a display step either side) and nothing
-    beyond it, and the page states the true scale its panels are drawn at."""
+    beyond it, takes the page's width with no column beside it, and the page states the true
+    scale its panels are drawn at, its coordinate system and its datum under its station axis.
+    What every page draws is said on the notes sheet ahead of them, none of it cut off."""
 
     from mining_pipeline.products import sheet_package
+    from mining_pipeline.products.section_frame import BAR_IN, LEFT, RIGHT
     from tests.helpers.sheets import record
 
     panels = record(monkeypatch)
     labels: dict[str, list[str]] = {}
+    texts: dict[str, list[str]] = {}
     saving = sheet_package.save_sheet
-
-    notes: dict[str, list[tuple[float, str]]] = {}
 
     def keeping_labels(figure, destination, **kwargs):
         labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
-        notes[destination.name] = [
-            (text.get_position()[1], text.get_text()) for text in figure.texts
-        ]
+        texts[destination.name] = [text.get_text() for text in figure.texts]
         return saving(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
@@ -1327,35 +1461,101 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
         _spec(tmp_path), tmp_path / "volumes", ip_runs=[line_run],
         ip_volume_runs=[_volume_run(tmp_path)],
     )  # fmt: skip
-    for suffix, count in (("Line_L1_Sections.png", 2), ("Line_L1_3D_Model.png", 4)):
+    for suffix in (
+        "Line_L1_Sections.png", "Line_L1_3D_Chargeability.png", "Line_L1_3D_Resistivity.png",
+    ):  # fmt: skip
         page = next(name for name in labels if name.endswith(suffix))
         sections = [
             p for p in panels
-            if p.sheet == page and p.title.startswith(("Chargeability", "Resistivity"))
+            if p.sheet == page and re.match(r"[ab]\. (Chargeability|Resistivity)", p.title)
         ]  # fmt: skip
-        assert len(sections) == count
+        assert len(sections) == 2
         for panel in sections:
             x0, x1, z0, z1 = panel.limits
             assert (x0, x1) == pytest.approx((-DISPLAY / 2, 500.0 + DISPLAY / 2))
             assert not panel.shrunk
             assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3])
-            # The page states the scale its panels are drawn at.
-            stated = [
-                float(value.replace(",", ""))
-                for label in labels[page]
-                for value in re.findall(r"true scale 1:([\d,]+),", label)
-            ]
-            denominator = (x1 - x0) / (panel.drawn[2] * 0.0254)
-            assert stated and stated == pytest.approx([denominator] * len(stated), rel=1e-3)
-    # A joint 3-D page's notes start under its lowest panel and none is cut off.
-    from mining_pipeline.products.ip_package import NOTES_BELOW_PANEL, NOTES_TOP
+            # The panel runs from the elevation labels towards the colour bar's room at the
+            # page's right, more than four fifths of the page's width: the 500 m line of the
+            # 2.5-D page fills it, and the deeper window of the joint 3-D pages, which sets
+            # their scale by its height, narrows them to the line.
+            width = panel.page[0]
+            right = (panel.slot[0] + panel.slot[2]) / width
+            assert panel.slot[0] / width < LEFT + 0.05
+            assert RIGHT - BAR_IN / width - panel.slot[0] / width > 0.8
+            if suffix.endswith("Sections.png"):
+                assert right == pytest.approx(RIGHT - BAR_IN / width, abs=1e-3)
+            else:
+                assert right < RIGHT - BAR_IN / width + 1e-3
+        # The lower panel states the scale its panels are drawn at, the page's coordinate
+        # system and its datum; the upper one writes no station axis.
+        stated = [label for label in labels[page] if "true scale" in label]
+        assert len(stated) == 1 and "EPSG:32649, elevations above EGM2008" in stated[0]
+        (value,) = re.findall(r"true scale 1:([\d,]+),", stated[0])
+        x0, x1, _, _ = sections[0].limits
+        denominator = (x1 - x0) / (sections[0].drawn[2] * 0.0254)
+        assert float(value.replace(",", "")) == pytest.approx(denominator, rel=1e-3)
+        # No column of notes beside the panels: nothing is written right of the colour bars.
+        assert not any(len(text) > 200 for text in texts[page])
+    notes = [name for name in texts if name.endswith("Line_Notes.png")]
+    assert len(notes) == 2
+    for name in notes:
+        assert any(text.startswith("What each line's page") for text in texts[name])
+        assert "..." not in texts[name]
 
-    page = next(name for name in labels if name.endswith("Line_L1_3D_Model.png"))
-    lowest = min(p.drawn[1] for p in panels if p.sheet == page and p.title) / panels[0].page[1]
-    body = [(y, text) for y, text in notes[page] if y < lowest]
-    top = max(NOTES_TOP, lowest - NOTES_BELOW_PANEL)
-    assert body and max(y for y, _ in body) <= top + 1e-6
-    assert "..." not in [text for _, text in body]
+
+def test_every_part_of_a_line_page_keeps_inside_the_pages_margins(tmp_path, monkeypatch):
+    """A line's page wrote its locator's title 2 mm from the page's top edge, where most
+    printers print nothing (documents audit of 5 December 2026). Every part of it keeps inside
+    the margins its titles and footer keep, the locator's top on the top of the page's title
+    and its title left of it."""
+
+    from mining_pipeline.products import map_sheets, section_frame
+    from tests.helpers.sheets import record, record_margins
+
+    margins = record_margins(monkeypatch, "DC/IP sections |")
+    panels = record(monkeypatch)
+    execute(_spec(tmp_path), tmp_path / "out", ip_runs=[_ip_run(tmp_path, "L1")])
+    page = next(name for name in margins if name.endswith("Line_L1_Sections.png"))
+    assert margins[page] == []
+    width, height = map_sheets.SHEET_SIZE_IN
+    (locator,) = [
+        p for p in panels
+        if p.sheet == page and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width, abs=0.01)
+    ]  # fmt: skip
+    assert height - locator.drawn[1] - locator.drawn[3] == pytest.approx(
+        map_sheets.TITLE_TOP_IN, abs=0.01
+    )
+
+
+def test_a_line_page_keys_the_model_base_and_the_hatch_only_where_a_panel_draws_them():
+    from matplotlib.text import Text
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_package import _key
+
+    x, z = np.arange(0.0, 50.0, 2.5), np.arange(900.0, 1000.0, 2.5)
+    clear = np.zeros((len(z), len(x)), bool)
+    hatched = clear.copy()
+    hatched[:4] = True
+    limits = ((0.0, 50.0), (900.0, 1000.0))
+
+    def keyed(*panels) -> set[str]:
+        figure = map_sheets.new_sheet()
+        drawn = [
+            (SimpleNamespace(base={"resistivity": np.full(len(x), base)}, unmodelled={
+                "resistivity": unmodelled}), "resistivity", limits)
+            for base, unmodelled in panels
+        ]  # fmt: skip
+        _key(figure, drawn, contoured=False)
+        return {text.get_text() for text in figure.findobj(Text)}
+
+    base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
+    # A model base below the panel's foot is not drawn, so neither is keyed.
+    assert not {base, hatch} & keyed((890.0, clear), (np.nan, clear))
+    assert {base, hatch} & keyed((910.0, clear)) == {base}
+    assert {base, hatch} & keyed((np.nan, clear), (890.0, hatched)) == {hatch}
 
 
 def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
@@ -1374,7 +1574,7 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     facts = _facts(out, VOLUME_FACTS)
     assert facts["volumes"][0]["resistivity_only_lines"] == ["L2"]
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+    assert {"Line_L1_3D_Chargeability.png", "Line_L2_3D_Chargeability.png"} <= set(pages)
 
     (volume,) = read_volumes(volume_run)
     assert volume.resistivity_only == ("L2",) and volume.chargeability_lines == ("L1",)
@@ -1447,7 +1647,7 @@ def test_each_chargeability_fit_of_a_model_is_drawn_as_its_own(tmp_path):
         12.0
     )
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
-    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+    assert {"Line_L1_3D_Resistivity.png", "Line_L2_3D_Resistivity.png"} <= set(pages)
     assert {"ip-3d_3D_Depth_025m.png", "ip-3d_IP_3D_2_3D_Depth_025m.png"} <= set(pages)
     package = out / "package"
     rasters = {path.name for path in (package / "rasters").glob("*.tif")}

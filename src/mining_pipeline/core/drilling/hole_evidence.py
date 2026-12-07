@@ -5,15 +5,20 @@ collars of its ordered collar sources, and any recent holes, and returns them in
 form: each hole as a :class:`HolePosition` with its uncertainty and the source that placed it,
 every logged interval with its class, and the composited analyses with their reliability. An
 analysed interval that lies below the bottom of its hole is set aside before compositing and
-listed with the reason. What is read and how it is weighted is declared in the specification;
-nothing here names a project.
+listed with the reason; ``hole_analyses`` reads, chooses, withholds and composites the
+analyses. What is read and how it is weighted is declared in the specification; nothing here
+names a project.
+
+The holes of a ``drilling.database`` run take the same form (:func:`database_evidence`), so a
+consumer reads a specification's historical holes and a database run's holes alike and can join
+them (:func:`joined_evidence`).
 """
 
 from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -29,11 +34,17 @@ from mining_pipeline.core.drilling.core_pxrf import (
     core_pxrf_sources,
     read_core_pxrf,
 )
-from mining_pipeline.core.drilling.logged_holes import (
-    ClassRule,
-    classify_text,
-    sample_reliability,
+from mining_pipeline.core.drilling.hole_analyses import (
+    READING_COLUMNS,
+    SET_ASIDE_COLUMNS,
+    analysed,
+    composite_columns,
+    core_pxrf_analyses,
+    historical_analyses,
+    method_precedence,
+    series_analyses,
 )
+from mining_pipeline.core.drilling.logged_holes import ClassRule, classify_text
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
     axis_lengths,
@@ -55,17 +66,14 @@ __all__ = [
     "CorePXRFSource",
     "HoleEvidence",
     "MapError",
-    "censored_composites",
     "class_rules",
     "collar_sources",
-    "composite_columns",
-    "core_pxrf_analyses",
     "core_pxrf_sources",
+    "database_evidence",
     "depthless_note",
+    "joined_evidence",
     "map_error",
-    "method_precedence",
     "no_hole_evidence",
-    "preferred_analyses",
     "read_hole_evidence",
     "recent_log",
     "recent_position",
@@ -316,10 +324,10 @@ class HoleEvidence:
     a recent hole, its declaration under ``spec``. ``classes`` are logged intervals with their
     class index and full description; ``analyses`` are individual values and ``composites``
     their fixed-length composites, each with a reliability. Where a sample interval was analysed
-    by several methods only the declared preferred one is composited (:func:`preferred_analyses`),
-    and an interval that is not one, or overlaps another of its hole and element, is withheld
-    (:func:`withheld_analyses`); ``composited`` marks the analyses that entered a composite's
-    calculation, and no other.
+    by several methods only the declared preferred one is composited
+    (:func:`~.hole_analyses.preferred_analyses`), and an interval that is not one, or overlaps
+    another of its hole and element, is withheld (:func:`~.hole_analyses.withheld_analyses`);
+    ``composited`` marks the analyses that entered a composite's calculation, and no other.
 
     A reading below detection is kept as a zero ``value`` with ``censored`` set and its
     ``detection_limit`` (in the value's unit) beside it. In a composite, ``censored`` is the
@@ -328,9 +336,10 @@ class HoleEvidence:
     (unbounded above where a limit was not recorded).
 
     ``set_aside`` lists, one row per sample, the analysed intervals left out, with the
-    ``reason`` and the ``treatment``. :data:`SET_ASIDE` rows were taken out of ``analyses``
-    before compositing: an interval that starts or ends below its hole's recorded depth cannot
-    lie where its record says. :data:`WITHHELD` rows are still in ``analyses``, not composited.
+    ``reason`` and the ``treatment``. :data:`~.hole_analyses.SET_ASIDE` rows were taken out of
+    ``analyses`` before compositing: an interval that starts or ends below its hole's recorded
+    depth cannot lie where its record says. :data:`~.hole_analyses.WITHHELD` rows are still in
+    ``analyses``, not composited.
 
     ``core_pxrf`` is the recent holes' core pXRF per instrument, the relation between the
     instruments and the one series per hole the analyses take their core pXRF from.
@@ -356,6 +365,100 @@ class HoleEvidence:
     def positions(self) -> dict[str, HolePosition]:
         return {record["position"].hole_id: record["position"] for record in self.records}
 
+    def only(self, holes: Collection[str]) -> HoleEvidence:
+        """This evidence of ``holes`` alone: their records and their rows of every table.
+
+        The summary keeps how the reading placed its holes (the map correction, the placement
+        and the collar sources, which every hole it read shares) and counts what is kept.
+        """
+
+        keep = {str(hole) for hole in holes}
+
+        def rows(frame: pd.DataFrame) -> pd.DataFrame:
+            if "hole_id" not in frame:
+                return frame
+            return frame[frame["hole_id"].astype(str).isin(keep)].reset_index(drop=True)
+
+        records = [record for record in self.records if record["position"].hole_id in keep]
+        table = rows(self.holes)
+        classes, analyses, composites = (
+            rows(self.classes),
+            rows(self.analyses),
+            rows(self.composites),
+        )
+        placement = ("correction", "historical_placement", "collar_sources")
+        return HoleEvidence(
+            records=records,
+            holes=table,
+            classes=classes,
+            analyses=analyses,
+            composites=composites,
+            rules=self.rules,
+            summary={key: self.summary[key] for key in placement if key in self.summary}
+            | _evidence_counts(table, classes, analyses, composites),
+            set_aside=rows(self.set_aside),
+            core_pxrf=self.core_pxrf,
+            depthless=rows(self.depthless),
+        )
+
+
+def _evidence_counts(
+    holes: pd.DataFrame, classes: pd.DataFrame, analyses: pd.DataFrame, composites: pd.DataFrame
+) -> dict[str, int]:
+    return {
+        "holes": len(holes),
+        "historical_holes": int((holes.role == "historical").sum()) if len(holes) else 0,
+        "logged_intervals": len(classes),
+        "unclassified_intervals": int((classes.class_index < 0).sum()) if len(classes) else 0,
+        "analyses": len(analyses),
+        "composites": len(composites),
+    }
+
+
+def joined_evidence(parts: Sequence[HoleEvidence]) -> HoleEvidence:
+    """The holes of several readings as one evidence: each reading's records and tables in turn.
+
+    A hole two readings hold is refused, since nothing says which reading it should keep, and so
+    are readings whose logs were classed by different rules. ``summary`` counts the joined
+    holes and keeps each reading's own under ``parts``; ``core_pxrf`` is the one reading's that
+    carries one, and none where several do.
+    """
+
+    if not parts:
+        raise ValueError("there is no hole evidence to join")
+    named = [
+        str(hole)
+        for part in parts
+        for hole in [*(r["position"].hole_id for r in part.records), *part.depthless.hole_id]
+    ]
+    twice = sorted({hole for hole in named if named.count(hole) > 1})
+    if twice:
+        raise ValueError(f"holes read twice, by two readings joined: {twice}")
+    if any(part.rules != parts[0].rules for part in parts):
+        raise ValueError("joined hole evidence must class every log by the same rules")
+
+    def joined(name: str) -> pd.DataFrame:
+        frames = [getattr(part, name) for part in parts]
+        filled = [frame for frame in frames if len(frame)]
+        return pd.concat(filled, ignore_index=True) if filled else frames[0]
+
+    holes, classes = joined("holes"), joined("classes")
+    analyses, composites = joined("analyses"), joined("composites")
+    cores = [part.core_pxrf for part in parts if part.core_pxrf is not None]
+    return HoleEvidence(
+        records=[record for part in parts for record in part.records],
+        holes=holes,
+        classes=classes,
+        analyses=analyses,
+        composites=composites,
+        rules=parts[0].rules,
+        summary=_evidence_counts(holes, classes, analyses, composites)
+        | {"parts": [part.summary for part in parts]},
+        set_aside=joined("set_aside"),
+        core_pxrf=cores[0] if len(cores) == 1 else None,
+        depthless=joined("depthless"),
+    )
+
 
 def class_rules(items) -> tuple[ClassRule, ...]:
     """Declared loggable classes, in the order their tokens are checked."""
@@ -368,48 +471,6 @@ def class_rules(items) -> tuple[ClassRule, ...]:
             map_codes=tuple(item.get("map_codes", ())),
         )
         for item in items
-    )
-
-
-def method_precedence(analysis: dict[str, Any]) -> tuple[str, ...]:
-    """The declared order in which analytical methods are preferred, checked against the columns.
-
-    ``analysis`` is the ``holes.historical.analyses`` block. An element read from columns of more
-    than one method needs every one of them in ``method_precedence``: which analysis of a sample
-    counts must be a declared choice, never the order the columns happen to be listed in.
-    """
-
-    precedence = tuple(analysis.get("method_precedence", ()))
-    for element, rule in analysis["elements"].items():
-        methods = {item["method"] for item in rule["columns"]}
-        missing = sorted(methods - set(precedence))
-        if len(methods) > 1 and missing:
-            raise ValueError(
-                f"{element} is analysed by {sorted(methods)}; declare their order in "
-                f"holes.historical.analyses.method_precedence (missing {missing})"
-            )
-    return precedence
-
-
-def preferred_analyses(analyses: pd.DataFrame, precedence) -> pd.DataFrame:
-    """One analysis per hole, element, source and interval: that of the most preferred method.
-
-    A sample interval analysed by several methods (a chemical and a spectral reading of one
-    pulp) keeps the method earliest in ``precedence``; another method's value enters only where
-    the preferred one gave none. Methods not in ``precedence`` come after those that are. Within
-    one method the first analysis in input order is kept, and the result is sorted by depth with
-    a stable sort, so the choice never depends on how a sort happens to order equal depths.
-    """
-
-    if analyses.empty:
-        return analyses
-    rank = {method: index for index, method in enumerate(precedence)}
-    ranked = analyses.assign(_rank=analyses.method.map(rank).fillna(len(rank)).to_numpy(float))
-    ranked = ranked.sort_values(
-        ["hole_id", "element", "source", "from_m", "to_m", "_rank"], kind="stable"
-    )
-    return ranked.drop_duplicates(["hole_id", "element", "source", "from_m", "to_m"]).drop(
-        columns="_rank"
     )
 
 
@@ -664,25 +725,6 @@ HOLE_COLUMNS = [
 ]
 #: Columns of :attr:`HoleEvidence.classes`, one row per logged interval.
 CLASS_COLUMNS = ["hole_id", "from_m", "to_m", "class_index", "class_name", "source", "text"]
-#: Columns every analysis carries: a historical one (:func:`_historical_analyses`) from the
-#: start, a core pXRF reading (:func:`core_pxrf_analyses`, which adds its depth and conversion)
-#: once :func:`point_supported` has given it its core.
-READING_COLUMNS = [
-    "hole_id",
-    "sample_id",
-    "from_m",
-    "to_m",
-    "element",
-    "value",
-    "unit",
-    "method",
-    "checked",
-    "flagged",
-    "reliability",
-    "source",
-    "censored",
-    "detection_limit",
-]
 
 
 def _table(rows: list[dict[str, Any]], columns: Sequence[str]) -> pd.DataFrame:
@@ -770,39 +812,40 @@ def _classified_logs(
     """Every logged interval with its description classed by ``rules``: the register's
     ``lithology`` of the historical holes used, then each recent hole's declared geology log."""
 
-    class_rows = []
-    for row in lithology.itertuples():
-        index = classify_text(row.description, rules)
-        class_rows.append(
-            {
-                "hole_id": row.hole_id,
-                "from_m": row.from_m,
-                "to_m": row.to_m,
-                "class_index": index,
-                "class_name": rules[index].name if index >= 0 else "unknown",
-                "source": "historical log",
-                "text": str(row.description) if pd.notna(row.description) else "",
-            }
-        )
+    class_rows = [
+        _classed(row.hole_id, row.from_m, row.to_m, row.description, rules, "historical log")
+        for row in lithology.itertuples()
+    ]
     for record in records:
         recent = record.get("spec")
         if not recent or not recent.get("geology_log"):
             continue
         table = recent_log(recent, resolve)
-        for start, end, words in table[["from_m", "to_m", "text"]].itertuples(index=False):
-            index = classify_text(words, rules)
-            class_rows.append(
-                {
-                    "hole_id": recent["hole_id"],
-                    "from_m": float(start),
-                    "to_m": float(end),
-                    "class_index": index,
-                    "class_name": rules[index].name if index >= 0 else "unknown",
-                    "source": recent.get("log_source", "recent log"),
-                    "text": words,
-                }
-            )
+        class_rows += [
+            _classed(recent["hole_id"], start, end, words, rules, recent.get("log_source", RECENT))
+            for start, end, words in table[["from_m", "to_m", "text"]].itertuples(index=False)
+        ]
     return _table(class_rows, CLASS_COLUMNS)
+
+
+#: The source of a recent hole's logged intervals that declares none.
+RECENT = "recent log"
+
+
+def _classed(hole, start, end, words, rules: Sequence[ClassRule], source: str) -> dict[str, Any]:
+    """One logged interval of ``hole`` with its description classed by ``rules``."""
+
+    text = str(words) if pd.notna(words) else ""
+    index = classify_text(text, rules)
+    return {
+        "hole_id": hole,
+        "from_m": float(start),
+        "to_m": float(end),
+        "class_index": index,
+        "class_name": rules[index].name if index >= 0 else "unknown",
+        "source": source,
+        "text": text,
+    }
 
 
 def read_hole_evidence(
@@ -828,7 +871,6 @@ def read_hole_evidence(
 
     import geopandas as gpd
 
-    from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth
     from mining_pipeline.core.drilling.normalization import read_register
     from mining_pipeline.core.drilling.register_readers import sample_depth
 
@@ -992,35 +1034,22 @@ def read_hole_evidence(
         sample_depth=sample_depth,
         scale=None if scale is None else ScaleSpec.model_validate(scale),
     )
-    reading_rows = _historical_analyses(
+    reading_rows = historical_analyses(
         samples[samples.hole_id.isin(included)], analysis
     ) + core_pxrf_analyses(core, recents)
     readings = pd.DataFrame(reading_rows) if reading_rows else _table([], READING_COLUMNS)
-    lengths = {record["position"].hole_id: record["position"].length_m for record in records}
-    reasons = beyond_recorded_depth(
-        readings, lengths, point_column="depth_m" if "depth_m" in readings else None
-    )
-    set_aside = _set_aside_samples(readings[reasons.ne("")], reasons, lengths, SET_ASIDE)
-    # Point readings are given the core they stand for only once those below the bottom of the
-    # hole are gone, so no kept reading reaches halfway towards one that cannot be there.
-    analyses = point_supported(
-        readings[reasons.eq("")].reset_index(drop=True),
+    analyses, composited, set_aside, counts = analysed(
+        readings,
+        {record["position"].hole_id: record["position"].length_m for record in records},
         {
             record["spec"]["hole_id"]: float(record["spec"]["pxrf_maximum_spacing_m"])
             for record in records
             if record.get("spec", {}).get("core_pxrf")
         },
-    )
-    preferred = preferred_analyses(analyses[analyses.reliability > 0], precedence)
-    unfit = withheld_analyses(preferred)
-    entering = preferred[unfit.eq("")]
-    analyses = analyses.assign(composited=analyses.index.isin(entering.index))
-    composited = censored_composites(
-        entering,
-        length_m=float(analysis["composite_length_m"]),
+        precedence=precedence,
+        composite_length_m=float(analysis["composite_length_m"]),
         minimum_coverage=float(analysis["minimum_coverage"]),
     )
-    withheld = _set_aside_samples(preferred[unfit.ne("")], unfit, lengths, WITHHELD)
     summary = {
         "correction": _correction_record(
             correction, alternative, paired, not_controls, unfitted=unfitted
@@ -1031,14 +1060,7 @@ def read_hole_evidence(
         "historical_holes": int((holes.role == "historical").sum()),
         "logged_intervals": len(classes),
         "unclassified_intervals": int((classes.class_index < 0).sum()) if len(classes) else 0,
-        "analyses": len(analyses),
-        "withheld_analyses": int(analyses.flagged.sum()) if len(analyses) else 0,
-        "superseded_analyses": int(len(analyses[analyses.reliability > 0]) - len(preferred)),
-        "set_aside_analyses": int(reasons.ne("").sum()),
-        "set_aside_samples": len(set_aside),
-        "withheld_interval_analyses": int(unfit.ne("").sum()),
-        "withheld_intervals": withheld_counts(unfit),
-        "composites": len(composited),
+        **counts,
         "core_pxrf": core.summary(),
     }
     return HoleEvidence(
@@ -1049,9 +1071,119 @@ def read_hole_evidence(
         composites=composited,
         rules=tuple(rules),
         summary=summary,
-        set_aside=pd.concat([set_aside, withheld], ignore_index=True),
+        set_aside=set_aside,
         core_pxrf=core,
         depthless=_table(depthless, DEPTHLESS_COLUMNS),
+    )
+
+
+def database_evidence(
+    collars: pd.DataFrame,
+    logs: pd.DataFrame,
+    series: pd.DataFrame,
+    *,
+    reference: str,
+    spacing: Mapping[str, float],
+    elements: Mapping[str, Mapping[str, Any]],
+    source: str,
+    rules: Sequence[ClassRule],
+    composite_length_m: float,
+    minimum_coverage: float,
+) -> HoleEvidence:
+    """The holes of a ``drilling.database`` run in the form :func:`read_hole_evidence` gives a
+    specification's recent holes.
+
+    ``collars`` is the run's collar table: each hole stands at its collar with the run's
+    position and elevation uncertainty, along the straight trace the run draws (its azimuth, dip
+    and length; no survey, so no deviation). ``logs`` are the geology intervals to class by
+    ``rules`` (``hole_id``, ``from_m``, ``to_m`` and ``text``, as the run writes them): the caller
+    passes only the logs it reads. ``series`` is the run's core pXRF on its ``reference`` scale,
+    taken as :func:`~.hole_analyses.core_pxrf_analyses` takes a specification's (``elements``:
+    each element's unit, factor and reliability; ``source``: the analyses' source), each
+    reading given its core by its hole's widest declared reading ``spacing`` and composited by
+    ``composite_length_m`` and ``minimum_coverage``, as the run composites them.
+    """
+
+    collars = collars.assign(hole_id=collars["hole_id"].astype(str))
+    known = set(collars["hole_id"])
+    for name, frame in (("readings", series), ("logs", logs)):
+        stray = sorted(set(frame["hole_id"].astype(str)) - known) if len(frame) else []
+        if stray:
+            raise ValueError(f"the database run's {name} name holes it has no collar of: {stray}")
+    records, hole_rows = [], []
+    for row in collars.to_dict("records"):
+        position = HolePosition(
+            row["hole_id"],
+            float(row["easting"]),
+            float(row["northing"]),
+            float(row["position_sd_m"]),
+            float(row["position_sd_m"]),
+            float(row["elevation_sd_m"]),
+            float(row["azimuth_deg"]),
+            float(row["dip_deg"]),
+            float(row["length_m"]),
+            None,
+            str(row["position_basis"]),
+        )
+        records.append({"position": position, "role": "recent"})
+        hole_rows.append(
+            {
+                "hole_id": position.hole_id,
+                "role": "recent",
+                "easting": position.easting,
+                "northing": position.northing,
+                "sd_easting_m": position.sd_easting_m,
+                "sd_northing_m": position.sd_northing_m,
+                "position_source": str(row.get("collar_source", "")),
+                "length_m": position.length_m,
+                "position_basis": position.basis,
+            }
+        )
+    classes = _table(
+        [
+            _classed(str(hole), start, end, words, rules, RECENT)
+            for hole, start, end, words in logs[["hole_id", "from_m", "to_m", "text"]].itertuples(
+                index=False
+            )
+        ],
+        CLASS_COLUMNS,
+    )
+    read = set(series["hole_id"].astype(str)) if len(series) else set()
+    unspaced = sorted(read - set(spacing))
+    if unspaced:
+        raise ValueError(f"holes with core pXRF but no declared reading spacing: {unspaced}")
+    rows = series_analyses(
+        series,
+        reference=reference,
+        elements=dict.fromkeys(sorted(read), elements),
+        sources=dict.fromkeys(sorted(read), source),
+    )
+    readings = pd.DataFrame(rows) if rows else _table([], READING_COLUMNS)
+    analyses, composited, set_aside, counts = analysed(
+        readings,
+        {record["position"].hole_id: record["position"].length_m for record in records},
+        spacing,
+        precedence=(),
+        composite_length_m=composite_length_m,
+        minimum_coverage=minimum_coverage,
+    )
+    holes = _table(hole_rows, HOLE_COLUMNS)
+    return HoleEvidence(
+        records=records,
+        holes=holes,
+        classes=classes,
+        analyses=analyses,
+        composites=composited,
+        rules=tuple(rules),
+        summary={
+            "holes": len(holes),
+            "historical_holes": 0,
+            "logged_intervals": len(classes),
+            "unclassified_intervals": int((classes.class_index < 0).sum()) if len(classes) else 0,
+            **counts,
+            "reference": reference,
+        },
+        set_aside=set_aside,
     )
 
 
@@ -1135,321 +1267,3 @@ def recent_log(recent: dict[str, Any], resolve: Callable[[Any], Path]) -> pd.Dat
             to_m=groups.to_m.max().to_numpy(), merged_rows=groups.size().to_numpy()
         )
     return table.reset_index(drop=True)
-
-
-def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> list[dict]:
-    """The analyses each hole's ``pxrf_elements`` take from its core pXRF series.
-
-    The series is the one :func:`~mining_pipeline.core.drilling.core_pxrf.read_core_pxrf`
-    put on the reference instrument's scale. The readings are points (``depth_m``);
-    :func:`point_supported` later gives each the core it stands for, so files read at
-    different spacings and re-reads of the same core tile the hole instead of overlapping. A
-    reading below detection is a measured low, kept as zero with its limit. A reading of
-    another instrument converted to the reference's scale is its own method and carries its
-    conversion's scatter (``conversion_log_sd``), which its composite turns into a range
-    (:func:`censored_composites`). Every reading of the series is one ``series``, so it is drawn as
-    one track whichever instrument read each depth.
-    """
-
-    declared = {str(recent["hole_id"]): recent for recent in recents if recent.get("core_pxrf")}
-    wanted = {element for recent in declared.values() for element in recent["pxrf_elements"]}
-    rows = []
-    for row in core.series[core.series.element.isin(wanted)].to_dict("records"):
-        recent = declared[str(row["hole_id"])]
-        rule = recent["pxrf_elements"].get(row["element"])
-        if rule is None:
-            continue
-        factor = float(rule.get("factor", 1.0))
-        censored = bool(row["censored"])
-        value = 0.0 if censored else float(row["value_ppm"]) * factor
-        if not math.isfinite(value):
-            continue
-        method = f"core pXRF {row['instrument']}"
-        if bool(row["converted"]):
-            method += f" on the {core.reference} scale"
-        rows.append(
-            {
-                "hole_id": row["hole_id"],
-                "sample_id": row["sample_id"],
-                "source_file": row["source_file"],
-                "depth_m": float(row["depth_m"]),
-                "element": row["element"],
-                "value": value,
-                "unit": rule["unit"],
-                "method": method,
-                "mode": row["mode"],
-                "converted": bool(row["converted"]),
-                "conversion_factor": float(row["conversion_factor"]),
-                "conversion_log_sd": (
-                    float(row["conversion_log_sd"]) if bool(row["converted"]) else 0.0
-                ),
-                "series": f"core pXRF on the {core.reference} scale",
-                "checked": False,
-                "flagged": False,
-                "reliability": float(rule["reliability"]),
-                "source": recent.get("pxrf_source", "recent core pXRF"),
-                "censored": censored,
-                "detection_limit": (
-                    float(row["detection_limit_ppm"]) * factor if censored else float("nan")
-                ),
-            }
-        )
-    return rows
-
-
-def censored_composites(
-    analyses: pd.DataFrame,
-    *,
-    length_m: float,
-    minimum_coverage: float,
-    group: Sequence[str] = ("hole_id", "element", "source"),
-    columns: Sequence[str] = ("value", "reliability"),
-) -> pd.DataFrame:
-    """Fixed-length composites of each ``group``, keeping the range readings below detection
-    leave open.
-
-    ``analyses`` hold interval rows (``from_m``, ``to_m``) with ``value``, ``censored`` and
-    ``detection_limit``. A composite's ``censored`` is the share of its analysed length below
-    detection and ``censored_bound`` that share times the limits, so its true value lies
-    between ``value`` and ``value + censored_bound``; where part of it has no recorded limit
-    the bound is left open (NaN).
-
-    Analyses converted from another instrument's scale carry ``conversion_log_sd``, the scatter
-    of their conversion, and are taken to lie within its central 90 %
-    (:data:`CONVERSION_RANGE_SD` standard deviations of the log ratio either side). A composite of
-    them then also carries ``conversion_below`` and ``conversion_above``, the length-weighted
-    widening that range adds, so its true value lies between ``value - conversion_below`` and
-    ``value + censored_bound + conversion_above`` (:func:`composite_range`).
-    """
-
-    from mining_pipeline.core.drilling.drillholes import composites
-
-    converted = "conversion_log_sd" in analyses
-    extra = ["conversion_below", "conversion_above"] if converted else []
-    rows = []
-    for keys, block in analyses.groupby(list(group)):
-        censored = block.censored.astype(bool)
-        block = block.assign(
-            censored=censored.astype(float),
-            censored_bound=block.detection_limit.where(censored, 0.0),
-        )
-        if converted:
-            spread = 10 ** (CONVERSION_RANGE_SD * block.conversion_log_sd.fillna(0.0))
-            high = block.value.where(~censored, block.detection_limit)
-            block = block.assign(
-                conversion_below=block.value * (1 - 1 / spread),
-                conversion_above=high * (spread - 1),
-            )
-        table = composites(
-            block,
-            columns=[*columns, "censored", "censored_bound", *extra],
-            length_m=length_m,
-            minimum_coverage=minimum_coverage,
-        )
-        if table.empty:
-            continue
-        table = table[table.value.notna()]
-        # A limit missing from part of a composite leaves its upper bound open, not lower.
-        open_bound = table.censored_bound_coverage < table.value_coverage
-        table = table.assign(censored_bound=table.censored_bound.where(~open_bound, np.nan)).drop(
-            columns=[
-                "censored_coverage",
-                "censored_bound_coverage",
-                *(f"{column}_coverage" for column in extra),
-            ]
-        )
-        rows.append(table.assign(**dict(zip(group[1:], keys[1:], strict=True))))
-    if not rows:
-        return pd.DataFrame(columns=composite_columns(group, columns, converted=converted))
-    return pd.concat(rows, ignore_index=True)
-
-
-def composite_columns(
-    group: Sequence[str] = ("hole_id", "element", "source"),
-    columns: Sequence[str] = ("value", "reliability"),
-    *,
-    converted: bool = False,
-) -> list[str]:
-    """The columns of :func:`censored_composites`' table for the same ``group`` and
-    ``columns``, which an empty table keeps."""
-
-    extra = ["conversion_below", "conversion_above"] if converted else []
-    averaged = [name for column in columns for name in (column, f"{column}_coverage")]
-    return [group[0], "from_m", "to_m", *averaged, "censored", "censored_bound", *extra, *group[1:]]
-
-
-#: A converted reading is taken to lie within this many standard deviations of its
-#: conversion's log ratio either side of its value: the central 90 % of a normal scatter.
-CONVERSION_RANGE_SD = 1.645
-
-
-def composite_range(table: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Each composite's lower and upper bound on its true value (:func:`censored_composites`).
-
-    The upper bound is NaN where part of the composite is below a limit nobody recorded.
-    """
-
-    value = table.value.to_numpy(float)
-    zero = np.zeros(len(table))
-
-    def column(name: str) -> np.ndarray:
-        return table[name].to_numpy(float) if name in table else zero
-
-    below = np.nan_to_num(column("conversion_below"))
-    above = np.nan_to_num(column("conversion_above"))
-    return value - below, value + column("censored_bound") + above
-
-
-#: Columns of :attr:`HoleEvidence.set_aside`, one row per sample interval left out.
-SET_ASIDE_COLUMNS = [
-    "hole_id",
-    "source",
-    "sample_id",
-    "from_m",
-    "to_m",
-    "depth_m",
-    "hole_length_m",
-    "elements",
-    "analyses",
-    "reason",
-    "treatment",
-]
-#: The two ways an analysis is left out (``treatment``): set aside before compositing, so it is
-#: not among the analyses at all, or kept among them but withheld from the composites.
-SET_ASIDE = "set aside"
-WITHHELD = "withheld from composites"
-
-
-def withheld_analyses(analyses: pd.DataFrame) -> pd.Series:
-    """Why each analysis cannot enter a composite, or an empty string where it does.
-
-    The compositing judges intervals within one hole, element and source
-    (:func:`censored_composites`, ``drillholes.withheld_intervals``), so two elements of one
-    sample never overlap each other, while two samples of one element that overlap are both
-    withheld.
-    """
-
-    from mining_pipeline.core.drilling.drillholes import withheld_intervals
-
-    reasons = pd.Series("", index=analyses.index, dtype=object)
-    for _, block in analyses.groupby(["hole_id", "element", "source"], sort=False, dropna=False):
-        reasons.loc[block.index] = withheld_intervals(block)
-    return reasons
-
-
-def withheld_counts(reasons: pd.Series) -> dict[str, int]:
-    """How many analyses each kind of reason of :func:`withheld_analyses` withholds."""
-
-    kinds = reasons[reasons.ne("")].str.split(":").str[0]
-    return {str(kind): int(count) for kind, count in kinds.value_counts().sort_index().items()}
-
-
-def _set_aside_samples(
-    rows: pd.DataFrame, reasons: pd.Series, lengths, treatment: str
-) -> pd.DataFrame:
-    """One row per sample interval left out: its id, interval, hole depth, elements, reason and
-    ``treatment``."""
-
-    if rows.empty:
-        return pd.DataFrame(columns=SET_ASIDE_COLUMNS)
-    rows = rows.assign(
-        reason=reasons.loc[rows.index],
-        depth_m=rows.get("depth_m", np.nan),
-        sample_id=rows["sample_id"].astype(str),
-    )
-    keys = ["hole_id", "source", "sample_id", "from_m", "to_m", "depth_m", "reason"]
-    table = (
-        rows.groupby(keys, dropna=False, sort=False)
-        .agg(
-            elements=("element", lambda values: ", ".join(dict.fromkeys(values))),
-            analyses=("element", "size"),
-        )
-        .reset_index()
-    )
-    table["hole_length_m"] = table.hole_id.map(lengths)
-    return table.assign(treatment=treatment)[SET_ASIDE_COLUMNS]
-
-
-def point_supported(analyses: pd.DataFrame, spacing_by_hole: dict[str, float]) -> pd.DataFrame:
-    """Point readings given the stretch of core each stands for; interval rows unchanged.
-
-    A row with a ``depth_m`` is a point reading. Within each hole and element it reaches
-    halfway to its neighbouring readings, whichever file they come from, and no farther than
-    the hole's declared widest reading spacing (:func:`~.drillholes.point_supports`).
-    """
-
-    from mining_pipeline.core.drilling.drillholes import point_supports
-
-    if analyses.empty or "depth_m" not in analyses:
-        return analyses
-    analyses = analyses.copy()
-    points = analyses[analyses.depth_m.notna()]
-    for (hole, _element), block in points.groupby(["hole_id", "element"], sort=False):
-        starts, ends = point_supports(
-            block.depth_m.to_numpy(float), maximum_spacing_m=spacing_by_hole[str(hole)]
-        )
-        analyses.loc[block.index, "from_m"] = starts
-        analyses.loc[block.index, "to_m"] = ends
-    return analyses
-
-
-def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> list[dict]:
-    """Historical values with their method weight and transcription verification."""
-
-    tiers = analysis["verification_tiers"]
-    rows = []
-    for hole, block in samples.groupby("hole_id"):
-        order = " ".join(str(v) for v in block.column_order.dropna().unique())
-        for element, rule in analysis["elements"].items():
-            columns = [c for c in rule["columns"] if c["column"] in block]
-            if rule.get("requires_order_token") and not any(
-                token in order for token in rule["requires_order_token"]
-            ):
-                continue
-            # The register keeps one column per element. Where a hole's analysis order also names
-            # a method the rule must not read (a spectral Ag, in per cent, beside a fire assay),
-            # that one column may hold the other method's value, so the element is not read.
-            if any(token in order for token in rule.get("excludes_order_token", ())):
-                continue
-            for item in columns:
-                values = pd.to_numeric(block[item["column"]], errors="coerce") * float(
-                    item.get("factor", 1.0)
-                )
-                for sample, value in zip(block.to_dict("records"), values, strict=True):
-                    if not np.isfinite(value):
-                        continue
-                    note = str(sample.get("qa_note") or "")
-                    checked_text = str(sample.get("checked") or "")
-                    factor = float(tiers["default"])
-                    flagged = any(token in note for token in tiers["withheld_tokens"])
-                    for tier in tiers["notes"]:
-                        if any(token in note for token in tier["tokens"]):
-                            factor = min(factor, float(tier["factor"]))
-                    checked = any(
-                        token in checked_text or token in note for token in tiers["checked_tokens"]
-                    )
-                    reliability = sample_reliability(
-                        float(item["method_weight"]) * (1.0 if checked else factor),
-                        checked=True,
-                        unchecked_factor=1.0,
-                        flagged=flagged,
-                    )
-                    rows.append(
-                        {
-                            "hole_id": hole,
-                            "sample_id": sample.get("sample_id"),
-                            "from_m": sample.get("from_m"),
-                            "to_m": sample.get("to_m"),
-                            "element": element,
-                            "value": float(value),
-                            "unit": rule["unit"],
-                            "method": item["method"],
-                            "checked": checked,
-                            "flagged": flagged,
-                            "reliability": reliability,
-                            "source": "historical analysis",
-                            "censored": False,
-                            "detection_limit": float("nan"),
-                        }
-                    )
-    return rows

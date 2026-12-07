@@ -34,7 +34,9 @@ from mining_pipeline.products import (
     color_ramps,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
+    sheet_tables,
 )
 from mining_pipeline.products import zonation_sheets as drawing
 from mining_pipeline.products.drill_style import campaign_qml
@@ -324,10 +326,13 @@ def zonation_layout(
     areas: Sequence[tuple[str, Any]],
     shade: Callable[[Any], Any],
     geology: Sequence[Any] = (),
+    credit: str | None = None,
 ) -> drawing.Layout:
     """The package's furniture around a zonation figure: its titles, and map panels on the
     hillshade with the declared geology, the licence and areas, labelled with the graticule and
-    scale bar."""
+    scale bar, or, for the small panels of a sheet, with small coordinates and a scale bar and
+    the background's ``credit`` once on the sheet. A labelled map names its areas once its
+    surface, contours and marks are drawn (``drawing.Layout.name_areas``)."""
 
     return drawing.Layout(
         heading=lambda figure, part, title: map_sheets.titles(
@@ -341,12 +346,14 @@ def zonation_layout(
             relief=shade(frame),
             boundary=boundary,
             areas=areas,
-            labels=labels,
-            furniture=labels,
+            labels=False,
+            furniture=True if labels else "panel",
             geology=geology,
         ),  # fmt: skip
         overlays={"boundary": [], "traces": run.traces, "trench_lines": run.trench_lines},
         hole_sources=run.hole_sources,
+        credit=credit,
+        name_areas=lambda axes: sheet_labels.name_areas(axes, areas, colour=map_sheets.AREA_COLOUR),
     )
 
 
@@ -394,16 +401,20 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
     return notes
 
 
-def _index_notes(population: PopulationZonation, highs: list[dict]) -> list[str]:
+def _index_notes(population: PopulationZonation, highs: list[dict], cells: int) -> list[str]:
+    """The index map's notes; ``cells``, on every how many cells its arrows stand
+    (``zonation_sheets.drawn_vectors``)."""
+
     names = " and ".join(_ratio_label(name) for name in population.index_quantities)
     notes = [
         f"The index is the mean kriged normal score of {names}, each signed so that positive "
         "reads proximal by its declared direction.",
-        f"Arrows point up the index on every {population.settings.vector_step_cells}th cell; "
-        "numbered stars mark the peaks of the separate areas in its highest tenth, highest first.",
+        f"Arrows point up the index, {drawing.arrow_spacing_words(population, cells)}; "
+        "numbered stars mark the peaks of the separate areas in its highest tenth, highest "
+        "first.",
         *(
             f"High {high['rank']}: index {high['peak_value']:.2f} at {high['peak'][0]:,.0f} E "
-            f"{high['peak'][1]:,.0f} N, {high['area_ha']:.0f} ha."
+            f"{high['peak'][1]:,.0f} N, {map_sheets.hectares(high['area_ha'])}."
             for high in highs
         ),
     ]
@@ -442,7 +453,9 @@ def zonation_sheets(
                     drawing.index_figure(
                         furniture,
                         population=p,
-                        notes=lambda facts, p=p: _index_notes(p, facts["highs"]),
+                        notes=lambda facts, p=p: _index_notes(
+                            p, facts["highs"], facts["arrow_cells"]
+                        ),
                     )
                 ),
             )  # fmt: skip
@@ -474,7 +487,7 @@ def zonation_sheets(
                             furniture,
                             population=p,
                             surface=s,
-                            notes=lambda facts: [drawing.VARIANCE_NOTE],
+                            notes=lambda facts, s=s: drawing.variance_notes(s),
                         )
                     ),
                 )  # fmt: skip
@@ -592,8 +605,8 @@ def _summary_sheet(run: ZonationRun, project: str):
             row["population"],
             _ratio_label(row["quantity"]),
             row["method"],
-            str(row["measured"]),
-            str(row["bounds"]),
+            f"{int(row['measured']):,}",
+            f"{int(row['bounds']):,}",
             _number(row["nugget_share"], 2),
             _number(row["range_m"], 0),
             _number(row["skill"], 2),
@@ -602,16 +615,17 @@ def _summary_sheet(run: ZonationRun, project: str):
         for row in surfaces.to_dict("records")
     ]
     widths = (0.2, 0.08, 0.17, 0.07, 0.06, 0.08, 0.07, 0.05, 0.07)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     highs = _high_rows(run)
     if len(highs):
         high_rows = [("Proximity index", "High", "Peak E", "Peak N", "Index", "Area (ha)")]
         high_rows += [
             (row["population"], str(row["rank"]), f"{row['easting']:,.0f}",
-             f"{row['northing']:,.0f}", f"{row['peak_value']:.2f}", f"{row['area_ha']:.0f}")
+             f"{row['northing']:,.0f}", f"{row['peak_value']:.2f}",
+             map_sheets.hectares(row["area_ha"]).removesuffix(" ha"))
             for row in highs.to_dict("records")
         ]  # fmt: skip
-        bottom = map_sheets.table(
+        bottom = sheet_tables.table(
             figure, high_rows, x=0.04, y=bottom - 0.03, widths=(0.2, 0.05, 0.09, 0.1, 0.06, 0.07),
             size=7.0,
         )  # fmt: skip
@@ -626,23 +640,21 @@ def _summary_sheet(run: ZonationRun, project: str):
              str(row["corrected_Cu-Mo"]), *(_number(row[f"median_{n}"], 2) for n in names))
             for row in holes.to_dict("records")
         ]  # fmt: skip
-        bottom = map_sheets.table(
+        bottom = sheet_tables.table(
             figure, hole_rows, x=0.04, y=bottom - 0.03,
             widths=(0.2, 0.07, 0.06, 0.06, 0.06, 0.06, 0.1, *([0.09] * len(names))), size=7.0,
         )  # fmt: skip
-    drill = run.summary.get("drill") or {}
-    intervals = ", ".join(
-        f"{count:,} intervals of {label}"
-        for label, count in (drill.get("intervals_by_source") or {}).items()
-    )
     notes = [
-        f"Drill holes: {drill.get('holes', 0)}, with {intervals}.",
+        drill_words(run.summary.get("drill") or {}),
         "Skill is the share of a withheld sample's score variance the kriging explains. A "
         "population's proximity index averages its signed quantities whose skill reaches the "
         "run's declared minimum, where it has enough of them.",
-        "Intrusion affinity counts each screened hole's intervals by class as read, and its Cu-Mo "
-        "intervals after the one-point reference-material correction.",
     ]
+    if len(holes):
+        notes.append(
+            "Intrusion affinity counts each screened hole's intervals by class as read, and its "
+            "Cu-Mo intervals after the one-point reference-material correction."
+        )
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.0)
     return figure
 
@@ -952,7 +964,8 @@ def zonation_layers(
                     style=qgis_project.single_symbol_qml(symbol, geometry_type=0),
                     visible=False,
                     label="rank",
-                    tip="High [% rank %]: index [% round(peak_value, 2) %], [% round(area_ha) %] ha",
+                    tip="High [% rank %]: index [% round(peak_value, 2) %], "
+                    "[% if(area_ha >= 0.5, round(area_ha), round(area_ha, 2)) %] ha",
                 )  # fmt: skip
             )
     layers += _drill_layers(run, crs)
@@ -1093,8 +1106,7 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
             if len(run.affinity)
             else ()
         ),
-        "Drawn between cell centres (the owner's decision of 2 December 2026): a surface is "
-        "kriged on cells a quarter of the station spacing, finer than the samples resolve, so "
+        "Drawn between cell centres: a surface is kriged on cells a quarter of the station spacing, finer than the samples resolve, so "
         "each map is drawn interpolated bilinearly between its cell centres (a P50 in log10) and "
         "contoured there by marching squares, no line entering an unmapped cell: a P50 at the "
         + _levels_words(between_centres.display_standard().zonation.cell_quantiles)
@@ -1118,6 +1130,21 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
     )
 
 
+def drill_words(drill: dict[str, Any]) -> str:
+    """What a zonation run read down the holes (its summary's ``drill``), as the zonation
+    summary sheet says it: the holes and the intervals of each source, or that it read none,
+    where "Drill holes: 0, with ." stood (documents audit of 5 December 2026)."""
+
+    holes = int(drill.get("holes") or 0)
+    if not holes:
+        return "No drill hole was read."
+    intervals = ", ".join(
+        f"{count:,} intervals of {label}"
+        for label, count in (drill.get("intervals_by_source") or {}).items()
+    )
+    return f"Drill holes: {holes:,}" + (f", with {intervals}." if intervals else ".")
+
+
 def _levels_words(quantiles) -> str:
     words = [
         "median" if quantile == 0.5 else f"{100 * quantile:g}th percentile"
@@ -1130,8 +1157,7 @@ def zonation_sheets_note() -> str:
     """What the facts say of the maps drawn between their cell centres."""
 
     return (
-        "Drawn between cell centres (the owner's decision of 2 December 2026): every zonation "
-        "map interpolated bilinearly between its cell centres and contoured there at the "
+        "Drawn between cell centres: every zonation map interpolated bilinearly between its cell centres and contoured there at the "
         "processing standard's levels; a display only, the cells are the values."
     )
 

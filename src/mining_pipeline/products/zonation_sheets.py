@@ -35,12 +35,19 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
-from mining_pipeline.products import between_centres, color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    between_centres,
+    color_ramps,
+    map_sheets,
+    sheet_labels,
+    sheet_package,
+)
 
 __all__ = [
     "BETWEEN_CENTRES_NOTE",
     "VARIANCE_NOTE",
     "between_centres_note",
+    "variance_notes",
     "ZonationContour",
     "contour_table",
     "grid_transform",
@@ -81,11 +88,30 @@ VARIANCE_NOTE = (
 )
 
 
+def variance_notes(surface: Surface) -> list[str]:
+    """What a P50's relative kriging variance sheet says beside its map: what the variance is,
+    and what alone shapes it. Two ratios of one population share their samples' places, so
+    their maps differ only by their variograms and look alike where those nearly agree (the
+    Cu/Zn and Zn/Pb maps of Nudengiin Khar's soils, 4 December 2026)."""
+
+    variogram = surface.summary.get("variogram") or {}
+    if "nugget_share" not in variogram or "range_m" not in variogram:
+        return [VARIANCE_NOTE]
+    return [
+        VARIANCE_NOTE,
+        "The map follows the samples' places and the variogram's shape alone, not the values: "
+        f"a {variogram.get('kind', 'spherical')} variogram with a nugget share of "
+        f"{float(variogram['nugget_share']):.2f} and a range of {range_text(variogram)}. A ratio "
+        "of the same samples whose variogram has the same kind, nugget share and range has the "
+        "same map; a larger nugget share raises it at every cell the samples inform.",
+    ]
+
+
 #: What every map of a zonation surface says of how it is drawn.
 BETWEEN_CENTRES_NOTE = (
-    "Drawn between cell centres (the owner's decision of 2 December 2026): colours interpolated "
-    "bilinearly between the centres of the {cell} m cells{log}, lines contoured there, never "
-    "into an unmapped cell; a display only. The cells are the values."
+    "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
+    "{cell} m cells{log}, lines contoured there, never into an unmapped cell; a display only. "
+    "The cells are the values."
 )
 
 
@@ -322,12 +348,19 @@ class Layout:
     ``labels``. ``overlays`` are what every map draws over its surface: the ``boundary``
     geometries (empty where ``map_axes`` draws the licence itself), the hole ``traces`` and the
     ``trench_lines``. ``hole_sources`` give each drilled source's ``label`` and ``kind``.
+    ``credit`` is the credit of the maps' satellite background, which a sheet of small panels
+    without labels prints once (``map_sheets.sheet_credit``); ``None`` without a background.
+    ``name_areas(axes)`` names the areas a map panel with labels outlines, once its surface,
+    contours, samples and marks are drawn, so the names keep clear of them
+    (``sheet_labels.name_areas``); a map without areas names none.
     """
 
     heading: Callable[[Any, str, str], None]
     map_axes: Callable[[Any, tuple, tuple, bool], Any]
     overlays: dict[str, Any]
     hole_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    credit: str | None = None
+    name_areas: Callable[[Any], None] = lambda _axes: None
 
 
 #: Intrusion-affinity classes, from the muted family of the categorical legends: the fertile
@@ -341,6 +374,51 @@ AFFINITY_COLOURS = {
     "indeterminate": "#9e9e9e",
 }
 REACH_COLOUR = "#1f2a5a"
+#: The size of the star marking a high's peak on the proximity index's map, in points.
+PEAK_PT = 10.0
+#: The least distance between two arrows of a proximity index's map, in points on the page.
+#: The run sets an arrow on every few cells (``vector_step_cells``), which on a fine grid drawn
+#: at a licence's scale lie a few points apart, a black hatch over the colours: Nudengiin
+#: Khar's Nogoon Tolgoi soils, on 12.1 m cells with an arrow every 48 m, drew them 2.5 points
+#: apart (the documents re-audit of 5 December 2026). About an arrow's length and a half at
+#: the 0.8 of its spacing it is drawn.
+ARROW_APART_PT = 8.0
+
+
+def drawn_vectors(axes, population: PopulationZonation) -> tuple[pd.DataFrame, int]:
+    """The arrows a proximity index's map draws in ``axes`` and on every how many cells they
+    stand: the run's arrows, on every ``vector_step_cells``-th cell, thinned to every k-th along
+    each axis, the least k that sets them :data:`ARROW_APART_PT` apart on the page. The run's
+    tables and the GIS layers keep every arrow."""
+
+    import math
+
+    settings = population.settings
+    vectors = population.vectors
+    step = settings.cell_m * settings.vector_step_cells
+    west, east = axes.get_xlim()
+    south, north = axes.get_ylim()
+    across, _ = map_sheets.inches_per_metre(axes, (west, east, south, north))
+    every = max(1, math.ceil(ARROW_APART_PT / (72.0 * across * step)))
+    if every > 1 and len(vectors):
+        columns = np.rint((vectors.easting - vectors.easting.min()) / step).astype(int)
+        rows = np.rint((vectors.northing - vectors.northing.min()) / step).astype(int)
+        vectors = vectors[(columns % every == 0) & (rows % every == 0)]
+    return vectors, settings.vector_step_cells * every
+
+
+def arrow_spacing_words(population: PopulationZonation, cells: int) -> str:
+    """How far apart a proximity index's map draws its arrows, one every ``cells`` cells
+    (:func:`drawn_vectors`), and, where the map thinned them, how many the GIS layer keeps."""
+
+    settings = population.settings
+    words = (
+        f"one every {cells} cells along each axis "
+        f"({map_sheets.format_value(cells * settings.cell_m)} m apart"
+    )
+    if cells != settings.vector_step_cells:
+        words += f"; the GIS layer holds one every {settings.vector_step_cells}"
+    return words + ")"
 
 
 def layer_style(quantity: Quantity, layer: str) -> color_ramps.QuantityStyle:
@@ -563,6 +641,7 @@ def quantity_figure(
     draw_overlays(axes, **layout.overlays)
     sparse = int(points[f"{quantity.name}_state"].eq("measured").sum()) < 50
     counts = draw_samples(axes, points, quantity.name, scale, size=22.0 if sparse else 9.0)
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     if surface.method == "indicator":
         map_sheets.ramp_bar(
@@ -617,6 +696,7 @@ def uncertainty_figure(
     if reach is not None:
         map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
     draw_overlays(axes, **layout.overlays)
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     map_sheets.ramp_bar(
         figure, scale, (0.60, 0.84, 0.36, 0.022),
@@ -689,23 +769,30 @@ def index_figure(
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
     map_sheets.draw_surface(axes, np.flipud(population.index), extent, scale)
+    highs = population.summary.get("vectors", {}).get("proximity_index", {}).get("highs", [])
+    # The stars and their numbers come before the contours, so that the contours' values are
+    # written clear of both; each star is a mark of its own, as a mark's extent is the box round
+    # all its points, and is drawn after the numbers, which are set beside it, not off it.
+    numbers = [
+        sheet_labels.Label(float(high["peak"][0]), float(high["peak"][1]), str(high["rank"]),
+                           {"fontweight": "bold"}, mark_pt=PEAK_PT / 2)
+        for high in highs
+    ]  # fmt: skip
+    sheet_labels.place(axes, numbers, size=7.5, zorder=7)
+    for high in highs:
+        axes.plot(*high["peak"], marker="*", ms=PEAK_PT, color="white", mec="black", mew=0.7,
+                  zorder=7, gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
     lines = index_contours(population)
     handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
     draw_overlays(axes, **layout.overlays)
-    vectors = population.vectors
+    vectors, cells = drawn_vectors(axes, population)
     if len(vectors):
-        length = population.settings.cell_m * population.settings.vector_step_cells * 0.8
+        length = population.settings.cell_m * cells * 0.8
         axes.quiver(
             vectors.easting, vectors.northing, vectors.dx * length, vectors.dy * length,
             angles="xy", scale_units="xy", scale=1.0, width=0.0018, color="black", zorder=6,
         )  # fmt: skip
-    highs = population.summary.get("vectors", {}).get("proximity_index", {}).get("highs", [])
-    for high in highs:
-        axes.plot(*high["peak"], marker="*", ms=10, color="white", mec="black", mew=0.7, zorder=7)
-        axes.annotate(
-            str(high["rank"]), high["peak"], xytext=(5, 3), textcoords="offset points",
-            fontsize=7.5, fontweight="bold", zorder=7,
-        )  # fmt: skip
+    layout.name_areas(axes)
     map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
     map_sheets.ramp_bar(
         figure, scale, (0.60, 0.84, 0.36, 0.022),
@@ -720,7 +807,7 @@ def index_figure(
     below = key.get_window_extent().transformed(figure.transFigure.inverted()).y0
     map_sheets.wrapped(
         figure,
-        [*notes({"highs": highs}), between_centres_note(population, scale)],
+        [*notes({"highs": highs, "arrow_cells": cells}), between_centres_note(population, scale)],
         x=0.60, y=min(0.76, below - 0.02), width=84, bottom=0.07, size=7.2,
     )  # fmt: skip
     return figure, {
@@ -730,6 +817,7 @@ def index_figure(
         "contours": [
             {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
         ],
+        "arrows_every_cells": cells,
     }
 
 
@@ -880,39 +968,6 @@ def hole_medians(
     return HoleMedians(shown, table, frame, outside, scales)
 
 
-#: Where a hole's name may stand beside its collar, in points, tried in this order.
-LABEL_OFFSETS = ((3, 3), (3, -8), (-3, 3), (-3, -8), (3, 10), (-3, -15))
-
-
-def _hole_labels(axes, names: Sequence[str], xs, ys) -> None:
-    """Each name beside its collar, at the first offset that keeps it clear of the names
-    already placed; collars a few metres apart would otherwise print their names over each
-    other. A name with no clear offset keeps the first."""
-
-    axes.apply_aspect()
-    renderer = axes.figure.canvas.get_renderer()
-    placed: list[Any] = []
-    for name, east, north in zip(names, xs, ys, strict=True):
-        chosen = None
-        for dx, dy in LABEL_OFFSETS:
-            text = axes.annotate(
-                name, (east, north), xytext=(dx, dy), textcoords="offset points", fontsize=5,
-                ha="left" if dx > 0 else "right", zorder=7,
-            )  # fmt: skip
-            box = text.get_window_extent(renderer)
-            if not any(box.overlaps(other) for other in placed):
-                chosen = box
-                break
-            text.remove()
-        if chosen is None:
-            text = axes.annotate(
-                name, (east, north), xytext=LABEL_OFFSETS[0], textcoords="offset points",
-                fontsize=5, zorder=7,
-            )  # fmt: skip
-            chosen = text.get_window_extent(renderer)
-        placed.append(chosen)
-
-
 def hole_median_figure(
     layout: Layout,
     *,
@@ -965,17 +1020,21 @@ def hole_median_figure(
                     edgecolors="black", linewidths=0.5, zorder=6,
                 )  # fmt: skip
         known_holes = table.hole_id[known].astype(str).str.replace("DH-3694-", "", regex=False)
-        _hole_labels(axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy())
+        sheet_labels.place_labels(
+            axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy(), size=5
+        )
         axes.set_title(quantity.label, fontsize=8.5, loc="left")
         map_sheets.ramp_bar(
-            figure, scale, (rect[0] + 0.01, rect[1] - 0.035, rect[2] - 0.02, 0.012), title="",
+            figure, scale, (rect[0] + 0.01, rect[1] - 0.04, rect[2] - 0.02, 0.012), title="",
             size=6, horizontal=True,
         )  # fmt: skip
         scales.append({"quantity": quantity.name} | scale.as_dict() | {"palette_stops": None})
     map_sheets.wrapped(
-        figure, notes({"outside": medians.outside}), x=0.74, y=0.86, width=44, bottom=0.07,
+        figure, notes({"outside": medians.outside}), x=0.74, y=0.86, width=44, bottom=0.21,
         size=7,
     )  # fmt: skip
+    map_sheets.north_arrow(figure, x=0.755, y=0.12, height=0.05)
+    map_sheets.sheet_credit(figure, layout.credit, x=0.79, y=0.115)
     return figure, {"color_scales": scales, "holes_outside_frame": medians.outside}
 
 
@@ -1012,8 +1071,6 @@ def affinity_figure(
                 )  # fmt: skip
         axes.set_xscale("log")
         axes.set_yscale("log")
-        map_sheets.plain_log_ticks(axes.xaxis, *axes.get_xlim())
-        map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
         axes.set_xlabel(f"{x_label} (as read)", fontsize=8)
         axes.set_ylabel(f"{y_label} (as read)", fontsize=8)
         axes.tick_params(labelsize=7)
@@ -1021,6 +1078,8 @@ def affinity_figure(
             # The narrow panel spans as many decades as the wide one, so its labels stand
             # upright to keep them apart.
             axes.tick_params(axis="x", labelrotation=90)
+        map_sheets.plain_log_ticks(axes.xaxis, *axes.get_xlim())
+        map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
         for ratio, draw in ((x_label, axes.axvline), (y_label, axes.axhline)):
             level = levels.get(ratio.replace("/", "_"))
             if level is not None:

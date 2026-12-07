@@ -6,6 +6,7 @@ the pages a field crew takes."""
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import matplotlib
@@ -353,3 +354,127 @@ def test_a_body_trench_is_worth_what_the_hole_value_run_gives_at_both_densities(
     scene.trench_values = None
     words = " ".join(plain_summary(scene, t))
     assert "Worth: given by the drill calculation's hole-value run" in words
+
+
+def test_a_trench_plan_writes_every_name_apart_and_its_north_arrow_beside_the_map(tmp_path):
+    """Altan Jim's trench plans wrote a chainage over a unit's code, the background's credit
+    over another and the north arrow over the ground (documents audit of 4 December 2026): every
+    chainage, unit code and name is now set where it covers no other word or the map's
+    furniture, none dropped, a code's index below the line, and the arrow stands beside the
+    map."""
+
+    from dataclasses import replace
+
+    import geopandas as gpd
+    from matplotlib.text import Text
+    from shapely.geometry import box
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.trench_field_pages import trench_plan_figure
+    from mining_pipeline.products.trench_package import read_field
+
+    S = _scene(tmp_path)
+    field = read_field(S)
+    D = prepare_drawing(S)
+    (t,) = [t for t in S.trench_designs if t["name"] == "TR-DB01"]
+    west, east = 600_150.0, 600_370.0
+    geology = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"rock_class": ["cover", "volcanic"], "code": ["Q_IV", "γ₂C₂b"]},
+        geometry=[box(west, 5_400_150.0, 600_260.0, 5_400_420.0),
+                  box(600_260.0, 5_400_150.0, east, 5_400_420.0)],
+        crs=S.epsg,
+    )  # fmt: skip
+    context = replace(field.context, geology=geology)
+    figure = trench_plan_figure(D, t, field.logs[t["name"]], context)
+    try:
+        axes = figure.axes[0]
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+
+        def furnishing(child) -> bool:
+            return child.get_visible() and child.get_gid() == sheet_labels.FURNITURE
+
+        furniture = [c.get_window_extent(renderer) for c in axes.get_children() if furnishing(c)]
+        words = [
+            (text.get_text(), Text.get_window_extent(text, renderer))
+            for text in axes.texts
+            if not furnishing(text)
+        ]
+        shown = [word for word, _ in words]
+        assert {"0", "25", "50", "75", "100", "120", "TR-DB01 start"} <= set(shown)
+        assert r"Q$_{\mathregular{IV}}$" in shown and "Q_IV" not in shown
+        assert not [
+            (first[0], second[0])
+            for first, second in itertools.combinations(words, 2)
+            if first[1].overlaps(second[1])
+        ]
+        assert not [word for word, extent in words for found in furniture if extent.overlaps(found)]
+        (north,) = [text for text in figure.texts if text.get_text() == "N"]
+        assert not axes.get_window_extent(renderer).overlaps(north.get_window_extent(renderer))
+    finally:
+        plt.close(figure)
+
+
+def test_a_trench_plan_prints_each_chainage_once():
+    """BT-1's BT1TR-DB01 ends at 225.4 m and its plan printed "225" twice, at the regular tick
+    and at the end (documents fixes of 5 December 2026): a regular tick that rounds to the end's
+    chainage gives way to the end's own."""
+
+    from types import SimpleNamespace
+
+    from shapely.geometry import LineString
+
+    from mining_pipeline.products.trench_field_pages import _draw_trench
+
+    def chainages(end: float) -> list[str]:
+        log = SimpleNamespace(
+            line=LineString([(0.0, 0.0), (end, 0.0)]),
+            pieces=[(0.0, end, "trench")],
+            pits=[],
+            along=(1.0, 0.0),
+            edges=np.array([0.0, end]),
+            at=lambda s: (s, 0.0),
+        )
+        figure = plt.figure()
+        try:
+            return [label.text for label in _draw_trench(figure.add_subplot(), log)]  # ty: ignore[invalid-argument-type]
+        finally:
+            plt.close(figure)
+
+    assert chainages(225.4) == ["0", "25", "50", "75", "100", "125", "150", "175", "200", "225"]
+    assert chainages(237.0) == [
+        "0", "25", "50", "75", "100", "125", "150", "175", "200", "225", "237",
+    ]  # fmt: skip
+
+
+def test_the_samples_track_keys_only_the_shades_it_draws():
+    """The channel samples' key names a shade only where a sample is drawn in it, so a trench
+    whose samples all lie in the ground it tests names no blue background."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.trench_strip_log import _samples
+
+    def key(*grounds: str, pits: bool = False) -> str:
+        samples = pd.DataFrame(
+            {
+                "from_m": [2.0 * k for k in range(len(grounds))],
+                "to_m": [2.0 * k + 2.0 for k in range(len(grounds))],
+                "length_m": 2.0,
+                "ground": list(grounds),
+                "dug_as": "trench",
+            }
+        )
+        figure = plt.figure()
+        try:
+            log = SimpleNamespace(samples=samples, pits=pits)
+            return " ".join(_samples(figure.add_subplot(), log).split())  # ty: ignore[invalid-argument-type]
+        finally:
+            plt.close(figure)
+
+    tested = "in the ground tested"
+    assert key(tested, tested) == "2 samples: grey in the ground tested"
+    assert key(tested, "background", pits=True) == (
+        "2 samples: grey in the ground tested, blue in background, squares from pits"
+    )

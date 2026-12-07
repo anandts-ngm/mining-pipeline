@@ -1642,8 +1642,8 @@ def test_each_hole_is_timed_on_each_rig_from_a_database_run_s_shift_reports(tmp_
     assert by_rig["Large"]["total_days"] == pytest.approx((200 / 31 + 2) / 2, abs=0.01)
     assert by_rig["Small"]["beyond_measured_depth"] and by_rig["Small"]["move_days"] == 0.0
     assert words["TH-01"].startswith(
-        "Small: 3.8 (2.5-6.7) days drilling, 7.7 shifts, moving 0.0 (0.0-0.0) days, deeper than "
-        "any shift measured on it; Large: 3.2 (2.5-4.0) days drilling"
+        "Small: 3.8 (2.5-6.7) days drilling, 7.7 shifts, moving within the shift the move began "
+        "in, deeper than any shift measured on it; Large: 3.2 (2.5-4.0) days drilling"
     )
     # The 300 m option is beyond the Small's most conservative capacity and says so.
     option = times["TV02-0002"]["Small"]

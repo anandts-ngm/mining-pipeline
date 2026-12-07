@@ -427,6 +427,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     panels = record(monkeypatch)
     words: dict[str, list[str]] = {}
     keys: dict[str, list[str]] = {}
+    axes_names: dict[str, list[str]] = {}
     saving = sheet_package.save_sheet
 
     def keeping_words(figure, destination, **kwargs):
@@ -434,6 +435,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         keys[destination.name] = [
             text.get_text() for legend in figure.legends for text in legend.get_texts()
         ]
+        axes_names[destination.name] = [axes.get_xlabel() for axes in figure.axes]
         return saving(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", keeping_words)
@@ -443,8 +445,9 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     package = out / "package"
     facts = json.loads((package / "Test_Drill_Design_Package_Facts.json").read_text("utf-8"))
     # The one long section, through the target volume, is two pages in a row after the plan and
-    # before the hole sections: chargeability and resistivity, named to sort so. The synthetic
-    # area has no magnetic model, so it gets no susceptibility page (an area with one does:
+    # the notes page that says what every section draws, and before the hole sections:
+    # chargeability and resistivity, named to sort so. The synthetic area has no magnetic model,
+    # so it gets no susceptibility page (an area with one does:
     # tests/test_drill_package_no_magnetics.py).
     pages = facts["pages"]
     longs = [page for page in pages if "_Long_Section_" in page]
@@ -453,15 +456,19 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     assert longs == sorted(longs)
     first = pages.index(longs[0])
     assert pages[first : first + 2] == longs
-    assert pages[first - 1] == "Test_Plan.png" and "_Section_" in pages[first + 2]
+    assert pages[first - 2 : first] == ["Test_Plan.png", "Test_Sections_Notes.png"]
+    assert "_Section_" in pages[first + 2]
+    notes = " ".join(words["Test_Sections_Notes.png"])
+    assert "Long sections" in notes and "Hole sections" in notes and "Colours" in notes
     # The PDF and the index hold them too.
     assert facts["pdf_pages"] == len(pages)
     assert a4_landscape(package / facts["pdf"])
     index = json.loads((package / "Test_Drill_Design_Package_Index.json").read_text("utf-8"))
     assert set(longs) <= {item["file"] for item in index["outputs"]}
     # Each page is A4 landscape and names its quantity in its title; its one panel is drawn
-    # across the figure area of the page frame at true scale, over the same ground and in the
-    # same place on both, the notes in the column beside it.
+    # across the page's whole width at true scale, over the same ground and in the same place
+    # on both, its scale under its station axis and its key in a row under that; the page
+    # writes nothing beside it but its heading.
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_long import long_slots
 
@@ -473,7 +480,7 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         assert panel.page == (11.69, 8.27)
         assert panel.title.lower().startswith(quantity)
         assert (
-            f", {quantity},\nground to at least 350 m below it, true scale (1:1)"
+            f", {quantity},\nground to at least 350 m below it, no vertical exaggeration"
             in (words[page][0])
         )
         # The section is long for its depth, so it fills its slot's width, and reaches down to
@@ -485,28 +492,35 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
         x0, x1, z0, z1 = panel.limits
         assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3], rel=1e-3)
         shown.add(tuple(round(value, 1) for value in panel.limits))
-        assert words[page][1].startswith(
-            f"Scale about 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f}"
-        )
+        scale = f"scale 1:{(x1 - x0) / (panel.drawn[2] * 0.0254):,.0f} on A4"
+        assert any(scale in name and "EPSG:" in name for name in axes_names[page])
+        assert len(words[page]) == 1
     assert len(shown) == 1
-    assert left + across < frame.FIGURE_RIGHT and frame.COLUMN[0] >= frame.FIGURE_RIGHT
-    # Every page keys the depth of investigation; only the chargeability page keys the chargeable
-    # threshold its panel contours.
+    # The panel and its colour bar take the page's width between its margins: the panel itself
+    # 84 % of the page's width, where the notes column left it 58 %.
+    assert left + across == pytest.approx(frame.RIGHT - frame.x_room(frame.BAR_IN))
+    assert across > 0.83
+    # Every page keys the depth of investigation, and the target volume the section runs
+    # through.
     assert all("depth of investigation" in keys[page] for page in longs)
-    assert ["chargeable threshold" in keys[page] for page in longs] == [True, False]
-    # No model reaches this section, so no page draws a model's base or hatches ground that no
-    # model reaches, and none keys them (the key follows the panel: see the test below).
+    assert all("target volume" in keys[page] for page in longs)
+    # No model reaches this section, so no page contours a chargeable threshold, draws a model's
+    # base or hatches ground that no model reaches, and none keys them (the key follows the
+    # panel: see the test below).
     assert not any(
-        key.startswith(("model base", "no model")) for page in longs for key in keys[page]
+        key.startswith(("model base", "no model", "chargeable threshold"))
+        for page in longs
+        for key in keys[page]
     )
 
 
 def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, monkeypatch):
     """Every figure page draws its figure in the page frame's figure area and its key, notes and
-    text in the column beside it (a hole section its key and colours in the slot below panel b.),
-    and nothing it writes runs into anything else or off the page, with a long area name and a
-    long hole label too; a hole section's panels are of one size (the owner's requests of 3
-    December 2026)."""
+    text in the column beside it, but a section page, which has no column: a long section draws
+    its panels across the page's whole width and its key in a row under them, a hole section its
+    key and text in the slot below panel b. Nothing a page writes runs into anything else or off
+    the page, with a long area name and a long hole label too; a hole section's panels are of one
+    size (the owner's requests of 3 and 4 December 2026)."""
 
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_sections import SECTION_KEY, SECTION_PANELS
@@ -538,23 +552,34 @@ def test_every_figure_page_keeps_its_parts_apart_in_one_page_frame(tmp_path, mon
             and box[3] <= bottom + height + 0.002
         )
 
+    key_row = (
+        frame.LEFT, frame.BOTTOM, frame.RIGHT - frame.LEFT, frame.y_room(frame.KEY_ROW_IN)
+    )  # fmt: skip
     for name in (name for found in kinds.values() for name in found):
         parts = sheets[name]
         assert collisions(parts) == [], name
-        beside = [frame.COLUMN]
-        if "_Section_AR" in name:
-            # The synthetic area has no magnetic model: panel c.'s slot holds a note saying so.
-            beside += [SECTION_KEY, SECTION_PANELS[2]]
+        if "_Long_Section_" in name:
+            right, beside = frame.RIGHT, [key_row]
+        elif "_Section_AR" in name:
+            # The synthetic area has no IP and no magnetic model: panel a. draws the hole on its
+            # ground alone, and the slots of b. and c. each hold a line saying why they are empty.
+            right, beside = frame.RIGHT, [SECTION_KEY, SECTION_PANELS[1], SECTION_PANELS[2]]
+        else:
+            right, beside = frame.FIGURE_RIGHT, [frame.COLUMN]
         for part in parts:
             if part.name == "heading":
                 continue
-            # A panel lies in the figure area; the drilled composites' colour bars, a key or a
-            # note in the column.
-            figure = part.name.startswith("axes") and part.box[2] <= frame.FIGURE_RIGHT + 0.002
+            # A panel lies in the figure area (a section's the page's whole width); a key, a
+            # note or the drilled composites' colour bars in the column, the key's row or slot.
+            figure = part.name.startswith("axes") and part.box[2] <= right + 0.002
             assert figure or any(inside(part.box, rect) for rect in beside), (name, part)
     for name in kinds["_Section_AR"]:
         drawn = [p for p in panels if p.sheet == name and p.title[:3] in ("a. ", "b. ")]
-        assert len(drawn) == 2
+        assert len(drawn) == 1
+        assert drawn[0].title.startswith("a. The hole on its ground: no IP survey covers Test")
+        said = [part.name for part in sheets[name] if part.name.startswith("text ")]
+        for slot in ("b. Resistivity: no IP survey", "c. Magnetic susceptibility: no magnetic"):
+            assert any(words.startswith(f"text '{slot}") for words in said), (slot, said)
         for panel, slot in zip(drawn, SECTION_PANELS, strict=False):
             assert not panel.shrunk
             assert panel.drawn[2:] == pytest.approx((slot[2] * 11.69, slot[3] * 8.27), abs=0.01)
@@ -580,26 +605,111 @@ def test_a_hole_quotes_the_runs_toe_spread_alike_on_its_design_page_and_by_its_s
         assert text.count("toe spread") == 1 and words in text
 
 
-def test_a_long_section_keys_the_model_base_and_the_hatch_where_its_panel_draws_them():
-    """A long section's key names the dashed line at a model's base and the hatch over ground no
-    model reaches only where its panel draws them, on any quantity's page."""
+def test_a_long_section_keys_only_what_its_panels_draw():
+    """A long section's key names the dashed line at a model's base, the hatch over ground no
+    model reaches, a target volume, the chargeable threshold, a campaign of drilled holes, a
+    trench, a design option, a deviation envelope and each programme hole only where its panels
+    draw them (``drill_package_sections.PanelDrawn``), whatever the package holds."""
 
     from mining_pipeline.products.drill_package_long import _key
+    from mining_pipeline.products.drill_package_sections import PanelDrawn
     from mining_pipeline.products.ip_section_display import BASE_LINE, NO_MODEL_HATCH
 
-    scene = SimpleNamespace(holes=[], spec={}, volumes=[], designs=[])
+    design = {"azimuth_grid": 90.0, "dip": -60.0, "length": 300.0, "index": 0, "best": True}
+    designs = [
+        {**design, "name": "PH-01", "programme": True},
+        {**design, "name": "PH-02", "programme": True, "index": 1},
+        {**design, "name": "OPT-1", "programme": False},
+    ]
+    scene = SimpleNamespace(
+        holes=[{"role": "historical"}, {"role": "current"}], spec={}, volumes=[{"name": "TV01"}],
+        designs=designs, trenches=[{"id": "TR-01"}], composite_length_m=2.0,
+    )  # fmt: skip
 
-    def labels(kind, **drawn):
-        return {item.get_label(): item for item in _key(scene, kind, **drawn)}  # ty: ignore[invalid-argument-type]
+    def labels(**drawn):
+        return {item.get_label(): item for item in _key(scene, PanelDrawn(**drawn))}  # ty: ignore[invalid-argument-type]
 
     base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
-    for kind in ("charge", "rho", "chi"):
-        assert not {base, hatch} & set(labels(kind))
-        assert set(labels(kind, hatched=True)) - set(labels(kind)) == {hatch}
-        both = labels(kind, based=True, hatched=True)
-        assert both[base].get_color() == BASE_LINE["color"]
-        assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
-        assert both[hatch].get_facecolor()[3] == 0.0
+    # A page whose panels draw none of them keys the depth of investigation alone.
+    assert list(labels()) == ["depth of investigation"]
+    assert set(labels(hatched=True)) - set(labels()) == {hatch}
+    both = labels(based=True, hatched=True)
+    assert both[base].get_color() == BASE_LINE["color"]
+    assert both[hatch].get_hatch() == NO_MODEL_HATCH["hatch"] * 2
+    assert both[hatch].get_facecolor()[3] == 0.0
+    assert set(labels(volumes=True)) - set(labels()) == {"target volume"}
+    assert set(labels(contour=True)) - set(labels()) == {"chargeable threshold"}
+    assert set(labels(trenches=True)) - set(labels()) == {"trench (logged zones in colour)"}
+    assert set(labels(options=True)) - set(labels()) == {"Pareto-optimal design option"}
+    assert set(labels(envelopes=True)) - set(labels()) == {"deviation envelope (p5-p95)"}
+    # Only the programme hole the page draws, and only the campaign it draws, are keyed.
+    holes = [label for label in labels(designs=frozenset({"PH-02"})) if label.startswith("PH-")]
+    assert len(holes) == 1 and holes[0].startswith("PH-02: az 90 grid")
+    drilled = [label for label in labels(campaigns=frozenset({True})) if "drilled hole" in label]
+    assert len(drilled) == 1 and drilled[0].startswith("historical drilled hole")
+
+
+def test_the_long_sections_notes_name_the_target_volume_only_where_a_section_cuts_one():
+    from mining_pipeline.products.drill_package_long import long_notes
+
+    scene = SimpleNamespace(
+        holes=[], designs=[], volumes=[{"name": "TV01"}], ip_doi_level=1.0, mag_doi_level=0.2,
+        settings=SimpleNamespace(long_window_m=100.0),
+    )  # fmt: skip
+    drawing: Any = SimpleNamespace(scene=scene)
+
+    def section(ranks) -> Any:
+        return SimpleNamespace(sec=SimpleNamespace(fields={"region": np.array(ranks, float)}))
+
+    said = "Magenta = target volume"
+    assert said not in long_notes(drawing, [section([[0.0, 0.0], [0.0, np.nan]])])
+    assert said in long_notes(drawing, [section([[0.0, 0.0]]), section([[0.0, 2.0]])])
+
+
+def test_a_long_section_deep_for_its_length_runs_on_past_its_ends_across_the_page():
+    """Where a long section's depth sets its scale, so that it is shorter than its slots at it,
+    its panels still take their slots' whole width (84 % of the page's) at that one scale on
+    every page: the section runs on past both its ends alike."""
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import long_slots, long_views
+    from mining_pipeline.products.ip_section_display import line_views
+
+    window = (0.0, 600.0, 1000.0, 1500.0)
+    views = long_views(window, 2)
+    (rect, _), _ = line_views([window] * 2, long_slots(2), frame.PAGE)
+    assert rect[2] < long_slots(2)[0][2] - 0.1  # the section alone would leave a third blank
+    metres_per_inch = 600.0 / (rect[2] * frame.PAGE[0])
+    for count, slots in ((1, long_slots(1)), (2, long_slots(2))):
+        for (drawn, (x0, x1, z0, z1)), slot in zip(views[count], slots, strict=True):
+            assert drawn == slot and drawn[2] > 0.83
+            assert (x1 - x0) / (drawn[2] * frame.PAGE[0]) == pytest.approx(metres_per_inch)
+            assert (z1 - z0) / (drawn[3] * frame.PAGE[1]) == pytest.approx(metres_per_inch)
+            assert -x0 == pytest.approx(x1 - 600.0) and x0 < 0.0 and z1 == 1500.0
+
+
+def test_a_station_line_reaching_past_its_ends_carries_its_end_legs_on():
+    """A line carried on past its ends lies on its first and last legs continued, and a point
+    there is measured along them; along the surveyed stations the line is unchanged."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+
+    line = StationLine(
+        pd.DataFrame(
+            {
+                "station_m": [0.0, 100.0, 200.0],
+                "easting": [0.0, 100.0, 100.0],
+                "northing": [0.0, 0.0, 100.0],
+            }
+        )
+    )
+    reaching = line.reaching(-50.0, 260.0)
+    assert np.allclose(np.ravel(reaching.xy([-50.0])), [-50.0, 0.0])
+    assert np.allclose(np.ravel(reaching.xy([260.0])), [100.0, 160.0])
+    assert np.allclose(np.ravel(reaching.xy([150.0])), np.ravel(line.xy([150.0])))
+    station, offset = reaching.project(np.array([-30.0, 90.0]), np.array([5.0, 150.0]))
+    assert station == pytest.approx([-30.0, 250.0]) and offset == pytest.approx([5.0, 10.0])
+    assert line.reaching(0.0, 200.0) is line
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -818,9 +928,9 @@ def test_a_package_carries_each_drawn_hole_s_time_on_the_rigs_beside_its_cost(tm
     execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values)
     table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
     words = (
-        "Small: 3.9 (2.5-6.7) days drilling, 7.7 shifts, moving 0.0 (0.0-0.0) days; Large: 3.2 "
-        "(2.5-4.0) days drilling, 6.5 shifts, moving 1.0 (1.0-1.0) days, deeper than any shift "
-        "measured on it"
+        "Small: 3.9 (2.5-6.7) days drilling, 7.7 shifts, moving within the shift the move began "
+        "in; Large: 3.2 (2.5-4.0) days drilling, 6.5 shifts, moving 1.0 (1.0-1.0) days, deeper "
+        "than any shift measured on it"
     )
     assert set(table.rig_time) == {words}
     assert json.loads(table.rig_time_by_rig[0]) == RIG_TIMES
@@ -1527,7 +1637,10 @@ def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
     import matplotlib.pyplot as plt
 
     from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_sections import place_long_labels
+    from mining_pipeline.products.drill_package_section_marks import (
+        SectionLabel,
+        place_long_labels,
+    )
 
     fig = plt.figure(figsize=frame.PAGE)
     try:
@@ -1538,8 +1651,10 @@ def test_a_long_sections_hole_labels_stay_apart_within_their_panel():
         ax.set_xlim(0.0, 1100.0)
         ax.set_ylim(1819.0 - high, 1819.0)
         texts = [f"AJDH-DB0{k} (0-99 m off)" for k in range(1, 5)]
-        labels = [(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)]
-        labels.append((1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
+        labels = [
+            SectionLabel(100.0 + 5 * k, 1745.0, text, "black", 5.8) for k, text in enumerate(texts)
+        ]
+        labels.append(SectionLabel(1095.0, 1745.0, "AJDH-EX03 (41-49 m off)", "black", 5.8))
         sec = SimpleNamespace(labels=labels, ground=np.full(10, 1750.0))
         place_long_labels(ax, sec)  # ty: ignore[invalid-argument-type]
         assert sec.labels == []
@@ -1568,10 +1683,13 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
     import matplotlib
 
     matplotlib.use("Agg")
+    import geopandas as gpd
     import matplotlib.pyplot as plt
     from shapely.geometry import box
 
-    from mining_pipeline.products.drill_package_plan import ip_line_layer, place_labels
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import draw_polygons, ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
 
     class NorthLine:
         def __init__(self, easting):
@@ -1596,8 +1714,16 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
         ax.set_ylim(4800, 6600)
         ax.set_aspect("equal")
         view = box(0, 4800, 2400, 6600)
-        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False)
+        stations: list = []
+        names = ip_line_layer(ax, SimpleNamespace(ip_lines=lines), view, False, stations)
         assert [name for _, _, name, _ in names] == [line.line_id for line in lines]
+        assert [label.text for label in stations] == ["0", "500"] * len(lines)
+        # The lines and the outlines of ground are written over, as background: kept off as
+        # well, Altan Jim's nine IP lines sent its holes' names out on long leaders.
+        ground = box(100, 4900, 600, 5400)
+        outline = gpd.GeoDataFrame(geometry=[ground])  # ty: ignore[no-matching-overload]
+        draw_polygons(ax, outline, color="k")
+        assert {line.get_gid() for line in ax.lines} == {sheet_labels.WRITTEN_OVER}
         place_labels(ax, names)
         fig.canvas.draw()
         drawn = [t for t in ax.texts if t.get_text().startswith("AJ-2")]
@@ -1609,6 +1735,91 @@ def test_side_by_side_ip_lines_are_named_apart_within_the_map():
             assert inside.y0 <= found.y0 and found.y1 <= inside.y1
             # Apart by a space, not merely not overlapping: names side by side read as one.
             assert not any(found.expanded(1.08, 1.0).overlaps(other) for other in boxes[i + 1 :])
+    finally:
+        plt.close(fig)
+
+
+def test_an_ip_station_number_is_placed_clear_of_a_body_outline_crossing_its_tick():
+    """BT-1's trench plan wrote station 400 on its body's outline, at a fixed distance from the
+    tick (the documents re-audit of 5 December 2026): the numbers are placed with the plan's
+    other names, by their ticks and clear of the lines drawn."""
+
+    import matplotlib.pyplot as plt
+    import shapely
+    from shapely.geometry import box
+
+    from mining_pipeline.products import sheet_labels
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=200.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(900, 1100)
+        ax.set_ylim(4950, 5250)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(900, 4950, 1100, 5250), True, stations
+        )
+        # A body's outline, drawn thick, running along where station 100's number was written.
+        ax.plot([940, 1060, 1060, 940, 940], [5103, 5103, 5160, 5160, 5103], color="k", lw=1.8)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
+        (number,) = [text for text in ax.texts if text.get_text() == "100"]
+        seen = number.get_window_extent(renderer)
+        outline = sheet_labels.drawn_marks(ax)
+        assert not any(
+            shapely.box(seen.x0, seen.y0, seen.x1, seen.y1).intersects(o) for o in outline
+        )
+    finally:
+        plt.close(fig)
+
+
+def test_an_ip_station_number_among_soil_stations_stays_beside_its_tick():
+    """Tsagaan Del's drill plan: kept off the soil stations, the numbers in the sampled grid
+    went out on leaders among the survey's lines, where they read as a neighbour's. A number
+    covers a soil station rather than leave its tick."""
+
+    import matplotlib.pyplot as plt
+    from matplotlib.text import Annotation
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_package_plan import ip_line_layer
+    from mining_pipeline.products.drill_package_section_marks import place_labels
+
+    class NorthLine:
+        def xy(self, stations):
+            stations = np.asarray(stations, dtype=float)
+            return 1000.0 + 0.0 * stations, 5000.0 + stations
+
+    line = SimpleNamespace(line_id="L1", line=NorthLine(), electrode_from=0.0, electrode_to=400.0)
+    fig, ax = plt.subplots(figsize=(6, 6))
+    try:
+        ax.set_xlim(800, 1200)
+        ax.set_ylim(4950, 5450)
+        ax.set_aspect("equal")
+        stations: list = []
+        ip_line_layer(
+            ax, SimpleNamespace(ip_lines=[line]), box(800, 4950, 1200, 5450), True, stations
+        )
+        east, north = np.meshgrid(np.arange(810.0, 1200.0, 12.0), np.arange(4960.0, 5450.0, 12.0))
+        ax.scatter(east.ravel(), north.ravel(), s=9, color="orange", zorder=3)
+        place_labels(ax, stations)
+        fig.canvas.draw()
+        numbers = [
+            text
+            for text in ax.texts
+            if isinstance(text, Annotation) and text.get_text() in {"0", "100", "200", "300", "400"}
+        ]
+        assert len(numbers) == 5
+        assert all(number.arrow_patch is None for number in numbers)
     finally:
         plt.close(fig)
 
@@ -1989,11 +2200,28 @@ def test_the_ip_panels_read_each_pixel_s_cell_on_the_package_ground():
         assert set(np.unique(fields[name])) <= set(cells[name])
 
 
+def test_a_section_along_an_ip_line_draws_that_line_alone():
+    """Given the line it runs along, a section draws that line's model and no other: columns
+    another line would take hold no model, so a crossing line is never drawn inside the hatched
+    ground past the line's ends."""
+
+    from mining_pipeline.products.drill_package_sections import ip_section_cells
+
+    drawing, _ = _two_by_two_line()
+    along = np.array([92.5, 107.5])
+    z = np.array([1003.0, 996.0])[:, None] * np.ones(len(along))
+    e, n = 600000.0 + along, np.full(len(along), 5400000.0)
+    fields, drawn = ip_section_cells(drawing, e, n, z, only=0)
+    assert drawn.tolist() == [0, 0] and np.isfinite(fields["chargeability_mv_v"]).all()
+    fields, drawn = ip_section_cells(drawing, e, n, z, only=1)
+    assert drawn.tolist() == [-1, -1] and np.isnan(fields["chargeability_mv_v"]).all()
+
+
 def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_package_ground():
     """The IP panels are drawn interpolated between the line's cell centres in its station and
-    elevation, on the package's ground: at a centre the drawn value is the cell's, between two
-    centres it is linear (resistivity in log10), and beyond the outermost centres each pixel
-    is drawn level with, or in line with, its cell's centre."""
+    elevation, on the package's ground: at a centre the drawn value is the cell's as recorded,
+    between centres it is bilinear (resistivity in log10), and beyond the outermost centres the
+    edge cells' own tents carry it on."""
 
     from mining_pipeline.products.drill_package_sections import ip_section_cells
 
@@ -2011,10 +2239,10 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     assert charge[2, 1] == pytest.approx(4.5)
     assert rho[1, 2] == pytest.approx(np.sqrt(100.0 * 10.0))
     assert rho[2, 1] == pytest.approx(np.sqrt(100.0 * 1000.0))
-    # The square's middle lies on one diagonal or the other, halfway between its two corners.
-    assert charge[2, 2] in (pytest.approx((2.0 + 11.0) / 2), pytest.approx((30.0 + 7.0) / 2))
-    # Half a cell beyond the first centre each pixel is drawn in line with its cell's centre (at
-    # 995 m halfway between its 2 and 7), and above the top centres level with them (at 100 m
+    # The square's middle is bilinear: the mean of its four corners, on no diagonal of its own.
+    assert charge[2, 2] == pytest.approx((2.0 + 30.0 + 7.0 + 11.0) / 4)
+    # Half a cell beyond the first centre each pixel is drawn under its own cells' tents alone
+    # (at 995 m halfway between its 2 and 7), and above the top centres likewise (at 100 m
     # halfway between 2 and 30): nothing beyond the range of the cells around it.
     assert charge[:, 0] == pytest.approx([2.0, 2.0, 4.5, 7.0])
     assert charge[0] == pytest.approx([2.0, 2.0, 16.0, 30.0])
@@ -2049,6 +2277,7 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     is: chargeability within its line's columns and susceptibility alike, never smoothed. Past
     the line's end electrodes the panel holds no model: it is drawn in no colour and hatched."""
 
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
 
@@ -2058,8 +2287,13 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     monkeypatch.setattr(
         sections, "draw_field", lambda ax, sec, values, norm, **kw: drawn.append(values)
     )
-    for name in ("draw_regions", "draw_historical", "draw_trenches"):
-        monkeypatch.setattr(sections, name, lambda *args, **kwargs: None)
+    # They draw nothing, as on a section no volume, hole or trench reaches.
+    for name, none in (
+        ("draw_regions", False),
+        ("draw_historical", set()),
+        ("draw_trenches", False),
+    ):
+        monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
     drawing, _ = _two_by_two_line()
     (line,) = drawing.scene.ip_lines
     line.display.update(charge_norm=Normalize(0.0, 30.0), rho_norm=LogNorm(1.0, 1000.0))
@@ -2094,7 +2328,11 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         labels=[],
     )
     # A figure of its own, drawn by no window backend.
-    axes = Figure().add_subplot()
+    # Drawn on Agg, as the packages draw: a threshold's words are set where they clear what
+    # the panel has drawn, measured by the canvas's renderer.
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axes = figure.add_subplot()
     chi_past = sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
     charge_past = sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
@@ -2109,7 +2347,11 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     assert np.array_equal(inside, np.isnan(charge))
     # Neither model ends above the panel's foot, so neither draws a base; only the chargeability
     # hatches, which its page's key then names.
-    assert chi_past == (False, False) and charge_past == (False, True)
+    assert (chi_past.based, chi_past.hatched) == (False, False)
+    assert (charge_past.based, charge_past.hatched) == (False, True)
+    # The line's threshold (10 mV/V) lies among its values, so only the chargeability panel
+    # contours it.
+    assert charge_past.contour and not chi_past.contour
     # The chargeable contour shows only below the ground line, at 12 m.
     from matplotlib.transforms import TransformedPath
 
@@ -2129,6 +2371,65 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     for elevation, inside_ground in ((11.9, True), (12.1, False)):
         x, y = axes.transData.transform((14.0, elevation))
         assert hatch_outline.contains_point((float(x), float(y))) == inside_ground
+
+
+def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
+    """A drill section's chargeability bar names its line's chargeable threshold as the panel
+    shows it: a dashed contour and mark where the line's values cross it inside the bar's range,
+    and where it lies above every value drawn, that it does, with no contour or mark; on a
+    section of two lines, the note beside the key says which line's threshold no value reaches,
+    each threshold once in plain words."""
+
+    from matplotlib.colors import Normalize
+
+    from mining_pipeline.products.drill_package_sections import (
+        chargeable_marks,
+        threshold_note,
+    )
+    from mining_pipeline.products.ip_section_display import threshold_bar_words
+
+    values = np.tile(np.linspace(2.0, 30.0, 16), (12, 1))
+
+    def section(*thresholds):
+        sources = [
+            SimpleNamespace(
+                line_id=f"L{index + 1}", chargeable=threshold,
+                display={"charge_norm": Normalize(0.0, 30.0)},
+            )
+            for index, threshold in enumerate(thresholds)
+        ]  # fmt: skip
+        pick = np.arange(16) * len(thresholds) // 16
+        return SimpleNamespace(
+            fine={"chargeability_mv_v_display": values}, fine_pick=pick, ip_sources=sources
+        )
+
+    def words(sec):
+        marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
+        if len(marks) == 1:
+            return marks, threshold_bar_words(sec.ip_sources[0].chargeable, marks[0])
+        return marks, threshold_note(sec, marks)
+
+    marks, said = words(section(10.0))
+    assert marks[0].contour and marks[0].mark
+    assert said == "dashed: chargeable threshold, 10.0"
+    marks, said = words(section(40.0))
+    assert not marks[0].contour and not marks[0].mark and marks[0].above
+    assert said == "chargeable threshold 40.0, above every value drawn"
+    # Each threshold is named once, with the lines it is drawn or not drawn on.
+    marks, said = words(section(8.0, 40.0))
+    assert marks[0].contour and not marks[1].contour
+    assert said == (
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (8.0); above "
+        "every value drawn on L2 (40.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
+    )
+    # L1 draws 2 to 15 mV/V and L2 17 to 30, so one threshold of 10 crosses L1's values alone.
+    marks, said = words(section(10.0, 10.0))
+    assert said == (
+        "Chargeable thresholds, each line's own in mV/V: dashed contour on L1 (10.0); below "
+        "every value drawn on L2 (10.0); each one inside the colour bar's range is marked on it "
+        "with a dash."
+    )
 
 
 def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_path):
@@ -2155,11 +2456,11 @@ def test_the_package_reads_susceptibility_from_the_finest_containing_cell(tmp_pa
 
 
 def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_between(tmp_path):
-    """A section through a 3-D magnetic model draws the susceptibility interpolated between the
-    centres of the cells it cuts: at a cut cell's centre the cell's own value, between two
-    centres linear, past the outermost centres each pixel its containing cell's value. The
-    cells under each pixel, which the stretch and DOI read, and the drill calculation's own
-    reading of the model are unchanged."""
+    """A section through a 3-D magnetic model draws the susceptibility interpolated in three
+    dimensions between the centres of the model's cells: at a cell's centre the cell's own
+    value, between centres trilinear, past the outermost centres carried on by the edge cells'
+    tents. The cells under each pixel, which the stretch and DOI read, and the drill
+    calculation's own reading of the model are unchanged."""
 
     import pyvista as pv
 
@@ -2207,9 +2508,9 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     for x in (13.75, 36.25, 61.25):
         for z in (913.75, 936.25, 961.25):
             assert at(shown, x, z) == pytest.approx(chi(x, z))
-    # Past the first and last centres along (12.5 and 87.5 m) each pixel is drawn in line with
-    # its cell's centre, and above the top centres (962.5 m) level with it: the plane carried on
-    # to the model's edge, not a block of the cell's value.
+    # Past the first and last centres along (12.5 and 87.5 m), and above the top centres (962.5
+    # m), only the edge cells' tents stand, so each pixel is drawn as the field is at the edge
+    # centres beside it: carried on to the model's edge, not a block of the cell's value.
     assert at(shown, 1.25, 936.25) == pytest.approx(chi(12.5, 936.25))
     assert at(shown, 98.75, 913.75) == pytest.approx(chi(87.5, 913.75))
     assert at(shown, 36.25, 973.75) == pytest.approx(chi(36.25, 962.5))
@@ -2351,7 +2652,11 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     from mining_pipeline.products import drill_package_long as sections
 
     monkeypatch.setattr(
-        sections, "Section", lambda D, name, plane, xs, zs, limits: SimpleNamespace(name=name)
+        sections,
+        "Section",
+        lambda D, name, plane, xs, zs, limits, ip_only=None: SimpleNamespace(
+            name=name, ip_only=ip_only
+        ),
     )
 
     def line(easting: float) -> StraightPlane:
@@ -2382,6 +2687,9 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
     scene.designs = []
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]
     assert [item.name for item in drawn] == ["L-near", "L-far"]
+    # Each line's long section draws that line's model alone, never a crossing line's inside
+    # its hatched ground past its ends.
+    assert [item.sec.ip_only for item in drawn] == [0, 1]  # ty: ignore[unresolved-attribute]
 
 
 def test_a_design_table_counts_more_than_three_alternatives_rather_than_naming_them():
@@ -2533,7 +2841,7 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     ]
     assert not any("collar E" in line for line in lines)
     first = scene.designs[0]
-    assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET; design EX01-0004)"
+    assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET)"
     assert first["purpose"].startswith("No target volume and no near miss gave a hole, so it is")
     assert first["intervals"][0]["kind"] == "aimed ground"
     assert first["intervals"][0]["statement"] == "the ground it is aimed at, EX01"
@@ -2546,7 +2854,15 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     (interval,) = [line for line in page if line.startswith("PREDICTED TARGET INTERVAL")]
     assert interval.startswith(
         "PREDICTED TARGET INTERVAL: none - no plausible model makes a target along the hole "
-        "(chance of meeting target 0.00); information gain"
+        "(chance of meeting target 0.00); "
+    )
+    # What logging it would tell is said in plain words, its number beside them.
+    import re
+
+    assert re.search(
+        r"0\.00\); (not )?expected to narrow the competing interpretations( by [^(]+)? "
+        r"\(information gain [0-9.]+ nats\)",
+        text,
     )
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
     assert "from 60 to 150 m along the hole" not in text and "60.0- 150.0 m" in text
@@ -2617,7 +2933,7 @@ def test_a_near_miss_hole_is_labelled_with_its_tier_and_a_target_hole_with_none(
     scene = load_scene(spec, run, settings, tmp_path / "cache_near")
     near = scene.designs[0]
     assert near["tier"] == "near miss"
-    assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET; design D-0001)"
+    assert near["label"] == "AR-NM01 (near-miss hole 1, NOT A TARGET)"
     assert near["purpose"].startswith("Tests near miss NM01, ground whose persistence came near")
     # A hole some plausible models make a target along keeps its interval table.
     text = "\n".join(design_lines(scene, near))
@@ -2659,7 +2975,7 @@ def test_near_miss_holes_beside_target_holes_are_named_after_them_as_no_target(t
     held = " ".join(lines[programme + 1 : lines.index("", programme)])
     first = scene.designs[0]
     assert held.startswith(
-        "AR-01 (programme hole 1, design D-0001): aimed at target volume "
+        "AR-01 (programme hole 1): aimed at target volume "
         f"{first['volume']['name']} ({first['region_id']}), p50 entry {first['entry'][1]:.0f} m"
     )
     assert f"chance of meeting target {chance(first['row']):.2f}. AR-02 (" in held
@@ -2744,9 +3060,7 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
-    assert body["label"] == (
-        "AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET; design DB01-0001)"
-    )
+    assert body["label"] == ("AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET)")
     assert body["purpose"].startswith(
         "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
         "model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 against barren ground, strong "

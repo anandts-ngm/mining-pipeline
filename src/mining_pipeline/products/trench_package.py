@@ -19,8 +19,9 @@ its summary, a page saying why no trench was designed
 from __future__ import annotations
 
 import json
+import math
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,9 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling import trench_strip
+from mining_pipeline.core.drilling.information import INFORMATION_MEANING, information_words
 from mining_pipeline.core.drilling.package_scene import PackageScene
+from mining_pipeline.core.drilling.package_tiers import expected_target
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
@@ -48,7 +51,14 @@ from mining_pipeline.products.drill_package_sections import PackageDrawing, prep
 from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
 from mining_pipeline.products.trench_strip_log import strip_log_figure
 
-__all__ = ["FieldReading", "methods", "read_field", "summary_lines", "write_trench_package"]
+__all__ = [
+    "FieldReading",
+    "methods",
+    "read_field",
+    "settings_words",
+    "summary_lines",
+    "write_trench_package",
+]
 
 
 def _wrap(text: str, indent: str = "  ") -> list[str]:
@@ -507,7 +517,8 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     elif round(nats, 4) > 0:
         parts.append(
             "of the trenches across it, its channel samples would tell the most about the "
-            f"competing interpretations ({nats:.3f} nats), then cross the most target"
+            "competing interpretations, then it crosses the most target; they are "
+            + information_words(nats, what="them")
         )
     else:
         parts.append(
@@ -584,8 +595,7 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
         out += _wrap(
             "; ".join(
                 f"{t['name']} across {t['region_id']} ({float(t['row']['length_m']):.0f} m at "
-                f"azimuth {t['azimuth_grid']:.0f}, expected "
-                f"{float(t['row']['expected_target_m']):.1f} m of target)"
+                f"azimuth {t['azimuth_grid']:.0f}, {expected_target(t['row']['expected_target_m'])})"
                 for t in options
             )
             + "."
@@ -634,7 +644,7 @@ def summary_lines(
         for hole in holes
     ]
 
-    out = run_lines(S, "drill calculation specification")
+    out = run_lines(S)
     if why is not None:
         out += ["", "WHY NO TRENCH WAS DESIGNED", *_wrap(why["statement"])]
         out += unproposed_lines(S)
@@ -665,6 +675,53 @@ def summary_lines(
 
 
 # ---- the methods ---------------------------------------------------------------------------------
+#: The unit a setting's name ends in, said with its value: ``reach_m`` 3 is "reach 3 m" and
+#: ``per_m_usd`` 5 "per m USD 5".
+SETTING_UNITS = {"m": "{} m", "deg": "{} degrees", "nats": "{} nats", "m2": "{} m2", "m3": "{} m3",
+                 "usd": "USD {}"}  # fmt: skip
+
+
+def settings_words(settings: Mapping[str, Any]) -> str:
+    """A run's recorded settings in words, for a Methods sheet: each setting's name and value,
+    the value followed by the unit the name ends in, a list joined in words and a group of
+    settings in brackets after its name. A setting the run left without a value (None, empty, or
+    a group none of whose settings has one) is left out rather than printed as Python holds it."""
+
+    return ", ".join(_setting_words(settings, "; "))
+
+
+def _setting_words(settings: Mapping[str, Any], inner: str) -> list[str]:
+    out = []
+    for key, value in settings.items():
+        name, _, unit = str(key).rpartition("_")
+        if unit not in SETTING_UNITS or not name:
+            name, unit = str(key), ""
+        if isinstance(value, Mapping):
+            group = inner.join(_setting_words(value, inner))
+            if group:
+                out.append(f"{name.replace('_', ' ')} ({group})")
+            continue
+        words = _value_words(value)
+        if words and unit and isinstance(value, int | float) and not isinstance(value, bool):
+            words = SETTING_UNITS[unit].format(words)
+        if words:
+            out.append(f"{name.replace('_', ' ')} {words}")
+    return out
+
+
+def _value_words(value: Any) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, int | float):
+        return f"{value:g}" if math.isfinite(value) else ""
+    if isinstance(value, list | tuple):
+        items = [words for item in value if (words := _value_words(item))]
+        return (
+            " and ".join(items) if len(items) < 3 else ", ".join(items[:-1]) + f" and {items[-1]}"
+        )
+    return "" if value is None else str(value).strip()
+
+
 def methods(
     D: PackageDrawing, why: dict[str, Any] | None, field: FieldReading | None = None
 ) -> list[str]:
@@ -680,13 +737,8 @@ def methods(
     ]
     if record.get("method"):
         statements.append(f"Trench design, as the run states it: {record['method']}")
-    if record.get("settings"):
-        settings = ", ".join(
-            f"{key.replace('_', ' ')} {value:g}"
-            if isinstance(value, int | float) and not isinstance(value, bool)
-            else f"{key.replace('_', ' ')} {value}"
-            for key, value in record["settings"].items()
-        )
+    settings = settings_words(record.get("settings") or {})
+    if settings:
         statements.append(f"Trench search settings, as the run recorded them: {settings}.")
     settings = record.get("settings") or {}
     if "stepped_slope_deg" in settings:
@@ -733,10 +785,10 @@ def methods(
     statements += [
         "Programme: the best trench of each ground that reaches the surface (target volumes, "
         "near misses and undecided volumes, glowing deposit-hypothesis bodies and shared surface "
-        "anomalies), ranked by the information its channel samples would give about the "
-        "competing interpretations (the expected information gain in nats, as the trench table "
-        "gives it), then by its expected target metres; a ground whose best trench is one "
-        "already chosen shares it. Only target volumes are targets: a near-miss, deposit-body or "
+        "anomalies), ranked by how far its channel samples are expected to narrow the competing "
+        "interpretations (the expected information gain in nats, as the trench table gives it: "
+        f"{INFORMATION_MEANING}), then by its expected target metres; a ground whose best "
+        "trench is one already chosen shares it. Only target volumes are targets: a near-miss, deposit-body or "
         "shared-anomaly trench tests ground that is not a decided target volume. A trench's "
         "summary says how much it would settle by its rank in that order; a deposit-body "
         "trench's worth is the value of the information its channel samples give about its "
@@ -880,8 +932,8 @@ def field_methods(S: PackageScene, field: FieldReading | None) -> list[str]:
         "rest, up to three, barren ground left out, each with the minerals that carry its "
         "pathfinder elements (the drill package's own: galena for Pb, sphalerite for Zn, "
         "chalcopyrite for Cu and so on) and the alteration groups, elements and setting the "
-        "deposit catalogue (config/methodology/deposit_models.json and the mineral-systems "
-        "library it names) gives it; for another trench, the minerals carrying the elements "
+        "deposit-model catalogue of the shared methodology (with the mineral-systems library it "
+        "names) gives it; for another trench, the minerals carrying the elements "
         "the calculation reads.",
         "Bound with the package's run: the drill calculation's run and every file its "
         "specification names that the trench pages read (the terrain, the IP sections and joint "

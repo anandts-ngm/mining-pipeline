@@ -233,14 +233,16 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const shellBox=()=>document.querySelector(`input[data-i="${hidden}"]`);
   const sectionBox=()=>[...document.querySelectorAll('input[data-tx]')].find(box=>box.dataset.tx===textured[1].toggle);
   // The page opens with its shown layers drawn from itself and nothing asked for the others.
-  expect(meshes[0].count>0&&meshes[0].geometry==='ready'&&textured[0].count>0,'a shown layer is not drawn from the page');
+  // Under three.js the engine reads the layers and the page holds no buffers of its own.
+  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+  expect(meshes[0].geometry==='ready'&&(own?meshes[0].count>0&&textured[0].count>0:three.state('body:0')==='ready'&&three.state('textured:0')==='ready'),'a shown layer is not drawn from the page');
   expect(meshes[hidden].count===0&&meshes[hidden].geometry==='idle','the hidden shell has geometry at opening');
   expect(textured[1].count===0&&textured[1].geometry==='idle','the hidden section has geometry at opening');
   expect(requests(shellURL)===0&&requests(sectionURL)===0,'a hidden layer was asked for at opening');
   expect(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
   expect(status()==='','the status speaks at opening');
   __SCENARIO__
-  expect(gl.getError()===gl.NO_ERROR,'a WebGL error');
+  expect(context.getError()===context.NO_ERROR,'a WebGL error');
   expect(layerProbe.errors.length===0,'script errors: '+layerProbe.errors.join('; '));
   result.passed=true;
  }catch(error){result.error=String(error);}
@@ -255,16 +257,18 @@ _LOADS = r"""
   expect(meshes[hidden].geometry==='loading','ticking the shell did not ask for it');
   result.loading=status();SceneI18n.set('mn');result.loading_mn=status();SceneI18n.set('en');
   layerProbe.release(shellURL);await wait(()=>meshes[hidden].geometry==='ready','the hidden shell');
-  expect(meshes[hidden].count>0&&meshes[hidden].bounds&&meshes[hidden].judged,'the loaded shell has no buffers');
-  // Hide pieces is on at opening, so a shell loaded later is drawn through it at once.
-  expect(hideSmallPieces&&meshes[hidden].large&&meshes[hidden].ib===meshes[hidden].large.ib,'the loaded shell is not drawn as Hide pieces says');
+  if(own){
+   expect(meshes[hidden].count>0&&meshes[hidden].bounds&&meshes[hidden].judged,'the loaded shell has no buffers');
+   // Hide pieces is on at opening, so a shell loaded later is drawn through it at once.
+   expect(hideSmallPieces&&meshes[hidden].large&&meshes[hidden].ib===meshes[hidden].large.ib,'the loaded shell is not drawn as Hide pieces says');
+  }else expect(three.state('body:1')==='ready'&&meshes[hidden].bounds,'three.js has not drawn the loaded shell');
   expect(status()==='','the status stays after loading');
   draw();const at=project(60,0,0);result.picked=inspector.pick(at.x,at.y)?.key;
   // Loaded once, it stays: hiding and showing it again asks for nothing.
   tick(shellBox(),false);tick(shellBox(),true);
   // A hidden section takes its geometry and its image when its group is ticked.
-  tick(sectionBox(),true);await wait(()=>textured[1].geometry==='ready'&&textured[1].tex,'the hidden section');
-  expect(textured[1].count>0,'the loaded section has no buffers');
+  tick(sectionBox(),true);await wait(()=>textured[1].geometry==='ready'&&(own?textured[1].tex:three.pending()===0),'the hidden section');
+  expect(own?textured[1].count>0:three.state('textured:1')==='ready','the loaded section has no buffers');
   result.requests=[requests(shellURL),requests(sectionURL)];
 """
 
@@ -305,8 +309,11 @@ def _served(folder: Path) -> Iterator[str]:
         process.wait(timeout=10)
 
 
-def _open(tmp_path, scenario: str, *, tamper: bool = False, served: bool = False):
+def _open(
+    tmp_path, scenario: str, *, tamper: bool = False, served: bool = False, engine: str = "webgl"
+):
     browser = require_browser("loading a hidden layer's geometry when it is first shown")
+    query = "?engine=three" if engine == "three" else ""
     path = tmp_path / "view.html"
     write_scene_document(path, _layers(), asset_threshold_bytes=0)
     if tamper:
@@ -318,7 +325,14 @@ def _open(tmp_path, scenario: str, *, tamper: bool = False, served: bool = False
     page = before_first_draw(page, _CHECKS.replace("__SCENARIO__", scenario))
     if not served:
         return browser_result(
-            browser, tmp_path, page, "layer-result", path=path, window="900,700", budget_ms=15000
+            browser,
+            tmp_path,
+            page,
+            "layer-result",
+            path=path,
+            window="900,700",
+            budget_ms=15000,
+            url=path.as_uri() + query,
         )
     with _served(tmp_path) as address:
         return browser_result(
@@ -329,7 +343,7 @@ def _open(tmp_path, scenario: str, *, tamper: bool = False, served: bool = False
             path=path,
             window="900,700",
             budget_ms=15000,
-            url=f"{address}/{path.name}",
+            url=f"{address}/{path.name}{query}",
         )
 
 
@@ -342,16 +356,22 @@ LOADED = {
 }
 
 
-def test_a_hidden_layer_is_loaded_the_first_time_it_is_shown_from_disk(tmp_path):
-    assert _open(tmp_path, _LOADS) == {"protocol": "file:", **LOADED}
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_a_hidden_layer_is_loaded_the_first_time_it_is_shown_from_disk(tmp_path, engine):
+    assert _open(tmp_path, _LOADS, engine=engine) == {"protocol": "file:", **LOADED}
 
 
-def test_a_hidden_layer_is_loaded_the_first_time_it_is_shown_from_a_web_server(tmp_path):
-    assert _open(tmp_path, _LOADS, served=True) == {"protocol": "http:", **LOADED}
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_a_hidden_layer_is_loaded_the_first_time_it_is_shown_from_a_web_server(tmp_path, engine):
+    assert _open(tmp_path, _LOADS, served=True, engine=engine) == {"protocol": "http:", **LOADED}
 
 
-def test_a_hidden_layers_file_that_does_not_match_is_refused_and_tried_again(tmp_path):
-    assert _open(tmp_path, _REFUSED, tamper=True) == {
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_a_hidden_layers_file_that_does_not_match_is_refused_and_tried_again(tmp_path, engine):
+    """Under three.js as under the page's own WebGL, the status line at the tree's foot says
+    while a layer switched on is loading and when it could not be loaded or verified."""
+
+    assert _open(tmp_path, _REFUSED, tamper=True, engine=engine) == {
         "protocol": "file:",
         "passed": True,
         "refused": "A layer switched on could not be loaded or verified. Switch it off and on to "

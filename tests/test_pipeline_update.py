@@ -1,6 +1,7 @@
 """A licence's run graph is captured from a chain that ran, and an update reruns what a change
 reaches: the affected steps, their binding to sealed runs, the refusals, a raw input's readers,
-the rebinding of runs an invocation names, and the deliverables' repointing after the run.
+the rebinding of runs an invocation names, a native specification read as the kept step sharing
+it read it, and the deliverables' repointing after the run.
 
 Each run is a real run of the literal operation (``tests/helpers/runs``), run in this process by
 the chain runner, so every manifest and input snapshot the update reads is a real one.
@@ -331,6 +332,120 @@ def test_a_step_whose_run_came_from_a_copied_invocation_owns_that_copys_series(l
     reader = next(step for step in plan.chain.steps if step.name == "reader")
     assert reader.rebind == {copied.path.as_posix(): StepRun(step="model")}
     assert "reader" in licence.plan(["survey"], graph=graph).affected
+
+
+def _a_package_sharing_its_drill_calculations_specification(
+    licence: Licence,
+) -> tuple[RunGraph, RunFolder, RunFolder]:
+    """The graph with steps ms, drill and drill-package, as a drill calculation and its package:
+    drill and drill-package name one native specification, which names an earlier run of ms,
+    and both read it rebound to ms's run; with that earlier run and ms's run."""
+
+    _manifest, root = run_under(
+        licence.monkeypatch, licence.config, licence.work / "roots" / "ms", licence.literal, "ms-r1"
+    )
+    earlier = RunFolder(root, "ms-r1")
+    targeting = {"sources": {"path": (earlier.path / "phases" / "02").as_posix()}}
+    (licence.specs / "targeting.json").write_text(json.dumps(targeting), encoding="utf-8")
+    for name in ("drill", "drill-package"):
+        document = {"source_spec": "targeting.json", "inputs": {}}
+        (licence.specs / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
+    shared = {earlier.path.as_posix(): {"step": "ms"}}
+    steps = [
+        licence.step("ms"),
+        licence.step("drill", rebind=shared),
+        licence.step("drill-package", inputs={"terrain_run": {"step": "drill"}}, rebind=shared),
+    ]
+    path = licence.specs / "t_drill_chain.json"
+    document = {"name": "t-drill", "code": {"repository": str(REPO_ROOT)}, "steps": steps}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    summary = run_chain(load_chain(path), launcher=InProcess(licence.monkeypatch))
+    assert summary["succeeded"] == 3, summary
+    graph = capture([licence.chain_path, path], licence="test_licence")
+    return graph, earlier, licence.run(graph, "ms")
+
+
+def _chain_step(plan, name: str):
+    return next(step for step in plan.chain.steps if step.name == name)
+
+
+def test_a_rerun_reads_the_specification_it_shares_with_a_reused_step_as_that_steps_run(licence):
+    graph, earlier, read = _a_package_sharing_its_drill_calculations_specification(licence)
+
+    plan = licence.plan(["ms", "drill-package"], reuse=["drill"], graph=graph)
+
+    assert plan.affected == {"ms": "named as changed", "drill-package": "named as changed"}
+    package = _chain_step(plan, "drill-package")
+    # The drill run was made with the specification naming ms's run, so the package's copy of it
+    # must name that run too, not the rerun of ms.
+    assert package.rebind == {earlier.path.as_posix(): read.path.as_posix()}
+    assert package.inputs == {"terrain_run": licence.run(graph, "drill").path.as_posix()}
+    kept = {earlier.path.as_posix(): {"step": "ms", "path": None}}
+    assert plan.record["rebind"]["drill-package"] == kept
+
+
+def test_a_rerun_reads_the_rerun_of_a_series_when_the_step_sharing_its_specification_reruns(
+    licence,
+):
+    graph, earlier, _read = _a_package_sharing_its_drill_calculations_specification(licence)
+
+    plan = licence.plan(["ms", "drill-package"], graph=graph)
+
+    assert list(plan.affected) == ["ms", "drill", "drill-package"]
+    for name in ("drill", "drill-package"):
+        assert _chain_step(plan, name).rebind == {earlier.path.as_posix(): StepRun(step="ms")}
+
+
+def test_a_run_the_invocation_names_is_read_in_the_rerun_beside_a_shared_specification(licence):
+    graph, earlier, read = _a_package_sharing_its_drill_calculations_specification(licence)
+    package_invocation = {
+        "source_spec": "targeting.json",
+        "inputs": {"geology_run": (read.path / "phases" / "02").as_posix()},
+    }
+    (licence.specs / "drill-package.json").write_text(
+        json.dumps(package_invocation), encoding="utf-8"
+    )
+
+    plan = licence.plan(["ms", "drill-package"], reuse=["drill"], graph=graph)
+
+    assert _chain_step(plan, "drill-package").rebind == {
+        earlier.path.as_posix(): read.path.as_posix(),
+        read.path.as_posix(): StepRun(step="ms"),
+    }
+    # One rebind serves the invocation and the specification, so a run both name cannot be read
+    # in the rerun of ms by the one and in the drill run's run of ms by the other.
+    package_invocation["inputs"] = {"geology_run": (earlier.path / "phases" / "02").as_posix()}
+    (licence.specs / "drill-package.json").write_text(
+        json.dumps(package_invocation), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="step drill-package names ms-r1 in its invocation and "
+                       "in the native specification it shares with step drill, whose run read "
+                       f"{read.run_id} in its place; one rebind serves both files"):  # fmt: skip
+        licence.plan(["ms", "drill-package"], reuse=["drill"], graph=graph)
+
+
+def test_a_rerun_reads_the_specification_it_shares_with_a_replaced_step_as_the_new_run(licence):
+    graph, earlier, _read = _a_package_sharing_its_drill_calculations_specification(licence)
+    drill = licence.run(graph, "drill")
+    # Made from the specification as it stands, this run of drill read ms's earlier run.
+    run_under(
+        licence.monkeypatch,
+        licence.config,
+        licence.work / "roots" / "drill",
+        licence.specs / "drill.json",
+        "drill-ws-r1",
+    )
+    newer = RunFolder(drill.runs_root, "drill-ws-r1")
+
+    plan = licence.plan([str(newer.path), "ms"], reuse=["drill"], graph=graph)
+
+    assert plan.affected == {
+        "drill-package": f"read {drill.run_id}, which drill-ws-r1 replaces",
+        "ms": "named as changed",
+    }
+    package = _chain_step(plan, "drill-package")
+    assert package.inputs == {"terrain_run": newer.path.as_posix()}
+    assert package.rebind == {earlier.path.as_posix(): earlier.path.as_posix()}
 
 
 def test_a_raw_input_reaches_the_steps_whose_runs_read_a_file_under_it(licence):

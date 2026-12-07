@@ -26,10 +26,13 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
 
+from mining_pipeline.core.drilling.information import information_words, narrowed
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
-from mining_pipeline.products import color_ramps
+from mining_pipeline.core.drilling.package_tiers import expected_target
+from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
+from mining_pipeline.products.hole_value import information_usd
 
 __all__ = [
     "GROUND_WORDS",
@@ -106,9 +109,15 @@ def near_miss_classes(S: PackageScene) -> list[tuple[float, float]]:
     return list(zip(edges, [*edges[1:], 1.0], strict=True))
 
 
+#: The room below the near-miss key's bar for its tick marks and numbers, and a gap, in points.
+NEAR_MISS_TICKS_PT = 11.0
+
+
 def near_miss_key(ax, D: PackageDrawing) -> None:
-    """The near-miss classes' key, a short colour bar in the corner of the plan's overview, the
-    persistence bar marked on it."""
+    """The near-miss classes' key, a short colour bar in the lower right corner of the plan's
+    overview, the persistence bar marked on it, above the scale bar's white ground there
+    (``drill_package_plan.map_furniture``): drawn at a fixed height, the key lay under that
+    ground, which hid its right end and its title (Nogoon Tolgoi's plan)."""
 
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import BoundaryNorm, ListedColormap
@@ -120,7 +129,16 @@ def near_miss_key(ax, D: PackageDrawing) -> None:
     edges = [classes[0][0], *(high for _, high in classes)]
     cmap = _persistence_colours()
     colours = ListedColormap([cmap((low + high) / 2) for low, high in classes])
-    key = ax.inset_axes((0.56, 0.035, 0.4, 0.03))
+    bottom = 0.035
+    ax.apply_aspect()
+    to_axes = ax.transAxes.inverted()
+    ticks = NEAR_MISS_TICKS_PT * ax.figure.dpi / 72.0 / ax.get_window_extent().height
+    for patch in ax.patches:
+        if patch.get_gid() == sheet_labels.FURNITURE:
+            (west, _), (east, top) = to_axes.transform(patch.get_window_extent().get_points())
+            if east > 0.56 and west < 0.96:
+                bottom = max(bottom, float(top) + ticks)
+    key = ax.inset_axes((0.56, bottom, 0.4, 0.03))
     bar = ax.figure.colorbar(
         ScalarMappable(BoundaryNorm(edges, len(classes)), colours), cax=key,
         orientation="horizontal", ticks=edges, alpha=NEAR_MISS_ALPHA,
@@ -245,8 +263,8 @@ def body_words(S: PackageScene, t: dict) -> str:
     found = valued.iloc[0]
     cost = _number(found, "trench_cost_usd")
     return text + (
-        f"; its channel samples' information about the body is worth USD "
-        f"{_number(found, 'value_of_information_usd'):,.0f}"
+        "; its channel samples' information about the body is worth "
+        + information_usd(found.get("value_of_information_usd"))
         + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
         + f": {found['trench_class']}"
     )
@@ -290,8 +308,8 @@ def trench_handles(D: PackageDrawing) -> list[Any]:
                     label=f"{t['name']} (programme trench"
                     + ("" if t["kind"] == "target" else f"; {KIND_WORDS.get(t['kind'], t['kind'])}")
                     + "): "
-                    f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, expected "
-                    f"{float(row['expected_target_m']):.0f} m of target",
+                    f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, "
+                    f"{expected_target(row['expected_target_m'], '.0f')}",
                 )
             )  # fmt: skip
     if any(t["programme"] and t["pits"] for t in S.trench_designs):
@@ -343,6 +361,16 @@ def cost_words(row: dict) -> str:
     return "no cost declared"
 
 
+def _narrowing(nats) -> str:
+    """A trench table's cell for how far a trench's samples narrow the competing
+    interpretations, with its expected information gain."""
+
+    value = _number({"nats": nats}, "nats")
+    if not math.isfinite(value):
+        return "-"
+    return f"{narrowed(value) if round(value, 3) > 0 else 'nothing'} ({value:.3f} nats)"
+
+
 def dig_words(t: dict) -> str:
     """How a trench is dug, what it digs and samples, what it costs and what it would settle."""
 
@@ -355,9 +383,9 @@ def dig_words(t: dict) -> str:
         f"pits); {int(_number(row, 'samples'))} channel samples "
         f"({int(_number(row, 'trench_samples'))} along the trench, "
         f"{int(_number(row, 'pit_samples'))} from pits); {cost_words(row)}; its samples are "
-        f"expected to tell {_fmt(row.get('information_gain_nats'), '.3f')} nats "
-        f"(standard error {_fmt(row.get('information_gain_se_nats'), '.3f')}) about the "
-        "competing interpretations"
+        + information_words(
+            row.get("information_gain_nats"), error=row.get("information_gain_se_nats")
+        )
     )
 
 
@@ -375,8 +403,8 @@ def trench_words(t: dict) -> str:
         f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "
         f"{t['azimuth_magnetic']:.1f} magnetic), {row['orientation']}; from E "
         f"{float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} to E "
-        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; expected "
-        f"{float(row['expected_target_m']):.1f} m of target (P10/P50/P90 "
+        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; "
+        f"{expected_target(row['expected_target_m'])} (P10/P50/P90 "
         f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
         f"{_fmt(row['target_m_p90'], '.0f')} m), {float(row['expected_target_m_per_m']):.2f} m "
         f"per metre dug; crosses target in {float(row['crossing_fraction']):.0%} of the plausible "
@@ -440,7 +468,8 @@ def trench_line(S: PackageScene, t: dict) -> str:
             found = valued.iloc[0]
             cost = _number(found, "trench_cost_usd")
             words.append(
-                f"value of information USD {_number(found, 'value_of_information_usd'):,.0f}"
+                "value of information "
+                + information_usd(found.get("value_of_information_usd"))
                 + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
                 + f": {found['trench_class']}"
             )
@@ -539,23 +568,25 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "volume": f"{_fmt(row.get('volume_m3'), ',.0f')}; {_fmt(row.get('samples'), '.0f')}",
                 "cost": f"{cost:,.0f}" if math.isfinite(cost) else "not costed",
                 "information": (f"{t['rank']} of {programme}; " if t["programme"] else "")
-                + _fmt(row.get("information_gain_nats"), ".3f"),
+                + _narrowing(row.get("information_gain_nats")),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
                 f"{_fmt(row['target_m_p90'], '.0f')}",
                 "crossing": f"{float(row['crossing_fraction']):.2f}",
             }
         )  # fmt: skip
+    # The settling column is wide enough for "interpretations" whole and for its cell's share
+    # and nats on two lines ("1 of 9; about 95%", "(2.991 nats)").
     columns = [
         ("Trench", 0.07, "trench"),
         ("Ground tested; grounds crossed", 0.11, "region"),
-        ("Azimuth; orientation; strike", 0.15, "azimuth"),
-        (f"Ends (EPSG:{S.epsg})", 0.14, "ends"),
+        ("Azimuth; orientation; strike", 0.13, "azimuth"),
+        (f"Ends (EPSG:{S.epsg})", 0.13, "ends"),
         ("Length (m)", 0.06, "length"),
         ("How dug", 0.13, "dug"),
         ("Volume (m3); samples", 0.07, "volume"),
         ("Cost (USD)", 0.06, "cost"),
-        ("Settles: rank; information", 0.06, "information"),
+        ("Settles: rank; narrows the interpretations by", 0.09, "information"),
         ("Expected target m; P10/P50/P90", 0.09, "target"),
         ("Share crossing target", 0.06, "crossing"),
     ]

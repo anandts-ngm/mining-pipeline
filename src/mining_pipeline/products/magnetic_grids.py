@@ -11,14 +11,15 @@ owner's decision of 2 December 2026): a magnetic grid is an interpolated continu
 its cells drawn whole show the grid, not the field. Its colours are interpolated bilinearly
 between the cell centres and its contours (:func:`grid_contours`) are drawn at the interval the
 processing standard's rule gives its colour stretch, every fifth an index contour drawn heavier
-and labelled; the GeoTIFF keeps the cells, the values.
+and labelled; a vertical derivative and the tilt are contoured at zero alone and the edge
+detectors not at all (:func:`contouring`). The GeoTIFF keeps the cells, the values.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +38,8 @@ from mining_pipeline.products.map_sheets import (
     BOUNDARY_COLOUR,
     SHEET_DPI,
     SHEET_SIZE_IN,
+    plain_number,
+    tick_label,
 )
 
 #: The footer's reading of the campaign status, which the run's own status word would not give.
@@ -56,19 +59,48 @@ INDEX_WIDTH = 0.75
 #: sequential scale (the residual field, its reduction to the pole) keeps solid lines: its zero
 #: is no boundary, and a field lying mostly below zero would be dashed throughout.
 NEGATIVE_DASHES = (3.0, 2.0)
+#: The grids contoured at zero alone. A vertical derivative and the tilt derivative change sign
+#: near the edges of sources magnetised along the field, so their zero is the one level that marks
+#: a boundary (Blakely 1995, Potential Theory in Gravity and Magnetic Applications, chapter 12;
+#: Miller and Singh 1994, Journal of Applied Geophysics 32: 213-217); their other levels trace the
+#: short-wavelength noise a derivative amplifies, and at the colour stretch's interval they drew
+#: Nergui Undur's second vertical derivative almost black (documents audit of 4 December 2026).
+ZERO_CONTOURED = frozenset(
+    {"first_vertical_derivative", "second_vertical_derivative", "tilt_derivative"}
+)
+#: The grids drawn without contours: the total horizontal derivative, the analytic signal
+#: (Nabighian 1972), the horizontal tilt angle (Cooper and Cowan 2006) and the theta map (Wijns,
+#: Perez and Kowalczyk 2005) are never below zero and mark the edges of sources by their highs,
+#: which their colours show; no level of theirs marks a boundary, and their contours ring every
+#: high.
+UNCONTOURED = frozenset(
+    {"horizontal_gradient", "analytic_signal", "horizontal_tilt_angle", "theta_map"}
+)
+#: What a sheet says of a grid contoured at zero alone, and of one drawn without contours.
+ZERO_NOTE = (
+    "The zero contour alone, drawn thin: a derivative changes sign near the edges of "
+    "sources magnetised along the field (Miller and Singh 1994; Blakely 1995), displaced where "
+    "the field is inclined or the sources carry remanence; its other levels would trace the noise "
+    "it amplifies."
+)
+UNCONTOURED_NOTE = (
+    "No contours: the grid is never below zero and marks the edges of sources by its highs, which "
+    "its colours show."
+)
 
 
 @dataclass(frozen=True)
 class GridContours:
     """A grid's contours between its cell centres: each line with its level and whether it is an
-    index contour, and the levels the processing standard's rule gives it
-    (``between_centres.grid_levels``)."""
+    index contour, the levels it is contoured at (:func:`contour_levels`) and how
+    (:func:`contouring`)."""
 
     lines: tuple[tuple[float, bool, Any], ...]
     levels: between_centres.GridLevels
     #: Whether the grid is signed (drawn on a scale diverging about zero), its lines below zero
     #: dashed.
     signed: bool = False
+    contouring: str = "levels"
 
     @property
     def interval(self) -> float | None:
@@ -81,10 +113,40 @@ def unit_text(unit: str) -> str:
     return "°" if unit == "degrees" else f" {unit}"
 
 
-def grid_contours(values, extent, colour_scale: color_ramps.ColorScale) -> GridContours:
-    """The contours of ``values`` (row 0 the northern) over ``extent`` (left, right, bottom,
-    top) at the levels the processing standard's rule gives its colour stretch, contoured between
-    the cell centres and never into a blank cell."""
+def contouring(product: str) -> str:
+    """How a grid product is contoured: at zero alone (:data:`ZERO_CONTOURED`), not at all
+    (:data:`UNCONTOURED`), else at the levels the processing standard's rule gives its colour
+    stretch (``levels``)."""
+
+    if product in UNCONTOURED:
+        return "none"
+    return "zero" if product in ZERO_CONTOURED else "levels"
+
+
+def contour_levels(
+    product: str, values, colour_scale: color_ramps.ColorScale
+) -> between_centres.GridLevels:
+    """The levels grid ``product`` is contoured at: its colour stretch's by the processing
+    standard's rule (``between_centres.grid_levels``), zero alone where the grid crosses zero
+    and is contoured there, or none. The zero contour is no index contour: a noisy derivative
+    crosses zero everywhere, and heavy lines would darken its map again."""
+
+    kind = contouring(product)
+    if kind == "levels":
+        return between_centres.grid_levels(values, colour_scale.minimum, colour_scale.maximum)
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if kind == "zero" and finite.size and finite.min() < 0.0 < finite.max():
+        return between_centres.GridLevels((0.0,), (False,), None, None)
+    return between_centres.GridLevels((), (), None, None)
+
+
+def grid_contours(
+    values, extent, colour_scale: color_ramps.ColorScale, *, product: str
+) -> GridContours:
+    """The contours of grid ``product``'s ``values`` (row 0 the northern) over ``extent``
+    (left, right, bottom, top) at its levels (:func:`contour_levels`), contoured between the cell
+    centres and never into a blank cell."""
 
     from affine import Affine
 
@@ -92,35 +154,48 @@ def grid_contours(values, extent, colour_scale: color_ramps.ColorScale) -> GridC
     left, right, bottom, top = (float(value) for value in extent)
     rows, columns = values.shape
     transform = Affine((right - left) / columns, 0.0, left, 0.0, -(top - bottom) / rows, top)
-    levels = between_centres.grid_levels(values, colour_scale.minimum, colour_scale.maximum)
+    levels = contour_levels(product, values, colour_scale)
     index = dict(zip(levels.levels, levels.index, strict=True))
     lines = tuple(
         (item.level, index[item.level], item.geometry)
         for item in between_centres.contour_lines(values, transform, levels.levels)
     )
-    return GridContours(lines, levels, colour_scale.normalization == "symmetric")
+    signed = colour_scale.normalization == "symmetric"
+    return GridContours(lines, levels, signed, contouring(product))
 
 
 def contour_words(contours: GridContours, unit: str) -> str:
     """What a sheet says of how its grid is drawn and contoured, in one note."""
 
     levels = contours.levels
+    if contours.contouring == "none":
+        return f"{drawing_note(contoured=False)} {UNCONTOURED_NOTE}"
+    if contours.contouring == "zero":
+        crossing = "" if contours.lines else " The grid does not cross zero here."
+        return f"{drawing_note(contoured=bool(contours.lines))} {ZERO_NOTE}{crossing}"
     if levels.interval is None:
-        return f"{BETWEEN_CENTRES_NOTE} No contours: the colour stretch is empty."
+        return f"{drawing_note(contoured=False)} No contours: the colour stretch is empty."
     every = levels.interval * between_centres.display_standard().continuous_grids.index_every
     return (
-        f"{BETWEEN_CENTRES_NOTE} Contours every {levels.interval:g}{unit_text(unit)}, every "
-        f"{every:g}{unit_text(unit)} heavier and labelled"
+        f"{BETWEEN_CENTRES_NOTE} Contours every {plain_number(levels.interval)}{unit_text(unit)}, every "
+        f"{plain_number(every)}{unit_text(unit)} heavier and labelled"
         + (", below zero dashed" if contours.signed else "")
-        + f"; beyond the colour stretch only every {levels.outer_interval:g}{unit_text(unit)}."
+        + f"; beyond the colour stretch only every {plain_number(levels.outer_interval)}{unit_text(unit)}."
     )
 
 
-#: What every grid sheet says of how it is drawn.
-BETWEEN_CENTRES_NOTE = (
-    "Drawn between cell centres (the owner's decision of 2 December 2026), contours too, never "
-    "into a blank cell; the GeoTIFF holds the cells, the values."
-)
+def drawing_note(*, contoured: bool = True) -> str:
+    """What a grid sheet says of how it is drawn, naming its contours only where it has some."""
+
+    also = ", contours too," if contoured else ","
+    return (
+        f"Drawn between cell centres{also} never "
+        "into a blank cell; the GeoTIFF holds the cells, the values."
+    )
+
+
+#: What the package says of how its grids are drawn.
+BETWEEN_CENTRES_NOTE = drawing_note()
 
 
 def draw_contours(axes, contours: GridContours, frame, unit: str) -> list:
@@ -135,17 +210,25 @@ def draw_contours(axes, contours: GridContours, frame, unit: str) -> list:
         )  # fmt: skip
         if index:
             map_sheets.label_lines(
-                axes, geometry, f"{level:g}", colour=INDEX_COLOUR, frame=frame, size=5.5
+                axes, geometry, tick_label(level), colour=INDEX_COLOUR, frame=frame, size=5.5
             )
+    if contours.contouring == "zero" and contours.lines:
+        return [
+            map_sheets.line_handle(
+                CONTOUR_COLOUR, CONTOUR_WIDTH, f"Zero contour (0{unit_text(unit)})"
+            )
+        ]
     if contours.interval is None:
         return []
     every = contours.interval * between_centres.display_standard().continuous_grids.index_every
     return [
         map_sheets.line_handle(
-            CONTOUR_COLOUR, CONTOUR_WIDTH, f"Contour every {contours.interval:g}{unit_text(unit)}"
+            CONTOUR_COLOUR,
+            CONTOUR_WIDTH,
+            f"Contour every {plain_number(contours.interval)}{unit_text(unit)}",
         ),
         map_sheets.line_handle(
-            INDEX_COLOUR, INDEX_WIDTH, f"Index contour every {every:g}{unit_text(unit)}"
+            INDEX_COLOUR, INDEX_WIDTH, f"Index contour every {plain_number(every)}{unit_text(unit)}"
         ),
     ]
 
@@ -373,7 +456,7 @@ def write_map_sheets(
             written.append(destination)
             record = colour_scale.as_dict()
             record.pop("palette_stops")
-            levels = grid_contours(values, extent, colour_scale).levels
+            levels = contour_levels(name, values, colour_scale)
             records.append(
                 {
                     "file": destination.name,
@@ -386,6 +469,7 @@ def write_map_sheets(
                     "reference": product.reference,
                     "color_scale": record,
                     "contours": {
+                        "contouring": contouring(name),
                         "interval": levels.interval,
                         "outer_interval": levels.outer_interval,
                         "levels": len(levels.levels),
@@ -491,6 +575,7 @@ def draw_sheet(
     frame=None,
     relief=None,
     legend: Sequence[Any] = (),
+    marks: Callable[[Any], None] | None = None,
 ):
     """One A4 sheet of a grid: the map, its colour bar, legend and notes. Returns the figure and
     the map axes, so a caller can draw more on the map before saving it.
@@ -501,7 +586,10 @@ def draw_sheet(
     satellite background over it (``map_sheets.draw_relief``), is drawn under the grid and the
     grid at :data:`RELIEF_GRID_ALPHA` over it.
     ``legend`` adds handles after the boundary, the outline and the contours. The grid is drawn
-    between its cell centres and contoured there (:func:`grid_contours`).
+    between its cell centres and contoured there (:func:`grid_contours`). ``marks`` draws a
+    caller's marks on the map (its anomaly picks) before the contours' values are written,
+    which keep clear of the marks drawn as ``sheet_labels.KEPT_CLEAR``: written first, a value
+    covered Urtiin Gol's pick GN-008.
     """
 
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -518,6 +606,10 @@ def draw_sheet(
     frame = map_frame(sheet_frame(extent)) if frame is None else tuple(frame)
     axes = figure.add_axes(MAP_RECT)
     axes.set_facecolor(BACKGROUND)
+    # The frame is set first: the contours' labels are placed clear of the text on the map.
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
+    axes.set_aspect("equal", adjustable="box", anchor="C")
     map_sheets.draw_relief(axes, relief, frame)
     map_sheets.draw_surface(
         axes,
@@ -527,7 +619,9 @@ def draw_sheet(
         frame=frame,
         alpha=RELIEF_GRID_ALPHA if relief is not None else None,
     )
-    contours = grid_contours(values, extent, colour_scale)
+    if marks is not None:
+        marks(axes)
+    contours = grid_contours(values, extent, colour_scale, product=product.name)
     contour_handles = draw_contours(axes, contours, frame, product.unit)
     for geometry in boundary:
         map_sheets.draw_outline(axes, geometry, colour=BOUNDARY_COLOUR, width=1.3, dashes=(5, 3))
@@ -536,7 +630,6 @@ def draw_sheet(
     map_sheets.draw_outline(axes, map_sheets.exterior(outline), colour=COVERAGE_COLOUR, width=0.9)
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
     map_sheets.graticule(axes, frame, epsg)
     map_sheets.scale_bar(axes, frame)
     map_sheets.north_arrow(figure)

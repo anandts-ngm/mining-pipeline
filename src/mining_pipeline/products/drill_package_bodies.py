@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_models import num, text, vertical
 from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
@@ -223,10 +223,11 @@ def _body_cell(row: Mapping[Any, Any]) -> str:
         f", {rank:.0f} of {ranked:.0f}" if math.isfinite(rank) and math.isfinite(ranked) else ""
     )
     factor = num(row.get("bayes_factor"))
+    evidence = text(row.get("evidence"))
     return (
-        f"{row.get('body')}{placed}: {row.get('leading_label')}"
+        f"{text(row.get('body')) or '-'}{placed}: {text(row.get('leading_label')) or '-'}"
         + (f", BF {factor_text(factor)}" if math.isfinite(factor) else "")
-        + f", {row.get('evidence')}"
+        + (f", {evidence}" if evidence else "")
     )
 
 
@@ -282,7 +283,7 @@ def trench_bodies_page(S, table: pd.DataFrame) -> tuple[str, list, list[dict], s
     rows = [
         {
             "trench": row["trench"]
-            + (f" (also drilled by {row['also_drilled_by']})" if row["also_drilled_by"] else ""),
+            + (f" (also drilled by {hole})" if (hole := text(row["also_drilled_by"])) else ""),
             "body": _body_cell(row),
             "across": f"{_number(row['metres_across'])} of {_number(row['trench_length_m'])}",
             **_size_cells(row),

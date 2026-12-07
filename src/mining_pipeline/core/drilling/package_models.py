@@ -19,6 +19,8 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
 
+from mining_pipeline.core.spatial.model_cells import cell_boxes, cells_around
+
 # Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
 CHI_EDGES = (0.001, 0.005, 0.01)
 
@@ -26,6 +28,16 @@ CHI_EDGES = (0.001, 0.005, 0.01)
 def num(value) -> float:
     value = pd.to_numeric(value, errors="coerce")
     return float(value) if pd.notna(value) else math.nan
+
+
+def text(value) -> str:
+    """A table cell as words: empty where it holds nothing. pandas reads a column of words with
+    gaps as text with NaN in the gaps, and NaN is true, so ``if row[...]`` alone would print
+    ``nan``."""
+
+    if value is None or (pd.api.types.is_scalar(value) and pd.isna(value)):
+        return ""
+    return str(value).strip()
 
 
 def vertical(md, dip):
@@ -61,6 +73,29 @@ class StationLine:
     def xy(self, s):
         return np.interp(s, self.s, self.e), np.interp(s, self.s, self.n)
 
+    def reaching(self, low: float, high: float) -> StationLine:
+        """The line carried on straight past its ends to stations ``low`` and ``high``, each
+        along its end leg, for a section drawn farther along than the line was surveyed: the
+        stations it adds lie on the continued legs and project onto them."""
+
+        stations = pd.DataFrame({"station_m": self.s, "easting": self.e, "northing": self.n})
+        ends = []
+        for station, (inner, outer) in ((low, (1, 0)), (high, (-2, -1))):
+            past = station < self.s[0] if outer == 0 else station > self.s[-1]
+            if not past or len(self.s) < 2:
+                continue
+            share = (station - self.s[outer]) / (self.s[outer] - self.s[inner])
+            ends.append(
+                {
+                    "station_m": station,
+                    "easting": self.e[outer] + share * (self.e[outer] - self.e[inner]),
+                    "northing": self.n[outer] + share * (self.n[outer] - self.n[inner]),
+                }
+            )
+        if not ends:
+            return self
+        return StationLine(pd.concat([stations, pd.DataFrame(ends)], ignore_index=True))
+
     def project(self, e, n):
         """The station of the nearest point of the line and the signed distance to it, for
         every point at once."""
@@ -92,6 +127,11 @@ class StraightPlane:
     def xy(self, x):
         x = np.asarray(x, float)
         return self.e0 + x * self.ue, self.n0 + x * self.un
+
+    def reaching(self, low: float, high: float) -> StraightPlane:
+        """The plane itself, which has no ends (:meth:`StationLine.reaching`)."""
+
+        return self
 
     def project(self, e, n):
         de = np.atleast_1d(np.asarray(e, float)) - self.e0
@@ -534,9 +574,10 @@ def sample_cells(
     ``per_model``, given each model's whole fields, says one number of it while it is loaded; the
     numbers are returned with every request's values under ``"per_model"``, in model order.
     With ``cells``, each request also gives the number of the cell holding each point in the
-    model that gave it (``cell``, -1 where none) and that cell's centre (``centre``: easting,
-    northing, elevation), which a drawing that interpolates between the cells' centres needs;
-    the values read are the same either way.
+    model that gave it (``cell``, -1 where none) and, by model, the cells around the points it
+    gave, with their extents and every field's value (``around``,
+    ``core.spatial.model_cells.cells_around``), which a drawing that interpolates between the
+    cells' centres in three dimensions needs; the values read are the same either way.
     """
 
     import pyvista as pv
@@ -546,11 +587,7 @@ def sample_cells(
             **{name: np.full(len(p), np.nan) for name in fields},
             "size": np.full(len(p), np.inf),
             "model": np.full(len(p), -1),
-            **(
-                {"cell": np.full(len(p), -1), "centre": np.full((len(p), 3), np.nan)}
-                if cells
-                else {}
-            ),
+            **({"cell": np.full(len(p), -1), "around": {}} if cells else {}),
         }
         for k, p in requests.items()
     }
@@ -568,7 +605,7 @@ def sample_cells(
         if per_model is not None:
             numbers.append(per_model(values))
         size = cell_volumes(mesh)
-        centres = np.asarray(mesh.cell_centers().points, float) if cells else None
+        boxes = cell_boxes(mesh) if cells else None
         for k, points in requests.items():
             if not len(points):
                 continue
@@ -580,9 +617,12 @@ def sample_cells(
                 out[k][name][better] = values[name][ids[better]]
             out[k]["size"][better] = size[ids[better]]
             out[k]["model"][better] = index
-            if centres is not None:
+            if boxes is not None:
                 out[k]["cell"][better] = ids[better]
-                out[k]["centre"][better] = centres[ids[better]]
+                if better.any():
+                    out[k]["around"][index] = cells_around(
+                        mesh, values, np.asarray(points, float)[better], boxes
+                    )
         del mesh
     for result in out.values():
         result["per_model"] = np.asarray(numbers, float)

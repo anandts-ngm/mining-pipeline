@@ -474,6 +474,31 @@ def read_raw_header(path: Path | None) -> dict[str, str]:
     return result
 
 
+#: How a receiver file's header writes its own time: month first, as the IRIS software writes
+#: it ('11/20/2026 8:19:56 PM'; the receivers of one survey run through '11/3' to '11/24', so the
+#: second number is the day), or ISO 8601 ('2025-08-18T10:53:16').
+FILE_TIME_FORMATS = ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S")
+
+
+def file_time(text: str) -> str:
+    """A receiver file's own time (``acquired_local``) as ISO 8601 to the minute, in the time
+    the instrument kept (``2026-11-20 20:19``); ``""`` where ``text`` reads as no time, so a
+    sheet prints no date rather than one it cannot read."""
+
+    from datetime import datetime
+
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    for form in FILE_TIME_FORMATS:
+        try:
+            return datetime.strptime(text, form).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return ""
+
+
 # --------------------------------------------------------------------------- georeferencing
 
 

@@ -25,6 +25,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.package_tiers import expected_target
+
 __all__ = ["attainability", "persistence_reason", "undecided_reasons", "why_no_hole"]
 
 
@@ -50,10 +52,18 @@ def _number(value, default=float("nan")) -> float:
 def attainability(folder: Path) -> dict[str, Any] | None:
     """Whether the declared sources of the drill calculation in ``folder`` (its scientific
     folder, or a sensitivity variant's) could reach the belief cutoff, as the run recorded it
-    (``core.interpretation.attainability``); None for a run made before it was recorded."""
+    (``core.interpretation.attainability``); None for a run made before it was recorded. Its
+    ``statement`` is written again from the recorded numbers, so a run sealed before a change
+    of wording reads in the current words on every page drawn from it."""
 
-    summary = _json(Path(folder) / "05_targets" / "Target_Summary.json")
-    return summary.get("target_attainability")
+    return _attainability(_json(Path(folder) / "05_targets" / "Target_Summary.json"))
+
+
+def _attainability(summary: dict[str, Any]) -> dict[str, Any] | None:
+    from mining_pipeline.core.interpretation.attainability import statement
+
+    record = summary.get("target_attainability")
+    return None if record is None else {**record, "statement": statement(record)}
 
 
 def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -151,7 +161,7 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
         "regions": found,
         "undecided": undecided.to_dict("records") if len(undecided) else [],
         "trenches": sorted(programme_trenches),
-        "attainability": summary.get("target_attainability"),
+        "attainability": _attainability(summary),
     }
     record["reasons"] = _reasons(record, programme_trenches)
     record["statement"] = _statement(record)
@@ -262,8 +272,8 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
         if trench:
             text += (
                 f"; trench {region['trench']} crosses it ({float(trench['length_m']):.0f} m at "
-                f"azimuth {float(trench['azimuth_deg']):.0f}, expected "
-                f"{float(trench['expected_target_m']):.1f} m of target)"
+                f"azimuth {float(trench['azimuth_deg']):.0f}, "
+                f"{expected_target(trench['expected_target_m'])})"
             )
         elif region["trench_status"] == CONSIDERED:
             text += f"; its trench is considered, not proposed: {region['trench_reason']}"

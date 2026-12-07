@@ -187,6 +187,12 @@ class FrameShade:
     background: Background | None = None
     _frames: dict[tuple[float, ...], Any] = field(default_factory=dict, repr=False)
 
+    @property
+    def credit(self) -> str | None:
+        """The credit a sheet prints for its background, ``None`` without one."""
+
+        return self.background.credit if self.background is not None else None
+
     def __call__(self, frame) -> map_sheets.Relief | map_sheets.Ground | None:
         if self.terrain is None and self.background is None:
             return None
@@ -206,14 +212,65 @@ class FrameShade:
         return self._frames[key]
 
 
+#: What no sheet handed to people may print, each with what it is: a value never set, as Python
+#: prints it (``nan``, ``inf``, ``None`` alone in a cell, a dictionary or list as it is held),
+#: and a folder on the machine that drew the sheet (a drive or network path, or the root folders
+#: the pipeline's work, inputs and remote checkout live in). Each is a wording fault in the code
+#: that drew the sheet, so the sheet is refused rather than published.
+UNREADABLE: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![\w.-])(?:nan|NaN|-?inf)(?!\w)"), "a missing number printed as nan or inf"),
+    (
+        re.compile(
+            r"^\s*None\s*$|\{'[^']*': |': None\b|\['[^']*'[,\]]|\[None\b|None\]|\[\]|\{\}",
+            re.MULTILINE,
+        ),
+        "a Python value printed as it is held",
+    ),
+    (
+        re.compile(r"(?<![\w-])[A-Za-z]:[\\/](?=\S)|\\\\[\w.$-]+\\|\bMINING_PIPELINE_[A-Z]+"),
+        "a folder on the machine that drew it",
+    ),
+)
+
+
+def unreadable_text(figure) -> list[str]:
+    """Every piece of text drawn on ``figure`` that prints what :data:`UNREADABLE` forbids,
+    each with what it is."""
+
+    from matplotlib.text import Text
+
+    found = []
+    for artist in figure.findobj(Text):
+        text = artist.get_text()
+        if not text or not artist.get_visible():
+            continue
+        for pattern, meaning in UNREADABLE:
+            hit = pattern.search(text)
+            if hit is not None:
+                start = max(0, hit.start() - 40)
+                found.append(f"{meaning}: ...{text[start : hit.end() + 40]}...")
+    return found
+
+
+def check_readable(figure, name: str) -> None:
+    """Refuse a sheet whose text prints a value never set or a folder of the machine that drew
+    it (:func:`unreadable_text`), naming the sheet and the text."""
+
+    found = unreadable_text(figure)
+    if found:
+        raise ValueError(f"sheet {name} prints " + "; ".join(dict.fromkeys(found)))
+
+
 def save_sheet(figure, destination: Path, *, dpi: int = map_sheets.SHEET_DPI) -> Path:
-    """Write ``figure`` as a PNG at ``destination``.
+    """Write ``figure`` as a PNG at ``destination``, once its text is checked
+    (:func:`check_readable`).
 
     The sheet is rendered in memory and then replaces the file (:func:`atomic_bytes`), so a
     failed save leaves the earlier sheet in place, and a file hard-linked into another run (run
     folders are deduplicated with hard links) is replaced rather than written through.
     """
 
+    check_readable(figure, Path(destination).name)
     buffer = io.BytesIO()
     figure.savefig(buffer, format="png", dpi=dpi, facecolor="white")
     atomic_bytes(destination, buffer.getvalue())
@@ -290,6 +347,7 @@ def write_document(
             try:
                 if footer is not None:
                     map_sheets.footer(figure, footer(sheet))
+                check_readable(figure, sheet.name)
                 pdf.savefig(figure, dpi=dpi)
             finally:
                 _release(figure)

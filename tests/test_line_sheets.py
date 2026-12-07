@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import geopandas as gpd
 import numpy as np
@@ -101,16 +102,20 @@ def test_the_finest_cell_gives_a_point_where_magnetic_models_overlap(tmp_path):
     # Each cell's DOI index is read against its own model's level: resolved at or below 1.
     assert found["doi"][:2] == pytest.approx([0.5, 1.5])
     assert np.isnan(found["value"][2])
-    # The cell and its centre come with each point where a drawing asks for them.
+    # The cell holding each point, and each model's cells around the points, come with them
+    # where a drawing asks for them.
     placed = line_profiles.model_section(models, np.array([[25, 25, 25], [75, 75, 75]]), cells=True)
-    assert placed["centre"].tolist() == [[25.0, 25.0, 25.0], [75.0, 75.0, 75.0]]
     assert (placed["cell"] >= 0).all() and placed["value"] == pytest.approx([0.01, 0.05])
+    for index, centre in ((0, [25.0, 25.0, 25.0]), (1, [75.0, 75.0, 75.0])):
+        around = placed["around"][index]
+        own = around.local(placed["cell"][index : index + 1])[0]
+        assert own >= 0 and around.centre[own].tolist() == centre
 
 
 def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_cuts(tmp_path):
-    """The 3-D magnetic model under a line is drawn interpolated between the centres of the
-    cells its vertical plane cuts: the cell's own value at a centre, linear between, each
-    pixel's containing cell past the outermost centres; its stretch is the cells'."""
+    """The 3-D magnetic model under a line is drawn interpolated in three dimensions between the
+    centres of its cells: the cell's own value at a centre, trilinear between, level with the
+    outermost centres past them; its stretch is the cells'."""
 
     from types import SimpleNamespace
 
@@ -152,10 +157,13 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
     assert at(62.5, 937.5) == chi(62.5, 937.5)
     assert at(50.0, 925.0) == pytest.approx(chi(50.0, 925.0))
     assert at(100.0, 960.0) == pytest.approx(chi(100.0, 960.0))
-    # Past the top centres (987.5 m) each pixel keeps its cell's value.
+    # Past the top centres (987.5 m) each pixel is drawn level with them.
     assert at(62.5, 997.5) == pytest.approx(chi(62.5, 987.5))
     # The stretch is over the cells, as before.
     assert panel.scale.maximum <= float(np.max(grid.cell_data["susceptibility_si"]))
+    # One model gives every pixel, so no outline marks where it is drawn.
+    assert panel.models is not None
+    assert set(np.unique(panel.models[np.isfinite(panel.models)])) == {0.0}
     # Under a ground 10 m above the model's top (1000 m), each column's uppermost cell is drawn
     # up to the ground, and nothing above it.
     high = np.arange(902.5, 1020.0, DISPLAY_STEP_M)
@@ -167,6 +175,70 @@ def test_the_magnetic_panel_is_drawn_between_the_centres_of_the_cells_the_line_c
         column = lifted.field[:, int(np.argmin(abs(x - along)))]
         assert column[gap] == pytest.approx(chi(along // 25.0 * 25.0 + 12.5, 987.5))
         assert np.isnan(column[high > 1010.0]).all() and np.isfinite(column[high <= 1010.0]).all()
+
+
+def test_where_two_magnetic_models_meet_each_is_outlined_lettered_and_keyed(tmp_path):
+    """Where a fine magnetic model lies inside a coarse one under a line, the magnetic section
+    draws each pixel from the finest model there, never a blend, and marks where each model is
+    drawn: a thin outline round each model's pixels, a letter in each part, and the key row
+    naming the models by their letters."""
+
+    from types import SimpleNamespace
+    from typing import Any
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M
+    from mining_pipeline.products.line_sheet_panels import draw_section
+    from mining_pipeline.products.line_sheets import _key, _magnetic_panel, _models_drawn
+
+    # 50 m cells from 800 to 1000 m, and 10 m cells from 50 to 100 m along the line above 900 m.
+    coarse = _cell_model(tmp_path / "coarse.vtu", (E0 - 50, N0 - 50, 800), 50, (5, 2, 4), 0.01, 0.1)
+    fine = _cell_model(tmp_path / "fine.vtu", (E0 + 50, N0 - 20, 900), 10, (5, 4, 10), 0.05, 0.1)
+    models = [
+        line_profiles.SectionModel(name, path, "susceptibility_si", "sensitivity_doi_index", 0.2)
+        for name, path in (("coarse", coarse), ("fine", fine))
+    ]
+    along = np.arange(0.0, 151.0, 50.0)
+    stations = pd.DataFrame({"station_m": along, "easting": E0 + along, "northing": N0})
+    sheet: Any = SimpleNamespace(magnetic_models=models, line=SimpleNamespace(stations=stations))
+    x = np.arange(0.0, 150.1, DISPLAY_STEP_M)
+    z = np.arange(802.5, 1000.0, DISPLAY_STEP_M)
+    s: Any = SimpleNamespace(
+        x=x, z=z, ground=np.full(len(x), 1000.0), stations=along,
+        station_ground=np.full(len(along), 1000.0),
+    )  # fmt: skip
+    panel, used = _magnetic_panel(sheet, s)
+    assert panel is not None and panel.models is not None and used == ["coarse", "fine"]
+    assert panel.title.endswith("3-D magnetic models")
+
+    def at(grid, chainage, elevation):
+        return grid[int(np.argmin(abs(z - elevation))), int(np.argmin(abs(x - chainage)))]
+
+    # Each pixel is the finest model's there, at its own cell's value: no blend at the seam.
+    # Either side of the seam at 50 m, a pixel's width apart, the models' own values.
+    pixels = [(75.0, 950.0, 1, 0.05), (10.0, 850.0, 0, 0.01), (52.5, 950.0, 1, 0.05)]
+    pixels.append((47.5, 950.0, 0, 0.01))
+    for chainage, elevation, model, value in pixels:
+        assert at(panel.models, chainage, elevation) == model
+        assert at(panel.field, chainage, elevation) == pytest.approx(value)
+    assert np.array_equal(np.isfinite(panel.models), np.isfinite(panel.field))
+    figure = map_sheets.new_sheet()
+    axes = draw_section(
+        figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(x[0], x[-1]), window=(800.0, 1000.0),
+        holes=None, bodies=[], label_holes=False,
+    )  # fmt: skip
+    letters = sorted(text.get_text() for text in axes.texts)
+    assert letters == ["A", "B"]
+    # Each model's pixels are outlined: the coarse model's round the fine one's, which it holds.
+    assert len(axes.collections) >= 2
+    drawing: Any = SimpleNamespace(
+        sheet=SimpleNamespace(soils=pd.DataFrame(), populations=(), holes=pd.DataFrame()),
+        panels=[panel], bodies=[], magnetic_used=used,
+    )  # fmt: skip
+    assert _models_drawn(drawing) == [("A", "coarse"), ("B", "fine")]
+    handles, texts = _key(drawing)
+    assert "edge of a magnetic model's cells, lettered" in [h.get_label() for h in handles]
+    assert texts == ["magnetic models: A coarse, B fine"]
 
 
 def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):
@@ -345,6 +417,14 @@ def _record_notes(monkeypatch) -> list[str]:
     return notes
 
 
+def _said(notes: list[str], start: str, end: str) -> str:
+    """What the notes say from the first ``start`` to the end of the first ``end`` after it."""
+
+    text = " ".join(note.strip() for note in notes)
+    begin = text.index(start)
+    return text[begin : text.index(end, begin) + len(end)]
+
+
 @pytest.fixture
 def drawn(tmp_path, monkeypatch):
     from mining_pipeline.engine.workflows.line_sheets import execute
@@ -379,11 +459,18 @@ def test_each_line_stacks_what_every_run_holds_under_it(drawn):
     ]  # fmt: skip
     assert line["joint_3d_model"] == "ip-3d"
     assert not any("IP_3D_Chargeability_Model" in item["path"] for item in facts["inputs"])
-    # The sheet is drawn for the package's PDF and again for its area's.
-    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
-    assert "in the IP 3-D package, not here" in joint
-    assert joint.endswith("its bodies are outlined on the 2.5-D chargeability.")
+    # The notes stand on their own sheets ahead of the line's, drawn for the package's PDF and
+    # again for its area's: what every sheet draws, then each line's record opening with its name.
+    assert facts["pages"][0].endswith("_Notes.png") and line["sheet"].endswith("Line_L1.png")
+    assert {"What each sheet draws", "Each line"} <= set(notes)
+    assert _said(notes, "L1 (Area A): ", "elevation").startswith("L1 (Area A): Sections ")
+    joint = _said(notes, "Joint 3-D model of L1, run ip-3d", "chargeability.")
+    assert joint.endswith(
+        "in the IP 3-D package, not here; its bodies are outlined on the 2.5-D chargeability."
+    )
     assert not any("3-D panels" in note for note in notes)
+    # The line's 2.5-D model names how its chargeable threshold is shown.
+    assert "mV/V, the run's chargeable threshold" in _said(notes, "2.5-D model, run", "threshold")
     assert line["magnetic_models"] == ["mag GROUND_B01 SCALAR"]
     assert set(line["magnetic_grids"]) == {"residual_tmi"}
     # The units under the line from the declared map and the fault crossing it; the contact is
@@ -431,9 +518,10 @@ def test_a_line_the_joint_model_fitted_for_resistivity_only_is_named_so(tmp_path
     facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     (line,) = facts["lines"]
     assert line["joint_3d_model"] == "ip-3d"
-    (joint,) = {note for note in notes if note.startswith("Joint 3-D model, run ip-3d")}
+    joint = _said(notes, "Joint 3-D model of L1, L2, run ip-3d", "not here")
     assert "it fitted L1's readings for resistivity only. It is drawn beside" in joint
-    assert "chargeable threshold" not in joint and joint.endswith("not here.")
+    assert "chargeable threshold" not in joint
+    assert _said(notes, "It is drawn beside", "here.").endswith("IP 3-D package, not here.")
 
 
 def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(drawn):
@@ -458,7 +546,14 @@ def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(
 
 def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window(drawn):
     from mining_pipeline.products.ip_section_display import line_views
-    from mining_pipeline.products.line_sheet_panels import layout
+    from mining_pipeline.products.line_sheet_panels import (
+        AXIS_IN,
+        FOOTER_IN,
+        GAP_IN,
+        RIGHT_IN,
+        layout,
+    )
+    from mining_pipeline.products.section_frame import LEFT, RIGHT
 
     _result, facts, _package, _runs, _notes = drawn
     (line,) = facts["lines"]
@@ -473,8 +568,14 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     # Every slot spans the panels' full width, and the sections share the height left.
     assert {rect[2] for rect in [*place.rects.values(), *place.sections]} == {place.sections[0][2]}
     assert {rect[3] for rect in place.sections} == {place.sections[0][3]}
-    # The plan and notes stand in a column right of the panels' colour bars and keys.
-    assert place.column[0] > place.sections[0][0] + place.sections[0][2]
+    # No column stands beside the panels: they reach the room for their names and colour bars
+    # at the page's right margin. A key row lies across the page under the chainage axis, its
+    # height taken from the sections.
+    assert sum(place.sections[0][::2]) == pytest.approx(RIGHT - RIGHT_IN / size[0])
+    keyed = layout(size, profiles=[("strip", 0.3), ("field", 0.8)], sections=3, key_in=0.4)
+    assert keyed.key == pytest.approx((LEFT, FOOTER_IN / size[1], RIGHT - LEFT, 0.4 / size[1]))
+    assert keyed.sections[-1][1] == pytest.approx((FOOTER_IN + 0.4 + AXIS_IN + GAP_IN) / size[1])
+    assert keyed.sections[0][3] == pytest.approx(place.sections[0][3] - 0.4 / 3 / size[1])
     width, height = place.sections[0][2] * size[0], place.sections[0][3] * size[1]
     # A short deep section and a long shallow one take the same slot, each at its own true
     # scale and each over its own line alone: the short one on a narrower panel, the long one
@@ -494,15 +595,22 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
 @pytest.mark.parametrize("deep", [False, True])
 def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, monkeypatch, deep):
     from mining_pipeline.engine.workflows.line_sheets import execute
-    from mining_pipeline.products.line_sheet_panels import (
-        COLUMN_IN,
-        LEFT_IN,
-        RIGHT_IN,
-        SOILS_MIN_IN,
-    )
+    from mining_pipeline.products import sheet_package
+    from mining_pipeline.products.line_sheet_panels import LEFT_IN, RIGHT_IN, SOILS_MIN_IN
+    from mining_pipeline.products.section_frame import RIGHT
     from tests.helpers.sheets import a4_landscape, record
 
     panels = record(monkeypatch)
+    labels: dict[str, list[str]] = {}
+    texts: dict[str, list[str]] = {}
+    saving = sheet_package.save_sheet
+
+    def keeping_labels(figure, destination, **kwargs):
+        labels[destination.name] = [axes.get_xlabel() for axes in figure.axes]
+        texts[destination.name] = [text.get_text() for text in figure.texts]
+        return saving(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", keeping_labels)
     window = {"depth_m": 400.0} if deep else {}
     spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[], **window)
     out = tmp_path / "out"
@@ -519,7 +627,7 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
     assert stack[1].drawn[3] == pytest.approx(SOILS_MIN_IN)
     # Every panel of a sheet is as wide as its sections, at most as wide as the page allows,
     # every section is one size and none is shrunk to its content.
-    across = 11.69 - LEFT_IN - RIGHT_IN - COLUMN_IN
+    across = 11.69 * RIGHT - LEFT_IN - RIGHT_IN
     assert len({round(p.drawn[2], 2) for p in stack}) == 1 and stack[0].drawn[2] <= across + 0.01
     assert len({round(p.drawn[3], 2) for p in sections}) == 1
     assert not any(p.shrunk for p in stack)
@@ -532,6 +640,14 @@ def test_every_panel_spans_its_line_however_long_and_deep_the_line(tmp_path, mon
         (round(x0, 2), round(x1, 2))
     }
     assert x1 - x0 == pytest.approx(end - start + DISPLAY)
+    # The chainage axis states the sheet's true scale, coordinate system and datum, and no
+    # paragraph of notes stands on the sheet: they are on the notes sheets ahead of it.
+    page = next(name for name in labels if name.endswith("Line_L1.png"))
+    (stated,) = [label for label in labels[page] if "true scale" in label]
+    assert stated.startswith("chainage along L1 (m); true scale 1:")
+    assert f"EPSG:{EPSG}, elevations above EGM2008" in stated
+    assert f"1:{line['scale_denominator']:,.0f}," in stated
+    assert not any(len(text) > 200 for text in texts[page])
     if not deep:
         # Two sections over a window some 100 m deep: the line fills the page's width, and the
         # panel shows more below the window, under its DOI line.
@@ -558,8 +674,9 @@ def test_a_line_sheet_section_is_drawn_in_full_colour_below_its_doi_line():
         station_ground=np.full(len(x[::4]), 797.5),
     )  # fmt: skip
     panel = SimpleNamespace(
-        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1"
-    )
+        field=field, scale=scale, doi=np.full(len(x), 760.0), threshold=5.0, title="L1",
+        models=None,
+    )  # fmt: skip
     figure = map_sheets.new_sheet()
     axes = draw_section(
         figure, (0.1, 0.1, 0.7, 0.8), s, panel, x_limits=(0.0, 100.0),
@@ -606,6 +723,287 @@ def test_a_line_without_soils_magnetics_or_3d_model_draws_what_it_has(tmp_path):
     (line,) = facts["lines"]
     assert [panel["panel"] for panel in line["panels"]] == ["chargeability_2d", "resistivity_2d"]
     assert line["soils"]["elements"] == [] and line["bodies"] == [] and line["holes"] == []
+
+
+def test_a_north_south_lines_plan_stands_beside_the_panels_at_a_readable_scale():
+    """Nudengiin Khar's north-south lines drew their plan as a thumbnail in the band of the
+    titles, a square the band's height at about 1:60,000, its title off the page and its scale
+    bar's numbers over each other (documents audit of 5 December 2026). Such a line's plan
+    reaches down beside the panels' names and colour bars, the panels leaving it room; an
+    east-west line keeps its plan in the band, the panels the page's width."""
+
+    from mining_pipeline.products import line_sheet_panels as panels
+    from mining_pipeline.products import map_sheets, section_frame
+
+    def corridor(line):
+        return line.buffer(50.0, cap_style="flat")
+
+    north = LineString([(E0, N0), (E0, N0 + 1_600.0)])
+    east = LineString([(E0, N0), (E0 + 1_600.0, N0)])
+    least = panels.PLAN_LEAST_IN
+    tall = panels.plan_size(north, corridor(north), panels.PLAN_IN, least)
+    wide = panels.plan_size(east, corridor(east), panels.PLAN_IN, least)
+    assert tall.beside and not wide.beside
+    assert wide.height == section_frame.band_height_in() and tall.height <= panels.PLAN_TALL_IN
+    assert tall.width >= least
+
+    def inches_per_metre(stretch, size) -> float:
+        west, east_, south, north_ = panels.plan_frame(stretch, corridor(stretch))
+        return min(size.width / (east_ - west), size.height / (north_ - south))
+
+    # The band alone would draw the north-south line's plan at the band's height.
+    west, east_, south, north_ = panels.plan_frame(north, corridor(north))
+    band = section_frame.band_height_in() / (north_ - south)
+    assert inches_per_metre(north, tall) > 3.0 * band
+    # The panels leave the plan its width and a gap only where it stands beside them.
+    assert panels.plan_room_in(east, corridor(east), least) == 0.0
+    assert panels.plan_room_in(north, corridor(north), least) == pytest.approx(
+        least + panels.PLAN_GAP_IN
+    )
+    # Both stand at the top right of the page, their tops on the top of the page's title.
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    for size in (tall, wide):
+        left, bottom, width, height = panels.plan_rect(size)
+        assert left + width == pytest.approx(section_frame.RIGHT)
+        assert (1.0 - bottom - height) * height_in == pytest.approx(map_sheets.TITLE_TOP_IN)
+        assert bottom > section_frame.FOOTER_IN / height_in
+
+
+def test_a_band_plan_takes_the_height_of_its_corridor_not_of_its_length():
+    """Zuun's 3.8 km lines drew their plans in the band of the titles, each over a frame with a
+    margin of 6 % of the line's length above and below its 500 m corridor: some 950 m of ground
+    in the band's height. A plan's frame keeps a margin either way of 6 % of its ground's own
+    extent that way."""
+
+    from mining_pipeline.products import line_sheet_panels as panels
+    from mining_pipeline.products import section_frame
+
+    stretch = LineString([(E0, N0), (E0 + 3_750.0, N0 + 100.0)])
+    corridor = stretch.buffer(200.0, cap_style="flat")
+    west, south, east, north = corridor.union(stretch).bounds
+    frame = panels.plan_frame(stretch, corridor)
+    assert frame[3] - frame[2] == pytest.approx((north - south) * 1.12)
+    assert frame[1] - frame[0] == pytest.approx((east - west) * 1.12)
+    size = panels.plan_size(stretch, corridor, 0.0)
+    assert not size.beside and size.height == section_frame.band_height_in()
+    scale = min(size.width / (frame[1] - frame[0]), size.height / (frame[3] - frame[2]))
+    # At 1:55,000 or larger: with the old margin a band this high drew it at about 1:80,000.
+    assert 39.37 / scale < 55_000
+
+
+def test_a_north_south_line_whose_panels_fill_their_width_keeps_its_plan_beside_them(
+    monkeypatch,
+):
+    """Drawn alone, TD-IP-03's panels filled the width left beside its plan, and the room the
+    plan was then given, measured back from the panels' width as a share of the page, came out
+    a hair under the plan's least width, so the plan fell back into the band of the titles as a
+    thumbnail. The plan has at least the room the panels left it."""
+
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from mining_pipeline.products import line_sheet_panels as panels
+    from mining_pipeline.products import line_sheets, map_sheets
+
+    stretch = LineString([(E0, N0), (E0 + 500.0, N0 + 1_600.0)])
+    corridor = stretch.buffer(50.0, cap_style="flat")
+    least = panels.PLAN_LEAST_IN
+    need = panels.plan_room_in(stretch, corridor, least)
+    assert need > 0.0
+    drawn = []
+    monkeypatch.setattr(line_sheets, "_plan_path", lambda d: stretch)
+    monkeypatch.setattr(panels, "draw_plan", lambda figure, rect, **kwargs: drawn.append(rect))
+    for across in np.linspace(0.55, 0.8, 26):
+        context = SimpleNamespace(
+            layout=SimpleNamespace(sections=[(0.06, 0.1, across, 0.2)]), epsg=EPSG, traces={},
+            areas=[], geology=[],
+        )  # fmt: skip
+        drawing = SimpleNamespace(
+            sheet=SimpleNamespace(
+                corridor=corridor, soils=pd.DataFrame(), holes=pd.DataFrame(), area=None,
+                line=SimpleNamespace(line_id="L1"),
+            ),
+            section=SimpleNamespace(x=np.array([0.0, 1_670.0])),
+            width=across - need / map_sheets.SHEET_SIZE_IN[0], bodies=[],
+        )  # fmt: skip
+        line_sheets._plan(cast(Any, context), cast(Any, drawing), None)
+    tall = panels.plan_rect(panels.plan_size(stretch, corridor, least, least))
+    assert drawn and all(rect == pytest.approx(tall) for rect in drawn)
+
+
+def test_a_plans_title_and_scale_bar_stand_left_of_it_and_its_chainages_inside_it():
+    """TD-IP-03's plan wrote its title over it, 2 mm from the page's top edge, and its start's
+    chainage, -250, under the scale bar in its lower left corner (documents audit of 5 December
+    2026), and a plan in the band of the titles is filled by its corridor from top to bottom.
+    The plan's title and its scale bar stand left of it, the bar a round distance at the plan's
+    own scale; each end's chainage is written inside the plan."""
+
+    from matplotlib import pyplot
+    from matplotlib.text import Text
+
+    from mining_pipeline.products import line_sheet_panels as panels
+    from mining_pipeline.products import map_sheets
+
+    empty = pd.DataFrame({"easting": [], "northing": []})
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    for stretch in (
+        LineString([(E0, N0), (E0 + 500.0, N0 + 1_600.0)]),
+        LineString([(E0, N0), (E0 + 3_750.0, N0 + 100.0)]),
+    ):
+        corridor = stretch.buffer(50.0, cap_style="flat")
+        size = panels.plan_size(stretch, corridor, panels.PLAN_IN)
+        rect = panels.plan_rect(size)
+        frame = panels.plan_frame(stretch, corridor, rect[2] * width_in / (rect[3] * height_in))
+        figure = map_sheets.new_sheet()
+        start, end = stretch.coords[0], stretch.coords[-1]
+        panels.draw_plan(
+            figure, rect, frame=frame, epsg=EPSG, stretch=stretch, corridor=corridor,
+            others=[], areas=[], layers=[], area=None, samples=empty, collars=empty, bodies=[],
+            ends=[(start, "-250"), (end, "1400")],
+        )  # fmt: skip
+        (axes,) = figure.axes
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        plan = axes.get_window_extent(renderer)
+        title, *numbers = figure.texts
+        assert title.get_text() == panels.plan_title(EPSG)
+        written = [text.get_window_extent(renderer) for text in figure.texts]
+        bar = [shape.get_window_extent(renderer) for shape in figure.artists]
+        assert len(numbers) == 2 and len(bar) == 4
+        assert all(box.x1 < plan.x0 and not box.overlaps(plan) for box in [*written, *bar])
+        # The title's top is the plan's, the scale bar under it.
+        assert written[0].y1 == pytest.approx(plan.y1, abs=1.0)
+        assert all(box.y1 <= written[0].y0 for box in [*written[1:], *bar])
+        # The bar is as long as its distance at the plan's scale.
+        metres = float(numbers[0].get_text().split()[0]) * (
+            1000.0 if numbers[0].get_text().endswith("km") else 1.0
+        )
+        length = (bar[-1].x1 - bar[0].x0) / figure.dpi
+        assert length == pytest.approx(metres * rect[2] * width_in / (frame[1] - frame[0]), 0.02)
+        chainages = [
+            Text.get_window_extent(text, renderer)
+            for text in axes.findobj(Text)
+            if text.get_text() in ("-250", "1400")
+        ]
+        assert len(chainages) == 2
+        assert all(plan.contains(box.x0, box.y0) and plan.contains(box.x1, box.y1)
+                   for box in chainages)  # fmt: skip
+        pyplot.close(figure)
+
+
+def test_every_part_of_a_line_sheet_keeps_inside_the_pages_margins(tmp_path, monkeypatch):
+    """TD-IP-03's sheet wrote its plan's title 2 mm from the page's top edge, the plan's frame
+    above the page's title, and its geology rows' names from 1.5 mm in from the page's left
+    edge, where most printers print nothing (documents audit of 5 December 2026). Every part of
+    a line sheet keeps inside the margins its titles and footer keep: of an east-west line,
+    whose plan stands in the band of the titles, and of a north-south line, whose plan stands
+    beside the panels, with a long geology map's name beside the strip."""
+
+    from mining_pipeline.engine.workflows.line_sheets import execute
+    from mining_pipeline.products import map_sheets, section_frame
+    from tests.helpers.sheets import record, record_margins
+
+    margins = record_margins(monkeypatch, "Line sheets |")
+    panels = record(monkeypatch)
+    title = "Nudengiin Khar 1:30,000 geological map of the licence, the contractor's compilation"
+    spec = _specification(
+        tmp_path, soils=None, hypotheses=None,
+        geology=[{"title": title, "path": "geology.gpkg", "unit": "code"}],
+    )  # fmt: skip
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", north=True)]
+    execute(spec, tmp_path / "out", ip_runs=runs)
+    pages = {name: found for name, found in margins.items() if "_Line_L" in name}
+    assert len(pages) == 2
+    assert pages == {name: [] for name in pages}
+    # Each plan's top is on the top of the page's title: the band's height for the east-west
+    # line, taller beside the panels for the north-south one.
+    width_in, height_in = map_sheets.SHEET_SIZE_IN
+    plans = {
+        p.sheet: p
+        for p in panels
+        if p.sheet in pages and p.equal
+        and p.drawn[0] + p.drawn[2] == pytest.approx(section_frame.RIGHT * width_in, abs=0.01)
+    }  # fmt: skip
+    assert len(plans) == 2
+    for sheet, plan in plans.items():
+        assert height_in - plan.drawn[1] - plan.drawn[3] == pytest.approx(
+            map_sheets.TITLE_TOP_IN, abs=0.01
+        )
+        band = plan.drawn[3] == pytest.approx(section_frame.band_height_in(), abs=0.01)
+        assert band == sheet.endswith("Line_L1.png")
+
+
+def test_an_areas_document_carries_the_notes_of_its_own_lines_alone(tmp_path):
+    """Altan Jim's line sheets carried the notes of all 30 of the licence's lines, not in line
+    order (documents audit of 5 December 2026). An area's document carries the notes of its
+    own lines alone, in their order; the package's document carries every line's."""
+
+    from pypdf import PdfReader
+
+    from mining_pipeline.engine.workflows.line_sheets import execute
+
+    second = tmp_path / "area_b.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["B"]}, geometry=[box(E0 - 100, N0 + 250, E0 + 600, N0 + 350)], crs=EPSG
+    ).to_file(second)
+    spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[])
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["detail_areas"].append({"name": "Area B", "path": second.name, "lines": ["L2"]})
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    out = tmp_path / "out"
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 300.0)]
+    execute(spec, out, ip_runs=runs)
+    facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+
+    def notes(pdf: str) -> str:
+        """The notes sheets' words in ``pdf``, without their spaces, as the PDF's text runs."""
+
+        texts = [page.extract_text().replace(" ", "") for page in PdfReader(out / pdf).pages]
+        return "".join(text for text in texts if "Notestothe" in text)
+
+    out = out / "package"
+    every = notes(facts["pdf"])
+    assert "L1(AreaA)" in every and "L2(AreaB)" in every
+    assert every.index("L1(AreaA)") < every.index("L2(AreaB)")
+    for area, own, other in (("Area A", "L1", "L2"), ("Area B", "L2", "L1")):
+        said = notes(facts["area_pdfs"][area])
+        assert f"Notestothelinesheetsof{area.replace(' ', '')}" in said
+        assert f"{own}({area.replace(' ', '')})" in said and f"{other}(" not in said
+
+
+def test_a_magnetic_body_and_model_are_named_in_words_not_codes():
+    """The line sheets named magnetic bodies "GTsagaan_Del-SCALAR-06" and models by their run,
+    scope and tag (documents audit of 5 December 2026). A magnetic body is named by its number
+    and its model's survey, a model by its survey, quantity and run; an IP body keeps the id the
+    drill packages give it."""
+
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from mining_pipeline.products.line_sheets import body_name, model_words
+
+    sheet = cast(
+        Any,
+        SimpleNamespace(
+            magnetic_models=[
+                SimpleNamespace(label="mag-td GROUND_Tsagaan_Del SCALAR"),
+                SimpleNamespace(label="mag-r2 MAG_B02 MVI"),
+            ]
+        ),
+    )
+    named = {
+        "mag-td GTsagaan_Del-SCALAR-06": "magnetic body 06 of the Tsagaan Del ground survey",
+        "mag-r2 B02-MVI-11": "magnetic body 11 of the flown block B02",
+    }
+    for target, words in named.items():
+        assert body_name(sheet, {"target": target, "method": "magnetic"}) == words
+    assert body_name(sheet, {"target": "ip-3d IP3D2-08", "method": "ip"}) == "IP3D2-08"
+    assert model_words("mag-td GROUND_Tsagaan_Del SCALAR") == (
+        "Tsagaan Del ground survey susceptibility model (run mag-td)"
+    )
+    assert model_words("mag-r2 MAG_B02 MVI", "decision use eligible") == (
+        "flown block B02 magnetisation (MVI) model (run mag-r2; decision use eligible)"
+    )
 
 
 def test_the_specification_is_checked_before_any_run_is_read(tmp_path):
@@ -663,3 +1061,120 @@ def test_the_operation_declares_its_specification_and_binds_its_runs(project, tm
     assert deposit_runs.CATALOGUE.resolve() in bound
     assert (tmp_path / "geology.gpkg").resolve() in bound
     assert (tmp_path / "area.gpkg").resolve() in bound
+
+
+def _population(key: str, name: str, method: str):
+    from mining_pipeline.products.geochemistry_package import Population
+
+    empty = pd.DataFrame()
+    return Population(
+        key=key, name=name, method=method, run_id="run", values=empty, fences=empty,
+        controls=empty, duplicates=empty,
+    )  # fmt: skip
+
+
+def test_a_pxrf_population_is_named_by_its_method_and_drawn_with_a_marker_of_its_own(
+    monkeypatch,
+):
+    """Nergui Undur's UT-LN2 named its two soil populations "Urtiin Gol soil (SGS ...)" and
+    "Urtiin Gol" and drew both as one grey circle: the pXRF run names a population by its area
+    alone, and the seventh of seven populations took the first one's marker (documents audit of
+    5 December 2026). A pXRF population is named by its run's name with the medium the
+    specification declares and the method where that name does not say them, and every
+    declared population has a marker of its own, in the order the specification declares
+    them."""
+
+    from mining_pipeline.core.interpretation import deposit_sources
+    from mining_pipeline.engine.workflows import line_sheets
+    from mining_pipeline.products import geochemistry_package, line_sheet_panels, map_sheets
+    from mining_pipeline.products import line_sheets as sheets
+
+    laboratory = [
+        _population("assay/sant", "Sant soil (SGS IC40A)", "laboratory (IC40A)"),
+        _population("assay/urtiin_gol", "Urtiin Gol soil (SGS IC40A)", "laboratory (IC40A)"),
+    ]
+    areas = ["Zuun", "Kheseg Uul", "Sant (Bruker GeoMining)", "Sant (Bruker GeoExploration)"]
+    pxrf = [_population(f"pxrf/{index}", area, "pXRF (Bruker)") for index, area in enumerate(areas)]
+    pxrf.append(_population("pxrf/urtiin_gol", "Urtiin Gol", "pXRF (Bruker)"))
+    # Nudengiin Khar's pXRF run names its population with its medium and instrument.
+    pxrf.append(_population("pxrf/soil", "Soil (Olympus Vanta, Geochem 3-beam)", "pXRF (Vanta)"))
+    monkeypatch.setattr(geochemistry_package, "read_assay_run", lambda _run: laboratory)
+    monkeypatch.setattr(geochemistry_package, "read_pxrf_run", lambda _run: pxrf)
+    monkeypatch.setattr(deposit_sources, "judged_samples", lambda *_args: pd.DataFrame())
+    declared = ("pxrf/urtiin_gol", "assay/urtiin_gol", "pxrf/0", "pxrf/1", "pxrf/2", "pxrf/3")
+    soils = line_sheets.Soils(populations=(*declared, "assay/sant", "pxrf/soil"), basis="test")
+    _judged, populations = line_sheets._soils(
+        ["assays"], ["pxrf"], soils, SimpleNamespace(kind_cuts=lambda _kind: None)
+    )
+    assert populations == (
+        ("pxrf/urtiin_gol", "Urtiin Gol soil, pXRF"),
+        ("assay/urtiin_gol", "Urtiin Gol soil (SGS IC40A)"),
+        ("pxrf/0", "Zuun soil, pXRF"),
+        ("pxrf/1", "Kheseg Uul soil, pXRF"),
+        ("pxrf/2", "Sant (Bruker GeoMining) soil, pXRF"),
+        ("pxrf/3", "Sant (Bruker GeoExploration) soil, pXRF"),
+        ("assay/sant", "Sant soil (SGS IC40A)"),
+        ("pxrf/soil", "Soil (Olympus Vanta, Geochem 3-beam), pXRF"),
+    )
+    keys = [key for key, _name in populations]
+    handles = line_sheet_panels.population_handles(populations, set(keys))
+    assert [handle.get_label() for handle in handles] == [name for _key, name in populations]
+    assert len({handle.get_marker() for handle in handles}) == len(populations)
+    # The laboratory and the pXRF results of one station are drawn each with its own marker.
+    station = pd.DataFrame(
+        {
+            "population": ["pxrf/urtiin_gol", "assay/urtiin_gol", "assay/sant"],
+            "element": "Mo", "chainage_m": 100.0, "value_ppm": 4.0, "fence_ppm": 2.0,
+            "censored": False, "anomalous": True,
+        }
+    )  # fmt: skip
+    figure = map_sheets.new_sheet()
+    axes = line_sheet_panels.draw_soils(
+        figure, (0.1, 0.2, 0.7, 0.6), station, ("Mo",), populations,
+        line_sheet_panels.ratio_scale(), x_limits=(0.0, 200.0), empty="none",
+    )  # fmt: skip
+    drawn = [c for c in axes.collections if len(c.get_offsets())]
+    shapes = {c.get_paths()[0].vertices.round(3).tobytes() for c in drawn}
+    assert len(drawn) == len(shapes) == 3
+    # The line's notes count each population's samples, the names apart by semicolons since a
+    # name may hold a comma.
+    sheet = SimpleNamespace(
+        soils=station.assign(sample_id=["S1", "S1", "S2"]), populations=populations,
+        elements=("Mo",), element_basis="declared",
+    )  # fmt: skip
+    note = sheets._soil_note(SimpleNamespace(corridor=(25.0,)), sheet)  # ty: ignore[invalid-argument-type]
+    assert note.startswith(
+        "Soil samples within 25 m: Urtiin Gol soil, pXRF 1; Urtiin Gol soil (SGS IC40A) 1; "
+        "Sant soil (SGS IC40A) 1. Elements Mo"
+    )
+    with pytest.raises(ValueError, match="a marker of its own"):
+        line_sheets.Soils(
+            populations=tuple(f"pxrf/{n}" for n in range(11)), basis="too many to tell apart"
+        )
+
+
+def test_a_geology_rows_name_is_its_maps_title_without_the_details_in_brackets():
+    """The strip's rows were named "Nergui Undur 1:50,000..." and "Heseg Uul geology...", cut
+    mid-phrase (documents audit of 5 December 2026). A row is named by its map's place, scale
+    and kind, its title without the details in brackets that the notes give in full, whole in
+    the room left of the strip."""
+
+    from mining_pipeline.products import package_frame
+    from mining_pipeline.products.line_sheet_panels import ROW_NAME_IN, ROW_NAME_SIZE, row_name
+
+    titles = {
+        "Nergui Undur 1:50,000 geology (F-3694 digitisation, register input 13)": (
+            "Nergui Undur\n1:50,000 geology"
+        ),
+        "Heseg Uul geology master v3 (F-3694 1:10,000 digitisation)": (
+            "Heseg Uul geology\nmaster v3"
+        ),
+        "Sant 1:10,000 geology (1984 map, integrated 2026-08-11)": "Sant 1:10,000\ngeology",
+        "Nudengiin Khar 1:30,000 map (2026 digitisation)": "Nudengiin Khar\n1:30,000 map",
+    }
+    for title, name in titles.items():
+        assert row_name(title) == name
+        for line in name.split("\n"):
+            assert package_frame.text_width_in(line, ROW_NAME_SIZE) <= ROW_NAME_IN
+    # A title too long even without its brackets is still cut after a whole word.
+    assert row_name("Nudengiin Khar 1:30,000 geological map of the licence").endswith("...")

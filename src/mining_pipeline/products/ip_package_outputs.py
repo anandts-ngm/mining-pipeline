@@ -5,9 +5,9 @@ chainage, the stretches where each section reaches its run's chargeable threshol
 depth of investigation, the detail areas and the licence; its tables are the lines, the readings
 set aside, the fits, the colour stretches and the chargeable stretches. The IP 3-D package
 (``VOLUMES``) holds the lines and, of each joint 3-D model, the shell, conductor, resistor and
-class footprints, and in ``rasters/`` the depth slices the sheets draw, each with a layer marking
-the cells beyond the model's depth of investigation, which the sheets fade; its tables are the
-lines, the fits, the colour stretches and the depth slices. A model with more than one
+class footprints, and in ``rasters/`` every depth slice the run wrote, each with a layer marking
+the cells beyond the model's depth of investigation, which the project can grey out; its tables
+are the lines, the fits, the colour stretches and the depth slices. A model with more than one
 chargeability fit gives each fit its own chargeability slices, footprints and rows. Both close
 with the package's Table 1 (``products.table1``). Everything is read from what the package
 drew; nothing is recalculated.
@@ -37,6 +37,7 @@ from mining_pipeline.core.ip.contracts import (
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
 )
+from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -62,6 +63,7 @@ __all__ = [
     "fit_record",
     "fit_short",
     "fit_words",
+    "line_title",
     "methods",
     "reading_words",
     "reason_count",
@@ -69,6 +71,14 @@ __all__ = [
     "set_aside_words",
     "write_outputs",
 ]
+
+
+def line_title(line_id: str) -> str:
+    """A line as a title names it: 'Line BT-1B-03', but a line whose id already says so as it
+    is ('Line-1'), not 'Line Line-1'."""
+
+    return line_id if line_id.casefold().startswith("line") else f"Line {line_id}"
+
 
 #: The two IP packages, by the ``package`` their index names: the 2.5-D sections of the lines,
 #: and the joint 3-D models of some of them, which the licence project files beside each other.
@@ -132,10 +142,11 @@ def methods(c: _Context) -> list[str]:
         "Each line was inverted on its own by ip.process: DC readings recover a bounded "
         "log-conductivity model, then the chargeability is recovered with that conductivity fixed "
         "(two-stage DC-to-IP inversion in SimPEG 2.5-D). Each section is drawn from its run's "
-        "model cells on a 2.5 m display grid, interpolated linearly between the cells' centres "
-        "in the line's station and elevation (resistivity in log10), so every value, peak and low "
-        "drawn is a cell's; the half-cell beyond the outermost centres takes its containing "
-        "cell's value, each column's uppermost cell is drawn up to the ground line (the cells "
+        "model cells on a 2.5 m display grid, interpolated between the cells' centres in the "
+        "line's station and elevation, bilinearly among cells of one size (resistivity in "
+        "log10), each cell's weight falling from its centre to nought at the centres of the "
+        "cells touching it, so every value, peak and low drawn is a cell's and the drawing runs "
+        "on to the model's edge; each column's uppermost cell is drawn up to the ground line (the cells "
         "follow the terrain only in steps of a cell), and nothing is smoothed. The run's depth of "
         "investigation, chargeable "
         "threshold, colour stretch and fit records are read from the cells.",
@@ -173,13 +184,15 @@ def _volume_methods(c: _Context) -> list[str]:
         "split where two fits meet along the line midway between their nearest electrodes); a "
         "fit's values are never compared with another's.",
         "Joint 3-D model along a line: the vertical plane through the line's stations, "
-        "interpolated linearly for display between the centres of the model cells it cuts "
-        "(resistivity in log10), so every value drawn is a cell's, each column's uppermost cell "
+        "interpolated for display in three dimensions between the centres of the model's cells, "
+        "trilinearly among cells of one size (resistivity in log10), so every peak and low "
+        "drawn is a cell's, each column's uppermost cell "
         "drawn up to the line's ground, beside the line's 2.5-D sections, drawn the same way, on "
         "the line's colour stretch. Depth slices: as the run wrote them, on one stretch per quantity "
         "and chargeability fit over the cells inside the model's depth of investigation (DOI "
         "index at or below its level) and not held at a bound, every cell in full colour and the "
-        "edge of the depth of investigation a black line.",
+        "edge of the depth of investigation a black line; a slice wholly beyond the depth of "
+        "investigation has no page, only its raster.",
         "Shell footprints: the outline in plan of each body the run drew at its chargeability "
         "levels, each fit's apart. Conductor footprints: the same of each conductor shell "
         "(conductivity at its percentile levels, in mS/m), in the colour its resistivity takes "
@@ -665,7 +678,7 @@ def _rgba(colour: str) -> str:
 
 # ---- rasters -------------------------------------------------------------------------------------
 def _write_rasters(c: _Context, folder: Path) -> list[_Slice]:
-    """Each depth slice the sheets draw, copied as its run wrote it, and beside it a mask of its
+    """Each depth slice the run wrote, copied as written, and beside it a mask of its
     cells beyond the model's depth of investigation (1 there, no data elsewhere)."""
 
     found = []
@@ -792,7 +805,7 @@ def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
                 "array": meta.get("array"), "max_separation_m": meta.get("max_separation_m"),
                 "electrode_from_m": line.electrode_from, "electrode_to_m": line.electrode_to,
                 "instrument": line.support.get("instrument") or "",
-                "recorded": line.support.get("acquired_local") or "",
+                "receiver_file_dated": file_time(line.support.get("acquired_local") or ""),
                 "readings_recorded": qc.get("input_readings"), "readings_dc_fit": qc.get("dc_used"),
                 "readings_ip_fit": qc.get("ip_used"),
                 "readings_downweighted": (qc.get("readings_by_reason") or {}).get(DOWNWEIGHTED, 0),

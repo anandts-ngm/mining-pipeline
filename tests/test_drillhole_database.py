@@ -9,6 +9,7 @@ the seconds were lost and one sample relabelled, and a Bruker export in wt.% wit
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -16,6 +17,7 @@ import pytest
 
 from mining_pipeline.core.drilling import core_pxrf
 from mining_pipeline.core.drilling.register_readers import read_interval_table, sample_depth
+from mining_pipeline.products import sheet_tables
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.sheets import a4_landscape
 
@@ -997,3 +999,176 @@ def test_an_assemblage_a_hole_does_not_log_the_minerals_of_is_not_read_as_absent
     ):
         with pytest.raises(ValidationError):
             LogFeatureSpec.model_validate(base | broken)
+
+
+def test_the_plan_holds_every_declared_area_whole_and_every_hole_with_its_margin():
+    from shapely.geometry import box
+
+    from mining_pipeline.products.drill_database_package import plan_extent
+
+    collars = pd.DataFrame(
+        {"easting": [1000.0, 2000.0], "northing": [5000.0, 5200.0],
+         "toe_easting": [1100.0, 1900.0], "toe_northing": [5000.0, 5300.0]}
+    )  # fmt: skip
+    # One area reaches north of every hole (Urtiin Gol at Nergui Undur), one lies far south of
+    # them with no hole in it, and one holds a hole near its edge.
+    areas = [
+        ("North", box(1500.0, 5100.0, 1800.0, 6400.0)),
+        ("South", box(3000.0, 3000.0, 3500.0, 3200.0)),
+        ("Edge", box(950.0, 4990.0, 1200.0, 5100.0)),
+    ]
+    west, east, south, north = plan_extent(collars, areas, 250.0)
+    assert (west, east, south, north) == (700.0, 3750.0, 2750.0, 6650.0)
+    for _name, area in areas:
+        x0, y0, x1, y1 = area.bounds
+        assert west < x0 and x1 < east and south < y0 and y1 < north
+    # Without areas the plan holds the holes and their toes with the margin round them.
+    assert plan_extent(collars, [], 250.0) == (750.0, 2250.0, 4750.0, 5550.0)
+
+
+def test_no_two_lithologies_of_one_log_are_drawn_alike():
+    from matplotlib.colors import to_hex
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_database_layers import lithology_column, lithology_styles
+
+    # ZHDH2601's geotechnical log names 29 lithologies, more than the palette's 20 colours.
+    names = [f"granodiorite, unit {index}" for index in range(29)]
+    styles = lithology_styles(names)
+    assert len({(style.colour, style.hatch) for style in styles.values()}) == len(names)
+    # The first twenty take twenty colours of their own, unpatterned.
+    first = list(styles.values())[:20]
+    assert len({style.colour for style in first}) == 20
+    assert all(style.hatch is None for style in first)
+    assert all(style.hatch for style in list(styles.values())[20:])
+    # And so they are drawn down the hole: each pattern in black over its colour, not in it.
+    geology = pd.DataFrame(
+        {"from_m": np.arange(29.0), "to_m": np.arange(1.0, 30.0), "label": names}
+    )
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.15, 0.8))
+    axes.set_ylim(29.0, 0.0)
+    lithology_column(axes, geology, names, 29.0)
+    drawn = [
+        (to_hex(fill.get_facecolor()[0]), fill.get_hatch(), to_hex(fill.get_hatchcolor()[0]))
+        for fill in axes.collections
+    ]
+    assert len(set(drawn)) == len(names)
+    assert all(hatch_colour == "#000000" for _fill, hatch, hatch_colour in drawn if hatch)
+
+
+def test_a_lithology_is_named_whole_inside_its_interval_or_left_to_the_key():
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.drill_database_layers import IntervalName, lithology_column
+
+    name = "Fresh granodiorite, jointed with local broken zones (photo-logged)"
+    geology = pd.DataFrame(
+        {"from_m": [0.0, 40.0], "to_m": [40.0, 40.5], "label": [name, "Fault gouge"]}
+    )
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.15, 0.8))
+    axes.set_ylim(100.0, 0.0)
+    key = lithology_column(axes, geology, [name, "Fault gouge"], 100.0)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    written = [item for item in axes.texts if isinstance(item, IntervalName)]
+    # Every name is written whole, wrapped to the column; a 0.5 m interval cannot hold its name,
+    # which the key carries instead.
+    assert [item.get_text().replace("\n", " ") for item in written] == [name, "Fault gouge"]
+    assert "..." not in "".join(item.get_text() for item in written)
+    assert [item.fits(renderer) for item in written] == [True, False]
+    column = axes.get_window_extent(renderer)
+    assert written[0].get_window_extent(renderer).x1 <= column.x1
+    assert [patch.get_label() for patch in key] == [name, "Fault gouge"]
+
+
+def test_the_reference_composites_hold_the_converted_readings_beside_the_reference_instruments():
+    from mining_pipeline.products.drill_database_package import DatabaseRun
+
+    composites = pd.DataFrame(
+        {
+            "hole_id": ["H1", "H1", "H2", "H2"],
+            "element": ["Cu"] * 4,
+            "value_ppm": [10.0, 10.0, 30.0, 31.0],
+            "series": ["Vanta 801119", "Vanta 801119 scale", "Bruker", "Vanta 801119 scale"],
+        }
+    )
+    run = DatabaseRun(
+        folder=Path("."),
+        run_id="r",
+        summary={"core_pxrf": {"reference": "Vanta 801119"}},
+        tables={"pXRF_Composites": composites},
+    )
+    # H2 was read by the Bruker alone: only the reference-scale series carries it, converted.
+    assert run.reference_composites()["hole_id"].tolist() == ["H1", "H2"]
+    without = DatabaseRun(folder=Path("."), run_id="r", summary={}, tables=run.tables)
+    assert len(without.reference_composites()) == 4
+
+
+def test_every_cell_of_the_summary_table_ends_clear_of_the_next_column(monkeypatch):
+    """Nergui Undur's summary ran DTDH2601's core pXRF cell ("... Vanta 804716 19.1") into
+    "granitoid 21" and set the headings "Length (m)" and "Sheet depth (m)" touching (documents
+    audit of 5 December 2026): the table measured its cells as drawn at 200 dpi, a few per cent
+    narrower than the PDF sets them, and kept no room between columns. Every line of every
+    cell, measured as the PDF sets its type, ends at least 3 pt before the next column, and a
+    long cell wraps between instruments, never inside one."""
+
+    from types import SimpleNamespace
+
+    from matplotlib.textpath import TextToPath
+
+    from mining_pipeline.products import drill_database_package as package
+    from mining_pipeline.products import map_sheets
+
+    holes = pd.DataFrame(
+        {
+            "hole_id": ["DTDH2601", "ZHDH2604"], "easting": [686451.8, 685264.0],
+            "northing": [5452041.4, 5452318.0], "elevation_m": [973.8, 908.0],
+            "azimuth_deg": [271.8, 50.1], "dip_deg": [60.0, 64.0], "length_m": [221.4, 503.0],
+            "collar_sheet_depth_m": [221.4, 503.0],
+            "geology_log": [
+                "DTDH2603_Geological_Log (2026-10-29).xlsx", "ZHDH2604_Geological_Log.xlsx",
+            ],
+            "sampling_intervals": [253, 575], "granitoid_composites": [21, 251],
+            "skarn_composites": [0, 0],
+        }
+    )  # fmt: skip
+    instruments = pd.DataFrame(
+        {
+            "hole_id": ["DTDH2601"] * 3 + ["ZHDH2604"],
+            "instrument": ["Bruker", "Vanta 801119", "Vanta 804716", "Vanta 801119"],
+            "metres_read": [219.4, 21.0, 19.1, 500.5],
+        }
+    )
+    monkeypatch.setattr(package, "_holes_table", lambda _c: holes)
+    monkeypatch.setattr(package, "_instruments_table", lambda _c: instruments)
+    drawn: list = []
+    original = sheet_tables.table
+
+    def table(figure, rows, **kwargs):
+        before = len(figure.texts)
+        bottom = original(figure, rows, **kwargs)
+        drawn.append((figure.texts[before:], kwargs))
+        return bottom
+
+    monkeypatch.setattr(sheet_tables, "table", table)
+    context = SimpleNamespace(
+        spec=SimpleNamespace(project="Test"), classes=("granitoid", "skarn"),
+        run=SimpleNamespace(reference="Vanta 801119", holes=[]),
+    )  # fmt: skip
+    package._summary_sheet(context)  # ty: ignore[invalid-argument-type]
+    ((texts, kwargs),) = drawn
+    width_in = map_sheets.SHEET_SIZE_IN[0]
+    edges = np.cumsum([kwargs["x"], *kwargs["widths"]])
+    assert edges[0] >= 0.04 and edges[-1] <= map_sheets.RIGHT_MARGIN + 1e-9
+    measure = TextToPath()
+    for text in texts:
+        column = int(np.argmin(np.abs(edges[:-1] - text.get_position()[0])))
+        for line in text.get_text().split("\n"):
+            line_pt, _, _ = measure.get_text_width_height_descent(
+                line, text.get_fontproperties(), ismath=False
+            )
+            clear_pt = (edges[column + 1] - edges[column]) * width_in * 72 - line_pt
+            assert clear_pt >= 3.0, (text.get_text(), clear_pt)
+    cells = {text.get_text() for text in texts}
+    assert "Bruker\xa0219.4; Vanta\xa0801119\xa021;\nVanta\xa0804716\xa019.1" in cells

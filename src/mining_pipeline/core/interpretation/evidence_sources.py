@@ -407,7 +407,7 @@ def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
     """Per composited interval: how strongly its target metals favour the target, and reliability.
 
     A composite's true value lies in a range (:func:`~mining_pipeline.core.drilling.
-    hole_evidence.composite_range`): up to ``value + censored_bound`` where part of it is below
+    hole_analyses.composite_range`): up to ``value + censored_bound`` where part of it is below
     detection (unbounded where a limit is unknown), and either side of ``value`` where it was
     converted from another instrument's scale. Its favour is a range too. ``favour`` is the
     strongest favour of the lower bounds and ``favour_upper`` the strongest favour the metals
@@ -416,7 +416,7 @@ def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
     counting for or against the target. ``reliability`` is that of the metal setting ``favour``.
     """
 
-    from mining_pipeline.core.drilling.hole_evidence import composite_range
+    from mining_pipeline.core.drilling.hole_analyses import composite_range
 
     rows = []
     if not len(table):

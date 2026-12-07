@@ -140,26 +140,37 @@ def browser_result(
 
     path = path or tmp_path / f"{result_id}.html"
     path.write_text(page, encoding="utf8")
-    result = subprocess.run(
-        [
-            browser,
-            headless,
-            "--no-sandbox",
-            "--no-first-run",
-            "--disable-background-networking",
-            "--enable-unsafe-swiftshader",
-            "--use-angle=swiftshader",
-            f"--user-data-dir={tmp_path / 'browser'}",
-            f"--window-size={window}",
-            f"--virtual-time-budget={budget_ms}",
-            *flags,
-            "--dump-dom",
-            url or path.as_uri(),
-        ],
-        capture_output=True,
-        timeout=timeout,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+
+    def load(profile: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [
+                browser,
+                headless,
+                "--no-sandbox",
+                "--no-first-run",
+                "--disable-background-networking",
+                "--enable-unsafe-swiftshader",
+                "--use-angle=swiftshader",
+                f"--user-data-dir={tmp_path / profile}",
+                f"--window-size={window}",
+                f"--virtual-time-budget={budget_ms}",
+                *flags,
+                "--dump-dom",
+                url or path.as_uri(),
+            ],
+            capture_output=True,
+            timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+
+    # Software WebGL competes for the processor with whatever else the machine runs (an
+    # inversion, the other test workers), and a browser that starts slowly under that load can
+    # overrun the timeout once. The page is loaded once more, in a new profile since the killed
+    # browser may still hold the first one; a page that really hangs overruns again and fails.
+    try:
+        result = load("browser")
+    except subprocess.TimeoutExpired:
+        result = load("browser-again")
     assert result.returncode == 0, result.stderr.decode("utf8", errors="replace")[-2000:]
     match = re.search(
         rf'<pre id="{re.escape(result_id)}">(.*?)</pre>',

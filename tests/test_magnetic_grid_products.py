@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics import interpretation
-from mining_pipeline.products import color_ramps, magnetic_grids
+from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets
 
 EPSG = 32649
 SPACING = 10.0
@@ -433,6 +433,7 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     )
     assert records["residual_tmi"]["contours"]["levels"] > 0
     assert methods["drawing"] == magnetic_grids.BETWEEN_CENTRES_NOTE
+    assert "owner" not in methods["drawing"]
 
     for sheet, record in zip(sheets, methods["sheets"], strict=True):
         with Image.open(sheet) as image:
@@ -503,7 +504,7 @@ def test_a_grid_sheet_draws_its_field_between_cell_centres_with_its_contours():
     (image,) = axes.get_images()
     # The 10 m cells are drawn as several squares each, interpolated between their centres.
     assert image.get_array().shape[0] > values.shape[0]
-    contours = magnetic_grids.grid_contours(values, extent, scale)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product="residual_tmi")
     assert contours.interval and contours.lines
     blank = box(0.0, 200.0, 40.0, 240.0)
     for level, index, geometry in contours.lines:
@@ -511,14 +512,182 @@ def test_a_grid_sheet_draws_its_field_between_cell_centres_with_its_contours():
         assert index == (round(level / contours.interval) % 5 == 0)
     assert any(level < 0 for level, _index, _geometry in contours.lines)
     labels = {text.get_text() for text in axes.texts}
-    assert {f"{level:g}" for level, index, _ in contours.lines if index} & labels
+    assert {map_sheets.tick_label(level) for level, index, _ in contours.lines if index} & labels
     legend = [text.get_text() for text in figure.legends[0].get_texts()]
-    assert f"Contour every {contours.interval:g} nT" in legend
+    interval = map_sheets.plain_number(contours.interval)
+    assert f"Contour every {interval} nT" in legend
     notes = " ".join(text.get_text() for text in figure.texts).replace("\n", " ")
-    assert "Drawn between cell centres" in notes and f"every {contours.interval:g} nT" in notes
+    assert "Drawn between cell centres" in notes and f"every {interval} nT" in notes
     # A field drawn on a sequential scale keeps solid lines; a signed grid dashes below zero.
     assert not contours.signed
     signed = magnetic_grids.grid_contours(
-        values, extent, magnetic_grids.scale("first_vertical_derivative", values)
+        values, extent, magnetic_grids.scale("reduced_to_pole", values), product="reduced_to_pole"
     )
-    assert signed.signed
+    assert not signed.signed
+    derivative = magnetic_grids.grid_contours(
+        values,
+        extent,
+        magnetic_grids.scale("first_vertical_derivative", values),
+        product="first_vertical_derivative",
+    )
+    assert derivative.signed
+
+
+def test_a_contours_value_keeps_clear_of_the_picks_and_no_furniture_hides_one():
+    """Urtiin Gol's contour values '0' and '100' were written over its pick GN-008, and Zuun's
+    scale bar hid its pick AN-014: the picks are marked before the contours' values are written,
+    which keep clear of them, and over the map's furniture."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+    from mining_pipeline.products import magnetics_package, map_sheets
+
+    x = np.linspace(-1.0, 1.0, 24)
+    values = 300.0 * np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 3.0) - 60.0
+    extent = (0.0, 240.0, 0.0, 240.0)
+    scale = magnetic_grids.scale("residual_tmi", values)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product="residual_tmi")
+    # Picks where each labelled contour would carry its value, and one in the scale bar's corner.
+    points = [
+        geometry.interpolate(share, normalized=True)
+        for _level, index, geometry in contours.lines
+        if index
+        for share in (0.4, 0.5, 0.6)
+    ]
+    points.append(Point(8.0, 6.0))
+    picks = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"anomaly_id": [f"AN-{i:03d}" for i in range(len(points))], "polarity": "positive"},
+        geometry=points, crs=f"EPSG:{EPSG}",
+    )  # fmt: skip
+    figure, axes = magnetic_grids.draw_sheet(
+        values=values, extent=extent, product=grid_product("residual_tmi"), colour_scale=scale,
+        boundary=[], outline=box(*extent[::2], *extent[1::2]), outline_label="coverage",
+        header="Synthetic", footer="", status_note="", epsg=EPSG,
+        marks=lambda axes: magnetics_package._mark_picks(axes, picks),
+    )  # fmt: skip
+    renderer = figure.canvas.get_renderer()
+    marks = [line for line in axes.lines if line.get_marker() == "^"]
+    assert len(marks) == len(points)
+    levels = {f"{level:g}" for level, index, _ in contours.lines if index}
+    written = [text for text in axes.texts if text.get_text() in levels]
+    assert written
+    for text in written:
+        extent_of = text.get_window_extent(renderer)
+        assert not [mark for mark in marks if mark.get_window_extent(renderer).overlaps(extent_of)]
+    assert min(mark.get_zorder() for mark in marks) > map_sheets.FURNITURE_ZORDER + 0.1
+
+
+def test_a_grid_of_large_values_writes_its_levels_and_ticks_with_thousands_separated():
+    """Nudengiin Khar's pseudo-gravity sheet said 'Contours every 50000 nT·m', labelled its
+    index contours '250000' and its colour bar '180000' (documents audit of 5 December 2026):
+    a sheet writes its levels and ticks as its tables write numbers, '50,000'."""
+
+    import re
+
+    from mining_pipeline.products import magnetics_package_layers
+
+    x = np.linspace(-1.0, 1.0, 24)
+    values = 6.0e5 * np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 3.0) - 2.5e5
+    extent = (0.0, 240.0, 0.0, 240.0)
+    scale, axes, legend, notes = _sheet("pseudo_gravity", values, extent)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product="pseudo_gravity")
+    assert contours.interval is not None and contours.interval >= 10_000
+    figure = axes.figure
+    figure.canvas.draw()
+    ticks = [
+        label.get_text()
+        for bar in figure.axes
+        if bar is not axes
+        for label in bar.get_yticklabels()
+        if label.get_text()
+    ]
+    words = [*legend, notes, *(text.get_text() for text in axes.texts), *ticks]
+    bare = [word for word in words if re.search(r"(?<![\d,.])[−-]?\d{5,}(?![\d,])", word)]
+    assert not bare
+    assert any(re.fullmatch(r"−?\d{1,3}(,\d{3})+", tick) for tick in ticks)
+    assert f"Contour every {map_sheets.plain_number(contours.interval)}" in " ".join(legend)
+    assert "," in magnetics_package_layers._spacing(contours, "nT·m")
+
+
+def _sheet(product: str, values, extent):
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+
+    scale = magnetic_grids.scale(product, values)
+    figure, axes = magnetic_grids.draw_sheet(
+        values=values, extent=extent, product=grid_product(product), colour_scale=scale,
+        boundary=[], outline=box(*extent[::2], *extent[1::2]), outline_label="coverage",
+        header="Synthetic", footer="", status_note="", epsg=EPSG,
+    )  # fmt: skip
+    legend = [text.get_text() for text in figure.legends[0].get_texts()]
+    notes = " ".join(text.get_text() for text in figure.texts)
+    return scale, axes, legend, " ".join(notes.split())
+
+
+@pytest.mark.parametrize(
+    "product", ["first_vertical_derivative", "second_vertical_derivative", "tilt_derivative"]
+)
+def test_a_derivative_is_contoured_at_zero_alone(product):
+    """Nergui Undur's second vertical derivative, contoured at its colour stretch's interval,
+    was drawn almost black (documents audit of 4 December 2026): a vertical derivative and the
+    tilt are contoured at zero alone, the line near the edges of the sources, stated so on the
+    sheet, its layer and the 3-D view."""
+
+    from mining_pipeline.products import scene_magnetic_drapes
+
+    x = np.linspace(-1.0, 1.0, 40)
+    values = np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 6.0) - 0.2
+    values += 0.02 * np.sin(17.0 * x[None, :]) * np.cos(13.0 * x[:, None])
+    extent = (0.0, 400.0, 0.0, 400.0)
+
+    scale, axes, legend, notes = _sheet(product, values, extent)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product=product)
+
+    assert contours.contouring == "zero" and contours.lines
+    assert {(level, index) for level, index, _ in contours.lines} == {(0.0, False)}
+    unit = magnetic_grids.unit_text(interpretation.grid_product(product).unit)
+    assert f"Zero contour (0{unit})" in legend
+    assert not [text for text in legend if text.startswith(("Contour every", "Index contour"))]
+    assert " ".join(magnetic_grids.ZERO_NOTE.split()) in notes
+    drape = scene_magnetic_drapes.magnetic_contours(product, values, scale)
+    assert drape.levels == (0.0,) and drape.record(log=False) is not None
+    outline = scene_magnetic_drapes.magnetic_outline(
+        product, values, extent[::2] + extent[1::2], scale, "nT", 10.0
+    )
+    assert outline is not None
+    assert [entry["label"] for entry in outline["classes"]] == ["0 nT"]
+    positive = magnetic_grids.grid_contours(values + 1.0, extent, scale, product=product)
+    assert not positive.lines
+    words = magnetic_grids.contour_words(positive, "nT")
+    assert words.endswith("The grid does not cross zero here.") and "contours too" not in words
+
+
+@pytest.mark.parametrize(
+    "product", ["horizontal_gradient", "analytic_signal", "horizontal_tilt_angle", "theta_map"]
+)
+def test_an_edge_detector_is_drawn_without_contours(product):
+    """The grids that mark edges by their highs have no level that marks a boundary; contoured,
+    they ring every high, so their sheets, layers and drapes draw none and say why."""
+
+    from mining_pipeline.products import scene_magnetic_drapes
+
+    x = np.linspace(-1.0, 1.0, 40)
+    values = np.exp(-(x[None, :] ** 2 + x[:, None] ** 2) * 6.0)
+    extent = (0.0, 400.0, 0.0, 400.0)
+
+    scale, axes, legend, notes = _sheet(product, values, extent)
+    contours = magnetic_grids.grid_contours(values, extent, scale, product=product)
+
+    assert contours.contouring == "none" and not contours.lines
+    assert not [text for text in legend if "ontour" in text]
+    assert magnetic_grids.UNCONTOURED_NOTE in notes and "contours too" not in notes
+    assert scene_magnetic_drapes.magnetic_contours(product, values, scale).record(log=False) is None
+    assert (
+        scene_magnetic_drapes.magnetic_outline(
+            product, values, extent[::2] + extent[1::2], scale, "nT", 10.0
+        )
+        is None
+    )

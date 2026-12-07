@@ -72,13 +72,11 @@ def _extra_inputs(operation: OperationPhase):
     historical = operation.path("historical_spec", optional=True)
     if historical is not None:
         from mining_pipeline.core.drilling.historical_check import (
-            HistoricalHoles,
             historical_sources,
+            register_of_record,
         )
 
-        block = cast(dict[str, Any], load_json(historical)).get("historical")
-        declared = HistoricalHoles.model_validate(block)
-        for source in historical_sources(declared, historical.parent):
+        for source in historical_sources(register_of_record(historical), historical.parent):
             yield "historical_spec source", source
     # A database's core pXRF is drawn on the methodology's element scales, whose upper anchors
     # are read from the grade-tonnage models.

@@ -1,20 +1,19 @@
 """How a 2.5-D DC/IP section is drawn, for every product that draws one.
 
-A section is drawn in its own (station, elevation) frame, interpolated linearly between the
-centres of its model's cells for display, resistivity in log10 (:class:`SectionCells`,
-``products.section_interpolation``): every cell's value, every peak and every low drawn is the
-model's, at its cell's centre, and only the steps between cells are filled; nothing is smoothed.
-The half-cell between the outermost centres and the model's edge keeps the value of the cell
-that contains it, each column's uppermost cell is drawn up to the ground line, which the model's
-cells follow only in steps of a cell, and above the ground the section is blank
-(``section_interpolation.up_to_ground``). The depth of investigation is one
-line per panel, read from the model cells over each electrode station and smoothed along the
-line, and each line keeps its own colour stretch over the cells that speak for the ground. The
-drill design package, the IP packages, the line sheets and the 3-D view draw sections this way:
-:func:`line_section` lays a line's 2.5-D model on its display grid, and :func:`volume_section` a
-joint 3-D model along the same line, interpolated between the centres of the cells the section
-cuts (:func:`volume_fields`, which draws one on any vertical section). The run's own IP model page draws its cells whole (:func:`cells_to_grid`). Nothing here
-changes a model value.
+A section is drawn in its own (station, elevation) frame, interpolated between the centres of
+its model's cells for display, bilinearly among cells of one size, resistivity in log10
+(:class:`SectionCells`, ``products.section_interpolation``): every cell's value, every peak and
+every low drawn is the model's, at its cell's centre, and only the steps between cells are
+filled; nothing is smoothed. Each column's uppermost cell is drawn up to the ground line, which
+the model's cells follow only in steps of a cell, and above the ground the section is blank
+(``section_interpolation.up_to_ground``). The depth of investigation is one line per panel, read
+from the model cells over each electrode station and smoothed along the line, and each line
+keeps its own colour stretch over the cells that speak for the ground. The drill design package,
+the IP packages, the line sheets and the 3-D view draw sections this way: :func:`line_section`
+lays a line's 2.5-D model on its display grid, and :func:`volume_section` a joint 3-D model along
+the same line, interpolated in three dimensions between the centres of the model's cells around
+the section (:func:`volume_fields`, which draws one on any vertical section). The run's own IP
+model page draws its cells whole (:func:`cells_to_grid`). Nothing here changes a model value.
 """
 
 from __future__ import annotations
@@ -44,6 +43,7 @@ __all__ = [
     "CellIndex",
     "Section",
     "SectionCells",
+    "ThresholdMarks",
     "cell_index",
     "cells_to_grid",
     "clip_to_ground",
@@ -64,6 +64,9 @@ __all__ = [
     "section_views",
     "station_doi_depths",
     "stretch_cells",
+    "threshold_bar_words",
+    "threshold_marks",
+    "threshold_words",
     "unmodelled_key",
     "volume_doi",
     "volume_fields",
@@ -88,8 +91,9 @@ DISPLAY_STEP_M = 2.5
 LOG_INTERPOLATED = frozenset({"resistivity", "resistivity_ohm_m"})
 #: What a page drawing an interpolated section says of it.
 INTERPOLATED_WORDS = (
-    "interpolated linearly between cell centres for display (resistivity in log10), each "
-    "column's uppermost cell drawn up to the ground; the values are the model's cells'"
+    "interpolated between cell centres for display (bilinear in a 2.5-D model, trilinear in "
+    "a 3-D one; resistivity in log10), each column's uppermost cell drawn up to the ground; "
+    "the values are the model's cells'"
 )
 #: How a page says what its panels show past the model (``flush``, :func:`hatch_unmodelled`).
 FLUSH_WORDS = (
@@ -181,57 +185,49 @@ def cell_index(cells: pd.DataFrame, step: float | None = None) -> CellIndex:
 @dataclass(frozen=True)
 class SectionCells:
     """A 2-D section's cells (``along_m``, ``elevation_m``, ``cell_m``, each a square) as they are
-    drawn: which cell holds each point (``index``, :func:`cell_index`) and their centres
-    triangulated for linear interpolation between them (``centres``,
-    ``section_interpolation.centre_mesh``)."""
+    drawn: which cell holds each point (``index``, :func:`cell_index`) and the tent over each
+    cell's centre for interpolating between them (``tents``, ``section_interpolation.tents``),
+    in the order of ``cells``."""
 
     cells: pd.DataFrame
     index: CellIndex
-    centres: section_interpolation.CentreMesh
+    tents: section_interpolation.Tents
 
     def values(self, columns, along, elevation) -> tuple[dict[str, Any], dict[str, Any]]:
         """Each of ``columns`` at the points (``along``, ``elevation``, broadcast together): as
-        drawn, interpolated between the centres of the cells around each point (in log10 for a
-        column of :data:`LOG_INTERPOLATED`; past the outermost centres as the field is level
-        with, or in line with, the centre of the cell holding the point,
-        ``section_interpolation.edges``), and as the cell that contains it holds it; NaN where no
-        cell does."""
+        drawn, interpolated between the centres of the cells around each point
+        (``section_interpolation.between``, in log10 for a column of :data:`LOG_INTERPOLATED`),
+        and as the cell that contains it holds it; NaN where no cell does."""
 
         along, elevation = np.broadcast_arrays(
             np.asarray(along, float), np.asarray(elevation, float)
         )
         held = self.index.at(along, elevation).ravel()
-        located = self.centres.locate(along, elevation)
-        holding = self.cells.iloc[np.maximum(held, 0)]
-        reach = section_interpolation.edges(
-            self.centres, located, along, elevation,
-            np.c_[holding["along_m"].to_numpy(float), holding["elevation_m"].to_numpy(float)],
-            held >= 0, held,
-        )  # fmt: skip
+        inside = held >= 0
+        points = np.c_[along.ravel(), elevation.ravel()][inside]
         drawn, own = {}, {}
         for column in columns:
             values = self.cells[column].to_numpy(float)
-            cell = np.where(held >= 0, values[np.maximum(held, 0)], np.nan)
-            between = section_interpolation.drawn(
-                located, values, cell, log=column in LOG_INTERPOLATED, reach=reach
-            )
-            drawn[column] = between.reshape(along.shape)
+            cell = np.where(inside, values[np.maximum(held, 0)], np.nan)
+            shown = np.full(len(held), np.nan)
+            shown[inside] = section_interpolation.between(
+                self.tents, {column: values}, held[inside], points, log=LOG_INTERPOLATED
+            )[column]
+            drawn[column] = shown.reshape(along.shape)
             own[column] = cell.reshape(along.shape)
         return drawn, own
 
 
 def section_cells(cells: pd.DataFrame) -> SectionCells:
-    """A 2-D section's cells ready to be drawn (:class:`SectionCells`), each cell's outline its
-    square."""
+    """A 2-D section's cells ready to be drawn (:class:`SectionCells`), each cell its square."""
 
-    along = cells["along_m"].to_numpy(float)
-    elevation = cells["elevation_m"].to_numpy(float)
-    half = cells["cell_m"].to_numpy(float) / 2.0
-    outline = np.c_[along - half, along + half, elevation - half, elevation + half]
+    from mining_pipeline.core.spatial.model_cells import CellsAround
+
+    centre = cells[["along_m", "elevation_m"]].to_numpy(float)
+    half = cells["cell_m"].to_numpy(float)[:, None] / 2.0
+    squares = CellsAround(np.arange(len(cells)), centre - half, centre + half, {})
     return SectionCells(
-        cells=cells,
-        index=cell_index(cells),
-        centres=section_interpolation.centre_mesh(along, elevation, outline),
+        cells=cells, index=cell_index(cells), tents=section_interpolation.tents(squares)
     )
 
 
@@ -531,6 +527,65 @@ def unmodelled_key(label: str):
     return swatch
 
 
+@dataclass(frozen=True)
+class ThresholdMarks:
+    """How a chargeability map or section shows its run's chargeable threshold: as a dashed
+    ``contour`` where the values it contours cross it, as a dashed ``mark`` on the colour bar
+    where it lies inside the bar's range; ``above`` where it lies above every value contoured.
+    Its words (:func:`threshold_words`) then name only the marks drawn."""
+
+    contour: bool = False
+    mark: bool = False
+    above: bool = False
+
+
+def threshold_marks(threshold: float, values, bar: tuple[float, float]) -> ThresholdMarks:
+    """How a panel contouring ``values`` (a masked array, masked where it contours nothing) at
+    ``threshold``, with a colour bar from ``bar[0]`` to ``bar[1]``, shows it: a contour where it
+    contours more than ten values and the threshold lies between their least and greatest."""
+
+    if not math.isfinite(threshold):
+        return ThresholdMarks()
+    contour = bool(values.count() > 10 and values.min() < threshold < values.max())
+    above = bool(values.count() and threshold >= values.max())
+    return ThresholdMarks(contour, bool(bar[0] < threshold < bar[1]), above)
+
+
+def threshold_words(
+    threshold: float, marks: ThresholdMarks, what: str, *, values: str = "every value drawn"
+) -> str:
+    """The chargeable threshold as the notes name it: the marks drawn for it, or why none is
+    (it lies beyond the ``values`` drawn)."""
+
+    if not math.isfinite(threshold):
+        return f"{what} is not recorded, so no contour or mark shows it"
+    level = f"{threshold:.1f} mV/V"
+    if marks.contour and marks.mark:
+        return f"dashed contour and dashed mark on the colour bar: {level}, {what}"
+    if marks.contour:
+        return f"dashed contour: {level}, {what}, beyond the colour stretch"
+    if marks.mark:
+        return f"dashed mark on the colour bar: {level}, {what}; no drawn value crosses it"
+    side = "above" if marks.above else "below"
+    return f"{what}, {level}, lies {side} {values}, so no contour or mark shows it"
+
+
+def threshold_bar_words(threshold: float, marks: ThresholdMarks) -> str:
+    """The chargeable threshold as a panel's colour bar names it, in fewer words than the notes
+    (:func:`threshold_words`): the marks drawn for it, or why none is."""
+
+    if not math.isfinite(threshold):
+        return "no chargeable threshold recorded"
+    level = f"{threshold:.1f}"
+    if marks.contour and marks.mark:
+        return f"dashed: chargeable threshold, {level}"
+    if marks.contour:
+        return f"dashed contour: chargeable threshold, {level}, beyond the bar"
+    if marks.mark:
+        return f"dashed mark: chargeable threshold, {level}; no value drawn crosses it"
+    return f"chargeable threshold {level}, {'above' if marks.above else 'below'} every value drawn"
+
+
 def scale_denominator(x_limits, rect, size) -> float:
     """The true scale of a section panel ``rect`` (as fractions of a sheet ``size`` inches wide
     and high) showing ``x_limits`` metres along, as the n of 1:n."""
@@ -645,8 +700,8 @@ def line_section(line) -> Section:
 
 def volume_section(line, s: Section, volume) -> Section:
     """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame on
-    the vertical plane through the line's stations: drawn interpolated between the centres of the
-    model cells the plane cuts (:func:`volume_fields`), each column's uppermost cell drawn up to
+    the vertical plane through the line's stations: drawn interpolated in three dimensions between
+    the centres of the model's cells around the plane (:func:`volume_fields`), each column's uppermost cell drawn up to
     the line's ground, with the cell under each pixel in ``cell_fields``, on the line's colour
     stretch, with each panel's depth of investigation from the 3-D model's own index and level
     and the 3-D run's chargeable threshold. A line the run inverted for resistivity only has no
@@ -662,7 +717,7 @@ def volume_section(line, s: Section, volume) -> Section:
     if line.line_id in volume.resistivity_only:
         found["chargeability"] = np.full(len(points), np.nan)
         found["doi_ip"] = np.full(len(points), np.nan)
-    fields, cells = volume_fields(found, s.x, s.z, s.ground, below, points)
+    fields, cells = volume_fields(found, s.z, s.ground, below, points)
     return replace(
         s,
         line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
@@ -688,27 +743,29 @@ def section_points(x, z, ground, east, north) -> tuple[np.ndarray, np.ndarray]:
     return below, np.c_[east[columns[below]], north[columns[below]], z[rows[below]]]
 
 
-def volume_fields(found, x, z, ground, below, points) -> tuple[dict, dict]:
+def volume_fields(found, z, ground, below, points) -> tuple[dict, dict]:
     """A joint 3-D model on a vertical section from the model cells ``found`` at its pixels below
     the ground (``below`` and ``points``, :func:`section_points`): each pixel's cell (``cell``,
-    -1 where none holds it), that cell's ``centre`` and its value of each quantity of
-    ``core.ip.package.VOLUME_FIELDS``, as ``sample_volume`` or ``package_models.sample_cells``
-    read them.
+    -1 where none holds it), its value of each quantity of ``core.ip.package.VOLUME_FIELDS``
+    and the model's cells around the section (``around``), as ``sample_volume`` or
+    ``package_models.sample_cells`` read them.
 
-    Returns the chargeability and resistivity as drawn, interpolated between the centres of the
-    cells the section cuts (``section_interpolation.cut_cells``, resistivity in log10), each
-    column's uppermost cell drawn up to the ground and blank above it; and every quantity found
-    as the cell under each pixel holds it, NaN where no cell does."""
+    Returns the chargeability and resistivity as drawn, interpolated in three dimensions between
+    the centres of the model's cells around the section (``section_interpolation.cut_cells``,
+    resistivity in log10) wherever the cell under a pixel holds a value of it, each column's
+    uppermost cell drawn up to the ground and blank above it; and every quantity found as the
+    cell under each pixel holds it, NaN where no cell does."""
 
-    x, z, ground = (np.asarray(values, float) for values in (x, z, ground))
-    rows, columns = np.nonzero(below)
+    z, ground = (np.asarray(values, float) for values in (z, ground))
     names = ("chargeability", "resistivity")
     held = np.asarray(found["cell"]) >= 0
     drawn = section_interpolation.cut_cells(
-        x[columns][held], z[rows][held], points[held, :2], np.zeros(int(held.sum()), int),
-        found["cell"][held], found["centre"][held], {name: found[name][held] for name in names},
-        step=DISPLAY_STEP_M, log=LOG_INTERPOLATED,
+        points[held], np.zeros(int(held.sum()), int), found["cell"][held], found["around"],
+        names, log=LOG_INTERPOLATED,
     )  # fmt: skip
+    # A field read as blank under a pixel stays blank there, as a line the run inverted for
+    # resistivity alone has no 3-D chargeability under it.
+    drawn = {name: np.where(np.isfinite(found[name][held]), drawn[name], np.nan) for name in names}
 
     def laid(values: np.ndarray, where=None) -> np.ndarray:
         grid = np.full(below.shape, np.nan)

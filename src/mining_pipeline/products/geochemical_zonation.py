@@ -152,7 +152,7 @@ def _uncertainty_sheet(
         _layout(context),
         population=population,
         surface=surface,
-        notes=lambda facts: [drawing.VARIANCE_NOTE],
+        notes=lambda facts: drawing.variance_notes(surface),
     )
     _footer(figure, destination, context)
     sheet_package.save_sheet(figure, destination)
@@ -174,14 +174,19 @@ def _footer(figure, destination: Path, context: dict[str, Any]) -> None:
 
 def _index_sheet(destination: Path, *, population: PopulationZonation, context) -> dict:
     figure, record = drawing.index_figure(
-        _layout(context), population=population, notes=lambda facts: _index_notes(population)
+        _layout(context),
+        population=population,
+        notes=lambda facts: _index_notes(population, facts["arrow_cells"]),
     )
     _footer(figure, destination, context)
     sheet_package.save_sheet(figure, destination)
     return record | {"file": destination.name}
 
 
-def _index_notes(population: PopulationZonation) -> list[str]:
+def _index_notes(population: PopulationZonation, cells: int) -> list[str]:
+    """The index map's notes; ``cells``, on every how many cells its arrows stand
+    (``zonation_sheets.drawn_vectors``)."""
+
     vectors_summary = population.summary.get("vectors", {})
     highs = vectors_summary.get("proximity_index", {}).get("highs", [])
     notes = [
@@ -189,12 +194,14 @@ def _index_notes(population: PopulationZonation) -> list[str]:
         "side, each signed so that positive reads proximal, over the quantities mapped at a cell "
         "(at least two). It summarises declared readings; it is not a probability or a distance "
         "to a source.",
-        "Arrows point up the index, towards the proximal side, on every "
-        f"{population.settings.vector_step_cells}th cell. Numbered stars mark the peaks of the "
-        "separate areas where the index is in its highest tenth, highest first.",
+        "Arrows point up the index, towards the proximal side, "
+        f"{drawing.arrow_spacing_words(population, cells)}. Numbered stars "
+        "mark the peaks of the separate areas where the index is in its highest tenth, highest "
+        "first.",
         *(
             f"High {high['rank']}: peak {high['peak_value']:.2f} at {high['peak'][0]:,.0f} E "
-            f"{high['peak'][1]:,.0f} N, {high['area_ha']:.0f} ha in the highest tenth."
+            f"{high['peak'][1]:,.0f} N, {map_sheets.hectares(high['area_ha'])} in the highest "
+            "tenth."
             for high in highs
         ),
     ]
@@ -314,9 +321,9 @@ def _trench_sheet(
             else:
                 title += f" ({len(measured)} of {len(block)} measured)"
             axes.set_yscale("log")
+            axes.tick_params(labelsize=6.5)
             if len(measured):
                 map_sheets.plain_log_ticks(axes.yaxis, *axes.get_ylim())
-            axes.tick_params(labelsize=6.5)
             axes.set_title(title, fontsize=7.5, loc="left")
     figure.text(0.36, 0.085, "Sample number along the trench", ha="center", fontsize=8)
     notes = [
@@ -421,8 +428,8 @@ def _summary_sheet(
             )  # fmt: skip
             drawing.draw_overlays(axes, **context["overlays"])
             if title == "Proximity index" and len(population.vectors):
-                vectors = population.vectors.iloc[::3]
-                length = population.settings.cell_m * population.settings.vector_step_cells * 1.4
+                vectors, cells = drawing.drawn_vectors(axes, population)
+                length = population.settings.cell_m * cells * 0.8
                 axes.quiver(
                     vectors.easting, vectors.northing, vectors.dx * length, vectors.dy * length,
                     angles="xy", scale_units="xy", scale=1.0, width=0.004, color="black",
@@ -478,7 +485,7 @@ def findings(summary: dict) -> list[str]:
             highs = index["highs"]
             peaks = "; ".join(
                 f"{high['peak'][0]:,.0f} E {high['peak'][1]:,.0f} N (index {high['peak_value']:.2f}, "
-                f"{high['area_ha']:.0f} ha)"
+                f"{map_sheets.hectares(high['area_ha'])})"
                 for high in highs[:3]
             )
             lines.append(

@@ -37,7 +37,8 @@ from shapely.geometry import Point
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.information import information_words
+from mining_pipeline.core.drilling.package_models import num, text, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
     PackageScene,
@@ -52,6 +53,7 @@ from mining_pipeline.core.drilling.package_tiers import (
     NOT_TARGET_NOTE,
     body_size_lines,
     chance,
+    expected_target,
     meets_no_target,
     programme_heading,
     targeted,
@@ -312,11 +314,11 @@ def write_package(
         from mining_pipeline.products.drill_package_structure import structure_figure
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
-    makers += long_section_sheets(D, longs, stem)
+    paged = [d for d in S.designs if _paged(S, d)]
+    makers += long_section_sheets(D, longs, stem, holes=bool(paged))
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
-        for d in S.designs
-        if _paged(S, d)
+        for d in paged
     ]
     log_figures = log_pages(D, near)
     sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]
@@ -536,7 +538,8 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     for r in table.to_dict("records"):
         rows.append(
             {
-                "hole": (r["drill_hole_id"] + "\n" if r["drill_hole_id"] else "") + r["design_id"],
+                "hole": (f"{hole}\n" if (hole := text(r["drill_hole_id"])) else "")
+                + r["design_id"],
                 "status": r["status"],
                 "target": tier_target(r),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
@@ -691,7 +694,7 @@ def interval_lines(d: dict) -> list[str]:
 
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
-    gain = f"information gain {num(row.get('information_gain_nats')):.2f} nats"
+    gain = information_words(row.get("information_gain_nats"), ".2f")
     spread = toe_spread(row)
     if meets_no_target(row):
         return _wrap(
@@ -706,8 +709,8 @@ def interval_lines(d: dict) -> list[str]:
         f"  exit, along the hole (m)      {_cells(exit_)}",
         f"  exit, vertical (m)            {_cells([vertical(v, dip) for v in exit_])}",
         f"  metres in the target          {_cells(metres)}",
-        f"  hit fraction {num(row.get('hit_fraction')):.3f}; expected {num(row.get('expected_target_m')):.1f} m in the target; "
-        f"{gain}",
+        f"  hit fraction {num(row.get('hit_fraction')):.3f}; "
+        f"{expected_target(row.get('expected_target_m'), '.1f', 'in the target')}; {gain}",
     ]
     if np.isfinite(num(row.get("deviated_hit_fraction"))):
         out.append(
@@ -723,19 +726,17 @@ def interval_lines(d: dict) -> list[str]:
     return out
 
 
-def run_lines(S: PackageScene, specification: str = "hole specification") -> list[str]:
-    """The summary's opening: the run drawn, its ``specification``, and the frame of every
-    page."""
+def run_lines(S: PackageScene) -> list[str]:
+    """The summary's opening: the run by its id (its folder is in the package's facts) and the
+    frame of every page; its specification's file, named after the run, is with the sources."""
 
+    variant = (
+        f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run."
+    )
     return _wrap(
-        f"Drill calculation run {S.run_id} ({S.run}); {specification} {S.spec_path.name}."
-        + (
-            f" Targets and designs at {S.variant_label}: sensitivity variant {S.variant} of the run ({S.design_root})."
-            if S.variant
-            else ""
-        )
-        + f" Every figure is drawn from this run's outputs and the models its specification names. Coordinates "
-        f"EPSG:{S.epsg}; elevations {S.vertical_datum}.",
+        f"Drill calculation run {S.run_id}.{variant if S.variant else ''} Every figure is drawn "
+        "from this run's outputs and the models its specification names; the specification is "
+        f"listed with the sources. Coordinates EPSG:{S.epsg}; elevations {S.vertical_datum}.",
         "",
     )
 

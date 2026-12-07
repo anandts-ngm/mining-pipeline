@@ -4,14 +4,19 @@ of its own, and three.js reads each layer itself, on a multisampled canvas; it d
 bodies with the glow the page's own WebGL gives them, see-through shells and the ground at any
 opacity as the page's own WebGL composes them, finds what lies under the pointer, opens its
 details (a shell's piece where its record measures its pieces) and marks it in two tones while
-they are open, and follows the small-pieces switch. The light, the ambient occlusion, the
-feature outlines, the edge smoothing and isolation's ghosts are tested for both engines beside
-the page's own (test_scene_lighting, test_scene_occlusion, test_scene_outlines,
-test_scene_isolation)."""
+they are open, follows the small-pieces switch, gives a shell the box of its whole surface and
+draws an IP section on the shells' scale and on its own stretch. The light, the ambient
+occlusion, the feature outlines, the edge smoothing and isolation's ghosts are tested for both
+engines beside the page's own (test_scene_lighting, test_scene_occlusion, test_scene_outlines,
+test_scene_isolation), as are the sample markers, trenches, drill logs, core pXRF tracks and the
+holes' stretches inside the deposit bodies in their own tests."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
@@ -313,6 +318,42 @@ def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
     assert result["changed"] > 20 and result["restored"] == 0, result
 
 
+BOXES = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ try{draw();result.boxes=meshes.map(m=>m.bounds&&m.bounds.map(v=>Math.round(v)));}
+ catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='boxes';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+
+
+@pytest.mark.parametrize("engine", ["webgl", "three"])
+def test_a_shells_box_is_its_whole_surfaces_under_either_engine(tmp_path, engine) -> None:
+    """A magnetic shell drawn as its solid above the depth of investigation keeps the box of its
+    whole surface, which reaches 60 m below the solid, under three.js as under the page's own
+    WebGL: the details, the legend's list of what is on the screen and a row's zoom read it."""
+
+    from tests.test_scene_below_doi import _below_doi_view
+
+    browser = require_browser("a shell's box under either engine")
+    page = before_first_draw(render_scene_html(_below_doi_view(beyond=False)), BOXES)
+    path = tmp_path / "boxes.html"
+    result = browser_result(
+        browser,
+        tmp_path,
+        page,
+        "boxes",
+        window="1200,800",
+        budget_ms=6000,
+        path=path,
+        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+    )
+    assert "error" not in result, result
+    assert result["engine"] == engine
+    assert result["boxes"] == [[-40, -40, -60, 40, 40, 40], [60, -20, -20, 90, 20, 20]], result
+
+
 SEE_THROUGH = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={engine:engineName};
@@ -410,3 +451,94 @@ def test_three_draws_see_through_shells_and_ground_as_the_pages_own_webgl_does(t
     assert overlap[0] > b[0] + 10 and overlap[2] > a[2] + 10, three["see"]
     # The ground below full opacity lets the backdrop through beside the shells.
     assert np.abs(three["ground"]["ground"] - three["solid"]["ground"]).max() > 10, three
+
+
+SECTIONS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={engine:engineName};
+ try{
+  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
+  const arrived=()=>own?textured.every(m=>!texturedVisible[m.toggle]||!!m.tex):three.pending()===0;
+  const settle=async()=>{for(let k=0;k<200;k++){draw();if(arrived())return;await new Promise(r=>setTimeout(r,25));}throw Error('the section did not arrive');};
+  S.bodies.forEach((_,i)=>{visible[i]=false;});showGround=showFloor=false;
+  camera.orient(0,1.5);camera.frame([400-O[0],100-O[1],(-100-O[2])*vexag],450);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   return __POINTS__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),near=[];
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const i=4*((y+dy)*canvas.width+x+dx);near.push([data[i],data[i+1],data[i+2]]);}
+    return [0,1,2].map(c=>near.reduce((s,q)=>s+q[c],0)/near.length);});};
+  await settle();result.fixed=read();
+  setSectionStretch(true);await settle();result.stretched=read();
+  setSectionStretch(false);await settle();result.back=read();
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='sections';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+#: Where the section test reads the view (east, north, RL): two in the section's chargeable upper
+#: half, one in its lower half above its depth of investigation and one below it, each at least a
+#: cell from where the chargeability changes, so the picture's nearest pixel and its neighbours
+#: agree there (SwiftShader filters a picture that is anisotropically filtered between its pixels
+#: even when it is magnified, which three.js, asking for no anisotropy with nearest pixels, does
+#: not).
+SECTION_POINTS = [(260.0, 100.0, -30.0), (360.0, 100.0, -60.0), (460.0, 100.0, -125.0)]
+SECTION_POINTS += [(540.0, 100.0, -175.0)]
+
+
+def _blocky_section() -> list[dict]:
+    """The section of test_scene_colour_bars with 40 mV/V above 100 m depth and 3 mV/V below."""
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.licence_scene import section_layers
+
+    x = np.arange(0.0, 400.0, 20.0)
+    z = np.arange(-195.0, 0.0, 10.0)
+    ground = np.zeros(len(x))
+    field = np.tile(np.where(z > -100.0, 40.0, 3.0)[:, None], (1, len(x)))
+    scales = {
+        name: color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), values)
+        for name, unit, values in (
+            ("chargeability", "mV/V", field),
+            ("resistivity", "ohm m", field * 100),
+        )
+    }
+    section = SimpleNamespace(
+        x=x, z=z, ground=ground, fields={"chargeability": field, "resistivity": field * 100},
+        doi={"chargeability": ground - 150.0, "resistivity": ground - 150.0}, scales=scales,
+    )  # fmt: skip
+    line = SimpleNamespace(
+        line_id="L-07", run_id="run-l07",
+        stations=pd.DataFrame({"station_m": [0.0, 400.0], "easting": [200.0, 600.0], "northing": [100.0, 100.0]}),
+    )  # fmt: skip
+    return section_layers(line, section, lambda e, n: np.zeros(np.shape(e)), visible=True)
+
+
+def _sections(tmp_path, engine: str) -> dict:
+    browser = require_browser("an IP section drawn by three.js")
+    scene = _licence()
+    scene["bounds"].update(zmin=-250)
+    scene["textured"] = _blocky_section()
+    checks = SECTIONS.replace("__POINTS__", str([list(p) for p in SECTION_POINTS]))
+    page = before_first_draw(render_scene_html(scene), checks)
+    path = tmp_path / f"sections_{engine}.html"
+    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    result = browser_result(
+        browser, tmp_path, page, "sections", window="1200,800", budget_ms=8000, path=path, url=url
+    )
+    assert "error" not in result and result["glError"] == 0, result
+    assert result["engine"] == engine, result
+    return {stage: np.array(result[stage]) for stage in ("fixed", "stretched", "back")}
+
+
+def test_three_draws_an_ip_section_and_its_own_stretch_as_the_pages_own_webgl_does(tmp_path):
+    """A section hung below its line is drawn from its picture on the shells' fixed scale, and
+    on its own stretch while the reader asks for it, by three.js as by the page's own WebGL, to
+    within the two engines' filtering; switched back, it is drawn as it opened."""
+
+    drawn = {engine: _sections(tmp_path, engine) for engine in ("webgl", "three")}
+    for stage in ("fixed", "stretched", "back"):
+        difference = np.abs(drawn["three"][stage] - drawn["webgl"][stage]).max()
+        assert difference <= 12, (stage, drawn["three"][stage], drawn["webgl"][stage])
+    for engine, stages in drawn.items():
+        # The stretch changes the colours drawn, so the section is drawn and read from its image.
+        assert np.abs(stages["stretched"] - stages["fixed"]).max() > 30, (engine, stages)
+        assert np.abs(stages["back"] - stages["fixed"]).max() <= 2, (engine, stages)

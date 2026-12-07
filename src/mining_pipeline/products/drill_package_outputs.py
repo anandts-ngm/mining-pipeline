@@ -39,7 +39,12 @@ from mining_pipeline.products.drill_package_contingent import (
 )
 from mining_pipeline.products.drill_package_ip import ip_reading_methods
 from mining_pipeline.products.drill_package_joint import joint_methods
-from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, SOIL_SIZES, soil_ratios
+from mining_pipeline.products.drill_package_plan import (
+    LICENCE_STYLE,
+    SOIL_CLASSES,
+    SOIL_SIZES,
+    soil_ratios,
+)
 from mining_pipeline.products.drill_package_sections import (
     CHI_DISPLAY_FLOOR_SI,
     DISPLAY_STEP_M,
@@ -56,7 +61,12 @@ from mining_pipeline.products.drill_package_structure import (
     LINE_STYLES,
     LOGGED_COLOUR,
 )
-from mining_pipeline.products.hole_value import rig_days_brief
+from mining_pipeline.products.hole_value import (
+    information_usd,
+    rig_days_brief,
+    rig_time_statement,
+    rig_time_words,
+)
 
 __all__ = [
     "CLASS_NOTE",
@@ -175,17 +185,26 @@ def value_words(value: dict[str, Any]) -> str:
     class the package names carries its value with no class."""
 
     tested = value.get("target_tested")
+    low, high = usd_m(value["target_value_p10_usd"]), usd_m(value["target_value_p90_usd"])
+    # A target worth nothing in most outcomes and much in a few has a mean above its P90; a
+    # range 'USD 0.0-0.0 M' beside a mean of millions read as an error.
+    spread = (
+        "P10-P90 not recorded"
+        if "-" in (low, high)
+        else f"P10-P90 USD {low}-{high} M"
+        if low != high
+        else f"P10 and P90 both USD {low} M: the mean comes from the rarer outcomes above the P90"
+    )
     target = (
         f"it tests {tested}, valued at a mean of USD {usd_m(value['target_value_mean_usd'])} M "
-        f"(P10-P90 USD {usd_m(value['target_value_p10_usd'])}-"
-        f"{usd_m(value['target_value_p90_usd'])} M)"
+        f"({spread})"
         if _text(tested)
         else "its predicted interval lies in no valued target"
     )
     learn = (
-        f"the value of what it will show{about(value)} is USD "
-        f"{usd_m(value['value_of_information_usd'])} M against its cost of USD "
-        f"{num(value['hole_cost_usd']) / 1e3:,.0f} k"
+        f"the value of what it will show{about(value)} is "
+        f"{information_usd(value['value_of_information_usd'], millions=True)} against its cost "
+        f"of USD {num(value['hole_cost_usd']) / 1e3:,.0f} k"
     )
     others = [name for name in str(value.get("value_alternatives") or "").split("; ") if name]
     alternatives = (
@@ -201,10 +220,14 @@ def value_words(value: dict[str, Any]) -> str:
         str(value.get("hole_class") or ""), ""
     )
     sentence = f"{target}; {learn}."
+    # Worded again from the hole-value run's record of each rig, so a package drawn again words
+    # it as the code now does; the run's own words where it wrote no record.
+    timed = rig_time_words(value.get("rig_time_by_rig")) or (
+        value["rig_time"] if _text(value.get("rig_time")) else ""
+    )
     rigs = (
-        f" Time on the company's rigs, at their rates measured from the shift reports: "
-        f"{value['rig_time']}."
-        if _text(value.get("rig_time"))
+        f" Time on the company's rigs, at their rates measured from the shift reports: {timed}."
+        if timed
         else ""
     )
     return (label + sentence if label else sentence[0].upper() + sentence[1:]) + alternatives + rigs
@@ -215,7 +238,8 @@ def value_brief(value: dict[str, Any]) -> str:
 
     kind = f"{value['hole_class']} hole, " if _text(value.get("hole_class")) else ""
     return (
-        f"{kind}value of information USD {usd_m(value['value_of_information_usd'])} M{about(value)}"
+        f"{kind}value of information{about(value)} "
+        f"{information_usd(value['value_of_information_usd'], millions=True)}"
     )
 
 
@@ -347,7 +371,8 @@ def _catalogue(S: PackageScene):
         ("euler_solutions", "Euler solutions", "Structure", _euler_style, True),
         ("logged_structure", "Crushed, brecciated or faulted core (drill log)", "Structure",
          _logged_style, True),  # fmt: skip
-        ("licence", "Licence", package_outputs.OUTLINES, _outline("black", 1.8), True),
+        ("licence", "Licence", package_outputs.OUTLINES,
+         _outline(LICENCE_STYLE["color"], LICENCE_STYLE["lw"], "--"), True),
         ("areas", f"{S.settings.area} area", package_outputs.OUTLINES, _outline("darkgreen", 1.5, "--"), True),
         ("analysis_extent", "Drill-calculation analysis extent", package_outputs.OUTLINES,
          _outline("black", 0.9, ":"), True),
@@ -1083,9 +1108,13 @@ def _value_methods(S: PackageScene) -> list[str]:
         )
     rigs = (getattr(S, "hole_value_facts", None) or {}).get("rig_time")
     if rigs:
+        # Worded again from the measured rates where the run recorded them, so a package drawn
+        # again from an older run takes the current wording; else as the run stated it.
+        statement = rig_time_statement(rigs) if "rates" in rigs else rigs["statement"]
         found.append(
             "Time on the rigs: each drawn hole's days on each of the company's rigs are the "
-            f"hole-value run's. {rigs['statement']} The days drilling are at the rig's pooled "
+            f"hole-value run's. {statement} The days drilling are at the rig's "
+            "pooled "
             "rate with the range of its slowest and fastest measured hole, and each hole adds "
             "the rig's mean move; the hole-value run's facts give the method in full."
         )
@@ -1199,13 +1228,16 @@ def methods(D: PackageDrawing) -> list[str]:
         "own elevations shifted per station to the package's terrain, between the line's first "
         "and last electrode; the declared scalar susceptibility models, the finest cell where "
         f"several reach a point. Drawn on a {DISPLAY_STEP_M:g} m section grid, interpolated "
-        "linearly for display between the centres of the model cells: an IP line's cells in its "
-        "station and elevation (resistivity in log10), the magnetic models' cells the section "
-        "cuts, each model among its own, so chargeability, resistivity and susceptibility are "
-        "drawn alike and every value, peak and low drawn is a cell's; the half-cell beyond the "
-        "outermost centres takes its containing cell's value, each column's uppermost cell is "
-        "drawn up to the ground (the cells follow the terrain only in steps of a cell), and "
-        "nothing is smoothed. The colour "
+        "for display between the centres of the model cells: an IP line's cells in its "
+        "station and elevation, bilinearly among cells of one size (resistivity in log10), and "
+        "the magnetic and joint 3-D models' cells in three dimensions, trilinearly among cells "
+        "of one size, each model among its own; each cell's weight falls from its centre to "
+        "nought at the centres of the cells touching it, so the drawing is continuous where "
+        "cells change size, chargeability, resistivity and susceptibility are drawn alike, "
+        "every peak and low drawn is a cell's value at its centre and no point leaves the "
+        "range of the cells around it; each column's uppermost cell is drawn up to the ground "
+        "(the cells follow the terrain only in steps of a cell), and nothing is smoothed. The "
+        "colour "
         "stretches, the chargeable threshold, the depths of investigation and every value quoted "
         "are the cells' own, read as the drill calculation reads the models."
     )

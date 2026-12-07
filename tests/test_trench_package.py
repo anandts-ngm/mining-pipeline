@@ -4,6 +4,7 @@ own, apart from the holes its drill package draws."""
 from __future__ import annotations
 
 import json
+import re
 
 import pandas as pd
 import pytest
@@ -38,7 +39,11 @@ def _searched(run) -> None:
              "expected_target_cells_in_reach": 9.6, "status": "trenched", "reason": "",
              "programme_trench": "TR-01"}
         ],
-        "settings": {"reach_m": 3.0, "options_per_region": 3},
+        # As a run records them: a price list and its basis left unset, and the evidence
+        # families as a group of settings.
+        "settings": {"reach_m": 3.0, "options_per_region": 3, "attitude_types": ["vein", "fault"],
+                     "shared_evidence": {"soil anomalies": {"sources": ["surface"]}},
+                     "costs": {"per_m_usd": None, "per_pit_usd": None}, "costs_basis": ""},
         "method": "Straight surface trenches across each target volume's near-surface footprint.",
     }  # fmt: skip
     (designs / "Designs_Summary.json").write_text(
@@ -131,7 +136,19 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
     assert roles["tables/Test_Area_Trench_Ends.csv"] == "table"
     methods = " ".join(facts["methods"])
     assert "Trench design, as the run states it: Straight surface trenches" in methods
-    assert "reach m 3" in methods and "The run's holes are drawn in its drill design" in methods
+    assert "reach 3 m" in methods and "The run's holes are drawn in its drill design" in methods
+    assert "attitude types vein and fault" in methods
+    assert "shared evidence (soil anomalies (sources surface))" in methods
+    assert "costs" not in methods.split("Trench search settings")[1].split(".")[0]
+    # No page prints a folder of the machine that drew it, nor a value never set.
+    from pypdf import PdfReader
+
+    words = " ".join(
+        page.extract_text() for page in PdfReader(package / "Test_Area_Trench_Package.pdf").pages
+    )
+    assert "Drill calculation run" in words and run.name in words
+    assert str(run) not in words and str(tmp_path) not in words and ":\\" not in words
+    assert not re.search(r"\bnan\b|\bNone\b|\{'", words)
     # Every page is A4 landscape, and the trench's ground profile takes its whole panel at true
     # scale.
     assert a4_landscape(package / "Test_Area_Trench_Package.pdf")
@@ -214,6 +231,35 @@ def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what
         "steep to dig; 1,443 m3 to dig; 102 channel samples; not costed until trench prices are "
         "declared."
     ) in words
+
+
+def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines(tmp_path):
+    """Once the trench table said how far a trench narrows the interpretations in words, its
+    column broke "interpretations" in two and took four lines a row, which ran Altan Jim's table
+    onto a third page for one row (the documents re-audit of 5 December 2026)."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import drill_package_trenches
+    from mining_pipeline.products.package_pages import table_pages
+    from tests.test_drill_package import DUG
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run, dug=DUG)
+    _searched(run)
+    scene = trench_view(
+        load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
+    )
+    title, columns, rows, note = drill_package_trenches.trench_table(scene, "Area")
+    rows = [row | {"information": "1 of 9; about 95% (2.991 nats)"} for row in rows]
+    (figure,) = table_pages(title, columns, rows, size=6.0, subtitle=note)
+    try:
+        texts = [text.get_text() for text in figure.texts]
+        header = next(text for text in texts if text.startswith("Settles:"))
+        assert "interpretations" in header.split()
+        assert "1 of 9; about 95%\n(2.991 nats)" in texts
+    finally:
+        plt.close(figure)
 
 
 def test_a_geology_run_adds_the_structure_around_the_proposed_trenches(tmp_path):

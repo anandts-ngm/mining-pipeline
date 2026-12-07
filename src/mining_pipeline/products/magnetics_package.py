@@ -42,7 +42,9 @@ from mining_pipeline.products import (
     magnetic_maps,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
+    sheet_tables,
     table1,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
@@ -319,7 +321,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "a run without one) on the colour standard's palette for its quantity, over the stretch "
         "its colour bar states; the cells the run marked as interpolated beyond its stated "
         "distance from a reading are drawn blank, as on the run's own sheets." + relief,
-        "Drawn between cell centres (the owner's decision of 2 December 2026): a magnetic grid "
+        "Drawn between cell centres: a magnetic grid "
         "is an interpolated continuous surface, so every sheet draws it interpolated "
         "bilinearly between its cell centres and contours it there by marching squares, never "
         "into a blank cell: every interval of the 1, 2, 2.5, 5 series (times a power of ten) "
@@ -327,8 +329,12 @@ def _methods(c: _Context) -> tuple[str, ...]:
         f"{between_centres.display_standard().continuous_grids.most_intervals} intervals, every "
         f"{between_centres.display_standard().continuous_grids.index_every}th an index contour "
         "drawn heavier and labelled, and beyond the stretch only index contours; a signed grid's "
-        "(a derivative's, the tilt's) below zero dashed. Each sheet states its interval. A "
-        "display only: the rasters keep the cells.",
+        "below zero dashed. The vertical derivatives and the tilt derivative are contoured at "
+        "zero alone, near the edges of sources magnetised along the field (Miller and Singh "
+        "1994; Blakely 1995), and the horizontal derivative, the analytic signal, the horizontal "
+        "tilt angle and the theta map, never below zero and marking edges by their highs, not "
+        "at all. Each sheet states how it is contoured. A display only: the rasters keep the "
+        "cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
         "on a flown block, the Euler solutions coloured by depth below ground.",
@@ -533,9 +539,10 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
         frame=view,
         relief=c.shade(view),
         legend=[_area_handle(detail.name), *_pick_handles(picks)],
+        marks=lambda axes: _mark_picks(axes, picks),
     )
     _draw_areas(axes, [detail], labels=False)
-    _draw_picks(axes, picks)
+    _name_picks(axes, picks)
     geology_map.draw_sheet_maps(axes, c.geology, view, area=detail.name, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
@@ -555,7 +562,9 @@ def _keep_grid(c: _Context, sheet: str, name: str, path: Path, values, where, co
 
     transform, crs, tags = where
     product = grid_product(name)
-    found = magnetic_grids.grid_contours(values, _extent(transform, values.shape), colour_scale)
+    found = magnetic_grids.grid_contours(
+        values, _extent(transform, values.shape), colour_scale, product=name
+    )
     table = layers.contour_layer(
         sheet, found, crs, unit=product.unit, title=f"{product.title}: contours", group=group
     )
@@ -613,12 +622,11 @@ def _summary_sheet(c: _Context):
     figure.text(0.04, 0.87, "Survey and processing", fontsize=10, fontweight="bold", va="top")
     map_sheets.wrapped(figure, _summary_notes(c), x=0.04, y=0.84, width=84, bottom=0.07, size=7.4)
     x, y = 0.48, 0.87
-    line = 6.8 * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
     tables = [
         (
             "Survey blocks",
             _block_rows(c),
-            (0.065, 0.045, 0.035, 0.055, 0.045, 0.055, 0.075, 0.065, 0.05),
+            (0.065, 0.04, 0.032, 0.056, 0.044, 0.06, 0.063, 0.055, 0.065),
         ),
         ("Detail areas", _area_rows(c), (0.08, 0.13, 0.07, 0.05, 0.1)),
         (
@@ -631,8 +639,7 @@ def _summary_sheet(c: _Context):
         if len(rows) < 2:
             continue
         figure.text(x, y, title, fontsize=10, fontweight="bold", va="top")
-        map_sheets.table(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8)
-        y -= 0.03 + line * (len(rows) + 0.4) + 0.035
+        y = sheet_tables.table(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8) - 0.035
     palettes: dict[str, list[str]] = {}
     for name in c.quantities:
         palette = color_ramps.PALETTE_NAMES[magnetic_grids.style(name).ramp]
@@ -906,8 +913,10 @@ def _coverage_sheet(c: _Context):
         style = color_ramps.quantity_style("reading_count", unit="readings per hectare")
         colour_scale = color_ramps.resolve_scale(style, density)
         map_sheets.draw_cells(right, color_ramps.colourize(density, colour_scale), extent, zorder=1)
+        # Low enough that its title clears the map's easting label above it, and its tick
+        # labels the notes below.
         map_sheets.ramp_bar(
-            figure, colour_scale, (0.56, 0.135, 0.36, 0.018),
+            figure, colour_scale, (0.56, 0.112, 0.36, 0.015),
             title="Readings per hectare (100 m cell), UAV and walking added", horizontal=True,
         )  # fmt: skip
         grid = layers.write_grid(
@@ -931,7 +940,7 @@ def _coverage_sheet(c: _Context):
         "its grid fills. Right: the readings of the run's 10 m reading-count grids summed in "
         "100 m cells."
     ]
-    map_sheets.wrapped(figure, notes, x=0.53, y=0.09, width=110, bottom=0.04, size=6.8)
+    map_sheets.wrapped(figure, notes, x=0.53, y=0.075, width=110, bottom=0.04, size=6.8)
     return figure
 
 
@@ -1058,8 +1067,8 @@ def _euler_sheet(c: _Context, detail: _Detail):
     )  # fmt: skip
     map_sheets.north_arrow(figure, x=0.695, y=0.5, height=0.06)
     notes = _euler_notes(detail, _inside(solutions, detail.geometry))
-    map_sheets.wrapped(figure, notes, x=0.67, y=0.43, width=70, bottom=0.27, size=6.8)
-    _pick_table(figure, detail, picks, solutions)
+    map_sheets.wrapped(figure, notes, x=0.67, y=0.44, width=70, bottom=0.29, size=6.8)
+    _pick_table(figure, picks, solutions)
     return figure
 
 
@@ -1083,7 +1092,7 @@ def _euler_notes(detail: _Detail, inside) -> list[str]:
     return notes
 
 
-def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
+def _pick_table(figure, picks, solutions) -> None:
     if not len(picks):
         return
     near = euler_module.depths_near_picks(solutions, picks)
@@ -1093,9 +1102,16 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
             f"N={row['structural_index']:g} {row['depth_median_m']:.0f}"
         )
     rows: list[tuple[str, ...]] = [
-        ("Pick", "Rank", "Strength", "Residual nT", "AS nT/m", "Euler depth m")
+        (
+            "Pick",
+            "Rank",
+            "Strength",
+            "Residual nT",
+            "AS nT/m",
+            "Euler depth (m), median within 200 m",
+        )
     ]
-    for row in picks.sort_values("rank").head(14).to_dict("records"):
+    for row in picks.sort_values("rank").to_dict("records"):
         rows.append(
             (
                 str(row.get("anomaly_id", "")),
@@ -1106,13 +1122,35 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
                 ", ".join(depth.get(str(row.get("anomaly_id", "")), [])),
             )
         )
-    figure.text(
-        0.67, 0.255, "Anomaly picks in the frame (Euler median depth within 200 m)", fontsize=8,
-        fontweight="bold",
-    )  # fmt: skip
-    map_sheets.table(
-        figure, rows, x=0.67, y=0.24, widths=(0.05, 0.03, 0.045, 0.055, 0.045, 0.1), size=6.2
+    figure.text(0.67, 0.27, "Anomaly picks in the frame", fontsize=8, fontweight="bold")
+    room = _PICK_TOP - _PICK_FLOOR
+    shown = sheet_tables.table_pages(rows, widths=_PICK_WIDTHS, size=_PICK_SIZE, room=room)[0]
+    left = len(rows) - 1 - len(shown)
+    if left:
+        line = sheet_tables.table_line(_PICK_SIZE)
+        shown = sheet_tables.table_pages(
+            rows, widths=_PICK_WIDTHS, size=_PICK_SIZE, room=room - line
+        )[0]
+        left = len(rows) - 1 - len(shown)
+    bottom = sheet_tables.table(
+        figure, [rows[0], *shown], x=0.67, y=_PICK_TOP, widths=_PICK_WIDTHS, size=_PICK_SIZE
     )
+    if left:
+        figure.text(
+            0.67, bottom, f"and {left} more, every pick in the package's {layers.PICKS} layer",
+            fontsize=_PICK_SIZE, va="top",
+        )  # fmt: skip
+
+
+#: The frame's table of anomaly picks on the Euler sheet: its type, its columns' widths (the
+#: depths column as wide as three structural indices' depths, 'N=1 64, N=2 107, N=3 120', and
+#: the last ending at the sheet's right margin), its top and how far down the sheet it may
+#: reach, clear of the footer that is set in 7 pt type at 0.025 of the sheet's height
+#: (``map_sheets.footer``). The picks that do not fit are counted on a line under it.
+_PICK_SIZE = 6.0
+_PICK_WIDTHS = (0.034, 0.027, 0.044, 0.043, 0.03, 0.112)
+_PICK_TOP = 0.255
+_PICK_FLOOR = 0.035
 
 
 #: The summary lists at most this many of the detail areas' anomaly picks.
@@ -1158,16 +1196,38 @@ def _pick_rows(c: _Context) -> list[tuple[str, ...]]:
 
 
 def _draw_picks(axes, picks) -> None:
-    if not len(picks):
-        return
+    """The anomaly picks on a map: each marked (:func:`_mark_picks`), then named beside its mark
+    clear of the words and marks already there."""
+
+    _mark_picks(axes, picks)
+    _name_picks(axes, picks)
+
+
+def _mark_picks(axes, picks) -> None:
+    """Each pick's triangle, over the map's furniture so that a scale bar never hides one (it
+    hid Zuun's AN-014), and each drawn as its own mark that the words written later keep clear
+    of (``sheet_labels.KEPT_CLEAR``): a contour's value and a pick's name."""
+
     for row in picks.to_dict("records"):
         point = row["geometry"]
         marker = "v" if str(row.get("polarity", "")) == "negative" else "^"
         axes.plot(
             point.x, point.y, marker=marker, markersize=6, markerfacecolor="white",
-            markeredgecolor="black", markeredgewidth=0.8, linestyle="none", zorder=6,
+            markeredgecolor="black", markeredgewidth=0.8, linestyle="none",
+            zorder=map_sheets.FURNITURE_ZORDER + 0.5, gid=sheet_labels.KEPT_CLEAR,
         )  # fmt: skip
-        _label(axes, point, str(row.get("anomaly_id", "")), size=5.8, dy=0.012)
+
+
+def _name_picks(axes, picks) -> None:
+    (x0, x1), (y0, y1) = axes.get_xlim(), axes.get_ylim()
+    named = [
+        (str(row.get("anomaly_id", "")), row["geometry"].x, row["geometry"].y)
+        for row in picks.to_dict("records")
+        if x0 <= row["geometry"].x <= x1 and y0 <= row["geometry"].y <= y1
+    ]
+    if named:
+        names, xs, ys = zip(*named, strict=True)
+        sheet_labels.place_labels(axes, names, xs, ys, size=5.8, marker_pt=3.5)
 
 
 def _pick_handles(picks) -> list:
@@ -1316,9 +1376,7 @@ def _setting(c: _Context, key: str):
 def _grid_record(
     scope: str, detail: _Detail | None, name: str, path: Path, colour_scale, values, transform
 ):
-    levels = magnetic_grids.grid_contours(
-        values, _extent(transform, values.shape), colour_scale
-    ).levels
+    levels = magnetic_grids.contour_levels(name, values, colour_scale)
     record = {
         "product": name,
         "title": grid_product(name).title,
@@ -1327,6 +1385,7 @@ def _grid_record(
         "grid": path.name,
         "color_scale": _scale(colour_scale),
         "contours": {
+            "contouring": magnetic_grids.contouring(name),
             "interval": levels.interval,
             "outer_interval": levels.outer_interval,
             "levels": list(levels.levels),

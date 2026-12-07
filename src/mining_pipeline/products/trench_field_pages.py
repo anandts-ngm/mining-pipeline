@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -27,19 +27,19 @@ from mining_pipeline.core.drilling.trench_strip import (
     StripLog,
 )
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_labels
 from mining_pipeline.products.drill_package_plan import (
     SOIL_CLASSES,
     draw_relief,
     drilled_hole_layer,
     dug_trench_layer,
     ip_line_layer,
-    place_labels,
     soil_handles,
     soil_layer,
 )
-from mining_pipeline.products.drill_package_sections import A4L, HALO, PackageDrawing
+from mining_pipeline.products.drill_package_sections import A4L, PackageDrawing
 from mining_pipeline.products.drill_package_structure import LINE_STYLES
+from mining_pipeline.products.hole_value import NO_CHOICE_CHANGED
 
 __all__ = [
     "FieldContext",
@@ -62,6 +62,10 @@ PLAN_SCALES = (500, 1000, 1500, 2000, 2500, 5000, 10000)
 PLAN_MARGIN_M = 60.0
 #: The plan's map panel on its A4 landscape page.
 PLAN_PANEL = (0.05, 0.07, 0.6, 0.84)
+#: The order the plan's names are placed in (``sheet_labels.Label.rank``): the trench's start,
+#: its chainage, the stations, holes and trenches named, the IP lines, their stations' numbers,
+#: the geological units.
+START, CHAINAGE, NAMED, IP_LINES, IP_STATIONS, UNITS = range(6)
 
 
 @dataclass
@@ -80,6 +84,14 @@ def _number(value) -> float:
     except TypeError, ValueError:
         return math.nan
     return number if math.isfinite(number) else math.nan
+
+
+def _given(words: str, value) -> str:
+    """``words`` with ``value`` set in its one field, or nothing where the run recorded no
+    number, so a missing value drops its clause rather than printing ``nan``."""
+
+    number = _number(value)
+    return words.format(number) if math.isfinite(number) else ""
 
 
 def _count(value) -> int:
@@ -169,6 +181,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
                 "Worth: what its samples would tell about the body is worth "
                 + (
                     f"{usd(high)} at both the low and the high deposit density"
+                    + (f" ({NO_CHOICE_CHANGED})" if usd(high) == usd(0.0) else "")
                     if usd(high) == usd(low)
                     else f"{usd(high)} at the high deposit density and {usd(low)} at the low"
                 )
@@ -222,6 +235,7 @@ def facts_line(t: dict) -> str:
     """Where a trench runs and how it is dug, in one line."""
 
     row = t["row"]
+    volume = _number(row.get("volume_m3"))
     return (
         f"{float(row['length_m']):.0f} m at azimuth {t['azimuth_grid']:.0f} grid "
         f"({t['azimuth_true']:.1f} true, {t['azimuth_magnetic']:.1f} magnetic) from E "
@@ -232,8 +246,8 @@ def facts_line(t: dict) -> str:
             if isinstance(row.get("slope_handling"), str)
             else ""
         )
-        + f"{_number(row.get('volume_m3')):,.0f} m3; {_count(row.get('samples'))} "
-        "channel samples."
+        + (f"{volume:,.0f} m3; " if math.isfinite(volume) else "")
+        + f"{_count(row.get('samples'))} channel samples."
     )
 
 
@@ -248,9 +262,10 @@ def plan_scale(width_m: float, height_m: float, panel_in: tuple[float, float]) -
     return PLAN_SCALES[-1]
 
 
-def _draw_trench(ax, log: StripLog) -> None:
+def _draw_trench(ax, log: StripLog) -> list[sheet_labels.Label]:
     """The trench on its plan: its dug stretches, stepped ones dashed, its pits, the ground left
-    undug dotted, and a tick across it every :data:`CHAINAGE_STEP_M` with its chainage."""
+    undug dotted, and a tick across it every :data:`CHAINAGE_STEP_M`. Returns each tick's
+    chainage as a label at its end, to be placed beyond it with the plan's other names."""
 
     colour = color_ramps.PROPOSED_TRENCH_COLOUR
     line = log.line
@@ -268,7 +283,11 @@ def _draw_trench(ax, log: StripLog) -> None:
         ax.plot(point.x, point.y, "s", ms=4.6, mfc=colour, mec="black", mew=0.7, zorder=14)
     normal = np.array([-log.along[1], log.along[0]])
     end = float(log.edges[-1])
-    ticks = [*np.arange(0.0, end, CHAINAGE_STEP_M), end]
+    # A regular tick that rounds to the end's own chainage (225 beside an end at 225.4) would print
+    # the same number twice; the end's tick stands for it.
+    regular = [at for at in np.arange(0.0, end, CHAINAGE_STEP_M) if f"{at:.0f}" != f"{end:.0f}"]
+    ticks = [*regular, end]
+    labels = []
     for at in ticks:
         e, n = log.at(at)
         size = 9.0 if (at % (2 * CHAINAGE_STEP_M) < 1e-6 or at == end) else 6.0
@@ -279,17 +298,12 @@ def _draw_trench(ax, log: StripLog) -> None:
             lw=0.9,
             zorder=14,
         )
-        ax.annotate(
-            f"{at:.0f}",
-            (float(e + normal[0] * size), float(n + normal[1] * size)),
-            xytext=(2 * normal[0], 2 * normal[1]),
-            textcoords="offset points",
-            fontsize=6.0,
-            ha="left" if normal[0] >= 0 else "right",
-            va="bottom" if normal[1] >= 0 else "top",
-            path_effects=HALO,
-            zorder=15,
-        )
+        tip = (float(e + normal[0] * size), float(n + normal[1] * size))
+        labels.append(
+            sheet_labels.Label(*tip, f"{at:.0f}", {"zorder": 15}, mark_pt=0.0, rank=CHAINAGE,
+                             toward=(float(normal[0]), float(normal[1])))
+        )  # fmt: skip
+    return labels
 
 
 def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: FieldContext):
@@ -314,6 +328,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     view = box(frame[0], frame[2], frame[1], frame[3])
     ax = fig.add_axes(rect)
     draw_relief(ax, D, frame, alpha=0.6)
+    # Drawn before the names are placed, so that they keep clear of it.
+    map_sheets.scale_bar(ax, frame)
+    units: list[sheet_labels.Label] = []
     labels: list = []
     handles: list[Any] = []
     classes: dict[str, str] = {}
@@ -328,11 +345,13 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
                     continue
                 xs, ys = piece.exterior.xy
                 ax.fill(xs, ys, color=colour, alpha=0.22, lw=0, zorder=1.5)
-                ax.plot(xs, ys, color=colour, lw=0.6, zorder=1.6)
+                ax.plot(xs, ys, color=colour, lw=0.6, zorder=1.6, gid=sheet_labels.WRITTEN_OVER)
                 if piece.area > 0.01 * view.area:
                     point = piece.representative_point()
-                    ax.text(point.x, point.y, str(row.code), fontsize=6.0, color="0.2",
-                            ha="center", va="center", path_effects=HALO, zorder=2)  # fmt: skip
+                    units.append(
+                        sheet_labels.Label(point.x, point.y, geology_map.unit_label(str(row.code)),
+                                         {"color": "0.2", "zorder": 2}, mark_pt=0.0, rank=UNITS)
+                    )  # fmt: skip
         handles += [
             plt.Rectangle((0, 0), 1, 1, fc=colour, alpha=0.5, ec=colour,
                           label=f"mapped {name.replace('_', ' ')}")
@@ -352,7 +371,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         columns = context.grounds.columns.get(body["ground_id"])
         for square in context.grounds.squares(columns if columns is not None else []):
             xs, ys = square.exterior.xy
-            ax.plot(xs, ys, color=colour, lw=0.5, ls="--", zorder=3.2)
+            ax.plot(
+                xs, ys, color=colour, lw=0.5, ls="--", zorder=3.2, gid=sheet_labels.WRITTEN_OVER
+            )
         handles.append(
             plt.Rectangle((0, 0), 1, 1, fc=colour, alpha=0.4, ec="black",
                           label=f"deposit-hypothesis body {body['id']}: "
@@ -364,7 +385,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         squares = context.grounds.squares(columns if columns is not None else [])
         for square in squares:
             xs, ys = square.exterior.xy
-            ax.plot(xs, ys, color="magenta", lw=0.7, ls="--", zorder=3.2)
+            ax.plot(
+                xs, ys, color="magenta", lw=0.7, ls="--", zorder=3.2, gid=sheet_labels.WRITTEN_OVER
+            )
         if squares:
             handles.append(
                 plt.Line2D([], [], color="magenta", lw=0.7, ls="--",
@@ -386,7 +409,8 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             if (shown["type"].astype(str) == kind).any()
         ]  # fmt: skip
     soil_layer(ax, D, view, True, labels)
-    line_names = ip_line_layer(ax, S, view, True)
+    stations: list[sheet_labels.Label] = []
+    line_names = ip_line_layer(ax, S, view, True, stations)
     dug_trench_layer(ax, S, view, True, labels)
     drilled_hole_layer(ax, S, view, labels)
     for other in S.trench_designs:
@@ -399,24 +423,30 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
             middle = other["line"].interpolate(0.5, normalized=True)
             if view.contains(middle):
                 labels.append((middle.x, middle.y, other["name"], {"fontsize": 6.0}))
-    _draw_trench(ax, log)
-    labels.insert(
-        0,
-        (
-            float(start[0]),
-            float(start[1]),
-            f"{t['name']} start",
-            {"fontsize": 7.4, "fontweight": "bold"},
-        ),
-    )
+    chainage = _draw_trench(ax, log)
     ax.set_xlim(frame[0], frame[1])
     ax.set_ylim(frame[2], frame[3])
     ax.set_aspect("equal")
-    place_labels(ax, labels + line_names)
+    begin = (float(start[0]), float(start[1]), f"{t['name']} start")
+    named = [
+        sheet_labels.Label(float(x), float(y), str(text), dict(style), rank=rank)
+        for rank, group in ((NAMED, labels), (IP_LINES, line_names))
+        for x, y, text, style in group
+    ]
+    # The names keep off the trench, the body's outline, the soil stations and every other line
+    # but the background (the geological contacts, the grid cells, the IP lines and their ticks,
+    # ``sheet_labels.WRITTEN_OVER``): BT-1's plan wrote a unit's code under its trench and an IP
+    # station's number on its body's outline (the documents re-audit of 5 December 2026).
+    sheet_labels.place(
+        ax,
+        [sheet_labels.Label(*begin, {"fontsize": 7.4, "fontweight": "bold"}, rank=START),
+         *chainage, *named, *(replace(label, rank=IP_STATIONS) for label in stations), *units],
+        size=6.0, zorder=18, avoid_drawn=True,
+    )  # fmt: skip
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    map_sheets.scale_bar(ax, frame)
-    map_sheets.north_arrow(fig, x=0.62, y=0.8, height=0.06)
+    # Beside the map, below its key: over the map the arrow hid what lay under it.
+    map_sheets.north_arrow(fig, x=0.69, y=0.15, height=0.06)
     ax.set_title(
         f"{t['name']}: plan at 1:{scale:,} on an A4 page (true scale), chainage every "
         f"{CHAINAGE_STEP_M:g} m from its start",
@@ -527,22 +557,35 @@ def sheet_lines(
     out = [
         "SETTING OUT AND DIGGING",
         *wrap.wrap(
-            f"  {t['name']}: {float(row['length_m']):.1f} m long (along the ground "
-            f"{_number(row.get('ground_length_m')):.0f} m) at azimuth {t['azimuth_grid']:.1f} "
-            f"grid, {t['azimuth_true']:.1f} true, {t['azimuth_magnetic']:.1f} magnetic "
-            f"(declination of {S.settings.declination_date.isoformat()})."
+            f"  {t['name']}: {float(row['length_m']):.1f} m long"
+            + _given(" (along the ground {:.0f} m)", row.get("ground_length_m"))
+            + f" at azimuth {t['azimuth_grid']:.1f} grid, {t['azimuth_true']:.1f} true, "
+            f"{t['azimuth_magnetic']:.1f} magnetic (declination of "
+            f"{S.settings.declination_date.isoformat()})."
         ),
         *wrap.wrap(
-            f"  Depth {reach:g} m (the trench's reach), {_number(settings.get('width_m')):g} m "
-            f"wide at its floor, walls sloped {_number(settings.get('wall_slope_h_per_v')):g} to "
-            f"1 below 1.52 m; pits {_number(settings.get('pit_width_m')):g} m square and "
-            f"{_number(settings.get('pit_depth_m')):g} m deep. Volume "
-            f"{_number(row.get('volume_m3')):,.0f} m3."
+            "  "
+            + "; ".join(
+                part
+                for part in (
+                    _given("Depth {:g} m (the trench's reach)", reach)
+                    + _given(", {:g} m wide at its floor", settings.get("width_m"))
+                    + _given(
+                        ", walls sloped {:g} to 1 below 1.52 m", settings.get("wall_slope_h_per_v")
+                    ),  # fmt: skip
+                    _given("pits {:g} m square", settings.get("pit_width_m"))
+                    + _given(" and {:g} m deep", settings.get("pit_depth_m")),
+                )
+                if part
+            )
+            + _given(". Volume {:,.0f} m3", row.get("volume_m3"))
+            + "."
         ),
         *wrap.wrap(
             f"  Dug: {dug}"
             + (f"; pits at {', '.join(f'{at:.1f}' for at in log.pits)} m" if log.pits else "")
-            + f". Steepest ground {_number(row.get('slope_max_deg')):.0f} degrees."
+            + _given(". Steepest ground {:.0f} degrees", row.get("slope_max_deg"))
+            + "."
         ),
         *wrap.wrap(f"  Access: {_access_words(row)}."),
         *wrap.wrap(f"  Cost: {_cost_words(row)}"),

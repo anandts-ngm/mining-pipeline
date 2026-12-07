@@ -16,12 +16,14 @@ runs' own.
 
 from __future__ import annotations
 
+import itertools
 import json
+import textwrap
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -35,7 +37,9 @@ from mining_pipeline.products import (
     geology_map,
     map_sheets,
     package_outputs,
+    sheet_labels,
     sheet_package,
+    sheet_tables,
     table1,
 )
 
@@ -46,6 +50,7 @@ __all__ = [
     "Population",
     "read_assay_run",
     "read_pxrf_run",
+    "reader_name",
     "write_package",
 ]
 
@@ -53,9 +58,31 @@ FOLDER = "package"
 VERDICT_COLOURS = {"PASS": "#4d4d4d", "WARNING": "#f28e2b", "FAIL": "#d62728"}
 PANELS = (2, 3)
 _MAP_RECT = (0.05, 0.1, 0.9, 0.76)
+#: Characters on a line of the plan sheet's key: the key starts at 0.74 of the sheet's width,
+#: so a population's name and method are wrapped to stay inside the right margin.
+PLAN_KEY_WIDTH = 40
 
 
 AreaOutline = sheet_package.AreaOutline
+
+
+def reader_name(name: str, method: str, medium: str = "soil") -> str:
+    """A population as a reader's page names it, from what its run records: its run's ``name``,
+    with its ``medium`` and the kind of its ``method`` (``pXRF``, ``laboratory``) added where
+    the name does not say them. Never its key (``assay/soil_2025``).
+
+    A pXRF run names a population by its area alone (``Urtiin Gol``), the same words as the
+    laboratory soils of that area, so it reads ``Urtiin Gol soil, pXRF``, and Nudengiin Khar's
+    ``Soil (Olympus Vanta, Geochem 3-beam)`` takes only the method. A laboratory run's name
+    already gives the laboratory and its methods in brackets (``Urtiin Gol soil (SGS IC40A,
+    IC40M and FAE303)``), which say how it was read, so it is kept whole."""
+
+    words = name.casefold()
+    kind = method.split("(", 1)[0].strip() or "laboratory"
+    said = kind.casefold() in words or (kind == "laboratory" and "(" in name)
+    return (
+        name + ("" if medium.casefold() in words else f" {medium}") + ("" if said else f", {kind}")
+    )
 
 
 class PackageSpec(sheet_package.PresentationSpec):
@@ -502,7 +529,7 @@ def write_package(
         furniture = geochemistry_zonation.zonation_layout(
             spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
             areas=context.areas, shade=context.shade,
-            geology=geology_map.for_sheet(context.geology),
+            geology=geology_map.for_sheet(context.geology), credit=context.shade.credit,
         )  # fmt: skip
         sheets += geochemistry_zonation.zonation_sheets(zonation, furniture, project=spec.project)
         statements = statements + geochemistry_zonation.methods(zonation)
@@ -774,10 +801,10 @@ def _judged(population: Population) -> tuple[str, str]:
     reference = map_sheets.MISSING
     if crm.isin(CRM_JUDGED).any():
         counts = crm.value_counts()
-        reference = " / ".join(str(int(counts.get(verdict, 0))) for verdict in CRM_JUDGED)
+        reference = " / ".join(f"{int(counts.get(verdict, 0)):,}" for verdict in CRM_JUDGED)
     blanks = map_sheets.MISSING
     if blank.isin(BLANK_PASS + BLANK_FAIL).any():
-        blanks = f"{int(blank.isin(BLANK_PASS).sum())} / {int(blank.isin(BLANK_FAIL).sum())}"
+        blanks = f"{int(blank.isin(BLANK_PASS).sum()):,} / {int(blank.isin(BLANK_FAIL).sum()):,}"
     return reference, blanks
 
 
@@ -801,21 +828,22 @@ def _summary_sheet(c: _Context):
         mapped = population.values[population.values.element.isin(elements)]
         anomalous = mapped[mapped.anomalous].sample_id.nunique()
         reference, blanks = _judged(population)
+        duplicates = _duplicate_samples(population)
         rows.append(
             (
                 population.name,
                 population.method,
-                str(len(population.samples)),
+                f"{len(population.samples):,}",
                 str(len(elements)),
                 str(len(fenced)),
-                str(anomalous),
+                f"{anomalous:,}",
                 reference,
                 blanks,
-                str(_duplicate_samples(population) or map_sheets.MISSING),
+                f"{duplicates:,}" if duplicates else map_sheets.MISSING,
             )
         )
     widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
-    bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
+    bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     elements = [
         element
         for element in c.spec.elements
@@ -834,7 +862,7 @@ def _summary_sheet(c: _Context):
             )
         )
     column = min(0.065, 0.66 / max(len(elements), 1))
-    bottom = map_sheets.table(
+    bottom = sheet_tables.table(
         figure, fence_rows, x=0.04, y=bottom - 0.04, widths=(0.25, *([column] * len(elements))),
         size=7.0,
     )  # fmt: skip
@@ -883,8 +911,12 @@ def _held_out_note(population: Population, held: dict[str, str]) -> str:
 
 
 # ---- pXRF against the laboratory -------------------------------------------------------------
-#: Table rows a pXRF-against-laboratory sheet holds above its notes.
-ACCURACY_ROWS = 36
+#: The pXRF-against-laboratory table's type and its columns' widths, as shares of the sheet's
+#: width, and the height it may take above its notes, as a share of the sheet's: what 36 rows
+#: of one line take under a heading of one.
+ACCURACY_SIZE = 6.4
+ACCURACY_WIDTHS = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
+ACCURACY_ROOM = sheet_tables.table_line(ACCURACY_SIZE) * (1 + sheet_tables.HEADING_GAP + 36)
 #: What follows an r whose confidence interval spans the gate's level (the run's ``marginal``).
 MARGINAL_MARK = "*"
 
@@ -953,19 +985,61 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
     return blocks
 
 
-def _accuracy_pages(c: _Context) -> list[list[tuple[str, ...]]]:
-    """The comparison's rows split into sheets of at most :data:`ACCURACY_ROWS`, keeping each
-    pair of populations on one sheet where it fits."""
+def _accuracy_header() -> tuple[str, ...]:
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import WINDOW
 
-    pages: list[list[tuple[str, ...]]] = []
-    for block in _accuracy_blocks(c):
-        for start in range(0, len(block), ACCURACY_ROWS):
-            part = block[start : start + ACCURACY_ROWS]
-            if pages and len(pages[-1]) + len(part) <= ACCURACY_ROWS:
-                pages[-1].extend(part)
+    return (
+        "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
+        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
+    )  # fmt: skip
+
+
+def _accuracy_height(header: tuple[str, ...], rows: Sequence[tuple[str, ...]]) -> float:
+    return sheet_tables.table_height([header, *_spanned(rows)], size=ACCURACY_SIZE)
+
+
+def _accuracy_pages(c: _Context) -> list[list[tuple[str, ...]]]:
+    """The comparison's rows, as ``sheet_tables.table_rows`` sets them, split into sheets of at
+    most :data:`ACCURACY_ROOM` each, a pair of populations starting a sheet of its own where it
+    would fit there whole but not on the sheet before."""
+
+    header, *rows = sheet_tables.table_rows(
+        [_accuracy_header(), *(row for block in _accuracy_blocks(c) for row in block)],
+        widths=ACCURACY_WIDTHS, size=ACCURACY_SIZE,
+    )  # fmt: skip
+    pages: list[list[tuple[str, ...]]] = [[]]
+    for _names, run in itertools.groupby(rows, key=lambda row: row[:2]):
+        block = list(run)
+        if (
+            pages[-1]
+            and _accuracy_height(header, [*pages[-1], *block]) > ACCURACY_ROOM
+            and _accuracy_height(header, block) <= ACCURACY_ROOM
+        ):
+            pages.append([])
+        for row in block:
+            if pages[-1] and _accuracy_height(header, [*pages[-1], row]) > ACCURACY_ROOM:
+                pages.append([])
+            pages[-1].append(row)
+    return [page for page in pages if page]
+
+
+def _spanned(rows: Sequence[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """``rows`` with the two population names a run of them shares written once, down the run:
+    each name's lines one to a row from the run's first, as a cell merged across the run would
+    be, so the names stand whole without making every row as tall as them. ``rows`` are set
+    by ``sheet_tables.table_rows``."""
+
+    out: list[tuple[str, ...]] = []
+    for _names, run in itertools.groupby(rows, key=lambda row: row[:2]):
+        block = list(run)
+        names = [cell.split("\n") for cell in block[0][:2]]
+        for index, row in enumerate(block):
+            if index == len(block) - 1:
+                cells = ["\n".join(lines[index:]) for lines in names]
             else:
-                pages.append(list(part))
-    return pages
+                cells = [lines[index] if index < len(lines) else "" for lines in names]
+            out.append((*cells, *row[2:]))
+    return out
 
 
 def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
@@ -975,12 +1049,10 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
-    header = (
-        "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
-        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
+    bottom = sheet_tables.table(
+        figure, [_accuracy_header(), *_spanned(rows)], x=0.04, y=0.86, widths=ACCURACY_WIDTHS,
+        size=ACCURACY_SIZE,
     )  # fmt: skip
-    widths = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
-    bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=0.86, widths=widths, size=6.4)
     notes = [
         "Pairs are samples that both the field pXRF and the laboratory measured, element by "
         "element and laboratory method; a result below detection or beyond the method's range on "
@@ -1032,10 +1104,10 @@ def _frame(
     return sheet_package.to_panel(sheet_package.padded(frame, share), rect)
 
 
-def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool):
+def _base(c: _Context, figure, rect, frame, *, furniture: bool | Literal["panel"]):
     return map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
-        areas=c.areas, labels=labels, furniture=furniture,
+        areas=c.areas, labels=False, furniture=furniture,
         geology=geology_map.for_sheet(c.geology),
     )  # fmt: skip
 
@@ -1048,7 +1120,7 @@ def _plan_sheet(c: _Context):
     rect = (0.06, 0.08, 0.66, 0.79)
     every = pd.concat([population.samples for population in c.populations], ignore_index=True)
     frame = _frame(c, every, rect, share=0.06)
-    axes = _base(c, figure, rect, frame, labels=True, furniture=True)
+    axes = _base(c, figure, rect, frame, furniture=True)
     handles: list[Any] = []
     for population in c.populations:
         samples = population.samples
@@ -1063,16 +1135,22 @@ def _plan_sheet(c: _Context):
                 ls="",
                 mfc=colour,
                 mec="white",
-                label=f"{population.name} ({len(samples)})\n{population.method}",
+                label=textwrap.fill(f"{population.name} ({len(samples)})", PLAN_KEY_WIDTH)
+                + "\n"
+                + textwrap.fill(population.method, PLAN_KEY_WIDTH),
             )  # fmt: skip
         )
+    sheet_labels.name_areas(axes, c.areas, colour=map_sheets.AREA_COLOUR)
     if c.boundary:
         handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
     if c.areas:
         handles.append(Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"))
-    figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86), fontsize=6.6,
-                  frameon=False, labelspacing=0.9)  # fmt: skip
-    map_sheets.north_arrow(figure, x=0.83, y=0.2)
+    key = figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86),
+                        fontsize=6.6, frameon=False, labelspacing=0.9)  # fmt: skip
+    # The arrow stands under the key, which grows with the populations and their methods.
+    reach = key.get_window_extent(figure.canvas.get_renderer())
+    below = reach.transformed(figure.transFigure.inverted()).y0
+    map_sheets.north_arrow(figure, x=0.83, y=max(0.06, min(0.2, below - 0.11)))
     return figure
 
 
@@ -1092,6 +1170,38 @@ def _panel_rects() -> list[tuple[float, float, float, float]]:
     ]
 
 
+#: What an element's panel says where the run screens against no fence, by a phrase of the run's
+#: reason (its fence table gives the reason in full).
+NO_FENCE_WORDS = (
+    ("at or above the observed maximum", "fence above every result"),
+    ("below detection", "no fence: quartiles below detection"),
+)
+
+
+def _fence_words(population: Population, element: str) -> str:
+    """An element's fence as its panel's heading gives it: its value, "fence by method" where
+    each method has its own (each result is then screened against its method's), or, where the
+    run screens against none, why in a few words (:data:`NO_FENCE_WORDS`), else "no fence"."""
+
+    fence = population.fence(element)
+    if fence is not None:
+        return f"fence {map_sheets.format_value(fence)}"
+    rows = population.fences[population.fences.element == element]
+    if rows.threshold_ppm.notna().any():
+        return "fence by method"
+    reasons = rows.reason.dropna().astype(str).tolist() if "reason" in rows else []
+    for phrase, words in NO_FENCE_WORDS:
+        if any(phrase in reason for reason in reasons):
+            return words
+    return "no fence"
+
+
+#: An element panel's counts of results detected and below detection: their size and the
+#: height of their line in points, with a point to spare above and below.
+COUNT_SIZE = 5.8
+COUNT_LINE_PT = 1.2 * COUNT_SIZE + 4.0
+
+
 def _element_sheet(c: _Context, population: Population, elements: Sequence[str]):
     figure = map_sheets.new_sheet()
     map_sheets.titles(
@@ -1102,12 +1212,12 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
     for element, rect in zip(elements, rects, strict=False):
         rows = population.values[population.values.element == element]
         detected = rows[~rows.censored & rows.value_ppm.notna()]
-        axes = _base(c, figure, rect, frame, labels=False, furniture=False)
+        axes = _base(c, figure, rect, frame, furniture="panel")
         below = rows[rows.censored]
         axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
                   mew=0.5, zorder=5)  # fmt: skip
         fence = population.fence(element)
-        heading = f"{element} (ppm)  fence {map_sheets.format_value(fence)}"
+        heading = f"{element} (ppm)  {_fence_words(population, element)}"
         scale = element_scale(population, element)
         if scale is not None:
             order = detected.sort_values("value_ppm")
@@ -1117,14 +1227,21 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
                          edgecolors=np.where(high, "black", "none"), linewidths=0.6, zorder=6)  # fmt: skip
             if fence is not None:
                 heading += f", {int(high.sum())} above"
-            bar = (rect[0] + 0.02, rect[1] - 0.035, rect[2] - 0.04, 0.012)
+            bar = (rect[0] + 0.02, rect[1] - 0.04, rect[2] - 0.04, 0.012)
             map_sheets.ramp_bar(figure, scale, bar, title="", size=5.5, horizontal=True)
-        axes.set_title(heading, fontsize=8, loc="left", pad=3)
-        axes.text(
-            0.99, 0.02, f"{len(detected)} detected, {len(below)} below detection",
-            transform=axes.transAxes, ha="right", va="bottom", fontsize=5.8, color="#333333",
+        # The counts stand on a line of their own between the heading and the map, not on the
+        # map, where the licence boundary and the areas' outlines ran through them (Buduunkhad,
+        # the documents re-audit of 5 December 2026). Beside the heading they would not fit
+        # where the heading gives why an element has no fence.
+        axes.set_title(heading, fontsize=8, loc="left", pad=3 + COUNT_LINE_PT)
+        axes.annotate(
+            f"{len(detected)} detected, {len(below)} below detection", (0.0, 1.0),
+            xycoords="axes fraction", xytext=(0.0, 2.0), textcoords="offset points",
+            ha="left", va="bottom", fontsize=COUNT_SIZE, color="#333333",
         )  # fmt: skip
     _map_legend(figure)
+    map_sheets.north_arrow(figure, x=0.045, y=0.058, height=0.04)
+    map_sheets.sheet_credit(figure, c.shade.credit, x=0.96, y=0.05, ha="right")
     return figure
 
 

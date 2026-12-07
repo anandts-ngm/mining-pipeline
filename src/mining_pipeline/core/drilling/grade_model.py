@@ -74,7 +74,8 @@ from mining_pipeline.core.drilling.grade_draws import (
     draw_models,
     sample_latent,
 )
-from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, composite_range
+from mining_pipeline.core.drilling.hole_analyses import composite_range
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import nominal_positions
 from mining_pipeline.core.geochemistry.geochem import censored_normal_score
 from mining_pipeline.core.geostatistics import (
@@ -560,7 +561,7 @@ def grade_data(
 
     ``settings`` is the specification's ``grade_model`` block. A composite sits at the middle of
     its interval on its hole's nominal path; ``lower`` and ``upper`` bound its true value
-    (:func:`~mining_pipeline.core.drilling.hole_evidence.composite_range`: equal when nothing in
+    (:func:`~mining_pipeline.core.drilling.hole_analyses.composite_range`: equal when nothing in
     it was below detection or converted, ``upper`` NaN when a limit is unknown).
     """
 

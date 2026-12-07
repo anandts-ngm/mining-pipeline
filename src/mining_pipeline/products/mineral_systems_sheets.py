@@ -1,19 +1,22 @@
 """The mineral-system package: A4 map sheets of a mineral-system mapping, one PNG per sheet and
 one PDF of them all, with the package's standard outputs beside them.
 
-The sheets draw what ``core.remote_sensing.mineral_systems`` wrote: the deposit-type ranking of
-the area's zones, one map per system with its groups anomalous and its candidate areas, the
-silica anomalies and their trends beside the mapped structures, the mineral-group maps, a closer
-view of every declared detail area and the table of every ranked zone, closing with its Table 1
+The sheets draw what ``core.remote_sensing.mineral_systems`` wrote into a mapping's run, read
+from the run by ``interpretation.mineral-systems-package``: the deposit-type ranking of the
+area's zones, one map per system with its groups anomalous and its candidate areas, the silica
+anomalies and their trends beside the mapped structures, the mineral-group maps, a closer view
+of every declared detail area and the table of every ranked zone, closing with its Table 1
 (``products.table1``) and the Methods and Sources sheets every package ends with. Maps lie on
-the hillshade of the terrain when one is given. Beside the sheets lie the GeoPackage, class rasters, tables and QGIS project of
-``products.mineral_systems``, the sources list and the index. Nothing here computes a scientific
-quantity.
+the hillshade of the terrain when one is given. Beside the sheets lie the GeoPackage, class
+rasters, tables and QGIS project of ``products.mineral_systems``, the sources list and the
+index. Nothing here computes a scientific quantity, and nothing is written into the mapping's
+run.
 """
 
 from __future__ import annotations
 
 import json
+import textwrap
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -30,6 +33,7 @@ from mining_pipeline.products import (
     mineral_systems,
     package_outputs,
     sheet_package,
+    sheet_tables,
     table1,
 )
 from mining_pipeline.products.mineral_systems import (
@@ -51,7 +55,18 @@ __all__ = ["FOLDER", "write_package"]
 
 FOLDER = "package"
 _MAP = (0.05, 0.09, 0.52, 0.80)
-_ZONE_ROWS = 50
+#: The ranked zones' table: its type, its columns' widths as shares of the sheet's width, its
+#: heading, and the height a sheet gives it, as a share of the sheet's: what 50 rows of one line
+#: take under a heading of one.
+_ZONE_SIZE = 6.4
+_ZONE_WIDTHS = (0.07, 0.09, 0.04, 0.05, 0.09, 0.04, 0.05, 0.11, 0.45)
+_ZONE_HEADER = ("Zone", "Most like", "Share", "Chance pct", "Runner-up", "Share", "Area ha",
+                "Centre E, N", "All")  # fmt: skip
+_ZONE_ROOM = sheet_tables.table_line(_ZONE_SIZE) * (1 + sheet_tables.HEADING_GAP + 50)
+#: Characters a line of a map's key holds. A mapped line layer's name is wrapped at it, not
+#: cut: a contractor's interpretation names its source and that it is a draft not checked in
+#: the field, and a key cut to 'contractor's 1:25 000 han...' lost that caveat.
+KEY_WIDTH = 56
 
 
 @dataclass
@@ -90,10 +105,9 @@ class _Context:
 
 
 def write_package(
-    summary: dict[str, Any],
+    mapping: mineral_systems.MappingRun,
     output: Path,
     *,
-    area,
     terrain: Path | None = None,
     structures: Sequence[tuple[str, Sequence]] = (),
     details: Sequence[tuple[str, Any]] = (),
@@ -102,22 +116,22 @@ def write_package(
     geology_run: Path | None = None,
     background=None,
 ) -> dict[str, Any]:
-    """Draw the sheets of the mapping in ``output`` into ``output/package`` with the package's
-    standard outputs.
+    """Draw the sheets of ``mapping`` (``mineral_systems.read_run``) into ``output/package``
+    with the package's standard outputs; the mapping's run is only read.
 
-    ``area`` is the mapped area in the run's CRS; ``structures`` are the mapped line layers
-    (description, geometries) and ``details`` the named areas to draw closer (name, geometry),
-    both in the run's CRS. ``provenance`` is the package's lineage, its run records and source
-    files (``package_layers.package_lineage``). ``satellite_run`` and ``geology_run`` are the
-    scientific folders the mapping read; their layers join the project as its evidence.
-    ``background``, a ``satellite_background.Background``, lies faded under the maps and at the
-    bottom of the QGIS project. Returns the package's facts, also written beside it.
+    ``structures`` are the mapped line layers (description, geometries) and ``details`` the
+    named areas to draw closer (name, geometry), both in the run's CRS. ``provenance`` is the
+    package's lineage, its run records and source files (``package_layers.package_lineage``).
+    ``satellite_run`` and ``geology_run`` are the scientific folders the mapping read; their
+    layers join the project as its evidence. ``background``, a
+    ``satellite_background.Background``, lies faded under the maps and at the bottom of the QGIS
+    project. Returns the package's facts, also written beside it.
     """
 
-    output = Path(output)
-    folder = output / FOLDER
+    summary, area = mapping.summary, mapping.area
+    folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    context = _context(summary, output, area, terrain, structures, details, background)
+    context = _context(mapping, terrain, structures, details, background)
     stem = sheet_package.safe_name(summary["project"], "Area")
     package_stem = f"{stem}_Mineral_Systems"
     lineage_runs, lineage_files = provenance
@@ -143,7 +157,7 @@ def write_package(
         ),
     )
     rasters = mineral_systems.write_rasters(
-        output, summary["rasters"], folder / "rasters", context.inside
+        mapping.folder, summary["rasters"], folder / "rasters", context.inside
     )
     evidence, evidence_groups = mineral_systems.evidence_rasters(
         folder, satellite_run=satellite_run, geology_run=geology_run
@@ -190,17 +204,21 @@ def write_package(
     return facts
 
 
-def _context(summary, output: Path, area, terrain, structures, details, background) -> _Context:
-    import geopandas as gpd
+def _context(mapping, terrain, structures, details, background) -> _Context:
     import pyogrio
     import rasterio
     from rasterio.features import geometry_mask
 
-    package = output / summary["package"]
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written
+
+    summary, run, area = mapping.summary, mapping.folder, mapping.area
+    package = run / summary["package"]
     names = {str(name) for name, _ in pyogrio.list_layers(package)}
-    layers = {name: gpd.read_file(package, layer=name) for name in names if name != "layer_styles"}
-    rasters = {(r["kind"], r["name"]): r | {"path": output / r["path"]} for r in summary["rasters"]}
-    first = output / summary["rasters"][0]["path"]
+    layers = {
+        name: read_layer_as_written(package, name) for name in names if name != "layer_styles"
+    }
+    rasters = {(r["kind"], r["name"]): r | {"path": run / r["path"]} for r in summary["rasters"]}
+    first = run / summary["rasters"][0]["path"]
     with rasterio.open(first) as dataset:
         inside = geometry_mask(
             [g for g in area.geometry if g is not None],
@@ -232,11 +250,18 @@ def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
     ]
     if "assemblage_ranking" in layers:
         makers.append(("Ranking", lambda: _ranking_sheet(context)))
+    mapped = [name for name in summary["systems"] if ("system", name) in rasters]
     makers += [
         (f"System_{name}", lambda name=name: _system_sheet(context, name))
-        for name in summary["systems"]
-        if ("system", name) in rasters
+        for name in mapped
+        if summary["systems"][name]["candidates"]
     ]
+    # A map with no candidate area and a detail area holding nothing the package maps were each
+    # a page of outlines alone (Nergui Undur, 4 December 2026); one page says why instead.
+    barren = [name for name in mapped if not summary["systems"][name]["candidates"]]
+    empty = [name for name, geometry in context.details if not _holds(context, geometry)]
+    if barren or empty:
+        makers.append(("Not_mapped", lambda: _not_mapped_sheet(context, barren, empty)))
     if ("group", "silica") in rasters:
         makers.append(("Silica", lambda: _silica_sheet(context)))
     groups = [name for kind, name in rasters if kind == "group"]
@@ -254,18 +279,21 @@ def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
             lambda name=name, geometry=geometry: _detail_sheet(context, name, geometry),
         )
         for name, geometry in context.details
+        if name not in empty
     ]
     zones = layers.get("assemblage_ranking")
     if zones is not None and len(zones):
-        for start in range(0, len(zones), _ZONE_ROWS):
-            rows = zones.iloc[start : start + _ZONE_ROWS]
-            page = start // _ZONE_ROWS + 1
-            makers.append(
-                (
-                    f"Zones_{page}" if len(zones) > _ZONE_ROWS else "Zones",
-                    lambda rows=rows, page=page: _zone_sheet(context, rows, page),
-                )
+        pages = sheet_tables.table_pages(
+            [_ZONE_HEADER, *_zone_rows(zones)], widths=_ZONE_WIDTHS, size=_ZONE_SIZE,
+            room=_ZONE_ROOM,
+        )  # fmt: skip
+        makers += [
+            (
+                f"Zones_{page}" if len(pages) > 1 else "Zones",
+                lambda rows=rows, page=page: _zone_sheet(context, rows, page),
             )
+            for page, rows in enumerate(pages, start=1)
+        ]
     return makers
 
 
@@ -358,7 +386,7 @@ def _summary_sheet(c: _Context):
         hectares = float(candidates["area_ha"].sum()) if candidates is not None else 0.0
         rows.append(
             (
-                map_sheets.shortened(item["label"], 24),
+                item["label"],
                 f"{len(item['groups'])} ({item['minimum_groups']})",
                 str(item["candidates"]),
                 f"{hectares:,.1f}",
@@ -367,16 +395,17 @@ def _summary_sheet(c: _Context):
             )
         )
     figure.text(0.5, 0.86, "Systems", fontsize=10, fontweight="bold", va="top")
-    map_sheets.table(
-        figure, rows, x=0.5, y=0.83, widths=(0.15, 0.07, 0.06, 0.07, 0.04, 0.09), size=7.2
+    bottom = sheet_tables.table(
+        figure, rows, x=0.5, y=0.83, widths=(0.15, 0.065, 0.07, 0.065, 0.04, 0.09), size=7.2
     )
     groups = [
         f"{_group(name)}: observed over {100 * item['observed_fraction']:.1f} % of the area, "
-        f"{item['anomalous_cells'] * c.cell_ha:,.1f} ha anomalous"
+        f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}"
         for name, item in s["groups"].items()
     ]
-    figure.text(0.5, 0.62, "Mineral groups", fontsize=10, fontweight="bold", va="top")
-    map_sheets.wrapped(figure, groups, x=0.5, y=0.59, width=86, bottom=0.07, size=7.0)
+    top = min(0.62, bottom - 0.03)
+    figure.text(0.5, top, "Mineral groups", fontsize=10, fontweight="bold", va="top")
+    map_sheets.wrapped(figure, groups, x=0.5, y=top - 0.03, width=86, bottom=0.07, size=7.0)
     return figure
 
 
@@ -564,7 +593,7 @@ def _groups_sheet(c: _Context, groups: list[str]):
         item = c.summary["groups"][name]
         axes.set_title(
             f"{_group(name)}\nobserved {100 * item['observed_fraction']:.0f} %, "
-            f"{item['anomalous_cells'] * c.cell_ha:,.0f} ha anomalous",
+            f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}",
             fontsize=7, loc="left",
         )  # fmt: skip
     figure.legend(
@@ -656,23 +685,117 @@ def _detail_sheet(c: _Context, name: str, geometry):
             .head(12)
             .to_dict("records")
         ]
-    if not notes:
-        notes.append(f"{name} holds none of the area's ranked zones or candidate areas.")
     map_sheets.wrapped(figure, notes, x=0.63, y=0.55, width=72, bottom=0.07, size=6.8)
     return figure
 
 
-def _zone_sheet(c: _Context, rows, page: int):
+def _holds(c: _Context, geometry) -> bool:
+    """Whether a detail area holds any of what its closer map would note: a ranked zone, a
+    system's candidate area or a silica trend."""
+
+    names = ["assemblage_ranking", "silica_trends"]
+    names += [f"{system}_candidates" for system in c.summary["systems"]]
+    return any(
+        layer is not None and bool(layer.intersects(geometry).any())
+        for layer in (c.layers.get(name) for name in names)
+    )
+
+
+def _not_mapped_sheet(c: _Context, systems: Sequence[str], areas: Sequence[str]):
+    """The systems with no candidate area and the detail areas holding nothing the package
+    maps, each with why, in place of their pages of outlines."""
+
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, c.project, "Ranked zones" + (f" ({page})" if page > 1 else ""))
-    table = [
-        ("Zone", "Most like", "Share", "Chance pct", "Runner-up", "Share", "Area ha", "Centre E, N",
-         "All"),
-    ]  # fmt: skip
-    for row in rows.to_dict("records"):
+    map_sheets.titles(figure, c.project, "Systems without a candidate area, areas without a zone")
+    sections = []
+    if systems:
+        sections.append(
+            (
+                "Systems without a candidate area",
+                [
+                    "These systems have no candidate area, so they have no map page here; each "
+                    "one's map of its groups anomalous is in the package's rasters and its QGIS "
+                    "project.",
+                    *(
+                        f"{c.summary['systems'][name]['label']}: "
+                        f"{_no_candidate(c.summary['systems'][name], c.summary)}."
+                        for name in systems
+                    ),
+                ],
+            )
+        )
+    if areas:
+        one = len(areas) == 1
+        sections.append(
+            (
+                "Detail areas without a zone",
+                [
+                    f"{', '.join(areas)} hold{'s' if one else ''} none of the area's ranked "
+                    "zones, candidate areas or silica trends, so "
+                    f"{'it has' if one else 'they have'} no closer map; the licence maps show "
+                    "the ground around "
+                    f"{'it' if one else 'them'}."
+                ],
+            )
+        )
+    size, width, top = 7.2, 150, 0.86
+    # A line's height as ``map_sheets.wrapped`` sets the notes, with half a line after each note.
+    step = size * 1.45 / (figure.get_figheight() * 72)
+    for index, (heading, notes) in enumerate(sections):
+        height = sum(len(map_sheets.wrap_note(note, width)) + 0.5 for note in notes) * step
+        # The areas follow the systems, on the page's last quarter at the latest.
+        last = index == len(sections) - 1
+        bottom = 0.07 if last else max(0.30, top - 0.035 - height)
+        figure.text(0.04, top, heading, fontsize=10, fontweight="bold", va="top")
+        map_sheets.wrapped(figure, notes, x=0.04, y=top - 0.035, width=width, bottom=bottom,
+                           size=size)  # fmt: skip
+        top = bottom - 0.04
+    return figure
+
+
+def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
+    """Why a system has no candidate area, from the area its map gives each count of its groups
+    anomalous: no cell reaches its minimum count, or the cells that do lie in patches smaller
+    than a candidate area's least area."""
+
+    least, declared = int(item["minimum_groups"]), len(item["groups"])
+    by_count = {int(k): float(v) for k, v in item["area_ha_by_groups_anomalous"].items()}
+    reaching = sum(area for count, area in by_count.items() if count >= least)
+    if reaching > 0:
+        where = (
+            "its one group is"
+            if declared == 1
+            else f"all {declared} of its groups are"
+            if least >= declared
+            else f"at least {least} of its {declared} groups are"
+        )
+        why = (
+            f"the cells where {where} anomalous cover {reaching:,.2f} ha in all, in connected "
+            f"patches each smaller than the {_hectares(summary.get('minimum_polygon_area_m2'))} "
+            "a candidate area needs"
+        )
+    elif by_count:
+        most = max(by_count)
+        why = (
+            f"no cell shows {least} of its {declared} groups anomalous together; the most any "
+            f"cell shows is {most}, over {by_count[most]:,.2f} ha"
+        )
+    else:
+        why = f"none of its {declared} groups is anomalous anywhere in the area"
+    if item["groups_not_observed"]:
+        why += (
+            "; no indicator observes "
+            f"{', '.join(_group(g) for g in item['groups_not_observed'])} over the area"
+        )
+    return why
+
+
+def _zone_rows(zones) -> list[tuple[str, ...]]:
+    rows = []
+    for row in zones.to_dict("records"):
         centre = row["geometry"].representative_point()
         percentile = row.get("null_percentile")
-        table.append(
+        rows.append(
             (
                 row["zone_id"],
                 SYSTEM_COLOURS.get(row["most_like"], (row["most_like"], ""))[0],
@@ -685,10 +808,14 @@ def _zone_sheet(c: _Context, rows, page: int):
                 row["ranking"],
             )
         )
-    map_sheets.table(
-        figure, table, x=0.04, y=0.88,
-        widths=(0.07, 0.09, 0.04, 0.05, 0.09, 0.04, 0.05, 0.11, 0.45), size=6.4,
-    )  # fmt: skip
+    return rows
+
+
+def _zone_sheet(c: _Context, rows, page: int):
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Ranked zones" + (f" ({page})" if page > 1 else ""))
+    sheet_tables.table(figure, [_ZONE_HEADER, *rows], x=0.04, y=0.88, widths=_ZONE_WIDTHS,
+                       size=_ZONE_SIZE)  # fmt: skip
     return figure
 
 
@@ -799,7 +926,14 @@ def _context_handles(c: _Context, *, trends: bool = False) -> list:
     from matplotlib.lines import Line2D
 
     handles = [
-        Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, lw=1.0, dashes=(5, 3), label="Area")
+        Line2D(
+            [],
+            [],
+            color=map_sheets.BOUNDARY_COLOUR,
+            lw=1.0,
+            dashes=(5, 3),
+            label="Licence boundary",
+        )
     ]
     if trends and "silica_trend_axes" in c.layers:
         handles.append(Line2D([], [], color=TREND_COLOUR, lw=1.4, label="silica trend axis"))
@@ -810,7 +944,7 @@ def _context_handles(c: _Context, *, trends: bool = False) -> list:
             color=colour,
             lw=0.8,
             dashes=dashes or (None, None),
-            label=map_sheets.shortened(label, 60),
+            label=textwrap.fill(label, KEY_WIDTH),
         )
         for (label, _), (colour, dashes) in zip(c.structures, STRUCTURE_STYLES, strict=False)
     ]
@@ -854,3 +988,10 @@ def _group(name: str) -> str:
 
 def _hectares(square_metres) -> str:
     return f"{float(square_metres) / 10000.0:g} ha" if square_metres else "one cell"
+
+
+def anomalous_words(cells: int, cell_ha: float) -> str:
+    """How much of a group's map is anomalous: "none" where no cell is, so that neither no cell
+    nor a few cells under half a hectare are written "0 ha"."""
+
+    return f"{map_sheets.hectares(cells * cell_ha)} anomalous" if cells else "none anomalous"

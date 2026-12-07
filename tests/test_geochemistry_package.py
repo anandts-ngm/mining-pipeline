@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mining_pipeline.products import sheet_tables
 from tests.helpers.assays import laboratory
 from tests.helpers.pxrf_campaign import spec_for
 
@@ -285,6 +286,57 @@ def test_only_control_results_a_rule_judged_are_counted():
     unjudged = controls.assign(verdict=["NOT_CERTIFIED"] * 3 + ["NO_CERTIFICATE"] * 4)
     population.controls = _controls(unjudged)
     assert _judged(population) == ("-", "-")
+    # Buduunkhad's 2026 soils counted "1174 / 2 / 3" reference results (documents audit of 5
+    # December 2026, N-L12): a count is written with its thousands separated.
+    many = pd.DataFrame({"kind": ["crm"] * 1176 + ["blank"], "verdict": ["PASS"] * 1174
+                         + ["FAIL"] * 2 + ["PASS"]})  # fmt: skip
+    population.controls = _controls(many)
+    assert _judged(population) == ("1,174 / 0 / 2", "1 / 0")
+
+
+def test_an_element_panel_names_its_fence_or_why_it_has_none():
+    """Nudengiin Khar's and Buduunkhad's element panels headed an element without a fence
+    "fence -" (documents audit of 5 December 2026): a panel gives the fence, says each method has
+    its own, or says briefly why the run screens against none."""
+
+    from mining_pipeline.products.geochemistry_package import Population, _fence_words
+
+    fences = pd.DataFrame(
+        {
+            "element": ["Cu", "Mo", "Mo", "Bi", "Pb", "Sn"],
+            "method": ["IC40A", "IC40A", "AR", "IC40A", "IC40A", "IC40A"],
+            "threshold_ppm": [120.0, 4.0, 2.5, np.nan, np.nan, np.nan],
+            "reason": [
+                "", "", "", "",
+                "fence 23 ppm is at or above the observed maximum 18 ppm; no reading could "
+                "exceed it",
+                "background quartiles are below detection limits and cannot be estimated",
+            ],
+        }
+    )  # fmt: skip
+    empty = pd.DataFrame()
+    population = Population("assay/soil_2025", "Soil 2025", "laboratory", "r1", empty, fences,
+                            empty, empty)  # fmt: skip
+    assert _fence_words(population, "Cu") == "fence 120"
+    assert _fence_words(population, "Mo") == "fence by method"
+    assert _fence_words(population, "Pb") == "fence above every result"
+    assert _fence_words(population, "Sn") == "no fence: quartiles below detection"
+    assert _fence_words(population, "Bi") == "no fence"
+    assert _fence_words(population, "Au") == "no fence"
+
+
+def test_a_zonation_that_read_no_hole_says_so():
+    """Buduunkhad's zonation summary read "Drill holes: 0, with ." (documents audit of 5
+    December 2026)."""
+
+    from mining_pipeline.products.geochemistry_zonation import drill_words
+
+    assert drill_words({}) == "No drill hole was read."
+    assert drill_words({"holes": 0, "intervals_by_source": {}}) == "No drill hole was read."
+    assert drill_words({"holes": 3}) == "Drill holes: 3."
+    assert drill_words({"holes": 12, "intervals_by_source": {"core pXRF": 1508}}) == (
+        "Drill holes: 12, with 1,508 intervals of core pXRF."
+    )
 
 
 def _results(**columns):
@@ -523,7 +575,12 @@ def test_table_1_states_each_comparison_s_r_with_its_interval_and_says_where_it_
 def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
     from types import SimpleNamespace
 
-    from mining_pipeline.products.geochemistry_package import ACCURACY_ROWS, _accuracy_pages
+    from mining_pipeline.products.geochemistry_package import (
+        ACCURACY_ROOM,
+        ACCURACY_SIZE,
+        _accuracy_pages,
+        _spanned,
+    )
 
     elements = [f"E{n}" for n in range(50)]
 
@@ -533,18 +590,32 @@ def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
              "laboratory_population": laboratory}
         )  # fmt: skip
 
-    def pages(*blocks: pd.DataFrame) -> list[int]:
+    def pages(*blocks: pd.DataFrame) -> list[list[tuple[str, ...]]]:
         population = SimpleNamespace(
             key="pxrf/field", name="Field", accuracy=pd.concat(blocks, ignore_index=True),
             excluded={},
         )  # fmt: skip
         context = SimpleNamespace(populations=[population], spec=SimpleNamespace(elements=elements))
-        return [len(page) for page in _accuracy_pages(context)]  # ty: ignore[invalid-argument-type]
+        return _accuracy_pages(context)  # ty: ignore[invalid-argument-type]
 
-    assert ACCURACY_ROWS == 36
-    assert pages(compared(12, "a"), compared(12, "b"), compared(12, "c")) == [36]
-    assert pages(compared(20, "a"), compared(20, "b")) == [20, 20]
-    assert pages(compared(50, "a")) == [36, 14]
+    def counts(*blocks: pd.DataFrame) -> list[int]:
+        return [len(page) for page in pages(*blocks)]
+
+    # A sheet holds what 36 rows of one line take under a heading of one.
+    line = sheet_tables.table_line(ACCURACY_SIZE)
+    assert line * (1 + sheet_tables.HEADING_GAP + 36) == pytest.approx(ACCURACY_ROOM)
+    assert counts(compared(12, "a"), compared(12, "b"), compared(12, "c")) == [36]
+    assert counts(compared(20, "a"), compared(20, "b")) == [20, 20]
+    assert counts(compared(50, "a")) == [36, 14]
+    # A laboratory population's long name is written once down its rows, a line to a row, so
+    # its rows stay one line each and the sheet still holds them all.
+    name = "Accredited laboratory four-acid digest with ICP-MS finish, 2026 resampling"
+    (page,) = pages(compared(10, name))
+    spanned = _spanned(page)
+    assert page[0][0].count("\n") >= 1
+    assert all(cell.count("\n") == 0 for row in spanned for cell in row)
+    assert " ".join(row[0] for row in spanned if row[0]) == page[0][0].replace("\n", " ")
+    assert [row[2] for row in spanned] == elements[:10]
 
 
 def test_identifiers_are_read_as_written(tmp_path):
@@ -631,6 +702,41 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypat
     assert groups == ["Area", "Zonation"]
 
 
+def test_a_zonation_map_names_its_areas_once_its_lines_are_drawn():
+    """The zonation's maps named their areas as the map panel was opened, before the surface's
+    contour lines, which then ran under the names (documents audit of 5 December 2026). A
+    zonation map opens without names and names its areas once drawn, off its lines."""
+
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from matplotlib.text import Text
+    from shapely.geometry import LineString, box
+
+    from mining_pipeline.products import geochemistry_zonation, map_sheets
+
+    area = box(272_500.0, 5_011_500.0, 273_500.0, 5_012_500.0)
+    run = cast(
+        Any, SimpleNamespace(traces=pd.DataFrame(), trench_lines=pd.DataFrame(), hole_sources={})
+    )
+    layout = geochemistry_zonation.zonation_layout(
+        "P", epsg=32647, run=run, boundary=[], areas=[("Zuun", area)], shade=lambda frame: None
+    )
+    figure = map_sheets.new_sheet()
+    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
+    axes = layout.map_axes(figure, (0.05, 0.09, 0.5, 0.8), frame, True)
+    assert "Zuun" not in [text.get_text() for text in axes.texts]
+    # A contour just over the outline, where the name is tried first.
+    contour = LineString([(271_500.0, 5_012_600.0), (274_500.0, 5_012_600.0)])
+    map_sheets.draw_lines(axes, contour, colour="#7a0019", width=1.4, halo="#202020")
+    layout.name_areas(axes)
+    (name,) = [text for text in axes.texts if text.get_text() == "Zuun"]
+    figure.canvas.draw()
+    corners = Text.get_window_extent(name, figure.canvas.get_renderer()).get_points()
+    (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
+    assert not box(x0, y0, x1, y1).intersects(contour)
+
+
 def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_levels(tmp_path):
     """Each population's surfaces and proximity index are contoured between their cell centres:
     a P50 at the median and 90th percentile of its own mapped cells, the index at 0 and its
@@ -681,6 +787,8 @@ def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_lev
         (tmp_path / "out" / "package" / "Test_Geochemistry_Package_Facts.json").read_text("utf-8")
     )
     assert "Drawn between cell centres" in json.dumps(facts)
+    # A reader is told how the map is drawn, not who chose it when.
+    assert "owner" not in json.dumps(facts)
 
 
 def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
@@ -695,6 +803,93 @@ def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
     assert section._high_rows(run).empty
     names = [sheet.name for sheet in section.zonation_sheets(run, None, project="Test")]  # ty: ignore[invalid-argument-type]
     assert names == ["Zonation_Summary", "Zonation_soil_Cu_Zn", "Zonation_soil_Cu_Zn_Variance"]
+
+
+def test_the_zonation_summary_names_each_population_whole_and_explains_only_what_it_drew(
+    tmp_path,
+):
+    from dataclasses import replace
+
+    from mining_pipeline.products import geochemistry_zonation as section
+    from tests.helpers.zonation import zonation_run
+
+    run = section.read_zonation_run(zonation_run(tmp_path))
+    long = "Buduunkhad soil, Vanta pXRF (8-11 June 2026, the 50 x 25 m grid of the south block)"
+    run = replace(run, populations=[replace(p, label=long) for p in run.populations])
+
+    def texts(zonation):
+        figure = section._summary_sheet(zonation, "Test")
+        return [" ".join(text.get_text().split()) for text in figure.texts]
+
+    # The population is named whole on every row it heads, and no cell is cut.
+    drawn = texts(run)
+    assert drawn.count(long) == len(section._surface_rows(run)) + len(section._high_rows(run))
+    assert not [text for text in drawn if text.endswith("...")]
+    # A run that read no hole says so, and does not explain an intrusion-affinity table it
+    # does not have; one that screened holes explains it.
+    assert "No drill hole was read." in drawn
+    assert not [text for text in drawn if "Intrusion affinity counts" in text]
+    assert [text for text in texts(_with_holes(run)) if "Intrusion affinity counts" in text]
+
+
+def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
+    """Buduunkhad's geochemistry summary cut its populations to "Soil, 8-11 June 2026 (Olympus
+    Vanta 840502, Geo..." and their methods likewise (documents audit of 5 December 2026,
+    NU-L8): both tables wrap a long name instead."""
+
+    from dataclasses import replace
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+
+    spec = package.PackageSpec.model_validate_json(_runs(tmp_path).read_text(encoding="utf-8"))
+    long = "2026 hand specimens, штуф (SGS GE_ICP40Q12, GE_IMS40Q12, FAA303 and the 2025 repeats)"
+    soil = replace(package.read_assay_run(tmp_path / "assay_run")[0], name=long)
+    context = package._Context(
+        spec=spec, populations=[soil], boundary=[], areas=[], shade=None,  # ty: ignore[invalid-argument-type]
+        colours={}, created="2026-12-05",
+    )  # fmt: skip
+    figure = package._summary_sheet(context)
+    drawn = [" ".join(text.get_text().split()) for text in figure.texts]
+    plt.close(figure)
+    assert drawn.count(long) == 2
+    assert not [text for text in drawn if text.endswith("...")]
+
+
+def test_an_element_panel_counts_its_results_above_its_map_not_on_it(tmp_path):
+    """Buduunkhad's element panels wrote "26 detected, 0 below detection" in the map's lower
+    right, where the licence boundary and the areas' outlines ran through it (the documents
+    re-audit of 5 December 2026): the counts now stand between the heading and the map."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+
+    spec = package.PackageSpec.model_validate_json(_runs(tmp_path).read_text(encoding="utf-8"))
+    soil = package.read_assay_run(tmp_path / "assay_run")[0]
+
+    class Shade:
+        credit = ""
+
+        def __call__(self, frame):
+            return None
+
+    context = package._Context(
+        spec=spec, populations=[soil], boundary=[], areas=[], shade=Shade(),  # ty: ignore[invalid-argument-type]
+        colours={}, created="2026-12-05",
+    )  # fmt: skip
+    figure = package._element_sheet(context, soil, ["Cu", "Mo"])
+    renderer = figure.canvas.get_renderer()
+    maps = [axes for axes in figure.axes if axes.get_title(loc="left")]
+    assert len(maps) == 2
+    for axes in maps:
+        (counts,) = [text for text in axes.texts if "below detection" in text.get_text()]
+        seen, frame = counts.get_window_extent(renderer), axes.get_window_extent(renderer)
+        heading = axes._left_title
+        assert frame.y1 <= seen.y0
+        assert seen.y1 <= heading.get_window_extent(renderer).y0
+    plt.close(figure)
 
 
 def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):

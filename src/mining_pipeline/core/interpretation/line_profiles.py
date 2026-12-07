@@ -213,7 +213,7 @@ def grid_profile(path: Path, east, north) -> np.ndarray:
 
 def model_section(
     models: Sequence[SectionModel], points: np.ndarray, *, cells: bool = False
-) -> dict[str, np.ndarray]:
+) -> dict[str, Any]:
     """The cells of ``models`` at ``points`` (easting, northing, elevation), as inverted.
 
     Where several models hold a point the one with the smallest cell there gives it, so a
@@ -221,8 +221,9 @@ def model_section(
     index of that cell over its own model's level (a cell is resolved at or below 1, NaN where
     its model holds no index); and ``model``, the position in ``models`` of the model that gave
     each point (-1 where none holds it). With ``cells``, also the number of that cell in its
-    model (``cell``, -1 where none) and its centre (``centre``: easting, northing, elevation),
-    for a drawing that interpolates between the cells' centres."""
+    model (``cell``, -1 where none) and, by the model's position, its cells around the points
+    (``around``, ``core.spatial.model_cells.CellsAround``), for a drawing that interpolates
+    between the cells' centres in three dimensions."""
 
     points = np.asarray(points, float).reshape(-1, 3)
     value = np.full(len(points), np.nan)
@@ -230,7 +231,7 @@ def model_section(
     size = np.full(len(points), np.inf)
     which = np.full(len(points), -1)
     cell = np.full(len(points), -1)
-    centre = np.full((len(points), 3), np.nan)
+    around = {}
     for index, model in enumerate(models):
         fields: dict[str, tuple[str, ...]] = {"value": (model.field,)}
         if model.doi_field is not None:
@@ -245,8 +246,9 @@ def model_section(
         which[better] = index
         if cells:
             cell[better] = found["cell"][better]
-            centre[better] = found["centre"][better]
-    out = {"value": value, "doi": doi, "model": which}
+            if 0 in found["around"]:
+                around[index] = found["around"][0]
+    out: dict[str, Any] = {"value": value, "doi": doi, "model": which}
     if cells:
-        out |= {"cell": cell, "centre": centre}
+        out |= {"cell": cell, "around": around}
     return out

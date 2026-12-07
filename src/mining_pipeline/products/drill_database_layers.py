@@ -1,11 +1,12 @@
 """The colours the drillhole package draws with, and its GeoPackage layers drawn in them.
 
 The sheets (``products.drill_database_package``) and the layers share one vocabulary: the dark
-trace, the logged lithologies in tab20's light colours, a logged feature's levels light to dark on
-the shared magnitude ramp, and each alteration assemblage in its own colour. The layers are what
-the sheets draw, as 3-D lines along each hole's trace (``drill_database.interval_lines``, the
-database's own builder) or points on it, each table with the style its sheet draws it in, so a
-QGIS user sees the colours of the paper.
+trace, the logged lithologies in tab20's light colours first and, past its twenty colours, the
+same colours again under a pattern (a dashed line in the layers), a logged feature's levels
+light to dark on the shared magnitude ramp, and each alteration assemblage in its own colour.
+The layers are what the sheets draw, as 3-D lines along each hole's trace
+(``drill_database.interval_lines``, the database's own builder) or points on it, each table with
+the style its sheet draws it in, so a QGIS user sees the colours of the paper.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+from matplotlib.patheffects import withStroke
+from matplotlib.text import Text
 
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs
@@ -27,16 +30,19 @@ if TYPE_CHECKING:
 __all__ = [
     "AGREEMENT_COLOURS",
     "FEATURE_GROUPS",
+    "LITHOLOGY_HATCHES",
     "TRACE_COLOUR",
+    "IntervalName",
+    "LithologyStyle",
     "assemblage_status",
     "element_ranges",
     "hole_rows",
     "layers",
     "level_colours",
-    "lithology_colours",
     "lithology_column",
     "lithology_labels",
     "lithology_names",
+    "lithology_styles",
     "rock_class_column",
 ]
 
@@ -95,36 +101,99 @@ def lithology_names(geology: pd.DataFrame) -> list[str]:
     return list(dict.fromkeys(label or "unrecorded" for label in lithology_labels(geology)))
 
 
-def lithology_colours(names: Sequence[str]) -> dict[str, str]:
-    """A colour per lithology of a strip log, in tab20's light colours first."""
+#: The patterns over a strip log's lithology colours, one for each round of the palette: a log
+#: of more lithologies than the palette has colours (Nergui Undur's ZHDH2601 logs 29) draws the
+#: later ones in the palette's colours again under a pattern, so no two of its lithologies are
+#: drawn alike.
+LITHOLOGY_HATCHES = (None, "///", "...", "\\\\\\", "xxx")
+#: The size of a lithology's name written in its interval, in points.
+LITHOLOGY_NAME_PT = 5.0
+
+
+@dataclass(frozen=True)
+class LithologyStyle:
+    """How one lithology of a strip log is drawn: its colour and the pattern over it, if any."""
+
+    colour: str
+    hatch: str | None = None
+
+
+def lithology_styles(names: Sequence[str]) -> dict[str, LithologyStyle]:
+    """A style per lithology of a strip log, in the order logged: tab20's light colours, then its
+    strong ones, then the same colours again under each pattern of :data:`LITHOLOGY_HATCHES`
+    in turn, so every lithology of the log is drawn unlike every other."""
 
     palette = color_ramps.categorical_colours(20)
     light_first = [*palette[1::2], *palette[0::2]]
-    return {name: light_first[i % len(light_first)] for i, name in enumerate(names)}
+    return {
+        name: LithologyStyle(
+            light_first[index % len(light_first)],
+            LITHOLOGY_HATCHES[index // len(light_first) % len(LITHOLOGY_HATCHES)],
+        )
+        for index, name in enumerate(names)
+    }
 
 
 # ---- columns --------------------------------------------------------------------------------
 def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
-    """A hole's logged intervals in their lithology's colour, each named where it is long
-    enough; returns the legend's patches."""
+    """A hole's logged intervals in their lithology's style (:func:`lithology_styles`), each
+    named in full inside its interval where the interval, as finally drawn, holds every line of
+    the name; returns the legend's patches, each with the lithology's whole name, for a key that
+    wraps them (:func:`map_sheets.key_under`): two names cut alike would read as one."""
 
     from matplotlib.patches import Patch
 
+    from mining_pipeline.products import package_frame
+
     labels = lithology_labels(geology)
-    colours = lithology_colours(names)
+    styles = lithology_styles(names)
+    axes.set_xlim(0, 1)
+    # The names are wrapped to the column's width less a margin either side.
+    room = 0.92 * axes.get_position().width * axes.figure.get_figwidth()
     for (start, end), label in zip(
         geology[["from_m", "to_m"]].to_numpy(float), labels, strict=True
     ):
         name = label or "unrecorded"
-        axes.fill_between([0, 1], start, end, color=colours[name], ec="black", lw=0.25)
-        if end - start >= length / 40:
-            axes.text(0.03, (start + end) / 2, map_sheets.shortened(name, 34), fontsize=5,
-                      va="center", clip_on=True)  # fmt: skip
-    axes.set_xlim(0, 1)
+        style = styles[name]
+        # The fill is given as ``fc``, not ``color``: a colour given as ``color`` also colours
+        # the pattern, which would vanish into its ground.
+        axes.fill_between([0, 1], start, end, fc=style.colour, ec="black", lw=0.25,
+                          hatch=style.hatch, hatch_linewidth=0.4)  # fmt: skip
+        text = package_frame.wrap(name, room, LITHOLOGY_NAME_PT)
+        axes.add_artist(IntervalName(0.04, start, end, text))
     axes.set_xticks([])
     axes.set_title("Logged lithology", fontsize=7)
-    return [Patch(fc=colour, ec="black", lw=0.25, label=map_sheets.shortened(name, 40))
-            for name, colour in colours.items()]  # fmt: skip
+    return [
+        Patch(fc=style.colour, ec="black", lw=0.25, hatch=style.hatch, label=name)
+        for name, style in styles.items()
+    ]
+
+
+class IntervalName(Text):
+    """A lithology's name written across the middle of its interval of a strip log, drawn only
+    where the interval holds all of it. The room is measured as the sheet is drawn, not as the
+    name is written: a key set under the panels later can still raise them and so shorten every
+    interval (``map_sheets.key_under``)."""
+
+    def __init__(self, x: float, start: float, end: float, text: str):
+        super().__init__(
+            x, (start + end) / 2, text, fontsize=LITHOLOGY_NAME_PT, va="center", linespacing=1.1,
+            clip_on=True, path_effects=[withStroke(linewidth=1.4, foreground="white")],
+        )  # fmt: skip
+        self.interval = (start, end)
+
+    def fits(self, renderer) -> bool:
+        """Whether the interval, as now laid out, is as tall as the name's lines."""
+
+        axes = self.axes
+        if axes is None:
+            return False
+        top, bottom = axes.transData.transform([(0.0, value) for value in self.interval])
+        return self.get_window_extent(renderer).height <= abs(top[1] - bottom[1])
+
+    def draw(self, renderer) -> None:
+        if self.fits(renderer):
+            super().draw(renderer)
 
 
 def rock_class_column(axes, classified: pd.DataFrame, colours: dict[str, str]) -> None:
@@ -263,12 +332,13 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             text=geology.get("text", ""),
             source_file=geology.get("source_file", ""),
         )
-        # Each strip log colours the lithologies of its own hole, so a colour is keyed by hole
-        # and lithology here as on the sheets.
+        # Each strip log styles the lithologies of its own hole, so a style is keyed by hole and
+        # lithology here as on the sheets; a line cannot carry a sheet's pattern, so a
+        # lithology drawn under one is a dashed line of its colour.
         categories = [
-            (f"{hole}: {name}", f"{hole}: {name}", _line(colour))
+            (f"{hole}: {name}", f"{hole}: {name}", _line(style.colour, dash=bool(style.hatch)))
             for hole in c.collars
-            for name, colour in lithology_colours(lithology_names(hole_rows(geology, hole))).items()
+            for name, style in lithology_styles(lithology_names(hole_rows(geology, hole))).items()
         ]
         style = categorized_qml('"hole_id" || \': \' || "lithology"', categories, geometry_type=1)
         drawn.add(
@@ -543,7 +613,7 @@ def _assemblage_layer(c: _Context) -> tuple[pd.DataFrame, list[tuple[str, str]]]
     unlogged = ("not_logged", "deciding minerals not logged", _line("#bbbbbb", dash=True))
     styles = [
         (
-            map_sheets.shortened(str(rule["label"]), 46),
+            str(rule["label"]),
             categorized_qml(
                 str(rule["name"]),
                 [("present", "present", _line(hue)), unlogged],

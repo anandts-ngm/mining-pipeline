@@ -43,6 +43,7 @@ __all__ = [
     "body_size_lines",
     "body_words",
     "chance",
+    "expected_target",
     "meets_no_target",
     "programme_heading",
     "read_tiers",
@@ -82,6 +83,19 @@ NOT_TARGET_NOTE = (
 #: What a design page and a hole's section say in place of the predicted target interval where
 #: no plausible model makes a target along the hole (:func:`meets_no_target`).
 NO_TARGET_ALONG = "no plausible model makes a target along the hole"
+
+
+def expected_target(metres, spec: str = ".1f", words: str = "of target") -> str:
+    """A hole's or a trench's expected target metres in words: ``expected 12.5 m of target``, or
+    where they round to nought at ``spec``, that no target is expected, rather than a nought a
+    reader could take for a measured length."""
+
+    value = num(metres)
+    if not math.isfinite(value):
+        return "expected target not recorded"
+    if float(format(value, spec)) == 0:
+        return "no target expected"
+    return f"expected {value:{spec}} m {words}"
 
 
 def read_tiers(S: PackageScene) -> None:
@@ -217,7 +231,7 @@ def tier_label(d: dict[str, Any], rank: int, *, programme: bool = True) -> str:
     if not programme:
         return f"{d['name']} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
     through = f" through {d['row'].get('body_id')}" if d["tier"] == DEPOSIT_BODY else ""
-    return f"{d['name']} ({tier_kind(d, rank)}{through}, NOT A TARGET; design {d['design_id']})"
+    return f"{d['name']} ({tier_kind(d, rank)}{through}, NOT A TARGET)"
 
 
 def tier_aim(d: dict[str, Any]) -> str:
@@ -329,11 +343,12 @@ def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
             + "."
         )
     measure = str(ground.get("aim_measure") or (S.tier_record.get("aim") or {}).get("aim_measure"))
-    against = (
-        f"against the bar of {bar:g}"
-        if measure == "persistence"
-        else f"against the belief cutoff of {cutoff:g} that makes a target"
+    level = bar if measure == "persistence" else cutoff
+    against = ("against the bar" if measure == "persistence" else "against the belief cutoff") + (
+        f" of {level:g}" if math.isfinite(level) else ""
     )
+    if measure != "persistence":
+        against += " that makes a target"
     return (
         f"No target volume and no near miss gave a hole, so it is aimed at {region}, the ground "
         f"closest to being a target by its {measure} (up to {num(ground.get('aim_peak')):.2f} "

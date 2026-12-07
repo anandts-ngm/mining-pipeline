@@ -60,6 +60,7 @@ from mining_pipeline.core.drilling.package_models import (
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.package_tiers import (
+    expected_target,
     read_tiers,
     tier_details,
     tier_label,
@@ -259,6 +260,10 @@ class PackageScene:
     #: (``HypothesesRun.ranking``'s ``models``), and each such body's plan footprint.
     deposit_rankings: dict[str, list[dict[str, Any]]] | None = None
     deposit_footprints: dict[str, Any] | None = None
+    #: The cells of each body a drawn hole or trench tests or a drawn hole crosses
+    #: (``deposit_hypotheses.BODY_CELL_COLUMNS``), by its key in that run, which the sections
+    #: outline; none for a run that recorded no cells.
+    deposit_body_cells: dict[str, pd.DataFrame] | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 
@@ -687,8 +692,8 @@ def _read_trenches(S: PackageScene, path: Path | None, tables: tuple[Path, ...])
 # ---- structure ---------------------------------------------------------------------------------
 #: What each source of the structure sheet draws, by the name the sheet gives it.
 STRUCTURE_SOURCES = {
-    "mapped fault": "fault traces of the geological map (STD_CLASS FAULT)",
-    "mapped quartz vein": "quartz veins and stockworks of the geological map (STD_CLASS ORE_VEIN)",
+    "mapped fault": "fault traces of the geological map",
+    "mapped quartz vein": "quartz veins and stockworks of the geological map",
     "magnetic edge": "zero line of the magnetic tilt derivative: the edge of a magnetised body",
     "terrain lineament": "machine-drafted straight break in the terrain relief, not reviewed",
     "ASTER edge": "ASTER spectral edge: a contact, fracture, drainage or cultural edge",
@@ -1129,9 +1134,7 @@ def _build_designs(S: PackageScene) -> None:
         renamed = in_programme and run_id != name
         rank = int(num(row.get("programme_rank", i + 1)))
         d["label"] = (
-            f"{name} (programme hole {rank}"
-            + (f", the run's {run_id}" if renamed else "")
-            + f", design {d['design_id']})"
+            f"{name} (programme hole {rank}" + (f", the run's {run_id}" if renamed else "") + ")"
             if in_programme and d["tier"] == TARGET
             else tier_label(d, d["tier_rank"], programme=in_programme)
             if d["tier"] != TARGET
@@ -1432,7 +1435,8 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             "target zone",
             "; ".join(zone_values),
             f"{ground} {vname}, p50 entry to p50 exit; hit fraction "
-            f"{num(row.get('hit_fraction')):.2f}, expected {num(row.get('expected_target_m')):.0f} m inside",
+            f"{num(row.get('hit_fraction')):.2f}, "
+            f"{expected_target(row.get('expected_target_m'), '.0f', 'inside')}",
         )
     d["zone"] = zone
     d["zone_values"] = zone_values

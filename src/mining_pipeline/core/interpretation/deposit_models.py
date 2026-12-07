@@ -55,7 +55,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -515,6 +515,7 @@ class CompiledHypotheses:
     basis of each scored row, by evidence and model; ``barren`` the model each deposit model's
     Bayes factor is taken against. ``barren_rows`` records barren ground's rows taken from the
     licence's own maps (:func:`barren_from_shares`), ``None`` while it scores by the catalogue's.
+    ``system_labels`` names each linked system as the mineral-systems library does, for pages.
     """
 
     model: HypothesisModel
@@ -527,6 +528,10 @@ class CompiledHypotheses:
     paths: dict[str, str]
     barren: str
     barren_rows: dict[str, Any] | None = None
+    system_labels: dict[str, str] = field(default_factory=dict)
+
+    def system_label(self, system: str) -> str:
+        return self.system_labels.get(system, system)
 
     def cut(self, kind: str, name: str) -> float:
         return float(self.cuts[kind][name]["value"])
@@ -573,6 +578,7 @@ def load_licence(path: Path) -> CompiledHypotheses:
         licence,
         groups,
         paths={"licence": str(path), "catalogue": str(catalogue_path)},
+        system_labels={key: system.label for key, system in library.systems.items()},
     )
 
 
@@ -586,9 +592,11 @@ def compile_hypotheses(
     system_groups: Mapping[str, tuple[str, ...]],
     *,
     paths: Mapping[str, str] | None = None,
+    system_labels: Mapping[str, str] | None = None,
 ) -> CompiledHypotheses:
     """The scorer's model for the licence's plausible models; ``system_groups`` gives each
-    mineral system's alteration groups (the mineral-systems library's)."""
+    mineral system's alteration groups and ``system_labels`` its name (the mineral-systems
+    library's)."""
 
     unknown = sorted(set(licence.models) - set(catalogue.models))
     if unknown:
@@ -736,6 +744,7 @@ def compile_hypotheses(
         bases=bases,
         paths=dict(paths or {}),
         barren=barren,
+        system_labels={system: (system_labels or {}).get(system, system) for system in linked},
     )
 
 

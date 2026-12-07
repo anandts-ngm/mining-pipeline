@@ -17,18 +17,22 @@ from mining_pipeline.products import (
     color_ramps,
     drill_package_trenches,
     map_sheets,
+    sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_package_plan import (
     EASTING_IN,
     SOIL_CLASSES,
+    draw_licence,
     draw_polygons,
     draw_relief,
-    nice_bar,
-    place_labels,
+    licence_handles,
+    map_furniture,
+    ppm_text,
     soil_ratios,
 )
+from mining_pipeline.products.drill_package_section_marks import place_labels
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -46,6 +50,10 @@ LINE_STYLES: dict[str, tuple[str, float, str]] = {
     "terrain lineament": ("#6b6b6b", 0.9, "--"),
     "ASTER edge": ("#2c7fb8", 0.9, ":"),
 }
+#: The sources drafted by machine across the whole map, whose lines the names are written over
+#: rather than kept off (``sheet_labels.WRITTEN_OVER``): at Altan Jim the magnetic edges alone
+#: run 37 km over the map, so no place beside a point would be clear of them.
+BACKGROUND_SOURCES = frozenset({"magnetic edge", "terrain lineament"})
 #: The GeoPackage's layer of pieces another source's line runs beside (``drill_package_outputs``).
 CORROBORATED = "#e31a1c"
 LOGGED_COLOUR = "#c51b8a"
@@ -96,8 +104,7 @@ def structure_figure(D: PackageDrawing):
         grid, tilt_extent = M.tilt
         map_sheets.draw_cells(ax, grid, tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),
                               vmin=-90, vmax=90, alpha=0.22, zorder=0.5)  # fmt: skip
-    if S.licence is not None:
-        draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
+    draw_licence(ax, S)
     for _, area in S.areas:
         draw_polygons(ax, area, color="darkgreen", lw=1.3, ls="--", zorder=3)
     for source, (colour, width, dash) in LINE_STYLES.items():
@@ -107,11 +114,13 @@ def structure_figure(D: PackageDrawing):
                 if part.is_empty or not hasattr(part, "xy"):
                     continue
                 xs, ys = part.xy
-                ax.plot(xs, ys, color=colour, lw=width, ls=dash, zorder=5)
+                under = sheet_labels.WRITTEN_OVER if source in BACKGROUND_SOURCES else None
+                ax.plot(xs, ys, color=colour, lw=width, ls=dash, zorder=5, gid=under)
     for geometry in modelled_faults(D).geometry:
         for part in getattr(geometry, "geoms", [geometry]):
             xs, ys = part.xy
-            ax.plot(xs, ys, color=MODELLED_COLOUR, lw=0.6, alpha=0.3, zorder=4.5)
+            ax.plot(xs, ys, color=MODELLED_COLOUR, lw=0.6, alpha=0.3, zorder=4.5,
+                    gid=sheet_labels.WRITTEN_OVER)  # fmt: skip
     if len(M.euler):
         for index, marker, colour in ((1.0, "+", "#006d2c"), (0.0, "x", "#525252")):
             points = M.euler[M.euler.structural_index == index]
@@ -152,41 +161,37 @@ def structure_figure(D: PackageDrawing):
                     ls="", zorder=7)  # fmt: skip
         for row in stations.itertuples():
             if view.contains(Point(row.easting, row.northing)):
-                labels.append((row.easting, row.northing, f"{row.element} {row.value_ppm:.3g}",
+                labels.append((row.easting, row.northing, f"{row.element} {ppm_text(row.value_ppm)}",
                                {"fontsize": 5.6, "color": "darkred"}))  # fmt: skip
     for L in S.ip_lines:
         s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
         e, n = L.line.xy(s)
-        ax.plot(e, n, color="purple", lw=1.4, zorder=6)
+        ax.plot(e, n, color="purple", lw=1.4, zorder=6, gid=sheet_labels.WRITTEN_OVER)
     for h in S.holes:
         ax.plot(h["e"], h["n"], "s", mfc=color_ramps.hole_colour(h["role"] == "historical"),
                 mec="black", ms=6, zorder=9)  # fmt: skip
         if view.contains(Point(h["e"], h["n"])):
             labels.append((h["e"], h["n"], h["hole_id"], {"fontsize": 6.0}))
-    for d in [d for d in S.designs if d["programme"]]:
+    # The holes' names are placed first, the best hole's before the others.
+    named = []
+    for d in sorted([d for d in S.designs if d["programme"]], key=lambda d: not d["best"]):
         lift = 1.0 if d["best"] else 0.0
         ax.plot(d["e"], d["n"], color=design_colour(d), lw=2.6, zorder=13 + 2 * lift,
                 path_effects=[pe.withStroke(linewidth=4.0, foreground="black")])  # fmt: skip
         ax.plot(d["e"][0], d["n"][0], "o", color=design_colour(d), mec="black", ms=7,
                 zorder=14 + 1.5 * lift)  # fmt: skip
         if view.contains(Point(d["e"][0], d["n"][0])):
-            labels.insert(0, (d["e"][0], d["n"][0], d["name"],
-                              {"fontsize": 8.0, "fontweight": "bold", "zorder": 18}))  # fmt: skip
+            named.append((d["e"][0], d["n"][0], d["name"],
+                          {"fontsize": 8.0, "fontweight": "bold", "zorder": 18}))  # fmt: skip
     drill_package_trenches.draw_trenches(ax, D, view, True, labels)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
-    place_labels(ax, labels)
+    # The scale bar and north arrow are drawn first, so the names keep clear of them.
+    map_furniture(ax, bounds)
+    place_labels(ax, named + labels)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    bar = nice_bar(span)
-    sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
-    ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
-    ax.text(sx + bar / 2, sy + 0.012 * (y1 - y0), f"{bar:.0f} m", ha="center", fontsize=7,
-            path_effects=HALO, zorder=16)  # fmt: skip
-    ax.annotate("N", (x1 - 0.04 * span, y1 - 0.04 * (y1 - y0)),
-                xytext=(x1 - 0.04 * span, y1 - 0.12 * (y1 - y0)), ha="center", fontsize=9,
-                fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
     column = [frame.legend_block(_handles(D), 6.0, frameon=True)]
     if len(shown):
         column.append(_pole_net(shown))
@@ -298,7 +303,8 @@ def _handles(D: PackageDrawing) -> list[Any]:
     S = D.scene
     M = S.structure
     present = set(M.lines.source) if len(M.lines) else set()
-    handles: list[Any] = [
+    handles: list[Any] = licence_handles(S)
+    handles += [
         plt.Line2D(
             [], [], color=colour, lw=width, ls=dash, label=f"{name}: {STRUCTURE_SOURCES[name]}"
         )

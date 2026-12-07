@@ -25,6 +25,8 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
 
+from mining_pipeline.core.drilling.package_models import text as _text
+
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
 
@@ -114,15 +116,11 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
     _read_near_miss(S, spec)
 
 
-def _text(value) -> str:
-    return "" if value is None or (isinstance(value, float) and value != value) else str(value)
-
-
 def _listed(value) -> list | None:
     """A JSON list the run wrote in a table cell, None where it wrote none."""
 
-    text = _text(value)
-    return json.loads(text) if text else None
+    words = _text(value)
+    return json.loads(words) if words else None
 
 
 def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:

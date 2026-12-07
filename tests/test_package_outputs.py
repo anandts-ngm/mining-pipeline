@@ -13,7 +13,7 @@ import pandas as pd
 from shapely.geometry import Point, box
 
 from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
-from mining_pipeline.products import color_ramps, package_outputs
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_tables
 
 
 def test_a_graduated_style_colours_each_class_as_the_sheet_colours_it():
@@ -115,7 +115,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
             archive_path=f"lic/1. Acquisition/3. Geochemistry/3.1 Assays/batch{i}/UB{i}.csv",
             drive_path=f"3. Geochemistry/batch{i}/UB{i}.csv", drive_file_id=f"1Id{i:010d}",
         )
-        for i in range(package_outputs.SOURCE_ROWS + 3)
+        for i in range(33)
     ]  # fmt: skip
     files += [
         SourceFile(
@@ -131,10 +131,11 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
     # However many files the runs read, the Sources sheet lists the runs, one a row.
     assert [sheet.name for sheet in sheets] == ["Methods", "Sources"]
     methods, sources = (
-        " ".join(text.get_text() for text in sheet.draw().texts) for sheet in sheets
+        " ".join(" ".join(text.get_text().split()) for text in sheet.draw().texts)
+        for sheet in sheets
     )
     assert "As reported." in methods and "EPSG:32649" in methods
-    archive = package_outputs.SOURCE_ROWS + 4
+    archive = 34
     assert f"assays-r1 assays.process 2026-11-03 {archive}" in sources
     assert f"{(archive - 1) * 0.25 + 1:.1f} 1 3. Geochemistry; 1. Framework" in sources
     assert "package-r1 geochemistry.package 2026-11-04 - - - -" in sources
@@ -144,7 +145,7 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
 def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_notes():
     runs = [
         RunRecord(f"run-{i:02d}", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "")
-        for i in range(package_outputs.SOURCE_ROWS + 5)
+        for i in range(70)
     ]
     files = [
         SourceFile(
@@ -159,7 +160,9 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     )  # fmt: skip
     tokens = [run.run_id for run in runs]
     seen = []
-    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(package_outputs.SOURCE_SIZE)
+    lowest = package_outputs._source_floor("Test_Sources.csv") - sheet_tables.table_line(
+        package_outputs.SOURCE_SIZE
+    )
     sources = [sheet for sheet in sheets if sheet.name.startswith("Sources")]
     for sheet in sources:
         for text in sheet.draw().texts:
@@ -170,6 +173,104 @@ def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_note
     # Every run is set once, and more runs than a sheet holds continue on a second sheet.
     assert sorted(seen) == sorted(tokens)
     assert [sheet.name for sheet in sources] == ["Sources", "Sources_2"]
+
+
+def test_a_sources_sheet_is_filled_before_the_table_goes_on_to_another():
+    """Altan Jim's drill design package set one run alone on a second Sources sheet while the
+    first had room for more (documents re-audit of 5 December 2026): the rows are measured as
+    set, so a sheet the table runs on from is full, its notes ending within a row of the
+    sheet's bottom margin."""
+
+    runs = [
+        RunRecord(f"nkh-run-{i:02d}-20261204-r1", "ip.process", "2026-12-04T01:00", "1", "f")
+        for i in range(60)
+    ]
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/A/5. Geophysics/b{i}.csv", f"{i:064x}", 10, "native_source",
+            run.run_id, archive_path=f"lic/A/5. Geophysics/b{i}.csv",
+        )
+        for i, run in enumerate(runs)
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    first = next(sheet for sheet in sheets if sheet.name == "Sources").draw()
+    assert any(sheet.name == "Sources_2" for sheet in sheets)
+    renderer = first.canvas.get_renderer()
+    notes = [text for text in first.texts if "Test_Sources.csv" in text.get_text()]
+    lowest = min(
+        text.get_window_extent(renderer).transformed(first.transFigure.inverted()).y0
+        for text in notes
+    )
+    row = sheet_tables.table_line(package_outputs.SOURCE_SIZE) * 1.3
+    assert lowest - package_outputs.SOURCE_BOTTOM < row + 0.005
+
+
+def test_the_sources_sheet_wraps_the_archive_folders_whole_and_separates_thousands():
+    sections = (
+        "0. Data Governance & Control",
+        "1. Geospatial Framework & Historical Data",
+        "2. Remote Sensing & Satellite Imagery Archive",
+    )
+    runs = [
+        RunRecord(
+            f"nergui-mineral-systems-r{i}", "interpretation.mineral-systems", "2026-12-04T01:00",
+            "1", "f",
+        )
+        for i in range(30)
+    ]  # fmt: skip
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/A/{section}/b{i}.gpkg", f"{i:064x}", 7_000_000_000, "native_source",
+            run.run_id, archive_path=f"lic/A/{section}/b{i}.gpkg",
+        )
+        for run in runs
+        for i, section in enumerate(sections)
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    pages = [sheet.draw() for sheet in sheets if sheet.name.startswith("Sources")]
+    texts = [text.get_text() for figure in pages for text in figure.texts]
+    # Every folder is named whole, however long, on as many lines as its column needs; no cell
+    # is cut, and the size, over a thousand megabytes, is set with its thousands separated.
+    assert not [text for text in texts if "..." in text]
+    folders = [" ".join(text.split()) for text in texts if "Governance" in text]
+    assert len(folders) == len(runs)
+    assert set(folders) == {"; ".join(sections)}
+    assert "21,000.0" in texts
+    # The taller rows take more of a sheet: the lineage continues on further sheets, and no row runs
+    # below the sheet's floor into its notes.
+    assert len(pages) > 1
+    lowest = package_outputs._source_floor("Test_Sources.csv") - sheet_tables.table_line(
+        package_outputs.SOURCE_SIZE
+    )
+    for figure in pages:
+        renderer = figure.canvas.get_renderer()
+        for text in figure.texts:
+            if "Governance" in text.get_text():
+                box = text.get_window_extent(renderer).transformed(figure.transFigure.inverted())
+                assert box.y0 >= lowest and box.x1 <= 0.96
+
+
+def test_the_sources_sheet_prints_a_long_run_id_whole():
+    long = "nu-deposit-hypotheses-rev-20261127-surface-20261203-r1"
+    runs = [RunRecord(long, "interpretation.deposit-hypotheses", "2026-12-03T01:00", "1", "f")]
+    files = [
+        SourceFile(
+            "C:/INPUTS/lic/1. Framework/b.gpkg", "e" * 64, 10, "native_source", long,
+            archive_path="lic/1. Framework/b.gpkg",
+        )
+    ]  # fmt: skip
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    sources = next(sheet for sheet in sheets if sheet.name == "Sources")
+    assert long in [text.get_text() for text in sources.draw().texts]
 
 
 def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run():
@@ -194,6 +295,33 @@ def test_a_long_lineage_continues_the_methods_on_further_sheets_and_cuts_no_run(
         sources_name="Test_Sources.csv",
     )  # fmt: skip
     assert [sheet.name for sheet in short if sheet.name.startswith("Methods")] == ["Methods"]
+
+
+def test_a_last_methods_sheet_that_fits_on_the_one_before_is_set_there():
+    """A lineage's notes run on over sheets at full size, but a last sheet whose notes also fit
+    on the sheet before at the smallest size is set there, so no sheet holds a note alone that
+    the sheet before could hold; every note is kept, in order, and every sheet holds its notes
+    at the smallest size or larger."""
+
+    from mining_pipeline.products.package_outputs import (
+        METHODS_FLOOR,
+        METHODS_SMALLEST,
+        METHODS_TOP,
+        _methods_height,
+        _methods_pages,
+    )
+
+    room = METHODS_TOP - METHODS_FLOOR
+    notes = [f"Run run-{k:02d}: " + "a method statement of the lineage. " * 6 for k in range(80)]
+    folded = 0
+    for count in range(1, len(notes) + 1):
+        pages = _methods_pages(notes[:count])
+        assert [note for page in pages for note in page] == notes[:count]
+        assert all(_methods_height(page, METHODS_SMALLEST) <= room for page in pages)
+        if len(pages) > 1 and len(pages[-1]) == 1:
+            assert _methods_height([*pages[-2], *pages[-1]], METHODS_SMALLEST) > room
+        folded += any(_methods_height(page, 1.0) > room for page in pages[1:])
+    assert folded
 
 
 def test_a_project_opens_on_features_along_one_straight_line():
@@ -272,19 +400,19 @@ def test_sources_never_name_a_persons_folder(tmp_path, monkeypatch):
         == "mining-pipeline/config/a.json"
     )
     cache = tmp_path / "home" / "someone" / "AppData" / "tool" / "x.exe"
-    assert package_outputs._shown(str(cache)) == "~/AppData/tool/x.exe"
+    assert package_outputs._shown(str(cache)) == "x.exe"
 
 
 def test_a_table_cell_never_runs_into_the_next_column():
-    from mining_pipeline.products import map_sheets
-
     figure = map_sheets.new_sheet()
     wide = "W" * 200
-    map_sheets.table(figure, [("Folder", "Files"), (wide, "3")], x=0.05, y=0.9,
-                     widths=(0.2, 0.05), size=6.0)  # fmt: skip
+    sheet_tables.table(figure, [("Folder", "Files"), (wide, "3")], x=0.05, y=0.9,
+                       widths=(0.2, 0.05), size=6.0)  # fmt: skip
     renderer = figure.canvas.get_renderer()
     cell = next(text for text in figure.texts if text.get_text().startswith("WWW"))
     assert cell.get_window_extent(renderer).width <= 0.2 * figure.bbox.width
+    # A word too wide for its column is broken across lines, never cut.
+    assert cell.get_text().replace("\n", "") == wide
 
 
 def test_the_index_records_each_project_layer_as_the_project_draws_it(tmp_path):

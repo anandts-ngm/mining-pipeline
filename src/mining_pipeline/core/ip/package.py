@@ -467,29 +467,34 @@ def read_footprints(volume: PackageVolume, epsg: int, *, scope: str = IP3D_SCOPE
 
 def sample_volume(
     volume: PackageVolume, points: np.ndarray, *, cells: bool = False
-) -> dict[str, np.ndarray]:
+) -> dict[str, Any]:
     """Each of ``VOLUME_FIELDS`` at ``points`` (easting, northing, elevation): the value of the
     model cell holding each point, NaN where no cell does. Cells are read as inverted, not
     interpolated. With ``cells``, also the number of the cell holding each point (``cell``, -1
-    where none does) and its centre (``centre``: easting, northing, elevation), which a drawing
-    that interpolates between the cells' centres needs."""
+    where none does) and the model's cells around the points with each field's value (``around``,
+    the model's ``core.spatial.model_cells.CellsAround`` under 0, as ``package_models.sample_cells``
+    gives a model's), which a drawing that interpolates between the cells' centres in three
+    dimensions needs."""
 
     import pyvista as pv
+
+    from mining_pipeline.core.spatial.model_cells import cells_around
 
     mesh = pv.read(volume.model)
     points = np.asarray(points, float).reshape(-1, 3)
     ids = np.asarray(mesh.find_containing_cell(points)) if len(points) else np.zeros(0, int)
     held = ids >= 0
-    out = {}
+    out: dict[str, Any] = {}
+    columns = {}
     for name, candidates in VOLUME_FIELDS.items():
-        values = np.full(len(points), np.nan)
         found = next((key for key in candidates if key in mesh.cell_data), None)
-        if found is not None:
-            values[held] = np.asarray(mesh.cell_data[found], float)[ids[held]]
+        columns[name] = (
+            np.asarray(mesh.cell_data[found], float) if found else np.full(mesh.n_cells, np.nan)
+        )
+        values = np.full(len(points), np.nan)
+        values[held] = columns[name][ids[held]]
         out[name] = values
     if cells:
-        centre = np.full((len(points), 3), np.nan)
-        if held.any():
-            centre[held] = np.asarray(mesh.cell_centers().points, float)[ids[held]]
-        out["cell"], out["centre"] = ids.astype(int), centre
+        out["cell"] = ids.astype(int)
+        out["around"] = {0: cells_around(mesh, columns, points[held])}
     return out

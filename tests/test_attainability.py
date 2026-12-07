@@ -304,3 +304,34 @@ def test_a_reading_that_falls_short_under_every_deposit_type_is_named_once():
         "every deposit type (at most 0.453); deposit type=porphyry_mo; magnetics=magnetite-"
         "bearing core (at most 0.480)."
     )
+
+
+def test_the_statement_names_each_source_in_words_also_for_a_run_sealed_before(tmp_path):
+    """Altan Jim's drill package printed "ip 0.200, ... modelled_structure 0.150" among the
+    sources' largest target masses (documents audit, 5 December 2026); the statement names
+    them in words, and a run that recorded the old words is read in the new ones, in the
+    package's summary (``why_no_hole``) as in its facts."""
+
+    from mining_pipeline.core.drilling.no_hole import attainability, why_no_hole
+    from mining_pipeline.core.interpretation.attainability import statement
+
+    record = {
+        "belief_cutoff": 0.5, "attainable_belief": 0.7, "attainable_in_one_cell": 0.6,
+        "largest_belief": 0.4, "attainable": True, "attainable_in_this_ground": True,
+        "reached": False, "families": [],
+        "largest_target_mass": {"ip": 0.2, "modelled_structure": 0.15, "surface_soil": 0.0},
+    }  # fmt: skip
+    words = statement(record)
+    assert "IP 0.200, modelled structure 0.150; surface soil commits none" in words
+    assert "_" not in words
+
+    folder = tmp_path / "05_targets"
+    folder.mkdir()
+    sealed = {**record, "statement": "each source's largest target mass: modelled_structure 0.150"}
+    (folder / "Target_Summary.json").write_text(
+        json.dumps({"target_attainability": sealed}), encoding="utf-8"
+    )
+    read = attainability(tmp_path)
+    assert read is not None and read["statement"] == words
+    assert why_no_hole(tmp_path, {})["attainability"]["statement"] == words
+    assert attainability(tmp_path / "older") is None

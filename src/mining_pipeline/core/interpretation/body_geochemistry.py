@@ -112,7 +112,7 @@ def element_states(
 
     from scipy.spatial import KDTree
 
-    from mining_pipeline.core.drilling.hole_evidence import composite_range
+    from mining_pipeline.core.drilling.hole_analyses import composite_range
 
     states: dict[str, dict[str, Any]] = {}
     if composites is None or not len(composites) or not len(body_points):

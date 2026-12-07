@@ -10,14 +10,16 @@ reading alike. Nothing here computes a scientific quantity.
 from __future__ import annotations
 
 import math
+import re
 import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, pdf_map, sheet_labels
 from mining_pipeline.products.image_kinds import ImageKind
 
 __all__ = [
@@ -25,6 +27,7 @@ __all__ = [
     "BOUNDARY_COLOUR",
     "SHEET_DPI",
     "SHEET_SIZE_IN",
+    "TITLE_TOP_IN",
     "Ground",
     "Relief",
     "cell_pixels",
@@ -35,23 +38,30 @@ __all__ = [
     "draw_relief",
     "draw_surface",
     "exterior",
+    "fit_width",
     "footer",
     "format_value",
     "frame_hillshade",
     "graticule",
+    "hectares",
     "hillshade",
+    "inches_per_metre",
+    "key_under",
     "label_lines",
     "line_handle",
     "new_sheet",
     "north_arrow",
+    "panel_furniture",
     "plain_log_ticks",
+    "plain_number",
+    "plain_ticks",
     "raster_in_crs",
     "raster_to_frame",
     "raster_window",
     "ramp_bar",
     "scale_bar",
-    "shortened",
-    "table",
+    "sheet_credit",
+    "tick_label",
     "terrain_relief",
     "titles",
     "wrapped",
@@ -60,6 +70,9 @@ __all__ = [
 #: A4 landscape at 200 dots per inch.
 SHEET_SIZE_IN = (11.69, 8.27)
 SHEET_DPI = 200
+#: The top of the project's title below the page's top edge (:func:`titles`): the page's top
+#: margin, which nothing on a sheet crosses. Most printers print nothing in the outer 4-5 mm.
+TITLE_TOP_IN = 0.372
 BOUNDARY_COLOUR = "#bf0d0d"
 #: The map panel's background where a grid has no value, as on the PDF map sheets.
 BACKGROUND = "#f7f7f7"
@@ -88,15 +101,81 @@ def new_sheet(*, portrait: bool = False):
 
 def titles(figure, project: str, title: str) -> None:
     """The project and the sheet's title, the same distance from the top of a landscape or a
-    portrait sheet."""
+    portrait sheet, each within the sheet's right margin (:func:`fit_width`)."""
 
     height = figure.get_figheight()
-    figure.text(0.04, 1 - 0.372 / height, project, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.04, 1 - 0.703 / height, title, fontsize=11.5, va="top", color="#222222")
+    top = 1 - TITLE_TOP_IN / height
+    fit_width(
+        figure,
+        figure.text(0.04, top, project, fontsize=14, fontweight="bold", va="top"),
+        smallest=10.0,
+    )
+    fit_width(
+        figure,
+        figure.text(0.04, 1 - 0.703 / height, title, fontsize=11.5, va="top", color="#222222"),
+        smallest=8.5,
+    )
 
 
 def footer(figure, text: str) -> None:
-    figure.text(0.04, 0.025, text, fontsize=7, color="#333333")
+    fit_width(figure, figure.text(0.04, 0.025, text, fontsize=7, color="#333333"), smallest=5.0)
+
+
+#: The right margin of a sheet, as a share of its width: the left margin titles and footers keep.
+RIGHT_MARGIN = 0.96
+
+
+def fit_width(figure, artist, *, right: float = RIGHT_MARGIN, smallest: float = 6.0) -> None:
+    """Keep the text ``artist`` on ``figure`` left of ``right`` (a share of the sheet's width):
+    set smaller, a quarter point at a time, down to ``smallest``; where it is still too long
+    there, wrapped at a space onto as many lines as it needs. Text is never left running off the
+    sheet, where it would be cut."""
+
+    import textwrap
+
+    renderer = figure.canvas.get_renderer()
+
+    def fits() -> bool:
+        box = artist.get_window_extent(renderer)
+        # The renderer hints the letters at the figure's own resolution, and at 100 dpi (the
+        # table pages') measures a line up to 3 % short of the one the PDF draws, which ran a
+        # heading off the page: the line is also measured as the font draws it unhinted, with
+        # the drill packages' margin for hinting.
+        drawn = _drawn_width_in(artist) * figure.dpi
+        return box.x0 + max(box.width, drawn) <= right * figure.bbox.width + 0.5
+
+    if fits():
+        return
+    size = artist.get_fontsize()
+    while size > smallest and not fits():
+        size = max(smallest, size - 0.25)
+        artist.set_fontsize(size)
+    text = artist.get_text()
+    width = len(max(text.splitlines(), key=len))
+    while not fits() and width > 20:
+        width = int(width * 0.9)
+        artist.set_text("\n".join(textwrap.fill(line, width) for line in text.splitlines()))
+
+
+def _drawn_width_in(artist) -> float:
+    """The width in inches of the widest line of the text ``artist`` in its own font, as
+    ``package_frame.text_width_in`` measures a line: unhinted, widened by its margin for
+    hinting."""
+
+    from mining_pipeline.products import package_frame
+
+    font = artist.get_fontproperties()
+    family = font.get_family()
+    return max(
+        package_frame.text_width_in(
+            line,
+            font.get_size_in_points(),
+            family=family[0] if family else "sans-serif",
+            weight=font.get_weight(),
+            style=font.get_style(),
+        )
+        for line in (artist.get_text().splitlines() or [""])
+    )
 
 
 def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PIXELS):
@@ -479,33 +558,83 @@ def label_lines(
     zorder: float = 3.6,
 ) -> int:
     """Write ``text`` along the longest parts of ``geometry`` inside ``frame`` (at most
-    ``most``, each at least a twentieth of the frame's width long), at each part's middle and
-    turned along it, on a pale ground. Returns how many labels were written."""
+    ``most``, each at least a twentieth of the frame's width long), turned along each part, on a
+    pale ground: at the part's middle, or, where that would cover a text already written (an
+    area's name, another line's label, the furniture, a mark kept clear:
+    ``sheet_labels.written_extents``) or run out of the map, at the nearest place along the part
+    that does neither. A part with no such place leaves its label to the next longest; where no
+    part has one, the longest carries it at its middle, so that a line keeps its label, over a
+    word if it must but never over a mark kept clear (``sheet_labels.KEPT_CLEAR``) nor within
+    the label's own height of one: then at the first place that misses every such mark, and
+    nowhere where none does (a small loop round an anomaly's pick, as round Urtiin Gol's GN-008,
+    whose value the index lines beside it give). Returns how many labels were written."""
 
     from shapely.geometry import box
 
     window = box(frame[0], frame[2], frame[1], frame[3])
     least = (frame[1] - frame[0]) / 20.0
+    # A few more parts than labels are tried: each costs ten placements measured.
     parts = sorted(
         (part for part in _line_parts(geometry.intersection(window)) if part.length >= least),
         key=lambda part: -part.length,
-    )[:most]
-    for part in parts:
-        middle = part.interpolate(0.5, normalized=True)
+    )[: 4 * most]
+    if not parts:
+        return 0
+    axes.apply_aspect()
+    renderer = axes.figure.canvas.get_renderer()
+    inside = axes.get_window_extent(renderer)
+
+    def set_along(item, part, share: float) -> None:
+        middle = part.interpolate(share, normalized=True)
         ahead = part.interpolate(min(part.length, part.project(middle) + least / 4))
         behind = part.interpolate(max(0.0, part.project(middle) - least / 4))
         angle = math.degrees(math.atan2(ahead.y - behind.y, ahead.x - behind.x))
-        if angle > 90:
-            angle -= 180
-        elif angle < -90:
-            angle += 180
-        axes.text(
-            middle.x, middle.y, text, fontsize=size, color=colour, rotation=angle,
-            rotation_mode="anchor", ha="center", va="center", zorder=zorder,
+        item.set_position((middle.x, middle.y))
+        item.set_rotation(angle - 180 if angle > 90 else angle + 180 if angle < -90 else angle)
+
+    def write():
+        return axes.text(
+            0.0, 0.0, text, fontsize=size, color=colour, rotation_mode="anchor", ha="center",
+            va="center", zorder=zorder,
             bbox={"boxstyle": "round,pad=0.12", "facecolor": "white", "edgecolor": "none",
                   "alpha": 0.75},
         )  # fmt: skip
-    return len(parts)
+
+    def ground(item):
+        # The pale ground reaches past the letters and hides what it covers as they do.
+        item.update_bbox_position_size(renderer)
+        return item.get_bbox_patch().get_window_extent(renderer)
+
+    # A value set closer to a pick's mark than its own height reads as part of the mark (a
+    # triangle and "0" read as one sign on Urtiin Gol's GN-008), so the marks are kept that far.
+    room = size * axes.figure.dpi / 72.0
+    marks = [mark.padded(room) for mark in sheet_labels.kept_clear_extents(axes, renderer)]
+    shares = (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9)
+    written = 0
+    for part in parts:
+        if written == most:
+            break
+        taken = [*sheet_labels.written_extents(axes, renderer), *marks]
+        item = write()
+        for share in shares:
+            set_along(item, part, share)
+            extent = ground(item)
+            clear = inside.contains(extent.x0, extent.y0) and inside.contains(extent.x1, extent.y1)
+            if clear and not any(extent.overlaps(other) for other in taken):
+                written += 1
+                break
+        else:
+            item.remove()
+    if written:
+        return written
+    item = write()
+    for part, share in [(parts[0], 0.5), *((part, share) for part in parts for share in shares)]:
+        set_along(item, part, share)
+        extent = ground(item)
+        if not any(extent.overlaps(mark) for mark in marks):
+            return 1
+    item.remove()
+    return 0
 
 
 def draw_areas(axes, geometry, *, colour, edge, width: float = 0.4, alpha=None, zorder=1.0):
@@ -591,40 +720,10 @@ def draw_relief(axes, relief, frame, *, alpha=None, zorder: float = 0.0, credit:
         y = frame[2] + (frame[3] - frame[2]) * 0.04 + span * 0.036
         box = {"facecolor": "white", "alpha": 0.8, "edgecolor": "none", "pad": 1.0}
         axes.text(
-            x, y, ground.credit, fontsize=4.8, color="#333333", ha="left", va="bottom", zorder=5,
+            x, y, ground.credit, fontsize=4.8, color="#333333", ha="left", va="bottom",
+            zorder=FURNITURE_ZORDER + 0.1, gid=sheet_labels.FURNITURE,
             linespacing=1.1, bbox=box,
         )  # fmt: skip
-
-
-def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True):
-    """A table set as text from figure position ``x``, ``y`` down: the first row is the header,
-    every value cut to its column's width (``widths`` in figure fractions). Returns the ``y``
-    below the last row."""
-
-    line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
-    renderer = figure.canvas.get_renderer()
-    for index, row in enumerate(rows):
-        left = x
-        for value, width in zip(row, widths, strict=True):
-            chars = max(3, int(width * SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
-            text = str(value)
-            item = figure.text(
-                left, y, shortened(text, chars), fontsize=size, va="top",
-                fontweight="bold" if index == 0 and bold_first else "normal",
-            )  # fmt: skip
-            # The character estimate suits average text; a value of wide letters can still run
-            # into the next column, so a cell is measured as drawn and cut until it fits.
-            room = 0.98 * width * figure.bbox.width
-            while chars > 3 and item.get_window_extent(renderer).width > room:
-                chars -= max(1, chars // 20)
-                item.set_text(shortened(text, chars))
-            left += width
-        y -= line * (1.4 if index == 0 and bold_first else 1.0)
-    return y
-
-
-def shortened(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: max(1, limit - 3)].rstrip() + "..."
 
 
 def exterior(geometry):
@@ -661,41 +760,113 @@ def draw_outline(axes, geometry, *, colour: str, width: float, dashes=None) -> N
             line.set_dashes(dashes)
 
 
-def graticule(axes, frame, epsg: int, *, labelsize: float = 7) -> None:
-    """Grid lines and coordinate labels at the interval the PDF map sheets use."""
+def graticule(
+    axes, frame, epsg: int, *, labelsize: float = 7, titled: bool = True, divisions: int = 6
+) -> None:
+    """Grid lines and coordinate labels about ``divisions`` to the longer side, at the interval
+    the PDF map sheets use; the axes are titled with the easting, northing and CRS where
+    ``titled``. A label is centred on its line, so one within half its length of the map's
+    corner would run past the map's edge, into the sheet's subtitle above it or the other
+    axis's labels at the corner: its line is drawn unlabelled."""
 
-    interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / 6)
+    from mining_pipeline.products import package_frame
+
+    interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / divisions)
     eastings = np.arange(math.ceil(frame[0] / interval), math.floor(frame[1] / interval) + 1)
     northings = np.arange(math.ceil(frame[2] / interval), math.floor(frame[3] / interval) + 1)
-    axes.set_xticks(eastings * interval, [f"{value * interval:.0f} E" for value in eastings])
-    axes.set_yticks(northings * interval, [f"{value * interval:.0f} N" for value in northings])
-    axes.tick_params(labelsize=labelsize, length=3)
+    across_in, up_in = inches_per_metre(axes, frame)
+
+    def clear(values, low: float, high: float, suffix: str, per_metre: float) -> list[str]:
+        words = []
+        for value in values:
+            word, at = f"{value * interval:.0f} {suffix}", value * interval
+            half = package_frame.text_width_in(word, labelsize) / 2 / per_metre
+            words.append(word if low + half <= at <= high - half else "")
+        return words
+
+    axes.set_xticks(eastings * interval, clear(eastings, frame[0], frame[1], "E", across_in))
+    axes.set_yticks(northings * interval, clear(northings, frame[2], frame[3], "N", up_in))
+    axes.tick_params(labelsize=labelsize, length=3 if titled else 2, pad=3 if titled else 1.5)
     for label in axes.get_yticklabels():
         label.set_rotation(90)
         label.set_verticalalignment("center")
     axes.grid(color="#9a9a9a", lw=0.35, alpha=0.6, zorder=2)
     axes.set_axisbelow(False)
-    axes.set_xlabel(f"Easting (m), EPSG:{epsg}", fontsize=labelsize + 0.5)
-    axes.set_ylabel("Northing (m)", fontsize=labelsize + 0.5)
+    if titled:
+        axes.set_xlabel(f"Easting (m), EPSG:{epsg}", fontsize=labelsize + 0.5)
+        axes.set_ylabel("Northing (m)", fontsize=labelsize + 0.5)
 
 
-def scale_bar(axes, frame) -> None:
+def inches_per_metre(axes, frame) -> tuple[float, float]:
+    """How many inches on the page a metre east and a metre north of ``frame`` take in
+    ``axes``: the axes' own box, or, where they draw the frame at one scale both ways (as every
+    map does), the smaller of the two, as the box is shrunk to the frame's shape."""
+
+    figure = axes.figure
+    box = axes.get_position(original=True)
+    width_in, height_in = box.width * figure.get_figwidth(), box.height * figure.get_figheight()
+    across, up = width_in / (frame[1] - frame[0]), height_in / (frame[3] - frame[2])
+    if axes.get_aspect() == 1.0:
+        across = up = min(across, up)
+    return across, up
+
+
+#: The size of the coordinates and the scale bar's numbers on one of several small map panels
+#: on a sheet (``base_map(furniture="panel")``).
+PANEL_FURNITURE_SIZE = 4.5
+
+
+def panel_furniture(axes, frame, epsg: int) -> None:
+    """The furniture of one of several small map panels on a sheet: its coordinates and grid
+    lines and a scale bar, small. The sheet's footer names the CRS, and the sheet draws one north
+    arrow and one background credit for all its panels (:func:`north_arrow`,
+    :func:`sheet_credit`)."""
+
+    # Half the lines of a full map: a panel a quarter of the sheet across has room for three or
+    # four coordinates of seven digits a side.
+    graticule(axes, frame, epsg, labelsize=PANEL_FURNITURE_SIZE, titled=False, divisions=3)
+    scale_bar(axes, frame, size=PANEL_FURNITURE_SIZE + 0.5)
+
+
+#: How high a map's furniture (its scale bar and the background's credit) is drawn: above every
+#: mark and label of the data, so a pick or sample named in the corner cannot cover the scale or
+#: the attribution the background's licence asks for.
+FURNITURE_ZORDER = 9.0
+
+
+def scale_bar(axes, frame, *, size: float = 7.0) -> None:
+    """A scale bar in the lower left corner of the map over ``frame``, its numbers at ``size``
+    points under it, both on a white ground. Its length is a round distance near a fifth of the
+    map's width; its place, its height and its numbers' room are set in points from the map's
+    corner, not as shares of the frame, so a plan an inch high keeps its numbers inside its
+    frame as a full-page map does (the documents audit of 5 December 2026)."""
+
     from matplotlib.patches import Rectangle
 
-    span = max(frame[1] - frame[0], frame[3] - frame[2])
-    distance = pdf_map.nice_distance(span / 5)
-    x0 = frame[0] + (frame[1] - frame[0]) * 0.04
-    y0 = frame[2] + (frame[3] - frame[2]) * 0.04
-    height = span * 0.008
+    from mining_pipeline.products import package_frame
+
+    across_in, up_in = inches_per_metre(axes, frame)
+    east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
+    # The bar runs east-west, so its length is set by the map's width: on a map taller than
+    # wide a fifth of its height left the bar too short for its two numbers.
+    distance = pdf_map.nice_distance((frame[1] - frame[0]) / 5)
+    words = ((0.0, "0"), (distance, pdf_map.format_distance(distance)))
+    first, last = (package_frame.text_width_in(text, size) * 36.0 for _, text in words)
+    inset, pad, bar = 6.0, 2.0, max(2.0, 0.45 * size)
+    left, bottom = frame[0] + inset * east, frame[2] + inset * north
+    x0 = left + (pad + first) * east
+    numbers = bottom + pad * north
+    y0 = numbers + (1.2 * size + 1.0) * north
     axes.add_patch(
         Rectangle(
-            (x0 - span * 0.01, y0 - span * 0.022),
-            distance + span * 0.05,
-            height + span * 0.04,
+            (left, bottom),
+            x0 + distance + (last + pad) * east - left,
+            y0 + (bar + pad) * north - bottom,
             facecolor="white",
             alpha=0.8,
             edgecolor="none",
-            zorder=4,
+            zorder=FURNITURE_ZORDER,
+            gid=sheet_labels.FURNITURE,
         )
     )
     for index in range(4):
@@ -703,23 +874,27 @@ def scale_bar(axes, frame) -> None:
             Rectangle(
                 (x0 + index * distance / 4, y0),
                 distance / 4,
-                height,
+                bar * north,
                 facecolor="black" if index % 2 == 0 else "white",
                 edgecolor="black",
                 lw=0.6,
-                zorder=5,
+                zorder=FURNITURE_ZORDER + 0.1,
+                gid=sheet_labels.FURNITURE,
             )
         )
-    for offset, text in ((0.0, "0"), (distance, pdf_map.format_distance(distance))):
-        axes.text(x0 + offset, y0 - span * 0.004, text, fontsize=7, ha="center", va="top", zorder=5)
+    for offset, text in words:
+        axes.text(x0 + offset, numbers, text, fontsize=size, ha="center", va="bottom",
+                  zorder=FURNITURE_ZORDER + 0.1, gid=sheet_labels.FURNITURE)  # fmt: skip
 
 
 def north_arrow(figure, *, x: float = 0.935, y: float = 0.375, height: float = 0.07) -> None:
-    """A grid-north arrow at figure position ``x``, ``y``, clear of the data."""
+    """A grid-north arrow at figure position ``x``, ``y``, clear of the data; its letters
+    shrink with an arrow shorter than the usual ``0.07`` of the sheet's height."""
 
     from matplotlib.patches import Polygon
 
     half_width = height * 0.3 * SHEET_SIZE_IN[1] / SHEET_SIZE_IN[0]
+    shrink = min(1.0, height / 0.07)
     figure.add_artist(
         Polygon(
             [(x, y + height), (x - half_width, y), (x, y + height * 0.25), (x + half_width, y)],
@@ -730,8 +905,20 @@ def north_arrow(figure, *, x: float = 0.935, y: float = 0.375, height: float = 0
             lw=0.6,
         )
     )
-    figure.text(x, y + height * 1.08, "N", ha="center", va="bottom", fontsize=12, weight="bold")
-    figure.text(x, y - 0.008, "grid north", ha="center", va="top", fontsize=6.5)
+    figure.text(x, y + height * 1.08, "N", ha="center", va="bottom",
+                fontsize=max(7.0, 12 * shrink), weight="bold")  # fmt: skip
+    figure.text(x, y - 0.008 * shrink, "grid north", ha="center", va="top",
+                fontsize=max(5.0, 6.5 * shrink))  # fmt: skip
+
+
+def sheet_credit(figure, credit: str | None, *, x: float, y: float, ha: str = "left") -> None:
+    """The background's ``credit`` (``Ground.credit``) once for a sheet of small map panels,
+    which leave it off each panel (``base_map(furniture="panel")``), at figure position ``x``,
+    ``y`` (its lower edge); nothing where the panels lie on no satellite background."""
+
+    if credit:
+        figure.text(x, y, credit, fontsize=5.2, color="#333333", ha=ha, va="bottom",
+                    linespacing=1.15)  # fmt: skip
 
 
 def ramp_bar(
@@ -746,7 +933,9 @@ def ramp_bar(
     """The colour ramp exactly as a map was coloured, with its axis in the scale's normalization.
 
     A logarithmic scale gets a logarithmic axis, so each tick sits where its value is coloured.
-    Returns the axes.
+    A linear axis is labelled with as many plain numbers (:func:`tick_label`) as its length
+    holds: never with a multiplier set apart at its end ('1e-7'), which reads as a value of its
+    own. Returns the axes.
     """
 
     from matplotlib.ticker import MaxNLocator
@@ -771,38 +960,131 @@ def ramp_bar(
         bar.set_xticks([])
         bar.yaxis.tick_right()
         bar.yaxis.set_label_position("right")
+    bar.tick_params(labelsize=size)
     if logarithmic:
         (bar.set_xscale if horizontal else bar.set_yscale)("log")
         plain_log_ticks(value_axis, low, high)
     else:
+        width_in, height_in = figure.get_size_inches()
+        length = (rect[2] * width_in if horizontal else rect[3] * height_in) * 72
+        widest = max(len(tick_label(value)) for value in (low, high, (high - low) / 7 + low))
+        room = (0.64 * widest + 1.5) * size if horizontal else 1.8 * size
         value_axis.set_major_locator(
-            MaxNLocator(nbins=8, symmetric=colour_scale.normalization == "symmetric")
-        )
+            MaxNLocator(nbins=int(min(8, max(2, length // room))),
+                        symmetric=colour_scale.normalization == "symmetric")
+        )  # fmt: skip
+        plain_ticks(value_axis)
     (bar.set_xlim if horizontal else bar.set_ylim)(low, high)
-    bar.tick_params(labelsize=size)
-    bar.set_title(title, fontsize=size + 1, loc="left", pad=6)
+    heading = bar.set_title(title, fontsize=size + 1, loc="left", pad=6)
+    fit_width(figure, heading, smallest=max(5.0, size - 1.0))
     return bar
 
 
-def plain_log_ticks(axis, low: float, high: float) -> None:
-    """Ticks on a logarithmic axis labelled as plain numbers (0.5, 2, 50), not powers of ten.
+#: The steps within a power of ten a logarithmic axis may label, densest first.
+LOG_STEPS = (tuple(float(v) for v in range(1, 10)), (1.0, 2.0, 5.0), (1.0, 3.0), (1.0,))
 
-    Over less than a factor of five the 1-2-5 steps leave one tick or none, so every integer
-    multiple of a power of ten is ticked instead.
+
+def plain_log_ticks(axis, low: float, high: float) -> None:
+    """Ticks on a logarithmic axis labelled as plain numbers (0.5, 2, 50, 10,000;
+    :func:`tick_label`), not powers of ten.
+
+    The densest steps of :data:`LOG_STEPS` that put at least two ticks between ``low`` and
+    ``high`` and keep each of those labels apart from the next along the axis's length are
+    used: every integer multiple of a power of ten over a short range, 1-2-5 where a power of
+    ten has room for them, then fewer, down to every power of ten or, on a short axis over many,
+    every other one. Where fewer than two powers of ten lie in the range the axis is nearly
+    linear, and as many evenly spaced values as keep apart are labelled when the steps leave
+    fewer than two. Each label is measured as the PDF sets it, at the size and turn the axis
+    gives its labels, so set those (``tick_params``) first: labels set by a fixed step ran into
+    each other on a short colour bar ('5000 10000', '40,00045,000'), and labels turned upright
+    on a drill log's narrow panel need only a line's height each.
     """
 
-    from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
+    from matplotlib.ticker import FixedLocator, LogLocator, MaxNLocator, NullFormatter
 
-    ratio = high / low if low > 0 else float("inf")
-    if ratio < 2.0:
-        # Within a factor of two even the integer multiples leave one tick; evenly spaced
-        # values read correctly there because the axis is nearly linear.
-        axis.set_major_locator(MaxNLocator(nbins=5))
-    else:
-        subs = tuple(float(v) for v in range(1, 10)) if ratio < 5.0 else (1.0, 2.0, 5.0)
-        axis.set_major_locator(LogLocator(base=10.0, subs=subs, numticks=12))
-    axis.set_major_formatter(FuncFormatter(lambda value, _position: f"{value:g}"))
+    from mining_pipeline.products.package_frame import text_width_in
+
+    plain_ticks(axis)
     axis.set_minor_formatter(NullFormatter())
+    label = axis.get_major_ticks(1)[0].label1
+    size = float(label.get_fontsize())
+    box = axis.axes.get_position()
+    width_in, height_in = axis.axes.figure.get_size_inches()
+    horizontal = axis is axis.axes.xaxis
+    upright = round(float(label.get_rotation())) % 180 == 90
+    length = (box.width * width_in if horizontal else box.height * height_in) * 72
+    ratio = high / low if 0 < low < high and math.isfinite(high) else math.inf
+    per_decade = length / max(math.log10(ratio) if math.isfinite(ratio) else 6.0, 1e-9)
+
+    def room(ticks) -> float:
+        # A label's room along the axis, in points, with a gap of half a line: its width where
+        # it lies along the axis, its height where it stands across it.
+        if horizontal == upright:
+            return 1.6 * size
+        return max(text_width_in(tick_label(tick), size) * 72 for tick in ticks) + 0.6 * size
+
+    def apart(ticks) -> bool:
+        return len(ticks) >= 2 and all(
+            math.log10(right / left) * per_decade >= room(ticks)
+            for left, right in zip(ticks, ticks[1:], strict=False)
+        )
+
+    if math.isfinite(ratio):
+        powers = range(math.floor(math.log10(low)), math.floor(math.log10(high)) + 1)
+        candidates = [
+            [step * 10.0**power for power in powers for step in steps]
+            for steps in LOG_STEPS
+        ]  # fmt: skip
+        candidates = [[tick for tick in ticks if low <= tick <= high] for ticks in candidates]
+        narrow = len(candidates[-1]) < 2
+        if narrow:
+            candidates += [
+                [float(tick) for tick in MaxNLocator(nbins=bins, steps=[1, 2, 5, 10]).tick_values(low, high)
+                 if low <= tick <= high]
+                for bins in range(8, 0, -1)
+            ]  # fmt: skip
+        chosen = next((ticks for ticks in candidates if apart(ticks)), None)
+        if chosen is None and narrow:
+            # Not even two labels keep apart: one, the roundest value in the range nearest its
+            # middle (a power of ten before 1-3, before 1-2-5, before any multiple).
+            rounder = [*reversed(candidates[: len(LOG_STEPS)]), *candidates[len(LOG_STEPS) :]]
+            chosen = next((ticks[len(ticks) // 2 :][:1] for ticks in rounder if ticks), [])
+        if chosen is not None:
+            axis.set_major_locator(FixedLocator(chosen))
+            return
+    axis.set_major_locator(
+        LogLocator(base=10.0, subs=(1.0,), numticks=max(2, int(length // room((low, high))) + 1))
+    )
+
+
+def plain_number(value, *, digits: int = 6) -> str:
+    """``value`` as a sheet writes a number on an axis, a colour bar or a contour and in the
+    words about them: in plain figures to at most ``digits`` significant ones, never with an
+    exponent ('1e+06'), its thousands separated by commas as every table writes them (1,250,
+    250,000, 0.0005)."""
+
+    from decimal import Decimal
+
+    if value is None or not math.isfinite(float(value)):
+        return MISSING
+    if float(value) == 0.0:
+        return "0"
+    return format(Decimal(f"{float(value):.{digits}g}"), ",f")
+
+
+def tick_label(value, *, digits: int = 6) -> str:
+    """A tick's label on an axis or a colour bar: :func:`plain_number` with a minus sign rather
+    than a hyphen, as matplotlib writes its own."""
+
+    return plain_number(value, digits=digits).replace("-", "−")
+
+
+def plain_ticks(axis) -> None:
+    """Label the major ticks of ``axis`` (an x or y axis) by :func:`tick_label`."""
+
+    from matplotlib.ticker import FuncFormatter
+
+    axis.set_major_formatter(FuncFormatter(lambda value, _position: tick_label(value)))
 
 
 def format_value(value) -> str:
@@ -813,36 +1095,190 @@ def format_value(value) -> str:
         return f"{float(value):,.0f}"
     if magnitude >= 1:
         return f"{float(value):.2f}"
+    if 0 < magnitude < 1e-4:
+        # Three significant figures in decimals: below 0.0001 the general format writes an
+        # exponent ("1.48e-05"), which reads as an error on a sheet.
+        decimals = 2 - math.floor(math.log10(magnitude))
+        return f"{float(value):.{decimals}f}".rstrip("0").rstrip(".")
     return f"{float(value):.3g}"
+
+
+def hectares(value: float) -> str:
+    """An area in hectares as a sheet writes it: whole hectares from one up, two significant
+    figures below, so a high of a third of a hectare is not written "0 ha"."""
+
+    value = float(value)
+    return f"{value:,.0f} ha" if round(value) >= 1 else f"{value:.2g} ha"
+
+
+#: The smallest size, in points, notes are set at to fit their column: smaller cannot be read
+#: on a printed page.
+SMALLEST_NOTE_SIZE = 5.0
+
+
+_WEB_ADDRESS = re.compile(r"\b(?:https?|ftp)://|\bwww\.")
+
+
+class _NoteWrapper(textwrap.TextWrapper):
+    """Wraps notes as ``textwrap`` does, except for web addresses and paths.
+
+    A web address is never broken, at a slash, a hyphen or anywhere else: one that does not fit
+    the rest of a line starts the next, and one longer than a whole line stands alone on its line,
+    which :func:`wrapped` sets smaller to keep the column's width. A reader who copies an address
+    broken across lines from the PDF gets it broken ('https:// asterweb...'), and one cannot
+    follow it. A path too long for the column breaks after one of its slashes rather than at an
+    arbitrary letter.
+    """
+
+    def _split(self, text):
+        chunks = []
+        # The spaces textwrap breaks at: a no-break space holds its words together.
+        for piece in re.split(r"([\t\n\x0b\x0c\r ]+)", text):
+            if not piece.strip("\t\n\x0b\x0c\r ") or _WEB_ADDRESS.search(piece):
+                chunks.append(piece)
+                continue
+            for chunk in super()._split(piece):
+                parts = re.split(r"(?<=/)(?!/)", chunk) if "/" in chunk.strip("/") else [chunk]
+                chunks += [part for part in parts if part]
+        return [chunk for chunk in chunks if chunk]
+
+    def _handle_long_word(self, reversed_chunks, cur_line, cur_len, width):
+        if not _WEB_ADDRESS.search(reversed_chunks[-1]):
+            super()._handle_long_word(reversed_chunks, cur_line, cur_len, width)
+        elif not cur_line:
+            cur_line.append(reversed_chunks.pop())
+
+
+def wrap_note(text: str, width: int) -> list[str]:
+    """``text`` wrapped to lines of ``width`` characters (:class:`_NoteWrapper`); a line holding
+    only a web address longer than ``width`` is the one line that runs past it."""
+
+    return _NoteWrapper(width).wrap(text)
+
+
+def _address_size(line: str, chars: int, size: float, prose: Sequence[str]) -> float:
+    """The size, at most ``size`` points, at which ``line``, a web address standing alone
+    because it is longer than ``chars`` characters (:func:`wrap_note`), is no wider than
+    ``chars`` characters of the notes' own ``prose`` at ``size``: the width of their column.
+    Never smaller than :data:`SMALLEST_NOTE_SIZE`. An address has more wide letters than prose
+    ('%', 'w', capitals), so the font's widths are measured rather than its letters counted."""
+
+    from mining_pipeline.products import package_frame
+
+    sample = " ".join(prose) or line
+    column = chars * package_frame.text_width_in(sample, size) / len(sample)
+    fitted = size * column / package_frame.text_width_in(line, size)
+    return max(min(size, fitted), min(SMALLEST_NOTE_SIZE, size))
 
 
 def wrapped(
     figure, notes, *, x: float, y: float, width: int, bottom: float, size: float = 7.5
-) -> None:
+) -> list[str]:
     """Notes from ``y`` down to ``bottom``, wrapped to ``width`` characters at ``size``.
 
-    Notes that would run past ``bottom`` are set smaller, with proportionally more characters
-    to a line so the column keeps its width, as the PDF figure notes are. A caveat then stays
-    whole on the sheet; only what does not fit at the smallest size is cut, and the cut is
-    marked.
+    Notes that would run past ``bottom`` are set smaller, a step at a time down to
+    :data:`SMALLEST_NOTE_SIZE`, with proportionally more characters to a line so the column
+    keeps its width, as the PDF figure notes are. A caveat then stays whole on the sheet. Where
+    even the smallest size cannot hold them all, the notes that fit are drawn whole and a last
+    line says how many are not; those are returned, for the caller to set elsewhere. A note is
+    never cut short without a word.
     """
 
-    for scale in (1.0, 0.92, 0.85, 0.78):
+    notes = [str(note) for note in notes]
+    smallest = min(1.0, SMALLEST_NOTE_SIZE / size)
+    scales = [s for s in (1.0, 0.92, 0.85, 0.78, 0.72, 0.66, 0.6) if s > smallest] + [smallest]
+
+    def laid_out(scale: float):
         step = size * scale * 1.45 / (figure.get_figheight() * 72)
-        # Each line with the height it takes: half a line more after the end of every note.
-        lines = [
-            (line, step * (1.5 if index == len(block) - 1 else 1.0))
-            for block in (textwrap.wrap(str(note), round(width / scale)) for note in notes)
-            for index, line in enumerate(block)
-        ]
-        if y - sum(height for _line, height in lines) + step * 0.5 >= bottom:
+        # Each note's lines with the height each takes: half a line more after a note's last.
+        blocks = [
+            [(line, step * (1.5 if index == len(block) - 1 else 1.0))
+             for index, line in enumerate(block)]
+            for block in (wrap_note(note, round(width / scale)) for note in notes)
+        ]  # fmt: skip
+        return step, blocks
+
+    for scale in scales:
+        step, blocks = laid_out(scale)
+        if y - sum(h for block in blocks for _line, h in block) + step * 0.5 >= bottom:
             break
-    for position, (line, height) in enumerate(lines):
-        if y - step < bottom:
+    drawn = 0
+    room = y - bottom + step * 0.5
+    for count, block in enumerate(blocks):
+        need = sum(h for _line, h in block)
+        # The last note to fit leaves a line for the word on the notes not drawn.
+        rest = step * 1.5 if count + 1 < len(blocks) else 0.0
+        if need + rest > room:
             break
-        cut = position + 1 < len(lines) and y - step - height < bottom
-        figure.text(x, y, "..." if cut else line, fontsize=size * scale, va="top", color="#222222")
-        y -= height
+        room -= need
+        drawn += 1
+    chars = round(width / scale)
+    prose = [line for block in blocks for line, _height in block if len(line) <= chars]
+    for block in blocks[:drawn]:
+        for line, height in block:
+            line_size = size * scale
+            if len(line) > chars:
+                line_size = _address_size(line, chars, line_size, prose)
+            figure.text(x, y, line, fontsize=line_size, va="top", color="#222222")
+            y -= height
+    left = notes[drawn:]
+    if left:
+        figure.text(
+            x, y, f"{len(left)} further note{'s' if len(left) > 1 else ''} did not fit here.",
+            fontsize=size * scale, va="top", color="#222222", style="italic",
+        )  # fmt: skip
+    return left
+
+
+#: How far above the bottom of a sheet a key under its panels may reach: clear of the footer
+#: (:func:`footer`, set at 0.025 of the sheet's height in 7 pt type).
+KEY_FLOOR = 0.05
+
+
+def key_under(
+    figure,
+    handles,
+    grid,
+    *,
+    x: float,
+    columns: int = 4,
+    size: float = 6.0,
+    right: float = RIGHT_MARGIN,
+    floor: float = KEY_FLOOR,
+):
+    """A key of many entries in ``columns`` columns from ``x`` to ``right``, under the panels
+    ``grid`` (a ``GridSpec``) lays out, each label whole and wrapped to its column's width.
+    Where the key would reach below ``floor``, the panels are raised by as much, so it meets
+    neither the footer nor the panels' own tick labels. Returns the legend."""
+
+    from mining_pipeline.products import package_frame
+
+    # A column holds the symbol (2 ems), the space after it (0.8) and the space before the next
+    # column (2), matplotlib's defaults for a legend.
+    room = (right - x) * figure.get_figwidth() / columns - 4.8 * size / 72.0
+    for handle in handles:
+        handle.set_label(package_frame.wrap(handle.get_label(), room, size))
+    axes = [item for item in figure.axes if item.get_subplotspec() is not None]
+    axes = [item for item in axes if item.get_subplotspec().get_gridspec() is grid]
+    renderer = figure.canvas.get_renderer()
+    to_figure = figure.transFigure.inverted()
+
+    def lowest() -> float:
+        return min(item.get_tightbbox(renderer).transformed(to_figure).y0 for item in axes)
+
+    top = lowest() - 0.012
+    legend = figure.legend(
+        handles=handles, loc="upper left", bbox_to_anchor=(x, top), ncol=columns, fontsize=size,
+        frameon=False, borderaxespad=0.0,
+    )  # fmt: skip
+    reach = legend.get_window_extent(renderer).transformed(to_figure).y0
+    if reach < floor:
+        grid.update(bottom=grid.get_subplot_params(figure).bottom + floor - reach)
+        # The grid moves the panels of pyplot's own figures only; a sheet is not one of them.
+        for item in axes:
+            item.set_subplotspec(item.get_subplotspec())
+        legend.set_bbox_to_anchor((x, lowest() - 0.012), transform=figure.transFigure)
+    return legend
 
 
 def raster_to_frame(
@@ -970,41 +1406,45 @@ def base_map(
     boundary=(),
     areas=(),
     labels: bool = True,
-    furniture: bool = True,
+    furniture: bool | Literal["panel"] = True,
     geology=(),
 ):
     """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade, or the
     satellite background over it, ``relief`` (:func:`draw_relief`), where given, the ``geology``
     maps (``geology_map.GeologyLayer``) filled pale under everything else, the licence
-    ``boundary`` dashed and the named ``areas`` (name, geometry) outlined, labelled where
-    ``labels``, with the graticule, scale bar, the geology's legend and the background's credit
-    where ``furniture``; a small panel without furniture would be covered by the legend. Returns
-    the axes."""
+    ``boundary`` dashed and the named ``areas`` (name, geometry) outlined and, where ``labels``,
+    named outside their outlines clear of what the map holds so far
+    (``sheet_labels.name_areas``); a sheet that draws lines or symbols over its areas names them
+    itself once they are drawn, so its names keep clear of them too. Where ``furniture`` it carries the graticule, scale bar, the geology's legend and
+    the background's credit; one of several small panels on a sheet (``"panel"``) carries
+    small coordinates and a scale bar (:func:`panel_furniture`), since the legend would cover it
+    and the sheet draws the north arrow and the credit once. Returns the axes."""
 
+    full = furniture is True
     axes = figure.add_axes(rect)
     axes.set_facecolor(BACKGROUND)
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    draw_relief(axes, relief, frame, alpha=0.6, credit=furniture)
+    draw_relief(axes, relief, frame, alpha=0.6, credit=full)
     if geology:
         from mining_pipeline.products import geology_map
 
         handles = geology_map.draw(axes, geology, frame)
-        if furniture:
+        if full:
             geology_map.legend(axes, handles, geology)
-    if furniture:
+    if full:
         graticule(axes, frame, epsg, labelsize=6)
         scale_bar(axes, frame)
+    elif furniture == "panel":
+        panel_furniture(axes, frame, epsg)
     else:
         axes.set_xticks([])
         axes.set_yticks([])
     for geometry in boundary:
         draw_outline(axes, exterior(geometry), colour=BOUNDARY_COLOUR, width=1.0, dashes=(5, 3))
-    for name, geometry in areas:
+    for _name, geometry in areas:
         draw_outline(axes, geometry, colour=AREA_COLOUR, width=1.1)
-        point = geometry.representative_point()
-        if labels and frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
-            axes.text(point.x, point.y, name, fontsize=8, color=AREA_COLOUR, ha="center",
-                      weight="bold", zorder=4)  # fmt: skip
+    if labels:
+        sheet_labels.name_areas(axes, areas, colour=AREA_COLOUR)
     return axes

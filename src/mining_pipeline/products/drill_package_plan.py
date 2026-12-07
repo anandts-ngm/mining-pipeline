@@ -21,9 +21,11 @@ from mining_pipeline.products import (
     color_ramps,
     drill_package_trenches,
     map_sheets,
+    sheet_labels,
     sheet_package,
 )
 from mining_pipeline.products import package_frame as frame
+from mining_pipeline.products.drill_package_section_marks import place_labels
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
@@ -48,6 +50,7 @@ SOIL_CLASSES = tuple(
     )
 )
 SOIL_SIZES = {0.0: 2.2, 0.5: 3.0, 1.0: 4.2, 2.0: 5.4}
+LICENCE_STYLE: dict[str, Any] = {"color": map_sheets.BOUNDARY_COLOUR, "lw": 1.3, "dashes": (5, 3)}
 
 
 def draw_relief(ax, D: PackageDrawing, frame, *, alpha: float, credit: bool = True) -> None:
@@ -62,7 +65,77 @@ def draw_relief(ax, D: PackageDrawing, frame, *, alpha: float, credit: bool = Tr
         D.background.draw(ax, frame, S.epsg, relief, credit=credit)
 
 
+def ppm_text(value) -> str:
+    """A soil value or fence in ppm as the strip log and the plans all write it: three
+    significant figures (0.639, 12.5), whole ppm from 100 up (1,234), so a fence below 1 ppm
+    never reads as 1."""
+
+    value = float(value)
+    if not math.isfinite(value):
+        return "-"
+    if abs(value) >= 100:
+        return f"{value:,.0f}"
+    return np.format_float_positional(value, precision=3, unique=False, fractional=False, trim="-")
+
+
+def draw_licence(ax, S) -> None:
+    """The licence boundary as every other map sheet draws it (``map_sheets``): red and dashed,
+    so it never reads as a mapped fault, which the structure sheet draws in black."""
+
+    if S.licence is not None:
+        draw_polygons(ax, S.licence, zorder=3, **LICENCE_STYLE)
+
+
+def licence_handles(S) -> list[Any]:
+    return (
+        [] if S.licence is None else [plt.Line2D([], [], label="licence boundary", **LICENCE_STYLE)]
+    )
+
+
+def map_furniture(ax, bounds) -> None:
+    """A plan's scale bar in its lower right corner and its north arrow in the upper right. The
+    lower left is the background's credit (``map_sheets.draw_relief``), which the Copernicus
+    licence asks to stay readable."""
+
+    from matplotlib.patches import Rectangle
+
+    x0, x1, y0, y1 = bounds
+    span, height = x1 - x0, y1 - y0
+    bar = nice_bar(span)
+    sx, sy = x1 - 0.05 * span - bar, y0 + 0.04 * height
+    words_y = sy + 0.012 * height
+    ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
+    ax.text(sx + bar / 2, words_y, f"{bar:.0f} m", ha="center", fontsize=7, path_effects=HALO,
+            zorder=16)  # fmt: skip
+    # The bar and its distance stand on a white ground, as a map sheet's do
+    # (``map_sheets.scale_bar``), so a line passing under them (Buduunkhad BT-1's licence
+    # boundary) does not run through the distance; the names keep clear of it (FURNITURE).
+    # The ground is measured in points: 3 around, the bar's 1.5 below its middle, the 7-point
+    # distance above its baseline.
+    across_in, up_in = map_sheets.inches_per_metre(ax, bounds)
+    east, north = 1.0 / (72.0 * across_in), 1.0 / (72.0 * up_in)
+    pad, bottom = 3.0 * east, sy - 4.5 * north
+    ax.add_patch(
+        Rectangle((sx - pad, bottom), bar + 2 * pad, words_y + 10.0 * north - bottom,
+                  facecolor="white", alpha=0.85, edgecolor="none", zorder=15.9,
+                  gid=sheet_labels.FURNITURE)
+    )  # fmt: skip
+    ax.annotate("N", (x1 - 0.05 * span, y1 - 0.04 * height),
+                xytext=(x1 - 0.05 * span, y1 - 0.12 * height), ha="center", fontsize=9,
+                fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
+
+
+#: The lines a plan's names are written over rather than kept off (``sheet_labels.WRITTEN_OVER``):
+#: the outlines of ground (the licence, the areas, the extent and coverage, a target volume's
+#: footprint) and the IP lines, which cross the whole plan, so that a hole's name stays by its
+#: collar, as before; the names keep off the hole traces, trenches, faults, veins and marks.
+UNDER_NAMES = {"gid": sheet_labels.WRITTEN_OVER}
+
+
 def draw_polygons(ax, frame, **style) -> None:
+    """The outline of each of ``frame``'s shapes, names written over it (:data:`UNDER_NAMES`)."""
+
+    style = {**UNDER_NAMES, **style}
     for geometry in frame.geometry:
         if geometry is None:
             continue
@@ -72,70 +145,6 @@ def draw_polygons(ax, frame, **style) -> None:
         for part in getattr(boundary, "geoms", [boundary]):
             xs, ys = part.xy
             ax.plot(xs, ys, **style)
-
-
-def place_labels(ax, labels) -> None:
-    """Plan labels, each at the first of a ring of offsets around its point where it lies
-    within the map and covers no label placed before; where none does, at the first within the
-    map, so a label never runs out over what lies beside the map."""
-
-    ax.apply_aspect()
-    renderer = ax.figure.canvas.get_renderer()
-    bounds = ax.get_window_extent(renderer)
-    placed = []
-    ring = [
-        (7, 6),
-        (7, -6),
-        (-7, 6),
-        (-7, -6),
-        (0, 12),
-        (0, -12),
-        (12, 18),
-        (12, -18),
-        (-12, 18),
-        (-12, -18),
-        (0, 26),
-        (0, -26),
-        (20, 32),
-        (20, -32),
-        (-20, 32),
-        (-20, -32),
-    ]
-
-    def label(text, x, y, i, style):
-        dx, dy = ring[i]
-        return ax.annotate(
-            text,
-            (x, y),
-            xytext=(dx, dy),
-            textcoords="offset points",
-            ha="left" if dx > 0 else "right" if dx < 0 else "center",
-            va="bottom" if dy > 0 else "top",
-            path_effects=HALO,
-            arrowprops={"arrowstyle": "-", "color": "0.3", "lw": 0.4} if i >= 4 else None,
-            **style,
-        )
-
-    # A label keeps a space of about its own height's tenth above and below it and of a
-    # character beside it from those placed before, so two names side by side never read as one.
-    room = (1.12, 1.1)
-    for x, y, text, style in labels:
-        style = {"zorder": 18, **style}
-        within = None
-        for i in range(len(ring)):
-            item = label(text, x, y, i, style)
-            extent = item.get_window_extent(renderer).expanded(*room)
-            inside = bounds.x0 <= extent.x0 and extent.x1 <= bounds.x1
-            inside = inside and bounds.y0 <= extent.y0 and extent.y1 <= bounds.y1
-            if inside and not any(extent.overlaps(other) for other in placed):
-                placed.append(extent)
-                break
-            if inside and within is None:
-                within = i
-            item.remove()
-        else:
-            item = label(text, x, y, 0 if within is None else within, style)
-            placed.append(item.get_window_extent(renderer).expanded(*room))
 
 
 def option_label(ax, text: str, at: tuple[float, float], angle: float) -> None:
@@ -210,7 +219,7 @@ def soil_layer(ax, D: PackageDrawing, view, detail: bool, labels: list) -> None:
     if detail:
         for r in stations[stations.ratio >= 1.0].itertuples():
             if view.contains(Point(r.easting, r.northing)):
-                text = f"{r.element} {r.value_ppm:.0f}" + (" pXRF" if r.infill else "")
+                text = f"{r.element} {ppm_text(r.value_ppm)}" + (" pXRF" if r.infill else "")
                 labels.append((r.easting, r.northing, text, {"fontsize": 5.0, "color": "#7f0000"}))
 
 
@@ -258,7 +267,7 @@ def soil_handles(D: PackageDrawing) -> list:
                 label="  diamond: pXRF converted to the laboratory scale, where the laboratory took no sample",
             ),
         ]
-    values = ", ".join(f"{el} {v:.0f}" for el, v in fences.items())
+    values = ", ".join(f"{el} {ppm_text(v)}" for el, v in fences.items())
     handles.append(
         plt.Line2D(
             [], [], ls="", label=f"  (strongest of {', '.join(fences)}; fences {values} ppm)"
@@ -290,9 +299,9 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     for _, area in S.areas:
         draw_polygons(ax, area, color="darkgreen", lw=1.5, ls="--", zorder=3)
     soil_layer(ax, D, view, detail, labels)
-    if S.licence is not None:
-        draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
-    line_names = ip_line_layer(ax, S, view, detail)
+    draw_licence(ax, S)
+    stations: list = []
+    line_names = ip_line_layer(ax, S, view, detail, stations)
     dug_trench_layer(ax, S, view, detail, labels)
     drill_package_trenches.draw_near_miss(ax, D, labels)
     drill_package_trenches.draw_trenches(ax, D, view, detail, labels)
@@ -301,12 +310,12 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         for part in getattr(footprint, "geoms", [footprint]):
             xs, ys = part.exterior.xy
             ax.fill(xs, ys, color=REGION_COLOUR, alpha=0.25, zorder=4)
-            ax.plot(xs, ys, color=REGION_COLOUR, lw=1.2, zorder=4)
+            ax.plot(xs, ys, color=REGION_COLOUR, lw=1.2, zorder=4, **UNDER_NAMES)
         spread = region_footprint(S, volume["union"])
         if detail and spread is not None and not spread.equals(footprint):
             for part in getattr(spread, "geoms", [spread]):
                 xs, ys = part.exterior.xy
-                ax.plot(xs, ys, color=REGION_COLOUR, lw=0.8, ls="--", zorder=4)
+                ax.plot(xs, ys, color=REGION_COLOUR, lw=0.8, ls="--", zorder=4, **UNDER_NAMES)
         row = volume["row"]
         if view.contains(Point(row["centroid_easting"], row["centroid_northing"])):
             labels.append(
@@ -359,11 +368,10 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                 else math.pi / 2
             )
             numbered.append(("\n".join(textwrap.wrap(", ".join(ids), 22)), (e, n), angle))
-    for d in S.designs:
-        if not d["programme"]:
-            continue
-        # As on the sections, the best hole (green) lies over every other hole, and its label is
-        # placed first.
+    # As on the sections, the best hole (green) lies over every other hole, and the holes' names
+    # are placed first, the best hole's before the others.
+    named = []
+    for d in sorted([d for d in S.designs if d["programme"]], key=lambda d: not d["best"]):
         lift = 1.0 if d["best"] else 0.0
         colour = design_colour(d)
         ax.plot(
@@ -391,60 +399,43 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                     zorder=15 + 0.7 * lift,
                 )
         if detail and view.contains(Point(d["e"][0], d["n"][0])):
-            label = (
-                d["e"][0],
-                d["n"][0],
-                d["name"],
-                {"fontsize": 8.0, "fontweight": "bold", "zorder": 18 + 0.5 * lift},
+            named.append(
+                (
+                    d["e"][0],
+                    d["n"][0],
+                    d["name"],
+                    {"fontsize": 8.0, "fontweight": "bold", "zorder": 18 + 0.5 * lift},
+                )
             )
-            labels.insert(0 if d["best"] else len(labels), label)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
     for text, at, angle in numbered:
         option_label(ax, text, at, angle)
-    place_labels(ax, labels + line_names)
+    # The scale bar and north arrow are drawn first, so the names keep clear of them.
+    map_furniture(ax, bounds)
+    place_labels(ax, named + labels + line_names + stations)
     ax.ticklabel_format(useOffset=False, style="plain")
     ax.tick_params(labelsize=5.6)
-    span = x1 - x0
-    bar = nice_bar(span)
-    # In the lower right corner: the background's credit takes the lower left
-    # (``map_sheets.draw_relief``).
-    sx, sy = x1 - 0.05 * span - bar, y0 + 0.04 * (y1 - y0)
-    ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
-    ax.text(
-        sx + bar / 2,
-        sy + 0.012 * (y1 - y0),
-        f"{bar:.0f} m",
-        ha="center",
-        fontsize=7,
-        path_effects=HALO,
-        zorder=16,
-    )
-    ax.annotate(
-        "N",
-        (x1 - 0.05 * span, y1 - 0.04 * (y1 - y0)),
-        xytext=(x1 - 0.05 * span, y1 - 0.12 * (y1 - y0)),
-        ha="center",
-        fontsize=9,
-        fontweight="bold",
-        arrowprops={"arrowstyle": "-|>", "color": "black"},
-        zorder=16,
-    )
 
 
-def ip_line_layer(ax, S, view, detail: bool) -> list:
+def ip_line_layer(ax, S, view, detail: bool, stations: list) -> list:
     """Every IP line over its electrode spread, ticked at its stations. Returns each line's
     name at its start as a label for ``place_labels``, for the caller to place after its own
     labels: lines a survey ran side by side start close together, so their names must be set
-    apart, and a hole's or trench's name keeps the first place by its point."""
+    apart, and a hole's or trench's name keeps the first place by its point. Each labelled
+    station's number is added to ``stations`` as a label by the end of its tick, tried first
+    on the tick's side and never led off on a leader (``sheet_labels.Label.leader``), for the
+    caller to place after the lines' names: written at a fixed
+    distance from the tick, a number lay on whatever crossed it there, a trench or a body's
+    outline (BT-1's trench plans, the documents re-audit of 5 December 2026)."""
 
     step, label_step = (50, 100) if detail else (100, 500)
     names = []
     for L in S.ip_lines:
         s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
         e, n = L.line.xy(s)
-        ax.plot(e, n, color="purple", lw=1.6, zorder=5)
+        ax.plot(e, n, color="purple", lw=1.6, zorder=5, **UNDER_NAMES)
         for station in np.arange(
             math.ceil(L.electrode_from / step) * step, L.electrode_to + 0.1, step
         ):
@@ -461,19 +452,16 @@ def ip_line_layer(ax, S, view, detail: bool) -> list:
                 color="purple",
                 lw=0.8,
                 zorder=5,
+                **UNDER_NAMES,
             )
             if station % label_step == 0:
-                ax.text(
-                    ce - dn / norm * 22,
-                    cn + de / norm * 22,
-                    f"{station:.0f}",
-                    color="purple",
-                    fontsize=5.8,
-                    ha="center",
-                    va="bottom",
-                    path_effects=HALO,
-                    zorder=6,
-                )
+                stations.append(
+                    sheet_labels.Label(
+                        float(ce - dn / norm * tick), float(cn + de / norm * tick),
+                        f"{station:.0f}", {"color": "purple", "fontsize": 5.8, "zorder": 6},
+                        mark_pt=0.0, toward=(float(-dn / norm), float(de / norm)), leader=False,
+                    )
+                )  # fmt: skip
         start = L.line.xy(L.electrode_from)
         if view.contains(Point(float(start[0]), float(start[1]))):
             style = {"color": "purple", "fontsize": 7.5, "fontweight": "bold", "zorder": 6}
@@ -692,7 +680,7 @@ def plan_figure(D: PackageDrawing):
         + (f", targets and designs at {S.variant_label} ({S.variant})." if S.variant else ".")
     )
     handles: list[Any] = [
-        plt.Line2D([], [], color="black", lw=1.8, label="licence boundary"),
+        *licence_handles(S),
         plt.Line2D(
             [], [], color="darkgreen", lw=1.5, ls="--", label=f"{S.settings.area} area boundary"
         ),
