@@ -398,11 +398,13 @@ def test_a_long_section_page_draws_the_joint_model_below_the_2_5_d_model_at_one_
     longs = long_sections(D)
     take_joint_models(D, list(sections.values()), longs)
     (along,) = [ls for ls in longs if ls.name == "L1"]
-    assert along.floor is not None and [p.joint is None for p in panels_of(along, "charge")] == [
-        True,
-        False,
+    assert along.floor is not None
+    assert [(p.joint is None, kind) for p, kind in panels_of(D, along, "charge")] == [
+        (True, "charge"),
+        (False, "charge"),
     ]
-    assert panels_of(along, "chi") == [along]
+    # A joint model holds no susceptibility, and no magnetic model covers the area.
+    assert panels_of(D, along, "chi") == []
     for kind, words in (("charge", "Chargeability"), ("rho", "Resistivity")):
         fig = long_section_figure(D, along, kind)
         panels = [ax for ax in fig.axes if ax.get_title(loc="left")[:3] in ("a. ", "b. ")]

@@ -69,7 +69,6 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
-from mining_pipeline.core.magnetics.body_response import MagneticReadings, fitted_readings
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -214,12 +213,14 @@ class PackageScene:
     #: (``package_ip.read_ip_models``).
     ip_left_out: list[dict[str, Any]]
     mag_doi_level: float
+    #: The scalar susceptibility models (``kind`` ``scalar`` in the specification's
+    #: ``geophysics.magnetics.models``), which every magnetic value the package quotes and every
+    #: section's susceptibility panel is read from, and their scopes' names.
     mag_paths: list[Path]
     mag_names: list[str]
-    #: What each magnetic model was fitted to (``body_response.MagneticReadings``), where its
-    #: run wrote it, by the model's name; a long section's susceptibility page draws it as a
-    #: profile.
-    mag_readings: dict[str, MagneticReadings]
+    #: The MVI models the specification reads beside them (``kind`` ``mvi``), whose
+    #: magnetisation amplitude a long section's susceptibility page draws below the scalar model.
+    mvi_paths: list[Path]
     volumes: list[dict[str, Any]]
     volume_by_rank: dict[int, dict[str, Any]]
     volume_by_id: dict[str, dict[str, Any]]
@@ -591,26 +592,20 @@ def _read_geology(S: PackageScene) -> None:
 def _read_magnetics(S: PackageScene) -> None:
     mag = S.spec.get("geophysics", {}).get("magnetics", {})
     S.mag_doi_level = float(mag.get("doi_threshold", 0.2))
-    S.mag_paths = []
+    found: dict[str, list[Path]] = {"scalar": [], "mvi": []}
     for m in mag.get("models", []):
-        if m.get("kind", "scalar") != "scalar":
-            continue
-        S.mag_paths += [Path(p) for p in sorted(glob.glob(str(S.resolve(m["pattern"]))))]
+        kind = m.get("kind", "scalar")
+        if kind in found:
+            found[kind] += [Path(p) for p in sorted(glob.glob(str(S.resolve(m["pattern"]))))]
+    S.mag_paths, S.mvi_paths = found["scalar"], found["mvi"]
     S.mag_names = [re.sub(r"^block_", "", p.parent.name) for p in S.mag_paths]
-    S.mag_readings = {}
-    for name, path in zip(S.mag_names, S.mag_paths, strict=True):
-        S.inputs.append((f"magnetic model ({name}, scalar susceptibility)", path, True))
-        fitted = fitted_readings(path, "scalar")
-        if not fitted.readings.is_file():
-            continue
-        S.mag_readings[name] = fitted
-        S.inputs.append(
-            (f"magnetic readings fitted ({name}), observed and predicted", fitted.readings, True)
-        )
-        if fitted.grid is not None:
-            S.inputs.append(
-                (f"magnetic field grid ({name}), residual total field", fitted.grid, True)
-            )
+    for kind, words in (
+        ("scalar", "scalar susceptibility"),
+        ("mvi", "MVI magnetisation amplitude"),
+    ):
+        for path in found[kind]:
+            name = re.sub(r"^block_", "", path.parent.name)
+            S.inputs.append((f"magnetic model ({name}, {words})", path, True))
 
 
 def _read_extent_layers(S: PackageScene) -> None:

@@ -123,7 +123,13 @@ PANEL_FIELDS = {
     "charge": ("chargeability_mv_v", "doi_ip_index"),
     "rho": ("resistivity_ohm_m", "doi_dc_index"),
     "chi": ("chi", "mag_doi"),
+    "mvi": ("mvi", "mvi_doi"),
 }
+#: The panels drawn from a 3-D magnetic model, each with the kind of model it is drawn from
+#: (``package_models.MAGNETIC_FIELDS``): the scalar susceptibility, and the MVI magnetisation
+#: amplitude, which a long section's susceptibility page draws below it, both in SI and on the one
+#: susceptibility scale.
+MAGNETIC_PANELS = {"chi": "scalar", "mvi": "mvi"}
 # Susceptibility is drawn linear from 0 to the larger of this floor and the area's 98th percentile
 # inside the magnetic DOI, rounded up to a clean value: weakly magnetic areas share the same scale,
 # and a strongly magnetic area keeps its structure instead of saturating.
@@ -407,20 +413,56 @@ def ip_section_cells(D: PackageDrawing, e, n, z, only: int | None = None):
     return out, drawn
 
 
-def section_magnetics(D: PackageDrawing, requests: dict[str, np.ndarray]) -> dict[str, dict]:
-    """Susceptibility and its DOI index at every requested point: the value of the finest model
-    cell that contains it, read as the drill calculation reads the magnetic models
-    (``package_models.sample_magnetics``), with that cell's model, number and centre, which
-    :meth:`Section.take_magnetics` interpolates the drawing between. The finest cell any
-    point reads sets ``mag_core_m``, the cell the magnetic DOI line's running median is measured
-    in."""
+def magnetic_panels(S: PackageScene) -> list[str]:
+    """The panels of a long section's susceptibility page, top to bottom (:data:`MAGNETIC_PANELS`):
+    the scalar model's susceptibility, then the MVI model's magnetisation amplitude where the
+    specification reads an MVI model; none where no scalar model covers the area, which has no
+    such page."""
 
-    out = sample_magnetics(D.scene.mag_paths, requests, cells=True)
+    if not S.mag_paths:
+        return []
+    return ["chi", *(["mvi"] if S.mvi_paths else [])]
+
+
+def section_magnetics(
+    D: PackageDrawing, requests: dict[str, np.ndarray], kind: str = "chi"
+) -> dict[str, dict]:
+    """The value of the magnetic panel ``kind``'s models (:data:`MAGNETIC_PANELS`) and their DOI
+    index at every requested point: the value of the finest model cell that contains it, read as
+    the drill calculation reads the magnetic models (``package_models.sample_magnetics``), with
+    that cell's model, number and centre, which :meth:`Section.take_magnetics` interpolates the
+    drawing between. The finest cell any point reads sets ``mag_core_m``, the cell the magnetic
+    DOI line's running median is measured in."""
+
+    S = D.scene
+    paths = S.mag_paths if kind == "chi" else S.mvi_paths
+    out = sample_magnetics(paths, requests, kind=MAGNETIC_PANELS[kind], cells=True)
     sizes = np.concatenate([np.asarray(item["size"], float) for item in out.values()] or [[]])
     sizes = sizes[np.isfinite(sizes) & (sizes > 0)]
     if len(sizes):
         D.mag_core_m = min(D.mag_core_m, float(np.cbrt(sizes.min())))
     return out
+
+
+def take_section_magnetics(
+    D: PackageDrawing, sections: list[Section], longs: list[Section]
+) -> None:
+    """The magnetic models of a package's hole sections (``sections``) and long sections
+    (``longs``), each kind read once for all of them (:func:`section_magnetics`): the scalar
+    susceptibility on every section, and on the long sections also the MVI magnetisation
+    amplitude where the specification reads an MVI model, which only their susceptibility pages
+    draw (:func:`magnetic_panels`)."""
+
+    every = [*sections, *longs]
+    points = {str(i): sec.mag_points for i, sec in enumerate(every) if sec.mag_points is not None}
+    found = {"chi": section_magnetics(D, points)}
+    along = {key: value for key, value in points.items() if int(key) >= len(sections)}
+    for kind in magnetic_panels(D.scene)[1:]:
+        found[kind] = section_magnetics(D, along, kind)
+    for key in points:
+        every[int(key)].take_magnetics(
+            {kind: read[key] for kind, read in found.items() if key in read}
+        )
 
 
 class Section:
@@ -483,60 +525,68 @@ class Section:
         self.mag_points: np.ndarray | None = np.c_[FE[~self.fair], FN[~self.fair], FZ[~self.fair]]
         self.labels: list[SectionLabel] = []
 
-    def take_magnetics(self, sampled: dict) -> None:
-        """The susceptibility and its DOI index of the section's ground pixels
-        (:func:`section_magnetics`): each pixel's containing cell under ``chi`` and ``mag_doi``,
-        and the susceptibility drawn under ``chi_display``, interpolated in three dimensions
-        between the centres of the models' cells around the section, each model's among its own
+    def take_magnetics(self, sampled: dict[str, dict]) -> None:
+        """Each magnetic model's value and DOI index at the section's ground pixels, by panel
+        (:func:`section_magnetics`, :data:`MAGNETIC_PANELS`): each pixel's containing cell under
+        the panel's field and DOI index (``PANEL_FIELDS``: ``chi`` and ``mag_doi`` for the scalar
+        susceptibility, ``mvi`` and ``mvi_doi`` for the MVI amplitude), and the field drawn under
+        ``<field>_display``, interpolated in three dimensions between the centres of the models'
+        cells around the section, each model's among its own
         (``section_interpolation.cut_cells``), each column's uppermost cell drawn up to the
-        ground."""
+        ground; and each model's own depth of investigation by the one rule, its own DOI index at
+        ``mag_doi_level`` (``alpha:<doi>``, ``line:<doi>``)."""
 
         D = self.D
         S = D.scene
-        for key, source in (("chi", "chi"), ("mag_doi", "doi")):
-            values = np.full(self.fair.shape, np.nan)
-            values[~self.fair] = sampled[source]
-            self.fine[key] = values
         assert self.mag_points is not None, "a section takes its magnetics once"
-        held = np.asarray(sampled["model"]) >= 0
-        shown = np.full(held.shape, np.nan)
-        shown[held] = section_interpolation.cut_cells(
-            self.mag_points[held], sampled["model"][held], sampled["cell"][held],
-            sampled["around"], ("chi",),
-        )["chi"]  # fmt: skip
-        drawn = np.full(self.fair.shape, np.nan)
-        drawn[~self.fair] = shown
-        # A model's air cells hold no value, so a column's uppermost cell is the uppermost that
-        # holds one.
-        self.fine["chi_display"] = section_interpolation.up_to_ground(
-            drawn, self.fine["chi"], self.fzs, self.fground, reach=DISPLAY_STEP_M / 2
-        )
-        self.mag_points = None
-        # The magnetic depth of investigation, read down each column from the ground and smoothed
-        # along the section by a running median over DOI_MEDIAN_MAG_CELLS core-cell widths, as the
-        # IP surface is along its line.
         depth = self.fground[None, :] - self.fzs[:, None]
-        surfaces = {}
-        for key, level in (
-            ("top", S.mag_doi_level),
-            ("pale", S.mag_doi_level + S.settings.doi_fade_band),
-        ):
-            raw = []
-            for j in range(len(self.fxs)):
-                rows = np.flatnonzero(~self.fair[:, j])[::-1]
-                raw.append(
-                    doi_depth(D, depth[rows, j], self.fine["mag_doi"][rows, j], level)
-                    if len(rows)
-                    else np.nan
-                )
-            core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
-            window = max(1, int(round(DOI_MEDIAN_MAG_CELLS * core / DISPLAY_STEP_M)) | 1)
-            surfaces[key] = running_median(raw, window)
-        self.fine["alpha:mag_doi"] = doi_ramp(
-            depth, surfaces["top"][None, :], surfaces["pale"][None, :], S.settings.doi_fade_floor
-        )
-        self.fine["alpha:mag_doi"][self.fair] = np.nan
-        self.fine["line:mag_doi"] = self.fground - surfaces["top"]
+        core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
+        window = max(1, int(round(DOI_MEDIAN_MAG_CELLS * core / DISPLAY_STEP_M)) | 1)
+        for kind, found in sampled.items():
+            name, doi = PANEL_FIELDS[kind]
+            for key, source in ((name, "chi"), (doi, "doi")):
+                values = np.full(self.fair.shape, np.nan)
+                values[~self.fair] = found[source]
+                self.fine[key] = values
+            held = np.asarray(found["model"]) >= 0
+            shown = np.full(held.shape, np.nan)
+            shown[held] = section_interpolation.cut_cells(
+                self.mag_points[held], found["model"][held], found["cell"][held],
+                found["around"], ("chi",),
+            )["chi"]  # fmt: skip
+            drawn = np.full(self.fair.shape, np.nan)
+            drawn[~self.fair] = shown
+            # A model's air cells hold no value, so a column's uppermost cell is the uppermost
+            # that holds one.
+            self.fine[f"{name}_display"] = section_interpolation.up_to_ground(
+                drawn, self.fine[name], self.fzs, self.fground, reach=DISPLAY_STEP_M / 2
+            )
+            # The depth of investigation, read down each column from the ground and smoothed
+            # along the section by a running median over DOI_MEDIAN_MAG_CELLS core-cell widths,
+            # as the IP surface is along its line.
+            surfaces = {}
+            for key, level in (
+                ("top", S.mag_doi_level),
+                ("pale", S.mag_doi_level + S.settings.doi_fade_band),
+            ):
+                raw = []
+                for j in range(len(self.fxs)):
+                    rows = np.flatnonzero(~self.fair[:, j])[::-1]
+                    raw.append(
+                        doi_depth(D, depth[rows, j], self.fine[doi][rows, j], level)
+                        if len(rows)
+                        else np.nan
+                    )
+                surfaces[key] = running_median(raw, window)
+            self.fine[f"alpha:{doi}"] = doi_ramp(
+                depth,
+                surfaces["top"][None, :],
+                surfaces["pale"][None, :],
+                S.settings.doi_fade_floor,
+            )
+            self.fine[f"alpha:{doi}"][self.fair] = np.nan
+            self.fine[f"line:{doi}"] = self.fground - surfaces["top"]
+        self.mag_points = None
 
     @property
     def extent(self):
@@ -1147,9 +1197,9 @@ def _and(names: list[str]) -> str:
 
 def panel_sources(sec: Section, kind: str) -> list[int]:
     """The IP sources a panel of ``kind`` draws (indices into ``Section.ip_sources``): those
-    whose columns the section holds; none for susceptibility."""
+    whose columns the section holds; none for a magnetic panel."""
 
-    if kind == "chi":
+    if kind in MAGNETIC_PANELS:
         return []
     picks = np.asarray(sec.fine_pick)
     return sorted(set(picks[picks >= 0].tolist()))
@@ -1172,11 +1222,11 @@ def model_panel(
     name, doi_name = PANEL_FIELDS[kind]
     picks = np.asarray(sec.fine_pick)
     field = sec.fine[f"{name}_display"]
-    if kind != "chi":
+    if kind not in MAGNETIC_PANELS:
         field = np.where(np.isin(picks, picked)[None, :], field, np.nan)
     shown = section_interpolation.carried(field, sec.fzs, sec.fground, step=DISPLAY_STEP_M)
     doi = sec.fine.get(f"line:{doi_name}")
-    if doi is not None and kind != "chi":
+    if doi is not None and kind not in MAGNETIC_PANELS:
         doi = np.where(np.isin(picks, picked), doi, np.nan)
         seams = np.flatnonzero((np.diff(picks) != 0) & (picks[:-1] >= 0) & (picks[1:] >= 0))
         doi[seams] = np.nan
@@ -1208,9 +1258,11 @@ def panel_words(
     several sources leaves their thresholds' words in ``Section.threshold_note`` for its page to
     write beside its key."""
 
+    if kind in MAGNETIC_PANELS:
+        return (
+            f"{palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI; higher values saturate"
+        )
     palette = palette_name(PANEL_QUANTITIES[kind])
-    if kind == "chi":
-        return f"{palette}, linear 0-{D.chi_top:g} SI; higher values saturate"
     if not picked:
         return f"{palette}; no IP model reaches the section"
     several = len(picked) > 1
@@ -1260,8 +1312,9 @@ def draw_panel(
     stations: np.ndarray | None = None,
     bar: bool = True,
 ) -> PanelDrawn:
-    """One geophysical panel: chargeability, resistivity or susceptibility, drawn by the shared
-    section renderer (``products.section_panel``) as the IP package draws its sections, with its
+    """One geophysical panel: chargeability, resistivity, susceptibility or the MVI magnetisation
+    amplitude (on the susceptibility's scale), drawn by the shared section renderer
+    (``products.section_panel``) as the IP package draws its sections, with its
     colour bar, and over it the package's own marks: the target volumes, the
     deposit-hypothesis bodies, the holes, the trenches and the names. An IP panel draws each
     source's columns (a 2.5-D line's or a joint 3-D fit's) on one colour stretch
@@ -1277,7 +1330,7 @@ def draw_panel(
     S = D.scene
     name, _ = PANEL_FIELDS[kind]
     picked = panel_sources(sec, kind)
-    if kind == "chi":
+    if kind in MAGNETIC_PANELS:
         scale = D.norms["chi"]
     elif picked:
         scale = panel_scale(sec, picked, kind)
@@ -1378,6 +1431,12 @@ def colour_caption(D: PackageDrawing) -> str:
         f"; susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI (the larger of "
         f"{CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded up), "
         "higher values saturate"
+        + (
+            ", the long sections' MVI magnetisation amplitude (effective susceptibility, SI) on "
+            "the same scale"
+            if "mvi" in magnetic_panels(D.scene)
+            else ""
+        )
         if D.scene.mag_paths
         else "; no magnetic survey covers the area, so no susceptibility is drawn"
     )
