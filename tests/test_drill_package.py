@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -654,7 +655,7 @@ def test_the_long_sections_notes_name_the_target_volume_only_where_a_section_cut
 
     scene = SimpleNamespace(
         holes=[], designs=[], volumes=[{"name": "TV01"}], ip_doi_level=1.0, mag_doi_level=0.2,
-        settings=SimpleNamespace(long_window_m=100.0),
+        settings=SimpleNamespace(long_window_m=100.0), mag_paths=[],
     )  # fmt: skip
     drawing: Any = SimpleNamespace(scene=scene)
 
@@ -677,15 +678,15 @@ def test_a_long_section_deep_for_its_length_runs_on_past_its_ends_across_the_pag
 
     window = (0.0, 600.0, 1000.0, 1500.0)
     views = long_views(window, 2)
-    (rect, _), _ = line_views([window] * 2, long_slots(2), frame.PAGE)
-    assert rect[2] < long_slots(2)[0][2] - 0.1  # the section alone would leave a third blank
-    metres_per_inch = 600.0 / (rect[2] * frame.PAGE[0])
-    for count, slots in ((1, long_slots(1)), (2, long_slots(2))):
-        for (drawn, (x0, x1, z0, z1)), slot in zip(views[count], slots, strict=True):
-            assert drawn == slot and drawn[2] > 0.83
-            assert (x1 - x0) / (drawn[2] * frame.PAGE[0]) == pytest.approx(metres_per_inch)
-            assert (z1 - z0) / (drawn[3] * frame.PAGE[1]) == pytest.approx(metres_per_inch)
-            assert -x0 == pytest.approx(x1 - 600.0) and x0 < 0.0 and z1 == 1500.0
+    across = long_slots(2)[0][2]
+    x0, x1, _, _ = line_views([window] * 2, long_slots(2), frame.PAGE)[0]
+    assert 600.0 / (x1 - x0) * across < across - 0.1  # the section alone would leave a third blank
+    metres_per_inch = (x1 - x0) / (across * frame.PAGE[0])
+    for (drawn, (x0, x1, z0, z1)), slot in zip(views[2], long_slots(2), strict=True):
+        assert drawn == slot and drawn[2] > 0.83
+        assert (x1 - x0) / (drawn[2] * frame.PAGE[0]) == pytest.approx(metres_per_inch)
+        assert (z1 - z0) / (drawn[3] * frame.PAGE[1]) == pytest.approx(metres_per_inch)
+        assert -x0 == pytest.approx(x1 - 600.0) and x0 < 0.0 and z1 == 1500.0
 
 
 def test_a_station_line_reaching_past_its_ends_carries_its_end_legs_on():
@@ -710,6 +711,256 @@ def test_a_station_line_reaching_past_its_ends_carries_its_end_legs_on():
     station, offset = reaching.project(np.array([-30.0, 90.0]), np.array([5.0, 150.0]))
     assert station == pytest.approx([-30.0, 250.0]) and offset == pytest.approx([5.0, 10.0])
     assert line.reaching(0.0, 200.0) is line
+
+
+@pytest.mark.parametrize("shape", ["jittered", "bent"])
+def test_a_straight_hole_stays_straight_on_a_jittered_or_bent_line(shape):
+    """A hole is laid onto a line's section along the line's direction where the hole comes
+    nearest it (``StationLine.path``), so a straight hole is drawn straight where the surveyed
+    line wanders or bends under it; laid by each point's nearest point of the line
+    (``project``) it kinks wherever the nearest leg changes. Its distance off the line stays
+    each point's own."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+
+    stations = np.arange(0.0, 401.0, 25.0)
+    if shape == "jittered":
+        east = stations.copy()
+        north = np.random.default_rng(5).uniform(-2.0, 2.0, len(stations))
+        collar, azimuth = (150.0, 15.0), 100.0
+    else:
+        # East to station 200, then 30 degrees north of east; the hole passes outside the bend.
+        past = np.maximum(stations - 200.0, 0.0)
+        east = np.minimum(stations, 200.0) + past * np.cos(np.radians(30.0))
+        north = past * np.sin(np.radians(30.0))
+        collar, azimuth = (180.0, -30.0), 60.0
+    line = StationLine(pd.DataFrame({"station_m": stations, "easting": east, "northing": north}))
+    reach = np.arange(0.0, 100.1, 2.5)
+    e = collar[0] + reach * np.sin(np.radians(azimuth))
+    n = collar[1] + reach * np.cos(np.radians(azimuth))
+    along, offset = line.path(e, n)
+    assert np.allclose(np.diff(along, 2), 0.0, atol=1e-9)
+    assert np.array_equal(offset, line.project(e, n)[1])
+    nearest, _ = line.project(e, n)
+    assert not np.allclose(np.diff(nearest, 2), 0.0, atol=1e-3)
+
+
+def test_a_dotted_crossing_marks_only_a_line_crossing_the_plane_inside_its_spread():
+    """A hole section marks where a 2.5-D line crosses its plane inside the line's electrode
+    spread (``line_crossings``): at the crossing, and not for a line running along the plane,
+    whose offset wanders about nought, nor for a line ending short of the plane, nor where the
+    joint model the marks lie on is not drawn."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine, StraightPlane
+    from mining_pipeline.products.drill_package_section_marks import line_crossings
+
+    def line(line_id, east, north, spread):
+        east, north = np.broadcast_arrays(np.asarray(east, float), np.asarray(north, float))
+        stations = np.hypot(east - east[0], north - north[0])
+        return SimpleNamespace(
+            line_id=line_id, electrode_from=spread[0], electrode_to=spread[1],
+            line=StationLine(
+                pd.DataFrame({"station_m": stations, "easting": east, "northing": north})
+            ),
+        )  # fmt: skip
+
+    wander = 5_400_000.0 + 1e-9 * (-1.0) ** np.arange(9)
+    lines = [
+        line("CROSS", 600_030.3, np.linspace(5_399_900.0, 5_400_100.0, 9), (0.0, 200.0)),
+        line("ALONG", np.linspace(599_900.0, 600_100.0, 9), wander, (0.0, 200.0)),
+        line("SHORT", 600_050.0, np.linspace(5_400_020.0, 5_400_100.0, 9), (0.0, 80.0)),
+    ]
+    D: Any = SimpleNamespace(scene=SimpleNamespace(ip_lines=lines))
+    sec: Any = SimpleNamespace(
+        plane=StraightPlane(600_000.0, 5_400_000.0, 90.0), fxs=np.arange(-100.0, 100.1, 2.5)
+    )
+    ((x, line_id),) = line_crossings(D, sec, np.ones(len(sec.fxs), bool))
+    assert line_id == "CROSS" and x == pytest.approx(30.3)
+    assert line_crossings(D, sec, sec.fxs < 0.0) == []
+
+
+def test_a_susceptibility_page_lays_its_panel_where_its_ip_pages_lay_their_lowest():
+    """The susceptibility page of a long section draws its model at the IP pages' one scale:
+    where they hold two panels, in the slot of the lower, over the same stretch and depth, under
+    a profile of the readings taking the upper slot; where they hold one, under a band for the
+    profile, as far along and from the same top, reaching the section's floor."""
+
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import long_slots, long_views
+
+    window = (0.0, 600.0, 1000.0, 1500.0)
+    views = long_views(window, 2, chi=True)
+    (profile, (px0, px1, _, _)), panel = views["chi"]
+    assert panel == views[2][-1]
+    upper, lower = long_slots(2)
+    assert (px0, px1) == panel[1][:2]
+    assert profile[1] == pytest.approx(upper[1])
+    assert profile[1] + profile[3] == pytest.approx(upper[1] + upper[3])
+    assert profile[0] == lower[0] and profile[2] == lower[2]
+
+    def metres_per_inch(view) -> float:
+        rect, (x0, x1, _, _) = view
+        return (x1 - x0) / (rect[2] * frame.PAGE[0])
+
+    views = long_views(window, 1, chi=True)
+    (ip,) = views[1]
+    (profile, _), panel = views["chi"]
+    assert panel[1][:2] == ip[1][:2] and panel[1][3] == ip[1][3] == 1500.0
+    assert metres_per_inch(panel) == pytest.approx(metres_per_inch(ip))
+    assert panel[0][0] == ip[0][0] and panel[0][2] == ip[0][2]
+    assert profile[1] > panel[0][1] + panel[0][3] and panel[1][2] <= 1000.0
+
+
+def test_a_susceptibility_page_draws_the_readings_its_model_fitted_or_says_none_lie_near(
+    tmp_path,
+):
+    """Above the susceptibility panel the page draws the readings the magnetic model was fitted
+    to within one of its cells of the section, each measured field and the field the model
+    predicts there; where none lies that near, one line says so in place of an empty frame. The
+    readings and the inversion's record are found beside the model as its run wrote them."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.core.drilling.package_models import StraightPlane
+    from mining_pipeline.core.drilling.package_scene import _read_magnetics
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import field_profile, long_views
+
+    scope = tmp_path / "block_MAG"
+    scope.mkdir()
+    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
+    pd.DataFrame(
+        {
+            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
+            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
+            "observed_nt": [1.0, 2.0, 3.0, 4.0],
+            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
+        }
+    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
+    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"base_cell_m": 25.0}), encoding="utf-8"
+    )
+    pattern = str(tmp_path / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
+    scene: Any = SimpleNamespace(
+        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
+        resolve=Path,
+        inputs=[],
+    )
+    _read_magnetics(scene)
+    assert list(scene.mag_readings) == ["MAG"]
+    drawing: Any = SimpleNamespace(scene=scene)
+    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
+
+    def along(north: float) -> Any:
+        return SimpleNamespace(
+            sec=SimpleNamespace(plane=StraightPlane(600_000.0, north, 90.0)), line=None
+        )
+
+    figure = plt.figure(figsize=frame.PAGE)
+    assert field_profile(figure, drawing, along(5_400_000.0), view, 10.0)
+    (axes,) = figure.axes
+    observed, predicted = axes.lines[:2]
+    # The reading 200 m off the section is not drawn.
+    assert sorted(np.asarray(observed.get_xdata(), float)) == [10.0, 50.0, 90.0]
+    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
+    assert sorted(np.asarray(predicted.get_ydata(), float)) == [1.5, 2.5, 3.5]
+    assert axes.get_xlim() == view[1][:2]
+    plt.close(figure)
+    figure = plt.figure(figsize=frame.PAGE)
+    assert not field_profile(figure, drawing, along(5_401_000.0), view, 10.0)
+    assert not figure.axes
+    (said,) = [text.get_text() for text in figure.texts]
+    assert said == (
+        "a. Measured magnetic field: no reading the 3-D model MAG was fitted to lies within "
+        "25 m of this section."
+    )
+    plt.close(figure)
+
+
+@pytest.mark.parametrize("levelled", [True, False])
+def test_a_susceptibility_page_draws_its_runs_grid_under_the_readings_on_their_reference(
+    tmp_path, levelled
+):
+    """Under the readings the page draws the magnetics run's gridded field along the section as
+    a grey line, each cell less the level the inversion took as its reference, over the ground
+    the model's readings cover only. Where the inversion's record does not say it fitted the
+    levelled field the grid is made from, the grid is on another reference and no line is drawn."""
+
+    import matplotlib.pyplot as plt
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.core.drilling.package_models import StraightPlane
+    from mining_pipeline.core.drilling.package_scene import _read_magnetics
+    from mining_pipeline.core.magnetics.body_response import MagneticReadings
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import (
+        GRIDDED_FIELD_COLOUR,
+        field_profile,
+        long_views,
+    )
+
+    run = tmp_path / "run"
+    scope = run / "inversion" / "block_MAG"
+    scope.mkdir(parents=True)
+    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
+    pd.DataFrame(
+        {
+            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
+            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
+            "observed_nt": [1.0, 2.0, 3.0, 4.0],
+            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
+        }
+    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
+    record: dict[str, Any] = {"base_cell_m": 25.0, "data_reference": {"level_nt": 56.0}}
+    if levelled:
+        record["observed_field"] = "levelled_nt with the level of data_reference removed"
+    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
+        json.dumps(record), encoding="utf-8"
+    )
+    grid = run / "Test_Ground_Magnetic_residual_tmi_v01.tif"
+    columns = np.tile(np.arange(30, dtype="float32"), (30, 1))
+    with rasterio.open(
+        grid, "w", driver="GTiff", width=30, height=30, count=1, dtype="float32",
+        crs="EPSG:32648", transform=from_origin(599_900.0, 5_400_150.0, 10.0, 10.0),
+    ) as target:  # fmt: skip
+        target.write(100.0 + 10.0 * columns, 1)
+    pattern = str(run / "inversion" / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
+    scene: Any = SimpleNamespace(
+        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
+        resolve=Path,
+        inputs=[],
+    )
+    _read_magnetics(scene)
+    assert scene.mag_readings["MAG"] == MagneticReadings(
+        scope / "block_MAG_Scalar_Data_Residuals_v01.parquet",
+        scope / "block_MAG_Inversion_Metadata_v01.json",
+        grid,
+    )
+    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
+    drawing: Any = SimpleNamespace(scene=scene)
+    section: Any = SimpleNamespace(
+        sec=SimpleNamespace(plane=StraightPlane(600_000.0, 5_400_000.0, 90.0)), line=None
+    )
+    figure = plt.figure(figsize=frame.PAGE)
+    assert field_profile(figure, drawing, section, view, 10.0)
+    (axes,) = figure.axes
+    grey = [line for line in axes.lines if line.get_color() == GRIDDED_FIELD_COLOUR]
+    observed = next(line for line in axes.lines if line.get_marker() == "o")
+    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
+    if not levelled:
+        assert not grey
+        plt.close(figure)
+        return
+    (line,) = grey
+    assert line.get_zorder() < observed.get_zorder()
+    x, values = (np.asarray(v, float) for v in line.get_data())
+    # The readings' hull meets the section from 18 m to 90 m east of its origin.
+    inside, outside = (x > 18.5) & (x < 89.5), (x < 17.5) | (x > 90.5)
+    assert inside.any() and outside.any() and np.isnan(values[outside]).all()
+    expected = 100.0 + 10.0 * np.floor((x[inside] + 100.0) / 10.0) - 56.0
+    assert values[inside] == pytest.approx(expected)
+    plt.close(figure)
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -1376,8 +1627,6 @@ def test_the_package_colours_come_from_the_shared_standard():
 
 
 def test_chargeability_is_a_sequential_stretch_over_the_lines_admitted_cells():
-    from matplotlib.colors import TwoSlopeNorm
-
     rng = np.random.default_rng(3)
     charge = rng.uniform(2.0, 30.0, 200)
     doi = np.where(np.arange(200) < 150, 0.1, 0.9)
@@ -1404,10 +1653,10 @@ def test_chargeability_is_a_sequential_stretch_over_the_lines_admitted_cells():
         scene=SimpleNamespace(ip_doi_level=0.4, ip_member_doi="base_judged_ip")
     )
     line_norms(drawing, line)  # ty: ignore[invalid-argument-type]
-    norm = line.display["charge_norm"]
-    assert not isinstance(norm, TwoSlopeNorm)
+    scale = line.display["charge_scale"]
+    assert scale.normalization == "linear"
     stretched = np.r_[charge[:10], charge[11:150]]
-    assert (norm.vmin, norm.vmax) == pytest.approx(tuple(np.percentile(stretched, [2, 98])))
+    assert (scale.minimum, scale.maximum) == pytest.approx(tuple(np.percentile(stretched, [2, 98])))
 
 
 def test_a_section_cell_counts_by_the_runs_own_doi_rule():
@@ -2278,15 +2527,20 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     the line's end electrodes the panel holds no model: it is drawn in no colour and hatched."""
 
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.colors import LogNorm, Normalize
     from matplotlib.figure import Figure
 
     from mining_pipeline.products import drill_package_sections as sections
+    from mining_pipeline.products import section_panel
+    from mining_pipeline.products.section_panel import scale_between
 
     drawn: list[np.ndarray] = []
-    monkeypatch.setattr(
-        sections, "draw_field", lambda ax, sec, values, norm, **kw: drawn.append(values)
-    )
+    render = section_panel.draw
+
+    def recorded(axes, panel, **kwargs):
+        drawn.append(np.asarray(panel.field))
+        return render(axes, panel, **kwargs)
+
+    monkeypatch.setattr(section_panel, "draw", recorded)
     # They draw nothing, as on a section no volume, hole or trench reaches.
     for name, none in (
         ("draw_regions", False),
@@ -2296,9 +2550,12 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
     drawing, _ = _two_by_two_line()
     (line,) = drawing.scene.ip_lines
-    line.display.update(charge_norm=Normalize(0.0, 30.0), rho_norm=LogNorm(1.0, 1000.0))
+    line.display.update(
+        charge_scale=scale_between("chargeability", "mV/V", 0.0, 30.0),
+        rho_scale=scale_between("resistivity", "ohm m", 1.0, 1000.0),
+    )
     drawing.scene.designs = []
-    drawing.norms = {"chi": Normalize(0.0, 0.05)}
+    drawing.norms = {"chi": scale_between("susceptibility", "SI", 0.0, 0.05)}
     drawing.chi_top = 0.05
     rng = np.random.default_rng(2)
     shown = rng.uniform(0.001, 0.05, size=(12, 16))
@@ -2333,8 +2590,8 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
     figure = Figure()
     FigureCanvasAgg(figure)
     axes = figure.add_subplot()
-    chi_past = sections.draw_panel(axes, None, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
-    charge_past = sections.draw_panel(axes, None, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
+    chi_past = sections.draw_panel(axes, drawing, sec, "chi")  # ty: ignore[invalid-argument-type]
+    charge_past = sections.draw_panel(axes, drawing, sec, "charge")  # ty: ignore[invalid-argument-type]
     chi, line_charge = drawn
     assert np.array_equal(chi, shown)
     assert np.array_equal(line_charge[:, :12], charge[:, :12])
@@ -2380,13 +2637,12 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
     section of two lines, the note beside the key says which line's threshold no value reaches,
     each threshold once in plain words."""
 
-    from matplotlib.colors import Normalize
-
     from mining_pipeline.products.drill_package_sections import (
         chargeable_marks,
         threshold_note,
     )
     from mining_pipeline.products.ip_section_display import threshold_bar_words
+    from mining_pipeline.products.section_panel import scale_between
 
     values = np.tile(np.linspace(2.0, 30.0, 16), (12, 1))
 
@@ -2394,14 +2650,16 @@ def test_a_chargeability_panel_names_only_the_threshold_marks_it_draws():
         sources = [
             SimpleNamespace(
                 line_id=f"L{index + 1}", chargeable=threshold,
-                display={"charge_norm": Normalize(0.0, 30.0)},
+                display={"charge_scale": scale_between("chargeability", "mV/V", 0.0, 30.0)},
             )
             for index, threshold in enumerate(thresholds)
         ]  # fmt: skip
         pick = np.arange(16) * len(thresholds) // 16
         return SimpleNamespace(
-            fine={"chargeability_mv_v_display": values}, fine_pick=pick, ip_sources=sources
-        )
+            fine={"chargeability_mv_v_display": values}, fine_pick=pick, ip_sources=sources,
+            fxs=np.arange(16.0), fzs=np.arange(12.0), fground=np.full(16, 12.0),
+            limits=(0.0, 16.0, 0.0, 12.0),
+        )  # fmt: skip
 
     def words(sec):
         marks = {k: chargeable_marks(sec, k) for k in range(len(sec.ip_sources))}
@@ -2675,6 +2933,7 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
         designs=[hole],
         ground=lambda e, n: np.full(np.shape(e), 1000.0),
         joint_models=[],
+        mag_paths=[],
     )
     # The hole passes 40 m off the near line: only that line's long section is drawn.
     drawn = sections.long_sections(SimpleNamespace(scene=scene))  # ty: ignore[invalid-argument-type]

@@ -1415,19 +1415,19 @@ def package_facts(
                 "electrodes": [L.electrode_from, L.electrode_to],
                 "cells_at_resistivity_bound": L.display["pinned_cells"],
                 "charge_stretch_mv_v": [
-                    L.display["charge_norm"].vmin,
-                    L.display["charge_norm"].vmax,
+                    L.display["charge_scale"].minimum,
+                    L.display["charge_scale"].maximum,
                 ],
                 "resistivity_stretch_ohm_m": [
-                    L.display["rho_norm"].vmin,
-                    L.display["rho_norm"].vmax,
+                    L.display["rho_scale"].minimum,
+                    L.display["rho_scale"].maximum,
                 ],
                 **L.decision,
             }
             for L in S.ip_lines
         ],
         **ip_reading_facts(S),
-        "norms": {k: [float(v.vmin), float(v.vmax)] for k, v in D.norms.items()},
+        "norms": {k: [float(v.minimum), float(v.maximum)] for k, v in D.norms.items()},
         "chi_display_top_si": D.chi_top,
         "chi_p98_si": D.chi_p98,
         "chi_share_above_display_top": D.chi_display_share,

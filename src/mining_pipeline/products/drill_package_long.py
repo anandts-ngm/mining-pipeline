@@ -12,6 +12,7 @@ import copy
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -43,6 +44,7 @@ from mining_pipeline.products.drill_package_sections import (
 )
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
+    DISPLAY_STEP_M,
     DOI_LINE,
     line_views,
     scale_denominator,
@@ -52,15 +54,19 @@ from mining_pipeline.products.ip_section_display import (
 LONG_TITLE_LINES = 2
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
-#: How far a long section's top stands above its ground at least where its panels run on past
-#: its ends (over the section itself 70 m, room for the projected holes' labels).
-RUN_ON_CLEAR_M = 20.0
 #: Each page's quantity as its title names it.
 LONG_PAGE_WORDS = {
     "charge": "chargeability",
     "rho": "resistivity",
     "chi": "magnetic susceptibility",
 }
+
+#: The height of the measured field's profile on a susceptibility page whose section's other
+#: pages draw one panel (:func:`chi_slots`).
+PROFILE_IN = 1.3
+#: The run's gridded field drawn under the readings: grey, so it reads as a guide between the
+#: readings and never as data of the same weight as them.
+GRIDDED_FIELD_COLOUR = "#9e9e9e"
 
 #: A panel's rectangle and what it shows: (left, bottom, width, height) as fractions of the
 #: page and (x0, x1, z0, z1) in metres.
@@ -69,9 +75,10 @@ View = tuple[tuple[float, float, float, float], tuple[float, float, float, float
 
 @dataclass
 class LongSection:
-    """A long section and where the panels of its pages lie: ``views`` holds, for each number
-    of panels a page of it draws, each panel's :data:`View`, top to bottom, every page at the
-    section's one true scale (:func:`long_views`).
+    """A long section and where the panels of its pages lie: ``views`` holds, for the number
+    of panels its IP pages draw, each panel's :data:`View`, top to bottom, and under ``"chi"``
+    the susceptibility page's profile and panel, every page at the section's one true scale
+    (:func:`long_views`).
 
     A long section along an IP line that a joint 3-D model holds also has the joint model's
     panels (``joints``, ``drill_package_joint``): the same section, its IP drawn from the joint
@@ -85,7 +92,7 @@ class LongSection:
     label: str
     axis: str
     sec: Section
-    views: dict[int, list[View]] = field(default_factory=dict)
+    views: dict[Any, list[View]] = field(default_factory=dict)
     joint: Any = None
     joints: list[LongSection] = field(default_factory=list)
     floor: float | None = None
@@ -152,23 +159,21 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
             if line is not None
             else 0
         )
-        # The panels run on past the section's ends, so their top must clear the ground there
-        # too, by less than over the section itself, where the projected holes' labels stand; a
-        # higher top can make the scale smaller and the run longer, so this is repeated until
-        # the top stands.
-        for _ in range(4):
-            views = long_views((xs[0], xs[-1], z0, z1), 1 + joints)
-            x0, x1 = views[1][0][1][:2]
-            along = np.arange(5 * math.floor(x0 / 5), x1 + 5.0, 5.0)
-            drawn = plane.reaching(along[0], along[-1])
-            top = 10 * math.ceil((np.nanmax(S.ground(*drawn.xy(along))) + RUN_ON_CLEAR_M) / 10)
-            if top <= z1:
-                break
-            z1 = top
-        deepest = min(limits[2] for drawn_views in views.values() for _, limits in drawn_views)
+        # The scale and the top are the section's own; where its panels run on past its ends
+        # (``ip_section_display.widen``), ground rising above the top there is cut at the frame.
+        views = long_views((xs[0], xs[-1], z0, z1), 1 + joints, chi=bool(S.mag_paths))
+        x0, x1 = views[1 + joints][0][1][:2]
+        along = np.arange(5 * math.floor(x0 / 5), x1 + 5.0, 5.0)
+        drawn = plane.reaching(along[0], along[-1])
+        deepest = min(
+            limits[2]
+            for drawn_views in views.values()
+            for _, limits in drawn_views
+            if math.isfinite(limits[2])
+        )
         zs = np.arange(z1, deepest - 5.0, -5.0)[::-1]
         own = next((k for k, L in enumerate(S.ip_lines) if L is line), None)
-        section = Section(D, name, drawn, along, zs, limits=views[1][0][1], ip_only=own)
+        section = Section(D, name, drawn, along, zs, limits=views[1 + joints][0][1], ip_only=own)
         out.append(LongSection(name, label, axis, section, views, floor=z0, line=line))
     return out
 
@@ -203,33 +208,50 @@ def long_slots(count: int) -> list[tuple[float, float, float, float]]:
     return [(left, top - (i + 1) * height - i * apart, across, height) for i in range(count)]
 
 
-def long_views(window, count: int) -> dict[int, list[View]]:
-    """Where the panels of a long section's pages lie and what each shows: for its pages of
-    ``count`` panels, one above the other, and of one panel. ``window`` (x0, x1, z0, z1) is the
-    section's extent from above its ground down to its floor.
+def chi_slots(count: int):
+    """The susceptibility page's slots of a long section whose IP pages draw ``count`` panels:
+    the profile of the readings the magnetic model was fitted to, and the panel of the model
+    below it. The panel takes the IP pages' lowest slot, so at the section's one scale it
+    reaches as deep as theirs and a hole is at the same place on every page; the profile takes
+    the page above it. Where the IP pages draw one panel, the profile takes a band
+    ``PROFILE_IN`` high at the top and the panel the rest."""
 
-    Every page of the section is at one true scale, the larger at which the window fits each
-    of ``count`` stacked slots (``ip_section_display.line_views``), so a hole is at the same
-    place on every page, and every panel takes its slot's whole width: where the section's
-    depth sets the scale, so that the section is shorter than its slots at it, its panels run
-    on past both its ends alike. Each panel shows from the window's top as far down as its slot
-    reaches, so a page of one panel, whose slot is the page's whole height, reaches deeper than
-    a page of several."""
-
-    x0, x1, _, z1 = window
     slots = long_slots(count)
-    (_, _, drawn, _), _ = line_views([window] * count, slots, frame.PAGE)[0]
-    inches_per_metre = drawn * frame.PAGE[0] / (x1 - x0)
-    run_on = max(0.0, slots[0][2] * frame.PAGE[0] / inches_per_metre - (x1 - x0)) / 2
-    x0, x1 = x0 - run_on, x1 + run_on
+    if count > 1:
+        top = slots[0][1] + slots[0][3]
+        return (slots[0][0], slots[-2][1], slots[0][2], top - slots[-2][1]), slots[-1]
+    left, bottom, across, height = slots[0]
+    band = frame.y_room(PROFILE_IN)
+    apart = frame.title_room(LONG_TITLE_LINES) + frame.y_room(frame.TICK_IN)
+    profile = (left, bottom + height - band, across, band)
+    return profile, (left, bottom, across, height - band - apart)
+
+
+def long_views(window, count: int, *, chi: bool = False) -> dict[Any, list[View]]:
+    """Where the panels of a long section's pages lie and what each shows: for its IP pages of
+    ``count`` panels, one above the other, and with ``chi`` for its susceptibility page, its
+    profile and its panel (:func:`chi_slots`). ``window`` (x0, x1, z0, z1) is the section's
+    extent from above its ground down to its floor.
+
+    Every page of the section is at one true scale, the larger at which the window fits each of
+    its slots (``ip_section_display.line_views``), so a hole is at the same place on every page,
+    and every panel takes its slot's whole width: where the section's depth sets the scale, so
+    that the section is shorter than its slots at it, its panels run on past both its ends
+    alike. Each panel shows from the window's top as far down as its slot reaches."""
+
+    slots = long_slots(count)
+    rects = [*slots, chi_slots(count)[1]] if chi else slots
+    x0, x1, _, z1 = line_views([window] * len(rects), rects, frame.PAGE)[0]
+    inches_per_metre = slots[0][2] * frame.PAGE[0] / (x1 - x0)
 
     def view(slot) -> View:
         up = slot[3] * frame.PAGE[1] / inches_per_metre
         return slot, (x0, x1, z1 - up, z1)
 
-    views = {1: [view(long_slots(1)[0])]}
-    if count > 1:
-        views[count] = [view(slot) for slot in slots]
+    views: dict[Any, list[View]] = {count: [view(slot) for slot in slots]}
+    if chi:
+        profile, panel = chi_slots(count)
+        views["chi"] = [(profile, (x0, x1, math.nan, math.nan)), view(panel)]
     return views
 
 
@@ -260,8 +282,10 @@ def long_section_sheets(
 
 
 def panels_of(ls: LongSection, kind: str) -> list[LongSection]:
-    """The panels of ``ls``'s page of ``kind``, top to bottom: the section's own, then each joint
-    3-D model's for chargeability and resistivity (a joint model holds no susceptibility)."""
+    """The model panels of ``ls``'s page of ``kind``, top to bottom: the section's own, then
+    each joint 3-D model's for chargeability and resistivity (a joint model holds no
+    susceptibility; that page draws the profile of the magnetic readings above its panel,
+    :func:`field_profile`)."""
 
     return [ls, *(ls.joints if kind != "chi" else ())]
 
@@ -271,7 +295,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     model of the quantity (``panels_of``), one above the other across the page's whole width at
     the section's one true scale with their colour bars, so a hole is at the same place in each
     and on each page of the section; the scale, the projection and the datum under the station
-    axis, and the key in a row under that. What the page draws is said on the notes page ahead
+    axis, and the key in a row under that. The susceptibility page draws its panel in the IP
+    pages' lowest slot, reaching as deep as theirs, under the profile of the readings its model
+    was fitted to (:func:`field_profile`). What the page draws is said on the notes page ahead
     of the sections (:func:`notes_figure`).
 
     The pages of a long section share its extent, though each quantity's model reaches its own
@@ -292,7 +318,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     panels = panels_of(ls, kind)
     stacked = len(panels) > 1
     captions = [panel.joint.caption[kind] if panel.joint is not None else own for panel in panels]
-    if stacked:
+    if kind == "chi":
+        captions = [f"b. {captions[0]}; {doi_caption(D)}"]
+    elif stacked:
         # The depth of investigation's words stay on the first panel; the notes say how each
         # joint model's own is drawn.
         captions = [
@@ -301,10 +329,12 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         ]
     else:
         captions = [f"{captions[0]}; {doi_caption(D)}"]
-    views = ls.views[len(panels)]
+    views = ls.views["chi"][1:] if kind == "chi" else ls.views[len(panels)]
     fig = plt.figure(figsize=frame.PAGE)
     quantity = LONG_PAGE_WORDS[kind]
-    if ls.joint is not None:
+    if kind == "chi":
+        quantity += ", 3-D model below the readings it was fitted to"
+    elif ls.joint is not None:
         quantity += ", joint 3-D model"
     elif stacked:
         joints = len(panels) - 1
@@ -332,6 +362,9 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"{ls.axis}; scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, "
         f"elevations {S.vertical_datum}"
     )
+    stations = L.display["doi_surface"]["stations"] if L is not None else None
+    if kind == "chi":
+        field_profile(fig, D, ls, ls.views["chi"][0], titled)
     drawn = PanelDrawn()
     notes = []
     for i, (panel, caption, (rect, limits)) in enumerate(zip(panels, captions, views, strict=True)):
@@ -339,8 +372,8 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         sec.limits = limits
         ax = fig.add_axes(rect)
         drawn |= draw_panel(
-            ax, frame.colour_bar(ax, rect), D, sec, kind, long_section=True,
-            window=S.settings.long_window_m,
+            ax, D, sec, kind, long_section=True, window=S.settings.long_window_m,
+            stations=stations,
         )  # fmt: skip
         notes.append(sec.threshold_note)
         frame.fit_title(ax, caption, titled, LONG_TITLE_LINES)
@@ -363,6 +396,132 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     return fig
 
 
+def profile_readings(D: PackageDrawing, ls: LongSection, x_limits) -> tuple[Any, float]:
+    """The readings each magnetic model was fitted to (``PackageScene.mag_readings``) within its
+    base cell of the long section ``ls`` and along what its panels show (``x_limits``): their
+    position along the section, the field observed and the field the model predicts there, each
+    the readings less the level the inversion took as its reference (``observed_nt``,
+    ``predicted_nt``); and the half-width they were read within. A reading farther off the
+    section than a cell of the model informs other cells than those the section cuts."""
+
+    import pandas as pd
+
+    S = D.scene
+    frames, half = [], 0.0
+    for name, fitted in S.mag_readings.items():
+        cell = float(_record(fitted.record).get("base_cell_m", 25.0))
+        half = max(half, cell)
+        readings = pd.read_parquet(
+            fitted.readings, columns=["easting_m", "northing_m", "observed_nt", "predicted_nt"]
+        )
+        x, offset = ls.sec.plane.project(readings.easting_m, readings.northing_m)
+        near = (np.abs(offset) <= cell) & (x >= x_limits[0]) & (x <= x_limits[1])
+        frames.append(
+            pd.DataFrame(
+                {
+                    "x": x[near],
+                    "observed": readings.observed_nt.to_numpy(float)[near],
+                    "predicted": readings.predicted_nt.to_numpy(float)[near],
+                    "model": name,
+                }
+            )
+        )
+    found = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    return found, half
+
+
+def _record(path: Path) -> dict[str, Any]:
+    import json
+
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def gridded_field(D: PackageDrawing, ls: LongSection, x_limits) -> list[tuple[Any, Any]]:
+    """Each magnetic model's run's gridded measured field (``MagneticReadings.grid``) along the
+    long section ``ls`` between ``x_limits``, every display step, each value its grid cell's
+    (``line_profiles.grid_profile``) less the level the inversion took as its reference, as
+    (positions, values): the readings' own reference, so the line lies under the readings it was
+    gridded from. Drawn only where the inversion records that it fitted the levelled field the
+    grid is made from (``observed_field``) and the level it removed
+    (``data_reference.level_nt``), and only over the ground the model's readings cover (their
+    convex hull), since elsewhere the run's grid holds readings the model was not fitted to."""
+
+    import pandas as pd
+    import shapely
+
+    from mining_pipeline.core.interpretation.line_profiles import grid_profile
+
+    x = np.arange(x_limits[0], x_limits[1] + DISPLAY_STEP_M / 2, DISPLAY_STEP_M)
+    e, n = (np.asarray(v, float) for v in ls.sec.plane.reaching(x[0], x[-1]).xy(x))
+    out = []
+    for fitted in D.scene.mag_readings.values():
+        record = _record(fitted.record)
+        level = (record.get("data_reference") or {}).get("level_nt")
+        levelled = str(record.get("observed_field", "")).startswith("levelled_nt")
+        if fitted.grid is None or level is None or not levelled:
+            continue
+        points = pd.read_parquet(fitted.readings, columns=["easting_m", "northing_m"])
+        hull = shapely.MultiPoint(points.to_numpy(float)).convex_hull
+        inside = shapely.contains_xy(hull, e, n)
+        values = np.where(inside, grid_profile(fitted.grid, e, n) - float(level), np.nan)
+        if np.isfinite(values).any():
+            out.append((x, values))
+    return out
+
+
+def field_profile(fig, D: PackageDrawing, ls: LongSection, view: View, titled: float) -> bool:
+    """Above a long section's susceptibility panel, on its station axis, the field its magnetic
+    model was fitted to (:func:`profile_readings`): each reading as a black dot and the field
+    the model predicts there as a red cross, over the run's gridded field along the section as a
+    thin grey line where it is on the readings' reference (:func:`gridded_field`), so the panel
+    below reads against the data it came from. Where neither lies near the section, one line
+    says so in place of an empty frame. Returns whether it draws the profile."""
+
+    S = D.scene
+    rect, (x0, x1, _, _) = view
+    found, half = profile_readings(D, ls, (x0, x1))
+    gridded = gridded_field(D, ls, (x0, x1))
+    reach = f"{half:.0f} m" if half else "a cell"
+    shown = [
+        f"the readings within {reach} of the section (black dots) and the field the model "
+        "predicts at them (red crosses)"
+        if len(found)
+        else f"no reading lies within {reach} of the section",
+        *(["the run's gridded field along the section (grey line)"] if gridded else []),
+    ]
+    title = (
+        f"a. Measured magnetic field the 3-D model {', '.join(S.mag_names)} was fitted to: "
+        f"{'; '.join(shown)}; each less the level the inversion took as its reference"
+    )
+    if not len(found) and not gridded:
+        frame.fit_text(
+            fig,
+            f"a. Measured magnetic field: no reading the 3-D model {', '.join(S.mag_names)} was "
+            f"fitted to lies within {reach} of this section.",
+            (rect[0], rect[1] + rect[3] - frame.y_room(0.3), rect[2], frame.y_room(0.3)),
+            size=6.4,
+        )
+        return False
+    ax = fig.add_axes(rect)
+    for x, values in gridded:
+        ax.plot(x, values, color=GRIDDED_FIELD_COLOUR, lw=0.6, zorder=2)
+    if len(found):
+        ax.plot(found.x, found.observed, ls="none", marker="o", ms=1.6, color="black", zorder=3)
+        ax.plot(found.x, found.predicted, ls="none", marker="x", ms=2.2, mew=0.5,
+                color="#c62828", zorder=4)  # fmt: skip
+    ax.axhline(0.0, color="#777777", lw=0.4, zorder=1)
+    ax.set_xlim(x0, x1)
+    ax.set_ylabel("nT", fontsize=6.2)
+    ax.tick_params(labelsize=5.8, labelbottom=False)
+    ax.grid(alpha=0.18, lw=0.4)
+    frame.fit_title(ax, title, titled, LONG_TITLE_LINES)
+    L = ls.line
+    if L is not None:
+        for s in (L.electrode_from, L.electrode_to):
+            ax.axvline(s, color="purple", lw=0.6, ls=":", zorder=2)
+    return True
+
+
 def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
     """What the pages of ``longs`` draw, in words, for the notes page ahead of the sections
     (:func:`notes_figure`); each page gives its own scale under its station axis."""
@@ -376,7 +535,20 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
         f"{LONG_DEPTH_M:.0f} m below its lowest ground, so a hole lies at the same place on "
         "each; its panels take the page's whole width, and where the page is wider than the "
         "section at that scale they run on past both its ends (a line's first and last legs "
-        "carried on straight), where the 2.5-D IP models hold no cells and are hatched. "
+        "carried on straight), where the 2.5-D IP models hold no cells and are hatched and "
+        "ground rising above a panel's top is cut at its frame. "
+        + (
+            "Each susceptibility page draws its 3-D model in the slot of the IP pages' lowest "
+            "panel, so it reaches as deep as they do, under a profile of the magnetic readings "
+            "the model was fitted to within one of its cells of the section, each reading's "
+            "measured field (black) beside the field the model predicts there (red), over the "
+            "magnetics run's gridded field along the section (grey) where it is on the "
+            "readings' reference. "
+            if S.mag_paths
+            else ""
+        )
+        + "Holes are laid along the section's direction where they come nearest it, so a straight "
+        "hole is drawn straight where a line bends. "
         f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section"
         + (
             f"; drilled holes carry their {composite_words(S)} ({', '.join(S.elements)}, "

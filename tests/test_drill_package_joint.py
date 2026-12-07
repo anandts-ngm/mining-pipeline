@@ -1,6 +1,6 @@
 """A drill design package draws the joint 3-D DC/IP models its specification lists where the
-drill calculation reads them: pages of their own along the IP lines, on each line's stretch, and
-the IP panels of the sections no 2.5-D line reaches."""
+drill calculation reads them: panels of their own on the IP lines' long sections, on each line's
+stretch, and a hole section's IP panels wherever a model holds the section's plane."""
 
 from __future__ import annotations
 
@@ -197,9 +197,10 @@ def _run(
 def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     """Along L1 the joint model's own pages hold its cells, interpolated between their centres,
     on L1's own stretch, its DOI where its resolved cells end; AR-02's section, which no 2.5-D
-    line reaches, draws it in its IP panels beside L2 on the fit's own stretch, and AR-01's
-    keeps L1's 2.5-D section where L1's electrode spread reaches it and draws the joint model
-    only past it, beside L2."""
+    line reaches, draws it in its IP panels beside L2 on the fit's own stretch, and AR-01's,
+    along L1, draws the joint model wherever it holds the plane, along L1's electrode spread
+    and beside L2, keeping L1's 2.5-D section only in the gap between, where the joint model is
+    not read; L1 runs along AR-01's plane, so no crossing of it is marked."""
 
     from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
     from mining_pipeline.products.drill_package_joint import JointSource, take_joint_models
@@ -221,8 +222,8 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     source = joint.joint
     assert isinstance(source, JointSource) and source.chargeable == 17.5
     # One colour is one value on both pages: the joint page takes L1's own stretch.
-    assert source.display["charge_norm"] is line.display["charge_norm"]
-    assert source.display["rho_norm"] is line.display["rho_norm"]
+    assert source.display["charge_scale"] is line.display["charge_scale"]
+    assert source.display["rho_scale"] is line.display["rho_scale"]
     sec = joint.sec
     # The panels run on past L1's ends where the page is wider than the line at its scale; the
     # models are drawn along the line's own stations and nowhere beyond the lateral reach.
@@ -248,17 +249,49 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     # AR-02's section runs along L2, 80 m past L1's end: the joint model fills its IP panels.
     near = sections["AR-02"]
     (filled,) = [source for source in near.ip_sources if isinstance(source, JointSource)]
-    assert isinstance(filled, JointSource) and filled.lines == ["L2"]
+    # The fit is one source for the package: drawn beside L1 on AR-01's section and beside L2
+    # on this one.
+    assert isinstance(filled, JointSource) and filled.lines == ["L1", "L2"]
     assert (near.fine_pick >= 0).any()
-    lo, hi = filled.display["charge_norm"].vmin, filled.display["charge_norm"].vmax
+    lo, hi = filled.display["charge_scale"].minimum, filled.display["charge_scale"].maximum
     assert 5.0 <= lo < hi <= 30.0
     assert "L2" in near.ip_words["note"] and "joint 3-D ip-3d" in near.ip_words["charge"]
-    # AR-01's section lies along L1's 2.5-D section, which it keeps inside L1's spread.
+    # AR-01's section lies along L1: the joint model is drawn over L1's spread and within 50 m
+    # of L2, L1's 2.5-D section only between, past L1's end electrode and farther from L2.
     along_l1 = sections["AR-01"]
     assert along_l1.ip_sources == [*S.ip_lines, filled]
     east = np.asarray(along_l1.plane.xy(along_l1.fxs)[0], float)
     drawn = {k: east[along_l1.fine_pick == k] for k in (0, 1)}
-    assert drawn[0].max() < drawn[1].min() and drawn[1].min() >= L2_EAST - 50.0 - 2.5
+    assert len(drawn[0]) and len(drawn[1])
+    assert drawn[0].min() > 600000.0 + L1_END and drawn[0].max() < L2_EAST - 50.0
+    assert ((drawn[1] <= 600000.0 + L1_END) | (drawn[1] >= L2_EAST - 50.0)).all()
+    assert drawn[1].min() < 600000.0 + L1_END - 100.0
+    assert along_l1.crossings == [] and near.crossings == []
+    assert "dotted" not in along_l1.ip_words["charge"]
+
+
+def test_a_strip_narrower_than_a_cell_between_two_lines_reach_is_drawn_from_the_model():
+    """Between two of a joint model's lines farther apart than twice the reach the calculation
+    reads neither: a strip narrower than one of the model's core cells is drawn from the model,
+    each column from the nearer line's fit, so no sliver of no model splits it; a wider strip, a
+    strip between two models' stretches and a model recording no cell size are left alone."""
+
+    from mining_pipeline.core.drilling.package_volumes import JointModel, bridged_columns
+
+    def model(cell: float) -> JointModel:
+        return JointModel(Path("m.vtu"), "ip-3d", [], {}, core_cell_m=cell)
+
+    x = np.arange(12) * 2.5
+    found = [(0, "L1", None), (0, "L2", None), (1, "L9", None)]
+    pick = np.array([0, 0, -1, 1, 1, -1, -1, 1, -1, -1, -1, 2])
+    bridged = bridged_columns(pick, found, [model(25.0), model(25.0)], x)
+    # One column between L1 and L2, two between L2's stretches: drawn, each from the nearer
+    # side. Three columns between L2 and the other model's L9: left alone.
+    assert bridged.tolist() == [0, 0, 0, 1, 1, 1, 1, 1, -1, -1, -1, 2]
+    assert bridged_columns(pick, found, [model(5.0), model(5.0)], x).tolist() == [
+        0, 0, 0, 1, 1, -1, -1, 1, -1, -1, -1, 2,
+    ]  # fmt: skip
+    assert bridged_columns(pick, found, [model(0.0), model(0.0)], x).tolist() == pick.tolist()
 
 
 def test_a_joint_model_is_drawn_on_its_line_s_pages_and_named_where_it_is_drawn(tmp_path):
@@ -392,15 +425,5 @@ def test_a_long_section_page_draws_the_joint_model_below_the_2_5_d_model_at_one_
         # Nothing on the page runs into anything else or off the page.
         assert collisions(parts_of(fig)) == []
         plt.close(fig)
-    # A page of one panel (magnetic susceptibility) is at the same scale, its panel as wide and
-    # in the same place across as the stacked ones, so a hole is at the same place on every page
-    # of the section; it reaches deeper, down the whole figure area.
-    (single,) = along.views[1]
-    stacked = along.views[2]
-    for rect, limits in stacked:
-        assert rect[0] == single[0][0] and rect[2] == pytest.approx(single[0][2])
-        assert limits[:2] == single[1][:2] and limits[3] == single[1][3]
-        assert (limits[3] - limits[2]) / rect[3] == pytest.approx(
-            (single[1][3] - single[1][2]) / single[0][3]
-        )
-    assert single[1][2] < stacked[0][1][2] and single[0][3] > 2 * stacked[0][0][3]
+    # No magnetic survey covers the area, so the section has no susceptibility page to place.
+    assert set(along.views) == {2}

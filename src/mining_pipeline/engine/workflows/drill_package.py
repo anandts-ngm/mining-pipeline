@@ -306,13 +306,15 @@ def provenance_tables(parameters: dict[str, Any], base: Path) -> list[Path]:
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the package reads beyond the run itself: the terrain, the boundary and area
-    footprints, the IP sections, joint 3-D IP models and magnetic models with their records."""
+    footprints, the IP sections, joint 3-D IP models and magnetic models with their records and
+    their runs' gridded field."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         volume_model_files,
         volume_model_patterns,
     )
     from mining_pipeline.core.ip.storage import MANIFEST
+    from mining_pipeline.core.magnetics.body_response import fitted_readings
 
     def resolve(value) -> Path:
         return beside(value, base)
@@ -342,12 +344,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
             continue
         for name in sorted(glob.glob(str(resolve(model["pattern"])))):
             path = Path(name)
-            scope = path.parent
-            found += [
-                path,
-                scope / f"{scope.name}_Scalar_Data_Residuals_v01.parquet",
-                scope / f"{scope.name}_Inversion_Metadata_v01.json",
-            ]
+            fitted = fitted_readings(path, "scalar")
+            found += [path, fitted.readings, fitted.record, *filter(None, [fitted.grid])]
     # The deposit-hypotheses run the deposit-body holes and trenches test, whose bodies' sizes
     # the packages give.
     found += _hypotheses_files(spec, resolve)[1]

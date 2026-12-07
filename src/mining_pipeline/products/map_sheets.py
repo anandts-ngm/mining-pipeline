@@ -929,18 +929,25 @@ def ramp_bar(
     title: str,
     size=7.5,
     horizontal: bool = False,
+    owner=None,
 ):
     """The colour ramp exactly as a map was coloured, with its axis in the scale's normalization.
 
     A logarithmic scale gets a logarithmic axis, so each tick sits where its value is coloured.
     A linear axis is labelled with as many plain numbers (:func:`tick_label`) as its length
     holds: never with a multiplier set apart at its end ('1e-7'), which reads as a value of its
-    own. Returns the axes.
+    own. The bar stands at ``rect`` (fractions of the figure); given the axes it is the bar of
+    (``owner``), it is that axes' own (an inset placed in the figure's fractions), so it is
+    drawn, measured and removed with them. Returns the axes.
     """
 
     from matplotlib.ticker import MaxNLocator
 
-    bar = figure.add_axes(rect)
+    bar = (
+        figure.add_axes(rect)
+        if owner is None
+        else owner.inset_axes(rect, transform=figure.transFigure)
+    )
     low, high = colour_scale.minimum, colour_scale.maximum
     logarithmic = colour_scale.normalization == "log"
     ramp = np.geomspace(low, high, 257) if logarithmic else np.linspace(low, high, 257)
