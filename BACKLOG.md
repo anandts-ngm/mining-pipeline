@@ -403,6 +403,17 @@ Gaps in what is built, not yet fixed. Remove an item when its fix lands.
   - The qualifications of the deposit hypotheses, deposit check, deposit value, hole value and area ranking pages call their likelihoods and priors judgement "for the owner's review" (`deposit_hypotheses.QUALIFICATION`, `deposit_check`, `deposit_value`, `hole_value`, `area_ranking`), a reader's page naming a review it does not report; and the deposit hypotheses' and deposit check's summaries (`summary.md`) still print the catalogue's dated `status`, which the deposit maps' summary sheet replaced on 5 December 2026 by its version and what its likelihoods are.
   - The 3-D view's notes name the owner's decisions as well (`licence_scene.LICENCE_WIDE_GROUND`, `ONE_LEVEL_BASIS`, `CONTEXT_HIDDEN_BASIS` and the page's own words in `products/viewer/scene_i18n.ts`), each with a Mongolian entry to change with it.
 - Only the line sheets and the IP packages' line pages are checked to keep every part inside the page's margins (`tests/helpers/sheets.beyond_margins`: the titles' left and right edges, the top of the project's title, 9.4 mm below the page's top edge, and the footer's foot). The other map-sheet pages, the drill and trench packages' frame (`package_frame`) and the Methods and Sources sheets are not, so a part of one may still print in the outer 4 to 5 mm most printers leave blank, as the line sheets' plan title did until 5 December 2026. The footer itself (`map_sheets.footer`, its baseline 0.2 in up) reaches down to 4.7 mm from the page's foot, at the edge of that band, on every map-sheet page; raising it moves the foot of every package's figures (`section_frame.FOOTER_IN` and each package's own bottom margin).
+- Carbon trial (the owner's approval of 7 December 2026), once the 3-D view's current work is merged: Mongolian by default and every body labelled, compressed meshes, per-hole colours, and the audit's F01-F03.
+  - **The trial:** on Nudengiin Khar's view, draw the action strip, layer tree, legend, details panel, toolbar and toasts with IBM Carbon's framework-free web components (`@carbon/web-components`, Apache-2.0) in its dark theme.
+  - **Packaging:** vendor them pinned, as `vendor_three.js` is.
+  - **What to measure:**
+    - the lines of the view's own controls and styles deleted;
+    - the page's size;
+    - that every word the components write can be put into Mongolian;
+    - that IBM Plex holds Mongolian's Ө and Ү;
+    - the panel's density beside the scene.
+  - **If the owner prefers it:** move every control and the page's foundations from Blueprint to Carbon, and delete the hand-built controls and Blueprint's tokens. The scene's data colours stay the colour standard's.
+  - **Why:** Blueprint's components need React, which the view does not use, so the view builds its controls itself.
 
 ### Intake, runs, chains and the site
 
