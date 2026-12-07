@@ -497,6 +497,9 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
         type Built = {body: Drawn; beyond: Drawn | null; halos: Mesh3[]; faces: ArrayLike<number>; edges: Lines3 | null | undefined; own: Set<{dispose: () => void}>};
         const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>(), edgesShown = new Set<number>();
         const bodyAlpha = new Map<number, number>();
+        // A body's fill where the page has changed it from the one its record gives (a deposit
+        // body while the reader colours the bodies by deposit model).
+        const bodyColour = new Map<number, Colour>();
         // The record each shell was installed from, which it is installed from again when the
         // page's small-pieces switch changes what it draws (reshape), without loading its file
         // again.
@@ -512,10 +515,10 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
             return volume < 0 ? -1 : 1;
         }
         // A glowing body's halo: the body pushed out by the halo's pixels, its faces turned to the
-        // eye only, in white at up to the halo's alpha of its glow, fading toward its own
-        // silhouette (the page's GLOW_GLSL with glow.y 1).
-        const HALO_FRAGMENT = `uniform vec3 glow;uniform float alpha;varying vec3 vn;varying vec3 vpos;
-void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0.)discard;gl_FragColor=vec4(1.,1.,1.,clamp(alpha*glow.x*pow(toward,1.2),0.,1.));}`;
+        // eye only, in white at up to the halo's alpha of its glow, soft at its outer edge by the
+        // page's own fade (the page's GLOW_GLSL with glow.y 1, haloFadeGlsl).
+        const HALO_FRAGMENT = `uniform vec3 glow;uniform float alpha;varying vec3 vn;varying vec3 vpos;${o.halo.glsl}
+void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0.)discard;gl_FragColor=vec4(1.,1.,1.,clamp(alpha*glow.x*haloFade(toward),0.,1.));}`;
         function surface(r: SceneMeshRecord, cell: number | undefined) {
             const v = o.vertices(r), all = o.faces(r), drawn = o.drawnFaces(v, all, cell);
             if (!drawn.length) return null;
@@ -543,7 +546,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             const box = SceneInspection.vertexBounds(o.vertices(r));
             if (!made) { bodies.set(i, "empty"); o.installed(i, box, source); return; }
             const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1, own: Built["own"] = new Set();
-            const body = drawn(`body:${i}`, made.shape, {colour: bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false},
+            const body = drawn(`body:${i}`, made.shape, {colour: bodyColour.get(i) ?? bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false},
                 o.rank.body(i), glow > 0 ? [MARKED | GLOWING, MARKED | GLOWING] : [MARKED, MARKED | GLOWING], own);
             const halos: Mesh3[] = [];
             if (glow > 0) {
@@ -1089,6 +1092,18 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (match) (match[1] === "body" ? bodyAlpha : geologyAlpha).set(+match[2], alpha);
             else if (key === "ground") groundAlpha = alpha;
         }
+        // A body's fill: its solid and see-through materials take it at once; one not yet
+        // installed takes it when it is.
+        function colour(key: string, rgb: Colour) {
+            const match = /^body:(\d+)$/.exec(key);
+            if (!match) return;
+            const i = +match[1], now = bodyColour.get(i) ?? S.bodies[i]?.colour;
+            if (now && now.every((value, k) => value === rgb[k])) return;
+            bodyColour.set(i, rgb);
+            const built = bodies.get(i);
+            if (typeof built !== "object") return;
+            for (const mesh of [built.body.mesh, built.body.see]) (mesh.material as Lambert3).color.setRGB(toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2]));
+        }
 
         // ------------------------------------------------------------------ the outline
         // The feature whose details are open is outlined by its own surface three times more: once
@@ -1454,7 +1469,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
 
         return {
-            name: "three" as const, show, opacity, reshape, pick, setCamera, redraw, outline, prepareBounds, state, clip, measure,
+            name: "three" as const, show, opacity, colour, reshape, pick, setCamera, redraw, outline, prepareBounds, state, clip, measure,
             /** Loads still in flight: images, geometry and rings in files beside the page. */
             pending: () => loading,
             /** Whether see-through surfaces are blended (``blended``); else they are drawn opaque. */

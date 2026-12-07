@@ -75,16 +75,27 @@ def shell_colours() -> dict[str, tuple[float, float, float]]:
     return colours
 
 
+def deposit_fills() -> dict[str, tuple[float, float, float]]:
+    """Every colour a deposit body is filled in: its quantity's, and its leading deposit model's
+    while the reader colours the bodies by deposit model."""
+
+    quantities = {
+        f"deposit fill {fill}": hex_rgb(colour)
+        for fill, colour in color_ramps.BODY_FILL_COLOURS.items()
+    }
+    models = {
+        f"deposit {model}": hex_rgb(colour)
+        for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items()
+    }
+    return quantities | models
+
+
 def body_colours() -> dict[str, tuple[float, float, float]]:
     """Every colour a solid of the view takes: the deposit bodies, the shells and the coincidence
     volumes."""
 
-    deposits = {
-        f"deposit {model}": hex_rgb(colour)
-        for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items()
-    }
     coincidence = {"coincidence": hex_rgb(color_ramps.COINCIDENCE_COLOUR)}
-    return deposits | shell_colours() | coincidence
+    return deposit_fills() | shell_colours() | coincidence
 
 
 def hole_colours() -> dict[str, tuple[float, float, float]]:
@@ -192,6 +203,41 @@ def test_the_glow_white_stays_apart_from_every_body_for_every_reader():
             assert seen(white, hex_rgb(colour), kind) >= floor, (model, kind)
 
 
+def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
+    """A deposit body's fill says the quantity it was found in, one colour each (the owner's choice
+    of 7 December 2026): chargeability yellow, magnetic red and resistivity green, the high ends
+    of their palettes in the solids' band. The three lie 15 CIEDE2000 or more from one another and
+    from every colour the view keeps for one meaning, the trench brown, the proposed trenches'
+    blue, the licence boundary's red and both ends of the backdrop, and above the colour-blind
+    floor for every reader."""
+
+    fills = {fill: hex_rgb(colour) for fill, colour in color_ramps.BODY_FILL_COLOURS.items()}
+    for (first, a), (second, b) in combinations(fills.items(), 2):
+        assert seen(a, b) >= APART, (first, second, round(seen(a, b), 1))
+        for kind, floor in COLOUR_BLIND_FLOOR.items():
+            assert seen(a, b, kind) >= floor, (first, second, kind)
+    kept: dict[str, tuple[float, ...]] = {
+        **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
+        "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
+        "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
+        "licence boundary": page_constant("scene_three.ts", "BOUNDARY_RGB"),
+        "backdrop top": page_constant("scene_shading.ts", "BACKDROP_TOP"),
+        "backdrop bottom": page_constant("scene_shading.ts", "BACKDROP_BOTTOM"),
+    }
+    for fill, colour in fills.items():
+        for name, other in kept.items():
+            assert seen(colour, other) >= APART, (fill, name, round(seen(colour, other), 1))
+            for kind, floor in COLOUR_BLIND_FLOOR.items():
+                assert seen(colour, other, kind) >= floor, (fill, name, kind)
+        # Each lies in the solids' band, a colour and not a grey, to within the rounding of an
+        # sRGB code: the yellow light, the red and the green clearly chromatic.
+        lightness, chroma, _ = color_ramps.oklch(colour)
+        assert 0.555 <= lightness <= 0.865 and 0.115 <= chroma <= 0.165, (fill, lightness, chroma)
+    assert 90 <= color_ramps.oklch(fills["chargeability"])[2] <= 115
+    assert 10 <= color_ramps.oklch(fills["magnetic"])[2] <= 40
+    assert 125 <= color_ramps.oklch(fills["resistivity"])[2] <= 160
+
+
 def test_no_body_shell_or_hole_is_drawn_in_a_grey():
     """Grey is kept for barren ground, readings below detection and the relief: no deposit body,
     shell, coincidence volume or hole takes a colour of OKLCH chroma below 0.03, where the barren
@@ -240,7 +286,7 @@ def _sleeve_palettes() -> dict[str, list[tuple[float, float, float]]]:
     return {
         "assays and other numeric channels": [tuple(c) for c in style["numeric_palette"]],
         "core pXRF classes": list(color_ramps.class_colours("element_classes", 6)),
-        "deposit bodies crossed": [hex_rgb(c) for c in color_ramps.DEPOSIT_MODEL_COLOURS.values()],
+        "deposit bodies crossed": list(deposit_fills().values()),
         "logged classes": [tuple(c) for c in style["categorical_palette"]],
         "logged classes, wide": [tuple(c) for c in style["categorical_palette_wide"]],
     }

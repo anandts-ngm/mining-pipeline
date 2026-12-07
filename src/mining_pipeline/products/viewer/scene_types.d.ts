@@ -229,12 +229,21 @@ type SceneDeposit = {
         its run ranks first (deposit_bands.glow_band), which sets its white glow; a page written
         before 30 November 2026 has none, and glows by ``evidence``. */
     glow?: 'weak' | 'positive' | 'strong' | 'very strong';
-    /** Its run ranks barren ground above every deposit model: drawn solid as every body is, its
-        label saying so. */
+    /** Its run ranks barren ground above every deposit model: drawn as every other body is,
+        solid where it glows and see-through where it does not, its label saying so. */
     barren_first?: boolean;
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
     model: string;
+    /** The fill its quantity takes (color_ramps.BODY_FILL_COLOURS): ``chargeability``,
+        ``magnetic`` or ``resistivity``. A page written before the bodies were filled by their
+        quantity (7 December 2026) has none, and fills its bodies in their leading deposit
+        models' colours. */
+    fill?: 'chargeability' | 'magnetic' | 'resistivity';
+    /** Its leading deposit model's colour (color_ramps.DEPOSIT_MODEL_COLOURS), on its label's
+        dot, its details, the legend and the layer tree, and its fill while the reader colours
+        the bodies by deposit model. */
+    model_colour?: string;
     level: number;
     unit: string;
     level_basis: string;
@@ -1121,7 +1130,7 @@ type PickView = {
 
 /** A row of a feature's details: its label, its value and, for some, a word shown before the
     value as a tag (a deposit body's band of evidence). */
-type DetailRow = [label: string, value: unknown, extra?: {tag: string}];
+type DetailRow = [label: string, value: unknown, extra?: {tag?: string; swatch?: string}];
 type DetailSection = {
     title: string;
     open?: boolean;
@@ -1283,6 +1292,9 @@ type SceneEngineApi = {
         opacity, isolation's ghosts), or the ground laid over what lies beneath it at ``alpha``; 1
         draws it solid. */
     opacity(key: string, alpha: number): void;
+    /** A body filled in ``colour`` (a deposit body in its quantity's colour, or in its leading
+        deposit model's while the reader colours the bodies by deposit model). */
+    colour(key: string, colour: Colour): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
@@ -1345,10 +1357,11 @@ type ThreeEngineOptions = {
     glow: (body: number) => number;
     /** The page's own GLSL for what both engines draw alike: a shell's part beyond its depth of
         investigation dotted (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines
-        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA). */
+        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and
+        ``haloFade``, haloFadeGlsl with screen-space derivatives). */
     stipple: {glsl: string; px: number};
     dotted: {glsl: string; px: number; spacing: number};
-    halo: {px: number; alpha: number};
+    halo: {px: number; alpha: number; glsl: string};
     /** The steps of the depth buffer a body, and a shell's part beyond its depth of
         investigation, is drawn behind the others by its rank (scene_page behind), so coincident
         faces of nested shells show in the page's order. */

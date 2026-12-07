@@ -58,6 +58,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
     return {ring:around(c,r+5),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r)};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
+  // Colour bodies by deposit model, under Display, on and off again.
+  const tick=document.getElementById('by-model');tick.checked=true;tick.dispatchEvent(new Event('change'));
+  result.byModel=read().map(s=>s.centre);tick.checked=false;tick.dispatchEvent(new Event('change'));result.back=read().map(s=>s.centre);
   // How many pixels are drawn in the mark's line and in its rim.
   const count=(data,rgb)=>{let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-rgb[0])<=3&&Math.abs(data[i+1]-rgb[1])<=3&&Math.abs(data[i+2]-rgb[2])<=3)n++;return n;};
   const outlined=()=>{const data=pixels();result.rims.push(count(data,__RIM__));return count(data,[__R__,__G__,__B__]);};
@@ -129,6 +132,13 @@ def test_three_draws_the_deposit_bodies_and_their_glow_as_the_pages_own_webgl_do
     halo = {engine: np.array(result["ring"]).sum(axis=1) for engine, result in drawn.items()}
     assert np.allclose(halo["three"], halo["webgl"], rtol=0.35, atol=12), halo
     assert len(halo["three"]) == len(BODIES)
+    # Colour bodies by deposit model fills the bodies in their models' colours in both engines
+    # alike, and off again their quantities' colours come back.
+    by_model = {engine: np.array(result["byModel"]) for engine, result in drawn.items()}
+    assert np.abs(by_model["three"] - by_model["webgl"]).max() < 20, by_model
+    for engine, result in drawn.items():
+        assert np.abs(by_model[engine] - centre[engine])[:3].max() > 30, (engine, by_model)
+        assert np.abs(np.array(result["back"]) - centre[engine]).max() <= 2, engine
 
 
 def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_details_are_open(

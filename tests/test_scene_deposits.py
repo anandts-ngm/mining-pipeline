@@ -1,11 +1,12 @@
 """A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranked,
-drawn from the view's own models, every one shown when the page opens, in its leading deposit
-model's colour and glowing as strongly as its evidence, and a deposit-maps run's rasters as
-hidden ground images."""
+drawn from the view's own models, every one shown when the page opens, in the colour of the
+quantity it was found in, its leading deposit model's colour on its label, and glowing as strongly
+as its evidence, and a deposit-maps run's rasters as hidden ground images."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -85,15 +86,15 @@ def deposit_of(body: dict) -> dict:
     return body["deposit"]
 
 
-def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp_path):
-    """Each body the run ranked is drawn from the view's own model, solid, with its rank in its
-    area, the run's ranking of the deposit models and its source, and every one opens shown: the
-    chargeable body in its leading model's (the porphyry's) colour with positive evidence (a
-    Bayes factor of 4.2), the magnetic body, which the run ranks barren ground first for, in its
-    leading deposit model's (the skarn's) colour and solid too (the owner's decision of 3 December
-    2026); the view records the opening and glow rules, the ranks, each body's bands, the bodies
-    barren ground leads and what it drew, and opens every shell of both bodies' inversions
-    hidden."""
+def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path):
+    """Each body the run ranked is drawn from the view's own model, with its rank in its area, the
+    run's ranking of the deposit models and its source, and every one opens shown, in the colour
+    of the quantity it was found in (the owner's choice of 7 December 2026): the chargeable body
+    yellow with positive evidence (a Bayes factor of 4.2), its leading model the porphyry, the
+    magnetic body, which the run ranks barren ground first for, red,
+    its leading model the skarn, each model's colour recorded for the body's label; the view
+    records the opening and glow rules, the ranks, each body's bands and fill, the bodies barren
+    ground leads and what it drew, and opens every shell of both bodies' inversions hidden."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
@@ -127,12 +128,19 @@ def test_the_view_draws_every_ranked_body_shown_in_its_leading_models_colour(tmp
     scene = read_scene_payload(out / facts["html"])
     bodies = {body["deposit"]["target"]: body for body in scene["bodies"] if "deposit" in body}
     chargeable, magnetic = bodies["ip IP3D-01"], bodies["mag G01-SCALAR-01"]
-    porphyry = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
-    assert chargeable["colour"] == pytest.approx(porphyry)
-    # Barren ground first, the body keeps its leading deposit model's colour, drawn solid.
-    assert magnetic["colour"] == pytest.approx(
-        color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["cu_au_skarn"])
+    # Each is filled in its quantity's colour, whatever deposit model leads it, barren ground
+    # first or not; its leading deposit model's colour is recorded for its label's dot.
+    fills = color_ramps.BODY_FILL_COLOURS
+    assert chargeable["colour"] == pytest.approx(color_ramps.hex_to_rgb(fills["chargeability"]))
+    assert magnetic["colour"] == pytest.approx(color_ramps.hex_to_rgb(fills["magnetic"]))
+    assert (deposit_of(chargeable)["fill"], deposit_of(magnetic)["fill"]) == (
+        "chargeability",
+        "magnetic",
     )
+    models = color_ramps.DEPOSIT_MODEL_COLOURS
+    assert deposit_of(chargeable)["model_colour"] == models["porphyry_cu_mo"]
+    assert deposit_of(magnetic)["model_colour"] == models["cu_au_skarn"]
+    assert record["fill"] == {"ip IP3D-01": "chargeability", "mag G01-SCALAR-01": "magnetic"}
     assert (
         magnetic["deposit"]["barren_first"] is True and not deposit_of(chargeable)["barren_first"]
     )
@@ -517,14 +525,14 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
 def test_every_deposit_model_has_a_colour_of_its_own():
     """Every deposit model of the catalogue but barren ground has a colour, one family found by
     search, at least 18 CIEDE2000 from one another (``test_color_ramps`` holds the rest of what
-    the search kept); barren ground's grey, which the maps draw, lies far from them all. A body
-    keeps its leading model's colour whatever its run ranks first, and no body is grey: a body
+    the search kept); barren ground's grey, which the maps draw, lies far from them all. A body's
+    leading model's colour is recorded whatever its run ranks first, and no body is grey: a body
     without a deposit model is not drawn, and a model without a colour is refused."""
 
     from itertools import combinations
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_deposits import body_colour
+    from mining_pipeline.products.scene_deposits import model_colour
 
     catalogue = json.loads(
         (Path(__file__).parents[1] / "config/methodology/deposit_models.json").read_text(
@@ -539,10 +547,39 @@ def test_every_deposit_model_has_a_colour_of_its_own():
     assert min(_distance(a, b) for a, b in combinations(colours, 2)) > 18
     grey = color_ramps.hex_to_rgb(color_ramps.DEPOSIT_BARREN_COLOUR)
     assert min(_distance(grey, colour) for colour in colours) > 24.5
-    assert body_colour("porphyry_cu_mo") == color_ramps.hex_to_rgb("#f58d58")
+    assert model_colour("porphyry_cu_mo") == "#f58d58"
     for model in ("unknown_model", None):
         with pytest.raises(ValueError, match="no colour"):
-            body_colour(model)  # ty: ignore[invalid-argument-type]
+            model_colour(model)  # ty: ignore[invalid-argument-type]
+
+
+def test_a_body_is_filled_by_its_quantity_one_colour_each():
+    """A body's fill says the quantity of the model it was found in, one colour for each and not
+    by value: chargeability yellow, susceptibility and magnetisation amplitude one red,
+    resistivity and conductivity one green, however a quantity is written. A quantity with no
+    fill is refused, so a body of a new kind of model is given one before anything draws it."""
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_deposits import body_fill
+
+    fills = color_ramps.BODY_FILL_COLOURS
+    assert set(fills) == {"chargeability", "magnetic", "resistivity"}
+    for quantity, fill in (
+        ("chargeability", "chargeability"),
+        ("susceptibility", "magnetic"),
+        ("magnetisation amplitude", "magnetic"),
+        ("mvi_amplitude", "magnetic"),
+        ("Magnetisation  Amplitude", "magnetic"),
+        ("resistivity", "resistivity"),
+        ("conductivity", "resistivity"),
+    ):
+        assert color_ramps.body_fill(quantity) == fill
+        assert body_fill(quantity) == color_ramps.hex_to_rgb(fills[fill])
+    # Every shell quantity on a fixed scale has a fill, so a body of any of them can be drawn.
+    assert set(color_ramps.SHELL_SCALE_OF) <= set(color_ramps.BODY_FILL_OF)
+    for quantity in ("deposit_body", "coincidence", ""):
+        with pytest.raises(ValueError, match="no body fill"):
+            body_fill(quantity)
 
 
 def test_greisen_is_a_light_clear_colour_away_from_everything_a_body_is_drawn_beside():
@@ -644,12 +681,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; every body is shown when the page opens, solid, and
-    the shells of their inversions hidden, a tick away and solid when switched on (the owner's
-    decision of 3 December 2026). The one whose run ranks a deposit model first is labelled by its
+    rank with their leading model and weight; every body is shown when the page opens, solid if it
+    glows and see-through if it does not (the owner's choice of 7 December 2026), and the shells
+    of their inversions hidden, a tick away and solid when switched on (the owner's decision of 3
+    December 2026). The one whose run ranks a deposit model first is labelled by its
     rank, its leading model's short name, weight and band of evidence (the full name its label's
-    hover); the barren-first one, solid too, in the same style with barren ground's weight and
-    "first" after them, whether it glows or not (the owner's decision of 4 December 2026), though
+    hover); the barren-first one, which does not glow, in the same style with "barren ground first" and
+    barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), though
     where the names crowd it gives way unless it glows. Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
@@ -672,23 +710,25 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert "· barren ground first, weight 0." in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
-    assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
+    assert result["visible"] == [True, True] and result["opacity"] == [1, 0.45]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
     # Both bodies are named alike at opening: the one a deposit model leads by its band of
     # evidence, the barren-first one, which does not glow, as weak evidence, its leading deposit
-    # model first and barren ground's weight and "first" after them.
+    # model first and "barren ground first" with barren ground's weight after them.
     labels = sorted(result["labels"])
     assert labels[0] == [
         "#1 Porphyry Cu-Mo · 68% · positive evidence", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip
     barren, _, kind = labels[1]
     assert barren.startswith("#2 Cu skarn · ") and kind == "deposit", labels
-    assert barren.endswith("% first") and " · weak evidence · barren " in barren, labels
+    assert re.search(r" · weak evidence · barren ground first \(\d+%\)$", barren), labels
     # Given a glow, the barren-first body is named in the same style, its band in its label.
     glowing = sorted(result["barrenGlowing"])
     assert [kind for _, kind in glowing] == ["deposit", "deposit"]
-    assert " · positive evidence · barren " in glowing[1][0], glowing
+    assert re.search(r" · positive evidence · barren ground first \(\d+%\)$", glowing[1][0]), (
+        glowing
+    )
     # Where the names crowd, the barren-first body's gives way while it does not glow, and is
     # written over the others given a glow (a label not written always gives way where it finds
     # no clear place: tests/test_scene_labels.py).
@@ -696,23 +736,30 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["crowdGlowing"] == [["#1", True], ["#2", True]]
     styles = {rank: (size, opacity) for rank, size, opacity in result["labelStyles"]}
     assert styles["#1"] == styles["#2"] and styles["#1"][1] == 1, result["labelStyles"]
-    # No switch draws faint bodies solid, for none is faint, and no swatch is dimmed.
+    # No switch draws faint bodies solid, for none is faint, and no swatch is dimmed; each row's
+    # swatch is its leading deposit model's dot.
     assert result["barrenSwitch"] == 0
-    assert all(cls == "sw" and float(opacity) == 1 for cls, opacity in result["swatches"])
+    assert all(cls == "sw dot" and float(opacity) == 1 for cls, opacity in result["swatches"])
     for words in (
         "Deposit-hypothesis bodies (2)",
-        "Deposit type (colour)",
+        "Measured quantity (fill)",
+        "Chargeability (1)",
+        "Magnetic susceptibility or magnetisation (1)",
+        "Deposit type (dot on the label)",
         "Porphyry Cu-Mo(-Au) stockwork (1)",
         "Cu(-Au-Mo) skarn (1)",
         "Evidence (white glow)",
         "positive, a Bayes factor of 3 to 20: faint glow (1)",
-        "Barren ground ranked first, drawn solid as the rest: 1,",
+        "below 3: no glow, see-through (1)",
+        "Barren ground ranked first, drawn as the rest: 1,",
         "the shells of their inversions open hidden",
     ):
         assert words in result["legend"], (words, result["legend"])
     assert "Barren more likely" not in result["legend"]
     assert (
-        "Solid, in its leading deposit model's colour, as every body is" in result["barrenDetails"]
+        "See-through, as every body that does not glow is, so what lies inside it shows. Filled "
+        "in the colour of what was measured, Magnetic susceptibility or magnetisation;"
+        in result["barrenDetails"]
     )
     for words in (
         "Deposit-hypothesis body",
@@ -721,7 +768,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "5.4",
         "0.68",
         "positive, a Bayes factor of 3 to 20: faint glow",
-        "Solid, in its leading deposit model's colour",
+        "Solid, as every body that glows is. Filled in the colour of what was measured, "
+        "Chargeability; the dot on its label",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",
@@ -774,11 +822,11 @@ def test_a_hole_through_a_body_is_drawn_in_its_colour_where_the_check_finds_it(t
     (stretch,) = crossings["DH-3694-1"]
     (top,) = crossings["DH-3694-3"]
     assert top["target"] == "ip IP3D-01" and top["to_m"] == pytest.approx(90.0)
-    porphyry = color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"]
+    filled = color_ramps.BODY_FILL_COLOURS["chargeability"]
     assert stretch["target"] == "ip IP3D-01" and stretch["body"] == "IP3D-01"
     assert (stretch["rank"], stretch["ranked"], stretch["area"]) == (1, 2, "Block")
     assert stretch["leading_model"] == "Porphyry Cu-Mo(-Au) stockwork"
-    assert stretch["colour"] == porphyry.lower() and stretch["read_by"] == "cells"
+    assert stretch["colour"] == filled.lower() and stretch["read_by"] == "cells"
     assert facts["layers"]["deposit_crossings"] == 2
     scene = read_scene_payload(out / facts["html"])
     hole = next(item for item in scene["drillholes"] if item["id"] == "DH-3694-1")
@@ -831,6 +879,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
    const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   result.colour=c.colour;result.shown=read();
+  const tick=document.getElementById('by-model');tick.checked=true;tick.dispatchEvent(new Event('change'));
+  result.modelColour=S.bodies[bi].deposit.model_colour;result.byModel=read();
+  tick.checked=false;tick.dispatchEvent(new Event('change'));result.shownAgain=read();
   updateLegend();result.legend=document.getElementById('legend-body').textContent;
   inspector.inspect('hole:'+hi);result.details=document.getElementById('feature-inspector').textContent;
   visible[bi]=false;updateLegend();result.legendHidden=document.getElementById('legend-body').textContent;
@@ -848,8 +899,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path, engine):
     """In the page the hole's stretch inside the body is drawn in the body's colour, through the
     body's surface, while the body is shown, with a legend line saying so and the stretch in the
-    hole's details; hidden, the body leaves the hole its ordinary trace there. three.js draws it
-    as the page's own WebGL does."""
+    hole's details, and in the body's leading model's colour while Colour bodies by deposit model
+    is on; hidden, the body leaves the hole its ordinary trace there. three.js draws it as the
+    page's own WebGL does."""
 
     from mining_pipeline.products import color_ramps
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -867,6 +919,9 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     assert result["glError"] == 0
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)
+    model = [round(255 * v) for v in color_ramps.hex_to_rgb(result["modelColour"])]
+    assert np.abs(np.array(result["byModel"]) - model).max() <= 3, (result["byModel"], model)
+    assert np.abs(np.array(result["shownAgain"]) - body).max() <= 3, result["shownAgain"]
     # The hole is a historical one, so its ordinary trace is the historical holes' sage.
     assert result["kind"] == "historical"
     assert result["trace"] == [

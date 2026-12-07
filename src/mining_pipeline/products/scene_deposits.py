@@ -10,8 +10,9 @@ body found there has the footprint and depths the run recorded, so the solid is 
 scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell_surface``): its
 model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
 between their centres, neither the model nor the surface smoothed. Every body opens shown, solid
-in its leading deposit model's colour whatever its run ranks first, glowing white as strongly as
-the evidence for that model against barren ground is (``GLOW_RULE``). The bands are
+in the colour of the quantity it was found in (``color_ramps.BODY_FILL_COLOURS``), its leading
+deposit model's colour on its label, glowing white as strongly as the evidence for that model
+against barren ground is (``GLOW_RULE``). The bands are
 ``core.interpretation.deposit_bands``', which the drill calculation reads too, proposing a hole
 through every glowing body its run ranks a deposit model first for. A body is a piece of a shell
 of the inversion it was found in, so the shells of that inversion open hidden (``SHELL_RULE``).
@@ -61,13 +62,14 @@ __all__ = [
     "OPENING_RULE",
     "SHELL_RULE",
     "SOURCES_HIDDEN",
-    "body_colour",
+    "body_fill",
     "deposit_bodies",
     "deposit_map_drapes",
     "deposit_map_outlines",
     "evidence_band",
     "hole_crossings",
     "map_contour_levels",
+    "model_colour",
     "ranked_bodies",
 ]
 
@@ -84,19 +86,27 @@ OPENING_RULE = (
     "ground, highest first, equal factors sharing a rank. Every body is shown when the page "
     "opens, and carries its label in the scene, its band of evidence in it."
 )
-#: How a body is drawn (the owner's requests of 24 and 30 November 2026 and decision of 3 December
-#: 2026): solid, in its leading deposit model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``),
-#: whatever its evidence and whatever its run ranks first, so the colour says the deposit type;
-#: glowing white by the band of that model's Bayes factor alone (``deposit_bands.glow_band``), so
-#: the glow says how strong the evidence is. Nothing in the view turns faint on its own.
+#: How a body is drawn (the owner's requests of 24 and 30 November 2026 and decisions of 3 and 7
+#: December 2026): in the colour of the quantity of the model it was found in
+#: (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was measured, as a shell's does; its
+#: leading deposit model in that model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``) on its
+#: label's dot, its details, the legend and the layer tree, and as its fill while the reader asks
+#: for it; glowing white by the band of that model's Bayes factor alone
+#: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid where it
+#: glows and see-through where it does not, so what lies inside a body too weak to glow shows.
 GLOW_RULE = (
-    "Each deposit-hypothesis body is drawn solid in the colour of its leading deposit model, the "
-    "model its run ranks highest other than barren ground, so the colour says the deposit type. "
-    "It glows white as strongly as that model's Bayes factor against barren ground: no glow below "
-    "3, a faint glow from 3 to 20 (positive evidence on the scale of Kass and Raftery, 1995), a "
-    "bright glow from 20 to 150 (strong) and the brightest above 150 (very strong). A body the "
-    "run ranks barren ground first for (barren ground likelier than every deposit model) is drawn "
-    "solid like the rest and glows by the same rule; its label says barren ground is first."
+    "Each deposit-hypothesis body is drawn in the colour of the quantity it was found in: "
+    "a chargeable body yellow, a magnetic body red (a body of a resistivity model would be "
+    "green), so its colour says what was measured, as a shell's does. Its leading deposit model, "
+    "the model its run ranks highest other than barren ground, is named on its label after a dot "
+    "in that model's colour; Colour bodies by deposit model, under Display, fills the bodies in "
+    "their models' colours instead. It glows white as strongly as that model's Bayes factor "
+    "against barren ground: no glow below 3, a faint glow from 3 to 20 (positive evidence on the "
+    "scale of Kass and Raftery, 1995), a bright glow from 20 to 150 (strong) and the brightest "
+    "above 150 (very strong). A body that glows is drawn solid, and one that does not "
+    "see-through, so what lies inside it shows. A body the run ranks barren ground first for "
+    "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
+    "same rule; its label says barren ground is first."
 )
 #: How a shown body and the shells it came from are drawn (the owner's decision of 3 December
 #: 2026). A body is the body inventory's base body of its model, at the model's 90th percentile or
@@ -125,25 +135,31 @@ DEPOSIT_NOTE = (
     "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
     "Each is labelled with its rank in its area, its leading deposit model, that model's relative "
     "weight as a percentage and the band of its evidence (very strong, strong, positive or weak, "
-    "the bands of the glow below), and a body whose run ranks barren ground first ends in barren "
-    "ground's weight and first. In each area the bodies are ranked "
+    "the bands of the glow below), and a body whose run ranks barren ground first ends in the "
+    "words barren ground first and barren ground's weight. In each area the bodies are ranked "
     "by their leading deposit model's Bayes factor against barren ground, highest first, equal "
     "factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
-    "Every body is shown when the page opens, solid. Its colour says its deposit type: each is "
-    "drawn in its leading deposit model's colour. Its white glow says how strong the evidence is, "
+    "Every body is shown when the page opens, solid if it glows and see-through if it does not, "
+    "so what lies inside it shows. Its colour says what was measured: each is "
+    "filled in the colour of the quantity of the model it was found in, chargeability yellow and "
+    "magnetic susceptibility or magnetisation red (resistivity or conductivity green), one colour "
+    "for each quantity and not by value. Its deposit type is the dot on its label, in its leading "
+    "deposit model's colour, which the legend and the layer tree give too; Colour bodies by "
+    "deposit model, under Display, fills the bodies in their models' colours instead. Its white "
+    "glow says how strong the evidence is, "
     "by that model's Bayes factor against barren ground: no glow below 3, a faint glow from 3 to "
     "20 (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from 20 to 150 "
     "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
-    "for, barren ground likelier than every deposit model, is drawn solid like the rest and glows "
+    "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
     "by the same rule; its label says barren ground is first. Every body is labelled; where the "
     "labels crowd, the label of a body whose run ranks barren ground first and that does not glow "
     "gives way to the others, and the card the pointer shows over the body names it. The glow is "
     "presentation only: its white "
-    "lies on the body and in a halo a few pixels wide around it on the screen, and is no part of "
-    "the data. A Bayes factor says how many times likelier the body's evidence is under the model "
+    "lies on the body and in a halo about fifteen pixels wide around it on the screen, and is no "
+    "part of the data. A Bayes factor says how many times likelier the body's evidence is under the model "
     "than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative "
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
-    "probability that a deposit exists. The bodies are drawn solid whatever the shell opacity. A "
+    "probability that a deposit exists. The bodies are drawn so whatever the shell opacity. A "
     "body is a piece of a shell of the inversion it was found in, so the two occupy the same "
     "ground: the page opens with the bodies shown and their inversions' shells hidden, and a "
     "shell switched on is drawn solid."
@@ -152,7 +168,8 @@ DEPOSIT_NOTE = (
 CROSSING_NOTE = (
     "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is "
     "drawn thicker, in the body's colour with a dark rim, through the body's surface, while the "
-    "body is shown. A stretch is found as the deposit check finds it: a sample every "
+    "body is shown solid; through a body drawn see-through, one that does not glow, the hole "
+    "itself shows. A stretch is found as the deposit check finds it: a sample every "
     f"{TRACE_STEP_M:g} m down the hole's drawn path is inside the body where it lies in one of the "
     "body's own cells (inside its footprint between its top and base where the run recorded no "
     "cells), and a stretch runs from the top of its first sample inside to the base of its last. "
@@ -230,15 +247,26 @@ FAMILIES_NOTE = (
 )
 
 
-def body_colour(model: str) -> tuple[float, float, float]:
-    """A body's colour: its leading deposit model's, whatever its run ranks first
+def body_fill(quantity: str) -> tuple[float, float, float]:
+    """A body's fill: the colour of the quantity of the model it was found in, whatever deposit
+    model its run ranks first (``color_ramps.body_fill_colour``, which refuses a quantity with no
+    fill), so its hue says what was measured, as a shell's does."""
+
+    from mining_pipeline.products import color_ramps
+
+    return color_ramps.hex_to_rgb(color_ramps.body_fill_colour(quantity))
+
+
+def model_colour(model: str) -> str:
+    """A body's leading deposit model's colour, on its label's dot, its details, the legend and
+    the layer tree, and its fill while the reader colours the bodies by deposit model
     (``color_ramps.deposit_colour``, which refuses a model with no colour). No body is drawn
     grey (the owner's decision of 3 December 2026), so a body its run ranks no deposit model for
     is not drawn at all (``NO_MODEL``)."""
 
     from mining_pipeline.products import color_ramps
 
-    return color_ramps.hex_to_rgb(color_ramps.deposit_colour(model))
+    return color_ramps.deposit_colour(model)
 
 
 def _models(kind: str, run: Path):
@@ -305,6 +333,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
+    from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
     from mining_pipeline.products.sheet_package import safe_name
 
@@ -323,6 +352,8 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         **rank,
         "method": body.method,
         "model": model.label,
+        "fill": color_ramps.body_fill(model.model.quantity),
+        "model_colour": model_colour(leading["model"]),
         "level": float(lattice.level),
         "unit": model.model.unit,
         "level_basis": lattice.level_basis,
@@ -362,7 +393,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "level_kind": "absolute",
         "level_tag": DEPOSIT_METHOD,
         "visible_default": True,
-        "display_colour": body_colour(leading["model"]),
+        "display_colour": body_fill(model.model.quantity),
         "leading": True,
         "scope": f"Deposit hypotheses: {hypotheses.run_id}",
         **({"scope_area": area} if area in areas else {}),
@@ -422,8 +453,8 @@ def deposit_bodies(
     behind About. ``areas`` are the view's: a body is listed under the area the run assigned it
     to where the view has it, else licence-wide. Each of the view's ``shells`` in the inversion of
     a body shown opens hidden (``SHELL_RULE``). Every body opens shown (``OPENING_RULE``), solid
-    in its leading deposit model's colour and glowing by the band of that model's factor
-    (``GLOW_RULE``)."""
+    in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
+    by the band of that model's factor (``GLOW_RULE``)."""
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -495,6 +526,7 @@ def deposit_bodies(
             record["deposit"]["target"]: record["deposit"]["evidence"] for record in records
         },
         "glow": {record["deposit"]["target"]: record["deposit"]["glow"] for record in records},
+        "fill": {record["deposit"]["target"]: record["deposit"]["fill"] for record in records},
         "barren_first": [
             record["deposit"]["target"] for record in records if record["deposit"]["barren_first"]
         ],

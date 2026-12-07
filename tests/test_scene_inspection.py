@@ -362,9 +362,9 @@ const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ra
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · 44% · weak evidence');
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · 44% · positive evidence');
 assert.equal(SceneInspection.depositLabel({...body,evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · 31% · very strong evidence');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · weak evidence · barren 68% first');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · 31% · strong evidence · barren 68% first');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren 68% first');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · weak evidence · barren ground first (68%)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · 31% · strong evidence · barren ground first (68%)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren ground first (68%)');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
 """
     run_node(
