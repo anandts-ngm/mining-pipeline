@@ -252,6 +252,20 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // ------------------------------------------------------------------ the ground
         const G = o.ground, drapes = o.valueDrape;
         let groundShown = true, groundAlpha = 1, groundImage = -1, shadeDrapes = false, loading = 0;
+        // Every surface is read with meshoptimizer's decoder, whose WebAssembly compiles as the
+        // page opens (o.decoderReady); the frame drawn meanwhile is drawn again once it is ready.
+        let decoding = false;
+        o.decoderReady.then(() => { decoding = true; o.changed(); }, () => undefined);
+        // A layer's geometry once it can be read. One written into the page waits for the decoder
+        // alone (null until it is ready), and every such layer is installed in the one frame drawn
+        // then: a promise of its own would draw the whole view again as each of a view's hundreds
+        // of surfaces arrived, which once made Nudengiin Khar's view a second slower to open. One
+        // in a file beside the page is read once the file has loaded and been verified and the
+        // decoder is ready.
+        function readable<T extends {geometry?: SceneAssetReference}>(record: T): T | Promise<T> | null {
+            if (!record.geometry) return decoding ? record : null;
+            return Promise.all([SceneAssets.load<SceneLayerGeometry>(record.geometry), o.decoderReady]).then(([g]) => ({...record, ...g}));
+        }
         type Ground = {opaque: Mesh3; over: Mesh3; overSee: Mesh3; depth: Mesh3; see: Mesh3; shape: string};
         let ground: Ground | null = null;
         // A ground image on the graphics card: its picture, and where the ground draws it from its
@@ -604,14 +618,12 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             S.bodies.forEach((bd, i) => {
                 const on = bodyShown.has(i);
                 if (on && !bodies.has(i)) {
-                    // A body written into the page is installed in this frame; one in a file beside
-                    // the page once the file has loaded and been verified.
-                    if (!bd.geometry) installBody(i, bd as SceneBody & SceneMeshRecord);
-                    else {
+                    const source = readable(bd);
+                    if (source instanceof Promise) {
                         bodies.set(i, "loading"); loading++;
-                        SceneAssets.load<SceneLayerGeometry>(bd.geometry).then(g => installBody(i, {...bd, ...g} as SceneBody & SceneMeshRecord))
+                        source.then(r => installBody(i, r as SceneBody & SceneMeshRecord))
                             .catch(() => bodies.set(i, "error")).finally(() => { loading--; o.changed(); });
-                    }
+                    } else if (source) installBody(i, source as SceneBody & SceneMeshRecord);
                 }
                 const built = bodies.get(i);
                 if (typeof built !== "object") return;
@@ -838,12 +850,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             (S.textured || []).forEach((record, i) => {
                 const on = texturedShown.has(i);
                 if (on && !texturedLayers.has(i)) {
-                    if (!record.geometry) installTextured(i, record as SceneTextured & SceneMeshRecord);
-                    else {
+                    const source = readable(record);
+                    if (source instanceof Promise) {
                         texturedLayers.set(i, "loading"); loading++;
-                        SceneAssets.load<SceneLayerGeometry>(record.geometry).then(g => installTextured(i, {...record, ...g} as SceneTextured & SceneMeshRecord))
+                        source.then(r => installTextured(i, r as SceneTextured & SceneMeshRecord))
                             .catch(() => texturedLayers.set(i, "error")).finally(() => { loading--; o.changed(); });
-                    }
+                    } else if (source) installTextured(i, source as SceneTextured & SceneMeshRecord);
                 }
                 const built = texturedLayers.get(i);
                 if (typeof built !== "object") return;
@@ -999,7 +1011,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             geologySeeing = false;
             (S.geology || []).forEach((_, i) => {
                 const on = geologyShown.has(i);
-                if (on && !geology.has(i)) installGeology(i);
+                // A geological surface is always written into the page; it waits for the decoder
+                // alone, drawn in the frame after it is ready.
+                if (on && !geology.has(i) && decoding) installGeology(i);
                 const made = geology.get(i);
                 if (!made) return;
                 const alpha = geologyAlpha.get(i) ?? 1, solid = alpha >= 1;
@@ -1105,7 +1119,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         function state(key: string): GeometryState {
             const [kind, first] = key.split(":");
             const built = kind === "body" ? bodies.get(+first) : kind === "textured" ? texturedLayers.get(+first) : kind === "ground" ? pictures.get(+first) : undefined;
-            return built === undefined ? "idle" : built === "loading" || built === "error" ? built : "ready";
+            // A layer written into the page and shown waits for the surface decoder (readable).
+            const waiting = !decoding && (kind === "body" ? bodyShown : kind === "textured" ? texturedShown : null)?.has(+first);
+            return built === undefined ? (waiting ? "loading" : "idle") : built === "loading" || built === "error" ? built : "ready";
         }
         // A body or a geological surface below full opacity is drawn see-through (an isolation's
         // ghost among them); the ground below full opacity is laid see-through over what lies
@@ -1496,8 +1512,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
 
         return {
             show, opacity, colour, reshape, pick, setCamera, redraw, outline, prepareBounds, state, clip, measure,
-            /** Loads still in flight: images, geometry and rings in files beside the page. */
-            pending: () => loading,
+            /** Loads still in flight: images, geometry and rings in files beside the page, and the
+                surface decoder while it compiles (the layers written into the page wait for it). */
+            pending: () => loading + (decoding ? 0 : 1),
             /** Whether see-through surfaces are blended (``blended``); else they are drawn opaque. */
             transparency: blended,
             /** What the last frame drew, over all its renderings, and what is on the graphics card,

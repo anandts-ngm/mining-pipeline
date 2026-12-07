@@ -16,6 +16,7 @@ from mining_pipeline.core.terrain import scene_grid
 from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
 from tests.helpers.rasters import write_raster
+from tests.helpers.scenes import assert_same_surface
 
 EPSG = 32649
 CELL = 20.0
@@ -351,12 +352,13 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
 
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
 
-    rendered, _ = decode_display_surface(scene_json["bodies"][0])
-    original, _ = bodies.read_surface(records[0]["path"])
-    # The page holds each vertex to within half its 16-bit step (at most 5 cm) on every axis.
+    rendered, rendered_faces = decode_display_surface(scene_json["bodies"][0])
+    original, original_faces = bodies.read_surface(records[0]["path"])
+    # The page holds the shell 26 m lower, each vertex within half its 16-bit step (at most 5 cm)
+    # on every axis.
     half = np.asarray(scene_json["bodies"][0]["quantization_step_m"]) / 2 + 1e-6
-    np.testing.assert_allclose(rendered[:, :2], original[:, :2], rtol=0, atol=half[:2].max())
-    np.testing.assert_allclose(rendered[:, 2], original[:, 2] - 26, rtol=0, atol=half[2])
+    lowered = original - np.array([0.0, 0.0, 26.0])
+    assert_same_surface(rendered, rendered_faces, lowered, original_faces, half)
     unchanged, _ = bodies.read_surface(records[0]["path"])
     np.testing.assert_array_equal(unchanged, original)
     for native, rendered_part in zip(

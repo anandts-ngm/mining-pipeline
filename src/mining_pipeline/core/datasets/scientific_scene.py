@@ -13,10 +13,12 @@ from pathlib import Path
 import numpy as np
 from pyproj import CRS
 
+from mining_pipeline.core.datasets.scene_transport import _SURFACE_FIELDS
 from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
 from mining_pipeline.core.model_support import DIAGNOSTIC_ONLY, ModelSupport
 from mining_pipeline.core.spatial.model_surfaces import (
     DELTA_VARINT_FACES,
+    MESHOPT_GEOMETRY,
     QUANTIZED_VERTICES,
     decode_surface,
     pack_indices,
@@ -112,6 +114,110 @@ def encode_display_surface(points, faces):
         "coordinate_rounding_m": float(np.max(np.abs(points - decoded))) if points.size else 0.0,
         "geometry_authority": "display_only",
     }
+
+
+def compressed_surface(record: Mapping, *, runs=None, keep_order: bool = False) -> dict:
+    """``record``, a display surface in any encoding a scene has held, with its vertices and
+    triangles in meshoptimizer's codecs (``MESHOPT_GEOMETRY``), which the page reads with
+    meshoptimizer's own decoder. Each vertex keeps its stored numbers and the record its
+    placement, so the positions are exactly those it held.
+
+    The triangles are put in meshoptimizer's order for the vertex cache within each run of
+    ``runs`` (triangle counts, in order; the whole surface where none), and the vertices in the
+    order the triangles first use them, leaving out any no triangle uses: on Nudengiin Khar's
+    shells that order halves the triangles' bytes. Each run keeps its triangles together, and the
+    vertices they use together, as a shell's solid pieces need. ``keep_order``, or runs that do
+    not count the surface's triangles, keep every vertex and triangle where it is: a layer of
+    sample markers reads its vertices in fours. Texture coordinates (``uv``, float32) follow
+    their vertices. A record already in the codecs is returned as it is."""
+
+    from mining_pipeline.core.spatial import meshopt
+
+    if record.get("geometry_codec") == MESHOPT_GEOMETRY:
+        return dict(record)
+    stored, faces = decode_surface(record)
+    faces = faces.astype("<u4")
+    counts = [len(faces)] if runs is None else [int(count) for count in runs]
+    # Runs that do not count the surface's triangles are no pieces of it (the page then reads
+    # none either), and nothing is moved.
+    if keep_order or sum(counts) != len(faces) or min(counts, default=0) < 0:
+        used = np.arange(len(stored))
+        triangles = faces.ravel()
+    else:
+        ordered, start = [], 0
+        for count in counts:
+            part = faces[start : start + count]
+            start += count
+            if len(part):
+                low = int(part.min())
+                local = (part - low).ravel()
+                ordered.append(meshopt.vertex_cache_order(local, int(local.max()) + 1) + low)
+        flat = np.concatenate(ordered) if ordered else np.zeros(0, dtype="<u4")
+        first_seen, first = np.unique(flat, return_index=True)
+        used = first_seen[np.argsort(first, kind="stable")]
+        renumber = np.zeros(len(stored), dtype="<u4")
+        renumber[used] = np.arange(len(used), dtype="<u4")
+        triangles = renumber[flat]
+    if record.get("encoding") == QUANTIZED_VERTICES:
+        rows = np.zeros((len(used), 4), dtype="<u2")
+        rows[:, :3] = stored[used]
+    else:
+        rows = stored[used].astype("<f4")
+    width = rows.itemsize * rows.shape[1]
+    packed_points = meshopt.encode_vertices(rows.view(np.uint8).reshape(len(used), width))
+    packed_faces = meshopt.encode_triangles(triangles, len(used))
+    result = {key: value for key, value in record.items() if key != "face_encoding"}
+    result |= {
+        "vertices": base64.b64encode(packed_points).decode("ascii"),
+        "faces": base64.b64encode(packed_faces).decode("ascii"),
+        "geometry_codec": MESHOPT_GEOMETRY,
+        "vertex_count": len(used),
+        "triangle_count": len(faces),
+        "geometry_sha256": hashlib.sha256(packed_points + packed_faces).hexdigest(),
+    }
+    if "uv" in record:
+        uv = np.frombuffer(base64.b64decode(record["uv"], validate=True), dtype="<f4")
+        result["uv"] = base64.b64encode(uv.reshape(-1, 2)[used].tobytes()).decode("ascii")
+    return result
+
+
+def _surface(record) -> bool:
+    return (
+        isinstance(record, dict)
+        and isinstance(record.get("vertices"), str)
+        and isinstance(record.get("faces"), str)
+    )
+
+
+def compressed_geometry(scene: dict) -> dict:
+    """``scene`` with every display surface its records hold in meshoptimizer's codecs
+    (:func:`compressed_surface`), as every scene document and page holds them: each
+    shell's own surface, its solid, its part beyond the depth of investigation and its faint
+    whole, each textured mesh and each geological unit. A shell's solid keeps its pieces' runs
+    (``solid_pieces``), and a layer of sample markers its order. A surface whose geometry waits
+    in a file beside the page stays as it is. ``scene`` itself is not changed."""
+
+    result = dict(scene)
+    if scene.get("bodies"):
+        bodies = []
+        for source in scene["bodies"]:
+            body = compressed_surface(source) if _surface(source) else dict(source)
+            for field in _SURFACE_FIELDS:
+                if _surface(body.get(field)):
+                    pieces = body.get("solid_pieces") if field == "doi_solid" else None
+                    runs = pieces.get("faces") if isinstance(pieces, dict) else None
+                    body[field] = compressed_surface(body[field], runs=runs)
+            bodies.append(body)
+        result["bodies"] = bodies
+    for collection in ("textured", "geology"):
+        if scene.get(collection):
+            result[collection] = [
+                compressed_surface(record, keep_order=float(record.get("marker_radius_m") or 0) > 0)
+                if _surface(record)
+                else record
+                for record in scene[collection]
+            ]
+    return result
 
 
 def decode_display_surface(record):

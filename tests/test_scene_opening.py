@@ -313,15 +313,61 @@ def test_a_shells_small_pieces_open_hidden_one_switch_away_from_shown(tmp_path):
     assert result["notes"] is True and result["hidden"] is True
 
 
-#: Put at the top of the page's head: the browser gives no WebGL 2, and the reader last chose
-#: ``__LANGUAGE__``; once the page has loaded, what it says and any error it raised.
-NO_WEBGL2 = r"""<script>
-HTMLCanvasElement.prototype.getContext=(get=>function(kind,...rest){return kind==='webgl2'?null:get.call(this,kind,...rest);})(HTMLCanvasElement.prototype.getContext);
+#: Put before the page's first frame: counts the frames the page draws, and records what three.js
+#: holds as the surface decoder becomes ready, and once every shown layer is in.
+DECODER_WAIT = r"""
+const __seen={draws:0};{const first=draw;draw=function(){__seen.draws++;return first();};}
+decoderReady.then(()=>{__seen.ready={draws:__seen.draws,pending:three.pending(),states:meshes.map((_,i)=>three.state(`body:${i}`))};
+ const settle=()=>{if(three.pending()!==0){setTimeout(settle,20);return;}
+  setTimeout(()=>{const out=document.createElement('pre');out.id='decoder-wait';
+   out.textContent=JSON.stringify({...__seen,drawn:__seen.draws-__seen.ready.draws,states:meshes.map((_,i)=>three.state(`body:${i}`)),ready:__seen.ready});
+   document.body.append(out);},200);};
+ settle();});
+"""
+
+
+def test_the_surfaces_written_into_the_page_are_drawn_in_one_frame_once_the_decoder_is_ready(
+    tmp_path,
+):
+    """Forty bodies written into the page wait for meshoptimizer's decoder, shown as loading and
+    counted among the loads in flight, and are all drawn in the one frame drawn once it is ready,
+    not a frame each (which made Nudengiin Khar's view a second slower to open)."""
+
+    browser = require_browser("the surfaces waiting for the decoder")
+    scene = _licence()
+    body = scene["bodies"][0]
+    cubes = [encode_display_surface(*_cube((40.0 * k - 800, 0, -30), 10.0)) for k in range(40)]
+    scene["bodies"] = [{**body, "name": f"Body {k}", **cube} for k, cube in enumerate(cubes)]
+    page = before_first_draw(render_scene_html(scene), DECODER_WAIT)
+    result = browser_result(browser, tmp_path, page, "decoder-wait", budget_ms=5000)
+    ready = result["ready"]
+    assert ready["pending"] == 1 and ready["states"] == ["loading"] * 40, result
+    assert result["states"] == ["ready"] * 40, result
+    assert 1 <= result["drawn"] <= 3, result
+
+
+#: Put at the top of the page's head: the browser lacks what ``__TAKE__`` takes away, and the
+#: reader last chose ``__LANGUAGE__``; once the page has loaded, what it says and any error it
+#: raised.
+WITHOUT = r"""<script>
+__TAKE__
 localStorage.setItem('mining-pipeline.scene.language','__LANGUAGE__');
 const raised=[];addEventListener('error',e=>raised.push(String(e.message)));addEventListener('unhandledrejection',e=>raised.push(String(e.reason)));
 addEventListener('load',()=>setTimeout(()=>{const warning=document.getElementById('warn'),out=document.createElement('pre');
- out.id='no-webgl2';out.textContent=JSON.stringify({shown:!warning.hidden,text:warning.textContent,missing:warning.dataset.missing,raised});document.body.append(out);},300));
+ out.id='without';out.textContent=JSON.stringify({shown:!warning.hidden,text:warning.textContent,missing:warning.dataset.missing,raised});document.body.append(out);},300));
 </script>"""
+NO_WEBGL2 = "HTMLCanvasElement.prototype.getContext=(get=>function(kind,...rest){return kind==='webgl2'?null:get.call(this,kind,...rest);})(HTMLCanvasElement.prototype.getContext);"
+NO_WEBASSEMBLY = "delete globalThis.WebAssembly;"
+
+
+def _said_without(tmp_path, take: str, language: str):
+    browser = require_browser("a browser that cannot draw the view")
+    page = render_scene_html(_licence())
+    assert page.count("<head>") == 1
+    head = WITHOUT.replace("__TAKE__", take).replace("__LANGUAGE__", language)
+    return browser_result(
+        browser, tmp_path, page.replace("<head>", "<head>" + head), "without", language=None
+    )
 
 
 @pytest.mark.parametrize(
@@ -345,11 +391,7 @@ def test_a_browser_without_webgl2_is_told_the_view_needs_it(tmp_path, language, 
     browsers that draw it, and raises no error. The notice is marked, so the site's check before
     publishing (``view_check``) knows it in either language."""
 
-    browser = require_browser("a browser without WebGL 2")
-    page = render_scene_html(_licence())
-    assert page.count("<head>") == 1
-    page = page.replace("<head>", "<head>" + NO_WEBGL2.replace("__LANGUAGE__", language))
-    result = browser_result(browser, tmp_path, page, "no-webgl2", budget_ms=3000, language=None)
+    result = _said_without(tmp_path, NO_WEBGL2, language)
     assert result == {"shown": True, "text": words, "missing": "webgl2", "raised": []}, result
 
 
@@ -379,3 +421,28 @@ def test_a_reader_who_has_never_chosen_reads_the_view_in_mongolian(tmp_path):
     page = page.replace("<head>", "<head>" + chosen, 1)
     english = browser_result(browser, tmp_path / "chosen", page, "fresh", language=None)
     assert english["lang"] == "en" and english["layers"] == "Layers", english
+
+
+@pytest.mark.parametrize(
+    ("language", "words"),
+    [
+        (
+            "en",
+            "This view needs WebAssembly, which this browser has switched off (Lockdown Mode on "
+            "an iPhone, iPad or Mac does). Open it where WebAssembly is on.",
+        ),
+        (
+            "mn",
+            "Энэ харагдацад WebAssembly шаардлагатай боловч энэ хөтөч үүнийг унтраасан байна "
+            "(iPhone, iPad, Mac-ийн Lockdown Mode үүнийг унтраадаг). WebAssembly асаалттай "
+            "хөтчөөр нээнэ үү.",
+        ),
+    ],
+)
+def test_a_browser_without_webassembly_is_told_the_view_needs_it(tmp_path, language, words):
+    """The page reads its surfaces with meshoptimizer's decoder, which is WebAssembly. A browser
+    with WebAssembly switched off draws no view: the page says so in the reader's language and
+    raises no error."""
+
+    result = _said_without(tmp_path, NO_WEBASSEMBLY, language)
+    assert result == {"shown": True, "text": words, "missing": "webassembly", "raised": []}, result

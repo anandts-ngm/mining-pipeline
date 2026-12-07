@@ -30,19 +30,22 @@ type EvidenceRecord = {
     scientific_metadata?: unknown;
 };
 
-/** Vertices and faces as base64 little-endian arrays: the vertices as 16-bit steps of
-    ``quantization_step_m`` from ``quantization_origin_m`` (``encoding`` ``quantized_uint16``)
-    or as float32 (offsets from ``render_origin_m`` where ``encoding`` is ``local_float32``);
-    the faces as uint32, or as varints of each index's change (``face_encoding``
-    ``delta_varint``). */
+/** A surface's ``vertex_count`` vertices and ``triangle_count`` triangles in meshoptimizer's
+    codecs (``geometry_codec`` ``meshopt``, scientific_scene.compressed_surface), as base64: each
+    vertex in the vertex codec as it is stored, 16-bit steps of ``quantization_step_m`` from
+    ``quantization_origin_m`` and two bytes of zeros (``encoding`` ``quantized_uint16``) or
+    float32 (offsets from ``render_origin_m`` where ``encoding`` is ``local_float32``), and the
+    triangles in the triangle codec. */
 type SceneMeshRecord = {
     vertices: string;
     faces: string;
+    geometry_codec: "meshopt";
+    vertex_count: number;
+    triangle_count: number;
     encoding?: string;
     render_origin_m?: Vec3;
     quantization_origin_m?: Vec3;
     quantization_step_m?: Vec3;
-    face_encoding?: string;
 };
 
 type SceneGeologySurface = SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
@@ -1283,9 +1286,12 @@ type ThreeEngineOptions = {
     scene: SceneDocument;
     holes: SceneHole[];
     drillStyle: DrillholeStyle;
-    /** A mesh record's vertices in the scene's coordinates, and its triangles. */
+    /** A mesh record's vertices in the scene's coordinates, and its triangles, read with
+        meshoptimizer's decoder once ``decoderReady`` has settled: a surface written into the page
+        waits for it as one in a file beside the page waits for its file. */
     vertices: (record: SceneMeshRecord) => Float64Array;
     faces: (record: SceneMeshRecord) => Uint32Array;
+    decoderReady: Promise<void>;
     /** The triangles of a shell's surface the page draws: its small pieces left out while the
         page leaves them out (``cell`` its model's display cell). */
     drawnFaces: (vertices: Float64Array, faces: Uint32Array, cell: number | undefined) => Uint32Array;

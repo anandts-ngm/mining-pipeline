@@ -37,6 +37,12 @@ QUANTIZED_VERTICES = "quantized_uint16"
 #: A scene record's triangle indices stored as varints of the change from the index before
 #: (``pack_indices``); a record without ``face_encoding`` stores them as uint32.
 DELTA_VARINT_FACES = "delta_varint"
+#: A scene record's vertices and triangles held in meshoptimizer's codecs
+#: (``scientific_scene.compressed_surface``), as every scene document and page holds them: its
+#: ``vertex_count`` vertices, each its stored numbers (three 16-bit steps and two bytes of zeros
+#: where it is ``QUANTIZED_VERTICES``, else three float32) in the vertex codec, and its
+#: ``triangle_count`` triangles in the triangle codec.
+MESHOPT_GEOMETRY = "meshopt"
 #: A uint32 index changes by less than 2^32 either way, which zigzag makes less than 2^33, or
 #: five bytes of seven bits.
 _VARINT_BYTES = 5
@@ -91,13 +97,23 @@ def unpack_indices(data: bytes) -> np.ndarray:
 
 def decode_surface(record):
     """A scene record's stored positions (float32 coordinates, or 16-bit steps where it is
-    ``QUANTIZED_VERTICES``) and its triangles, checked against its geometry hash."""
+    ``QUANTIZED_VERTICES``) and its triangles, in meshoptimizer's codecs
+    (``MESHOPT_GEOMETRY``), as delta-coded or as plain uint32 triangles, checked against its
+    geometry hash."""
 
     points = base64.b64decode(record["vertices"], validate=True)
     faces = base64.b64decode(record["faces"], validate=True)
     expected = record.get("geometry_sha256")
     if expected and expected != hashlib.sha256(points + faces).hexdigest():
         raise ValueError("surface geometry hash differs from its encoded arrays")
+    if record.get("geometry_codec") == MESHOPT_GEOMETRY:
+        from mining_pipeline.core.spatial import meshopt
+
+        quantized = record.get("encoding") == QUANTIZED_VERTICES
+        rows = meshopt.decode_vertices(points, int(record["vertex_count"]), 8 if quantized else 12)
+        stored = rows.view("<u2")[:, :3] if quantized else rows.view("<f4")
+        indices = meshopt.decode_triangles(faces, 3 * int(record["triangle_count"]))
+        return triangle_arrays(stored, indices.reshape(-1, 3))
     face_encoding = record.get("face_encoding", "uint32")
     if face_encoding == DELTA_VARINT_FACES:
         indices = unpack_indices(faces)

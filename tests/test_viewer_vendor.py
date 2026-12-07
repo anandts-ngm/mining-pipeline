@@ -1,5 +1,7 @@
-"""vendor_three.js is three.js and three-mesh-bvh as `npm run vendor` builds them, and holds no
-more and no fewer names than the viewer's TypeScript is typed against."""
+"""vendor_three.js is three.js, three-mesh-bvh and meshoptimizer's decoder as `npm run vendor`
+builds them, and holds no more and no fewer names than the viewer's TypeScript is typed against;
+the meshopt WebAssembly modules Python runs are those meshoptimizer's packages carry, as
+`npm run vendor` writes them."""
 
 from __future__ import annotations
 
@@ -11,12 +13,15 @@ from pathlib import Path
 
 import pytest
 
+from mining_pipeline.core.spatial import meshopt
 from mining_pipeline.products.scene_browser import VENDORED_SCRIPTS, VIEWER
 from tests.helpers.browser import REPOSITORY_ROOT, require_node
 
 ENTRY = REPOSITORY_ROOT / "tools" / "vendor_three.mjs"
 BUILD = REPOSITORY_ROOT / "tools" / "vendor_three_build.mjs"
 VENDOR = VIEWER / "vendor_three.js"
+MESHOPT_BUILD = REPOSITORY_ROOT / "tools" / "vendor_meshopt.mjs"
+MESHOPT = Path(meshopt.__file__).parent
 
 
 def _pinned(name: str) -> str:
@@ -26,11 +31,11 @@ def _pinned(name: str) -> str:
 
 
 def _require_vendor_packages(purpose: str) -> None:
-    """The pinned esbuild, three and three-mesh-bvh, which `npm ci --ignore-scripts` installs. A
-    missing install skips locally and fails in CI; another version fails anywhere, since it
-    builds another file."""
+    """The pinned esbuild, three, three-mesh-bvh and meshoptimizer, which `npm ci
+    --ignore-scripts` installs. A missing install skips locally and fails in CI; another version
+    fails anywhere, since it builds another file."""
 
-    for name in ("esbuild", "three", "three-mesh-bvh"):
+    for name in ("esbuild", "three", "three-mesh-bvh", "meshoptimizer"):
         installed = REPOSITORY_ROOT / "node_modules" / name / "package.json"
         if not installed.is_file():
             if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
@@ -95,8 +100,32 @@ def test_the_vendored_script_names_its_versions_and_is_never_edited() -> None:
     assert first == (
         "// vendor_three.js is generated from tools/vendor_three.mjs by `npm run vendor`: "
         f"three {_pinned('three')}, three-mesh-bvh {_pinned('three-mesh-bvh')}, "
-        f"bundled by esbuild {_pinned('esbuild')}. Never edit it."
+        f"meshoptimizer {_pinned('meshoptimizer')}, bundled by esbuild {_pinned('esbuild')}. "
+        "Never edit it."
     )
+
+
+def test_committed_meshopt_modules_are_what_npm_run_vendor_writes(tmp_path: Path) -> None:
+    """Python encodes and reads back the view's surfaces with the WebAssembly modules
+    meshoptimizer's packages carry, the decoder's from the package the page's decoder is bundled
+    from; each is listed in the code identity of the runs that use it."""
+
+    node = require_node("the vendored meshopt check")
+    _require_vendor_packages("the vendored meshopt check")
+    result = subprocess.run(
+        [node, str(MESHOPT_BUILD), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=REPOSITORY_ROOT,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert meshopt.PROVENANCE_ASSETS == ("meshopt_encoder.wasm", "meshopt_decoder.wasm")
+    for name in meshopt.PROVENANCE_ASSETS:
+        built = (tmp_path / name).read_bytes()
+        assert built[:4] == b"\0asm", name
+        assert built == (MESHOPT / name).read_bytes(), "run npm run vendor and commit the result"
 
 
 def test_committed_vendored_script_is_what_npm_run_vendor_builds(tmp_path: Path) -> None:

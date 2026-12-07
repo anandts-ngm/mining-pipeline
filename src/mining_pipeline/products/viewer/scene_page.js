@@ -34,6 +34,17 @@
         warning.textContent = say('This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.');
         return;
     }
+    // The page reads its surfaces with meshoptimizer's decoder (THREE.MeshoptDecoder), whose
+    // WebAssembly compiles as the page opens, in a millisecond or two; three.js installs each surface
+    // once it is ready (ThreeEngineOptions.decoderReady). A browser with WebAssembly switched off
+    // (Apple's Lockdown Mode switches it off) cannot read them, and likewise draws no view.
+    const noWebAssembly = () => { const warning = document.getElementById('warn'); warning.hidden = false; warning.dataset.missing = 'webassembly'; warning.textContent = say('This view needs WebAssembly, which this browser has switched off (Lockdown Mode on an iPhone, iPad or Mac does). Open it where WebAssembly is on.'); };
+    if (!THREE.MeshoptDecoder.supported) {
+        noWebAssembly();
+        return;
+    }
+    let decoding = false;
+    const decoderReady = THREE.MeshoptDecoder.ready.then(() => { decoding = true; }, error => { noWebAssembly(); throw error; });
     const context = offered;
     let contextLost = false, applyingRestoredState = false, switchingArea = false;
     // A page reloaded after a lost graphics context finds its state under its address without the
@@ -55,26 +66,11 @@
     catch { }
     const b64bytes = SceneValueDrape.bytes;
     function b64f(s) { return new Float32Array(b64bytes(s).buffer); }
-    // A mesh's triangle indices: uint32, or (face_encoding delta_varint, model_surfaces.pack_indices)
-    // each the zigzagged change from the index before as an LEB128 varint, seven bits a byte, low
-    // bits first, the high bit set on every byte but a number's last.
+    // A mesh's triangle indices, in meshoptimizer's triangle codec (scientific_scene.compressed_surface).
     function meshFaces(record) {
-        const bytes = b64bytes(record.faces);
-        if (record.face_encoding !== 'delta_varint')
-            return new Uint32Array(bytes.buffer);
-        const out = new Uint32Array(bytes.length);
-        let count = 0, index = 0, value = 0, shift = 0;
-        for (const byte of bytes) {
-            value += (byte & 0x7f) * 2 ** shift;
-            shift += 7;
-            if (byte < 0x80) {
-                index += value % 2 ? -(value + 1) / 2 : value / 2;
-                out[count++] = index;
-                value = 0;
-                shift = 0;
-            }
-        }
-        return out.slice(0, count);
+        const out = new Uint32Array(record.triangle_count * 3);
+        THREE.MeshoptDecoder.decodeIndexBuffer(new Uint8Array(out.buffer), out.length, 4, b64bytes(record.faces));
+        return out;
     }
     const O = S.origin;
     const B = S.bounds;
@@ -232,18 +228,22 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // The frame lines' colours and opacities (scene_three draws them).
     const FRAME_LINES = { grid: { colour: [0.55, 0.72, 0.88], alpha: 0.5 }, floor: { colour: [0.90, 0.72, 0.55], alpha: 0.35 },
         arrows: { colour: [0.10, 0.95, 1.0], alpha: 0.95 }, droppers: { colour: [1.0, 0.88, 0.54], alpha: 0.95 } };
-    // A mesh's world positions: 16-bit steps within its bounding box (quantized_uint16, each axis's
-    // step at most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64
-    // origin (local_float32), or absolute float32 (views written before either).
+    // A mesh's world positions, in meshoptimizer's vertex codec, each vertex as it is stored: 16-bit
+    // steps within its bounding box and two bytes of zeros (quantized_uint16, each axis's step at
+    // most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64 origin
+    // (local_float32), or absolute float32 (views written before either).
     function surfaceVertices(record) {
-        if (record.encoding === 'quantized_uint16') {
-            const steps = new Uint16Array(b64bytes(record.vertices).buffer), out = new Float64Array(steps.length), o = record.quantization_origin_m, s = record.quantization_step_m;
-            for (let i = 0; i < steps.length; i++)
-                out[i] = o[i % 3] + steps[i] * s[i % 3];
+        const n = record.vertex_count, quantized = record.encoding === 'quantized_uint16', raw = new Uint8Array(n * (quantized ? 8 : 12)), out = new Float64Array(n * 3);
+        THREE.MeshoptDecoder.decodeVertexBuffer(raw, n, quantized ? 8 : 12, b64bytes(record.vertices));
+        if (quantized) {
+            const steps = new Uint16Array(raw.buffer), o = record.quantization_origin_m, s = record.quantization_step_m;
+            for (let i = 0; i < n; i++)
+                for (let k = 0; k < 3; k++)
+                    out[i * 3 + k] = o[k] + steps[i * 4 + k] * s[k];
             return out;
         }
-        const local = b64f(record.vertices), out = new Float64Array(local.length), o = record.encoding === 'local_float32' ? record.render_origin_m : [0, 0, 0];
-        for (let i = 0; i < local.length; i++)
+        const local = new Float32Array(raw.buffer), o = record.encoding === 'local_float32' ? record.render_origin_m : [0, 0, 0];
+        for (let i = 0; i < n * 3; i++)
             out[i] = local[i] + o[i % 3];
         return out;
     }
@@ -1114,7 +1114,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // outlines, the licence boundary, the frame's lines, the slice and the measured line.
     let three = null;
     function threeEngine() {
-        return three ??= SceneThree.create({ canvas, context, scene: S, holes, drillStyle, vertices: surfaceVertices, faces: meshFaces,
+        return three ??= SceneThree.create({ canvas, context, scene: S, holes, drillStyle, vertices: surfaceVertices, faces: meshFaces, decoderReady,
             drawnFaces: (v, f, cell) => hideSmallPieces && cell ? largePieceFaces(v, f, MIN_PIECE_CELLS * cell ** 3, cell) : f,
             ground: GRID && { nx: GRID.nx, ny: GRID.ny, supported: GRID.supported, nodes: () => groundNodes(GRID) }, flat: SZ, valueDrape,
             lines: { grid: { points: [...groundGrid, ...rlPost ?? []], ...FRAME_LINES.grid }, floor: floorGrid && { points: floorGrid, ...FRAME_LINES.floor },
@@ -2106,7 +2106,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         const [kind, ...rest] = key.split(':'), index = +rest[0];
         if (kind === 'geology') {
             const m = geoMeshes[index];
-            if (!m)
+            if (!m || !decoding)
                 return null;
             const b = m.bounds ??= SceneInspection.vertexBounds(surfaceVertices(S.geology[index]));
             return b ? [[b[0], b[1], b[2]], [b[3], b[4], b[5]]] : null;

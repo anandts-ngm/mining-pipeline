@@ -75,8 +75,9 @@ check:
     # The 3-D viewer's TypeScript: each script a .ts with its compiled .js beside it, then the
     # pinned compiler, its types, and the committed JavaScript, which must be exactly what tsc
     # makes of the TypeScript. A .js whose .ts was deleted would otherwise pass every step after.
-    # vendor_three.js alone has no .ts: it is three.js and three-mesh-bvh as package.json's
-    # vendor script builds them from the pinned packages, and must be exactly that build.
+    # vendor_three.js alone has no .ts: it is three.js, three-mesh-bvh and meshoptimizer's decoder
+    # as package.json's vendor script builds them from the pinned packages, and must be exactly
+    # that build, as must the meshopt WebAssembly modules the same script writes for Python.
     - |
       $scripts = @(Get-ChildItem -LiteralPath src/mining_pipeline/products/viewer -File |
         Where-Object { $_.Extension -in ".ts", ".js" -and $_.Name -notlike "*.d.ts" -and $_.Name -ne "vendor_three.js" })
@@ -86,9 +87,9 @@ check:
     - npm run typecheck
     - npm run build
     - npm run vendor
-    - git diff --exit-code -- src/mining_pipeline/products/viewer
+    - git diff --exit-code -- src/mining_pipeline/products/viewer src/mining_pipeline/core/spatial/meshopt_encoder.wasm src/mining_pipeline/core/spatial/meshopt_decoder.wasm
     - |
-      $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer
+      $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer src/mining_pipeline/core/spatial/meshopt_encoder.wasm src/mining_pipeline/core/spatial/meshopt_decoder.wasm
       if ($untracked) { throw "compiled but not committed: $untracked" }
     - git diff --check
   artifacts:

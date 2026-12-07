@@ -6,6 +6,7 @@ import json
 import numpy as np
 
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
+from mining_pipeline.core.datasets.scientific_scene import compressed_geometry
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
@@ -63,7 +64,7 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
     original = copy.deepcopy(scene)
     page = render_scene_html(scene)
     document = SceneDocument(page)
-    assert json.loads(document.scene_json) == original
+    assert json.loads(document.scene_json) == compressed_geometry(original)
     checks = r"""
 (() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};

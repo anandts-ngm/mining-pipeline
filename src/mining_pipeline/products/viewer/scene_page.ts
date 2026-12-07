@@ -48,6 +48,14 @@ let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevis
 // draws no view: the page says so and stops here, before anything uses the context. The notice
 // is marked, so the site's check before publishing knows it in either language.
 if(!offered){const warning=document.getElementById('warn')!;warning.hidden=false;warning.dataset.missing='webgl2';warning.textContent=say('This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.');return;}
+// The page reads its surfaces with meshoptimizer's decoder (THREE.MeshoptDecoder), whose
+// WebAssembly compiles as the page opens, in a millisecond or two; three.js installs each surface
+// once it is ready (ThreeEngineOptions.decoderReady). A browser with WebAssembly switched off
+// (Apple's Lockdown Mode switches it off) cannot read them, and likewise draws no view.
+const noWebAssembly=()=>{const warning=document.getElementById('warn')!;warning.hidden=false;warning.dataset.missing='webassembly';warning.textContent=say('This view needs WebAssembly, which this browser has switched off (Lockdown Mode on an iPhone, iPad or Mac does). Open it where WebAssembly is on.');};
+if(!THREE.MeshoptDecoder.supported){noWebAssembly();return;}
+let decoding=false;
+const decoderReady=THREE.MeshoptDecoder.ready.then(()=>{decoding=true;},error=>{noWebAssembly();throw error;});
 const context: WebGL2RenderingContext=offered;
 let contextLost=false,applyingRestoredState=false,switchingArea=false;
 // A page reloaded after a lost graphics context finds its state under its address without the
@@ -60,13 +68,9 @@ let linkChanged: (()=>void) | null=null;
 try{const saved=sessionStorage.getItem(restoreKey);sessionStorage.removeItem(restoreKey);if(saved){const state: RestoredState=JSON.parse(saved);if(state.run_id===S.run_id&&state.project===S.project)restoredState=state;}}catch{}
 const b64bytes=SceneValueDrape.bytes;
 function b64f(s: string){return new Float32Array(b64bytes(s).buffer);}
-// A mesh's triangle indices: uint32, or (face_encoding delta_varint, model_surfaces.pack_indices)
-// each the zigzagged change from the index before as an LEB128 varint, seven bits a byte, low
-// bits first, the high bit set on every byte but a number's last.
-function meshFaces(record: SceneMeshRecord){const bytes=b64bytes(record.faces);if(record.face_encoding!=='delta_varint')return new Uint32Array(bytes.buffer);
- const out=new Uint32Array(bytes.length);let count=0,index=0,value=0,shift=0;
- for(const byte of bytes){value+=(byte&0x7f)*2**shift;shift+=7;if(byte<0x80){index+=value%2?-(value+1)/2:value/2;out[count++]=index;value=0;shift=0;}}
- return out.slice(0,count);}
+// A mesh's triangle indices, in meshoptimizer's triangle codec (scientific_scene.compressed_surface).
+function meshFaces(record: SceneMeshRecord){const out=new Uint32Array(record.triangle_count*3);
+ THREE.MeshoptDecoder.decodeIndexBuffer(new Uint8Array(out.buffer),out.length,4,b64bytes(record.faces));return out;}
 const O=S.origin;const B=S.bounds;
 const span=S.view_span_m||Math.max(B.emax-B.emin,B.nmax-B.nmin,1);
 // Turning keeps the camera above the terrain (groundUnder), wherever the terrain grid reaches.
@@ -208,12 +212,14 @@ const valueDrape=SceneValueDrape.create({draw:()=>draw(),refresh:()=>updateLegen
 // The frame lines' colours and opacities (scene_three draws them).
 const FRAME_LINES: Record<'grid' | 'floor' | 'arrows' | 'droppers', {colour: Colour; alpha: number}>={grid:{colour:[0.55,0.72,0.88],alpha:0.5},floor:{colour:[0.90,0.72,0.55],alpha:0.35},
  arrows:{colour:[0.10,0.95,1.0],alpha:0.95},droppers:{colour:[1.0,0.88,0.54],alpha:0.95}};
-// A mesh's world positions: 16-bit steps within its bounding box (quantized_uint16, each axis's
-// step at most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64
-// origin (local_float32), or absolute float32 (views written before either).
-function surfaceVertices(record: SceneMeshRecord){
- if(record.encoding==='quantized_uint16'){const steps=new Uint16Array(b64bytes(record.vertices).buffer),out=new Float64Array(steps.length),o=record.quantization_origin_m!,s=record.quantization_step_m!;for(let i=0;i<steps.length;i++)out[i]=o[i%3]+steps[i]*s[i%3];return out;}
- const local=b64f(record.vertices),out=new Float64Array(local.length),o=record.encoding==='local_float32'?record.render_origin_m!:[0,0,0];for(let i=0;i<local.length;i++)out[i]=local[i]+o[i%3];return out;}
+// A mesh's world positions, in meshoptimizer's vertex codec, each vertex as it is stored: 16-bit
+// steps within its bounding box and two bytes of zeros (quantized_uint16, each axis's step at
+// most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64 origin
+// (local_float32), or absolute float32 (views written before either).
+function surfaceVertices(record: SceneMeshRecord){const n=record.vertex_count,quantized=record.encoding==='quantized_uint16',raw=new Uint8Array(n*(quantized?8:12)),out=new Float64Array(n*3);
+ THREE.MeshoptDecoder.decodeVertexBuffer(raw,n,quantized?8:12,b64bytes(record.vertices));
+ if(quantized){const steps=new Uint16Array(raw.buffer),o=record.quantization_origin_m!,s=record.quantization_step_m!;for(let i=0;i<n;i++)for(let k=0;k<3;k++)out[i*3+k]=o[k]+steps[i*4+k]*s[k];return out;}
+ const local=new Float32Array(raw.buffer),o=record.encoding==='local_float32'?record.render_origin_m!:[0,0,0];for(let i=0;i<n*3;i++)out[i]=local[i]+o[i%3];return out;}
 const meshes: BodyMesh[]=[];
 // Geological model unit surfaces (GemPy): solid, toggled per unit. three.js reads a surface's
 // geometry itself as it first draws it; the page keeps its name and colour, and its box is read
@@ -745,7 +751,7 @@ function viewFrame(){const cssW=canvas.clientWidth,cssH=canvas.clientHeight;
 // the drill holes with their logs, core pXRF tracks and stretches inside the deposit bodies, the
 // outlines, the licence boundary, the frame's lines, the slice and the measured line.
 let three: ReturnType<typeof SceneThree.create> | null=null;
-function threeEngine(){return three??=SceneThree.create({canvas,context,scene:S,holes,drillStyle,vertices:surfaceVertices,faces:meshFaces,
+function threeEngine(){return three??=SceneThree.create({canvas,context,scene:S,holes,drillStyle,vertices:surfaceVertices,faces:meshFaces,decoderReady,
  drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
  ground:GRID&&{nx:GRID.nx,ny:GRID.ny,supported:GRID.supported,nodes:()=>groundNodes(GRID)},flat:SZ,valueDrape,
  lines:{grid:{points:[...groundGrid,...rlPost??[]],...FRAME_LINES.grid},floor:floorGrid&&{points:floorGrid,...FRAME_LINES.floor},
@@ -1308,7 +1314,7 @@ function rowActions(key: string){const [kind,first]=key.split(':'),i=+first,body
 // Where a layer of the tree lies: a shell's or a surface's box, the extents of a group of
 // sections or trenches, or the rings of an outline layer.
 function layerPoints(key: string): number[][] | null{const [kind,...rest]=key.split(':'),index=+rest[0];
- if(kind==='geology'){const m=geoMeshes[index];if(!m)return null;const b=m.bounds??=SceneInspection.vertexBounds(surfaceVertices(S.geology![index]));return b?[[b[0],b[1],b[2]],[b[3],b[4],b[5]]]:null;}
+ if(kind==='geology'){const m=geoMeshes[index];if(!m||!decoding)return null;const b=m.bounds??=SceneInspection.vertexBounds(surfaceVertices(S.geology![index]));return b?[[b[0],b[1],b[2]],[b[3],b[4],b[5]]]:null;}
  if(kind==='tx'){const points=(texturedToggles[rest.join(':')]||[]).flatMap(k=>featurePoints(`${isTrench(textured[k])?'trench':'section'}:${textured[k].index}`)||[]);return points.length?points:null;}
  if(kind==='ov'){const rings=overlayRings[index]||(Array.isArray(S.overlays![index].rings)?S.overlays![index].rings as OverlayRing[]:[]);const points=rings.flatMap((_,r)=>featurePoints(`overlay:${index}:${r}`)||[]);return points.length?points:null;}
  return featurePoints(key);}

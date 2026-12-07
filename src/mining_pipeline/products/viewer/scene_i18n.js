@@ -79,6 +79,7 @@ const SceneI18n = (() => {
         'Run': 'Ажиллагаа', 'Illustrative local hole log': 'Цооногийн бүртгэлийн жишээ (дотоод координат)',
         'DC/IP inversion 3-D scene': 'ӨТ урвуу бодлогын 3D харагдац', 'Magnetic inversion 3-D scene': 'Соронзон урвуу бодлогын 3D харагдац',
         'This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.': 'Энэ харагдацад WebGL 2 шаардлагатай боловч энэ хөтөч үүнийг дэмждэггүй. Chrome, Edge, Firefox эсвэл Safari-ийн шинэ хувилбараар нээнэ үү.',
+        'This view needs WebAssembly, which this browser has switched off (Lockdown Mode on an iPhone, iPad or Mac does). Open it where WebAssembly is on.': 'Энэ харагдацад WebAssembly шаардлагатай боловч энэ хөтөч үүнийг унтраасан байна (iPhone, iPad, Mac-ийн Lockdown Mode үүнийг унтраадаг). WebAssembly асаалттай хөтчөөр нээнэ үү.',
         'The graphics context was lost. The view will recover when the device is available.': 'Графикийн холболт тасарлаа. Төхөөрөмж бэлэн болмогц харагдац сэргэнэ.',
         'Opaque surfaces: this device does not support blended transparency.': 'Тунгалаг бус гадарга: энэ төхөөрөмж хольсон тунгалаг байдлыг дэмждэггүй.',
         // Layer tree

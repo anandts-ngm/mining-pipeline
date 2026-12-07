@@ -11,7 +11,10 @@ from mining_pipeline.core.datasets.scene_transport import (
     read_scene_payload,
     scene_asset_dependencies,
 )
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.core.datasets.scientific_scene import (
+    compressed_geometry,
+    encode_display_surface,
+)
 from mining_pipeline.engine.publication import headless
 from mining_pipeline.products import scene_assets
 from mining_pipeline.products.scene_assets import package_scene_assets, write_scene_document
@@ -105,8 +108,8 @@ def test_a_hidden_layer_keeps_its_geometry_beside_the_page_and_reads_back_whole(
     assert section_hidden["geometry"]["scene_asset"]["fields"] == ["vertices", "faces", "uv"]
     assert not {"vertices", "faces", "uv"} & set(section_hidden)
     # Every view reading the page (the OMF writer, the drill logs, the native viewer) reads the
-    # geometry back as it was written.
-    assert read_scene_payload(path) == original
+    # geometry back whole, in meshoptimizer's codecs as the page holds it.
+    assert read_scene_payload(path) == compressed_geometry(original)
     assert scene == original
     # Publishing takes the geometry files with the images: two shells' and sections' files,
     # and the two section images.
@@ -138,16 +141,15 @@ def test_a_small_view_stays_one_self_contained_page(tmp_path):
 
 def test_geometry_too_large_for_one_file_stays_on_the_page(tmp_path, monkeypatch):
     scene = _layers()
-    hidden = json.dumps(
-        {key: scene["bodies"][1][key] for key in SHELL_FIELDS}, separators=(",", ":")
-    )
+    page_shell = compressed_geometry(scene)["bodies"][1]
+    hidden = json.dumps({key: page_shell[key] for key in SHELL_FIELDS}, separators=(",", ":"))
     monkeypatch.setattr(scene_assets, "MAX_SCENE_ASSET_PAYLOAD_BYTES", len(hidden) - 1)
     path = tmp_path / "scene.html"
     write_scene_document(path, scene, asset_threshold_bytes=0)
     transported = read_scene_payload(path, hydrate=False)
     # Never simplified to fit: the shell is drawn from the page, where the page's budget decides.
     assert "geometry" not in transported["bodies"][1]
-    assert transported["bodies"][1]["display_shell"] == scene["bodies"][1]["display_shell"]
+    assert transported["bodies"][1]["display_shell"] == page_shell["display_shell"]
     # The section's geometry, smaller than the bound, still goes beside the page.
     assert "geometry" in transported["textured"][1]
 

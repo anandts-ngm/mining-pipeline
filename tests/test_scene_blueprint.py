@@ -101,12 +101,14 @@ def test_every_page_carries_blueprints_notice_and_licence(tmp_path: Path) -> Non
     assert comment, "the page's head carries no credits"
     texts = [(VIEWER / name).read_text(encoding="utf-8").strip() for name in CREDITS]
     assert comment.group(1) == "\n\n".join(texts)
-    notice, licence, three, bvh = texts
+    notice, licence, three, bvh, meshopt = texts
     assert "@blueprintjs/icons 6.17.0" in notice and "@blueprintjs/core 6.23.3" in notice
     assert licence.startswith("Apache License") and "Version 2.0, January 2004" in licence
-    # three.js and three-mesh-bvh, which the page's vendor_three.js holds, under the MIT licence.
+    # three.js, three-mesh-bvh and meshoptimizer, whose decoder reads the page's surfaces, all
+    # three held by the page's vendor_three.js, under the MIT licence.
     assert three.startswith("The MIT License") and "three.js authors" in three
     assert bvh.startswith("MIT License") and "Garrett Johnson" in bvh
+    assert meshopt.startswith("MIT License") and "Arseny Kapoulkine" in meshopt
     # The icons' own header names their source, its version and its licence in the inlined code.
     script = page[page.index("// scene_icons.js is generated") :]
     header = " ".join(script[: script.index("*/")].split())

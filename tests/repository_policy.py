@@ -392,9 +392,18 @@ def _docx_text_chunks(path: Path) -> Iterator[str]:
 
 #: The npm packages the repository depends on, each pinned exactly; none ever ships. TypeScript
 #: compiles the 3-D viewer's TypeScript, whose committed JavaScript the pages carry. three.js and
-#: three-mesh-bvh are what the viewer's three.js engine draws with, @types/three types it, and
-#: esbuild bundles the two into vendor_three.js (`npm run vendor`), which the pages carry.
-NODE_TOOLCHAIN_PACKAGES = ("typescript", "@types/three", "esbuild", "three", "three-mesh-bvh")
+#: three-mesh-bvh are what the viewer's three.js engine draws with, meshoptimizer's decoder reads
+#: the page's surfaces, @types/three types them, and esbuild bundles the three into
+#: vendor_three.js (`npm run vendor`), which the pages carry; the same script writes
+#: meshoptimizer's WebAssembly modules for Python (core/spatial/meshopt.py).
+NODE_TOOLCHAIN_PACKAGES = (
+    "typescript",
+    "@types/three",
+    "esbuild",
+    "three",
+    "three-mesh-bvh",
+    "meshoptimizer",
+)
 #: The one package whose install script the lock may record: esbuild's postinstall only checks
 #: that the platform's binary, the optional @esbuild/<platform> package npm installs beside it,
 #: is in place. npm never runs it here (.npmrc), and the build needs none of it: CI installs with

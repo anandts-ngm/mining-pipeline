@@ -57,6 +57,11 @@ dependencies = [
     # Fabio Crameri's Scientific Colour Maps (doi:10.5281/zenodo.1243862, MIT), registered with
     # Matplotlib as cmc.<name>: magnetic susceptibility is drawn on lapaz.
     "cmcrameri>=1.9,<2",
+    # Runs meshoptimizer's own encoder and decoder, the WebAssembly modules `npm run vendor`
+    # writes into core/spatial, so the 3-D view's surfaces are encoded and read back in Python by
+    # the code the page decodes them with (core/spatial/meshopt.py). Its wheel is py3-none: one
+    # library per platform, loaded through ctypes, so it needs no build for a new Python.
+    "wasmtime==51.0.0",
 ]
 
 [project.optional-dependencies]

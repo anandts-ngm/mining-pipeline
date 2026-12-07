@@ -99,7 +99,9 @@ def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path, 
     empty, _ = _written_scene(
         tmp_path, monkeypatch, doi_solid=(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
     )
-    assert empty["bodies"][0]["doi_solid"]["faces"] == ""
+    empty_solid = empty["bodies"][0]["doi_solid"]
+    assert empty_solid["triangle_count"] == empty_solid["vertex_count"] == 0
+    assert decode_display_surface(empty_solid)[1].size == 0
 
 
 def test_scene_terrain_preserves_original_validity():

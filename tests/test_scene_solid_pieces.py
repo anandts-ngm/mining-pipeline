@@ -15,12 +15,12 @@ from mining_pipeline.core.interpretation.body_dimensions import of_cells
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_solids import PIECE_DIMENSIONS, solid_pieces
 from tests.helpers.browser import (
-    SRC_PRODUCTS,
     before_first_draw,
     browser_result,
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.test_scene_below_doi import GROUND_M, _below_doi_view, _box, _ground, _magnetic_shells
 
@@ -224,10 +224,7 @@ for(const [label,item] of SceneInspection.depositEssentials(deposit))for(const t
 
 def test_a_piece_s_details_lead_with_its_size_and_depth_in_both_languages(tmp_path):
     node = require_node("a piece's details")
-    scripts = "".join(
-        (SRC_PRODUCTS / "viewer" / name).read_text(encoding="utf-8")
-        for name in ("scene_i18n.js", "scene_inspection.js")
-    )
+    scripts = viewer_scripts("scene_inspection.js")
     run_node(node, tmp_path, scripts + DETAILS, name="pieces.cjs", timeout=20)
 
 
