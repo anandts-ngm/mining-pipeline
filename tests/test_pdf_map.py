@@ -28,3 +28,6 @@ def test_map_furniture_labels_remain_visible_after_white_scale_segment():
     north = pdf_map._north_arrow(10, 20)
     assert north[0] == "0 0 0 rg"
     assert "(N)" in north[1]
+    # The arrow is the sheets' one arrow, named as they name it (consistency audit of
+    # 7 December 2026, F18).
+    assert "(grid north)" in north[2]

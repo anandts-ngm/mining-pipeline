@@ -94,6 +94,15 @@ def read_run(folder: Path, epsg: int) -> MagneticRun:
     def layer(name, columns=None):
         return read_layer_in(package, name, epsg, columns=columns) if name in layers else None
 
+    # A ground-only campaign's walked blocks fill the shared survey layers and it grids no flown
+    # field (``engine/workflows/magnetics._ground_only_survey``), so those layers are the walking
+    # survey's; read as the flown survey's, its block matched no detail area and its summary
+    # called it a UAV survey (consistency audit of 7 December 2026, F04).
+    shared = (
+        "ground"
+        if grids["ground"] and not grids["airborne"] and "ground_magnetic_coverage" not in layers
+        else "airborne"
+    )
     euler = folder / f"{prefix}{euler_module.EULER_SUFFIX}.gpkg"
     mask, _distance = magnetic_maps.merged_support_paths(folder, prefix)
     counts = {
@@ -109,7 +118,7 @@ def read_run(folder: Path, epsg: int) -> MagneticRun:
         coverage={
             scope: frame
             for scope, frame in (
-                ("airborne", layer("survey_coverage")),
+                (shared, layer("survey_coverage")),
                 ("ground", layer("ground_magnetic_coverage")),
             )
             if frame is not None and len(frame)
@@ -117,7 +126,13 @@ def read_run(folder: Path, epsg: int) -> MagneticRun:
         lines={
             scope: frame
             for scope, frame in (
-                ("airborne", layer("flight_lines", ["line_id", "block_id", "line_role"])),
+                (
+                    shared,
+                    layer(
+                        "flight_lines",
+                        ["line_id", "block_id", *(["line_role"] if shared == "airborne" else [])],
+                    ),
+                ),
                 ("ground", layer("ground_magnetic_lines", ["line_id", "block_id"])),
             )
             if frame is not None and len(frame)

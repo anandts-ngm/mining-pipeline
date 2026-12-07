@@ -233,6 +233,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     assert sheets == [
         "Summary",
         "Coverage",
+        "Reading_density",
         "Licence_residual_tmi",
         "Licence_tilt_derivative",
         "Walked_residual_tmi",
@@ -308,19 +309,15 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
     )
     folder = tmp_path / "out" / "package"
     stem = "Synthetic_Magnetics_Package"
-    # Each grid sheet's contours, drawn between its cell centres, are a styled table of the
-    # GeoPackage, hidden when the project opens; the facts record each page's interval.
+    # The sheets draw each grid as an image alone and its contours are the 3-D view's (the
+    # owner's request of 7 December 2026): the GeoPackage holds no contour table and no page
+    # records one.
     import geopandas as gpd
 
     tables = set(gpd.list_layers(folder / f"{stem}.gpkg").name)
-    assert {"Licence_residual_tmi_contours", "Walked_residual_tmi_contours"} <= tables
-    styled = set(gpd.read_file(folder / f"{stem}.gpkg", layer="layer_styles").f_table_name)
-    assert "Licence_residual_tmi_contours" in styled
-    lines = gpd.read_file(folder / f"{stem}.gpkg", layer="Licence_residual_tmi_contours")
-    assert set(lines.kind) <= {"index", "contour", "index below zero", "contour below zero"}
-    assert (lines.index_contour == lines.kind.str.startswith("index")).all()
+    assert not [name for name in tables if name.endswith("_contours")]
     paged = [page for page in facts["pages"] if page.get("product") == "residual_tmi"]
-    assert paged and all(page["contours"]["interval"] > 0 for page in paged)
+    assert paged and not [page for page in paged if "contours" in page]
     index = json.loads((folder / f"{stem}_Index.json").read_text(encoding="utf-8"))
     roles = {item["file"]: item["role"] for item in index["outputs"]}
     assert index["package"] == "magnetics"
@@ -356,14 +353,7 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
         "survey_lines": {"line_id", "block_id", "survey"},
         "anomaly_picks": {"anomaly_id", "rank", "polarity", "residual_tmi_nt", "detail_area"},
         "euler_Flown": {"depth_below_ground_m", "structural_index"},
-        **{
-            f"{sheet}_contours": {"level", "unit", "index_contour", "kind"}
-            for sheet in (
-                "Licence_residual_tmi", "Licence_tilt_derivative", "Walked_residual_tmi",
-                "Flown_residual_tmi",
-            )
-        },
-    }  # fmt: skip
+    }
     assert {name for name, _ in pyogrio.list_layers(gpkg)} == {*columns, "layer_styles"}
     # Each table carries the style its sheets draw it in.
     styles = pyogrio.read_dataframe(gpkg, layer="layer_styles")
@@ -528,7 +518,7 @@ def test_the_euler_sheets_pick_table_keeps_its_words_whole_and_counts_the_picks_
         }
     )  # fmt: skip
     figure = map_sheets.new_sheet()
-    package._pick_table(figure, picks, solutions)
+    package._pick_table(figure, picks, solutions, package._PICK_TOP)
     figure.canvas.draw()
     texts = [text for text in figure.texts if text.get_text()]
     words = {"Anomaly", "picks", "in", "the", "frame"}
@@ -554,3 +544,87 @@ def test_the_euler_sheets_pick_table_keeps_its_words_whole_and_counts_the_picks_
             assert right <= map_sheets.RIGHT_MARGIN, line
     lowest = min(text.get_window_extent().y0 for text in texts) / figure.bbox.height
     assert lowest >= package._PICK_FLOOR
+
+
+def _walked_run(folder: Path) -> Path:
+    """A ground-only run: its walked block fills the shared survey layers and it grids only the
+    walking field, as ``magnetics.process`` writes a GSM-19W campaign."""
+
+    folder.mkdir(parents=True)
+    rows, columns = np.mgrid[0:ROWS, 0:COLUMNS]
+    field = 50.0 * np.sin(columns / 7.0) + 30.0 * np.cos(rows / 5.0) - 80.0
+    stem = f"{PREFIX}_Phase11_"
+    _grid(folder, f"{stem}Ground_Magnetic_residual_tmi_v01.tif", field)
+    _grid(folder, f"{stem}Ground_Magnetic_reduced_to_pole_v01.tif", field)
+    west, east, south = X0, X0 + COLUMNS * CELL, Y1 - ROWS * CELL
+    package = folder / f"{stem}Magnetic_Campaign_Data_v01.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["GROUND-B01"], "line_count": [8], "line_spacing_m": [50.0]},
+        geometry=[box(west, south, east, Y1)], crs=EPSG,
+    ).to_file(package, layer="survey_coverage")  # fmt: skip
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"line_id": ["G1", "G2"], "block_id": ["GROUND-B01"] * 2},
+        geometry=[LineString([(west, Y1 - 100), (east, Y1 - 100)]),
+                  LineString([(west, Y1 - 300), (east, Y1 - 300)])],
+        crs=EPSG,
+    ).to_file(package, layer="flight_lines")  # fmt: skip
+    (folder / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
+    manifest = {
+        "run_id": "syn-walk-r1",
+        "settings": {"ground_sensor_height_m": 2.0},
+        "metrics": {"campaign_kind": "ground_gsm19w_only", "ground_observations": 200,
+                    "grid_spacing_m": 10.0},
+        "ground_campaign": {
+            "metrics": {"base_corrected_observations": 180, "base_uncorrected_observations": 20,
+                        "base_coverage_fraction": 0.9, "base_source_count": 1,
+                        "grid_lolo_lines": 3, "grid_lolo_rmse_nt": 4.0, "grid_lolo_bias_nt": 0.1,
+                        "grid_rtp_inclination_deg": 66.5},
+        },
+    }  # fmt: skip
+    (folder / f"{PREFIX}_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
+        json.dumps(manifest)
+    )
+    return folder
+
+
+def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking_survey(
+    tmp_path, monkeypatch
+):
+    """Nudengiin Khar's walking survey fills the run's shared survey layers. Read as a flown
+    survey, its package called it a UAV survey with blank readings, height and inclination, and
+    found no block reaching any of its six areas (consistency audit of 7 December 2026, F04): its
+    layers are the walking survey's, so its summary states the walking survey's facts and each
+    area is drawn from its block."""
+
+    from mining_pipeline.products import magnetics_package
+
+    run = _walked_run(tmp_path / "run")
+    read = read_run(run, EPSG)
+    assert set(read.coverage) == {"ground"} and set(read.lines) == {"ground"}
+
+    notes: list[str] = []
+    summary = magnetics_package._summary_notes
+
+    def kept(context):
+        notes.extend(summary(context))
+        return notes
+
+    monkeypatch.setattr(magnetics_package, "_summary_notes", kept)
+    facts = write_package(
+        run,
+        tmp_path / "out",
+        _spec(detail_quantities=("residual_tmi",)),
+        boundary=_licence(),
+        details=[("Walked", box(X0 + 50, Y1 - 450, X0 + 300, Y1 - 150))],
+    )
+
+    (area,) = facts["detail_areas"]
+    assert area["block_id"] == "GROUND-B01" and area["scope"] == "ground"
+    assert "Walked_residual_tmi" in [page["sheet"] for page in facts["pages"]]
+    words = " ".join(notes)
+    assert "UAV" not in words and f" {map_sheets.MISSING} " not in words
+    assert "Walking survey: 2 lines in 1 block, 200 readings" in words
+    assert "lie within the 1 base-station record." in words
+    assert "180 of 200 walking readings (90.0%)" in words
+    assert "3 walking lines each left out" in words
+    assert "inclination of 66.5 degrees" in words

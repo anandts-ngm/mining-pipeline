@@ -445,6 +445,26 @@ def test_a_variance_sheet_names_the_variogram_that_alone_shapes_its_map():
     assert zonation_sheets.variance_notes(unfitted) == [zonation_sheets.VARIANCE_NOTE]
 
 
+def test_a_zonation_map_keys_only_the_marks_it_draws():
+    """A zonation map's key listed both bounds' marks on Nudengiin Khar's Cu/Zn page, which drew
+    no bound (consistency audit of 7 December 2026, F12): each bound is keyed only where the map
+    draws one, and a map without samples keys none."""
+
+    from mining_pipeline.products import zonation_sheets
+
+    def labels(**kwargs):
+        handles = zonation_sheets.legend_handles(
+            surface=True, traces=pd.DataFrame(), trenches=False, **kwargs
+        )
+        return [handle.get_label() for handle in handles]
+
+    assert labels(lower=False, upper=False) == ["Measured sample", "Mapped edge"]
+    assert labels(lower=True, upper=False) == [
+        "Measured sample", "Bound, truly larger", "Mapped edge",
+    ]  # fmt: skip
+    assert labels(samples=False) == ["Mapped edge"]
+
+
 def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     soil_campaign(tmp_path)
     path = tmp_path / "zonation.json"

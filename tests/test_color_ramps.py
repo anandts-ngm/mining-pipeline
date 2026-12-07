@@ -396,6 +396,34 @@ def test_the_historical_holes_sage_stands_apart_from_everything_a_view_or_sheet_
     assert color_ramps.hole_colour(False) == color_ramps.DRILL_TRACE_COLOUR
 
 
+def test_an_ip_line_has_one_colour_apart_from_every_other_line_and_every_data_palette():
+    """The surveyed IP lines take one colour everywhere (consistency audit of 7 December 2026,
+    F13), at least 19 CIEDE2000 from every other line a page or view draws and 20 from every
+    palette data is drawn in; for protan and deutan readers still 10 from every other line."""
+
+    from mining_pipeline.products import magnetic_grids, map_sheets
+    from tests.helpers.colour_vision import ciede2000, simulated
+
+    hex_rgb = color_ramps.hex_to_rgb
+    orchid = hex_rgb(color_ramps.IP_LINE_COLOUR)
+    lines = [
+        color_ramps.DRILL_TRACE_COLOUR, color_ramps.HISTORICAL_HOLE_COLOUR,
+        color_ramps.PROPOSED_HOLE_COLOUR, color_ramps.TRENCH_COLOUR,
+        color_ramps.PROPOSED_TRENCH_COLOUR, *color_ramps.PROPOSED_SURVEY_COLOURS.values(),
+        map_sheets.BOUNDARY_COLOUR, map_sheets.AREA_COLOUR, magnetic_grids.COVERAGE_COLOUR,
+    ]  # fmt: skip
+    assert _nearest(orchid, [hex_rgb(colour) for colour in lines]) > 19.0
+    for kind in ("protan", "deutan"):
+        seen = min(
+            ciede2000(simulated(orchid, kind), simulated(hex_rgb(colour), kind)) for colour in lines
+        )
+        assert seen > 10.0, kind
+    for key in ("geochemistry", "resistivity", "chargeability", "magnetic_field",
+                "signed_geophysics", "hillshade"):  # fmt: skip
+        colours = [color_ramps.sample(key, t) for t in np.linspace(0, 1, 129)]
+        assert _nearest(orchid, colours) > 20.0, key
+
+
 def test_a_deposit_model_has_one_colour_and_a_model_without_one_is_refused():
     assert color_ramps.deposit_colour("porphyry_cu_mo") == "#f58d58"
     assert color_ramps.deposit_colour("porphyry_cu_mo", barren=True) == (

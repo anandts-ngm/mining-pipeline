@@ -1,20 +1,23 @@
 """The satellite package's sheets: a ``remote-sensing.process`` run drawn as A4 map sheets.
 
-The sheets are a summary of the run's scenes and products; the coverage of the licence, each
-scene's ground drawn by what its masks hold (usable, cloud and shadow, water, vegetation, or only
-where it holds a value); the Sentinel-2 natural colour of every scene and any other colour
-composite; the natural colour closer over each detail area; and one sheet per analytical product,
-its scenes side by side on one stretch, with what it measures and what it does not
-(``satellite_readings``). Emissivity is drawn band by band, each on its own stretch, and provider
-mineral classes are drawn cell by cell in the run's class colours beside the depth of the same
-group, never blended. Every product is drawn at its own grid, a pixel per cell, a raster stored in
-another CRS warped by nearest neighbour (``map_sheets.raster_in_crs``). Nothing here computes a
-scientific quantity: the stretches and the shares of the licence describe what is drawn.
+After a summary of the run's scenes and products, every sheet is a map page of the layout every
+map package shares (``sheet_package.map_page``): one map, large on the left, and a column beside
+it holding the colour bar or the key, the north arrow and the notes. A page draws one thing: one
+scene's coverage of the licence, its ground drawn by what its masks hold (usable, cloud and
+shadow, water, vegetation, or only where it holds a value); one date of the Sentinel-2 natural
+colour or of any other colour composite; the natural colour closer over one detail area; or one
+date of one analytical product, with what it measures and what it does not
+(``satellite_readings``). A product the run holds on several dates has a page per date, the most
+complete first (:func:`by_completeness`), all on one stretch so the dates compare. Emissivity is
+drawn band by band, each on its own stretch, and a group's provider mineral classes are drawn
+cell by cell in their own colours, never blended, with the group's band depth on the page after.
+Every product is drawn at its own grid, a pixel per cell, a raster stored in another CRS warped
+by nearest neighbour (``map_sheets.raster_in_crs``). Nothing here computes a scientific quantity:
+the stretches and the shares of the licence describe what is drawn.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +41,7 @@ __all__ = [
     "MASK_CLASSES",
     "Drawing",
     "Page",
+    "by_completeness",
     "composite_limits",
     "drawn",
     "natural_rgba",
@@ -49,22 +53,18 @@ __all__ = [
     "usable_text",
 ]
 
-#: Where a sheet's map panels lie (x, y, width, height in figure fractions), and where the column
-#: of legends and notes beside them starts, with the characters a line of its notes holds.
-REGION = (0.045, 0.075, 0.565, 0.79)
-SIDE = 0.665
-SIDE_CHARACTERS = 70
-#: The type of a class map's key.
+#: The type of a class map's key, and how far right it may reach on the sheet where it runs
+#: down beside the north arrow (``sheet_package.ARROW``); a key ending above the arrow takes the
+#: column's whole width.
 CLASS_KEY_SIZE = 5.6
-#: The most panels one sheet draws (the scenes of one product, one scene's emissivity bands, the
-#: detail areas); more continue on the next sheet.
-MOST_PANELS = 6
+CLASS_KEY_RIGHT = 0.9
 #: How opaque a product is drawn over the ground beneath it, as the magnetics package draws grids.
 PRODUCT_OPACITY = 0.85
 #: The smallest side of a detail area's frame, as the mineral-system package's detail sheets.
 AREA_SPAN_M = 1500.0
-#: Quantities drawn on a sheet of their own, one panel per scene on one stretch. Uncertainty,
-#: fit, quality and other diagnostic layers are not drawn; they are in the QGIS project.
+#: Quantities drawn on sheets of their own, a sheet per date, its dates on one stretch.
+#: Uncertainty, fit, quality and other diagnostic layers are not drawn; they are in the QGIS
+#: project.
 SCALAR_QUANTITIES = frozenset(
     {
         "spectral_index",
@@ -101,16 +101,22 @@ FEATURELESS_EDGE = "#8c8c8c"
 
 @dataclass(frozen=True)
 class Page:
-    """One sheet of products: its file-name part, title and kind (``coverage``, ``natural``,
-    ``composite``, ``areas``, ``scalar``, ``bands`` or ``classes``), the products it draws, one
-    panel each, and for a coverage or areas sheet its scenes or areas."""
+    """One map page: its file-name part, title and kind (``coverage``, ``natural``,
+    ``composite``, ``areas``, ``scalar``, ``bands``, ``classes`` or ``depth``), the one product
+    it draws, or for a coverage or detail-area page its scene or area; ``place`` is the scene or
+    the area its title is for (``map_sheets.sheet_title``). ``dates`` are the product on every
+    date the run holds it, most complete first, the page's own among them, drawn on one stretch;
+    ``group`` names the product across its dates, as the QGIS project groups them."""
 
     name: str
     title: str
     kind: str
+    place: str = ""
     products: tuple[Product, ...] = ()
     scenes: tuple[Scene, ...] = ()
     areas: tuple[tuple[str, Any], ...] = ()
+    dates: tuple[Product, ...] = ()
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -145,10 +151,12 @@ class Drawing:
     scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
     grounds: dict[str, SceneGround] = field(default_factory=dict)
     page_numbers: dict[str, int] = field(default_factory=dict)
+    pages: list[Page] = field(default_factory=list)
     _reads: dict[tuple[str, str], tuple[np.ndarray, list[float]]] = field(
         default_factory=dict, repr=False
     )
     _inside: dict[tuple, np.ndarray] = field(default_factory=dict, repr=False)
+    _natural: list[Any] = field(default_factory=list, repr=False)
     #: The ground under a product's map: the hillshade with the faded natural colour over it.
     shade: sheet_package.FrameShade = field(init=False)
     #: The hillshade alone, under an image that is itself the ground or a scene's coverage.
@@ -264,36 +272,64 @@ class Drawing:
             self.grounds[scene.id] = _scene_ground(self, scene)
         return self.grounds[scene.id]
 
+    def natural_scene(self) -> Product | None:
+        """The Sentinel-2 natural colour the detail-area pages draw: the scene whose usable-pixel
+        mask is clearest over the licence (``satellite_background.natural_colour_scene``)."""
+
+        if not self._natural:
+            from mining_pipeline.products.satellite_background import natural_colour_scene
+
+            chosen = natural_colour_scene(self.run.folder, within=self.boundary)
+            self._natural.append(
+                next(
+                    (
+                        p
+                        for p in self.run.products
+                        if chosen and p.name == NATURAL_COLOUR and p.scene == chosen.scene
+                    ),
+                    None,
+                )
+            )
+        return self._natural[0]
+
 
 # ---- planning --------------------------------------------------------------------------------
-def _chunks(items: Sequence[Any], size: int = MOST_PANELS) -> list[Sequence[Any]]:
-    return [items[start : start + size] for start in range(0, len(items), size)] or [[]]
+def by_completeness(d: Drawing, products: Sequence[Product]) -> list[Product]:
+    """One product's ``products`` on its dates, the most complete first: the largest share of the
+    licence holding a value (:meth:`Drawing.share_with_value`), then the largest share of its
+    scene's ground usable, then the later date, as the packages' backgrounds take the later of
+    two scenes as clear."""
+
+    def date(product: Product) -> str:
+        return d.run.scene(product.scene).acquired or ""
+
+    def complete(product: Product) -> tuple[float, float]:
+        share = d.share_with_value(product)
+        usable = d.ground(d.run.scene(product.scene)).usable
+        return (-round(share or 0.0, 3), -round(usable or 0.0, 3))
+
+    return sorted(sorted(products, key=date, reverse=True), key=complete)
 
 
-def _most(
-    frame, products: Sequence[Product | Any], *, below: float = 0.0, most: int = MOST_PANELS
-) -> int:
-    """The most panels of ``products`` one sheet over the licence's ``frame`` holds while each
-    cell of the finest of them (``native_m``) keeps a pixel of its own at the sheet's resolution
-    (``map_sheets.cell_pixels``); one where even a single panel cannot. Over Nudengiin Khar's
-    licence, three to six panels a sheet drew 17 to 34 m a pixel against 20 m cells."""
+def _dated(d: Drawing, products: Sequence[Product], name: str) -> list[tuple[Product, str]]:
+    """Each of a product's ``products`` with its page's name: ``name`` where the run holds it on
+    one date, else ``name`` and the date, or the scene where two scenes share a date."""
 
-    cells = [product.native_m for product in products if product.native_m]
-    if not cells:
-        return most
-    aspect = _aspect(frame)
-    for count in range(most, 1, -1):
-        rect = _rects(count, aspect, below=below)[0]
-        if map_sheets.cell_pixels(rect, frame, min(cells)) >= 1.0:
-            return count
-    return 1
+    if len(products) == 1:
+        return [(products[0], name)]
+    scenes = [d.run.scene(product.scene) for product in products]
+    dates = [scene.acquired for scene in scenes]
+
+    def own(scene: Scene) -> str:
+        return scene.acquired if scene.acquired and dates.count(scene.acquired) == 1 else scene.id
+
+    return [
+        (product, f"{name}_{own(scene)}") for product, scene in zip(products, scenes, strict=True)
+    ]
 
 
-def _numbered(name: str, index: int, total: int) -> str:
-    return name if total == 1 else f"{name}_{index}"
-
-
-def _composites(run: SatelliteRun, frame) -> list[Page]:
+def _composites(d: Drawing) -> list[Page]:
+    run = d.run
     by_name: dict[tuple[str, str], list[Product]] = {}
     for product in run.products:
         if product.bands == 3 and product.quantity in {"surface_reflectance", "display_rgb"}:
@@ -302,32 +338,38 @@ def _composites(run: SatelliteRun, frame) -> list[Page]:
     names = [name for _, name in keys]
     pages = []
     for sensor, name in keys:
-        parts = _chunks(by_name[(sensor, name)], _most(frame, by_name[(sensor, name)]))
         natural = (sensor, name) == ("SENTINEL2", NATURAL_COLOUR)
         own = name if names.count(name) == 1 else f"{sensor}_{name}"
-        for index, part in enumerate(parts, start=1):
-            first = part[0]
-            title = (
-                "Sentinel-2 natural colour (bands B4, B3, B2)"
-                if natural
-                else f"{name}: colour composite ({', '.join(t for t in first.descriptions if t)})"
-            )
+        ordered = by_completeness(d, by_name[(sensor, name)])
+        first = ordered[0]
+        title = (
+            "Natural colour (bands B4, B3, B2)"
+            if natural
+            else f"{name}: colour composite ({', '.join(t for t in first.descriptions if t)})"
+        )
+        group = "Sentinel-2 natural colour (bands B4, B3, B2)" if natural else title
+        for product, page_name in _dated(d, ordered, "Natural_colour" if natural else own):
             pages.append(
                 Page(
-                    name=_numbered("Natural_colour" if natural else own, index, len(parts)),
-                    title=title + (f" ({index})" if len(parts) > 1 else ""),
+                    name=page_name,
+                    title=title,
+                    place=_source(run.scene(product.scene)),
                     kind="natural" if natural else "composite",
-                    products=tuple(part),
+                    products=(product,),
+                    dates=tuple(ordered),
+                    group=group,
                 )
             )
     return pages
 
 
-def _analytical(run: SatelliteRun, frame) -> list[Page]:
-    """The product sheets in the run's sensor order: per sensor its scalar products (one sheet
-    per product, a panel per scene), its provider classes (a sheet per scene and group, with
-    the group's depth beside) and its emissivity (a sheet per scene, a panel per band)."""
+def _analytical(d: Drawing) -> list[Page]:
+    """The product pages in the run's sensor order: per sensor its scalar products (a page per
+    product and date, the most complete date first), its provider classes (a page per scene and
+    group, and one of the group's band depth after it where the group was found) and its
+    emissivity (a page per scene and band)."""
 
+    run = d.run
     pages: list[Page] = []
     paired: set[tuple[str, str]] = set()
     for product in run.products:
@@ -347,52 +389,72 @@ def _analytical(run: SatelliteRun, frame) -> list[Page]:
             ):
                 scalars.setdefault(product.name, []).append(product)
         for name, products in scalars.items():
-            parts = _chunks(products, _most(frame, products, most=4))
-            for index, part in enumerate(parts, start=1):
-                scene = run.scene(part[0].scene)
+            ordered = by_completeness(d, products)
+            group = f"{name}, {run.scene(ordered[0].scene).source}"
+            for product, page_name in _dated(d, ordered, name):
                 pages.append(
                     Page(
-                        name=_numbered(name, index, len(parts)),
-                        title=f"{name}, {scene.source}" + (f" ({index})" if len(parts) > 1 else ""),
+                        name=page_name,
+                        title=name,
+                        place=_source(run.scene(product.scene)),
                         kind="scalar",
-                        products=tuple(part),
+                        products=(product,),
+                        dates=tuple(ordered),
+                        group=group,
                     )
                 )
         for product in held:
             if product.quantity != "mineral_identification" or product.bands != 1:
                 continue
             scene = run.scene(product.scene)
-            depth = product.name.replace("_mineral_id", "_band_depth")
-            companion = [p for p in scene.products if p.name == depth and p.name != product.name]
+            suffix = "" if len(_scenes_of(run, product.name)) == 1 else f"_{scene.id}"
+            group = (
+                f"{_spaced(product.name)}, {scene.source}{_when(scene)}: provider mineral classes"
+            )
             pages.append(
                 Page(
-                    name=product.name
-                    if len(_scenes_of(run, product.name)) == 1
-                    else f"{product.name}_{scene.id}",
-                    title=(
-                        f"{_spaced(product.name)}, {scene.source}{_when(scene)}: "
-                        "provider mineral classes"
-                    ),
+                    name=f"{product.name}{suffix}",
+                    title=f"Provider mineral classes, {_spaced(product.name)}",
+                    place=_source(scene),
                     kind="classes",
-                    products=(product, *companion),
+                    products=(product,),
+                    group=group,
                 )
             )
-        for scene in (s for s in run.scenes if s.sensor == sensor):
-            bands = [p for p in scene.products if p.quantity == "surface_emissivity"]
-            parts = _chunks(bands, _most(frame, bands, below=0.42))
-            for index, part in enumerate(parts, start=1):
-                if not part:
-                    continue
+            depth = d.depth_of(product)
+            if depth is not None and _found_share(d, product) != 0:
                 pages.append(
                     Page(
-                        name=_numbered(f"Emissivity_{scene.id}", index, len(parts)),
-                        title=f"Surface emissivity, {scene.source}{_when(scene, comma=True)}"
-                        + (f" ({index})" if len(parts) > 1 else ""),
+                        name=f"{depth.name}{suffix}",
+                        title=f"{_spaced(depth.name)} where the group's feature was found",
+                        place=_source(scene),
+                        kind="depth",
+                        products=(depth,),
+                        group=group,
+                    )
+                )
+        for scene in (s for s in run.scenes if s.sensor == sensor):
+            group = f"Surface emissivity, {scene.source}{_when(scene, comma=True)}"
+            for product in (p for p in scene.products if p.quantity == "surface_emissivity"):
+                band = product.name.removeprefix("emissivity_")
+                pages.append(
+                    Page(
+                        name=f"Emissivity_{scene.id}_{band}",
+                        title=f"Surface emissivity, {wavelengths(product.formula_bands)}",
+                        place=_source(scene),
                         kind="bands",
-                        products=tuple(part),
+                        products=(product,),
+                        group=group,
                     )
                 )
     return pages
+
+
+def _source(scene: Scene) -> str:
+    """A scene as a page's title names the place it is for: its source and date, ``Sentinel-2
+    L2A 2026-10-04``, or its source alone for a scene without a date (a composite)."""
+
+    return f"{scene.source}{_when(scene)}"
 
 
 def _when(scene: Scene, *, comma: bool = False) -> str:
@@ -411,39 +473,37 @@ def _scenes_of(run: SatelliteRun, name: str) -> list[str]:
     return [product.scene for product in run.products if product.name == name]
 
 
-def plan(run: SatelliteRun, areas: Sequence[tuple[str, Any]], frame) -> list[Page]:
-    """Every sheet of products the run gives, in order: coverage, colour composites, the detail
-    areas in natural colour, then the analytical products. A product the run does not hold has no
-    sheet."""
+def plan(d: Drawing) -> list[Page]:
+    """Every map page the run gives, in order: each scene's coverage, the colour composites, the
+    detail areas in natural colour, then the analytical products. A product the run does not hold
+    has no page."""
 
-    held = [scene for scene in run.scenes if scene.products]
+    run = d.run
     pages = [
         Page(
-            name=_numbered("Coverage", index, len(parts)),
-            title="Coverage of the licence and usable ground, scene by scene"
-            + (f" ({index})" if len(parts) > 1 else ""),
+            name=f"Coverage_{sheet_package.safe_name(scene.id, 'scene')}",
+            title="Coverage of the licence and usable ground",
+            place=_source(scene),
             kind="coverage",
-            scenes=tuple(part),
+            scenes=(scene,),
         )
-        for parts in [_chunks(held, _most(frame, [p for s in held for p in s.products]))]
-        for index, part in enumerate(parts, start=1)
-        if part
+        for scene in run.scenes
+        if scene.products
     ]
-    pages += _composites(run, frame)
+    pages += _composites(d)
     natural = [p for p in run.products if p.name == NATURAL_COLOUR and p.sensor == "SENTINEL2"]
-    if natural and areas:
-        parts = _chunks(list(areas))
+    if natural:
         pages += [
             Page(
-                name=_numbered("Detail_areas", index, len(parts)),
-                title="Detail areas in Sentinel-2 natural colour"
-                + (f" ({index})" if len(parts) > 1 else ""),
+                name=f"Detail_area_{sheet_package.safe_name(name, 'area')}",
+                title="Sentinel-2 natural colour",
+                place=name,
                 kind="areas",
-                areas=tuple(part),
+                areas=((name, geometry),),
             )
-            for index, part in enumerate(parts, start=1)
+            for name, geometry in d.areas
         ]
-    return pages + _analytical(run, frame)
+    return pages + _analytical(d)
 
 
 def drawn(pages: Sequence[Page]) -> dict[tuple[str, str], str]:
@@ -462,26 +522,26 @@ def drawn(pages: Sequence[Page]) -> dict[tuple[str, str], str]:
 
 
 def prepare(d: Drawing, pages: Sequence[Page]) -> None:
-    """Each drawn product's stretch: one over every panel of a scalar sheet, so the dates of a
-    product compare; one per panel for emissivity bands and for a group's depth. A group's
-    depth is stretched over the cells where its feature was found, above zero: stretched over
-    the licence, the 99.4 % of Nergui Undur's group 1 where EMIT found none made it 0 to 1e-06."""
+    """Each drawn product's stretch: one over every date of a scalar product, so its dates
+    compare; one of its own for each emissivity band and for a group's depth. A group's depth
+    is stretched over the cells where its feature was found, above zero: stretched over the
+    licence, the 99.4 % of Nergui Undur's group 1 where EMIT found none made it 0 to 1e-06."""
 
     for page in pages:
         if page.kind == "scalar":
-            values = [d.values_inside(product) for product in page.products]
-            first = page.products[0]
-            style = color_ramps.quantity_style(first.quantity, unit=first.unit)
+            product = page.products[0]
+            if product.key in d.scales:
+                continue
+            values = [d.values_inside(date) for date in page.dates]
+            style = color_ramps.quantity_style(product.quantity, unit=product.unit)
             scale = color_ramps.resolve_scale(style, values[0], comparison_values=values[1:])
+            for date in page.dates:
+                d.scales[date.key] = scale
+        elif page.kind in {"bands", "depth"}:
             for product in page.products:
-                d.scales[product.key] = scale
-        elif page.kind in {"bands", "classes"}:
-            for product in page.products:
-                if product.quantity == "mineral_identification":
-                    continue
                 values = d.values_inside(product)
                 found = values[np.nan_to_num(values, nan=0.0) > 0]
-                if page.kind == "classes" and found.size:
+                if page.kind == "depth" and found.size:
                     values = found
                 style = color_ramps.quantity_style(product.quantity, unit=product.unit)
                 d.scales[product.key] = color_ramps.resolve_scale(style, values)
@@ -594,60 +654,16 @@ def usable_text(d: Drawing, scene: Scene) -> str:
 
 
 # ---- layout ----------------------------------------------------------------------------------
-def _rects(
-    count: int, aspect: float, *, below: float = 0.0
-) -> list[tuple[float, float, float, float]]:
-    """``count`` map panels of width over height ``aspect`` laid out in rows and columns over
-    ``REGION``, as large as they can be, each with room for its title above and ``below`` inches
-    beneath it (a colour bar). One panel keeps room for the graticule's labels and takes the
-    whole region, its frame widened to the panel's shape (``sheet_package.to_panel``) as every
-    package's maps are, so a wide licence does not leave half the sheet empty."""
+def _page(d: Drawing, page: Page, *, ground, frame=None) -> sheet_package.MapPage:
+    """``page`` as a map page (``sheet_package.map_page``) of ``frame``, the licence's where none
+    is given, widened to the map's shape, on ``ground`` (:attr:`Drawing.shade` or
+    :attr:`Drawing.relief`), with the licence and the detail areas."""
 
-    width_in, height_in = map_sheets.SHEET_SIZE_IN
-    x0, y0, w, h = REGION
-    title, gap = 0.24, 0.16
-    if count == 1:
-        left, bottom = 0.45, 0.45
-        room_w, room_h = w * width_in - left, h * height_in - bottom - title - below
-        x = x0 * width_in + left
-        y = (y0 + h) * height_in - title - room_h
-        return [(x / width_in, y / height_in, room_w / width_in, room_h / height_in)]
-    best: tuple[float, float, int] | None = None
-    for columns in range(1, count + 1):
-        rows = math.ceil(count / columns)
-        cell_w = (w * width_in - gap * (columns - 1)) / columns
-        cell_h = (h * height_in - gap * (rows - 1)) / rows - title - below
-        if cell_w <= 0 or cell_h <= 0:
-            continue
-        pw = min(cell_w, cell_h * aspect)
-        if best is None or pw > best[0]:
-            best = (pw, pw / aspect, columns)
-    assert best is not None
-    pw, ph, columns = best
-    left = x0 * width_in + (w * width_in - (columns * pw + gap * (columns - 1))) / 2
-    top = (y0 + h) * height_in
-    rects = []
-    for index in range(count):
-        row, column = divmod(index, columns)
-        x = left + column * (pw + gap)
-        y = top - row * (ph + title + below + gap) - title - ph
-        rects.append((x / width_in, y / height_in, pw / width_in, ph / height_in))
-    return rects
-
-
-def _aspect(frame) -> float:
-    return (frame[1] - frame[0]) / (frame[3] - frame[2])
-
-
-def _panel(figure, d: Drawing, rect, frame, *, relief, single: bool, title: str):
-    axes = map_sheets.base_map(
-        figure, rect, frame, epsg=d.epsg, relief=relief, boundary=d.shapes, areas=d.areas,
-        labels=single, furniture=single,
+    frame = sheet_package.to_panel(d.frame if frame is None else frame, sheet_package.MAP_RECT)
+    return sheet_package.map_page(
+        d.project, page.title, frame, epsg=d.epsg, place=page.place or None,
+        relief=ground(frame), boundary=d.shapes, areas=d.areas,
     )  # fmt: skip
-    if not single:
-        map_sheets.scale_bar(axes, frame)
-    axes.set_title(title, fontsize=8 if single else 7, loc="left", pad=3)
-    return axes
 
 
 def _image(axes, rgba: np.ndarray, extent: Sequence[float], *, alpha: float = 1.0) -> None:
@@ -683,13 +699,6 @@ def _composite(values: np.ndarray, limits: Sequence[tuple[float, float]]) -> np.
     return image
 
 
-def _side(figure, notes: Sequence[str], *, top: float) -> None:
-    map_sheets.wrapped(
-        figure, [note for note in notes if note], x=SIDE, y=top, width=SIDE_CHARACTERS,
-        bottom=0.065, size=6.8,
-    )  # fmt: skip
-
-
 def _attribution(d: Drawing, *, sentinel: bool) -> list[str]:
     years = d.sentinel_years if sentinel else []
     return [f"Contains modified Copernicus Sentinel data {', '.join(years)}."] if years else []
@@ -717,23 +726,36 @@ def _spaced(name: str) -> str:
     return name.replace("_", " ")
 
 
-def _panel_title(d: Drawing, product: Product, *, band: bool = False) -> str:
-    scene = d.run.scene(product.scene)
-    if band:
-        return _spaced(product.name)
-    return f"{scene.date} ({scene.id})" if scene.acquired else scene.id
-
-
 def _panel_label(d: Drawing, product: Product) -> str:
     scene = d.run.scene(product.scene)
     return f"{scene.acquired} ({scene.id})" if scene.acquired else scene.id
 
 
-def _below(figure, artist) -> float:
-    """The figure height just below a drawn legend, where the notes may start."""
+def _date(d: Drawing, product: Product) -> str:
+    """A product's date as the narrow notes name it, its scene where it has none."""
 
-    box = artist.get_window_extent(figure.canvas.get_renderer())
-    return float(box.transformed(figure.transFigure.inverted()).y0) - 0.025
+    return d.run.scene(product.scene).acquired or product.scene
+
+
+def _dates_note(d: Drawing, page: Page) -> str:
+    """Where the other dates of a page's product are: each on a page of its own, the most
+    complete first; nothing for a product of one date."""
+
+    if len(page.dates) < 2:
+        return ""
+    numbers = {
+        key: d.page_numbers[name] for key, name in drawn(d.pages).items() if name in d.page_numbers
+    }
+    listed = ", ".join(
+        _date(d, product)
+        + (f" p. {numbers[product.key]}" if product.key in numbers else "")
+        + (" (this page)" if product.key == page.products[0].key else "")
+        for product in page.dates
+    )
+    return (
+        f"The run holds this product on {len(page.dates)} dates, each on a page of its own, the "
+        f"most complete first: {listed}."
+    )
 
 
 # ---- sheets ----------------------------------------------------------------------------------
@@ -761,16 +783,15 @@ def summary_sheet(d: Drawing, pages: Sequence[Page]):
         figure, rows, x=0.04, y=0.835, widths=(0.27, 0.2, 0.08, 0.07, 0.1, 0.07), size=7.2
     )
     shown = drawn(pages)
-    listing = []
+    listed: dict[str, list[str]] = {}
     for page in pages:
         if page.kind in {"coverage", "areas"}:
             continue
+        (product,) = page.products
         number = d.page_numbers.get(page.name)
-        scenes = ", ".join(
-            dict.fromkeys(d.run.scene(p.scene).acquired or p.scene for p in page.products)
-        )
-        names = ", ".join(dict.fromkeys(p.name for p in page.products))
-        listing.append(f"p. {number}: {names} ({scenes})" if number else f"{names} ({scenes})")
+        when = d.run.scene(product.scene).acquired or product.scene
+        listed.setdefault(product.name, []).append(f"{when} p. {number}" if number else when)
+    listing = [f"{name}: {', '.join(dates)}" for name, dates in listed.items()]
     hidden = [
         f"{product.name} ({product.scene}): {product.quantity}"
         for product in run.products
@@ -809,207 +830,166 @@ def summary_sheet(d: Drawing, pages: Sequence[Page]):
 
 
 def coverage_sheet(d: Drawing, page: Page):
+    """One scene's ground over the licence, by what its masks hold."""
+
     from matplotlib.patches import Patch
 
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, page.title)
-    frame = d.frame
-    rects = _rects(len(page.scenes), _aspect(frame))
-    shown: set[int] = set()
-    for rect, scene in zip(rects, page.scenes, strict=False):
-        ground = d.ground(scene)
-        usable = usable_text(d, scene)
-        when = f" {scene.acquired}" if scene.acquired else ""
-        title = f"{scene.source}{when}: {ground.covered:.0%} covered, usable {usable}"
-        # The map fills its whole panel: its ground is widened to the panel's shape.
-        panel_frame = sheet_package.to_panel(frame, rect)
-        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
-                      title=title)  # fmt: skip
-        classes = {code: (colour, 1.0, label) for code, (colour, label) in MASK_CLASSES.items()}
-        _image(axes, class_rgba(ground.classes, classes, ground.classes > 0), ground.extent,
-               alpha=PRODUCT_OPACITY)  # fmt: skip
-        shown.update(int(code) for code in np.unique(ground.classes) if code)
-    handles = [
+    (scene,) = page.scenes
+    ground = d.ground(scene)
+    drawing = _page(d, page, ground=d.relief)
+    classes = {code: (colour, 1.0, label) for code, (colour, label) in MASK_CLASSES.items()}
+    _image(drawing.axes, class_rgba(ground.classes, classes, ground.classes > 0), ground.extent,
+           alpha=PRODUCT_OPACITY)  # fmt: skip
+    shown = sorted(int(code) for code in np.unique(ground.classes) if code)
+    key = [
         Patch(facecolor=MASK_CLASSES[code][0], edgecolor="#555555", lw=0.3,
               label=MASK_CLASSES[code][1])
-        for code in sorted(shown)
+        for code in shown
     ]  # fmt: skip
-    top = 0.86
-    if handles:
-        legend = figure.legend(
-            handles=handles, loc="upper left", bbox_to_anchor=(SIDE - 0.01, 0.885), fontsize=7,
-            frameon=False, title="Each scene's ground", title_fontsize=7.5, alignment="left",
-        )  # fmt: skip
-        top = _below(figure, legend)
-    notes = []
-    for scene in page.scenes:
-        screened = [
-            p
-            for p in scene.products
-            if p.stage.get("quality_mask", ("",))[0] in {"applied", "provider_applied"}
-        ]
-        stage = (screened or list(scene.products))[0].stage.get("quality_mask")
-        masks = d.ground(scene).masks
-        drawn_from = (
-            f"drawn from its {', '.join(masks)}"
-            if masks
-            else "it carries no mask of its own, so only where it holds a value is drawn"
-        )
-        screened = f" Quality screening {stage[0]}: {sentences([stage[1]])}" if stage else ""
-        notes.append(f"{scene.id}: {drawn_from}.{screened}")
-    if any(scene.sensor == "SENTINEL2" and USABLE_MASK in d.ground(scene).masks
-           and len(d.ground(scene).masks) == 1 for scene in page.scenes):  # fmt: skip
+    screened = [
+        p
+        for p in scene.products
+        if p.stage.get("quality_mask", ("",))[0] in {"applied", "provider_applied"}
+    ]
+    stage = (screened or list(scene.products))[0].stage.get("quality_mask")
+    drawn_from = (
+        f"drawn from its {', '.join(ground.masks)}"
+        if ground.masks
+        else "it carries no mask of its own, so only where it holds a value is drawn"
+    )
+    quality = f" Quality screening {stage[0]}: {sentences([stage[1]])}" if stage else ""
+    notes = [
+        f"{_panel_label(d, next(iter(scene.products)))}: covers {ground.covered:.0%} of the "
+        f"licence, usable {usable_text(d, scene)}; {drawn_from}.{quality}",
+    ]
+    if scene.sensor == "SENTINEL2" and ground.masks == (USABLE_MASK,):
         notes.append(
             "The run kept the usable-pixel mask alone (its view profile), so a cell it marks "
             "not usable is not told apart as cloud, shadow, snow, water or vegetation; the "
             "separate masks are kept only when the run is asked for them."
         )
-    notes += _attribution(d, sentinel=any(s.sensor == "SENTINEL2" for s in page.scenes))
-    _side(figure, notes, top=top)
-    map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
-    return figure
+    notes += _attribution(d, sentinel=scene.sensor == "SENTINEL2")
+    sheet_package.side_column(drawing, key=key, notes=notes)
+    return drawing.figure
 
 
 def composite_sheet(d: Drawing, page: Page):
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, page.title)
-    frame = d.frame
-    rects = _rects(len(page.products), _aspect(frame))
+    """One date of the natural colour or of another colour composite."""
+
+    (product,) = page.products
+    scene = d.run.scene(product.scene)
+    drawing = _page(d, page, ground=d.relief)
+    values, extent = d.read(product)
     natural = page.kind == "natural"
-    notes = []
-    for rect, product in zip(rects, page.products, strict=False):
-        scene = d.run.scene(product.scene)
-        title = _panel_title(d, product)
-        # The map fills its whole panel: its ground is widened to the panel's shape.
-        panel_frame = sheet_package.to_panel(frame, rect)
-        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
-                      title=title)  # fmt: skip
-        values, extent = d.read(product)
-        if natural:
-            _image(axes, natural_rgba(values), extent)
-        else:
-            _image(axes, _composite(values, composite_limits(d, product)), extent)
-        ground = d.ground(scene)
-        notes.append(
-            f"{_panel_label(d, product)}: covers {ground.covered:.0%} of the licence, usable "
-            f"{usable_text(d, scene)}."
-        )
-    first = page.products[0]
     if natural:
+        _image(drawing.axes, natural_rgba(values), extent)
         intro = (
             "Sentinel-2 L2A surface reflectance, bands B4, B3 and B2, each shown from 0 to "
             f"{NATURAL_COLOUR_MAXIMUM:g} with one sRGB gamma (IEC 61966-2-1), the same for the "
             "three bands, so the colours stay as the eye sees the ground. Clouds, shadows and "
-            "snow are drawn as they are; the usable-pixel mask on the Coverage sheet says "
-            "which cells the run reads."
+            "snow are drawn as they are; the usable-pixel mask on the scene's Coverage sheet "
+            "says which cells the run reads."
         )
     else:
-        limits = ", ".join(f"{low:.3g}-{high:.3g}" for low, high in composite_limits(d, first))
+        limits = composite_limits(d, product)
+        _image(drawing.axes, _composite(values, limits), extent)
         intro = (
-            f"{first.name}: {', '.join(t for t in first.descriptions if t)} as red, green and "
-            f"blue, each band stretched between the run's own limits ({limits})."
+            f"{product.name}: {', '.join(t for t in product.descriptions if t)} as red, green "
+            "and blue, each band stretched between the run's own limits "
+            f"({', '.join(f'{low:.3g}-{high:.3g}' for low, high in limits)})."
         )
-    notes = [intro, *notes, *recorded(first)]
-    notes += _attribution(d, sentinel=first.sensor == "SENTINEL2")
-    _side(figure, notes, top=0.86)
-    map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
-    return figure
+    notes = [
+        intro,
+        f"{_panel_label(d, product)}: covers {d.ground(scene).covered:.0%} of the licence, usable "
+        f"{usable_text(d, scene)}.",
+        _dates_note(d, page),
+        *recorded(product),
+        *_attribution(d, sentinel=product.sensor == "SENTINEL2"),
+    ]
+    sheet_package.side_column(drawing, notes=notes)
+    return drawing.figure
 
 
 def areas_sheet(d: Drawing, page: Page):
-    from mining_pipeline.products.satellite_background import natural_colour_scene
+    """One detail area closer, in the natural colour of the clearest Sentinel-2 scene."""
 
-    chosen = natural_colour_scene(d.run.folder, within=d.boundary)
-    product = next(
-        p for p in d.run.products if p.name == NATURAL_COLOUR and chosen and p.scene == chosen.scene
+    product = d.natural_scene()
+    ((name, geometry),) = page.areas
+    west, south, east, north = geometry.bounds
+    span = max(east - west, north - south, AREA_SPAN_M)
+    middle_x, middle_y = (west + east) / 2, (south + north) / 2
+    frame = sheet_package.padded(
+        (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2), 0.1
     )
-    values, extent = d.read(product)
-    image = natural_rgba(values)
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, page.title)
-    rects = _rects(len(page.areas), 1.0)
-    for rect, (name, geometry) in zip(rects, page.areas, strict=False):
-        west, south, east, north = geometry.bounds
-        span = max(east - west, north - south, AREA_SPAN_M)
-        middle_x, middle_y = (west + east) / 2, (south + north) / 2
-        frame = sheet_package.padded(
-            (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2),
-            0.1,
+    drawing = _page(d, page, ground=d.relief, frame=frame)
+    notes = []
+    if product is not None:
+        values, extent = d.read(product)
+        _image(drawing.axes, natural_rgba(values), extent)
+        scene = d.run.scene(product.scene)
+        notes.append(
+            f"The natural colour of {scene.date} ({scene.id}), the Sentinel-2 scene whose "
+            "usable-pixel mask is clearest over the licence, the later of two as clear (the "
+            "scene the packages' backgrounds and the 3-D view open on), drawn as on the "
+            "natural-colour sheet at its own pixels."
         )
-        # The map fills its whole panel: its ground is widened to the panel's shape.
-        panel_frame = sheet_package.to_panel(frame, rect)
-        axes = _panel(figure, d, rect, panel_frame, relief=d.relief(panel_frame), single=len(rects) == 1,
-                      title=name)  # fmt: skip
-        _image(axes, image, extent)
-    scene = d.run.scene(product.scene)
-    notes = [
-        f"The natural colour of {scene.date} ({scene.id}), the Sentinel-2 scene whose usable-pixel "
-        "mask is clearest over the licence, the later of two as clear (the scene the packages' "
-        "backgrounds and the 3-D view open on), drawn as on the natural-colour sheet at its own "
-        "pixels. Each frame is the area's outline widened to at least "
-        f"{AREA_SPAN_M:,.0f} m and by a tenth on every side.",
+    notes += [
+        f"The frame is the area's outline widened to at least {AREA_SPAN_M:,.0f} m and by a "
+        "tenth on every side.",
         *_attribution(d, sentinel=True),
     ]
-    _side(figure, notes, top=0.86)
-    map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
-    return figure
+    sheet_package.side_column(drawing, notes=notes)
+    return drawing.figure
 
 
 def product_sheet(d: Drawing, page: Page):
-    """A scalar product's scenes on one stretch; one scene's emissivity bands each on its own; or
-    a group's provider classes beside its depth, each drawn clear where the provider found no
-    feature of the group, and no map at all where it found none in the licence."""
+    """One date of a scalar product on the stretch its dates share; one emissivity band on its
+    own; a group's band depth where its feature was found; or a group's provider classes
+    (:func:`class_sheet`)."""
 
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, page.title)
-    frame = d.frame
-    own = page.kind in {"bands", "classes"}
-    products = page.products
-    if page.kind == "classes" and _found_share(d, page.products[0]) == 0:
-        products = ()
-    rects = _rects(len(products), _aspect(frame), below=0.42 if own else 0.0) if products else []
-    top = 0.86
-    for rect, product in zip(rects, products, strict=False):
-        title = _panel_title(d, product, band=page.kind != "scalar")
-        # The map fills its whole panel: its ground is widened to the panel's shape.
-        panel_frame = sheet_package.to_panel(frame, rect)
-        axes = _panel(figure, d, rect, panel_frame, relief=d.shade(panel_frame), single=len(rects) == 1,
-                      title=title)  # fmt: skip
+    if page.kind == "classes":
+        return class_sheet(d, page)
+    (product,) = page.products
+    drawing = _page(d, page, ground=d.shade)
+    values, extent = d.read(product)
+    scale = d.scales[product.key]
+    shown = values[0]
+    if page.kind == "depth":
+        # A depth of zero says the provider found no feature there: drawn clear, as its class.
+        shown = np.where(np.nan_to_num(shown, nan=0.0) > 0, shown, np.nan)
+    _image(drawing.axes, color_ramps.colourize(shown, scale), extent, alpha=PRODUCT_OPACITY)
+    notes = [_dates_note(d, page), *reading(product, d.library, bands=page.kind != "bands")]
+    notes += _attribution(d, sentinel=product.sensor == "SENTINEL2")
+    sheet_package.side_column(
+        drawing,
+        colour_scale=scale,
+        scale_title=f"{product.name}{_unit(product)}",
+        scale_notes=_scale_notes(d, page),
+        notes=notes,
+    )
+    return drawing.figure
+
+
+def class_sheet(d: Drawing, page: Page):
+    """A group's provider classes, each drawn clear where the provider found no feature of the
+    group, and nothing over the ground where it found none in the licence."""
+
+    (product,) = page.products
+    drawing = _page(d, page, ground=d.shade)
+    below = None
+    if _found_share(d, product) != 0:
         values, extent = d.read(product)
-        if product.quantity == "mineral_identification":
-            classes = provider_classes(d, product)
-            _image(axes, class_rgba(values[0], classes, np.isfinite(values[0])), extent)
-            top = _class_legend(figure, d, product, classes)
-            continue
-        scale = d.scales[product.key]
-        shown = values[0]
-        if page.kind == "classes":
-            # A depth of zero says the provider found no feature there: drawn clear, as its class.
-            shown = np.where(np.nan_to_num(shown, nan=0.0) > 0, shown, np.nan)
-        _image(axes, color_ramps.colourize(shown, scale), extent, alpha=PRODUCT_OPACITY)
-        if own:
-            x, y, w, _h = rect
-            map_sheets.ramp_bar(
-                figure, scale, (x, y - 0.035, w, 0.012), title="", size=5.5, horizontal=True
-            )
-    first = page.products[0]
-    if not own:
-        map_sheets.ramp_bar(
-            figure, d.scales[first.key], (SIDE, 0.83, 0.29, 0.02),
-            title=f"{first.name}{_unit(first)}", size=6.5, horizontal=True,
-        )  # fmt: skip
-        top = 0.765
-    notes = [*reading(first, d.library, bands=page.kind != "bands"), *_panel_notes(d, page)]
-    notes += _attribution(d, sentinel=first.sensor == "SENTINEL2")
-    _side(figure, notes, top=top)
-    if products:
-        map_sheets.north_arrow(figure, x=0.632, y=0.1, height=0.05)
-    return figure
+        classes = provider_classes(d, product)
+        _image(drawing.axes, class_rgba(values[0], classes, np.isfinite(values[0])), extent)
+        below = _class_legend(drawing.figure, d, product, classes)
+    notes = [*reading(product, d.library), *_class_notes(d, page)]
+    sheet_package.side_column(drawing, notes=notes, below=below)
+    return drawing.figure
 
 
 def _found_share(d: Drawing, product: Product) -> float | None:
     """The share of the licence where a group's mineral identification names a mineral: where
-    its depth beside it is above zero, else where its class is not one that names none."""
+    the group's depth is above zero, else where its class is not one that names none."""
 
     depth = d.depth_of(product)
     if depth is not None:
@@ -1020,61 +1000,68 @@ def _found_share(d: Drawing, product: Product) -> float | None:
 
 
 def _class_legend(figure, d: Drawing, product: Product, classes) -> float:
-    """The legend of a class map in the column beside it, every class with its share of the
-    licence, a class drawn clear keyed by an empty box; returns where the notes below it may
-    start."""
+    """The legend of a class map at the top of the column beside it, every class with its share
+    of the licence, a class drawn clear keyed by an empty box; returns where the rest of the
+    column may start under it. The key takes the column's whole width where it ends above the
+    north arrow, and is drawn again narrower, left of the arrow, where it would reach down
+    beside it."""
 
     from matplotlib.patches import Patch
 
     shares = d.class_shares(product)
     columns = 1 if len(classes) <= 30 else 2
-    # A label is wrapped to its column, the column's handle (1.2 ems), the space after it (0.8)
-    # and the space before the next column (2) taken off, so a long library record is whole.
-    room = (map_sheets.RIGHT_MARGIN - SIDE + 0.01) * figure.get_figwidth() / columns
-    room -= 4.0 * CLASS_KEY_SIZE / 72.0
-    handles = [
-        Patch(facecolor=colour if opacity else "none",
-              edgecolor="none" if opacity else FEATURELESS_EDGE, linewidth=0.5,
-              label=package_frame.wrap(f"{label} ({shares.get(code, 0.0):.1%})", room,
-                                       CLASS_KEY_SIZE))
-        for code, (colour, opacity, label) in classes.items()
-    ]  # fmt: skip
-    legend = figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(SIDE - 0.01, 0.885),
-        fontsize=CLASS_KEY_SIZE, frameon=False, ncols=columns, alignment="left",
-        title="Provider class: library record (share of the licence)", title_fontsize=6.5,
-        handlelength=1.2, labelspacing=0.25,
-    )  # fmt: skip
-    return _below(figure, legend)
+    left = sheet_package.SIDE_X - 0.005
+
+    def key(right: float):
+        # A label is wrapped to its column, the column's handle (1.2 ems), the space after it
+        # (0.8) and the space before the next column (2) taken off, so a long record is whole.
+        room = (right - left) * figure.get_figwidth() / columns - 4.0 * CLASS_KEY_SIZE / 72.0
+        handles = [
+            Patch(facecolor=colour if opacity else "none",
+                  edgecolor="none" if opacity else FEATURELESS_EDGE, linewidth=0.5,
+                  label=package_frame.wrap(f"{label} ({shares.get(code, 0.0):.1%})", room,
+                                           CLASS_KEY_SIZE))
+            for code, (colour, opacity, label) in classes.items()
+        ]  # fmt: skip
+        legend = figure.legend(
+            handles=handles, loc="upper left", bbox_to_anchor=(left, sheet_package.SIDE_TOP),
+            fontsize=CLASS_KEY_SIZE, frameon=False, ncols=columns, alignment="left",
+            title="Provider class: library record (share of the licence)", title_fontsize=6.5,
+            handlelength=1.2, labelspacing=0.25,
+        )  # fmt: skip
+        box = legend.get_window_extent(figure.canvas.get_renderer())
+        return legend, float(box.transformed(figure.transFigure.inverted()).y0)
+
+    legend, bottom = key(map_sheets.RIGHT_MARGIN)
+    if bottom < sheet_package.ARROW_REACH:
+        legend.remove()
+        _, bottom = key(CLASS_KEY_RIGHT)
+    return bottom - 0.01
 
 
-def _panel_notes(d: Drawing, page: Page) -> list[str]:
-    """What the notes say of each panel: its stretch and the share of the licence it holds a
-    value over; of a group's classes and depth, where the provider found the group's feature."""
+def _scale_notes(d: Drawing, page: Page) -> list[str]:
+    """What a product page says beside its colour bar: its stretch and the share of the licence
+    it holds a value over; of a group's depth, where the provider found the group's feature."""
 
-    first = page.products[0]
-    if page.kind == "classes":
-        return _class_notes(d, page)
-    notes = []
-    if page.kind == "scalar":
-        notes.append(_scale_words(d.scales[first.key], dates=len(page.products)))
-    elif page.kind == "bands":
-        notes.append(
-            "Each band is drawn on its own stretch, the 2nd-98th percentiles of its values inside "
-            "the licence, values beyond them taking the end colours."
-        )
-    for product in page.products:
-        share = d.share_with_value(product)
-        held = "" if share is None else f"holds a value over {share:.0%} of the licence"
-        if page.kind == "bands":
-            scale = d.scales[product.key]
-            bands = wavelengths(product.formula_bands).removeprefix(f"{product.name} ")
-            notes.append(
-                f"{product.name} ({bands}): {scale.minimum:.3f} to {scale.maximum:.3f}; {held}."
-            )
-        elif held:
-            notes.append(f"{_panel_label(d, product)}: {held}.")
-    return notes
+    (product,) = page.products
+    scale = d.scales[product.key]
+    if page.kind == "depth":
+        return [
+            "The band depth of the group whose provider classes are on the page before, where "
+            "its feature was found. "
+            + _scale_words(scale, over="the depths above zero inside the licence")
+            + " A depth of zero, no feature found, is drawn clear."
+        ]
+    words = _scale_words(scale, dates=len(page.dates))
+    if page.kind == "bands":
+        words += " Each emissivity band is on a stretch of its own."
+    share = d.share_with_value(product)
+    held = (
+        ""
+        if share is None
+        else f"{_date(d, product)}: holds a value over {share:.0%} of the licence."
+    )
+    return [words, held]
 
 
 def _class_notes(d: Drawing, page: Page) -> list[str]:
@@ -1084,7 +1071,7 @@ def _class_notes(d: Drawing, page: Page) -> list[str]:
     no map is drawn. Every cell holding a value said only that a class code was written there,
     including the code that names no mineral."""
 
-    product, *beside = page.products
+    (product,) = page.products
     found = _found_share(d, product)
     featureless = d.featureless_codes(product)
     shares = d.class_shares(product)
@@ -1095,7 +1082,7 @@ def _class_notes(d: Drawing, page: Page) -> list[str]:
         return [
             f"{where}: the provider found no feature of this group anywhere in the licence"
             + (f" (class {codes}, band depth 0)" if codes else "")
-            + ", so no map is drawn."
+            + ", so nothing is drawn over the ground and the group's depth has no page."
         ]
     notes = [
         f"{where}: the group's feature was found over {found:.1%} of the licence, where the "
@@ -1107,17 +1094,15 @@ def _class_notes(d: Drawing, page: Page) -> list[str]:
             else ""
         )
     ]
-    for depth in beside:
+    if d.depth_of(product) is not None:
         notes.append(
-            "Beside it, the band depth of the same group, where its feature was found. "
-            + _scale_words(d.scales[depth.key], over="the depths above zero inside the licence")
-            + " A depth of zero, no feature found, is drawn clear."
+            "The band depth of the same group, where its feature was found, is on the next page."
         )
     return notes
 
 
 def sheets(d: Drawing, pages: Sequence[Page]) -> list[sheet_package.Sheet]:
-    """The summary and every page of products as package sheets, numbered in order."""
+    """The summary and every map page as package sheets, numbered in order."""
 
     found = [sheet_package.Sheet("Summary", lambda: summary_sheet(d, pages))]
     makers = {
@@ -1128,8 +1113,10 @@ def sheets(d: Drawing, pages: Sequence[Page]) -> list[sheet_package.Sheet]:
         "scalar": product_sheet,
         "bands": product_sheet,
         "classes": product_sheet,
+        "depth": product_sheet,
     }
     for page in pages:
         found.append(sheet_package.Sheet(page.name, lambda page=page: makers[page.kind](d, page)))
     d.page_numbers.update({sheet.name: index for index, sheet in enumerate(found, start=1)})
+    d.pages = list(pages)
     return found

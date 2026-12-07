@@ -15,19 +15,20 @@ model), ``package/`` holds, as every package does (``package_outputs``):
   can drape it as it lies;
 - the sheets (a summary with the leading model, the coverage, one map per model, the test on the
   drilled holes, Methods and Sources) as PNGs and one PDF;
-- the GeoPackage (licence, detail areas, the drilled holes tested, and the lines and areas drawn
-  between the cell centres: each deposit model's contours, ``contours_<model>``, and where each
-  model ranks first, ``leading_model_regions``), the tables, the QGIS project, the Facts, the
-  Sources and the index.
+- the GeoPackage (licence, detail areas and the drilled holes tested), the tables, the QGIS
+  project, the Facts, the Sources and the index.
 
 The sheets and the 3-D view draw the maps between the centres of their cells
 (``between_centres``, the owner's decision of 2 December 2026): a 50 m cell is the centre of a
-250 m window, so the cells drawn whole show the grid, not the evidence. Each model's map is
-interpolated bilinearly between the centres and contoured there (:func:`map_contours`): its
-Bayes factor against barren ground at the bounds of Kass and Raftery's bands of evidence, its
-relative weight at the processing standard's levels, and where it ranks first; the summary and
-the coverage are drawn as those areas. Every page and layer says so, and the rasters keep the
-cells, the values.
+250 m window, so the cells drawn whole show the grid, not the evidence. Every map is a map page
+of the shared layout (``sheet_package.map_page``). Each model's map is drawn as an image
+interpolated bilinearly between the centres (``map_sheets.draw_surface``), the model ranked
+first as the model whose interpolated relative weight is the largest and the coverage as the
+interpolated count of families rounded (``map_sheets.draw_classes``), without contours: the
+3-D view alone contours the maps (:func:`map_contours`, the owner's request of 7 December 2026):
+each model's Bayes factor against barren ground at the bounds of Kass and Raftery's bands of
+evidence, its relative weight at the processing standard's levels, and where it ranks first.
+Every page says so, and the rasters keep the cells, the values.
 
 Nothing here computes a scientific quantity: the maps are ``core.interpretation.deposit_maps``'s
 and the test ``deposit_map_validation``'s. A Bayes factor is drawn as its log10 on one diverging
@@ -53,7 +54,6 @@ from mining_pipeline.products import (
     color_ramps,
     map_sheets,
     package_outputs,
-    sheet_labels,
     sheet_package,
     sheet_tables,
 )
@@ -82,8 +82,6 @@ CELLS_FILE = "Deposit_Maps_Cells.parquet"
 FACTOR_LIMIT = 2.0
 #: Codes of the leading-model and coverage rasters beyond the models' own.
 NO_EVIDENCE, OUTSIDE = 254, 255
-#: What a sheet writes where a table has no value.
-EMPTY = "—"
 #: The lowest a table on the test sheet reaches, in figure fractions: clear of the footer.
 PAGE_FLOOR = 0.07
 QUALIFICATION = (
@@ -108,18 +106,12 @@ KIND_WORDS = {
     "intrusion_proximity": "intrusion proximity",
     "mineral_system": "mineral systems",
 }
-_MAP = (0.05, 0.09, 0.55, 0.80)
 _GROUP_OTHERS = "Deposit models against the others"
 _GROUP_BARREN = "Deposit models against barren ground"
 _GROUP_WEIGHTS = "Relative weights"
 _GROUP_COVERAGE = "Coverage"
-_GROUP_CONTOURS = "Contours and areas, drawn between cell centres"
-#: The table of the areas where each model ranks first.
-REGIONS_LAYER = "leading_model_regions"
-#: How each kind of contour is drawn on the sheets: its line width in points.
-FACTOR_WIDTHS = (1.1, 1.5, 1.9)
-WEIGHT_WIDTH = 1.0
-WEIGHT_DASHES = (3.0, 1.6)
+#: How opaque the maps are drawn over the terrain's hillshade, so the relief reads through them.
+MAP_OPACITY = 0.85
 #: How a drilled hole is drawn on the maps: its trace's width and its collar's size in points.
 HOLE_TRACE_WIDTH = 1.1
 HOLE_COLLAR_SIZE = 3.2
@@ -198,7 +190,8 @@ def _hex(rgb) -> str:
 # ---- the maps drawn between their cell centres ---------------------------------------------------
 @dataclass(frozen=True)
 class MapContours:
-    """What the maps draw between their cell centres (``between_centres``): per deposit model
+    """What the 3-D view draws of the maps between their cell centres (``between_centres``),
+    where the sheets draw the maps as images alone: per deposit model
     its contours of the Bayes factor against barren ground, each :class:`Contour` at its factor
     (``factors``), and of its relative weight (``weights``); and, for every model barren ground
     included, where it ranks first (``regions``), its relative weight interpolated between the
@@ -216,10 +209,9 @@ def map_contours(
     weights: Mapping[str, np.ndarray],
     transform,
 ) -> MapContours:
-    """The contours and areas of the maps, each grid north row first on ``transform``: the
-    package draws them from its own maps, the 3-D view from the run's rasters
-    (``scene_deposits.deposit_map_outlines``), so both draw the same lines. The levels are the
-    processing standard's (``map_display.deposit_maps``)."""
+    """The contours and areas of the maps, each grid north row first on ``transform``, as the
+    3-D view draws them from the run's rasters (``scene_deposits.deposit_map_outlines``). The
+    levels are the processing standard's (``map_display.deposit_maps``)."""
 
     levels = between_centres.display_standard().deposit_maps
     factors: dict[str, list[between_centres.Contour]] = {}
@@ -244,7 +236,7 @@ def map_contours(
 
 
 def contour_label(quantity: str, level: float) -> str:
-    """A contour's words, as the sheets, the GeoPackage and the 3-D view's legend give them."""
+    """A contour's words, as the 3-D view's legend gives them."""
 
     if quantity == "against_barren":
         from mining_pipeline.core.interpretation.deposit_bands import glow_band
@@ -254,173 +246,28 @@ def contour_label(quantity: str, level: float) -> str:
 
 
 def between_centres_note(cell_m: float) -> str:
-    """What every page and layer drawn between the cell centres says of it."""
+    """What every map page drawn between the cell centres says of it."""
 
     return (
         "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
-        f"{cell_m:g} m cells, lines and areas contoured there, never into a cell nothing "
-        "observes; a display only. The cells, the package's rasters, are the values every "
-        "number is read from."
+        f"{cell_m:g} m cells, never into a cell nothing observes; a display only, without "
+        "contours (the 3-D view contours the maps). The cells, the package's rasters, are the "
+        "values every number is read from."
     )
 
 
 def factor_colour(level: float) -> str:
-    """The colour of a Bayes factor's contour: the factor scale's at its log10."""
+    """The colour of a Bayes factor's contour in the 3-D view: the factor scale's at its
+    log10."""
 
     return _hex(color_ramps.colourize(np.array([math.log10(level)]), _factor_scale([0.0]))[0] / 255)
 
 
 def weight_colour(level: float) -> str:
-    """The colour of a relative weight's contour: the weight scale's at the level."""
+    """The colour of a relative weight's contour in the 3-D view: the weight scale's at the
+    level."""
 
     return _hex(color_ramps.colourize(np.array([level]), _weight_scale([0.0]))[0] / 255)
-
-
-def _contour_layers(contours: MapContours, compiled, epsg: int) -> list[package_outputs.Layer]:
-    """The contours as one GeoPackage table per deposit model and the areas where each model
-    ranks first as one more, each styled as the sheets draw it."""
-
-    import geopandas as gpd
-
-    from mining_pipeline.core.interpretation.deposit_bands import glow_band
-    from mining_pipeline.products.qgis_project import (
-        categorized_qml,
-        line_symbol,
-        polygon_fill,
-        qgis_rgba,
-    )
-
-    labels = compiled.model.hypotheses
-    levels = between_centres.display_standard().deposit_maps
-    keys = [
-        ("against_barren", level, factor_colour(level), width / 2.6, False)
-        for level, width in zip(levels.factor_levels, FACTOR_WIDTHS, strict=False)
-    ] + [
-        ("weight", level, weight_colour(level), WEIGHT_WIDTH / 2.6, True)
-        for level in levels.weight_levels
-    ]
-    style = categorized_qml(
-        "key",
-        [
-            (f"{quantity}:{level:g}", contour_label(quantity, level),
-             line_symbol(qgis_rgba(colour), round(width, 2), dash=dash))
-            for quantity, level, colour, width, dash in keys
-        ],
-        geometry_type=1,
-    )  # fmt: skip
-    layers = []
-    for model in contours.weights:
-        rows = [
-            {
-                "model": model,
-                "quantity": quantity,
-                "level": item.level,
-                "log10_level": math.log10(item.level) if quantity == "against_barren" else None,
-                "band": glow_band(item.level) if quantity == "against_barren" else None,
-                "label": contour_label(quantity, item.level),
-                "key": f"{quantity}:{item.level:g}",
-                "geometry": item.geometry,
-            }
-            for quantity, found in (
-                ("against_barren", contours.factors.get(model, [])),
-                ("weight", contours.weights[model]),
-            )
-            for item in found
-        ]
-        if not rows:
-            continue
-        layers.append(
-            package_outputs.Layer(
-                name=f"contours_{model}",
-                frame=gpd.GeoDataFrame(rows, geometry="geometry", crs=epsg),  # ty: ignore[no-matching-overload]
-                title=f"{labels[model]['label']}: contours between cell centres",
-                group=_GROUP_CONTOURS, style=style, visible=False,
-            )
-        )  # fmt: skip
-    rows = [
-        {
-            "model": model,
-            "label": labels[model]["label"],
-            "barren": model == compiled.barren,
-            "area_ha": float(geometry.area) / 1e4,
-            "geometry": geometry,
-        }
-        for model, geometry in contours.regions.items()
-        if not geometry.is_empty
-    ]
-    if rows:
-        categories = [
-            (
-                model, str(labels[model]["label"]),
-                polygon_fill(
-                    qgis_rgba(color_ramps.deposit_colour(model, barren=model == compiled.barren))
-                    .rsplit(",", 1)[0] + ",210",
-                    "60,60,60,255", 0.15,
-                ),
-            )
-            for model in (str(row["model"]) for row in rows)
-        ]  # fmt: skip
-        layers.append(
-            package_outputs.Layer(
-                name=REGIONS_LAYER,
-                frame=gpd.GeoDataFrame(rows, geometry="geometry", crs=epsg),  # ty: ignore[no-matching-overload]
-                title="Model ranked first, between cell centres", group=_GROUP_CONTOURS,
-                style=categorized_qml("model", categories, geometry_type=2), visible=False,
-            )
-        )  # fmt: skip
-    return layers
-
-
-def _draw_contours(axes, context, model: str) -> list:
-    """The model's contours and the edge of the ground where it ranks first over its map, and
-    the legend entries they need."""
-
-    contours: MapContours = context["contours"]
-    frame = context["frame"]
-    handles = []
-    region = contours.regions.get(model)
-    colour = color_ramps.deposit_colour(model)
-    if region is not None and not region.is_empty:
-        map_sheets.draw_lines(axes, region, colour=colour, width=2.2, halo="#202020", zorder=3.4)
-        handles.append(
-            map_sheets.line_handle(
-                colour, 2.2, "Edge of the ground where it ranks first", halo="#202020"
-            )
-        )
-    levels = between_centres.display_standard().deposit_maps
-    for level, width in zip(levels.factor_levels, FACTOR_WIDTHS, strict=False):
-        found = [item for item in contours.factors.get(model, []) if item.level == level]
-        shade = factor_colour(level)
-        handles.append(
-            map_sheets.line_handle(
-                shade, width, f"Factor {level:g} against barren ground", halo="#202020"
-            )
-        )
-        for item in found:
-            map_sheets.draw_lines(axes, item.geometry, colour=shade, width=width, halo="#202020")
-            map_sheets.label_lines(axes, item.geometry, f"{level:g}", colour="#202020", frame=frame)
-    for level in levels.weight_levels:
-        shade = weight_colour(level)
-        handles.append(
-            map_sheets.line_handle(
-                shade,
-                WEIGHT_WIDTH,
-                f"Relative weight {level:g}",
-                halo="white",
-                dashes=WEIGHT_DASHES,
-            )  # fmt: skip
-        )
-        for item in contours.weights.get(model, []):
-            if item.level != level:
-                continue
-            map_sheets.draw_lines(
-                axes, item.geometry, colour=shade, width=WEIGHT_WIDTH, halo="white",
-                dashes=WEIGHT_DASHES,
-            )  # fmt: skip
-            map_sheets.label_lines(
-                axes, item.geometry, f"w {level:g}", colour="#303030", frame=frame
-            )
-    return handles
 
 
 def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict[str, Any]]]:
@@ -525,24 +372,25 @@ def _with_band(style, band: int):
 
 
 # ---- sheets ----------------------------------------------------------------------------------
-def _map(figure, context, rect):
+def _page(context, title: str, *, place: str | None = None):
+    """A map page of the licence (``sheet_package.map_page``, for ``place`` where it is for one)
+    on the terrain's hillshade, with the licence, the detail areas and the drilled holes
+    tested."""
+
     frame = context["frame"]
-    axes = figure.add_axes(rect)
-    axes.set_facecolor("white")
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    map_sheets.draw_relief(axes, context["shade"](frame), frame, alpha=0.55)
-    map_sheets.graticule(axes, frame, context["epsg"])
-    map_sheets.scale_bar(axes, frame)
-    map_sheets.draw_outline(
-        axes, map_sheets.exterior(context["boundary"]), colour=map_sheets.BOUNDARY_COLOUR,
-        width=1.0, dashes=(5, 3),
+    page = sheet_package.map_page(
+        context["project"], title, frame, epsg=context["epsg"], place=place,
+        relief=context["shade"](frame), boundary=[context["boundary"]], areas=context["areas"],
     )  # fmt: skip
-    for _name, geometry in context["areas"]:
-        map_sheets.draw_outline(axes, geometry, colour=map_sheets.AREA_COLOUR, width=0.8)
-    _draw_holes(axes, context["holes"])
-    return axes
+    _draw_holes(page.axes, context["holes"])
+    return page
+
+
+def _extent(context) -> tuple[float, float, float, float]:
+    """The (west, east, south, north) of the map's grid."""
+
+    west, south, east, north = context["grid"].bounds
+    return (west, east, south, north)
 
 
 def _draw_holes(axes, holes) -> None:
@@ -567,73 +415,36 @@ def _draw_holes(axes, holes) -> None:
     )  # fmt: skip
 
 
-def _hole_key(figure, context, above, *, size: float) -> float:
-    """The drilled holes' entry in a sheet's key, set just below the legend ``above`` and lined
-    up with it; returns the bottom of the key, in figure fractions."""
+def _hole_handles(context) -> list:
+    """The drilled holes' entry in a map's key, where the map draws any."""
 
     from matplotlib.lines import Line2D
 
-    figure.canvas.draw()
-    inverse = figure.transFigure.inverted()
-    box = above.get_window_extent().transformed(inverse)
     if context["holes"] is None or not len(context["holes"]):
-        return box.y0
-    handle = Line2D(
-        [], [], color=color_ramps.DRILL_TRACE_COLOUR, lw=HOLE_TRACE_WIDTH, marker="o",
-        ms=HOLE_COLLAR_SIZE, mfc=color_ramps.DRILL_TRACE_COLOUR, mec="#202020", mew=0.4,
-        label="Drilled hole tested: collar and straight trace in plan",
-    )  # fmt: skip
-    key = figure.legend(
-        handles=[handle], loc="upper left", bbox_to_anchor=(box.x0, box.y0), borderaxespad=0.0,
-        fontsize=size, frameon=False,
-    )  # fmt: skip
-    figure.canvas.draw()
-    return key.get_window_extent().transformed(inverse).y0
-
-
-def _name_areas(axes, context) -> None:
-    """The areas' names outside their outlines, written once the map is drawn so that they keep
-    off its contour lines and the words along them."""
-
-    sheet_labels.name_areas(axes, context["areas"], colour=map_sheets.AREA_COLOUR, size=6.5)
+        return []
+    return [
+        Line2D(
+            [], [], color=color_ramps.DRILL_TRACE_COLOUR, lw=HOLE_TRACE_WIDTH, marker="o",
+            ms=HOLE_COLLAR_SIZE, mfc=color_ramps.DRILL_TRACE_COLOUR, mec="#202020", mew=0.4,
+            label="Drilled hole tested: collar and straight trace in plan",
+        )
+    ]  # fmt: skip
 
 
 def _model_sheet(context, model: str):
     values, compiled = context["values"], context["compiled"]
     index = values.models.index(model)
     label = compiled.model.hypotheses[model]["label"]
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, context["project"], f"{label}: evidence against the other models")
-    axes = _map(figure, context, _MAP)
+    page = _page(context, "Evidence against the other models", place=label)
     cells = values.against_others[index]
     scale = _factor_scale(cells)
-    west, south, east, north = context["grid"].bounds
     map_sheets.draw_surface(
-        axes, context["grid"].spread(cells), (west, east, south, north), scale,
-        frame=context["frame"], alpha=0.85,
+        page.axes, context["grid"].spread(cells), _extent(context), scale, frame=page.frame,
+        alpha=MAP_OPACITY,
     )  # fmt: skip
-    handles = _draw_contours(axes, context, model)
-    _name_areas(axes, context)
-    map_sheets.north_arrow(figure, x=0.62, y=0.12, height=0.06)
-    # Its two-line title ends below the sheet's title, which a long model name runs across.
-    bar = map_sheets.ramp_bar(
-        figure, scale, (0.65, 0.585, 0.015, 0.25),
-        title="log10 Bayes factor against\nthe other models",
-    )  # fmt: skip
-    lines = figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(0.645, 0.335), fontsize=6.3,
-        frameon=False, title="Lines", title_fontsize=6.8, alignment="left",
-    )  # fmt: skip
-    _hole_key(figure, context, lines, size=6.3)
     seen = np.isfinite(cells)
     test = [row for row in context["validation"].get("results", []) if row["model"] == model]
     notes = [
-        f"Bayes factor of the evidence within {context['window']:g} m of each cell under "
-        f"{label} against the licence's other models together (each by its prior): above "
-        "1 (red) the window's evidence is likelier under this model, below 1 (blue) under the "
-        "others. 2 on the scale is a factor of 100, -2 one of 1/100.",
-        f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
-        f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         f"Prior {compiled.model.priors[model]:.2f}; suite "
         f"{', '.join(compiled.model.hypotheses[model]['suite']) or 'none'}; mineral systems "
         + (
@@ -644,9 +455,6 @@ def _model_sheet(context, model: str):
             or "none"
         )
         + ".",
-        "Lines: the model's Bayes factor against barren ground at the bounds of Kass and "
-        "Raftery's bands of evidence (3 positive, 20 strong, 150 very strong), its relative "
-        "weight, and the edge of the ground where it ranks first.",
         between_centres_note(context["cell"]),
     ]
     for row in test:
@@ -654,11 +462,22 @@ def _model_sheet(context, model: str):
             notes.append(_test_text(row, context["validation"].get("unit", "holes")))
     if not test:
         notes.append(f"Not yet tested on drilled holes: {context['validation_reason']}.")
-    # The notes beside the bar start level with its top, below its title, which runs across
-    # their column.
-    top = bar.get_position().y1
-    map_sheets.wrapped(figure, notes, x=0.70, y=top, width=50, bottom=0.35, size=6.6)
-    return figure
+    sheet_package.side_column(
+        page,
+        colour_scale=scale,
+        scale_title="log10 Bayes factor against the others",
+        scale_notes=[
+            f"Bayes factor of the evidence within {context['window']:g} m of each cell under "
+            f"{label} against the licence's other models together (each by its prior): above "
+            "1 (red) the window's evidence is likelier under this model, below 1 (blue) under "
+            "the others. 2 on the scale is a factor of 100, -2 one of 1/100.",
+            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+            f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
+        ],
+        key=_hole_handles(context),
+        notes=notes,
+    )
+    return page.figure
 
 
 def _test_text(row: Mapping[str, Any], unit: str) -> str:
@@ -695,7 +514,7 @@ def _p(value) -> str:
     """A p-value to two places, or to three below 0.01 (999 draws resolve 0.001)."""
 
     if value is None:
-        return EMPTY
+        return map_sheets.MISSING
     return f"{float(value):.3f}" if float(value) < 0.01 else f"{float(value):.2f}"
 
 
@@ -709,98 +528,95 @@ def _interval(row: Mapping[str, Any]) -> str | None:
 
 
 def _summary_sheet(context):
-    compiled = context["compiled"]
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, context["project"], "Deposit models: the model ranked first")
-    axes = _map(figure, context, _MAP)
-    classes = context["leading_classes"]
-    for model, region in context["contours"].regions.items():
-        colour = color_ramps.deposit_colour(model, barren=model == compiled.barren)
-        map_sheets.draw_areas(axes, region, colour=colour, edge="#3a3a3a", width=0.3, alpha=0.85)
-    _name_areas(axes, context)
     from matplotlib.patches import Patch
 
-    # The key lists the models the map colours, those ranked first somewhere, not the catalogue.
-    labels = compiled.model.hypotheses
-    drawn = {
-        labels[model]["label"]
-        for model, region in context["contours"].regions.items()
-        if not region.is_empty
+    values, compiled = context["values"], context["compiled"]
+    page = _page(context, "The deposit model ranked first")
+    colours = {
+        index: color_ramps.deposit_colour(model, barren=model == compiled.barren)
+        for index, model in enumerate(values.models)
     }
-    key = figure.legend(
-        handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes
-                 if _c != NO_EVIDENCE and label in drawn],
-        loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
+    # The model ranked first is drawn on the squares the maps are drawn on: each model's relative
+    # weight interpolated between the cell centres, and each square in the colour of the model
+    # whose weight is the largest there, so neighbouring models meet where two interpolated
+    # weights are equal, where the 3-D view draws the edge of the ground each ranks first.
+    _image, drawn = map_sheets.draw_classes(
+        page.axes, [context["grid"].spread(weights) for weights in values.weights],
+        _extent(context), colours, frame=page.frame, alpha=MAP_OPACITY,
     )  # fmt: skip
-    below = _hole_key(figure, context, key, size=6.5)
+    labels = compiled.model.hypotheses
+    barren = values.models.index(compiled.barren)
+    # The key lists the models the map colours, those ranked first somewhere, not the catalogue;
+    # barren ground, the ground most of a licence is, first.
+    key = [
+        Patch(facecolor=colours[index], alpha=MAP_OPACITY,
+              label=labels[values.models[index]]["label"])
+        for index in sorted(drawn, key=lambda index: (index != barren, index))
+    ]  # fmt: skip
+    # The short notes first, so they stand whole above the north arrow; the rest under it.
     notes = [
-        QUALIFICATION,
-        f"Grid {context['cell']:g} m; window radius {context['window']:g} m; evidence from "
-        f"{context['depth'][0]:g} m to {context['depth'][1]:g} m below the ground for the "
-        "geophysics. The model ranked first has the largest relative weight under the "
-        "licence's priors; grey where barren ground does. Each area is where the model's "
-        "relative weight, interpolated between the cell centres, is at least every other "
-        "model's, so neighbouring areas meet where two weights are equal.",
+        f"Grid {context['cell']:g} m; window radius {context['window']:g} m; the geophysics "
+        f"read from {context['depth'][0]:g} to {context['depth'][1]:g} m below the ground. "
+        "Each point is in the colour of the model with the largest relative weight under the "
+        "licence's priors there, grey where barren ground has it.",
         between_centres_note(context["cell"]),
+        QUALIFICATION,
         # The catalogue's own status is its change record, kept in the result facts; the reader
         # needs only which version scored the maps and what kind of numbers its rows are.
         f"Deposit-model catalogue version {compiled.catalogue.version}: its likelihoods are "
-        "drafted judgement, each a stated belief from the literature the catalogue cites beside "
-        "it, none a frequency measured at a licence.",
+        "drafted judgement from the literature it cites, not frequencies measured at a licence.",
         context["satellite_text"],
     ]
-    map_sheets.wrapped(
-        figure, notes, x=0.62, y=min(0.72, below - 0.03), width=70, bottom=0.07, size=6.4
-    )
-    return figure
+    sheet_package.side_column(page, key=[*key, *_hole_handles(context)], notes=notes)
+    return page.figure
 
 
 def _coverage_sheet(context):
+    from matplotlib.patches import Patch
+
     from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
 
     values = context["values"]
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, context["project"], "Which families of evidence observe each cell")
-    axes = _map(figure, context, _MAP)
-    count = context["grid"].spread(values.families_observed.astype(float))
+    page = _page(context, "Which families of evidence observe each cell")
     classes = coverage_classes(len(FAMILIES))
-    for code, _label, colour in classes:
-        # A count's area is where the count, interpolated between the cell centres, rounds to
-        # it: two neighbouring counts meet half-way between their cells' centres.
-        area = between_centres.band(count, context["grid"].transform, code - 0.5, code + 0.5)
-        map_sheets.draw_areas(axes, area, colour=colour, edge=colour, width=0.2, alpha=0.85)
-    _name_areas(axes, context)
-    from matplotlib.patches import Patch
-
-    key = figure.legend(
-        handles=[Patch(facecolor=colour, label=label) for _c, label, colour in classes],
-        loc="upper left", bbox_to_anchor=(0.62, 0.89), fontsize=6.5, frameon=False,
+    # A count's ground is where the count of families, interpolated between the cell centres,
+    # rounds to it (half-way counts round up, as the 3-D view's bands hold them): two
+    # neighbouring counts meet half-way between their cells' centres.
+    _image, drawn = map_sheets.draw_classes(
+        page.axes, [context["grid"].spread(values.families_observed.astype(float))],
+        _extent(context), {code: colour for code, _label, colour in classes},
+        classify=lambda drawn: np.floor(drawn[0] + 0.5), frame=page.frame, alpha=MAP_OPACITY,
     )  # fmt: skip
-    _hole_key(figure, context, key, size=6.5)
     total = values.families_observed.size
-    rows = [["Family", "Kinds", "Cells", "Share"]]
-    for name, kinds in FAMILIES.items():
-        seen = int(values.observed[name].sum())
-        rows.append([
-            name.replace("_", " "), ", ".join(KIND_WORDS.get(kind, kind) for kind in kinds),
-            f"{seen:,}", f"{seen / total:.2f}",
-        ])  # fmt: skip
-    sheet_tables.table(figure, rows, x=0.62, y=0.55, widths=(0.09, 0.17, 0.05, 0.05), size=6.6)
-    map_sheets.wrapped(
-        figure,
-        [
+    observed = "; ".join(
+        f"{name.replace('_', ' ')} ({', '.join(KIND_WORDS.get(kind, kind) for kind in kinds)}) "
+        f"{int(values.observed[name].sum()):,}, {map_sheets.percent(values.observed[name].mean())}"
+        for name, kinds in FAMILIES.items()
+    )
+    sheet_package.side_column(
+        page,
+        key=[
+            *(
+                Patch(facecolor=colour, alpha=MAP_OPACITY, label=label)
+                for code, label, colour in classes
+                if code in drawn
+            ),
+            *_hole_handles(context),
+        ],  # fmt: skip
+        notes=[
+            f"Cells each family observes, of the {total:,} scored: {observed}.",
             "A family that observes nothing at a cell is left out of its scores there, never "
-            "read as absent. The members of a family (the suites of every model read from the "
-            "same samples, the systems from the same mineral groups) count together as one "
-            "kind of evidence; the rock chips together weigh "
-            f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one (the "
-            "catalogue's rock-family weight).",
-            *_reach_lines(context["surface_reach"], context["populations"]),
+            "read as absent. A family's members (every model's suites read from the same "
+            "samples, the systems from the same mineral groups) count as one kind of evidence, "
+            f"the rock chips together as "
+            f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one.",
             between_centres_note(context["cell"]),
+            *_reach_lines(
+                context["surface_reach"], context["populations"], window=context["window"]
+            ),
         ],
-        x=0.62, y=0.30, width=70, bottom=0.07, size=6.6,
-    )  # fmt: skip
-    return figure
+    )
+    return page.figure
 
 
 def _validation_sheet(context):
@@ -832,17 +648,17 @@ def _validation_sheet(context):
         cut = bool(first.get("elements"))
         cells = [
             label[model]["label"],
-            str(first["reaching"]) if cut else EMPTY,
-            str(first["not_reaching"]) if cut else EMPTY,
+            str(first["reaching"]) if cut else map_sheets.MISSING,
+            str(first["not_reaching"]) if cut else map_sheets.MISSING,
         ]
         for name in SCORES:
             row = scored.get(name, {})
             if row.get("auc") is None:
-                cells += ["not tested", EMPTY, EMPTY, EMPTY]
+                cells += ["not tested", *[map_sheets.MISSING] * 3]
                 continue
             cells += [
                 f"{row['auc']:.2f}", _p(row.get("permutation_p_value")),
-                _p(row.get("shift_p_value")), _interval(row) or EMPTY,
+                _p(row.get("shift_p_value")), _interval(row) or map_sheets.MISSING,
             ]  # fmt: skip
         rows.append(cells)
     y = sheet_tables.table(
@@ -998,7 +814,7 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
         cells = [place["place"], str(place["intervals_scored"])]
         for model in models:
             reached = place.get(f"reaches:{model}")
-            word = EMPTY if reached is None else ("reaches" if reached else "does not")
+            word = map_sheets.MISSING if reached is None else ("reaches" if reached else "does not")
             cells.append(f"{word}; {place[f'against_others:{model}']:+.2f}")
         rows.append(cells)
     size = 6.4
@@ -1044,27 +860,31 @@ def _methods(context) -> list[str]:
         context["satellite_text"],
         "Each map is tested on the drilled holes it did not see (see the test sheet).",
         "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
-        "sheets and the 3-D view draw each map interpolated bilinearly between the cell "
-        "centres, its weights taken over the centres that hold a value, and contour it there by "
-        "marching squares, no line entering a cell nothing observes: each deposit model's "
-        "Bayes factor against barren ground at "
+        "sheets and the 3-D view draw each map as an image interpolated bilinearly between the "
+        "cell centres, its weights taken over the centres that hold a value, never into a cell "
+        "nothing observes; the model ranked first is the model whose interpolated relative "
+        "weight is the largest, and the coverage the interpolated count of families rounded. "
+        "The sheets draw no contours; the 3-D view contours each deposit model's Bayes factor "
+        "against barren ground at "
         + ", ".join(f"{level:g}" for level in context["display"].factor_levels)
         + " (the bounds of Kass and Raftery's bands of evidence, 1995) and its relative weight "
         "at "
         + ", ".join(f"{level:g}" for level in context["display"].weight_levels)
-        + " (judgement), and where each model ranks first, its relative weight interpolated so "
-        "at least every other model's; the coverage is drawn as the areas where the count of "
-        "families, interpolated so, rounds to each count. The GeoPackage holds these lines and "
-        "areas; the rasters keep the cells, the values every number is read from.",
+        + " (judgement). The rasters keep the cells, the values every number is read from.",
     ]
 
 
 def _reach_lines(
-    reach: Sequence[Mapping[str, Any]], populations: Sequence[Mapping[str, Any]] = ()
+    reach: Sequence[Mapping[str, Any]],
+    populations: Sequence[Mapping[str, Any]] = (),
+    *,
+    window: float | None = None,
 ) -> list[str]:
     """Each surface population's radius, for the sheets, the population named as its run's
     records name it (``populations``, the run's record of what it read;
-    ``geochemistry_package.reader_name``), not by its key."""
+    ``geochemistry_package.reader_name``), not by its key. Given the map's ``window`` radius,
+    only the populations read beyond it are listed, and the others said to keep it: the coverage
+    sheet's short form, the Methods listing every population."""
 
     from mining_pipeline.products.geochemistry_package import reader_name
 
@@ -1078,15 +898,25 @@ def _reach_lines(
         )
         for item in populations
     }
-    return [
-        "Surface populations, read within: "
-        + "; ".join(
+
+    def read(item) -> str:
+        return (
             f"{names.get(str(item['population']), item['population'])}, {item['stations']} "
             f"{item['role']} stations {map_sheets.format_value(item['neighbour_spacing_m'])} m "
             f"apart: {item['radius_m']:.0f} m"
-            for item in reach
         )
-        + "."
+
+    if window is None:
+        return ["Surface populations, read within: " + "; ".join(map(read, reach)) + "."]
+    wider = [item for item in reach if round(float(item["radius_m"])) > round(window)]
+    if not wider:
+        return [f"Every surface population is read within the {window:g} m window."]
+    return [
+        f"Read beyond the {window:g} m window, where the stations stand too far apart for the "
+        "window to hold the catalogue's minimum: "
+        + "; ".join(map(read, wider))
+        + ". The other surface populations are "
+        "read within the window (the Methods sheet lists each)."
     ]
 
 
@@ -1138,37 +968,11 @@ def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
     from mining_pipeline.products.qgis_project import (
         line_symbol,
         point_symbol,
-        polygon_outline,
+        qgis_rgba,
         single_symbol_qml,
     )
 
-    def rgba(colour: str) -> str:
-        return ",".join(str(int(round(255 * c))) for c in color_ramps.hex_to_rgb(colour)) + ",255"
-
-    layers = [
-        package_outputs.Layer(
-            name="licence",
-            frame=gpd.GeoDataFrame({"name": ["licence"]}, geometry=[boundary], crs=epsg),  # ty: ignore[no-matching-overload]
-            title="Licence", group=package_outputs.OUTLINES,
-            style=single_symbol_qml(
-                polygon_outline(rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
-            ),
-        ),
-    ]  # fmt: skip
-    if areas:
-        layers.append(
-            package_outputs.Layer(
-                name="detail_areas",
-                frame=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                    {"name": [n for n, _ in areas]}, geometry=[g for _, g in areas], crs=epsg
-                ),
-                title="Detail areas", group=package_outputs.OUTLINES,
-                style=single_symbol_qml(
-                    polygon_outline(rgba(map_sheets.AREA_COLOUR), 0.6), geometry_type=2
-                ),
-                label="name", label_scale=package_outputs.AREA_LABEL_SCALE,
-            )
-        )  # fmt: skip
+    layers = package_outputs.outline_layers([boundary], areas, epsg=epsg)
     if holes is not None and len(holes):
         from shapely.geometry import LineString
 
@@ -1185,7 +989,7 @@ def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
                 title="Drilled holes tested, straight traces in plan",
                 group=package_outputs.OUTLINES,
                 style=single_symbol_qml(
-                    line_symbol(rgba(color_ramps.DRILL_TRACE_COLOUR), 0.4), geometry_type=1
+                    line_symbol(qgis_rgba(color_ramps.DRILL_TRACE_COLOUR), 0.4), geometry_type=1
                 ),
             ),
             package_outputs.Layer(
@@ -1196,7 +1000,7 @@ def _layers(boundary, areas, holes, epsg: int) -> list[package_outputs.Layer]:
                 ),
                 title="Drilled holes tested, collars", group=package_outputs.OUTLINES,
                 style=single_symbol_qml(
-                    point_symbol(rgba(color_ramps.DRILL_TRACE_COLOUR), 2.0), geometry_type=0
+                    point_symbol(qgis_rgba(color_ramps.DRILL_TRACE_COLOUR), 2.0), geometry_type=0
                 ),
                 label="hole_id", label_scale=package_outputs.DETAIL_LABEL_SCALE,
             ),
@@ -1295,13 +1099,6 @@ def write_maps(
     values = scores.maps(reliabilities)
     stem = f"{sheet_package.safe_name(spec.project, 'Licence')}_Deposit_Maps"
     project_rasters, raster_records = _rasters(folder, grid, values, compiled)
-    contours = map_contours(
-        values.models,
-        compiled.barren,
-        {model: grid.spread(values.against_barren[i]) for i, model in enumerate(values.models)},
-        {model: grid.spread(values.weights[i]) for i, model in enumerate(values.models)},
-        grid.transform,
-    )
     cells = _cells_table(grid, scores, values)
     atomic_bytes(output / CELLS_FILE, cells.to_parquet(index=False))
     holes = _holes(collars, validation)
@@ -1311,15 +1108,17 @@ def write_maps(
     context = {
         "project": spec.project, "epsg": spec.epsg, "grid": grid, "values": values,
         "compiled": compiled, "boundary": boundary, "areas": list(areas), "holes": holes,
-        "frame": sheet_package.to_panel(sheet_package.padded((west, east, south, north), 0.03), _MAP),
+        "frame": sheet_package.to_panel(
+            sheet_package.padded((west, east, south, north), 0.03), sheet_package.MAP_RECT
+        ),
         "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
-        "validation_reason": reason, "leading_classes": raster_records["coverage"][
-            "leading_classes"],
+        "validation_reason": reason,
         "satellite_text": _satellite_text(record.get("satellite") or {}, compiled),
         "surface_reach": list(record.get("surface_reach") or []),
         "populations": list(record.get("populations") or []),
-        "drilling": dict(record.get("drilling") or {}), "contours": contours, "display": between_centres.display_standard().deposit_maps,
+        "drilling": dict(record.get("drilling") or {}),
+        "display": between_centres.display_standard().deposit_maps,
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]
     sheets = [
@@ -1350,11 +1149,14 @@ def write_maps(
     for index, model in enumerate(values.models):
         others = values.against_others[index]
         seen = np.isfinite(others)
+        first = int((values.leading == index).sum())
         model_rows.append(
             {
                 "model": model,
                 "label": compiled.model.hypotheses[model]["label"],
                 "prior": compiled.model.priors[model],
+                "cells_ranked_first": first,
+                "area_ranked_first_ha": first * spec.grid.cell_m**2 / 1e4,
                 "cells_observed": int(seen.sum()),
                 "cells_above_1": int((others[seen] > 0).sum()),
                 "cells_above_10": int((others[seen] > 1).sum()),
@@ -1400,12 +1202,10 @@ def write_maps(
     ]
     package_outputs.write_outputs(
         folder, stem, title=f"{spec.project}: deposit maps", epsg=spec.epsg,
-        layers=[*_layers(boundary, areas, holes, spec.epsg),
-                *_contour_layers(contours, compiled, spec.epsg)],
+        layers=_layers(boundary, areas, holes, spec.epsg),
         tables=tables, files=files,
         rasters=project_rasters,
-        groups=["Summary", _GROUP_CONTOURS, _GROUP_OTHERS, _GROUP_BARREN, _GROUP_WEIGHTS,
-                _GROUP_COVERAGE,
+        groups=["Summary", _GROUP_OTHERS, _GROUP_BARREN, _GROUP_WEIGHTS, _GROUP_COVERAGE,
                 package_outputs.OUTLINES],
         extent=(west, south, east, north),
     )  # fmt: skip
@@ -1442,13 +1242,6 @@ def write_maps(
         "between_centres": {
             "rule": between_centres.display_standard().interpolation,
             "note": between_centres_note(spec.grid.cell_m),
-            "factor_levels": list(context["display"].factor_levels),
-            "weight_levels": list(context["display"].weight_levels),
-            "contour_layers": [f"contours_{model}" for model in contours.weights],
-            "regions_layer": REGIONS_LAYER,
-            "leading_area_ha": {
-                model: float(region.area) / 1e4 for model, region in contours.regions.items()
-            },
         },
         "satellite_reliabilities": dict(reliabilities),
         "validation": validation,

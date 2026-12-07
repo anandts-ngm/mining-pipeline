@@ -765,64 +765,46 @@ def test_the_drilled_tests_counts_are_written_with_thousands_separators():
     assert "1,243 of them reach a cut, 73 of them in runs of at least 10 m" in text
 
 
-def test_the_maps_are_contoured_between_cell_centres_and_the_cells_stay_the_values(mapped):
-    """Beside the cell rasters, the GeoPackage holds each deposit model's contours (its Bayes
-    factor against barren ground at Kass and Raftery's bounds and its relative weight at the
-    standard's levels) and where each model ranks first, every table styled; no line enters a
-    cell the run left unmapped, the areas do not overlap, and the rasters hold the run's cells."""
+def test_the_maps_are_drawn_as_images_and_the_cells_stay_the_values(mapped):
+    """The owner asked on 7 December 2026 for the maps' contours in the 3-D view alone: the
+    GeoPackage holds no contour or area layer, only the licence and the holes tested; the facts
+    and the Methods say the sheets draw images between the cell centres without contours; the
+    rasters hold the run's cells, and the ground each model ranks first is counted in them."""
 
     import rasterio
-    import shapely
-    from rasterio.features import shapes
-    from shapely.geometry import shape
 
-    from mining_pipeline.products import between_centres
-    from mining_pipeline.products.deposit_maps import REGIONS_LAYER
+    from mining_pipeline.products.deposit_maps import NO_EVIDENCE, OUTSIDE
 
     _result, out = mapped
     package = out / "package"
     gpkg = package / f"{STEM}.gpkg"
     summary = json.loads((out / "Deposit_Maps.json").read_text(encoding="utf-8"))
     tables = set(gpd.list_layers(gpkg).name)
-    deposit = [m for m in summary["rasters"] if m not in ("coverage", "barren_lithology")]
-    contoured = {f"contours_{model}" for model in deposit} & tables
-    assert contoured and REGIONS_LAYER in tables
-    styled = set(gpd.read_file(gpkg, layer="layer_styles").f_table_name)
-    assert contoured | {REGIONS_LAYER} <= styled
-    standard = between_centres.display_standard().deposit_maps
-    for table in contoured:
-        model = table.removeprefix("contours_")
-        lines = gpd.read_file(gpkg, layer=table)
-        factors = lines[lines.quantity == "against_barren"].level
-        weights = lines[lines.quantity == "weight"].level
-        assert set(factors) <= set(standard.factor_levels)
-        assert set(weights) <= set(standard.weight_levels)
-        with rasterio.open(out / summary["rasters"][model]["against_barren"]["path"]) as source:
-            mapped_cells = np.isfinite(source.read(1))
-            transform = source.transform
-        area = shapely.union_all(
-            [shape(g) for g, v in shapes(mapped_cells.astype("uint8"), transform=transform) if v]
-        )
-        assert area.buffer(1e-6).contains(lines.union_all())
-    regions = gpd.read_file(gpkg, layer=REGIONS_LAYER)
-    assert set(regions.model) <= set(summary["rasters"]) and "barren_lithology" in set(
-        regions.model
-    )
-    for a, b in itertools.combinations(regions.geometry, 2):
-        assert shapely.intersection(a, b).area < 1.0
+    assert {"licence", "drilled_holes", "drilled_hole_traces"} <= tables
+    assert not [table for table in tables if "contour" in table or "region" in table]
+    index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
+    titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
+    assert not [title for title in titles if "contour" in title.lower()]
+    assert "Licence boundary" in titles
+    facts = summary["between_centres"]
+    assert set(facts) == {"rule", "note"}
+    assert "Drawn between cell centres" in facts["note"] and "without contours" in facts["note"]
     # The rasters keep the cells, exactly as the run scored them.
+    deposit = [m for m in summary["rasters"] if m not in ("coverage", "barren_lithology")]
     cells = pd.read_parquet(out / "Deposit_Maps_Cells.parquet")
     with rasterio.open(out / summary["rasters"][deposit[0]]["against_others"]["path"]) as source:
         rows, columns = rasterio.transform.rowcol(source.transform, cells.easting, cells.northing)
         drawn = source.read(1)[np.asarray(rows), np.asarray(columns)]
     assert drawn == pytest.approx(cells[f"against_others:{deposit[0]}"].to_numpy(), nan_ok=True)
-    facts = summary["between_centres"]
-    assert facts["factor_levels"] == list(standard.factor_levels)
-    assert facts["weight_levels"] == list(standard.weight_levels)
-    assert "Drawn between cell centres" in facts["note"]
-    index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
-    titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
-    assert "Model ranked first, between cell centres" in titles
+    with rasterio.open(package / "rasters" / "leading_model.tif") as source:
+        leading = source.read(1)
+    ranked = sum(row["cells_ranked_first"] for row in summary["models"])
+    assert ranked == int(((leading != NO_EVIDENCE) & (leading != OUTSIDE)).sum()) > 0
+    cell = summary["grid"]["cell_m"]
+    for row in summary["models"]:
+        assert row["area_ranked_first_ha"] == pytest.approx(
+            row["cells_ranked_first"] * cell**2 / 1e4
+        )
 
 
 def test_the_licence_project_files_the_maps_under_targeting(mapped):
@@ -873,6 +855,14 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     maps = [panel for panel in panels if panel.equal]
     assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
     assert len({tuple(round(value, 2) for value in panel.drawn) for panel in maps}) == 1
+    # Every map stands where the shared map page puts it, as the other packages' maps do.
+    from mining_pipeline.products import sheet_package
+
+    width, height = maps[0].page
+    left, bottom, across, up = sheet_package.MAP_RECT
+    assert maps[0].slot == pytest.approx(
+        (left * width, bottom * height, across * width, up * height)
+    )
     (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
     assert a4_landscape(pdf)
 
@@ -938,19 +928,31 @@ def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monke
 
 def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeypatch):
     """Buduunkhad's summary map keyed all twelve deposit models of the catalogue where three
-    colours were drawn (documents audit of 5 December 2026). The key lists the models ranked
-    first somewhere on the map, those with an area, and no other."""
+    colours were drawn (documents audit of 5 December 2026). The key lists the models whose
+    colour the map draws, and no other, beside the licence; so does the coverage's key."""
 
     from mining_pipeline.engine.workflows.deposit_maps import execute
-    from mining_pipeline.products import sheet_package
+    from mining_pipeline.products import map_sheets, sheet_package
 
-    keyed: dict[str, list[str]] = {}
+    def rgb(colour) -> tuple[int, ...]:
+        return tuple(round(255 * part) for part in colour[:3])
+
+    keyed: dict[str, tuple[set, set]] = {}
     original = sheet_package.save_sheet
 
     def saving(figure, destination, **kwargs):
-        keyed[Path(destination).name] = [
-            text.get_text() for legend in figure.legends for text in legend.get_texts()
-        ]
+        name = Path(destination).name
+        if name.endswith(("_Summary.png", "_Coverage.png")):
+            handles = [
+                (text.get_text(), handle)
+                for legend in figure.legends
+                for text, handle in zip(legend.get_texts(), legend.legend_handles, strict=True)
+                if text.get_text() not in (map_sheets.LICENCE_KEY, map_sheets.AREAS_KEY)
+            ]
+            (axes,) = [item for item in figure.axes if item.get_aspect() == 1.0]
+            image = np.asarray(axes.images[-1].get_array())
+            drawn = {tuple(int(part) for part in pixel[:3]) for pixel in image[image[..., 3] > 0]}
+            keyed[name] = ({rgb(handle.get_facecolor()) for _, handle in handles}, drawn)
         return original(figure, destination, **kwargs)
 
     monkeypatch.setattr(sheet_package, "save_sheet", saving)
@@ -962,12 +964,59 @@ def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeyp
         pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
     )  # fmt: skip
     summary = json.loads((tmp_path / "out" / "Deposit_Maps.json").read_text(encoding="utf-8"))
-    labels = {row["model"]: row["label"] for row in summary["models"]}
-    areas = summary["between_centres"]["leading_area_ha"]
-    drawn = {labels[model] for model, area in areas.items() if area > 0}
-    (page,) = [name for name in keyed if name.endswith("_Summary.png")]
-    assert drawn and set(keyed[page]) == drawn
-    assert len(drawn) < len(labels)
+    assert len(keyed) == 2
+    for name, (key, drawn) in keyed.items():
+        assert drawn and key == drawn, name
+    (summary_page,) = [name for name in keyed if name.endswith("_Summary.png")]
+    assert len(keyed[summary_page][0]) < len(summary["models"])
+
+
+def test_every_map_is_drawn_as_an_image_without_contours(tmp_path, monkeypatch):
+    """On 7 December 2026 the owner asked for the deposit maps as images on the sheets and their
+    contours in the 3-D view alone: each model's map, the model ranked first and the coverage
+    are each one image drawn between the cell centres, with no contour line, filled area,
+    contour label or contour key; a missing value prints as every sheet prints it."""
+
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import PathPatch
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import deposit_maps as product
+    from mining_pipeline.products import map_sheets, sheet_package
+
+    seen: dict[str, tuple[list[str], int, int, int]] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        keys += [legend.get_title().get_text() for legend in figure.legends]
+        (axes,) = [item for item in figure.axes if item.get_aspect() == 1.0] or [None]
+        if axes is not None:
+            lines = sum(isinstance(item, LineCollection) for item in axes.collections)
+            areas = sum(isinstance(item, PathPatch) for item in axes.patches)
+            seen[Path(destination).name] = (keys, len(axes.images), lines, areas)
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    execute(
+        _map_specification(tmp_path), tmp_path / "out",
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+    )  # fmt: skip
+    maps = {
+        name: page for name, page in seen.items()
+        if name.endswith(("_Summary.png", "_Coverage.png")) or "_Model_" in name
+    }  # fmt: skip
+    assert len(maps) > 2
+    for name, (keys, images, lines, areas) in maps.items():
+        assert images >= 1 and lines == 0 and areas == 0, name
+        assert not [key for key in keys if key.startswith(("Factor", "Relative weight", "Edge",
+                                                            "Lines"))], name  # fmt: skip
+        assert map_sheets.LICENCE_KEY in keys, name
+    assert product._p(None) == map_sheets.MISSING
+    assert not hasattr(product, "EMPTY")
 
 
 def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
@@ -1105,6 +1154,17 @@ def test_the_surface_populations_are_named_by_their_runs_records_not_their_keys(
         "apart: 250 m."
     )
     assert "assay/" not in line and "pxrf/" not in line
+    # The coverage sheet lists only the populations read beyond the window.
+    (short,) = _reach_lines(reach, populations, window=250.0)
+    assert short == (
+        "Read beyond the 250 m window, where the stations stand too far apart for the window to "
+        "hold the catalogue's minimum: 2025 contractor soil (SGS IC40A, IC40M and FAE303), 798 "
+        "soil stations 300 m apart: 336 m. The other surface populations are read within the "
+        "window (the Methods sheet lists each)."
+    )
+    assert _reach_lines(reach[1:], populations, window=250.0) == [
+        "Every surface population is read within the 250 m window."
+    ]
     assert reader_name("Soil (Olympus Vanta, Geochem 3-beam)", "pXRF (Vanta)") == (
         "Soil (Olympus Vanta, Geochem 3-beam), pXRF"
     )

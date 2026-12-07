@@ -215,13 +215,12 @@ def _overlapping(axes) -> list:
     ]
 
 
-def test_dips_contour_labels_and_names_on_one_map_are_written_apart():
-    """Nudengiin Khar's structure map wrote its dips over Nogoon Tolgoi's name and its deposit
-    and zonation maps their contour values over Tsagaan Del's (documents audit of 4 December
-    2026): an area's name is written first, and every dip and line label after it is set where
-    it covers no word already written, none dropped."""
+def test_dips_and_names_on_one_map_are_written_apart():
+    """Nudengiin Khar's structure map wrote its dips over Nogoon Tolgoi's name (documents audit
+    of 4 December 2026): an area's name is written first, and every dip after it is set where it
+    covers no word already written, none dropped."""
 
-    from shapely.geometry import LineString, box
+    from shapely.geometry import box
 
     figure = _sheet()
     frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
@@ -236,12 +235,9 @@ def test_dips_contour_labels_and_names_on_one_map_are_written_apart():
         for x, y, dip in zip(xs, ys, rng.uniform(10, 89, 40), strict=True)
     ]
     sheet_labels.place(axes, dips, size=4.2, marker_pt=3.0, zorder=6)
-    for level, offset in ((3, 0.0), (20, 150.0), (150, -150.0)):
-        line = LineString([(271_200.0, 5_012_000.0 + offset), (274_800.0, 5_012_000.0 + offset)])
-        assert map_sheets.label_lines(axes, line, f"{level:g}", colour="#202020", frame=frame) == 1
 
     written = [t.get_text() for t in axes.texts if t.get_zorder() < map_sheets.FURNITURE_ZORDER]
-    assert sorted(written) == sorted(["Nogoon Tolgoi", "3", "20", "150", *(d.text for d in dips)])
+    assert sorted(written) == sorted(["Nogoon Tolgoi", *(d.text for d in dips)])
     assert _overlapping(axes) == []
     assert [found for found in _crossings(axes) if found[0] == "Nogoon Tolgoi"] == []
 
@@ -277,6 +273,7 @@ def test_an_areas_name_is_written_outside_its_outline_clear_of_the_lines_and_sym
     map's background (the structure map's lineaments and magnetic edges, every 150 m here) are
     written over: kept off, they would send every name out on a leader line."""
 
+    from matplotlib import patheffects
     from matplotlib.collections import LineCollection
     from matplotlib.text import Text
     from shapely.geometry import LineString, box
@@ -298,9 +295,10 @@ def test_an_areas_name_is_written_outside_its_outline_clear_of_the_lines_and_sym
     centres = zip(xs.ravel(), ys.ravel(), strict=True)
     segments = [[(x - 30, y - 20), (x + 30, y + 20)] for x, y in centres]
     axes.add_collection(LineCollection(segments, colors="#1f77b4", linewidths=0.9, zorder=6))
-    # A contour line just above Khar Aarag.
-    contour = LineString([(273_300.0, 5_011_560.0), (274_800.0, 5_011_560.0)])
-    map_sheets.draw_lines(axes, contour, colour="#7a0019", width=2.2, halo="#202020")
+    # A thick line over a dark edge just above Khar Aarag, as a trench is drawn.
+    halo = [patheffects.Stroke(linewidth=2.8, foreground="#202020"), patheffects.Normal()]
+    axes.plot([273_300.0, 274_800.0], [5_011_560.0, 5_011_560.0], color="#7a0019", lw=2.2,
+              path_effects=halo)  # fmt: skip
     background = [
         [(x, 5_010_000.0), (x + 400.0, 5_014_000.0)] for x in range(270_000, 275_000, 150)
     ]
@@ -379,7 +377,7 @@ def test_an_areas_name_steps_out_a_little_from_a_line_through_it_but_no_further(
         # short of the place 14 out.
         drawn += [across(9.5), across(10.5)]
     for line in drawn:
-        map_sheets.draw_lines(axes, line, colour="#7a0019", width=1.0)
+        axes.plot(*line.xy, color="#7a0019", lw=1.0)
     sheet_labels.name_areas(axes, [("Tsagaan Del", area)], colour=map_sheets.AREA_COLOUR)
 
     crossed = [kind for text, kind in _crossings(axes) if text == "Tsagaan Del"]
@@ -392,36 +390,6 @@ def test_an_areas_name_steps_out_a_little_from_a_line_through_it_but_no_further(
         assert 9.0 < gap < 11.0 and name.arrow_patch is not None
     else:
         assert 2.0 < gap < 4.0 and name.arrow_patch is None
-
-
-def test_a_line_label_with_no_clear_place_moves_to_another_part_of_its_line():
-    """Nudengiin Khar's deposit map wrote a relative weight's value over Tsagaan Del's name: the
-    line's longest loop lay wholly under the name. The label moves to the line's next part; a
-    line whose every part lies under words still keeps one label."""
-
-    from shapely.geometry import MultiLineString, Point, box
-
-    figure = _sheet()
-    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
-    height = 0.6
-    rect = (0.05, 0.1, height * figure.get_figheight() / figure.get_figwidth(), height)
-    area = box(272_400.0, 5_011_800.0, 273_600.0, 5_012_200.0)
-    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=[("Tsagaan Del", area)])
-    (name,) = [text for text in axes.texts if text.get_text() == "Tsagaan Del"]
-    figure.canvas.draw()
-    extent = name.get_window_extent(figure.canvas.get_renderer())
-    (x0, y0), (x1, y1) = axes.transData.inverted().transform(extent.get_points())
-    under = box(x0 + 20.0, y0 + 5.0, x1 - 20.0, y1 - 5.0).exterior
-    elsewhere = Point(274_000.0, 5_010_800.0).buffer(100.0).exterior
-    line = MultiLineString([under, elsewhere])
-    assert under.length > elsewhere.length
-
-    assert map_sheets.label_lines(axes, line, "w 0.25", colour="#202020", frame=frame, most=1) == 1
-    assert _overlapping(axes) == []
-    (label,) = [text for text in axes.texts if text.get_text() == "w 0.25"]
-    assert elsewhere.distance(Point(*label.get_position())) < 1.0
-    assert map_sheets.label_lines(axes, under, "3", colour="#202020", frame=frame) == 1
-    assert "3" in [text.get_text() for text in axes.texts]
 
 
 def test_a_long_key_under_the_panels_keeps_its_names_whole_and_clear_of_footer_and_ticks():
@@ -976,7 +944,7 @@ def test_two_areas_names_are_each_nearer_its_own_outline_than_the_others():
     two names read as a pair between two outlines (documents audit of 5 December 2026). Each
     name stands where it is nearer its own outline than any other area's."""
 
-    from shapely.geometry import LineString, Point
+    from shapely.geometry import Point
 
     figure = _sheet()
     frame = (314_500.0, 324_000.0, 5_089_000.0, 5_098_000.0)
@@ -987,8 +955,7 @@ def test_two_areas_names_are_each_nearer_its_own_outline_than_the_others():
         ("BT-1", Point(321_900, 5_092_600).buffer(1_200)),
     ]
     axes = map_sheets.base_map(figure, rect, frame, epsg=32647, areas=areas, labels=False)
-    above = LineString([(320_000.0, 5_094_800.0), (323_500.0, 5_094_800.0)])
-    map_sheets.draw_lines(axes, above, colour="#7a0019", width=1.0)
+    axes.plot([320_000.0, 323_500.0], [5_094_800.0, 5_094_800.0], color="#7a0019", lw=1.0)
     sheet_labels.name_areas(axes, areas, colour=map_sheets.AREA_COLOUR)
     # Nearer its own box by more than four points, some 100 m at this scale of 22 m a point.
     for name, area in areas:
@@ -999,14 +966,12 @@ def test_two_areas_names_are_each_nearer_its_own_outline_than_the_others():
     assert _overlapping(axes) == []
 
 
-def test_a_peaks_number_stands_beside_its_star_and_a_lines_value_clear_of_both():
-    """Buduunkhad's proximity-index map wrote a contour's value, 0.183, over high 3's star, and
-    Nudengiin Khar's put star 2 on Nogoon Tolgoi's name (documents audit of 5 December 2026).
-    A star's number is set beside it, clear of the star, without a leader line; a star drawn to
-    be kept clear of (``sheet_labels.KEPT_CLEAR``) keeps a line's value written later off it."""
+def test_a_peaks_number_stands_beside_its_star():
+    """Nudengiin Khar's proximity-index map put star 2 on Nogoon Tolgoi's name (documents audit
+    of 5 December 2026). A star's number is set beside it, clear of the star, without a leader
+    line."""
 
     from matplotlib.text import Text
-    from shapely.geometry import LineString
 
     figure = _sheet()
     frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
@@ -1017,57 +982,13 @@ def test_a_peaks_number_stands_beside_its_star_and_a_lines_value_clear_of_both()
     sheet_labels.place(axes, [number], size=7.5, zorder=7)
     (star,) = axes.plot(*peak, marker="*", ms=10.0, color="white", mec="black", mew=0.7,
                         zorder=7, gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
-    # A contour whose only part runs north through the star, its middle on it, clear of the
-    # number to the star's right.
-    line = LineString([(peak[0], 5_011_000.0), (peak[0], 5_013_000.0)])
-    assert map_sheets.label_lines(axes, line, "0.183", colour="#202020", frame=frame) == 1
     figure.canvas.draw()
     renderer = figure.canvas.get_renderer()
     mark = star.get_window_extent(renderer)
     (written,) = [text for text in axes.texts if text.get_text() == "3"]
     assert written.arrow_patch is None
     assert not Text.get_window_extent(written, renderer).overlaps(mark)
-    (value,) = [text for text in axes.texts if text.get_text() == "0.183"]
-    assert not value.get_window_extent(renderer).overlaps(mark)
     assert _overlapping(axes) == []
-
-
-def test_a_lines_value_never_covers_a_mark_kept_clear_even_where_it_has_no_other_place():
-    """Nergui Undur's magnetics wrote the values of the index contours ringing anomaly GN-008
-    over the pick's triangle on Urtiin Gol's sheets (documents audit of 5 December 2026): every
-    place along so small a loop covers the pick, and the fallback that keeps a line's label
-    wrote it there all the same; then a "0" set against the pick's side read with the triangle
-    as one sign. A line's value may go over a word where it has no clear place, never over a
-    mark kept clear nor within its own height of one; a loop that cannot keep that far is left
-    unlabelled, its value read from the index lines beside it."""
-
-    from shapely.geometry import Point
-
-    figure = _sheet()
-    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
-    rect = (0.05, 0.1, 0.6 * figure.get_figheight() / figure.get_figwidth(), 0.6)
-    axes = map_sheets.base_map(figure, rect, frame, epsg=32647, labels=False)
-    pick = (273_000.0, 5_012_000.0)
-    axes.plot(*pick, marker="^", ms=6.0, mfc="white", mec="black", linestyle="none", zorder=7,
-              gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
-    # About 250 m round, long enough to be labelled; each of its places lies within 40 m of the
-    # pick, under a value some 150 m wide.
-    loop = Point(pick).buffer(40.0).exterior
-    assert map_sheets.label_lines(axes, loop, "-100", colour="#202020", frame=frame) == 0
-    # Round 80 m, a "0" fits beside the triangle, a pixel or two from it.
-    beside = Point(pick).buffer(80.0).exterior
-    assert map_sheets.label_lines(axes, beside, "0", colour="#202020", frame=frame) == 0
-    # The scale bar writes its own "0"; a line's value is written on a pale ground.
-    assert not [text for text in axes.texts if text.get_bbox_patch() is not None]
-    # A wider loop has places clear of the pick, and keeps its label a letter's height off it.
-    wider = Point(pick).buffer(400.0).exterior
-    assert map_sheets.label_lines(axes, wider, "-200", colour="#202020", frame=frame) == 1
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    (value,) = [text for text in axes.texts if text.get_text() == "-200"]
-    (mark,) = sheet_labels.kept_clear_extents(axes, renderer)
-    height = 6.0 * figure.dpi / 72.0
-    assert not value.get_bbox_patch().get_window_extent(renderer).overlaps(mark.padded(height))
 
 
 @pytest.mark.parametrize(

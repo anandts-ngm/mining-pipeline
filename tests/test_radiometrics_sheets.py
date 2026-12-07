@@ -138,13 +138,41 @@ def test_every_quantity_and_ratio_gets_a_sheet_with_or_without_terrain(gridded, 
             dem_path=dem_path,
             epsg=32646,
             tags={},
-            title="Synthetic survey",
+            project="Synthetic survey",
         )
 
         assert [path.name for path in written] == [f"T_Radiometric_{item}.png" for item in names]
         for path in written:
             with Image.open(path) as image:
                 assert image.size[0] > 2000 and image.size[1] > 1500
+
+
+def test_a_gamma_ray_sheet_is_the_shared_map_page_titled_for_its_survey(
+    gridded, tmp_path, monkeypatch
+):
+    """The project heads the page and the survey comes before what the page shows, as on every
+    package page (consistency audit of 7 December 2026, F17), with the one north arrow and a key
+    naming the gridded reach but no licence the page does not draw."""
+
+    from mining_pipeline.products import sheet_package
+
+    grids, _ratios, _report = gridded
+    drawn = []
+    monkeypatch.setattr(
+        sheet_package, "save_sheet", lambda figure, destination: drawn.append(figure) or destination
+    )
+    radiometric_sheets.write_map_sheets(
+        tmp_path, "T", grids, {}, boundary=None, dem_path=None, epsg=32646, tags={},
+        project="Artsat", place="Drone gamma-ray spectrometry",
+    )  # fmt: skip
+    figure = drawn[0]
+    texts = [text.get_text() for text in figure.texts]
+    assert texts[0] == "Artsat"
+    assert texts[1].startswith("Drone gamma-ray spectrometry: ")
+    assert texts.count("grid north") == 1
+    (legend,) = figure.legends
+    labels = [text.get_text() for text in legend.get_texts()]
+    assert labels == ["Gridded reach of the flown blocks"]
 
 
 def test_a_scaled_terrain_is_read_in_metres(tmp_path):
