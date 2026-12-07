@@ -234,3 +234,48 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
         "Тохирох давхарга алга",
         "Өөр нэрээр, англи эсвэл монголоор хайна уу.",
     ]
+
+
+OUTSIDE_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try{
+  panels.show('layers');
+  const title=details=>details.querySelector(':scope>summary>.title').textContent;
+  const rowName=row=>[...row.querySelector('label').childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent).join('').trim();
+  const band=document.querySelector('#layers-deposits>details.band-group');
+  result.band=[title(band),[...band.querySelectorAll(':scope>details.area-group')].map(area=>[title(area),[...area.querySelectorAll('.layer-row')].map(row=>[rowName(row),row.querySelector('small').textContent])])];
+  SceneI18n.set('mn');
+  const again=document.querySelector('#layers-deposits>details.band-group');
+  result.mongolian=[...again.querySelectorAll('.layer-row small')].map(small=>small.textContent);
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='outside-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},500));
+"""
+
+
+def test_a_body_ranked_in_no_area_is_listed_under_the_area_whose_survey_made_it(tmp_path):
+    """A deposit body its run ranks in no area of the view's is listed under the area heading
+    the inversion it was found in (``scope_area``, scene_deposits.deposit_bodies), after that
+    area's own bodies whatever its rank, since its rank counts among other bodies than theirs,
+    its row saying where it is ranked; in English and in Mongolian (the consistency audit of 7
+    December 2026, F03)."""
+
+    browser = require_browser("a body ranked in no area")
+    scene = _view()
+    outside = scene["bodies"][6]
+    outside["scope_area"] = "West"
+    outside["deposit"] |= {"area": None, "rank": 1, "ranked": 2}
+    page = before_first_draw(render_scene_html(scene), OUTSIDE_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "outside-result", window="1400,900", budget_ms=10000, timeout=120
+    )
+    assert "error" not in result, (result.get("error"), result)
+    porphyry = "Porphyry Cu-Mo(-Au) stockwork · weight"
+    assert result["band"] == [
+        "Very strong evidence",
+        [["West", [[f"#1 B0 · {porphyry} 0.70", "Magnetic body"],
+                   ["#1 B6 · Intrusion-related gold (reduced) · weight 0.70",
+                    "Chargeable body · ranked outside the detail areas"]]]],
+    ]  # fmt: skip
+    assert result["mongolian"][1].endswith(" · нарийвчилсан талбайнуудаас гадна эрэмбэлэгдсэн")

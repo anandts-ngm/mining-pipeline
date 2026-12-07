@@ -140,6 +140,43 @@ def test_the_best_hole_is_the_first_of_each_drill_calculation_and_the_view_says_
     assert "of each area" not in PROPOSED_NOTE
 
 
+def test_a_drill_programme_is_listed_under_its_area_wherever_its_collars_lie(tmp_path):
+    """Every hole of a drill calculation is listed under the area the calculation is about,
+    though a collar lies outside that area's outline: the area its deposit-type link aims at,
+    else the area its deposit-body tier reads (a link aimed at one body); a run about an area the
+    view does not have lists each hole under the area holding its collar (the consistency audit
+    of 7 December 2026, F03)."""
+
+    from mining_pipeline.core.drilling.design_records import programme_area
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    def record(folder: Path, name: str, content: dict) -> None:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(json.dumps(content), encoding="utf-8")
+
+    linked = drill_run(tmp_path / "linked", E0, N0, epsg=EPSG)
+    record(linked, "05_targets/Target_Summary.json",
+           {"deposit_types": {"hypotheses_run": "h", "target": {"kind": "area", "name": "east"}}})  # fmt: skip
+    body = drill_run(tmp_path / "body", E0, N0, epsg=EPSG, prefix="BH")
+    record(body, "05_targets/Target_Summary.json",
+           {"deposit_types": {"hypotheses_run": "h", "target": {"kind": "body", "name": "h IP3D-01"}}})  # fmt: skip
+    record(body, "Targeting_Run.json", {"hole_tiers": {"deposit_bodies": {"area": "West"}}})
+    elsewhere = drill_run(tmp_path / "elsewhere", E0, N0, epsg=EPSG, prefix="EH")
+    record(elsewhere, "Targeting_Run.json", {"hole_tiers": {"deposit_bodies": {"area": "North"}}})
+    unnamed = drill_run(tmp_path / "unnamed", E0, N0, epsg=EPSG, prefix="UH")
+    assert [programme_area(run) for run in (linked, body, elsewhere, unnamed)] == [
+        "east", "West", "North", None
+    ]  # fmt: skip
+    holes, _ = proposed_holes([linked, body, elsewhere, unnamed], epsg=EPSG, areas=AREAS)
+    listed: dict[str, list] = {}
+    for hole in holes:
+        listed.setdefault(hole["proposal"]["drill_run"], []).append(hole["area"])
+    by_collar = ["West", "East", "East", "West"]
+    assert listed == {
+        "linked": ["East"] * 4, "body": ["West"] * 4, "elsewhere": by_collar, "unnamed": by_collar
+    }  # fmt: skip
+
+
 def test_a_run_with_nothing_to_draw_says_so_and_the_view_still_draws(tmp_path):
     empty = empty_drill_run(tmp_path / "empty", epsg=EPSG)
     holes, runs = _holes(tmp_path, {"TV01-0001": ("not worth drilling", 1)}, more=[empty])

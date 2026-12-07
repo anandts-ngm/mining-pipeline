@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -453,6 +453,7 @@ def deposit_bodies(
     ip_volume_runs: Sequence[tuple[str, Path]],
     areas: Sequence[str],
     shells: Sequence[dict] = (),
+    headings: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
@@ -460,7 +461,9 @@ def deposit_bodies(
     (the opening and glow rules, every body's rank, those drawn and shown, each one's band of
     evidence, the inversion each was found in, and those not drawn with why); and the notes
     behind About. ``areas`` are the view's: a body is listed under the area the run assigned it
-    to where the view has it, else licence-wide. Each of the view's ``shells`` in the inversion of
+    to where the view has it, else under the area whose survey made it, the area heading the
+    inversion it was found in (``headings``, by each inversion's ``<run>: <scope>``, as the view
+    heads its shells), else licence-wide. Each of the view's ``shells`` in the inversion of
     a body shown opens hidden (``SHELL_RULE``). Every body opens shown (``OPENING_RULE``), solid
     in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
     by the band of that model's factor (``GLOW_RULE``)."""
@@ -487,6 +490,11 @@ def deposit_bodies(
         key: {item.body_id: item for item in inventory_bodies(model)}
         for key, model in painted.items()
     }
+    heads: dict[str, str] = {}
+    for scope, heading in (headings or {}).items():
+        run_id, _, within = str(scope).partition(": ")
+        if heading.get("scope_area"):
+            heads.setdefault(_inversion(run_id, within), str(heading["scope_area"]))
     records: list[dict] = []
     inversions: dict[str, str] = {}
     not_drawn: dict[str, str] = {}
@@ -510,10 +518,13 @@ def deposit_bodies(
         if surface is None:
             not_drawn[target] = NO_SURFACE
             continue
-        records.append(
-            _record(hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas)
+        record = _record(
+            hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas
         )
-        inversions[records[-1]["node_id"]] = _inversion(source[0], model.model.scope)
+        inversions[record["node_id"]] = _inversion(source[0], model.model.scope)
+        if "scope_area" not in record and inversions[record["node_id"]] in heads:
+            record["scope_area"] = heads[inversions[record["node_id"]]]
+        records.append(record)
     shown = [record for record in records if record["visible_default"]]
     hidden = {inversions[record["node_id"]] for record in shown}
     _hide_sources(hidden, shells)

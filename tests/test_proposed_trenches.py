@@ -24,7 +24,8 @@ def terrain(eastings, northings):
 
 def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_path):
     """Every programme trench is one colour, the shared standard's proposed-trench colour, and a
-    channel in the drilling list of the area holding its first point: each stretch dug as a
+    channel in the drilling list of its drill programme's area, or of the area holding its first
+    point where its run names none: each stretch dug as a
     trench or a stepped trench to the design's reach, its floor the design's width and its walls
     sloped as the volume takes them (1 to 1 below 1.52 m), each pit a square pit of the design's
     size, and the stretches dug neither way a dashed line; its record carries its details and its
@@ -59,10 +60,16 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
     layers, facts = trench_channels(trenches, terrain, AREAS)
     assert [layer["name"] for layer in layers] == ["TR-01", "TR-02"]
     layer = layers[0]
-    # Both start in the west, so the west lists them, each a trench of its own in the drilling list.
+    # Both start in the west and their run names no area, so the west lists them, each a trench
+    # of its own in the drilling list.
+    assert {trench["programme_area"] for trench in trenches} == {None}
     assert (layer["category"], layer["area"], layer["group"]) == (
         "drilling", "West", f"{TRENCH_LAYER}: TR-01",
     )  # fmt: skip
+    # A trench of a run about the east is listed under the east wherever it starts, as its
+    # programme's holes are (F03).
+    eastern, _ = trench_channels([{**trenches[0], "programme_area": "East"}], terrain, AREAS)
+    assert eastern[0]["area"] == "East"
     assert layer["visible_default"] is True
     assert layer["legend"]["classes"] == [
         {"key": "planned", "label": "Proposed trench: planned, not dug",

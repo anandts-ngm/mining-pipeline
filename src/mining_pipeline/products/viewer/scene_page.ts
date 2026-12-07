@@ -1178,10 +1178,14 @@ function treeHtml(){
  // 2026), every one a tick of its own, every one shown when the page opens
  // (scene_deposits.OPENING_RULE). Each is marked by a dot in its leading deposit model's colour,
  // as its label is, beside its name, which names that model; the kind of body after it names
- // what its fill says.
+ // what its fill says. A body its run ranks in no area of the view's is listed under the area
+ // whose survey made it (scene_deposits.deposit_bodies), after that area's own bodies, its row
+ // saying where it is ranked, since its rank counts among other bodies than theirs.
  const depositRows=(band: string)=>(area: string | null)=>{const own=S.bodies.map((bd,i)=>({bd,i})).filter(({bd})=>bd.deposit&&depositBand(bd.deposit)===band&&inArea(bd,area));
-  return own.sort((a,b)=>a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const model=modelColour(i),c=(model??bd.colour).map(v=>Math.round(v*255));
-   return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw${model?' dot':''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit!))}</small></label>${rowActions(`body:${i}`)}</div>`;}).join('');};
+  const away=(d: SceneDeposit)=>area&&d.area!==area?1:0;
+  return own.sort((a,b)=>away(a.bd.deposit!)-away(b.bd.deposit!)||a.bd.deposit!.rank-b.bd.deposit!.rank||a.i-b.i).map(({bd,i})=>{const model=modelColour(i),c=(model??bd.colour).map(v=>Math.round(v*255)),d=bd.deposit!;
+   const ranked=away(d)?' · '+(d.area?format('ranked in {0}',say(d.area)):say('ranked outside the detail areas')):'';
+   return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw${model?' dot':''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(d)+ranked)}</small></label>${rowActions(`body:${i}`)}</div>`;}).join('');};
  if(S.bodies.some(bd=>bd.deposit)){const recorded=new Set(S.bodies.flatMap(bd=>bd.deposit?[depositBand(bd.deposit)]:[]));
   const bands=[...DEPOSIT_BANDS,...[...recorded].filter(band=>!DEPOSIT_BANDS.some(([known])=>known===band)).map((band): [string, string]=>[band,band||'Unknown'])];
   html+=group('layers-deposits','Deposit hypotheses',bands.map(([band,title],k)=>group(`layers-deposits-band-${k}`,title,areaGroups(`layers-deposits-band-${k}`,depositRows(band)),'band-group')).join(''));}

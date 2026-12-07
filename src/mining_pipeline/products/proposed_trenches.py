@@ -248,12 +248,14 @@ def proposed_trenches(
     ``drilling.calculate`` runs), each with its line, colour, dug pieces, pits, dimensions and
     values, and what each run drew. A deposit-body trench carries its body and, where one of
     ``hole_value_runs`` values its drill run's trenches (``Trench_Values.csv``), its value and
-    class.
+    class. Each records its drill programme's area (``programme_area``,
+    ``design_records.programme_area``), None where its run names none.
 
     Two runs whose trenches share an id are told apart by their run's id beside it."""
 
     from shapely.geometry import LineString
 
+    from mining_pipeline.core.drilling.design_records import programme_area
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.hole_value import read_hole_values
     from mining_pipeline.products.sheet_package import run_folder
@@ -277,6 +279,7 @@ def proposed_trenches(
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
         settings, source = _settings(folder / "06_designs")
+        area = programme_area(folder)
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}
         )
@@ -293,6 +296,7 @@ def proposed_trenches(
                 {
                     "id": str(row["trench_id"]),
                     "run": run_id,
+                    "programme_area": area,
                     "geometry": line,
                     "colour": colour,
                     "row": row,
@@ -400,10 +404,10 @@ def trench_channels(
     trenches: Sequence[dict[str, Any]], terrain, areas
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Every programme trench (:func:`proposed_trenches`) as a channel cut into ``terrain`` (the
-    ground the page draws), a textured mesh in the drilling category under the area holding its
-    first point, shown when the page opens, carrying its trench record (``trench``: its id,
-    start, openings, undug stretches, colour and details, ``proposed``); and what the facts
-    record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
+    ground the page draws), a textured mesh in the drilling category under its drill programme's
+    area where the view has that area, else under the area holding its first point, shown when
+    the page opens, carrying its trench record (``trench``: its id, start, openings, undug
+    stretches, colour and details, ``proposed``); and what the facts record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
 
     from shapely.geometry import Point
 
@@ -424,7 +428,7 @@ def trench_channels(
             continue
         (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
         start_z = float(np.asarray(terrain(np.array([x0]), np.array([y0])), float)[0])
-        area = layer_area(areas, start=Point(x0, y0))
+        area = layer_area(areas, declared=trench.get("programme_area"), start=Point(x0, y0))
         layer = channel_layer(
             trench["label"],
             points,

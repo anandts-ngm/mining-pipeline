@@ -204,6 +204,39 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert any("ranked 1 of 2 in Block" in text for text in described.values())
 
 
+def test_a_body_its_run_ranks_in_no_area_is_listed_under_the_area_whose_survey_made_it(tmp_path):
+    """A body the run ranks outside every area (its footprint shares no ground with any) is
+    listed under the area heading the inversion it was found in, Block, which heads both
+    surveys' shells, not licence-wide; its details still say it is ranked outside the detail
+    areas (the consistency audit of 7 December 2026, F03)."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    magnetic = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC)
+    chargeable = joint_ip_run(tmp_path / "ip", ORIGIN, CHARGEABLE, epsg=EPSG, graded=True)
+    far = box(WEST + 5000, SOUTH + 5000, WEST + 5500, SOUTH + 5500)
+    hypotheses = deposit_runs.body_hypotheses_run(
+        tmp_path / "hypotheses",
+        deposit_runs.licence(tmp_path, PRIORS),
+        magnetic_runs=[magnetic],
+        ip_volume_runs=[chargeable],
+        areas=[("Far", far)],
+        levels=LEVELS,
+    )
+    facts = execute(
+        _spec(tmp_path),
+        tmp_path / "out",
+        magnetics_runs=[magnetic],
+        ip_volume_runs=[chargeable],
+        deposit_hypotheses_run=hypotheses,
+    )
+    scene = read_scene_payload(tmp_path / "out" / facts["html"])
+    bodies = [body for body in scene["bodies"] if "deposit" in body]
+    assert len(bodies) == 2
+    assert {(body["deposit"]["area"], body["scope_area"]) for body in bodies} == {(None, "Block")}
+
+
 def test_the_shells_of_a_shown_bodys_inversion_open_hidden_saying_why():
     """Every shell of an inversion a shown body was found in opens hidden: a joint 3-D IP run's
     chargeability fit and its conductor shells are one inversion, so both; a shell hidden already

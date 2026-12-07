@@ -95,13 +95,16 @@ def proposed_holes(
     A run in ``hole_value_runs`` values one drill run's holes; one that values a run not in
     ``drill_runs``, or a second one for the same run, is refused. A hole stands where its run
     collars it (its ``rl_m``; the view's ``terrain`` where the run records none) and is listed
-    under the area holding its collar (``licence_scene.layer_area``)."""
+    under its drill programme's area (``design_records.programme_area``) where the view has that
+    area, wherever its collar lies, else under the area holding its collar
+    (``licence_scene.layer_area``)."""
 
     from shapely.geometry import Point
 
     from mining_pipeline.core.drilling.design_records import (
         design_tables,
         drawn_rows,
+        programme_area,
         run_elements,
         sulphides,
     )
@@ -132,6 +135,7 @@ def proposed_holes(
             raise ValueError(f"{run_id} is drawn in EPSG:{spec.get('epsg')}, the view in {epsg}")
         values = valued.pop(run_id, None)
         tables = design_tables(folder / "06_designs")
+        area = programme_area(folder)
         planned = _planned(folder / "06_designs")
         designed = (
             drawn_rows(tables.programme, _plan_options(folder / "06_designs", tables, planned))
@@ -194,7 +198,7 @@ def proposed_holes(
                 candidates=candidates,
                 minerals=minerals,
             )
-            hole["area"] = layer_area(areas, start=Point(hole["e"], hole["n"]))
+            hole["area"] = layer_area(areas, declared=area, start=Point(hole["e"], hole["n"]))
             holes.append(hole)
             record["drawn"].append(hole["id"])
     if valued:
