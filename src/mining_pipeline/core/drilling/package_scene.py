@@ -44,7 +44,6 @@ from mining_pipeline.core.drilling.package_models import (
     Grid3D,
     IPLine,
     IPModel,
-    admitted_cells,
     class_runs,
     ip_columns,
     ip_sample,
@@ -143,9 +142,12 @@ class PackageSettings(BaseModel):
     section_window_m: float = Field(default=150.0, gt=0)
     long_window_m: float = Field(default=100.0, gt=0)
     log_radius_m: float = Field(default=1500.0, gt=0)
-    doi_surface: Literal["deepest", "top-down"] = "deepest"
-    doi_fade_floor: float = Field(default=1.0, ge=0, le=1)
-    doi_fade_band: float = Field(default=0.2, ge=0)
+    doi_surface: Literal["deepest", "top-down"] = Field(
+        default="deepest",
+        description="how a magnetic model's depth of investigation is read down each section "
+        "column: the deepest depth its index is still at or below the level, or the first depth "
+        "it exceeds it; an IP line's is its IP package's (ip_section_display.line_section)",
+    )
     structure_distance_m: float = Field(
         default=50.0,
         gt=0,
@@ -270,6 +272,11 @@ class PackageScene:
     #: (``deposit_hypotheses.BODY_CELL_COLUMNS``), by its key in that run, which the sections
     #: outline; none for a run that recorded no cells.
     deposit_body_cells: dict[str, pd.DataFrame] | None = None
+    #: Every body of that run each drawn design's planned path crosses, by design id, in order
+    #: down the hole (``key``, ``body``, ``model``, ``factor``, ``band``, ``from_m``, ``to_m``),
+    #: found as the drill calculation, ``drilling.deposit-check`` and the 3-D view find them
+    #: (``body_holes.path_crossings``); none where the run links no deposit-hypotheses run.
+    body_crossings: dict[str, list[dict[str, Any]]] | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 
@@ -875,10 +882,6 @@ def trace_values(S: PackageScene, e, n, z) -> dict[str, np.ndarray]:
     for name, key in (("chargeability_mv_v", "charge_q"), ("resistivity_ohm_m", "rho_q")):
         values[key] = np.where(values["ip_unknown"], np.nan, values[name])
     return values
-
-
-def ip_admitted(S: PackageScene, cells: pd.DataFrame, level: float) -> np.ndarray:
-    return admitted_cells(S.ip_member_doi, cells, level)
 
 
 # ---- volumes, holes, designs -------------------------------------------------------------------

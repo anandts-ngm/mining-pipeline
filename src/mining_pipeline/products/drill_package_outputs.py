@@ -49,7 +49,6 @@ from mining_pipeline.products.drill_package_sections import (
     CHI_DISPLAY_FLOOR_SI,
     DISPLAY_STEP_M,
     DOI_MEDIAN_MAG_CELLS,
-    DOI_MEDIAN_STATIONS,
     REGION_COLOUR,
     PackageDrawing,
     design_colour,
@@ -67,6 +66,7 @@ from mining_pipeline.products.hole_value import (
     rig_time_statement,
     rig_time_words,
 )
+from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
 
 __all__ = [
     "CLASS_NOTE",
@@ -1241,11 +1241,6 @@ def methods(D: PackageDrawing) -> list[str]:
         "stretches, the chargeable threshold, the depths of investigation and every value quoted "
         "are the cells' own, read as the drill calculation reads the models."
     )
-    ip_rule = (
-        "the base of the deepest admitted cell"
-        if deepest
-        else "the top of the shallowest cell not admitted"
-    )
     magnetic_rule = (
         "deepest depth at which the cells' sensitivity index is still at or below"
         if deepest
@@ -1253,21 +1248,18 @@ def methods(D: PackageDrawing) -> list[str]:
     )
     mag_core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
     doi = (
-        "Depth of investigation: one surface per IP line by the run's own rule "
+        "Depth of investigation: each IP panel's as its line's IP package draws it "
+        "(ip_section_display.line_section), chargeability by the IP index and resistivity by the "
+        "DC index, a cell admitted where the index is at or below the level its IP run judged it "
+        "by, at every electrode station the base of the deepest admitted cell, a running median "
+        f"over {DOI_MEDIAN_STATIONS} stations, at the same depth below the package's ground; "
+        f"for magnetics the {magnetic_rule} {S.mag_doi_level:g} in every section column, a "
+        f"running median over {DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. The models are drawn in "
+        "full colour throughout, each depth of investigation as a thin line. The drill "
+        "calculation reads its own cells as evidence by its own rule "
         f"(geophysics.ip.member_doi = {S.ip_member_doi}: a cell is admitted where its "
-        f"{S.ip_doi_words} at or below {S.ip_doi_level:g}), at every electrode station "
-        f"{ip_rule}, a running median over {DOI_MEDIAN_STATIONS} stations; for magnetics the "
-        f"{magnetic_rule} {S.mag_doi_level:g} in every section column, a running median over "
-        f"{DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. "
+        f"{S.ip_doi_words} at or below {S.ip_doi_level:g})."
     )
-    if settings.doi_fade_floor >= 1.0:
-        doi += "The models are drawn in full colour throughout, the surface as a thin line."
-    else:
-        doi += (
-            f"Full colour above it; below, the opacity falls linearly to "
-            f"{settings.doi_fade_floor:g} at the same surface taken at the threshold + "
-            f"{settings.doi_fade_band:g}."
-        )
     statements += [
         "Sections: vertical planes along each hole's grid azimuth at true scale "
         f"({settings.section_window_m:.0f} m window); long sections along each IP line and along "
@@ -1287,10 +1279,11 @@ def methods(D: PackageDrawing) -> list[str]:
         geophysics,
         doi,
         f"Colours: chargeability {palette_name('chargeability')}, linear per IP line from the "
-        "2nd to the 98th percentile of its admitted cells inside the electrode spread, with a "
-        "dashed contour at the line's chargeable threshold; resistivity "
-        f"{palette_name('resistivity')}, per line in log10 over the same percentiles, cells held "
-        "at a resistivity bound left out of the stretch; susceptibility "
+        "2nd to the 98th percentile of its cells inside the electrode spread and its IP DOI, "
+        "with a dashed contour at the line's chargeable threshold; resistivity "
+        f"{palette_name('resistivity')}, per line in log10 over the same percentiles of its "
+        "cells inside its DC DOI, cells held at a resistivity bound left out of the stretch; "
+        "each line's as its IP package draws it; susceptibility "
         f"{palette_name('susceptibility')}, linear from 0 to {D.chi_top:g} SI (the larger of "
         f"{CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile, {D.chi_p98:.4g} SI, of the drawn "
         f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it)"

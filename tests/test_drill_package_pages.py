@@ -277,10 +277,10 @@ def _ip_panel(monkeypatch, sources: int = 2):
     lines = [
         SimpleNamespace(
             line_id=f"Line-{k + 1}", chargeable=12.0 + 9.0 * k, bounds=None,
+            stretch=f"Line-{k + 1}'s own stretch",
             display={
                 "charge_scale": scale_between("chargeability", "mV/V", 2.0, 400.0),
                 "rho_scale": scale_between("resistivity", "ohm m", 10.0, 100.0),
-                "stretch": (np.linspace(2.0, 400.0, 50), np.linspace(10.0, 100.0, 50)),
             },
         )
         for k in range(sources)
@@ -290,15 +290,14 @@ def _ip_panel(monkeypatch, sources: int = 2):
     columns = width * sources
     pick = np.repeat(np.arange(sources), width)
     charge = rng.uniform(2.0, 10.0, size=(12, columns)) + 18.0 * pick[None, :] / max(1, sources - 1)
-    alpha = np.ones((12, columns))
-    charge[:2], alpha[:2] = 1000.0, 0.5
+    # The two lowest rows lie below the depth of investigation, at 4 m.
+    charge[:2] = 1000.0
     sec = SimpleNamespace(
         fine={
             "chargeability_mv_v": charge,
             "chargeability_mv_v_display": charge.copy(),
             "resistivity_ohm_m": np.full((12, columns), 50.0),
-            "alpha:doi_ip_index": alpha,
-            "line:doi_ip_index": np.full(columns, 6.0),
+            "line:doi_ip_index": np.full(columns, 4.0),
         },
         fine_pick=pick,
         ip_sources=lines,
@@ -404,7 +403,6 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
         "chargeability_mv_v": charge,
         "chargeability_mv_v_display": charge.copy(),
         "resistivity_ohm_m": np.full(shape, 50.0),
-        "alpha:doi_ip_index": np.ones(shape),
         "line:doi_ip_index": np.full(len(xs), 0.0),
     }
     sec.fine_pick = np.zeros(len(xs), int)

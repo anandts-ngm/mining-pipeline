@@ -69,12 +69,14 @@ __all__ = [
     "section_views",
     "station_doi_depths",
     "stretch_cells",
+    "stretch_words",
     "threshold_bar_words",
     "threshold_marks",
     "threshold_words",
     "unmodelled_key",
     "volume_doi",
     "volume_fields",
+    "volume_scale",
     "volume_section",
 ]
 
@@ -273,6 +275,17 @@ def stretch_cells(keep, admitted) -> np.ndarray:
     keep, admitted = np.asarray(keep, bool), np.asarray(admitted, bool)
     chosen = keep & admitted
     return chosen if chosen.sum() >= MINIMUM_STRETCH_CELLS else keep
+
+
+def stretch_words(s: Section, name: str) -> str:
+    """Which of a line's cells its colour stretch of ``name`` spans, in words for its colour
+    bar: those inside the quantity's own DOI (IP for chargeability, DC for resistivity), or its
+    whole electrode spread where that DOI admits too few (:func:`stretch_cells`)."""
+
+    label = "IP" if name == "chargeability" else "DC"
+    if s.stretched_in_doi[name]:
+        return f"inside its {label} DOI"
+    return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
 
 
 def running_median(values, window: int) -> np.ndarray:
@@ -723,10 +736,22 @@ def crop(s: Section, low: float, high: float) -> Section:
 
 
 def line_section(line) -> Section:
-    """The line's chargeability and resistivity (``core.ip.package.PackageLine``) on the display
-    grid over its electrode spread, interpolated between the model's cell centres
-    (:class:`SectionCells`), each column's uppermost cell drawn up to the ground and blank above
-    it, each panel's DOI line by the run's rule, and the line's colour scales."""
+    """The line's chargeability and resistivity on the display grid over its electrode spread,
+    interpolated between the model's cell centres (:class:`SectionCells`), each column's
+    uppermost cell drawn up to the ground and blank above it, each panel's DOI line by the run's
+    rule, and the line's colour scales.
+
+    ``line`` is an IP package's line (``core.ip.package.PackageLine``) or a drill design
+    package's (``core.drilling.package_models.IPLine``): its ``cells``, its electrode spread
+    (``electrode_from``, ``electrode_to``), its located ``stations`` (``None`` where none are
+    recorded, when the DOI is read every 50 m along the spread), its inversion ``bounds`` and the
+    level its run judged its DOI indices by (``doi_threshold``), so every product draws a line's
+    DOI and stretches by the run's one rule (``section_products.doi_constrained``, as
+    ``PackageLine.admitted``): chargeability's by the IP index, resistivity's by the DC index.
+    The drill calculation's own rule (``geophysics.ip.member_doi``) decides which cells it reads
+    as evidence, which is another question."""
+
+    from mining_pipeline.core.ip.section_products import doi_constrained
 
     cells = line.cells
     frame = cells.assign(surface=cells.elevation_m + cells.depth_m)
@@ -751,7 +776,7 @@ def line_section(line) -> Section:
         for name, column in names.items()
     }
     cell_fields = {name: np.where(air, np.nan, own[column]) for name, column in names.items()}
-    stations = line.stations.station_m.to_numpy(float)
+    stations = line.stations.station_m.to_numpy(float) if line.stations is not None else np.zeros(0)
     stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
     if not len(stations):
         stations = np.arange(line.electrode_from, line.electrode_to + 0.1, 50.0)
@@ -761,7 +786,7 @@ def line_section(line) -> Section:
         ("chargeability", "ip", "chargeability_mv_v", "mV/V"),
         ("resistivity", "dc", "resistivity_ohm_m", "ohm m"),
     ):
-        admitted = line.admitted(quantity)
+        admitted = doi_constrained(cells, line.doi_threshold, quantities=(quantity,))
         depths = running_median(
             station_doi_depths(cells, admitted, stations, "deepest"), DOI_MEDIAN_STATIONS
         )
@@ -820,6 +845,37 @@ def volume_section(line, s: Section, volume) -> Section:
         },
         held_cells=0,
     )
+
+
+def volume_scale(volume, name: str) -> color_ramps.ColorScale:
+    """One colour stretch of a joint 3-D model's quantity ``name`` (``chargeability`` or
+    ``resistivity``) wherever the model is drawn away from one line's own section: the shared
+    standard's (``color_ramps.resolve_scale``) over the cells of its depth slices that its own DOI
+    index resolves at its run's level, leaving out those held at a bound of the inversion (drawn
+    at their values, as a section's are), so a limit such as 100,000 ohm m saturates the end of
+    the scale instead of setting it. ``volume`` is a ``core.ip.package.PackageVolume``."""
+
+    from mining_pipeline.core.ip.model_support import at_bound, member_bounds
+    from mining_pipeline.products.ip_depth_slices import read_slice_values
+
+    index = "doi_ip" if name == "chargeability" else "doi_dc"
+    unit = "mV/V" if name == "chargeability" else "ohm m"
+    bounds = member_bounds(
+        {"dc_fit": volume.metadata.get("dc"), "ip_fit": volume.metadata.get("ip")}
+    )
+    held = () if bounds is None else (
+        bounds.chargeability_mv_v if name == "chargeability" else bounds.resistivity_ohm_m
+    )  # fmt: skip
+    resolved = []
+    for slices in volume.slices.values():
+        if name not in slices or index not in slices:
+            continue
+        values = read_slice_values(slices[name])
+        doi = read_slice_values(slices[index])
+        keep = np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)
+        resolved.append(values[keep & ~at_bound(values, held)])
+    found = np.concatenate(resolved) if resolved else np.zeros(0)
+    return color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), found)
 
 
 def section_points(x, z, ground, east, north) -> tuple[np.ndarray, np.ndarray]:

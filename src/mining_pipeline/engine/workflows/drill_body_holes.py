@@ -33,6 +33,7 @@ __all__ = [
     "body_source",
     "check_body_source",
     "deposit_body_holes",
+    "every_body",
     "linked_bodies",
 ]
 
@@ -205,9 +206,9 @@ def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list
     return found
 
 
-def _every_body(hypotheses) -> list:
+def every_body(hypotheses) -> list:
     """Every body of the run, in any area, for the bodies a hole crosses beside the one it
-    tests."""
+    tests, which the drill package reads every drawn hole against too."""
 
     from mining_pipeline.core.interpretation.deposit_bands import _area
 
@@ -504,7 +505,7 @@ def _forecast_crossings(ctx: Context, designs, proposed: pd.DataFrame, hypothese
         return proposed
     search = designs["search"]
     by_target = {body.target: body for body in bodies}
-    every = {body.target: body for body in _every_body(hypotheses)}
+    every = {body.target: body for body in every_body(hypotheses)}
     crossings = path_crossings(proposed, list(every.values()), _trace_step())
     extra, crossed = [], []
     for k, row in enumerate(proposed.to_dict("records")):

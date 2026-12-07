@@ -378,7 +378,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
         f"{ls.axis}; scale 1:{scale:,.0f} on A4, no vertical exaggeration; EPSG:{S.epsg}, "
         f"elevations {S.vertical_datum}"
     )
-    stations = L.display["doi_surface"]["stations"] if L is not None else None
+    stations = L.display["section"].stations if L is not None else None
     drawn = PanelDrawn()
     notes = []
     for i, ((panel, panel_kind), caption, (rect, limits)) in enumerate(
@@ -452,7 +452,8 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
         + ("Pareto-optimal options thin blue. " if options else "")
         + ("Magenta = target volume. " if any(cuts_volumes(ls.sec) for ls in longs) else "")
         + "Purple dotted = end electrodes of the line. Thin black line = depth of investigation "
-        f"(IP and DC index {S.ip_doi_level}, magnetic sensitivity index {S.mag_doi_level})."
+        "(chargeability by the IP index and resistivity by the DC index at the IP run's level, "
+        f"magnetic sensitivity index {S.mag_doi_level})."
     )
 
 

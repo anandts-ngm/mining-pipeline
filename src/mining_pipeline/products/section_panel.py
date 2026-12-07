@@ -95,8 +95,7 @@ class SectionPanel:
     the depth of investigation's elevation at each column (NaN breaks the line, as at a seam
     between two models); ``base`` the model's base, drawn dashed where it lies above the panel's
     foot; ``unmodelled`` the pixels under the ground no model reaches, hatched; ``contours`` the
-    chargeable thresholds; ``stations`` the electrodes' positions along the section; and
-    ``opacity`` each pixel's opacity, where the drawing fades below the depth of investigation.
+    chargeable thresholds; and ``stations`` the electrodes' positions along the section.
     """
 
     x: np.ndarray
@@ -109,7 +108,6 @@ class SectionPanel:
     unmodelled: np.ndarray | None = None
     contours: tuple[Contour, ...] = ()
     stations: np.ndarray | None = None
-    opacity: np.ndarray | None = None
 
     @property
     def extent(self) -> tuple[float, float, float, float]:
@@ -201,9 +199,6 @@ def draw(axes, panel: SectionPanel, *, limits) -> Drawn:
 
     x, z = np.asarray(panel.x, float), np.asarray(panel.z, float)
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    if panel.opacity is not None:
-        opacity = np.clip(np.nan_to_num(np.asarray(panel.opacity, float), nan=1.0), 0.0, 1.0)
-        rgba[..., 3] = np.round(rgba[..., 3] * opacity).astype(np.uint8)
     clipped: list[Any] = [
         map_sheets.draw_cells(axes, rgba, panel.extent, origin="lower", zorder=1),
     ]

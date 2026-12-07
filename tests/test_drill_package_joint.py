@@ -53,6 +53,7 @@ def _section(folder: Path, support=ELIGIBLE_SUPPORT) -> Path:
             "chargeability_mv_v": 10.0 + 0.1 * along,
             "resistivity_ohm_m": 300.0 + along,
             "metal_factor": 0.0,
+            "doi_index": np.where(depth < 150.0, 0.1, 0.9),
             "doi_ip_index": np.where(depth < 150.0, 0.1, 0.9),
             "doi_dc_index": np.where(depth < 150.0, 0.1, 0.9),
         }
@@ -109,6 +110,8 @@ def _joint(root: Path, weak: float | None = None) -> Path:
     default, records none."""
 
     import pyvista as pv
+    import rasterio
+    from rasterio.transform import from_origin
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
 
@@ -126,6 +129,23 @@ def _joint(root: Path, weak: float | None = None) -> Path:
     grid.cell_data["resistivity_at_bound"] = np.zeros(len(z))
     grid.cell_data["chargeability_at_bound"] = np.zeros(len(z))
     grid.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    # Its depth slices, which set the model's one colour stretch (``volume_scale``): 30 mV/V
+    # and 1,000 ohm m at 50 m, 5 mV/V and 100 ohm m at 150 m, both resolved, unresolved at 300 m.
+    profile = {
+        "driver": "GTiff", "width": 20, "height": 20, "count": 1, "dtype": "float32",
+        "crs": "EPSG:32649", "transform": from_origin(599950.0, 5400450.0, 25.0, 25.0),
+    }  # fmt: skip
+    for depth, charge, doi in ((50, 30.0, 0.1), (150, 5.0, 0.1), (300, 5.0, 0.9)):
+        for name, value in (
+            ("Chargeability", charge),
+            ("Resistivity", 1000.0 if charge > 10.0 else 100.0),
+            ("DOI_IP", doi),
+            ("DOI_DC", doi),
+        ):
+            with rasterio.open(
+                scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
+            ) as out:
+                out.write(np.full((20, 20), value, dtype="float32"), 1)
     pd.concat(
         [
             _readings(
@@ -268,6 +288,42 @@ def test_the_joint_model_is_drawn_where_the_calculation_reads_it(tmp_path):
     assert drawn[1].min() < 600000.0 + L1_END - 100.0
     assert along_l1.crossings == [] and near.crossings == []
     assert "dotted" not in along_l1.ip_words["charge"]
+    # Away from one line's own section the fit takes the one stretch its IP 3-D package draws
+    # its depth slices on, and says so; its DOI is read at its own run's level.
+    from mining_pipeline.products.drill_package_joint import MODEL_STRETCH
+    from mining_pipeline.products.ip_section_display import volume_scale
+
+    for quantity, key in (("chargeability", "charge_scale"), ("resistivity", "rho_scale")):
+        own = volume_scale(filled.volume, quantity)
+        assert (filled.display[key].minimum, filled.display[key].maximum) == (
+            own.minimum, own.maximum,
+        )  # fmt: skip
+    assert filled.stretch == MODEL_STRETCH and source.stretch.startswith("L1's own stretch")
+    assert filled.volume.doi_threshold == 0.4
+
+
+def test_a_crossing_is_keyed_in_the_line_style_it_is_drawn_in():
+    """The key's entry of a 2.5-D line crossing a joint model is the dash-dotted vertical the
+    panel draws, never a body outline's dots."""
+
+    from types import SimpleNamespace
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import section_panel
+    from mining_pipeline.products.drill_package_section_marks import crossing_key, draw_crossings
+
+    def dashes(line):
+        return line._unscaled_dash_pattern
+
+    figure, axes = plt.subplots()
+    axes.set_ylim(0.0, 1.0)
+    assert draw_crossings(axes, SimpleNamespace(crossings=[(0.5, "L1")]))  # ty: ignore[invalid-argument-type]
+    (drawn,) = axes.lines
+    key = crossing_key()
+    assert dashes(key) == dashes(drawn) and key.get_linewidth() == drawn.get_linewidth()
+    assert dashes(key) != dashes(section_panel.outline_key("body"))
+    plt.close(figure)
 
 
 def test_a_strip_narrower_than_a_cell_between_two_lines_reach_is_drawn_from_the_model():

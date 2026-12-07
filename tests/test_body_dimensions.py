@@ -338,6 +338,9 @@ def _scene(sizes: dict | None):
         "name": "DH-DB01",
         "design_id": "DB01-0001",
         "region_id": "DB01",
+        # Collared 50 m west of the bodies' cells, heading east down through their top 75 m.
+        "collar": (684_950.0, 5_451_950.0, 1010.0),
+        "azimuth_grid": 90.0,
         "dip": -60.0,
         "length": 200.0,
         "row": {
@@ -348,7 +351,10 @@ def _scene(sizes: dict | None):
             "hit_fraction": 0.0,
         },
     }  # fmt: skip
-    target = {**hole, "tier": "target", "name": "DH-01", "row": {"hit_fraction": 0.5}}
+    target = {
+        **hole, "tier": "target", "name": "DH-01", "design_id": "TV01-0001",
+        "row": {"hit_fraction": 0.5},
+    }  # fmt: skip
     trench = {
         "programme": True,
         "kind": "deposit body",
@@ -465,6 +471,25 @@ def test_the_packages_read_and_bind_the_run_the_deposit_body_tier_read(tmp_path)
     assert any(model["barren"] for model in ranked) and any(not m["barren"] for m in ranked)
     assert set(scene.deposit_footprints) == {"run B-01"}
     assert scene.deposit_footprints["run B-01"].bounds == (684_900, 5_451_900, 685_150, 5_452_000)
+    # Every drawn hole's page names each body its planned path crosses, whatever its tier, read as
+    # the drill calculation, the deposit check and the 3-D view read a hole against a body: here
+    # the target hole's path crosses B-01's and B-02's cells, 1000 to 925 m, from about 11.5 to
+    # 98 m along it, and passes beside the prism B-03.
+    from mining_pipeline.products.drill_package_bodies import crossing_lines
+
+    for name in ("TV01-0001", "DB01-0001"):
+        stretches = scene.body_crossings[name]
+        assert [item["body"] for item in stretches] == ["B-01", "B-02"]
+        for item in stretches:
+            assert (item["from_m"], item["to_m"]) == pytest.approx((11.5, 98.1), abs=2.5)
+    assert {"run B-01", "run B-02"} <= set(scene.deposit_body_cells)
+    target = scene.designs[0]
+    lines = crossing_lines(scene, target, lambda text: [f"  {text}"])
+    assert lines[0] == "DEPOSIT-HYPOTHESIS BODIES ON ITS PLANNED PATH"
+    assert lines[1].startswith("  B-01 (") and "m along the hole" in lines[1]
+    assert crossing_lines(scene, {**target, "design_id": "none"}, lambda text: [text])[1] == (
+        "none: it passes through no body of hypotheses"
+    )
     # A run that is gone is noted, not read.
     gone = _scene(None)
     missing = {"designs": {"tiers": {"deposit_bodies": {**spec["designs"]["tiers"][

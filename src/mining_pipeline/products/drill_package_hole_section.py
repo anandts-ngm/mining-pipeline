@@ -29,6 +29,7 @@ from mining_pipeline.products import section_panel
 from mining_pipeline.products.drill_package_section_marks import (
     body_key,
     body_words,
+    crossing_key,
     draw_crossings,
     place_section_labels,
 )
@@ -257,7 +258,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         or "IP"
     )
     titles = {
-        "charge": f"a. Chargeability (mV/V), {ip_names} 2.5-D model; DOI: {S.ip_doi_label}",
+        "charge": f"a. Chargeability (mV/V), {ip_names} 2.5-D model; DOI: IP index",
         "rho": f"b. Resistivity (ohm m, log10), {ip_names} 2.5-D model; DOI: DC index",
         "chi": f"c. Susceptibility (SI, linear), 3-D model ({', '.join(S.mag_names)})",
         "note": "; ".join(ip_note(D, sec)),
@@ -340,9 +341,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
         place_section_labels(ax, sec)
     key = section_key(D, d, functools.reduce(operator.or_, past, PanelDrawn()))
     if crossed:
-        key.append(
-            plt.Line2D([], [], color="black", lw=0.6, ls=":", label="2.5-D IP line crossing, named")
-        )
+        key.append(crossing_key())
     scale = scale_denominator(sec.limits[:2], SECTION_PANELS[0], A4L)
     page = (
         (f"{words['charge']} and {words['rho']}: {missing['charge']}. " if no_ip else "")

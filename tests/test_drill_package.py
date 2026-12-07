@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.package_models import admitted_cells, class_runs
+from mining_pipeline.core.drilling.package_models import class_runs
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
     PackageSettings,
@@ -27,7 +27,6 @@ from mining_pipeline.products.drill_package_sections import (
     deepest_admitted_depth,
     design_colour,
     first_exceedance_depth,
-    line_norms,
 )
 
 EPSG = 32649
@@ -1544,52 +1543,60 @@ def test_the_package_colours_come_from_the_shared_standard():
     ]
 
 
-def test_chargeability_is_a_sequential_stretch_over_the_lines_admitted_cells():
-    rng = np.random.default_rng(3)
-    charge = rng.uniform(2.0, 30.0, 200)
-    doi = np.where(np.arange(200) < 150, 0.1, 0.9)
-    rho = np.full(200, 100.0)
-    # A cell beyond the DOI and one held at a resistivity bound would stretch the scale; neither
-    # takes part.
-    charge[160], charge[10], rho[10] = 500.0, 400.0, 0.1
+def test_each_ip_panel_of_a_line_takes_its_ip_package_section_s_doi_and_stretch():
+    """The drill package draws an IP line's depths of investigation and colour stretches as its
+    IP package does, from the one section ``ip_section_display.line_section`` lays the line on:
+    chargeability stretched over the cells inside the IP DOI and resistivity over those inside
+    the DC DOI, at the level the line's IP run recorded, whatever rule the drill calculation reads
+    its evidence by. A cell held at a resistivity bound takes no part in a stretch."""
+
+    from mining_pipeline.core.drilling.package_models import IPLine
+    from mining_pipeline.products.drill_package_sections import prepare_ip_lines
+    from mining_pipeline.products.ip_section_display import line_section
+
+    along, depth = (
+        values.ravel()
+        for values in np.meshgrid(np.arange(5.0, 400.0, 10.0), np.arange(5.0, 200.0, 10.0))
+    )
+    # The IP index resolves the upper 100 m, the DC index the upper 60 m; resistivity rises with
+    # depth, so a stretch over the IP DOI's cells would reach far higher than the DC DOI's.
     cells = pd.DataFrame(
         {
-            "along_m": np.linspace(0.0, 990.0, 200),
-            "chargeability_mv_v": charge,
-            "resistivity_ohm_m": rho,
-            "doi_ip_index": doi,
+            "along_m": along,
+            "depth_m": depth,
+            "elevation_m": 1000.0 - depth,
+            "cell_m": 10.0,
+            "chargeability_mv_v": 10.0 + 0.1 * depth,
+            "resistivity_ohm_m": 100.0 + 10.0 * depth,
+            "doi_index": np.where(depth < 100.0, 0.1, 0.9),
+            "doi_ip_index": np.where(depth < 100.0, 0.1, 0.9),
+            "doi_dc_index": np.where(depth < 60.0, 0.1, 0.9),
         }
     )
-    line = SimpleNamespace(
-        model=SimpleNamespace(cells=cells),
-        electrode_from=0.0,
-        electrode_to=1000.0,
-        bounds=SimpleNamespace(resistivity_ohm_m=(0.1, 1.0e5)),
-        display={},
+    cells.loc[(along == 195.0) & (depth == 5.0), "resistivity_ohm_m"] = 1.0e5
+    line = IPLine(
+        line_id="L1", path=Path("L1_Model_v01.parquet"), model=SimpleNamespace(cells=cells),  # ty: ignore[invalid-argument-type]
+        line=None, chargeable=15.0, weak=7.5, stations=None, run="ip", electrode_from=0.0,  # ty: ignore[invalid-argument-type]
+        electrode_to=400.0, bounds=SimpleNamespace(resistivity_ohm_m=(0.1, 1.0e5)),
+        doi_threshold=0.4,
+        set_aside=SimpleNamespace(by_rule={"at_resistivity_bound": np.zeros(len(cells), bool)}),
+    )  # fmt: skip
+    prepare_ip_lines(SimpleNamespace(scene=SimpleNamespace(ip_lines=[line])))  # ty: ignore[invalid-argument-type]
+    section = line.display["section"]
+    assert section.scales == line_section(line).scales
+    assert line.display["charge_scale"] == section.scales["chargeability"]
+    assert line.display["rho_scale"] == section.scales["resistivity"]
+    # Resistivity reaches no higher than its cells inside the DC DOI, chargeability than its
+    # cells inside the IP DOI.
+    assert line.display["rho_scale"].maximum <= 100.0 + 10.0 * 55.0
+    assert line.display["charge_scale"].maximum == pytest.approx(10.0 + 0.1 * 95.0, abs=0.1)
+    # Each panel's DOI line is its own index's: 60 m down for resistivity, 100 m for
+    # chargeability.
+    below = section.ground - section.doi["resistivity"]
+    assert below == pytest.approx(np.full(len(section.x), 60.0))
+    assert section.ground - section.doi["chargeability"] == pytest.approx(
+        np.full(len(section.x), 100.0)
     )
-    drawing = SimpleNamespace(
-        scene=SimpleNamespace(ip_doi_level=0.4, ip_member_doi="base_judged_ip")
-    )
-    line_norms(drawing, line)  # ty: ignore[invalid-argument-type]
-    scale = line.display["charge_scale"]
-    assert scale.normalization == "linear"
-    stretched = np.r_[charge[:10], charge[11:150]]
-    assert (scale.minimum, scale.maximum) == pytest.approx(tuple(np.percentile(stretched, [2, 98])))
-
-
-def test_a_section_cell_counts_by_the_runs_own_doi_rule():
-    cells = pd.DataFrame(
-        {
-            "in_core": [True, True, False],
-            "doi_ip_index": [0.1, 0.5, 0.1],
-            "doi_dc_index": [0.6, 0.1, 0.1],
-            "sensitivity_doi_ip_index": [0.1, 0.1, 0.1],
-            "sensitivity_doi_dc_index": [0.1, 0.1, 0.1],
-        }
-    )
-    assert list(admitted_cells("base_judged_ip", cells, 0.4)) == [True, False, False]
-    assert list(admitted_cells("base_judged", cells, 0.4)) == [False, False, False]
-    assert list(admitted_cells("member_sensitivity", cells, 0.4)) == [True, True, False]
 
 
 def test_the_depth_of_investigation_is_read_down_or_up_each_column():
@@ -2335,12 +2342,18 @@ def _two_by_two_line():
         chargeable=10.0,
         display={
             "cells": section_cells(cells),
-            "doi_surface": {"stations": [0.0, 200.0], "top": [50.0, 50.0], "pale": [60.0, 60.0]},
+            # Its section's depths of investigation (``line_section``): the IP index's 50 m below
+            # its model's surface, the DC index's 30 m.
+            "section": SimpleNamespace(
+                x=np.array([0.0, 200.0]),
+                ground=np.full(2, 1000.0),
+                doi={"chargeability": np.full(2, 950.0), "resistivity": np.full(2, 970.0)},
+                stations=np.array([0.0, 200.0]),
+                stretched_in_doi={"chargeability": True, "resistivity": True},
+            ),
         },
     )
-    scene = SimpleNamespace(
-        ip_lines=[ip], lateral=50.0, ground=ground, settings=SimpleNamespace(doi_fade_floor=1.0)
-    )
+    scene = SimpleNamespace(ip_lines=[ip], lateral=50.0, ground=ground, settings=SimpleNamespace())
     return SimpleNamespace(scene=scene), cells
 
 
@@ -2402,6 +2415,10 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     # At the centres exactly the cells' values.
     assert [charge[1, 1], charge[1, 3], charge[3, 1], charge[3, 3]] == [2.0, 30.0, 7.0, 11.0]
     assert [rho[1, 1], rho[1, 3], rho[3, 1], rho[3, 3]] == [100.0, 10.0, 1000.0, 50.0]
+    # Each panel's depth of investigation is its line section's own, at the same depth below the
+    # package's ground (1005 m): chargeability's by the IP index, resistivity's by the DC index.
+    assert fields["line:doi_ip_index"] == pytest.approx(np.full(len(along), 955.0))
+    assert fields["line:doi_dc_index"] == pytest.approx(np.full(len(along), 975.0))
     assert charge[1, 2] == pytest.approx(16.0) and charge[3, 2] == pytest.approx(9.0)
     assert charge[2, 1] == pytest.approx(4.5)
     assert rho[1, 2] == pytest.approx(np.sqrt(100.0 * 10.0))
@@ -2486,10 +2503,8 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         fine={
             "chi": np.zeros((12, 16)),
             "chi_display": shown,
-            "alpha:mag_doi": np.ones((12, 16)),
             "chargeability_mv_v": np.zeros((12, 16)),
             "chargeability_mv_v_display": charge,
-            "alpha:doi_ip_index": np.ones((12, 16)),
         },
         fine_pick=pick,
         ip_sources=[line],
@@ -2660,7 +2675,7 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     FX, FZ = np.meshgrid(fxs, fzs)
     fair = np.zeros(FX.shape, bool)
     points = np.c_[FX.ravel(), np.full(FX.size, 12.5), FZ.ravel()]
-    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    settings = SimpleNamespace(doi_surface="deepest")
     drawing = SimpleNamespace(
         scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
         mag_core_m=np.inf,
@@ -2726,7 +2741,7 @@ def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_p
     fground = np.full(len(fxs), 985.0)
     fair = fground[None, :] < FZ
     points = np.c_[FX[~fair], np.full(int((~fair).sum()), 12.5), FZ[~fair]]
-    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    settings = SimpleNamespace(doi_surface="deepest")
     drawing = SimpleNamespace(
         scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
         mag_core_m=np.inf,
@@ -2759,6 +2774,11 @@ def test_the_package_settings_hold_no_display_smoothing():
     for setting in ("mag_smooth_m", "ip_smooth_m"):
         with pytest.raises(ValidationError, match=setting):
             PackageSettings(**base, **{setting: 12.5})  # ty: ignore[invalid-argument-type]
+    # Nor does it fade below the depth of investigation: every panel is drawn in full colour
+    # with its DOI as a line, as the IP package draws its sections.
+    for setting in ("doi_fade_floor", "doi_fade_band"):
+        with pytest.raises(ValidationError, match=setting):
+            PackageSettings(**base, **{setting: 0.5})  # ty: ignore[invalid-argument-type]
 
 
 def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
@@ -3307,6 +3327,10 @@ def test_deposit_body_holes_where_no_target_is_head_the_programme_before_explora
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
     assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
+    # Its best exploration holes say only what is so of the run: no target volume or near miss
+    # gave a hole, while a deposit-hypothesis body did.
+    (best,) = [d for d in scene.designs if d["programme"] and d["name"] == "AR-EX01"]
+    assert best["purpose"].startswith("No target volume or near miss gave a hole, so it is")
     assert tier_target(
         {"tier": "deposit body", "body_id": "IP3D-01", "region_id": "DB01",
          "ground_from_m": 40.0, "ground_to_m": 160.0}

@@ -597,8 +597,8 @@ def _cells(values) -> str:
 
 
 def design_lines(S: PackageScene, d: dict) -> list[str]:
-    """A hole's design page below its label: what it tests (and a deposit-body hole's body), its
-    class and value, its collar and survey, its predicted target interval, what it should cut, its
+    """A hole's design page below its label: what it tests (and a deposit-body hole's body), the
+    deposit-hypothesis bodies its planned path crosses, its class and value, its collar and survey, its predicted target interval, what it should cut, its
     expected intervals and the drilled holes nearest it. How the values along the hole are read
     is the Methods' (``drill_package_outputs.methods``), said once for every hole."""
 
@@ -607,10 +607,12 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     value = drill_package_outputs.value_of(d)
     role = drill_package_contingent.contingent_role(S, d)
     body = body_size_lines(S, d, _wrap)
+    crossed = drill_package_bodies.crossing_lines(S, d, _wrap)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
         *(["", *body] if body else []),
+        *(["", *crossed] if crossed else []),
         "",
         *(
             ["CLASS AND VALUE", *_wrap(drill_package_outputs.value_words(value)), ""]

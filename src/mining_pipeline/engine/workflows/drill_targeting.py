@@ -771,26 +771,23 @@ def target_model(
     )
     undecided.to_csv(out / "Undecided_Regions.csv", index=False)
     lower, upper = rule.bounds(model.persistence, model.count)
-    np.savez_compressed(
-        out / "Target_Model.npz",
-        persistence=model.persistence.astype(np.float32),
-        persistence_lower=lower.astype(np.float32),
-        persistence_upper=upper.astype(np.float32),
-        realisations=np.int64(model.count),
-        belief=model.belief_mean.astype(np.float32),
-        plausibility=model.plausibility_mean.astype(np.float32),
-        conflict=model.conflict_mean.astype(np.float32),
-        # Each cell's largest combined belief over the realisations. Runs made before 7 December
-        # 2026 hold no such array, so a reader must not need it.
-        **(
-            {}
-            if model.largest_belief is None
-            else {"largest_belief": model.largest_belief.astype(np.float32)}
-        ),
-        origin=np.asarray(grid.origin),
-        cell=grid.cell,
-        shape=np.asarray(grid.shape),
-    )
+    arrays: dict[str, Any] = {
+        "persistence": model.persistence.astype(np.float32),
+        "persistence_lower": lower.astype(np.float32),
+        "persistence_upper": upper.astype(np.float32),
+        "realisations": np.int64(model.count),
+        "belief": model.belief_mean.astype(np.float32),
+        "plausibility": model.plausibility_mean.astype(np.float32),
+        "conflict": model.conflict_mean.astype(np.float32),
+        "origin": np.asarray(grid.origin),
+        "cell": grid.cell,
+        "shape": np.asarray(grid.shape),
+    }
+    # Each cell's largest combined belief over the realisations. Runs made before 7 December 2026
+    # hold no such array, so a reader must not need it.
+    if model.largest_belief is not None:
+        arrays["largest_belief"] = model.largest_belief.astype(np.float32)
+    np.savez_compressed(out / "Target_Model.npz", **arrays)
     if len(undecided) and not label:
         ctx.notes.append(
             f"{len(undecided)} undecided target volumes ({', '.join(undecided.region_id)}; "

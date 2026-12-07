@@ -549,3 +549,11 @@ def draw_crossings(ax, sec: Section) -> bool:
             fontsize=5.0, ha="left", va="top", zorder=15, path_effects=HALO,
         )  # fmt: skip
     return bool(sec.crossings)
+
+
+def crossing_key() -> Any:
+    """The key's entry of the crossings :func:`draw_crossings` draws, in their line style."""
+
+    from matplotlib.lines import Line2D
+
+    return Line2D([], [], **CROSSING_LINE, label="2.5-D IP line crossing, named")

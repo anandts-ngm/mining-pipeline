@@ -327,6 +327,15 @@ def _body_purpose(d: dict[str, Any]) -> str:
     )
 
 
+#: The grounds each tier aims at, as a best exploration hole's purpose names those that gave no
+#: hole.
+TIER_GROUNDS = (
+    (TARGET, "target volume"),
+    (NEAR_MISS, "near miss"),
+    (DEPOSIT_BODY, "deposit-hypothesis body"),
+)
+
+
 def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
     """What a near-miss, deposit-body or best exploration hole tests. It says neither that the
     hole is no target nor its chance of meeting target: on its design page the label says the one
@@ -359,9 +368,14 @@ def _purpose(S: PackageScene, d: dict[str, Any]) -> str:
     )
     if measure != "persistence":
         against += " that makes a target"
+    # A run sealed before 7 December 2026 proposes best exploration holes beside its deposit-body
+    # holes, so the sentence names only the tiers that gave the run no hole.
+    lacking = [words for tier, words in TIER_GROUNDS if tier not in _drawn_tiers(S)]
+    none = (
+        " or ".join(lacking) if len(lacking) < 3 else f"{', '.join(lacking[:-1])} or {lacking[-1]}"
+    )
     return (
-        f"No target volume, near miss or deposit-hypothesis body gave a hole, so it is aimed at "
-        f"{region}, the ground "
+        f"No {none} gave a hole, so it is aimed at {region}, the ground "
         f"closest to being a target by its {measure} (up to {num(ground.get('aim_peak')):.2f} "
         f"{against}; the ground holds the cells at or above {num(ground.get('aim_floor')):.3f}): "
         + (_ground_words(S, ground) if ground else "its ground")

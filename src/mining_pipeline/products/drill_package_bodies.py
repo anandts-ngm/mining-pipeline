@@ -29,6 +29,7 @@ from mining_pipeline.core.interpretation.deposit_bands import factor_text
 __all__ = [
     "BODY_SIZE_COLUMNS",
     "body_size",
+    "crossing_lines",
     "dimensions_method",
     "hole_bodies",
     "hole_bodies_page",
@@ -67,6 +68,40 @@ def _sized(S, target) -> dict[str, Any]:
 def _round(value, digits: int = 1):
     number = num(value)
     return round(number, digits) if math.isfinite(number) else None
+
+
+def crossing_lines(S, d: dict[str, Any], wrap) -> list[str]:
+    """A drawn hole's design page lines naming every deposit-hypothesis body its planned path
+    crosses (``PackageScene.body_crossings``), each by its own evidence
+    (``body_holes.body_evidence``) with where the hole enters and leaves it, along the hole and
+    vertically below the collar, or that it crosses none; nothing where the package reads no
+    deposit-hypotheses run. ``wrap`` is the page's own line wrapping."""
+
+    from mining_pipeline.core.drilling.body_holes import body_evidence
+
+    found = getattr(S, "body_crossings", None)
+    if found is None:
+        return []
+    heading = "DEPOSIT-HYPOTHESIS BODIES ON ITS PLANNED PATH"
+    items = found.get(str(d["design_id"]), [])
+    if not items:
+        return [heading, *wrap(f"none: it passes through no body of {S.deposit_bodies_run}")]
+    out = [heading]
+    for item in items:
+        named = body_evidence(
+            {
+                "body_id": item["body"],
+                "body_model_label": item["model"],
+                "body_bayes_factor": item["factor"],
+                "body_band": item["band"],
+            }
+        )
+        start, end = float(item["from_m"]), float(item["to_m"])
+        out += wrap(
+            f"{named}: {start:.0f}-{end:.0f} m along the hole, "
+            f"{vertical(start, d['dip']):.0f}-{vertical(end, d['dip']):.0f} m below the collar"
+        )
+    return out
 
 
 def hole_bodies(S) -> pd.DataFrame:

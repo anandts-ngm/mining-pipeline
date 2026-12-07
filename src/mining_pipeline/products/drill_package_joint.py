@@ -9,12 +9,13 @@ lines reach the plane, in place of the 2.5-D lines there, each 2.5-D line crossi
 with a dash-dotted vertical (``Section.crossings``), and the 2.5-D lines elsewhere; the values the
 hole's text quotes are the drill calculation's own readings (``drill_package_ip``), each named
 with its model. A long section through a target volume draws one only where no 2.5-D line
-reaches it at all. Each fit is drawn on its own stretch over the cells the package draws inside
-its depth of investigation. The model is drawn as the IP 3-D package draws it
-(``ip_section_display.volume_fields``): interpolated in three dimensions between the centres of
-the model's cells, resistivity in log10, each column's uppermost cell drawn up to the ground,
-and the ground past its last cells hatched over no colour as on every panel
-(``drill_package_sections.draw_panel``).
+reaches it at all. The model is drawn by the IP 3-D package's rules
+(``ip_section_display``): interpolated in three dimensions between the centres of the model's
+cells (``volume_fields``), resistivity in log10, each column's uppermost cell drawn up to the
+ground, its depth of investigation by its own index at its run's level (``resolved_base``), on
+the line's stretch on a long section along a line, as the IP 3-D package's page of the line, and
+elsewhere on the model's one stretch (``volume_scale``), as its depth slices; the ground past its
+last cells is hatched over no colour as on every panel (``drill_package_sections.draw_panel``).
 """
 
 from __future__ import annotations
@@ -36,16 +37,14 @@ from mining_pipeline.products.drill_package_sections import (
     PackageDrawing,
     Section,
     chargeable_marks,
-    doi_ramp,
     ip_note,
-    ip_scales,
 )
 from mining_pipeline.products.ip_section_display import (
     resolved_base,
     section_points,
-    stretch_cells,
     threshold_words,
     volume_fields,
+    volume_scale,
 )
 
 __all__ = ["JointSource", "joint_facts", "joint_methods", "joint_source", "take_joint_models"]
@@ -65,13 +64,15 @@ DOI_OF = {"doi_ip_index": "doi_ip", "doi_dc_index": "doi_dc"}
 class JointSource:
     """A joint 3-D model's chargeability fit as an IP panel draws it in a 2.5-D line's place
     (``Section.ip_sources``): its name on the colour bar (``line_id``), its chargeable threshold
-    and its colour stretches (``display``), with the words its pages and panels carry."""
+    and its colour stretches (``display``) with how they were set (``stretch``), and the words
+    its pages and panels carry."""
 
     model: JointModel
     volume: Any
     line_id: str
     chargeable: float
     display: dict[str, Any] = field(default_factory=dict)
+    stretch: str = ""
     lines: list[str] = field(default_factory=list)
     caption: dict[str, str] = field(default_factory=dict)
     note: str = ""
@@ -132,17 +133,28 @@ def _name(model: JointModel, volume) -> str:
     return f"joint 3-D {model.run_id}" + (f" {volume.scope}" if volume.fits > 1 else "")
 
 
+#: How a joint model's one stretch is set, as its colour bars say it.
+MODEL_STRETCH = "the 3-D model's one stretch over its resolved slice cells, as its IP 3-D package"
+
+
 def joint_source(D: PackageDrawing, k: int, volume) -> JointSource:
     """The package's one ``JointSource`` of the ``k``-th joint model's fit ``volume``, which
     every section drawing it and every hole quoting it share, so it has one name and one
-    stretch."""
+    stretch: the model's own, by the rule its IP 3-D package draws its depth slices with
+    (``ip_section_display.volume_scale``), so one colour is one value on every page drawing the
+    model away from one line's own section."""
 
     key = (k, volume.scope)
     if key not in D.joint_sources:
         model = D.scene.joint_models[k]
         D.joint_sources[key] = JointSource(
-            model, volume, _name(model, volume), volume.chargeable_mv_v
-        )
+            model, volume, _name(model, volume), volume.chargeable_mv_v,
+            display={
+                "charge_scale": volume_scale(volume, "chargeability"),
+                "rho_scale": volume_scale(volume, "resistivity"),
+            },
+            stretch=MODEL_STRETCH,
+        )  # fmt: skip
     return D.joint_sources[key]
 
 
@@ -165,7 +177,6 @@ def take_joint_models(D: PackageDrawing, sections: list[Section], longs: list[Lo
     for sec in sections:
         jobs += _section_jobs(D, sec, beside_lines=True)
     _sample(D, jobs)
-    _shared_norms(D, sections + [ls.sec for ls in longs], list(D.joint_sources.values()))
     for ls in longs:
         for joint in ls.joints:
             if joint.joint is not None:
@@ -226,8 +237,9 @@ def _section_jobs(D: PackageDrawing, sec: Section, *, beside_lines: bool) -> lis
 
 def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
     """For each joint model holding the long section's IP line, a copy of the section whose IP
-    is the joint model's, on the line's own stretch, drawn where the model reads beside the
-    line (``LongSection.joints``)."""
+    is the joint model's, on the line's own stretch, as the IP 3-D package draws the model below
+    the line's 2.5-D section (``ip_section_display.volume_section``), drawn where the model reads
+    beside the line (``LongSection.joints``)."""
 
     S = D.scene
     jobs = []
@@ -241,6 +253,7 @@ def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
         source = JointSource(
             model, volume, _name(model, volume), volume.chargeable_mv_v,
             display={key: line.display[key] for key in ("charge_scale", "rho_scale")},
+            stretch=f"{line.line_id}'s own stretch, as its 2.5-D panel's",
             lines=[line.line_id],
         )  # fmt: skip
         source.caption, source.note = _page_words(D, source, line)
@@ -255,7 +268,7 @@ def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
             LongSection(ls.name, ls.label, ls.axis, view, ls.views, joint=source, line=line)
         )
         if len(columns):
-            stations = np.asarray(line.display["doi_surface"]["stations"], float)
+            stations = np.asarray(line.display["section"].stations, float)
             jobs.append(_Job(view, k, columns, np.zeros(len(view.fxs), int), stations))
     return jobs
 
@@ -268,8 +281,8 @@ def _ip_key(key: str) -> bool:
 
 def _sample(D: PackageDrawing, jobs: list[_Job]) -> None:
     """Read every job's pixels from its model, each model once, and draw them into its section:
-    the cells under the pixels, the drawing between their centres, each fit's depth of
-    investigation and the fade below it."""
+    the cells under the pixels, the drawing between their centres and the model's depth of
+    investigation."""
 
     from mining_pipeline.core.drilling.package_models import sample_cells
     from mining_pipeline.core.interpretation.geophysical_members import (
@@ -301,7 +314,7 @@ def _sample(D: PackageDrawing, jobs: list[_Job]) -> None:
 
 
 def _draw(D: PackageDrawing, job: _Job, found: dict[str, Any]) -> None:
-    S = D.scene
+    model = D.scene.joint_models[job.model]
     sec, columns = job.sec, job.columns
     x, ground = sec.fxs[columns], sec.fground[columns]
     shown, cells = volume_fields(found, sec.fzs, ground, job.below, job.points)
@@ -317,54 +330,17 @@ def _draw(D: PackageDrawing, job: _Job, found: dict[str, Any]) -> None:
         return
     stations = job.stations[(job.stations >= x.min()) & (job.stations <= x.max())]
     stations = stations if len(stations) else x[[0, -1]]
-    depth = ground[None, :] - sec.fzs[:, None]
+    # Every fit of a model is judged at its run's one level (``core.ip.package.read_volumes``).
+    level = model.volumes[0].doi_threshold
     for key, index in DOI_OF.items():
-        top, pale = (
-            ground - resolved_base(x, sec.fzs, ground, stations, cells[index], level)
-            for level in (S.ip_doi_level, S.ip_doi_level + S.settings.doi_fade_band)
+        sec.fine[f"line:{key}"][columns] = resolved_base(
+            x, sec.fzs, ground, stations, cells[index], level
         )
-        sec.fine[f"alpha:{key}"][:, columns] = doi_ramp(
-            depth, top[None, :], pale[None, :], S.settings.doi_fade_floor
-        )
-        sec.fine[f"line:{key}"][columns] = ground - top
     # A column the model's cells do not reach is named by no source, and its panel hatches it as
     # holding no model, as past a line's ends.
     held_values = np.isfinite(cells["chargeability"]) & np.isfinite(cells["resistivity"])
     reached = columns[held_values.any(axis=0)]
     sec.fine_pick[reached] = job.sources[reached]
-
-
-def _shared_norms(D: PackageDrawing, sections: list[Section], sources: list[JointSource]) -> None:
-    """Each fit drawn in place of the 2.5-D lines takes one stretch over the cells the package
-    draws of it inside its depth of investigation, as a line's stretch spans its cells inside
-    its DOI: chargeability and resistivity over their 2nd to 98th percentiles, the cells the run
-    marked held at a bound left out, and every drawn cell where the DOI admits too few."""
-
-    S = D.scene
-    for source in sources:
-        found: dict[str, list[np.ndarray]] = {"charge": [], "rho": [], "held": [], "inside": []}
-        for sec in sections:
-            if source not in sec.ip_sources:
-                continue
-            own = (np.asarray(sec.fine_pick) == sec.ip_sources.index(source))[None, :]
-            charge, rho = sec.fine["chargeability_mv_v"], sec.fine["resistivity_ohm_m"]
-            drawn = own & np.isfinite(charge) & np.isfinite(rho)
-            found["charge"].append(charge[drawn])
-            found["rho"].append(rho[drawn])
-            found["held"].append(sec.fine["joint_held"][drawn])
-            doi = np.nan_to_num(sec.fine["doi_ip_index"][drawn], nan=np.inf)
-            found["inside"].append(doi <= S.ip_doi_level)
-        if not found["charge"]:
-            continue
-        charge, rho, held, inside = (np.concatenate(found[key]) for key in found)
-        if not len(charge):
-            continue
-        keep = ~held if (~held).any() else np.ones(len(held), bool)
-        chosen = stretch_cells(keep, inside)
-        source.display["stretch"] = (charge[chosen], rho[chosen])
-        source.display["charge_scale"], source.display["rho_scale"] = ip_scales(
-            *source.display["stretch"]
-        )
 
 
 def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> dict[str, str]:
@@ -399,7 +375,7 @@ def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> 
         }
     return {
         "charge": f"a. Chargeability (mV/V), {names} model and {beside} 2.5-D model{dotted}; "
-        f"DOI: the IP index on the 3-D model, {S.ip_doi_label} on the 2.5-D",
+        "DOI: the IP index",
         "rho": f"b. Resistivity (ohm m, log10), {names} model and {beside} 2.5-D model{dotted}; "
         "DOI: DC index",
         "note": "; ".join([where, *ip_note(D, sec)]),
@@ -417,10 +393,10 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         f"calculation reads it: within {S.lateral:.0f} m of {line.line_id}'s electrodes"
     )
     caption = {
-        "charge": f"Chargeability (mV/V, linear over {line.line_id}'s 2nd-98th percentiles as the "
-        f"2.5-D model above), {where}",
-        "rho": f"Resistivity (ohm m, log10 over {line.line_id}'s 2nd-98th percentiles as the "
-        f"2.5-D model above), {where}",
+        "charge": f"Chargeability (mV/V, linear on {line.line_id}'s own stretch, as the 2.5-D "
+        f"model above), {where}",
+        "rho": f"Resistivity (ohm m, log10 on {line.line_id}'s own stretch, as the 2.5-D model "
+        f"above), {where}",
     }
     # The chargeable threshold's words are written once the model's cells are drawn into the
     # section (:func:`_threshold_note`), since they name only the marks its panel draws.
@@ -428,7 +404,7 @@ def _page_words(D: PackageDrawing, source: JointSource, line) -> tuple[dict[str,
         "drawn on the vertical plane through each line's stations, interpolated in three "
         "dimensions between the centres of its cells, on the line's own colour stretch, so one "
         "colour is one value in it and in the 2.5-D model above it; its depth of investigation "
-        f"by the 3-D model's own index at {S.ip_doi_level:g}"
+        f"by the 3-D model's own index at its run's level, {volume.doi_threshold:g}"
     )
     return caption, note
 
@@ -468,11 +444,13 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "2.5-D lines elsewhere; a long section through a target volume draws it where no 2.5-D "
         "line reaches it. The values a hole's text quotes are the drill calculation's readings "
         "along the hole, each named with the model it is read from: a 2.5-D line's within its "
-        "electrode spread, the joint model's elsewhere. Each fit is drawn on "
-        "one stretch over the 2nd to 98th percentiles of the cells the package draws inside its "
-        "DOI, the cells the run marked held at a bound left out. The DOI line is the 3-D "
-        f"model's own index (sensitivity where written) at {S.ip_doi_level:g}, by the sections' "
-        "rule; each model's columns are contoured at its own chargeable threshold."
+        "electrode spread, the joint model's elsewhere. Beside a line's 2.5-D panel the model is "
+        "drawn on the line's own stretch, as its IP 3-D package draws it below the line; "
+        "everywhere else on the model's one stretch, by the rule its IP 3-D package draws its "
+        "depth slices with: the 2nd to 98th percentiles of the slice cells its DOI resolves, "
+        "those held at a bound of the inversion left out. The DOI line is the 3-D model's own "
+        "index (sensitivity where written) at its run's level, by the sections' rule; each "
+        "model's columns are contoured at its own chargeable threshold."
     ]
 
 
