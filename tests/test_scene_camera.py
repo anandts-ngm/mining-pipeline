@@ -163,7 +163,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   drag(0,0,200);result.level=state();
   drag(0,0,-400);result.plan=state();
   drag(2,100,-60);result.panned=state();
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();

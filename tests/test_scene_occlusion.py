@@ -1,6 +1,5 @@
 """The 3-D view's screen passes: the ambient occlusion darkens a face where solids close over it
-and leaves an open face its colour, and a solid body's slanted edge is antialiased, by the page's
-own WebGL and by three.js (?engine=three)."""
+and leaves an open face its colour, and a solid body's slanted edge is antialiased."""
 
 from __future__ import annotations
 
@@ -8,7 +7,6 @@ import json
 import math
 
 import numpy as np
-import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -25,7 +23,7 @@ def _checks(script: str, name: str) -> str:
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=false;const context=engineName==='three'?canvas.getContext('webgl2'):gl;result.engine=engineName;
+  showGround=showFloor=false;const context=canvas.getContext('webgl2');
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const at=(data,x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   __SCRIPT__
@@ -36,17 +34,15 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """.replace("__SCRIPT__", script).replace("__NAME__", name)
 
 
-def _result(browser, tmp_path, page: str, name: str, engine: str) -> dict:
+def _result(browser, tmp_path, page: str, name: str) -> dict:
     path = tmp_path / f"{name}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri()
     result = browser_result(browser, tmp_path, page, name, path=path, url=url)
     assert "error" not in result and result["glError"] == 0, result
-    assert result["engine"] == engine, result
     return result
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_occlusion_darkens_an_inside_corner_and_leaves_an_open_face(tmp_path, engine):
+def test_occlusion_darkens_an_inside_corner_and_leaves_an_open_face(tmp_path):
     browser = require_browser("ambient occlusion")
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -71,24 +67,23 @@ def test_occlusion_darkens_an_inside_corner_and_leaves_an_open_face(tmp_path, en
     page = render_scene_html(scene).replace(
         FIRST_DRAW, _checks(script, "occlusion-result") + FIRST_DRAW
     )
-    result = _result(browser, tmp_path, page, "occlusion-result", engine)
+    result = _result(browser, tmp_path, page, "occlusion-result")
     corner, open_, lone_ = (
         np.array(result["pixels"][k], float) for k in ("corner", "open", "lone")
     )
     # The floor beyond the occlusion's reach is drawn as the floor nothing stands on.
     assert np.abs(open_ - lone_).max() <= 1, result
-    # In the corner the wall hides much of the sky: the floor there is clearly darker. three.js
-    # mixes the occlusion into the light at half the page's share, so its corner darkens about
-    # half as much (0.94 of the open floor, measured).
-    assert corner.mean() <= (0.9 if engine == "webgl" else 0.95) * lone_.mean(), result
+    # In the corner the wall hides much of the sky: the floor there is darker. The occlusion is
+    # mixed into the light at SceneOcclusion.SHARE, so the corner comes to about 0.94 of the
+    # open floor (measured).
+    assert corner.mean() <= 0.95 * lone_.mean(), result
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path, engine):
+def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path):
     """A solid body's edge slanted across the pixels is smoothed: from row to row the pixels about
     it take the graded values of how far the edge has moved across them, where a staircase repeats
-    one step of the body's colour and the background, its outline between them. The page's own
-    WebGL smooths it by FXAA, three.js by the canvas's multisampling."""
+    one step of the body's colour and the background, its outline between them. The canvas's
+    multisampling smooths it."""
 
     browser = require_browser("antialiasing")
     scene = _scene()
@@ -118,7 +113,7 @@ def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path, engine):
    result.rows.push(row);}
 """.replace("__WEST__", json.dumps(west))
     page = render_scene_html(scene).replace(FIRST_DRAW, _checks(script, "edge-result") + FIRST_DRAW)
-    result = _result(browser, tmp_path, page, "edge-result", engine)
+    result = _result(browser, tmp_path, page, "edge-result")
     rows = np.array(result["rows"])
     assert len(rows) > 40, result
     # Each row read from the same place about the edge, less the background at its outer end (the

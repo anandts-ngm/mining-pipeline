@@ -17,7 +17,7 @@ from tests.helpers.scenes import _scene
 
 _INSTRUMENTATION = r"""
 <script>
-window.assetProbe={images:[],uploads:[],textures:new Set(),buffers:new Set(),maximumTextures:0,
+window.assetProbe={images:[],uploads:[],textures:new Set(),maximumTextures:0,
  scripts:[],pendingScripts:new Set(),heldScripts:[],paused:new Set(),forbidden:[],errors:[]};
 window.addEventListener('error',event=>assetProbe.errors.push(String(event.message)));
 window.addEventListener('unhandledrejection',event=>assetProbe.errors.push(String(event.reason)));
@@ -34,23 +34,19 @@ Node.prototype.appendChild=function(child){if(child.tagName==='SCRIPT'&&child.sr
 Element.prototype.remove=function(){assetProbe.pendingScripts.delete(this);return removeElement.call(this);};
 assetProbe.release=source=>{assetProbe.paused.delete(source);for(let i=assetProbe.heldScripts.length-1;i>=0;i--){
  const item=assetProbe.heldScripts[i];if(item.script.src===source){assetProbe.heldScripts.splice(i,1);appendScript.call(item.parent,item.script);}}};
-const originalBind=WebGLRenderingContext.prototype.bindTexture,
- originalUpload=WebGLRenderingContext.prototype.texImage2D,
- originalDeleteTexture=WebGLRenderingContext.prototype.deleteTexture,
- originalCreateBuffer=WebGLRenderingContext.prototype.createBuffer,
- originalDeleteBuffer=WebGLRenderingContext.prototype.deleteBuffer;
+// three.js stores an image's levels with texStorage2D and copies its pixels in with
+// texSubImage2D, or uploads it with texImage2D: either way the image is the call's last argument.
+const proto=WebGL2RenderingContext.prototype,originalBind=proto.bindTexture,originalDeleteTexture=proto.deleteTexture;
 let currentTexture=null;
-WebGLRenderingContext.prototype.bindTexture=function(target,texture){if(target===this.TEXTURE_2D)currentTexture=texture;return originalBind.call(this,target,texture);};
-WebGLRenderingContext.prototype.texImage2D=function(...args){const image=args.at(-1);if(image instanceof HTMLImageElement){
+proto.bindTexture=function(target,texture){if(target===this.TEXTURE_2D)currentTexture=texture;return originalBind.call(this,target,texture);};
+for(const name of ['texImage2D','texSubImage2D']){const originalUpload=proto[name];proto[name]=function(...args){const image=args.at(-1);if(image instanceof HTMLImageElement){
  if(!image.src.startsWith('data:image/')){assetProbe.forbidden.push(image.src);throw Error('Nonembedded image');}
  const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
  const context=canvas.getContext('2d');context.drawImage(image,0,0);
  assetProbe.uploads.push({source:image.src,pixel:Array.from(context.getImageData(0,0,1,1).data)});
  assetProbe.textures.add(currentTexture);assetProbe.maximumTextures=Math.max(assetProbe.maximumTextures,assetProbe.textures.size);
-}return originalUpload.apply(this,args);};
-WebGLRenderingContext.prototype.deleteTexture=function(texture){assetProbe.textures.delete(texture);return originalDeleteTexture.call(this,texture);};
-WebGLRenderingContext.prototype.createBuffer=function(){const buffer=originalCreateBuffer.call(this);assetProbe.buffers.add(buffer);return buffer;};
-WebGLRenderingContext.prototype.deleteBuffer=function(buffer){assetProbe.buffers.delete(buffer);return originalDeleteBuffer.call(this,buffer);};
+}return originalUpload.apply(this,args);};}
+proto.deleteTexture=function(texture){assetProbe.textures.delete(texture);return originalDeleteTexture.call(this,texture);};
 </script>
 """
 
@@ -66,37 +62,38 @@ const choose=index=>{drape.value=String(index);drape.dispatchEvent(new Event('ch
 const toggle=enabled=>{const checkbox=document.querySelector('input[data-ov="0"]');checkbox.checked=enabled;checkbox.dispatchEvent(new Event('change'));};
 const assetURL=ref=>new URL(ref.scene_asset.path,document.baseURI).href;
 const requestCount=url=>assetProbe.scripts.filter(item=>item.source===url).length;
+const arrived=index=>three.state('ground:'+index)==='ready',overlayDrawn=()=>three.stats().geometries;
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
   expect(location.protocol==='file:'&&isSecureContext,'Local secure context is unavailable');
   const hiddenImageURL=assetURL(S.surfaces[1].image),overlayURL=assetURL(S.overlays[0].rings);
-  await wait(()=>surfaces[0].tex,'default image upload');
+  await wait(()=>arrived(0),'default image upload');
   expect(assetProbe.images.length===1&&assetProbe.uploads.length===1,'Hidden raster decoded or uploaded at startup');
   expect(assetProbe.textures.size===1,'Default preview has no resident texture');
   expect(assetProbe.uploads[0].source===expectedImages[0],'Default verified payload changed');
   expect(JSON.stringify(assetProbe.uploads[0].pixel)===JSON.stringify(expectedPixels[0]),'Default preview pixels changed');
   expect(requestCount(hiddenImageURL)===0&&requestCount(overlayURL)===0,'Hidden asset requested at startup');
-  expect(overlayBufs.length===0&&overlayRings[0]==null,'Hidden overlay allocated resources at startup');
-  const baseBuffers=assetProbe.buffers.size;
+  expect(overlayFeatures.length===0&&overlayRings[0]==null,'Hidden overlay allocated resources at startup');
+  const baseGeometries=overlayDrawn();
   const initialUploads=assetProbe.uploads.length,initialImages=assetProbe.images.length;
   draw();draw();expect(assetProbe.uploads.length===initialUploads,'Draw repeats the selected upload');
 
   assetProbe.paused.add(hiddenImageURL);choose(1);
   expect(assetProbe.heldScripts.length===1,'Cancellation test did not hold the requested asset');
-  choose(0);await wait(()=>surfaces[0].tex,'replacement default image');
+  choose(0);await wait(()=>arrived(0),'replacement default image');
   expect(assetProbe.images.length===initialImages+1,'Pending hidden asset created an image');
   const uploadsBeforeRelease=assetProbe.uploads.length,imagesBeforeRelease=assetProbe.images.length;
   assetProbe.release(hiddenImageURL);await wait(()=>assetProbe.pendingScripts.size===0,'cancelled image asset verification');
   expect(assetProbe.uploads.length===uploadsBeforeRelease&&assetProbe.images.length===imagesBeforeRelease,'Stale asset callback decoded or uploaded a cancelled raster');
-  expect(!surfaces[1].tex&&!surfaces[1].image,'Cancelled raster owns image or texture state');
+  expect(three.state('ground:1')==='idle','Cancelled raster owns image or texture state');
 
-  choose(1);await wait(()=>surfaces[1].tex,'hidden image selection');
+  choose(1);await wait(()=>arrived(1),'hidden image selection');
   expect(assetProbe.uploads.at(-1).source===expectedImages[1],'Selected hidden image payload changed');
   expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[1]),'Selected hidden image pixels changed');
   expect(assetProbe.textures.size===1,'Image selection retains more than one texture');
   choose(-1);expect(assetProbe.textures.size===0,'None selection retains a raster texture');
-  for(const index of [0,1,0,1]){choose(index);await wait(()=>surfaces[index].tex,'repeated image selection');
+  for(const index of [0,1,0,1]){choose(index);await wait(()=>arrived(index),'repeated image selection');
    expect(assetProbe.textures.size===1,'Repeated selection leaks raster textures');
    expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[index]),'Repeated selection changes pixels');}
   choose(-1);expect(assetProbe.textures.size===0,'Final None selection retains a texture');
@@ -105,22 +102,22 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   assetProbe.paused.add(overlayURL);toggle(true);toggle(false);
   expect(assetProbe.heldScripts.length===1,'Overlay cancellation did not hold its asset');
   assetProbe.release(overlayURL);await wait(()=>assetProbe.pendingScripts.size===0,'cancelled overlay asset verification');
-  expect(overlayBufs.length===0&&overlayRings[0]==null,'Stale overlay callback installs hidden geometry');
-  expect(assetProbe.buffers.size===baseBuffers,'Cancelled overlay allocates a buffer');
+  expect(overlayFeatures.length===0&&overlayRings[0]==null,'Stale overlay callback installs hidden geometry');
+  expect(overlayDrawn()===baseGeometries,'Cancelled overlay was drawn');
   const screen=()=>project(-40,-40,GZ(-40,-40)+LIFT);
   expect(inspector.pick(screen().x,screen().y)===null,'Cancelled overlay is pickable');
   const details=document.getElementById('feature-inspector');
   for(let cycle=0;cycle<3;cycle++){
    const previousRequests=requestCount(overlayURL);toggle(true);await wait(()=>overlayStatus[0]==='ready','selected overlay');
    expect(requestCount(overlayURL)===previousRequests+1,'Completed vector payload retained in a global cache');
-   expect(overlayBufs.length===1&&assetProbe.buffers.size===baseBuffers+1,'Selected overlay has unexpected buffer ownership');
+   expect(overlayFeatures.length===1&&overlayDrawn()===baseGeometries+1,'Selected overlay is not drawn once');
    expect(JSON.stringify(overlayRings[0][0])===JSON.stringify(expectedRing),'Verified vector attributes or coordinates changed');
    expect(inspector.pick(screen().x,screen().y)?.key==='overlay:0:0','Loaded overlay is absent from GPU picking');
    inspector.inspect('overlay:0:0');expect(!details.hidden&&details.dataset.feature==='overlay:0:0','Loaded overlay inspector did not open');
    for(const value of ['Хэсэг уул source feature','source-row-0001','EPSG:32649','diagnostic only; not drill support','e'.repeat(64)]){
     expect(details.textContent.includes(value),'Inspector lost source qualification or identity: '+value);}
    toggle(false);expect(details.hidden,'Hidden overlay retains a pinned inspector');
-   expect(overlayBufs.length===0&&overlayRings[0]==null&&assetProbe.buffers.size===baseBuffers,'Hidden overlay retains GPU buffers or decoded rings');
+   expect(overlayFeatures.length===0&&overlayRings[0]==null,'Hidden overlay retains its decoded rings');
    expect(inspector.pick(screen().x,screen().y)===null,'Hidden overlay retains a GPU picking registration');
   }
   expect(JSON.stringify(S)===originalSceneDocument,'Rendering mutated source metadata or asset references');
@@ -128,9 +125,9 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   expect(assetProbe.pendingScripts.size===0&&document.querySelectorAll('script[src]').length===0,'Asset script resources remain attached');
   expect(assetProbe.forbidden.length===0,'Viewer attempted a network operation');
   expect(assetProbe.errors.length===0,'Viewer produced script or promise errors: '+assetProbe.errors.join('; '));
-  expect(gl.getError()===gl.NO_ERROR,'Packaged viewer produced a WebGL error');
+  const context=canvas.getContext('webgl2');expect(context.getError()===context.NO_ERROR,'Packaged viewer produced a WebGL error');
   result.passed=true;result.maximum_raster_textures=assetProbe.maximumTextures;
-  result.remaining_overlay_buffers=overlayBufs.length;result.cancelled_asset_callbacks_rejected=true;
+  result.remaining_overlay_features=overlayFeatures.length;result.cancelled_asset_callbacks_rejected=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='packaged-asset-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },100));
@@ -222,12 +219,11 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
         window="900,700",
         budget_ms=15000,
         timeout=50,
-        headless="--headless",
     )
     assert report == {
         "passed": True,
         "maximum_raster_textures": 1,
-        "remaining_overlay_buffers": 0,
+        "remaining_overlay_features": 0,
         "cancelled_asset_callbacks_rejected": True,
     }, report
     assert hashes == {

@@ -1,8 +1,7 @@
-"""The 3-D view's frame, geology, tools and ground, drawn alike by the page's own WebGL and by
-three.js (?engine=three, the owner's decision of 4 December 2026): the ground grid, the floor,
-the MVI arrows and the depth droppers in their colours; a geological surface drawn solid, picked,
-framed by its row's zoom and drawn as a ghost while another layer is isolated; the slice, beyond
-which nothing is drawn or picked, and the measured line, drawn through what lies in front of it;
+"""The 3-D view's frame, geology, tools and ground: the ground grid, the floor, the MVI arrows
+and the depth droppers in their colours; a geological surface drawn solid, picked, framed by its
+row's zoom and drawn as a ghost while another layer is isolated; the slice, beyond which nothing
+is drawn or picked, and the measured line, drawn through what lies in front of it;
 a ground image lying flat where there is no terrain, edged where it is a surface's and shaded by
 the light while the reader asks; a lost graphics context, after which the page opens again as it
 was; and a device without blended transparency, on which see-through shells are drawn opaque and
@@ -22,8 +21,6 @@ from mining_pipeline.products.scene_compose import ground_image
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_opening import _cube, _licence, _result, _sheet, _terrain
 from tests.test_scene_value_drape import _drape
-
-ENGINES = ["webgl", "three"]
 
 #: The colours the page gives its frame's lines (scene_page FRAME_LINES).
 FRAME_RGB = {
@@ -66,13 +63,10 @@ def _frame_view() -> dict:
     return scene
 
 
-def _both(tmp_path_factory, scene, script, name) -> dict:
-    """``script``'s result under each engine, one page each."""
+def _one(tmp_path_factory, scene, script, name) -> dict:
+    """``script``'s result in a page of its own."""
 
-    return {
-        engine: _result(tmp_path_factory.mktemp(name), scene, script, name, engine=engine)
-        for engine in ENGINES
-    }
+    return _result(tmp_path_factory.mktemp(name), scene, script, name)
 
 
 FRAME = r"""
@@ -110,12 +104,11 @@ def _cosine(a, b) -> float:
 
 @pytest.fixture(scope="module")
 def frame(tmp_path_factory):
-    return _both(tmp_path_factory, _frame_view(), FRAME, "frame-result")
+    return _one(tmp_path_factory, _frame_view(), FRAME, "frame-result")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame, engine):
-    result = frame[engine]
+def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame):
+    result = frame
     for name, colour in FRAME_RGB.items():
         drawn = result[name]
         assert drawn["n"] > 30, (name, drawn)
@@ -123,14 +116,6 @@ def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame, engin
         towards = np.array(colour) * 255 - drawn["before"]
         assert _cosine(drawn["added"], towards) > 0.97, (name, drawn)
     assert result["dropperAt"] > 60 and result["arrowAt"] > 60, result
-
-
-def test_both_engines_draw_the_frames_lines_alike(frame):
-    for name in FRAME_RGB:
-        own, three = frame["webgl"][name], frame["three"][name]
-        # Multisampling spreads a line a pixel wide over more, fainter pixels, but adds as much.
-        assert 0.7 < three["mass"] / own["mass"] < 1.4, (name, own, three)
-        assert _cosine(three["added"], own["added"]) > 0.99, (name, own, three)
 
 
 GEOLOGY = r"""
@@ -149,12 +134,11 @@ GEOLOGY = r"""
 
 @pytest.fixture(scope="module")
 def geology(tmp_path_factory):
-    return _both(tmp_path_factory, _frame_view(), GEOLOGY, "geology-result")
+    return _one(tmp_path_factory, _frame_view(), GEOLOGY, "geology-result")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_geological_surface_is_drawn_picked_framed_and_ghosted(geology, engine):
-    result = geology[engine]
+def test_a_geological_surface_is_drawn_picked_framed_and_ghosted(geology):
+    result = geology
     shown, backdrop = result["shown"]["sheet"], result["hidden"]["sheet"]
     # Drawn solid in its green, lit; where it is hidden, the backdrop.
     assert shown[1] > shown[0] + 40 and shown[1] > shown[2] + 40, result
@@ -165,12 +149,6 @@ def test_a_geological_surface_is_drawn_picked_framed_and_ghosted(geology, engine
     # A ghost lies between the backdrop and the solid surface, much nearer the backdrop.
     assert 0 < _gap(result["ghost"]["sheet"], backdrop) < 0.4 * _gap(shown, backdrop), result
     assert result["ghostPicked"] is None, result
-
-
-def test_both_engines_draw_a_geological_surface_alike(geology):
-    own, three = geology["webgl"], geology["three"]
-    for state in ("shown", "hidden", "ghost"):
-        assert _gap(own[state]["sheet"], three[state]["sheet"]) <= 6, (state, own, three)
 
 
 SLICE = r"""
@@ -185,22 +163,19 @@ SLICE = r"""
   // The measured line, beneath the western shell, is drawn through it.
   const row=()=>{const data=pixels(),p=project(-300,0,-300);return [-2,-1,0,1,2].map(dy=>rgb(data,p.x,p.y+dy));};
   result.unmeasured=row();
-  measurePoints=[[-500-O[0],0-O[1],(-300-O[2])*vexag],[-100-O[0],0-O[1],(-300-O[2])*vexag]];updateMeasureLine();
-  result.measured=row();measurePoints=[];updateMeasureLine();
+  measurePoints=[[-500-O[0],0-O[1],(-300-O[2])*vexag],[-100-O[0],0-O[1],(-300-O[2])*vexag]];
+  result.measured=row();measurePoints=[];
   done();
 """
 
 
 @pytest.fixture(scope="module")
 def sliced(tmp_path_factory):
-    return _both(tmp_path_factory, _frame_view(), SLICE, "slice-result")
+    return _one(tmp_path_factory, _frame_view(), SLICE, "slice-result")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_the_slice_cuts_away_what_lies_beyond_it_and_the_measured_line_shows_through(
-    sliced, engine
-):
-    result = sliced[engine]
+def test_the_slice_cuts_away_what_lies_beyond_it_and_the_measured_line_shows_through(sliced):
+    result = sliced
     whole, empty, slab, above = (result[key] for key in ("whole", "empty", "slab", "above"))
     assert _gap(whole["west"], empty["west"]) > 60 and _gap(whole["east"], empty["east"]) > 60
     assert whole["picks"] == ["body:0", "body:1"], whole
@@ -214,13 +189,6 @@ def test_the_slice_cuts_away_what_lies_beyond_it_and_the_measured_line_shows_thr
     pairs = zip(result["measured"], result["unmeasured"], strict=True)
     drawn, hidden = max(pairs, key=lambda pair: _gap(*pair))
     assert _gap(drawn, hidden) > 60 and drawn[1] > 150 and drawn[1] - drawn[2] > 60, result
-
-
-def test_both_engines_slice_alike(sliced):
-    own, three = sliced["webgl"], sliced["three"]
-    for state in ("whole", "empty", "slab", "above"):
-        for where in ("west", "east"):
-            assert _gap(own[state][where], three[state][where]) <= 6, (state, where, own, three)
 
 
 def _flat_view() -> dict:
@@ -271,12 +239,11 @@ FLAT = r"""
 
 @pytest.fixture(scope="module")
 def flat(tmp_path_factory):
-    return _both(tmp_path_factory, _flat_view(), FLAT, "flat-result")
+    return _one(tmp_path_factory, _flat_view(), FLAT, "flat-result")
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat, engine):
-    result = flat[engine]
+def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat):
+    result = flat
     surface, shaded, picture, none = (
         result[key] for key in ("surface", "shaded", "picture", "none")
     )
@@ -299,21 +266,12 @@ def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat, engine):
     assert contour["covered"] is True and contour["on"] < 60 < contour["between"] - 60, contour
 
 
-def test_both_engines_draw_the_flat_ground_alike(flat):
-    own, three = flat["webgl"], flat["three"]
-    for state in ("surface", "shaded", "picture", "none"):
-        for where in ("west", "east", "beyond"):
-            assert _gap(own[state][where], three[state][where]) <= 4, (state, where, own, three)
-    for where in ("on", "between"):
-        assert abs(own["contour"][where] - three["contour"][where]) <= 8, (own, three)
-
-
 LOST = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  const done=()=>{const out=document.createElement('pre');out.id='lost';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
-  const context=engineName==='three'?canvas.getContext('webgl2'):gl;
+  const context=canvas.getContext('webgl2');
   const phase=window.name?JSON.parse(window.name):null;
   if(phase){
    draw();window.name='';
@@ -334,16 +292,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_after_a_lost_context_the_page_opens_again_as_it_was(tmp_path, engine):
+def test_after_a_lost_context_the_page_opens_again_as_it_was(tmp_path):
     browser = require_browser("a lost graphics context")
     page = before_first_draw(render_scene_html(_frame_view()), LOST)
-    path = tmp_path / f"lost_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
-    result = browser_result(
-        browser, tmp_path, page, "lost", budget_ms=10000, timeout=60, path=path, url=url
-    )
-    assert "error" not in result and result["engine"] == engine, result
+    result = browser_result(browser, tmp_path, page, "lost", budget_ms=10000, timeout=60)
+    assert "error" not in result, result
     # While lost the page draws nothing, says why and fails at nothing.
     assert result["lost"] == {
         "warning": "The graphics context was lost. The view will recover when the device is available.",
@@ -355,10 +308,11 @@ def test_after_a_lost_context_the_page_opens_again_as_it_was(tmp_path, engine):
     assert result["west"] is False and result["vexag"] == pytest.approx(1.7), result
 
 
-#: Ahead of the page's own scripts: a device whose WebGL draws into no half-float or float target.
+#: Ahead of the page's own scripts: a device whose WebGL 2 draws into no half-float or float
+#: target.
 NO_HALF_FLOAT = r"""<script>
-(()=>{for(const type of [WebGLRenderingContext,WebGL2RenderingContext]){const own=type.prototype.getExtension;
- type.prototype.getExtension=function(name){return /^(OES_texture_half_float|EXT_color_buffer_half_float|EXT_color_buffer_float)$/.test(name)?null:own.call(this,name);};}})();
+(()=>{const own=WebGL2RenderingContext.prototype.getExtension;
+ WebGL2RenderingContext.prototype.getExtension=function(name){return /^(EXT_color_buffer_half_float|EXT_color_buffer_float)$/.test(name)?null:own.call(this,name);};})();
 </script>"""
 
 OPAQUE = r"""
@@ -370,15 +324,12 @@ OPAQUE = r"""
 """
 
 
-@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("blending", [True, False])
-def test_without_blended_transparency_see_through_shells_are_drawn_opaque(
-    tmp_path, engine, blending
-):
+def test_without_blended_transparency_see_through_shells_are_drawn_opaque(tmp_path, blending):
     scene = _frame_view()
     scene["geology"] = []
     head = "" if blending else NO_HALF_FLOAT
-    result = _result(tmp_path, scene, OPAQUE, "opaque-result", engine=engine, head=head)
+    result = _result(tmp_path, scene, OPAQUE, "opaque-result", head=head)
     gap = max(_gap(see, solid) for see, solid in zip(result["see"], result["solid"], strict=True))
     if blending:
         assert result["status"] == "" and gap > 30, result

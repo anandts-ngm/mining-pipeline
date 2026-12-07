@@ -87,7 +87,7 @@ const SceneLegend = (() => {
                 if (!switchable(entry) && !off(entry.key))
                     return entry.html;
                 const pressed = !off(entry.key);
-                return `<div class="legend-item${pressed ? "" : " off"}" data-legend="${entry.key.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)}" role="button" tabindex="0" aria-pressed="${pressed}">${entry.html}</div>`;
+                return `<div class="legend-item${pressed ? "" : " off"}" data-legend="${SceneI18n.escapeHTML(entry.key)}" role="button" tabindex="0" aria-pressed="${pressed}">${entry.html}</div>`;
             }).join("");
             actions.hidden = !hidden.size;
             actions.replaceChildren();

@@ -857,9 +857,11 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     the curtain hangs it the same depth below the view's terrain, so the section's top meets the
     ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
     its centre, interpolated between the model's cell centres as the packages draw it, each
-    column's uppermost cell drawn up to the ground (``ip_section_display.line_section``), and the
-    page draws it by nearest pixel, so the curtain shows the section's own pixels, its DOI line
-    unblended and no gap under its top edge.
+    column's uppermost cell drawn up to the ground (``ip_section_display.line_section``). Seen
+    close up the page draws it smooth, between its pixels (``interpolation`` ``linear``): the
+    view draws every value cell-true except IP sections, 3-D model sections and backgrounds, which
+    the owner has always seen smooth; a section coloured by classes would be drawn by nearest
+    pixel, so its classes never blend.
     """
 
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
@@ -922,7 +924,6 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                 "scale": color_ramps.SHELL_SCALE_OF[name],
             },
             visible=visible and name == "chargeability",
-            nearest=True,
         )
         layer["stretch_image"] = png_data_uri(stretched)
         layer["stretch_legend"] = legend(

@@ -2,17 +2,15 @@
 "use strict";
 const SceneDrillLogs = (() => {
     // Details and the legend are built when shown, so their fixed words are in the page's language then.
-    const say = (text) => typeof SceneI18n !== 'undefined' ? SceneI18n.t(text) : text;
-    const format = (template, ...values) => typeof SceneI18n !== 'undefined' ? SceneI18n.format(template, ...values) : template.replace(/\{(\d)\}/g, (_, slot) => String(values[+slot] ?? ''));
+    const say = SceneI18n.t, format = SceneI18n.format, escape = SceneI18n.escapeHTML;
     const css = (c) => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
     const number = (v) => Number(v).toLocaleString('en-US', { maximumSignificantDigits: 5 });
     const subtract = (a, b) => a.map((value, i) => value - b[i]);
     const dot = (a, b) => a.reduce((value, x, i) => value + x * b[i], 0);
     const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     const unit = (a) => { const length = Math.hypot(...a); return length > 1e-12 ? a.map(value => value / length) : null; };
-    const escape = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    /* Where the vertex shaders put a drill symbol, in displayed metres (z exaggerated), so the page
-       and its picking agree. ``drill`` 1 is a tube: its side vertices (uv.x 1) move out along their
+    /* Where the vertex shaders put a drill symbol, in displayed metres (z exaggerated), so the
+       drawing and its picking agree. ``drill`` 1 is a tube: its side vertices (uv.x 1) move out along their
        normals until it is at least drillSize.y pixels wide, so a trace stays visible far off, and
        vf is how squarely it faces the eye, which the rim darkens by. ``drill`` 2 is a core pXRF
        track: a ribbon square to the eye beside the trace, uv.x across it in track widths and uv.y
@@ -23,7 +21,7 @@ const SceneDrillLogs = (() => {
        (-1 or 1) and end of it (-1 at its start, 1 at its end): each segment grows across and
        along until it is drillSize.y pixels across, so far off even a rim smaller than a pixel
        shows as a mark of that size, and is lifted by drillSize.z pixels' worth of metres, so it
-       stays above the coarser ground the page draws; close up it lies on the ground. */
+       stays above the coarser ground drawn; close up it lies on the ground. */
     const GLSL = `uniform int drill;uniform vec3 eye;uniform vec3 right;uniform float pxm;uniform vec4 drillSize;varying float vf;varying float vh;
 vec3 drillPlace(vec3 q,vec3 n,vec2 s,float ve){vf=1.0;vh=0.0;if(drill==0)return q;
 float metre=max(length(eye-q),1e-6)*pxm;float r=max(drillSize.x,0.5*drillSize.y*metre);
@@ -31,29 +29,6 @@ if(drill==1){vec3 m=normalize(vec3(n.x,n.y,n.z/ve));vec3 p=q+m*(r-drillSize.x)*s
 if(drill==3){vec3 m=normalize(vec3(n.x,n.y,0.0));vec3 p=q+(m*s.x+vec3(m.y,-m.x,0.0)*s.y)*(r-drillSize.x);p.z+=drillSize.z*metre;return p;}
 vec3 t=normalize(vec3(n.x,n.y,n.z*ve));vec3 side=cross(t,normalize(eye-q));float l=length(side);side=l>1e-6?side/l:right;if(dot(side,right)<0.0)side=-side;
 float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s.x*w);}`;
-    function drillLocations(gl, program) {
-        return { mode: gl.getUniformLocation(program, 'drill'), eye: gl.getUniformLocation(program, 'eye'), right: gl.getUniformLocation(program, 'right'),
-            pxm: gl.getUniformLocation(program, 'pxm'), size: gl.getUniformLocation(program, 'drillSize') };
-    }
-    function applyView(gl, at, view) {
-        gl.uniform1i(at.mode, 0);
-        gl.uniform3fv(at.eye, view?.eye || [0, 0, 1]);
-        gl.uniform3fv(at.right, view?.right || [1, 0, 0]);
-        gl.uniform1f(at.pxm, view?.pxm || 0);
-    }
-    // ``mesh.drill`` sets how the vertex shader places it; the trace's and the tracks' sizes come
-    // from the style.
-    function applyMesh(gl, at, mesh, style) {
-        const mode = mesh.drill || 0;
-        gl.uniform1i(at.mode, style ? mode : 0);
-        if (!style || !mode)
-            return;
-        if (mode === 3) {
-            gl.uniform4f(at.size, mesh.radius ?? 0, mesh.minimum_px ?? 0, mesh.lift_px ?? 0, 0);
-            return;
-        }
-        gl.uniform4f(at.size, mode === 1 ? mesh.radius ?? style.radius_m : style.radius_m, mode === 1 ? mesh.minimum_px ?? style.trace_minimum_px : style.trace_minimum_px, style.track_width_m, style.track_minimum_px);
-    }
     // The CPU twin of drillPlace for a track, in displayed metres: where a track label stands.
     function trackPlace(q, direction, across, view, style) {
         const metre = Math.max(Math.hypot(...subtract(view.eye, q)), 1e-6) * view.pxm;
@@ -250,7 +225,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             ['Value', value],
             ['Class', span.status === 'value' ? className(span.class_index) : say(span.status === 'below_detection' ? 'Not known: readings below detection leave it open' : 'None: not on the reference scale')],
             ['Scale', format('{0} scale', track.reference)], ['Instrument', span.instrument], ['Converted', converted],
-            ['Coverage', format('{0}% of the interval read', Math.round(100 * span.coverage))], ...drillBasis(hole)];
+            ['Coverage', format('{0}% of the interval read', Math.round(100 * span.coverage))], ...SceneInspection.drillBasis(hole)];
         const sections = [];
         if (span.readings.length)
             sections.push({ title: 'Readings not on the reference scale', open: true, table: {
@@ -265,12 +240,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     function pieces(span, hole) {
         return Array.isArray(span.points) && span.points.length >= 2 ? [{ h: hole, path: span.points }] : [];
     }
-    function drillBasis(hole) {
-        return [['path_basis', 'Display trajectory'], ['position_basis', 'Position basis'],
-            ['elevation_basis', 'Elevation basis'], ['survey_record', 'Survey / trajectory source'],
-            ['azimuth_reference', 'Display north reference']]
-            .filter(([key]) => hole[key] != null && hole[key] !== '').map(([key, label]) => [label, String(hole[key])]);
-    }
     function details(hole, channel, span) {
         const status = { conflict: 'Overlapping results', qualified: 'Qualified result', missing: 'No recorded value' };
         // A categorical value may be one the pipeline writes (present, not logged), which the
@@ -278,7 +247,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const shown = channel.type === 'categorical' ? say(String(span.value)) : `${span.value}${channel.unit ? ' ' + channel.unit : ''}`;
         const rows = [['Depth along hole', `${number(span.from_m)}–${number(span.to_m)} m`],
             [channel.label, span.status === 'value' ? shown : status[span.status] && say(status[span.status])],
-            ...drillBasis(hole)];
+            ...SceneInspection.drillBasis(hole)];
         if (!pieces(span, hole).length)
             rows.push(['Spatial support', say('Unlocated — no display geometry')]);
         const records = span.records.map(r => ({ ...r, depth: `${number(r.from_m)}–${number(r.to_m)} m`, result: `${r.qualifier || (r.value ?? say('Unknown'))}${channel.unit ? ' ' + channel.unit : ''}` }));
@@ -288,7 +257,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const rows = [['Support', say('Point observation; no interval grade or true width')],
             ['Depth along hole', point.depth_m == null ? say('Unknown') : `${number(point.depth_m)} m`],
             ['Units', channel.unit || say('Unknown — no conversion applied')], ['Instrument', channel.instrument || say('Unrecorded')],
-            ['Observations', String(point.records.length)], ...drillBasis(hole)];
+            ['Observations', String(point.records.length)], ...SceneInspection.drillBasis(hole)];
         if (channel.unit_basis)
             rows.push(['Unit authority', channel.unit_basis]);
         const unknown = say('Unknown');
@@ -304,9 +273,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     // each naming its hole, so the inspector leaves them out as it leaves out the hole.
     // A view with core pXRF tracks opens on them beside bare traces; the log channels wait in
     // their list.
-    // ``gl`` is the context the builders' buffers are on, which a rebuilt log frees; null where
-    // the builders build none (a page three.js draws).
-    function create(data, scene, holeMesh, gl, pointMesh = null, style, shown = () => true, ribbonMesh = null) {
+    function create(data, scene, holeMesh, pointMesh, style, shown = () => true, ribbonMesh = null) {
         const available = (key) => data.tracks.some(t => t.channel === key) || (data.point_tracks || []).some(t => t.channel === key);
         const scales = data.element_scales || null, elementTracks = data.element_tracks || [];
         // The legend's drilled holes, each campaign in its colour: the current drilling's, and the
@@ -318,13 +285,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const maximum = scales?.maximum_tracks || 4;
         let active = data.channels.find(c => c.key === scene.drill_log_channel && available(c.key))?.key || (order.length ? '' : data.channels.find(c => c.label === 'Cu (copper)' && available(c.key))?.key || data.channels.find(c => available(c.key))?.key || ''), meshes = [], picks = [];
         let ticked = scales ? scales.opening.filter(element => order.includes(element)) : [], trackMeshes = [], trackPicks = [];
-        const dispose = (mesh) => { if (mesh && gl)
-            for (const k of ['vb', 'nb', 'ib', 'uvb'])
-                if (mesh[k])
-                    gl.deleteBuffer(mesh[k]); };
         function select(key) {
-            meshes.forEach(dispose);
-            picks.forEach(p => dispose(p.mesh));
             meshes = [];
             picks = [];
             active = key;
@@ -344,22 +305,8 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                         unlocated_label: segments.length ? '' : `${hole.id} · ${number(span.from_m)}–${number(span.to_m)} m · ${span.records.length} source record(s)`,
                         details: () => details(hole, channel, span) });
                 }
-            // Bound each index buffer below WebGL 1's 16-bit vertex limit.
-            for (const group of groups.values()) {
-                let batch = [], vertices = 0;
-                for (const segment of group.segments) {
-                    const count = (segment.path.length + 2) * style.tube_sides + 2;
-                    if (batch.length && vertices + count > 65000) {
-                        meshes.push(holeMesh(batch, group.colour, style.interval_radius_m));
-                        batch = [];
-                        vertices = 0;
-                    }
-                    batch.push(segment);
-                    vertices += count;
-                }
-                if (batch.length)
-                    meshes.push(holeMesh(batch, group.colour, style.interval_radius_m));
-            }
+            for (const group of groups.values())
+                meshes.push(holeMesh(group.segments, group.colour, style.interval_radius_m));
             for (const track of (data.point_tracks || []).filter(t => t.channel === key))
                 for (const point of track.points) {
                     if (!point.point || !pointMesh)
@@ -376,8 +323,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         // every hole. One mesh per colour draws them; each interval keeps a mesh of its own to
         // be picked by.
         function selectTracks(list) {
-            trackMeshes.forEach(dispose);
-            trackPicks.forEach(p => dispose(p.mesh));
             trackMeshes = [];
             trackPicks = [];
             ticked = order.filter(element => list.includes(element)).slice(0, maximum);
@@ -402,21 +347,8 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                     trackPicks.push({ key: `track:${trackPicks.length}`, hole: track.hole_index, mesh: ribbonMesh(geometry, c, hatch), details: () => trackDetails(hole, track, span, scales) });
                 }
             }
-            for (const group of groups.values()) {
-                let batch = [], vertices = 0;
-                for (const geometry of group.geometries) {
-                    const count = geometry.positions.length / 3;
-                    if (batch.length && vertices + count > 65000) {
-                        trackMeshes.push(ribbonMesh(merge(batch), group.colour, group.hatch));
-                        batch = [];
-                        vertices = 0;
-                    }
-                    batch.push(geometry);
-                    vertices += count;
-                }
-                if (batch.length)
-                    trackMeshes.push(ribbonMesh(merge(batch), group.colour, group.hatch));
-            }
+            for (const group of groups.values())
+                trackMeshes.push(ribbonMesh(merge(group.geometries), group.colour, group.hatch));
         }
         selectTracks(ticked);
         // Where each shown hole's tracks are named: above its collar, over each track.
@@ -633,7 +565,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         return { get active() { return active; }, get meshes() { return meshes; }, get trackMeshes() { return trackMeshes; }, get picks() { return [...picks, ...trackPicks]; }, get ticked() { return ticked.slice(); },
             controls, selectTracks, trackLabels, legendHTML, refresh: () => { select(active); selectTracks(ticked); } };
     }
-    // A batch of ribbons as one mesh.
+    // Ribbons as one mesh.
     function merge(geometries) {
         const merged = { positions: [], normals: [], indices: [], uvs: [] };
         for (const geometry of geometries) {
@@ -645,5 +577,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, GLSL, drillLocations, applyView, applyMesh };
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, GLSL };
 })();

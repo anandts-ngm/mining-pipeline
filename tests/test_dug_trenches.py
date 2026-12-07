@@ -434,11 +434,13 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.title=panel.querySelector('h2').textContent;result.rows=panel.querySelectorAll('tbody tr').length;
   // No ground drawn (None would draw the grey relief), so the floor is read as drawn.
   groundOpacity=0;showGround=showFloor=false;camera.orient(0,0);
-  const t=S.textured[index].trench,z=terrainZ(t.start[0]+2.8,t.start[1]);
-  camera.frame([t.start[0]+2.8-O[0],t.start[1]-O[1],(z-1-O[2])*vexag],12);draw();
-  const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const t=S.textured[index].trench,z=terrainZ(t.start[0]+2.8,t.start[1]),context=canvas.getContext('webgl2');
+  camera.frame([t.start[0]+2.8-O[0],t.start[1]-O[1],(z-1-O[2])*vexag],12);
+  // scene_three reads the trench's picture itself: drawn once nothing is in flight.
+  for(let k=0;k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
+  const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
   const p=project(t.start[0]+2.8,t.start[1],z-1),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);
-  result.floor=[data[i],data[i+1],data[i+2]];result.glError=gl.getError();
+  result.floor=[data[i],data[i+1],data[i+2]];result.glError=context.getError();
   // Its legend is listed while it is on the screen and leaves once the camera settles turned
   // away from it, a note saying so.
   const groups=()=>[...document.querySelectorAll('#legend-layers>[data-legend^="group:"]')].map(e=>e.dataset.legend);
@@ -469,11 +471,11 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 
 CUT_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
- const result={engine:engineName};
+ const result={};
  try {
-  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
-  // Under three.js the engine reads the trench's picture itself: drawn once nothing is in flight.
-  for(let k=0;!own&&k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
+  const context=canvas.getContext('webgl2');
+  // scene_three reads the trench's picture itself: drawn once nothing is in flight.
+  for(let k=0;k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
   const index=(S.textured||[]).findIndex(t=>t.trench),t=S.textured[index].trench,m=textured.find(x=>x.index===index);
   const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
@@ -498,19 +500,17 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path, engine):
+def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path):
     """With the ground opaque, looking down into a dug trench shows its floor, not the ground,
     while the ground 2 m beside it is drawn; hiding the trench gives the ground back; and far
-    off, where the trench is far under a pixel, its rim keeps a few pixels' width. three.js cuts
-    and rims it as the page's own WebGL does."""
+    off, where the trench is far under a pixel, its rim keeps a few pixels' width."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.dug_trenches import FLOOR_COLOUR
 
     _, page = _trench_view(tmp_path)
     browser = require_browser("the ground cut over a dug trench")
-    path = page.with_name(f"cut_{engine}.html")
+    path = page.with_name("cut.html")
     result = browser_result(
         browser,
         tmp_path,
@@ -519,10 +519,9 @@ def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path
         window="900,700",
         budget_ms=6000,
         path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri(),
     )
     assert "error" not in result, result
-    assert result["engine"] == engine
     assert result["opacity"] == 1
     floor = np.array([round(255 * c) for c in color_ramps.hex_to_rgb(FLOOR_COLOUR)])
     assert np.abs(np.array(result["floor"]) - floor).max() <= 2, result

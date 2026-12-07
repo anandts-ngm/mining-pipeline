@@ -569,11 +569,11 @@ def ground_image(
     (``interpolation``, :attr:`ImageKind.texture_filter`: data ``nearest``, each screen pixel the
     colour of the image pixel it falls in, so every cell is drawn as it is and none is blended
     with its neighbours; a picture, the hillshade or a natural colour, ``linear`` between its
-    pixels) and whether it is a class image (``classes``), whose levels for far views are made
-    by majority so its classes never blend into a colour no class has, where a continuous
-    image's are averaged. An image of a quantity also carries the cells' ``values`` in ``unit``
-    (``scene_values.value_grid``, one a pixel), which the page reads the cell under the pointer
-    from."""
+    pixels) and whether it is a class image (``classes``), which is read by its nearest pixel far
+    off too, so its classes never blend into a colour no class has, where a continuous image is
+    filtered between mipmap levels. An image of a quantity also carries the cells' ``values`` in
+    ``unit`` (``scene_values.value_grid``, one a pixel), which the page reads the cell under the
+    pointer from."""
 
     from mining_pipeline.products.scene_values import value_grid
 
@@ -611,8 +611,9 @@ def textured_mesh(
 ) -> dict:
     """A display mesh coloured by its own image: each vertex samples ``rgba`` at its ``uv``.
 
-    ``group`` is the toggle the page lists it under; ``nearest`` draws each image pixel whole,
-    keeping a colour strip's swatches or a section's cells apart instead of blending neighbours.
+    ``group`` is the toggle the page lists it under; ``nearest`` draws each image pixel whole close
+    up, keeping a colour strip's swatches or a picture's classes apart instead of blending
+    neighbours. A section coloured by value is drawn smooth close up, without it.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface

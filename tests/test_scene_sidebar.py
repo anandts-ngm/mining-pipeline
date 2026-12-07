@@ -96,8 +96,8 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));check(panel.hidden,'Closing the details leaves an empty panel open');
   body.checked=false;body.dispatchEvent(new Event('change'));check(!visible[0],'Body checkbox no longer changes visibility');
   const overlay=document.querySelector('input[data-ov="0"]');overlay.checked=true;overlay.dispatchEvent(new Event('change'));
-  check(overlayVisible[0]&&overlayBufs.length===1,'Mapped checkbox no longer enables the layer');
-  overlay.checked=false;overlay.dispatchEvent(new Event('change'));check(!overlayVisible[0]&&overlayBufs.length===0,'Mapped checkbox no longer releases the layer');
+  check(overlayVisible[0]&&overlayFeatures.length===1,'Mapped checkbox no longer enables the layer');
+  overlay.checked=false;overlay.dispatchEvent(new Event('change'));check(!overlayVisible[0]&&overlayFeatures.length===0,'Mapped checkbox no longer releases the layer');
   const source=document.querySelector('#surface-legend details');check(source&&!source.open,'Full raster qualification is not disclosed');
   source.querySelector('summary').click();check(source.textContent.includes('SWIR-6')&&source.textContent.includes('2.185')&&source.textContent.includes(S.surfaces[0].legend.note),'Band metadata or original legend qualification lost');
   document.getElementById('about-open').click();check(about.open&&notes[0].checkVisibility(),'Scientific notes cannot be opened');
@@ -105,7 +105,7 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
   inspector.inspect('hole:0');const feature=document.getElementById('feature-inspector');
   check(!feature.hidden,'Feature inspector no longer opens');
   check(JSON.stringify(S)===original,'Sidebar interaction mutated the scientific scene');
-  check(gl.getError()===gl.NO_ERROR,'Sidebar interaction produced a WebGL error');result.passed=true;
+  check(canvas.getContext('webgl2').getError()===0,'Sidebar interaction produced a WebGL error');result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='sidebar-result';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
@@ -123,7 +123,6 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
         window="1200,900",
         budget_ms=3000,
         timeout=30,
-        headless="--headless=new",
     )
     assert result.get("passed"), result
     assert scene == original

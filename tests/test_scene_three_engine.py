@@ -1,15 +1,14 @@
-"""The 3-D view drawn by three.js (?engine=three, the first stage of the owner's decision of 4
-December 2026): the page's own WebGL stays the default; under three.js the page makes no WebGL
-of its own, and three.js reads each layer itself, on a multisampled canvas; it draws the deposit
-bodies with the glow the page's own WebGL gives them, see-through shells and the ground at any
-opacity as the page's own WebGL composes them, finds what lies under the pointer, opens its
-details (a shell's piece where its record measures its pieces) and marks it in two tones while
-they are open, follows the small-pieces switch, gives a shell the box of its whole surface and
+"""The 3-D view drawn by three.js: it draws with the one WebGL 2 context it asks for on the
+page's canvas, multisampled, and reads each layer itself; it draws the deposit bodies with their
+glow, composes see-through shells without sorting and lays the ground at any opacity over them,
+finds what lies under the pointer, opens its details (a shell's piece where its record measures
+its pieces) and marks it in two tones while they are open, follows the small-pieces switch,
+gives a shell the box of its whole surface, lays the ground over a shell's face lying on it and
 draws an IP section on the shells' scale and on its own stretch. The light, the ambient
-occlusion, the feature outlines, the edge smoothing and isolation's ghosts are tested for both
-engines beside the page's own (test_scene_lighting, test_scene_occlusion, test_scene_outlines,
-test_scene_isolation), as are the sample markers, trenches, drill logs, core pXRF tracks and the
-holes' stretches inside the deposit bodies in their own tests."""
+occlusion, the feature outlines, the edge smoothing and isolation's ghosts are tested in
+test_scene_lighting, test_scene_occlusion, test_scene_outlines and test_scene_isolation, as are
+the sample markers, trenches, drill logs, core pXRF tracks and the holes' stretches inside the
+deposit bodies in their own tests."""
 
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
@@ -36,17 +36,22 @@ from tests.test_scene_deposit_glow import (
 from tests.test_scene_opening import _cube, _licence, _sheet, _terrain
 from tests.test_scene_solid_pieces import _pieces_view
 
-#: The mark round the feature whose details are open: its line in Blueprint's blue 4 and its rim
-#: in Blueprint's black (the drawing standard's two tones).
-OUTLINE_RGB = (0x4C, 0x90, 0xF0)
-RIM_RGB = (0x11, 0x14, 0x18)
+
+def _bytes(colour: str) -> tuple[int, ...]:
+    return tuple(int(colour[k : k + 2], 16) for k in (1, 3, 5))
+
+
+#: The mark round the feature whose details are open: its line and its rim (the drawing
+#: standard's two tones).
+OUTLINE_RGB = _bytes(color_ramps.SELECTION_ACCENT_COLOUR)
+RIM_RGB = _bytes(color_ramps.SELECTION_RIM_COLOUR)
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  const done=()=>{const out=document.createElement('pre');out.id='three';out.textContent=JSON.stringify(result);document.body.append(out);};
- const context=engineName==='three'?canvas.getContext('webgl2'):gl;
- const ready=()=>engineName==='three'?!!three&&three.pending()===0:surfaces[surfaceIndex]?.status==='ready';
+ const context=canvas.getContext('webgl2');
+ const ready=()=>!!three&&three.pending()===0;
  const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],1000);
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
@@ -66,10 +71,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const outlined=()=>{const data=pixels();result.rims.push(count(data,__RIM__));return count(data,[__R__,__G__,__B__]);};
   const c=project(__FIRST__,0,__DEPTH__),box=canvas.getBoundingClientRect(),x=box.left+c.x,y=box.top+c.y;
   result.rims=[];result.before=outlined();
-  if(engineName==='three'){
-   const hit=three.pick(x,y),body=three.pick(x,y,key=>key.startsWith('body:'));
-   result.pick={hit:hit&&hit.key,body:body&&body.key,east:body&&body.point[0]+O[0],north:body&&body.point[1]+O[1],rl:body&&body.point[2]+O[2]};
-  }
+  const hit=three.pick(x,y),body=three.pick(x,y,key=>key.startsWith('body:'));
+  result.pick={hit:hit&&hit.key,body:body&&body.key,east:body&&body.point[0]+O[0],north:body&&body.point[1]+O[1],rl:body&&body.point[2]+O[2]};
   const entry=inspector.pick(x,y);result.details=entry&&entry.key;
   inspector.inspect('body:0');result.open=outlined();
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.closed=outlined();
@@ -86,67 +89,43 @@ for name, value in zip("RGB", OUTLINE_RGB, strict=True):
 CHECKS = CHECKS.replace("__RIM__", str(list(RIM_RGB)))
 
 
-def _drawn(tmp_path, engine: str | None) -> dict:
+@pytest.fixture(scope="module")
+def drawn(tmp_path_factory) -> dict:
+    """The page drawn as it opens."""
+
+    tmp_path = tmp_path_factory.mktemp("three")
     browser = require_browser("the 3-D view drawn by three.js")
     page = before_first_draw(render_scene_html(_scene()), CHECKS)
-    path = tmp_path / f"{engine or 'default'}.html"
-    url = path.as_uri() + (f"?engine={engine}" if engine else "")
-    result = browser_result(
-        browser, tmp_path, page, "three", window="1400,800", budget_ms=8000, path=path, url=url
-    )
+    result = browser_result(browser, tmp_path, page, "three", window="1400,800", budget_ms=8000)
     assert "error" not in result, result
     assert result["glError"] == 0, result
     return result
 
 
-@pytest.fixture(scope="module")
-def drawn(tmp_path_factory) -> dict[str, dict]:
-    return {
-        engine: _drawn(tmp_path_factory.mktemp(engine), None if engine == "webgl" else engine)
-        for engine in ("webgl", "three")
-    }
-
-
-def test_the_page_draws_with_its_own_webgl_unless_its_address_asks_for_three(drawn) -> None:
-    assert drawn["webgl"]["engine"] == "webgl"
-    assert drawn["three"]["engine"] == "three"
-
-
-def test_three_draws_the_deposit_bodies_and_their_glow_as_the_pages_own_webgl_does(
-    drawn,
-) -> None:
-    for engine, result in drawn.items():
-        ring = np.array(result["ring"])
-        very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
-        assert very_strong > strong > positive > 30, (engine, ring)
-        assert abs(weak) <= 6 and abs(barren_matte) <= 6, (engine, ring)
-        for halo in ring[[0, 1, 2, 4, 6]]:
-            assert halo.min() > 0.8 * halo.max(), (engine, ring)
-        assert gold > 0.8 * very_strong, (engine, ring)
-        whiter = saturation(np.array(result["centre"])) - saturation(np.array(result["rim"]))
-        assert whiter[0] > whiter[1] > whiter[2] > 0.07, (engine, whiter)
-    # Seen through the same ground, each body's fill is its colour in both engines, to within
-    # the page's own WebGL's ambient occlusion and the two engines' different antialiasing.
-    centre = {engine: np.array(result["centre"]) for engine, result in drawn.items()}
-    assert np.abs(centre["three"] - centre["webgl"]).max() < 20, centre
-    halo = {engine: np.array(result["ring"]).sum(axis=1) for engine, result in drawn.items()}
-    assert np.allclose(halo["three"], halo["webgl"], rtol=0.35, atol=12), halo
-    assert len(halo["three"]) == len(BODIES)
-    # Colour bodies by deposit model fills the bodies in their models' colours in both engines
-    # alike, and off again their quantities' colours come back.
-    by_model = {engine: np.array(result["byModel"]) for engine, result in drawn.items()}
-    assert np.abs(by_model["three"] - by_model["webgl"]).max() < 20, by_model
-    for engine, result in drawn.items():
-        assert np.abs(by_model[engine] - centre[engine])[:3].max() > 30, (engine, by_model)
-        assert np.abs(np.array(result["back"]) - centre[engine]).max() <= 2, engine
+def test_three_draws_the_deposit_bodies_and_their_glow(drawn) -> None:
+    ring = np.array(drawn["ring"])
+    very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
+    assert very_strong > strong > positive > 30, ring
+    assert abs(weak) <= 6 and abs(barren_matte) <= 6, ring
+    for halo in ring[[0, 1, 2, 4, 6]]:
+        assert halo.min() > 0.8 * halo.max(), ring
+    assert gold > 0.8 * very_strong, ring
+    assert len(ring) == len(BODIES)
+    centre = np.array(drawn["centre"])
+    whiter = saturation(centre) - saturation(np.array(drawn["rim"]))
+    assert whiter[0] > whiter[1] > whiter[2] > 0.07, whiter
+    # Colour bodies by deposit model fills the bodies in their models' colours, and off again
+    # their quantities' colours come back.
+    by_model = np.array(drawn["byModel"])
+    assert np.abs(by_model - centre)[:3].max() > 30, by_model
+    assert np.abs(np.array(drawn["back"]) - centre).max() <= 2, drawn["back"]
 
 
 def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_details_are_open(
     drawn,
 ) -> None:
-    result = drawn["three"]
-    # The ground lies over the bodies; the details look through it to the body beneath, as the
-    # page's own picking does.
+    result = drawn
+    # The ground lies over the bodies; the details look through it to the body beneath.
     assert result["pick"]["hit"] == "ground", result["pick"]
     assert result["pick"]["body"] == "body:0", result["pick"]
     assert abs(result["pick"]["east"] - FIRST) < RADIUS + 1, result["pick"]
@@ -159,14 +138,11 @@ def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_det
     assert result["open"] > 200, result
     before, opened, closed = result["rims"]
     assert before == 0 and closed == 0 and opened > 100, result
-    # The page's own WebGL draws no mark.
-    assert drawn["webgl"]["details"] == "body:0"
-    assert drawn["webgl"]["open"] == 0, drawn["webgl"]
 
 
 PIECES = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  try{
   showGround=showFloor=false;camera.orient(0,1.2);camera.frame([20-O[0],0-O[1],(-10-O[2])*vexag],200);
   const panel=document.getElementById('feature-inspector'),context=canvas.getContext('webgl2');
@@ -188,21 +164,11 @@ for name, value in zip("RGB", OUTLINE_RGB, strict=True):
 def test_three_opens_and_outlines_the_piece_of_a_shell_under_the_pointer(tmp_path) -> None:
     browser = require_browser("a shell's pieces drawn by three.js")
     page = before_first_draw(render_scene_html(_pieces_view()), PIECES)
-    path = tmp_path / "pieces.html"
-    result = browser_result(
-        browser,
-        tmp_path,
-        page,
-        "pieces-result",
-        budget_ms=6000,
-        timeout=120,
-        path=path,
-        url=path.as_uri() + "?engine=three",
-    )
+    result = browser_result(browser, tmp_path, page, "pieces-result", budget_ms=6000, timeout=120)
     assert "error" not in result, result["error"]
-    assert result["engine"] == "three" and result["glError"] == 0, result
+    assert result["glError"] == 0, result
     big, small = result["big"], result["small"]
-    # The same pieces as the page's own WebGL opens (test_scene_solid_pieces).
+    # The pieces test_scene_solid_pieces opens.
     assert big["key"] == "piece:0:0" and small["key"] == "piece:0:1", result
     assert big["title"].endswith("· Piece 1 of 2") and small["title"].endswith("· Piece 2 of 2")
     # Each piece is outlined alone, the smaller block's outline the shorter, and the whole
@@ -222,11 +188,10 @@ window.__webgl={contexts:[],made:0};
 
 CONTEXTS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  const done=()=>{const out=document.createElement('pre');out.id='contexts';out.textContent=JSON.stringify(result);document.body.append(out);};
- const wait=()=>{try{if(engineName==='three'&&!(three&&three.pending()===0)){draw();setTimeout(wait,20);return;}
-  draw();Object.assign(result,window.__webgl,{pageWebGL:gl instanceof WebGLRenderingContext});
-  if(engineName==='three')result.drawn=three.stats();
+ const wait=()=>{try{if(!(three&&three.pending()===0)){draw();setTimeout(wait,20);return;}
+  draw();Object.assign(result,window.__webgl,{drawn:three.stats()});
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();
@@ -234,37 +199,26 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_under_three_the_page_makes_no_webgl_of_its_own(tmp_path, engine) -> None:
-    """three.js draws with the one WebGL 2 context it asks for on the page's canvas; the page
-    makes no context, program or buffer of its own beside it, so no layer is read for a second,
-    hidden engine. The page's own WebGL, the default, works on the same canvas as before."""
+def test_three_draws_with_the_one_webgl2_context_on_a_multisampled_canvas(tmp_path) -> None:
+    """three.js draws with the one WebGL 2 context it asks for on the page's canvas; nothing on
+    the page makes a WebGL 1 context or object beside it, so no layer is read twice."""
 
-    browser = require_browser("the page's WebGL under three.js")
+    browser = require_browser("the page's one WebGL 2 context")
     page = before_first_draw(render_scene_html(_scene()), CONTEXTS)
     assert page.count("<head>") == 1
     page = page.replace("<head>", "<head>" + WEBGL_RECORDER)
-    path = tmp_path / f"{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
-    result = browser_result(
-        browser, tmp_path, page, "contexts", window="1400,800", budget_ms=8000, path=path, url=url
-    )
+    result = browser_result(browser, tmp_path, page, "contexts", window="1400,800", budget_ms=8000)
     assert "error" not in result, result
-    assert result["engine"] == engine
-    if engine == "three":
-        assert result["contexts"] == ["webgl2#c"], result
-        assert result["made"] == 0 and result["pageWebGL"] is False, result
-        assert result["drawn"]["geometries"] > 0 and result["drawn"]["triangles"] > 0, result
-        # Its edges are smoothed by the canvas's multisampling.
-        assert result["drawn"]["samples"] > 1, result
-    else:
-        assert result["contexts"] == ["webgl#c"], result
-        assert result["made"] > 0 and result["pageWebGL"] is True, result
+    assert result["contexts"] == ["webgl2#c"], result
+    assert result["made"] == 0, result
+    assert result["drawn"]["geometries"] > 0 and result["drawn"]["triangles"] > 0, result
+    # Its edges are smoothed by the canvas's multisampling.
+    assert result["drawn"]["samples"] > 1, result
 
 
 SWITCH = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  const done=()=>{const out=document.createElement('pre');out.id='switch';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
   const context=canvas.getContext('webgl2'),tick=document.getElementById('pieces');
@@ -299,19 +253,9 @@ def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
     scene["bodies"][0].update(encode_display_surface(np.vstack(points), np.vstack(faces)))
     scene["bodies"][0]["display_cell_m"] = 25.0
     page = before_first_draw(render_scene_html(scene), SWITCH)
-    path = tmp_path / "switch.html"
-    result = browser_result(
-        browser,
-        tmp_path,
-        page,
-        "switch",
-        window="1200,800",
-        budget_ms=6000,
-        path=path,
-        url=path.as_uri() + "?engine=three",
-    )
+    result = browser_result(browser, tmp_path, page, "switch", window="1200,800", budget_ms=6000)
     assert "error" not in result, result
-    assert result["engine"] == "three" and result["glError"] == 0, result
+    assert result["glError"] == 0, result
     assert result["opened"] == [True, None], result
     assert result["shown"] == [False, "body:0"], result
     assert result["hidden"] == [True, None], result
@@ -320,7 +264,7 @@ def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
 
 BOXES = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  try{draw();result.boxes=meshes.map(m=>m.bounds&&m.bounds.map(v=>Math.round(v)));}
  catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='boxes';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -328,38 +272,26 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_a_shells_box_is_its_whole_surfaces_under_either_engine(tmp_path, engine) -> None:
+def test_a_shells_box_is_its_whole_surface(tmp_path) -> None:
     """A magnetic shell drawn as its solid above the depth of investigation keeps the box of its
-    whole surface, which reaches 60 m below the solid, under three.js as under the page's own
-    WebGL: the details, the legend's list of what is on the screen and a row's zoom read it."""
+    whole surface, which reaches 60 m below the solid: the details, the legend's list of what is
+    on the screen and a row's zoom read it."""
 
     from tests.test_scene_below_doi import _below_doi_view
 
-    browser = require_browser("a shell's box under either engine")
+    browser = require_browser("a shell's box")
     page = before_first_draw(render_scene_html(_below_doi_view(beyond=False)), BOXES)
-    path = tmp_path / "boxes.html"
-    result = browser_result(
-        browser,
-        tmp_path,
-        page,
-        "boxes",
-        window="1200,800",
-        budget_ms=6000,
-        path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
-    )
+    result = browser_result(browser, tmp_path, page, "boxes", window="1200,800", budget_ms=6000)
     assert "error" not in result, result
-    assert result["engine"] == engine
     assert result["boxes"] == [[-40, -40, -60, 40, 40, 40], [60, -20, -20, 90, 20, 20]], result
 
 
 SEE_THROUGH = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  const done=()=>{const out=document.createElement('pre');out.id='see-through';out.textContent=JSON.stringify(result);document.body.append(out);};
- const context=engineName==='three'?canvas.getContext('webgl2'):gl;
- const ready=()=>engineName==='three'?!!three&&three.pending()===0:surfaces[surfaceIndex]?.status==='ready';
+ const context=canvas.getContext('webgl2');
+ const ready=()=>!!three&&three.pending()===0;
  const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(-100-O[2])*vexag],700);
   const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
@@ -384,7 +316,7 @@ SEE_POINTS = {
 SEE_STAGES = ("solid", "see", "both", "ground")
 
 
-def _see_through(tmp_path, engine: str, reverse: bool) -> dict:
+def _see_through(tmp_path, reverse: bool) -> dict:
     browser = require_browser("see-through shells and ground under three.js")
     scene = _licence()
     _terrain(scene)
@@ -406,46 +338,32 @@ def _see_through(tmp_path, engine: str, reverse: bool) -> dict:
     page = before_first_draw(
         render_scene_html(scene), SEE_THROUGH.replace("__POINTS__", str(points))
     )
-    path = tmp_path / f"see_{engine}_{int(reverse)}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    path = tmp_path / f"see_{int(reverse)}.html"
     result = browser_result(
-        browser,
-        tmp_path,
-        page,
-        "see-through",
-        window="1200,800",
-        budget_ms=8000,
-        path=path,
-        url=url,
+        browser, tmp_path, page, "see-through", window="1200,800", budget_ms=8000, path=path
     )
     assert "error" not in result and result["glError"] == 0, result
-    assert result["engine"] == engine, result
     return {
         stage: {point: np.array(result[stage][point]) for point in SEE_POINTS}
         for stage in SEE_STAGES
     }
 
 
-def test_three_draws_see_through_shells_and_ground_as_the_pages_own_webgl_does(tmp_path) -> None:
+def test_three_composes_see_through_shells_and_lays_the_ground_over_them(tmp_path) -> None:
     """Shells below full opacity are composed without sorting (weighted blended order-independent
-    transparency, as the page's own WebGL composes them), so listing them the other way round
-    changes no pixel; the ground below full opacity is laid over them and over the backdrop. Each
-    stage (solid shells under the opaque ground, see-through shells, then the ground at half
-    opacity over them and over solid shells) is drawn as the page's own WebGL draws it, to within
-    the two engines' light."""
+    transparency), so listing them the other way round changes no pixel; the ground below full
+    opacity is laid over them and over the backdrop. Each stage is read: solid shells under the
+    opaque ground, see-through shells, then the ground at half opacity over them and over solid
+    shells."""
 
-    drawn = {
-        (engine, reverse): _see_through(tmp_path, engine, reverse)
-        for engine in ("webgl", "three")
-        for reverse in (False, True)
-    }
-    three, webgl = drawn[("three", False)], drawn[("webgl", False)]
+    drawn = {reverse: _see_through(tmp_path, reverse) for reverse in (False, True)}
+    three = drawn[False]
     for stage in SEE_STAGES:
         for point in SEE_POINTS:
-            reversed_ = drawn[("three", True)][stage][point]
-            assert np.abs(three[stage][point] - reversed_).max() <= 2, (stage, point)
-            difference = np.abs(three[stage][point] - webgl[stage][point]).max()
-            assert difference <= 16, (stage, point, three[stage], webgl[stage])
+            assert np.abs(three[stage][point] - drawn[True][stage][point]).max() <= 2, (
+                stage,
+                point,
+            )
     # Seen through, B over A takes some of each colour: redder than B alone, bluer than A alone.
     overlap, a, b = (three["see"][point] for point in ("overlap", "a", "b"))
     assert overlap[0] > b[0] + 10 and overlap[2] > a[2] + 10, three["see"]
@@ -453,12 +371,73 @@ def test_three_draws_see_through_shells_and_ground_as_the_pages_own_webgl_does(t
     assert np.abs(three["ground"]["ground"] - three["solid"]["ground"]).max() > 10, three
 
 
+FACE_ON_THE_GROUND = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ const done=()=>{const out=document.createElement('pre');out.id='face-on-ground';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const context=canvas.getContext('webgl2');
+ const ready=()=>!!three&&three.pending()===0;
+ const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
+  showGround=showFloor=false;layerAlpha[1]=0.5;camera.orient(0,1);camera.frame([-60-O[0],0-O[1],(0-O[2])*vexag],500);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   const p=project(-60,0,__TOP__),x=Math.round(p.x),y=Math.round(p.y),near=[];
+   for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const i=4*((canvas.height-1-y-dy)*canvas.width+x+dx);near.push([data[i],data[i+1],data[i+2]]);}
+   return [0,1,2].map(c=>near.reduce((s,q)=>s+q[c],0)/near.length);};
+  result.over=read();groundOpacity=0;result.bare=read();
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ done();};
+ wait();
+},300));
+"""
+#: How far the top of the shell in the face-on-the-ground test lies above the flat ground, in
+#: metres: within the step its rank sets it behind the ground at that test's slant, and many of
+#: the depth buffer's steps there.
+FACE_ABOVE_GROUND_M = 0.3
+
+
+def test_three_lays_the_ground_over_a_shell_face_lying_on_it(tmp_path) -> None:
+    """A shell's face lying on the ground, as an inversion's shell cut at the terrain has, is
+    drawn behind the ground by its rank's step, so the ground over the solids is laid over it;
+    while a see-through shell is shown too, three.js composes the ground over the solids in its
+    see-through pass, which takes the solids' depth with their ranks' steps as the frame draws
+    them. Without the steps the face, a few centimetres above the ground, came out in front of it
+    there and showed bare in patches."""
+
+    browser = require_browser("the ground over a shell's face lying on it under three.js")
+    scene = _licence()
+    _terrain(scene)
+    rgba = np.zeros((10, 20, 4), np.uint8)
+    rgba[...] = (110, 110, 110, 255)
+    extent = (-1000, -500, 1000, 500)
+    picture = ground_image(rgba, extent, kind=ImageKind.PICTURE)
+    scene["surfaces"] = [{"name": "Ground", "extent": list(extent), **picture}]
+    base = scene["bodies"][0]
+    top = FACE_ABOVE_GROUND_M
+    scene["bodies"] = [
+        {**base, "name": "On the ground", "level": 12.5, "colour": [0.85, 0.13, 0.13],
+         **encode_display_surface(*_cube((-60.0, 0.0, top - 60.0), 60.0))},
+        {**base, "name": "See-through", "level": 25.0, "colour": [0.13, 0.25, 0.85],
+         **encode_display_surface(*_cube((400.0, 0.0, -200.0), 40.0))},
+    ]  # fmt: skip
+    page = before_first_draw(
+        render_scene_html(scene), FACE_ON_THE_GROUND.replace("__TOP__", str(top))
+    )
+    result = browser_result(
+        browser, tmp_path, page, "face-on-ground", window="1200,800", budget_ms=8000
+    )
+    assert "error" not in result and result["glError"] == 0, result
+    over, bare = np.array(result["over"]), np.array(result["bare"])
+    # The ground is laid over the face: taken away, the face shows bare.
+    assert np.abs(over - bare).max() > 20, (over, bare)
+
+
 SECTIONS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
- const result={engine:engineName};
+ const result={};
  try{
-  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
-  const arrived=()=>own?textured.every(m=>!texturedVisible[m.toggle]||!!m.tex):three.pending()===0;
+  const context=canvas.getContext('webgl2');
+  const arrived=()=>three.pending()===0;
   const settle=async()=>{for(let k=0;k<200;k++){draw();if(arrived())return;await new Promise(r=>setTimeout(r,25));}throw Error('the section did not arrive');};
   S.bodies.forEach((_,i)=>{visible[i]=false;});showGround=showFloor=false;
   camera.orient(0,1.5);camera.frame([400-O[0],100-O[1],(-100-O[2])*vexag],450);
@@ -476,10 +455,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 #: Where the section test reads the view (east, north, RL): two in the section's chargeable upper
 #: half, one in its lower half above its depth of investigation and one below it, each at least a
-#: cell from where the chargeability changes, so the picture's nearest pixel and its neighbours
-#: agree there (SwiftShader filters a picture that is anisotropically filtered between its pixels
-#: even when it is magnified, which three.js, asking for no anisotropy with nearest pixels, does
-#: not).
+#: cell from where the chargeability changes, so the picture's pixel there and its neighbours
+#: agree, the section being drawn smooth between its pixels close up.
 SECTION_POINTS = [(260.0, 100.0, -30.0), (360.0, 100.0, -60.0), (460.0, 100.0, -125.0)]
 SECTION_POINTS += [(540.0, 100.0, -175.0)]
 
@@ -512,33 +489,22 @@ def _blocky_section() -> list[dict]:
     return section_layers(line, section, lambda e, n: np.zeros(np.shape(e)), visible=True)
 
 
-def _sections(tmp_path, engine: str) -> dict:
+def test_three_draws_an_ip_section_on_the_shells_scale_and_on_its_own_stretch(tmp_path):
+    """A section hung below its line is drawn from its picture on the shells' fixed scale, and
+    on its own stretch while the reader asks for it; switched back, it is drawn as it opened."""
+
     browser = require_browser("an IP section drawn by three.js")
     scene = _licence()
     scene["bounds"].update(zmin=-250)
     scene["textured"] = _blocky_section()
     checks = SECTIONS.replace("__POINTS__", str([list(p) for p in SECTION_POINTS]))
     page = before_first_draw(render_scene_html(scene), checks)
-    path = tmp_path / f"sections_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
-    result = browser_result(
-        browser, tmp_path, page, "sections", window="1200,800", budget_ms=8000, path=path, url=url
-    )
+    result = browser_result(browser, tmp_path, page, "sections", window="1200,800", budget_ms=8000)
     assert "error" not in result and result["glError"] == 0, result
-    assert result["engine"] == engine, result
-    return {stage: np.array(result[stage]) for stage in ("fixed", "stretched", "back")}
-
-
-def test_three_draws_an_ip_section_and_its_own_stretch_as_the_pages_own_webgl_does(tmp_path):
-    """A section hung below its line is drawn from its picture on the shells' fixed scale, and
-    on its own stretch while the reader asks for it, by three.js as by the page's own WebGL, to
-    within the two engines' filtering; switched back, it is drawn as it opened."""
-
-    drawn = {engine: _sections(tmp_path, engine) for engine in ("webgl", "three")}
-    for stage in ("fixed", "stretched", "back"):
-        difference = np.abs(drawn["three"][stage] - drawn["webgl"][stage]).max()
-        assert difference <= 12, (stage, drawn["three"][stage], drawn["webgl"][stage])
-    for engine, stages in drawn.items():
-        # The stretch changes the colours drawn, so the section is drawn and read from its image.
-        assert np.abs(stages["stretched"] - stages["fixed"]).max() > 30, (engine, stages)
-        assert np.abs(stages["back"] - stages["fixed"]).max() <= 2, (engine, stages)
+    fixed, stretched, back = (np.array(result[stage]) for stage in ("fixed", "stretched", "back"))
+    # The chargeable upper half is drawn in one colour, unlike the half below it.
+    assert np.abs(fixed[0] - fixed[1]).max() <= 6, fixed
+    assert np.abs(fixed[0] - fixed[2]).max() > 30, fixed
+    # The stretch changes the colours drawn, so the section is drawn and read from its image.
+    assert np.abs(stretched - fixed).max() > 30, (fixed, stretched)
+    assert np.abs(back - fixed).max() <= 2, (fixed, back)

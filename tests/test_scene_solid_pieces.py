@@ -263,7 +263,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.big=click(0,-40,-10);result.small=click(75,-20,0);result.ip=click(-75,-20,0);
   result.actions=(click(0,-40,-10),[...panel.querySelectorAll(':scope>.actions>button')].map(b=>b.textContent));
   SceneI18n.set('mn');result.mn={title:panel.querySelector('h2').textContent,rows:[...panel.querySelectorAll(':scope>dl>dt')].map(dt=>dt.textContent)};
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='pieces-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));

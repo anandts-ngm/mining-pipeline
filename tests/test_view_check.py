@@ -12,8 +12,8 @@ DRAWS = """<!doctype html><html><head><title>view</title>
 <script src="assets/app.js"></script></head><body>
 <button aria-label="Plan view, north up"><svg></svg></button><button>Documents</button><canvas width="320" height="200"></canvas>
 <script>
-const gl = document.querySelector("canvas").getContext("webgl");
-if (!gl) document.body.append("WebGL is not available in this viewer.");
+const gl = document.querySelector("canvas").getContext("webgl2");
+if (!gl) document.body.append("This view needs WebGL 2, which this browser does not offer.");
 else { gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
 </script></body></html>"""
 
@@ -69,7 +69,7 @@ def test_errors_from_the_pages_first_moments_and_later_fail_the_check(tmp_path):
 
 def test_a_view_without_webgl_or_a_canvas_fails_the_check(tmp_path):
     browser = require_browser("site check needs WebGL and a canvas")
-    no_webgl = DRAWS.replace('getContext("webgl")', "null")
+    no_webgl = DRAWS.replace('getContext("webgl2")', "null")
     report = check_view(
         _view(tmp_path / "a", no_webgl), "test-area", browser=browser, budget_ms=5000,
         settle_ms=500,

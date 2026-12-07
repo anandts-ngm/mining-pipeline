@@ -125,15 +125,16 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     stored = json.loads((tmp_path / "out" / "Scene_Facts.json").read_text(encoding="utf-8"))
     assert stored["runs"]["pxrf"] == "pxrf"
     browser = require_browser("opening the licence view")
-    # A texture still loading when its row is unticked is released, so ticking it again starts a
-    # new load instead of waiting on the abandoned one.
+    # A layer's image is let go when its row is unticked, whether it had arrived or was still
+    # loading, so ticking it again starts a new load instead of waiting on the abandoned one.
     checks = (
-        "const m=textured[0];m.status='loading';m.loadToken={};texturedVisible[m.toggle]=false;"
-        "syncTexturedTextures();const released=[m.status,m.loadToken===null];"
-        "texturedVisible[m.toggle]=true;syncTexturedTextures();const again=m.status;"
+        "(async()=>{const m=textured[0],key='textured:'+m.index;texturedVisible[m.toggle]=true;"
+        "for(let k=0;k<200&&three?.state(key)!=='ready';k++){draw();await new Promise(r=>setTimeout(r,20));}"
+        "texturedVisible[m.toggle]=false;draw();const before=three.pending();"
+        "texturedVisible[m.toggle]=true;draw();const again=three.pending()-before;"
         "const out=document.createElement('pre');out.id='opened';out.textContent=JSON.stringify("
         "{title:document.title,groups:Object.keys(texturedGroups),textured:textured.length,"
-        "terrain:!!TER,released,again});document.body.append(out);"
+        "terrain:!!TER,again});document.body.append(out);})();"
     )
     result = browser_result(
         browser, tmp_path, before_first_draw(page.read_text(encoding="utf-8"), checks), "opened"
@@ -143,8 +144,7 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
         "groups": ["Surface samples: Cu"],
         "textured": 1,
         "terrain": True,
-        "released": ["idle", True],
-        "again": "loading",
+        "again": 1,
     }
 
 
@@ -208,14 +208,16 @@ def test_a_section_hangs_from_the_view_terrain_on_its_shells_scale_with_its_doi_
         assert not (picture[17:] == DOI_LINE_RGBA).all(axis=-1).any()
         assert len(np.unique(picture[17:, 0, :3], axis=0)) > 1
     # Each pixel of the curtain is the section pixel holding its centre, 1.25 m below the top of
-    # its row, and the page draws it by nearest pixel: no colour between two cells'. On the fixed
-    # scale a value takes the colour a chargeability shell at that level is drawn in.
+    # its row: no colour between two cells'. On the fixed scale a value takes the colour a
+    # chargeability shell at that level is drawn in.
     rows = [i for i in range(len(image)) if i != 16]
     fixed = color_ramps.shell_scale_rgba(field, "chargeability", "mV/V")
     assert np.array_equal(image[rows], fixed[[39 - i for i in rows]])
     shown = color_ramps.colourize(field, section.scales["chargeability"])
     assert np.array_equal(stretched[rows], shown[[39 - i for i in rows]])
-    assert charge["interpolation"] == "nearest"
+    # A section coloured by value is drawn smooth close up, as the view draws IP sections
+    # (cell-true everywhere else).
+    assert charge["interpolation"] == "linear"
     legend = charge["legend"]
     assert (legend["scale"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
         "chargeability",
@@ -1177,7 +1179,7 @@ def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path
     assert (alone["holes"], alone["proposed_holes"]) == (0, 4)
 
 
-#: Run in the page once it has drawn: the drilled holes by kind, the colours of the meshes they
+#: Run in the page once it has drawn: the drilled holes by kind, the colour each kind's traces
 #: are drawn in, and the legend.
 HOLE_COLOUR_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -1185,7 +1187,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  try{
   showGround=showFloor=false;draw();
   const kinds={};holes.forEach(o=>{if(o.kind!=='proposed')kinds[o.kind]=(kinds[o.kind]||0)+1;});
-  out.textContent=JSON.stringify({kinds,meshes:histMeshes.map(m=>m.colour),
+  const colours={};three.holeSymbols().forEach(s=>{colours[holes[s.hole].kind]=s.tubes[0].colour;});
+  out.textContent=JSON.stringify({kinds,colours,
    legend:document.getElementById('legend-layers').textContent});
  }catch(error){out.textContent=JSON.stringify({error:String(error.stack||error)});}
  document.body.append(out);
@@ -1216,7 +1219,7 @@ def test_current_and_historical_holes_are_drawn_and_keyed_each_in_its_campaigns_
     )  # fmt: skip
     assert "error" not in result, result
     assert result["kinds"] == {"current": 1, "historical": 5}
-    current, historical = result["meshes"]
+    current, historical = result["colours"]["current"], result["colours"]["historical"]
     assert current == pytest.approx(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR))
     assert historical == pytest.approx(color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR))
     assert "Current drill hole" in result["legend"] and "Historical drill hole" in result["legend"]

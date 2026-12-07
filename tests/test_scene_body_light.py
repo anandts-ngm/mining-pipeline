@@ -85,14 +85,17 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
   showGround=showFloor=showDepths=false;bodyAlpha=1;
-  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);return data;};
   const red=(p,i)=>p[i]>60&&p[i]>2*p[i+2];
-  const plain=pixels();meshes[0].stripes=true;const striped=pixels();
+  const plain=pixels();S.bodies[0].pattern='stripes';meshes[0].stripes=true;three.reshape('body:0');const striped=pixels();
   let body=0,darker=0,highlight=0;
-  for(let i=0;i<plain.length;i+=4){if(!red(plain,i))continue;body++;
+  // A pixel of the body whose four neighbours are of it too: at the silhouette the canvas's
+  // multisampling blends the backdrop into the body's colour.
+  const W=4*canvas.width,inside=i=>[i,i-4,i+4,i-W,i+W].every(j=>j>=0&&j<plain.length&&red(plain,j));
+  for(let i=0;i<plain.length;i+=4){if(!inside(i))continue;body++;
    if(striped[i]<plain[i]*0.7)darker++;
    if(plain[i+1]>0.13*255+12)highlight++;}
-  result.body=body;result.darker=darker;result.highlight=highlight;result.glError=gl.getError();
+  result.body=body;result.darker=darker;result.highlight=highlight;result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='light-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -102,7 +105,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     path.write_text(page, encoding="utf8")
     result = browser_result(
         browser, tmp_path, page, "light-result", path=path, window="900,700", budget_ms=3000,
-        timeout=50, headless="--headless",
+        timeout=50
     )  # fmt: skip
     assert "error" not in result, result
     assert result["glError"] == 0

@@ -135,9 +135,9 @@ def test_a_link_opens_another_page_on_the_same_view(tmp_path):
     # The added body opens shown; the body the sender hid is hidden; the IP lines are shown.
     assert received["view"] == [2, "mn", "legend", -1, True, False, True, False, True]
     # The same link to the page a web server sends, as the site sends a view.
-    from tests.test_scene_layer_geometry import _served
+    from mining_pipeline.engine.publication.headless import served
 
-    with _served(folder) as site:
+    with served(folder) as site:
         served = browser_result(
             browser,
             folder,

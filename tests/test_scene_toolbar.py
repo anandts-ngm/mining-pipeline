@@ -193,7 +193,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const luminance=c=>0.2126*linear(c[0])+0.7152*linear(c[1])+0.0722*linear(c[2]);
   const ratio=(a,b)=>{const [x,y]=[luminance(a),luminance(b)].sort((p,q)=>q-p);return (x+0.05)/(y+0.05);};
   const ground=element=>{const layers=[];for(let e=element;e&&e!==document.documentElement;e=e.parentElement){const c=parse(getComputedStyle(e).backgroundColor);if(c[3]>0)layers.push(c);}return layers;};
-  const backdrop=SceneShading.BACKDROP_TOP.map(v=>v*255);
+  const backdrop=sceneStyle.backdrop_top.map(v=>v*255);
   function sample(where,element){if(!element||!element.checkVisibility())return;const text=parse(getComputedStyle(element).color),layers=ground(element);
    for(const [name,base] of [['white',[255,255,255]],['backdrop',backdrop]]){let under=base;for(const layer of layers.slice().reverse())under=over(layer,under);
     const r=ratio(text,under);result.checked=(result.checked||0)+1;if(r<4.5)result.low.push([where,name,+r.toFixed(2)]);}}

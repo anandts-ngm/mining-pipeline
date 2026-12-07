@@ -89,3 +89,20 @@ def test_a_view_drawn_twice_from_each_position_is_the_same_picture(tmp_path):
     # The positions differ: no two frame the view alike.
     drawn = [first["frames"][name] for name in VIEWS if first["frames"][name] is not None]
     assert all(not compare(a, b)["identical"] for k, a in enumerate(drawn) for b in drawn[k + 1 :])
+
+
+def test_a_view_that_reports_an_error_to_the_console_fails_its_capture(tmp_path):
+    """The capture collects the errors the view check collects: what the page reports through
+    ``console.error`` as well as what it throws, so a comparison cannot pass a view the site
+    check would refuse."""
+
+    from tests.test_dug_trenches import _trench_view
+
+    _, page = _trench_view(tmp_path)
+    browser = require_browser("drawing a view from fixed camera positions")
+    drawn = capture(
+        page, browser=browser, views=("opening",), window=(500, 400),
+        splice="console.error('a layer did not load', 3);",
+    )  # fmt: skip
+    assert drawn["errors"] == ["console.error: a layer did not load 3"]
+    assert drawn["frames"]["opening"] is not None

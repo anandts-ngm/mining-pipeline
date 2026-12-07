@@ -1,7 +1,6 @@
 """Scene details preserve missing measurements and select the rendered geometry."""
 
 import base64
-import copy
 import json
 import re
 import shutil
@@ -19,6 +18,7 @@ from tests.helpers.browser import (
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.helpers.browser import browser_executable as _browser_executable
 from tests.helpers.scenes import _scene
@@ -253,7 +253,6 @@ assert.equal(draws,beforeClick);
 
 def test_inspection_distinguishes_recorded_values_from_display_assumptions(tmp_path):
     node = require_node("inspection distinguishes recorded values from display assumptions")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const old=SceneInspection.drillDetails({id:'C24',kind:'historical',e:686271.55,n:5453218.58,z:880,depth_m:294.7,z1:585.3},32649);
@@ -281,7 +280,6 @@ assert.equal(Object.fromEntries(body.rows)['Threshold'],'12.125 mV/V');
 assert.equal(section(body,'Model and fit')['DOI coverage'],'0 %');
 assert.ok(!Object.hasOwn(section(body,'Part 1'),'Volume'));
 assert.equal(section(SceneInspection.bodyDetails({name:'MVI'},32649),'Model and fit')['DOI coverage'],'Unknown');
-assert.equal(SceneInspection.decodeId(new Uint8Array([255,1,2,255])),131583);
 assert.deepEqual(SceneInspection.vertexBounds(new Float32Array([-10,40,8,20,-8,100])),[-10,-8,8,20,40,100]);
 assert.equal(SceneInspection.vertexBounds(new Float32Array([NaN,2,3])),null);
 assert.equal(section(SceneInspection.bodyDetails({name:'Model'},32649,null,[-10,-8,8,20,40,100]),'Location').Elevation,'8–100 m');
@@ -299,13 +297,16 @@ assert.equal(SceneInspection.value(0),'0');
 assert.equal(SceneInspection.value(null),'Unknown');
 """
     run_node(
-        node, tmp_path, source.read_text(encoding="utf8") + checks, name="details.cjs", timeout=20
+        node,
+        tmp_path,
+        viewer_scripts("scene_inspection.js") + checks,
+        name="details.cjs",
+        timeout=20,
     )
 
 
 def test_a_proposed_hole_names_its_tier_and_a_proposed_trench_how_it_is_dug(tmp_path):
     node = require_node("a proposed hole names its tier and a proposed trench how it is dug")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const proposal=tier=>({drill_run:'run',value_run:null,design_id:'NM01-0003',region_id:'NM01',candidate:'programme',tier,rank:2,drawn:3,rank_basis:'programme',best:false,hole_class:null,hit_fraction:0.2,deviated_hit_fraction:0.18,expected_target_m:4,intervals:[]});
@@ -368,7 +369,7 @@ assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porph
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
 """
     run_node(
-        node, tmp_path, source.read_text(encoding="utf8") + checks, name="tiers.cjs", timeout=20
+        node, tmp_path, viewer_scripts("scene_inspection.js") + checks, name="tiers.cjs", timeout=20
     )
 
 
@@ -443,7 +444,6 @@ assert.notEqual(SceneI18n.t(NOTE),NOTE,'the note on proposed trenches has no Mon
 
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = require_node("feature details preserve nondetects and detected zero")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const details=SceneInspection.featureDetails({name:'pXRF'}, {attributes:{
@@ -463,7 +463,7 @@ assert.ok(!JSON.stringify(details).includes('354'));
     run_node(
         node,
         tmp_path,
-        source.read_text(encoding="utf8") + checks,
+        viewer_scripts("scene_inspection.js") + checks,
         name="nondetects.cjs",
         timeout=20,
     )
@@ -471,7 +471,6 @@ assert.ok(!JSON.stringify(details).includes('354'));
 
 def test_inspector_keeps_original_record_locator_hash_and_qualification(tmp_path):
     node = require_node("inspector keeps original record locator hash and qualification")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const result=SceneInspection.featureDetails({name:'Geochemistry',role:'observation',scientific_metadata:{decision_use:'diagnostic_only',unit:'ppm'}},{attributes:{cu_ppm:0,source_locator:'sheet:17',source_sha256:'a'.repeat(64),qa_note:'screening only'}},32649);
@@ -490,7 +489,7 @@ assert.ok(!shape.some(([key])=>key==='Strike'));
     run_node(
         node,
         tmp_path,
-        source.read_text(encoding="utf8") + "\n" + checks,
+        viewer_scripts("scene_inspection.js") + "\n" + checks,
         name="inspection.js",
         timeout=20,
     )
@@ -508,77 +507,7 @@ def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
     assert "SceneInspection.install" in page
 
 
-@pytest.mark.parametrize("opaque_fallback", [False, True])
-def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
-    tmp_path, opaque_fallback
-):
-    browser = require_browser("transparent shells are order independent and preserve opaque depth")
-    scene = _scene()
-    scene["drillholes"] = []
-    scene["geology"] = []
-    first = scene["bodies"][0]
-    first["colour"] = [1, 0, 0]
-    second = copy.deepcopy(first)
-    second["colour"] = [0, 0, 1]
-    vertices = np.frombuffer(base64.b64decode(first["vertices"]), dtype="<f4").reshape(-1, 3).copy()
-    vertices[:, 2] += 5
-    second["vertices"] = base64.b64encode(vertices.tobytes()).decode()
-    scene["bodies"].append(second)
-    page = render_scene_html(scene)
-    if opaque_fallback:
-        target = "const transparency = ownWebGL(() => SceneTransparency.create(gl))"
-        assert page.count(target) == 1
-        page = page.replace(
-            target,
-            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);"
-            + target,
-        )
-    checks = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
- try {
-  showGround=showFloor=showDepths=false;bodyAlpha=.4;
-  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
-  const first=pixels();meshes.reverse();const reversed=pixels();
-  let difference=0,painted=0;
-  for(let i=0;i<first.length;i+=4){if(first[i]>40||first[i+2]>60)painted++;for(let k=0;k<3;k++)difference=Math.max(difference,Math.abs(first[i+k]-reversed[i+k]));}
-  if(painted<100)throw Error('Blank render');
-  if(difference>2)throw Error('Shell order changes pixel colour by '+difference);
-  if(typeof transparency!=='undefined'&&transparency.supported!==EXPECTED_SUPPORTED)throw Error('Unexpected transparency capability');
-  if(typeof bodyAlpha!=='undefined'){
-   bodyAlpha=1;const a=pixels();meshes.reverse();const b=pixels();
-   if(a.some((v,i)=>Math.abs(v-b[i])>2))throw Error('Opaque depth changes with draw order');
-   if(!a.some((v,i)=>Math.abs(v-first[i])>20)&&transparency.supported)throw Error('Opacity control did not change the result');
-   bodyAlpha=.4;canvas.style.width='640px';canvas.style.height='480px';pixels();
-  }
-  if(gl.getError()!==0)throw Error('WebGL error');
-  result.passed=true;
- }catch(e){result.error=String(e);}
- const out=document.createElement('pre');out.id='compositing-result';out.textContent=JSON.stringify(result);document.body.append(out);
-},100));
-"""
-    page = page.replace(
-        FIRST_DRAW,
-        checks.replace("EXPECTED_SUPPORTED", str(not opaque_fallback).lower()) + FIRST_DRAW,
-    )
-    path = tmp_path / "compositing.html"
-    path.write_text(page, encoding="utf8")
-    report = browser_result(
-        browser,
-        tmp_path,
-        path.read_text(encoding="utf8"),
-        "compositing-result",
-        path=path,
-        window="900,700",
-        budget_ms=3000,
-        timeout=50,
-        headless="--headless",
-    )
-    assert report == {"passed": True}, report
-
-
-@pytest.mark.parametrize("check", ["compositing", "picking"])
-def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch, check):
+def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch):
     configured = tmp_path / "configured-chrome"
     configured.touch()
     default = tmp_path / "default-chromium"
@@ -596,10 +525,7 @@ def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch, check
 
     monkeypatch.setattr(subprocess, "run", capture)
     with pytest.raises(BrowserSelected):
-        if check == "compositing":
-            test_transparent_shells_are_order_independent_and_preserve_opaque_depth(tmp_path, False)
-        else:
-            test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path)
+        test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path)
     assert commands[0][0] == str(configured)
 
 
@@ -666,8 +592,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
-  check(propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'drill renders a smooth tube whose width is a display symbol');
-  check(drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'coloured depth intervals use the same tube renderer');
+  const symbols=three.holeSymbols();
+  check(symbols.length&&symbols.every(s=>s.tubes[0].indices>0),'drill renders a smooth tube whose width is a display symbol');
+  check(drillLogs.meshes.every(m=>m&&m.paths),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#toolbar-title').textContent.includes('<img'), 'source labels remain readable');
   check(document.querySelector('#about').textContent.includes('Conditional trajectories:'), 'scene qualifications are kept behind About');
@@ -718,7 +645,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   showHoles=false;draw();check(inspector.pick(point.x,point.y)===null,'hidden hole is not pickable');
   visible[0]=true;showHoles=true;vexag=3;camera.zoom(-200);camera.rotate(20,0,canvas.clientHeight);draw();
   const changed=project(0,0,10);check(inspector.pick(changed.x,changed.y)?.key==='hole:0','camera and exaggeration refresh picking');
-  draw();check(gl.getError()===0,'GL state restored after picking');
+  draw();check(canvas.getContext('webgl2').getError()===0,'GL state restored after picking');
   geoVisible[0]=true;draw();inspector.inspect('geology:0');
   check(details.querySelector('h2').textContent==='Granodiorite','geology details');
   vexag=1;window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
@@ -752,7 +679,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   logControl.value='cu';logControl.dispatchEvent(new Event('change'));
   check(inspector.pick(intervalPoint.x,intervalPoint.y)?.key==='interval:1','reselect restores picking');
   showHoles=false;draw();check(!inspector.pick(intervalPoint.x,intervalPoint.y)?.key.startsWith('interval:'),'hidden intervals cannot be selected');
-  showHoles=true;draw();check(gl.getError()===0,'interval rendering preserves GL state');
+  showHoles=true;draw();check(canvas.getContext('webgl2').getError()===0,'interval rendering preserves GL state');
   result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='inspection-result';output.textContent=JSON.stringify(result);document.body.append(output);
@@ -773,7 +700,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
     )
     assert report == {"passed": True}, report
 
@@ -799,14 +725,12 @@ def test_browser_world_origin_preserves_local_gpu_positions_and_picking(tmp_path
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};try{
-  const precise=localPositions([O[0]+.01,O[1]+.02,O[2]+.03]);
-  if(Math.max(...Array.from(precise,(x,i)=>Math.abs(x-[.01,.02,.03][i])))>1e-7)throw Error('World coordinates rounded before subtracting origin');
-  draw();if(Array.from(gl.getUniform(prog,U.org)).some(x=>x!==0))throw Error('GPU origin must be local zero');
+  draw();
   const p=project(O[0]+65,O[1]+55,O[2]);
   if(inspector.pick(p.x,p.y)?.key!=='body:0')throw Error('Large-world body picking failed');
   const h=project(O[0],O[1],O[2]+50);
   if(inspector.pick(h.x,h.y)?.key!=='hole:0')throw Error('Large-world hole picking failed');
-  if(gl.getError()!==0)throw Error('WebGL error');result.passed=true;
+  if(canvas.getContext('webgl2').getError()!==0)throw Error('WebGL error');result.passed=true;
  }catch(error){result.error=String(error);}
  const out=document.createElement('pre');out.id='precision-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -826,14 +750,15 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="900,700",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
     )
     assert _browser_report == {"passed": True}
 
 
-@pytest.mark.parametrize("drape_extent", [[0, 0, 383, 383], [0.2, 0.4, 382.7, 382.8]])
-def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape_extent):
-    node = require_node("browser drape triangles do not span unsupported terrain")
+def test_the_ground_draws_no_cell_over_unsupported_terrain(tmp_path):
+    """A cell of the ground mesh is drawn only where the terrain covers all four of its nodes,
+    so no triangle spans a node the terrain leaves unsupported."""
+
+    node = require_node("the ground draws no cell over unsupported terrain")
     scene = _scene()
     count = 384
     unsupported = np.zeros((count, count), dtype=bool)
@@ -849,29 +774,18 @@ def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape
         "min": 100,
         "max": 100,
     }
-    scene["surfaces"] = [{"name": "terrain test", "extent": drape_extent, "image": "test"}]
     page = render_scene_html(scene)
-    start, end = page.index("const TER = "), page.index("let surfaceIndex = ")
+    start, end = page.index("const TER = "), page.index("function groundNodes(")
     checks = r"""
 const assert=require('node:assert/strict');
-const mesh=surfaces[0].shape;drapeBuffers(mesh);assert.ok(mesh.ib.length>0,'All terrain geometry was removed');
-assert.ok(mesh.ib instanceof Uint32Array,'A ground of more than 65,536 nodes needs 32-bit indices');
-const crosses=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
-for(let i=0;i<mesh.ib.length;i+=3){
- const vertices=Array.from(mesh.ib.slice(i,i+3),k=>Array.from(mesh.vb.slice(3*k,3*k+2)));
- const signs=vertices.map((v,k)=>crosses(v,vertices[(k+1)%3],[6,6]));
- assert.ok(!(signs.every(x=>x>=0)||signs.every(x=>x<=0)),
-  `Rendered triangle crosses unsupported terrain at 6,6: ${JSON.stringify(vertices)}`);
-}
+const omitted=[];
+for(let j=0;j<GRID.ny-1;j++)for(let i=0;i<GRID.nx-1;i++)if(!GRID.supported[j*(GRID.nx-1)+i])omitted.push([i,j]);
+assert.deepEqual(omitted,[[5,5],[6,5],[5,6],[6,6]],'only the cells round the unsupported node are left undrawn');
 """
     prefix = (
         "const S="
         + json.dumps(scene)
-        + ";const SZ=0;const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,"
-        "getParameter:()=>4096,getExtension:name=>name==='OES_element_index_uint'?{}:null,"
-        "createTexture:()=>({})};"
-        "class Image{};const buf=x=>x,positionBuffer=x=>x,ownGL=true,ownWebGL=make=>make();"
-        "function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
+        + ";function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
     )
     run_node(node, tmp_path, prefix + page[start:end] + checks, name="terrain.js", timeout=20)
 
@@ -880,7 +794,6 @@ def test_browser_pending_calibration_reports_raw_threshold_and_intended_physical
     node = require_node(
         "browser pending calibration reports raw threshold and intended physical unit"
     )
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 for(const sourceUnit of ['raw_code',null]){
@@ -897,7 +810,7 @@ for(const sourceUnit of ['raw_code',null]){
     run_node(
         node,
         tmp_path,
-        source.read_text(encoding="utf8") + checks,
+        viewer_scripts("scene_inspection.js") + checks,
         name="calibration.js",
         timeout=20,
     )

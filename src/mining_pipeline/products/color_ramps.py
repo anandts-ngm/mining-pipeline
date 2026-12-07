@@ -294,7 +294,7 @@ DEPOSIT_BARREN_COLOUR = "#6e7276"
 #: The glow of a deposit-hypothesis body in the 3-D view, one for every body whatever its colour
 #: (the owner's request of 30 November 2026), so the glow says only how strong the evidence is:
 #: white, lightening the body toward its silhouette and in a halo around it, as strongly as its
-#: band of evidence. The page draws it (``scene_page.ts``, ``GLOW_RGB``).
+#: band of evidence (:func:`scene_style`, ``glow``).
 DEPOSIT_GLOW_COLOUR = "#ffffff"
 #: The mark the 3-D view draws round the feature whose details are open, and for nothing else
 #: (architecture.md, Drawing standard of the 3-D view): two tones, a dark rim against the
@@ -306,14 +306,28 @@ DEPOSIT_GLOW_COLOUR = "#ffffff"
 #: shell, hole, trench, the relief, the licence boundary or the backdrop takes lies 15 or more
 #: from one of them: the rim stands out on every fill, and the line on the dark backdrop and a
 #: trench's dark floor where the rim would not. The mark is read from its shape, so the line's
-#: hue may follow the page's accent without changing the rule. The three.js engine draws both
-#: (``scene_three.ts``, ``OUTLINE_RIM_RGB`` and ``OUTLINE_RGB``).
+#: hue may follow the page's accent without changing the rule (:func:`scene_style`,
+#: ``selection_rim`` and ``selection_line``).
 SELECTION_RIM_COLOUR = "#111418"
 SELECTION_ACCENT_COLOUR = "#4c90f0"
 #: The terrain's relief in the 3-D view, where the ground image has no pixel or none is chosen:
-#: the only grey the view draws beside its bodies and shells, which are never grey (the page's
-#: ``GROUND_RELIEF``, lit as a hillshade is).
+#: the only grey the view draws beside its bodies and shells, which are never grey, lit as a
+#: hillshade is (:func:`scene_style`, ``relief``).
 RELIEF_COLOUR = "#8f8a80"
+#: The licence boundary's line in the 3-D view: a lighter red than the sheets'
+#: (``map_sheets.BOUNDARY_COLOUR``, #bf0d0d), which is made for paper and is lost on the view's
+#: dark backdrop. Against the backdrop's foot and top (:data:`BACKDROP_BOTTOM_COLOUR`,
+#: :data:`BACKDROP_TOP_COLOUR`) this red has a WCAG 2 contrast of 4.05:1 and 1.83:1, the
+#: sheets' 2.5:1 and 1.14:1; it lies 30.2 CIEDE2000 from the relief grey.
+LICENCE_BOUNDARY_SCENE_COLOUR = "#f23333"
+#: The measured line in the 3-D view, drawn through whatever lies in front of it: a yellow green
+#: no layer draws data in.
+MEASURE_COLOUR = "#d6ff59"
+#: An outline on the ground whose class has no colour in its layer's legend.
+OUTLINE_FALLBACK_COLOUR = "#e6801a"
+#: The 3-D view's backdrop, a gradient from slate at the top of the view to a dark foot.
+BACKDROP_TOP_COLOUR = "#4a5868"
+BACKDROP_BOTTOM_COLOUR = "#1b222a"
 #: The colours the 3-D view keeps for one meaning each (architecture.md, Drawing standard of the
 #: 3-D view): no layer draws data in them, and each is kept apart from the others and from what
 #: is drawn beside it (``tests/test_scene_drawing_standard.py``).
@@ -327,6 +341,30 @@ RESERVED_SCENE_COLOURS = {
     "historical hole": HISTORICAL_HOLE_COLOUR,
     "proposed hole": PROPOSED_HOLE_COLOUR,
 }
+
+
+def scene_style() -> dict[str, list[float]]:
+    """The fixed colours the 3-D view draws in, each as red, green and blue from 0 to 1.
+
+    ``scene_browser.render_scene_html`` writes them into every page, which draws with them
+    (``SceneStyle``), so the view and the standard its colours are tested against are one.
+    """
+
+    colours = {
+        "glow": DEPOSIT_GLOW_COLOUR,
+        "relief": RELIEF_COLOUR,
+        "selection_rim": SELECTION_RIM_COLOUR,
+        "selection_line": SELECTION_ACCENT_COLOUR,
+        "boundary": LICENCE_BOUNDARY_SCENE_COLOUR,
+        "measure": MEASURE_COLOUR,
+        "outline_fallback": OUTLINE_FALLBACK_COLOUR,
+        "backdrop_top": BACKDROP_TOP_COLOUR,
+        "backdrop_bottom": BACKDROP_BOTTOM_COLOUR,
+    }
+    return {
+        key: [round(channel, 6) for channel in hex_to_rgb(colour)]
+        for key, colour in colours.items()
+    }
 
 
 def deposit_colour(model: str | None, *, barren: bool = False) -> str:
@@ -367,8 +405,9 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 #: within a hue window that keeps its palette's intent (OKLCH 94 to 114 degrees for the yellow,
 #: 18 to 40 for the red, 128 to 160 for the green), for the largest smallest CIEDE2000 to the
 #: other two, to every colour the view keeps for one meaning (:data:`RESERVED_SCENE_COLOURS`), to
-#: the trench brown, the proposed trenches' blue, the licence boundary's red (the page's
-#: ``BOUNDARY_RGB``, #f23333) and the backdrop's two ends (#4a5868 and #1b222a), for normal
+#: the trench brown, the proposed trenches' blue, the licence boundary's red
+#: (:data:`LICENCE_BOUNDARY_SCENE_COLOUR`) and the backdrop's two ends
+#: (:data:`BACKDROP_TOP_COLOUR`, :data:`BACKDROP_BOTTOM_COLOUR`), for normal
 #: vision and for protan and deutan vision as Machado, Oliveira and Fernandes (2009) simulate it.
 #: The red, the nearest to anything, was then searched again among the sRGB codes about it, since
 #: rounding to a code moves a colour by a few tenths.

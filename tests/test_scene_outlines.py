@@ -1,5 +1,5 @@
 """Body outlines in the 3-D view draw a cube's edges and only a sphere's rim, never across its
-smooth faces, by the page's own WebGL and by three.js (?engine=three). The view has no depth fog: it was taken out on the owner's decision of 3 December
+smooth faces. The view has no depth fog: it was taken out on the owner's decision of 3 December
 2026, as at the scale of a licence it faded the far side by a few percent and moved colours off
 their legends."""
 
@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 
 import numpy as np
-import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -87,13 +86,13 @@ console.log(JSON.stringify(counts));
     assert counts["square"] == [5, 4]
 
 
-def _render(tmp_path, scene, script, name, engine="webgl"):
+def _render(tmp_path, scene, script, name):
     browser = require_browser("body outlines")
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=false;const context=engineName==='three'?canvas.getContext('webgl2'):gl;result.engine=engineName;
+  showGround=showFloor=false;const context=canvas.getContext('webgl2');
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const at=(data,[e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];};
   __SCRIPT__
@@ -104,15 +103,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """.replace("__SCRIPT__", script).replace("__NAME__", name)
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
     path = tmp_path / f"{name}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri()
     result = browser_result(browser, tmp_path, page, name, path=path, url=url)
     assert "error" not in result and result["glError"] == 0, result
-    assert result["engine"] == engine, result
     return result
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path, engine):
+def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path):
     """Display offers the outlines and no depth fog."""
 
     scene = _scene()
@@ -155,7 +152,7 @@ def test_outlines_draw_a_cubes_edges_and_only_a_spheres_rim(tmp_path, engine):
    if(d<0.8*r&&changed(x,y))inside++;if(d>0.8*r&&d<1.3*r&&changed(x,y))ring++;}
   result.sphere=[inside,ring,r];
 """.replace("__MIDDLES__", json.dumps(middles)).replace("__SPHERE__", json.dumps(sphere))
-    result = _render(tmp_path, scene, script, "outline-result", engine)
+    result = _render(tmp_path, scene, script, "outline-result")
     assert result["switches"] == [True, False, "undefined"], result
     assert len(result["edges"]) == 12
     # From above and to one side a cube shows nine of its twelve edges; the three behind it stay

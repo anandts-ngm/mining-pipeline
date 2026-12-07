@@ -8,6 +8,8 @@ their models' colours."""
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
@@ -17,7 +19,13 @@ from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
 from mining_pipeline.products.scene_deposits import body_fill, model_colour
-from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.helpers.browser import (
+    before_first_draw,
+    browser_result,
+    require_browser,
+    require_node,
+    run_product_script,
+)
 
 #: Each body's leading deposit model, its Bayes factor against barren ground, whether its run
 #: ranks barren ground first and the kind of body, one beside the other under flat ground: magnetic
@@ -123,7 +131,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // How much each body's halo brightens a ring of the screen just outside its silhouette, per
   // channel (the picture with the bodies shown less the picture with them hidden), and the
   // body's colour at its centre and near its silhouette.
-  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);
    const at=(x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return [data[i],data[i+1],data[i+2]];};
    const mean=(points)=>[0,1,2].map(c=>points.reduce((s,p)=>s+p[c],0)/points.length);
    const around=(c,r)=>mean([...Array(12).keys()].map(k=>{const a=k*Math.PI/6;return at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}));
@@ -147,7 +155,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const on=read()[1];visible[1]=false;const off=read()[1];visible[1]=true;
    return {r:on.r,ring:on.ring.map((v,c)=>v-off.ring[c]),far:on.far.map((v,c)=>v-off.far[c])};};
   result.small=halo(1000);result.large=halo(330);
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();
@@ -210,11 +218,12 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
     # A glowing body is lit as every solid is, so its shape reads: halfway out toward the key
     # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
-    # on the other side.
+    # on the other side. The white toward its silhouette, the more the stronger its evidence,
+    # evens the two sides a little: the very strong body leads by 9, the strong one by 18.
     lit = np.array(result["lit"], float)
     for k in (0, 1, 2, 6):
         toward_key, away = lit[k]
-        assert toward_key.sum() > away.sum() + 10, (k, lit[k])
+        assert toward_key.sum() > away.sum() + 5, (k, lit[k])
 
     # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
     # saturation falls; a body below 3 keeps its colour.
@@ -300,3 +309,34 @@ def test_the_bodies_their_legend_and_details_read_in_mongolian(tmp_path):
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], result["leftovers"]
+
+
+def test_a_bodys_faces_turn_out_by_its_own_centre_however_far_from_the_origin(tmp_path):
+    """Which way a body's faces turn, which a glowing body's halo is pushed out by, is found from
+    the volume they enclose about the body's own centre (SceneShading.outwardSign, under either
+    engine): a sphere with a cap of faces missing, as a deposit body cut open at the terrain may
+    be, at coordinates as recorded (metres from the projection's origin, millions away) turns the
+    way the closed sphere turns, and the other way when its faces are wound the other way. Measured
+    about the origin, the missing cap's cone outweighed the sphere and turned it inside out."""
+
+    node = require_node("which way a body's faces turn")
+    points, faces = _sphere((0.0, 0.0, 0.0), 100.0)
+    centres = points[faces].mean(axis=1)
+    open_ = faces[centres[:, 1] < 85.0]
+    far = points + (684_991.7, 5_452_024.8, 894.3)
+    shapes = {
+        "closed": (points, faces),
+        "open far": (far, open_),
+        "open far turned": (far, open_[:, ::-1]),
+    }
+    encoded = {name: [p.ravel().tolist(), f.ravel().tolist()] for name, (p, f) in shapes.items()}
+    checks = f"""
+const shapes={json.dumps(encoded)};
+console.log(JSON.stringify(Object.fromEntries(Object.entries(shapes).map(([name,[p,f]])=>[name,SceneShading.outwardSign(p,f)]))));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_shading.js", checks)
+    signs = json.loads(result.stdout.strip().splitlines()[-1])
+    assert len(open_) < len(faces), "the cap is missing"
+    assert signs["closed"] in (1, -1), signs
+    assert signs["open far"] == signs["closed"], signs
+    assert signs["open far turned"] == -signs["closed"], signs

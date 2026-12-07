@@ -1,12 +1,10 @@
 """Isolating a shell in the 3-D view: it stays as drawn, every other shell becomes a faint ghost it
 shows through and that cannot be picked, and Show all or Esc gives back every pixel. A shell is
-isolated from its details, by a right-click or by a long press. The page's own WebGL and three.js
-(?engine=three) draw the ghosts alike."""
+isolated from its details, by a right-click or by a long press."""
 
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -19,8 +17,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const finish=()=>{const out=document.createElement('pre');out.id='isolation-result';out.textContent=JSON.stringify(result);document.body.append(out);};
  try {
-  showGround=showFloor=false;result.engine=engineName;
-  const W=canvas.width,H=canvas.height,context=engineName==='three'?canvas.getContext('webgl2'):gl;
+  showGround=showFloor=false;
+  const W=canvas.width,H=canvas.height,context=canvas.getContext('webgl2');
   const pixels=()=>{draw();const data=new Uint8Array(W*H*4);context.readPixels(0,0,W,H,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const only=shown=>{shown.forEach((on,i)=>{visible[i]=on;});return pixels();};
   const empty=only([false,false]),a=only([true,false]),b=only([false,true]),both=only([true,true]);
@@ -64,8 +62,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path, engine):
+def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path):
     browser = require_browser("isolating a shell")
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -88,12 +85,11 @@ def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path,
     ]
     page = render_scene_html(scene).replace(FIRST_DRAW, CHECKS + FIRST_DRAW)
     path = tmp_path / "isolation.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri()
     result = browser_result(
         browser, tmp_path, page, "isolation-result", budget_ms=5000, path=path, url=url
     )
     assert "error" not in result and result["found"] is True and result["glError"] == 0, result
-    assert result["engine"] == engine, result
     # A, isolated, is drawn exactly as before.
     before, isolated = result["aOnly"]
     assert np.abs(np.subtract(before, isolated)).max() <= 1, result

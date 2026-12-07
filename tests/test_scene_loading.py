@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+from mining_pipeline.engine.publication.headless import command
 from mining_pipeline.engine.publication.web_site import LicenceState, WebSite, site_front
 from mining_pipeline.products import scene_browser
 from mining_pipeline.products.scene_assets import write_scene_document
@@ -88,14 +89,16 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
         ("id", "scene"),
         *[("data-continues", "scene")] * (scenes - 1),
         ("id", "drill-log-data"),
-        *[("data-continues", "drill-log-data")] * (len(kinds) - scenes - 2),
+        *[("data-continues", "drill-log-data")] * (len(kinds) - scenes - 3),
         ("id", "drillhole-style"),
+        ("id", "scene-style"),
     ]
-    assert all(end - start <= PART for _, _, start, end in elements[:-1])
-    # Each part is followed by the share of the page's bytes before it, to four decimals, and
-    # the last of the data by the view being prepared, before the viewer's own script.
+    assert all(end - start <= PART for _, _, start, end in elements[:-2])
+    # Each part of the scene and the drill logs is followed by the share of the page's bytes
+    # before it, to four decimals; the two style records after them, a few hundred bytes each,
+    # by the view being prepared, before the viewer's own script.
     shares = []
-    for _, _, _, end in elements[:-1]:
+    for _, _, _, end in elements[:-2]:
         after = page[end + len("</script>\n") :]
         read = re.match(r"<script>SceneLoading\.read\((\d\.\d{4})\)</script>\n", after)
         assert read, after[:80]
@@ -124,6 +127,7 @@ def test_a_page_without_a_project_or_much_data_still_has_its_bar_and_one_part_ea
         ("id", "scene"),
         ("id", "drill-log-data"),
         ("id", "drillhole-style"),
+        ("id", "scene-style"),
     ]
     assert '<div id="page-load" data-names="{}">' in page
     size = re.search(r'name="mining-pipeline:page-bytes" content="(\d+)"', page)
@@ -555,18 +559,7 @@ def test_the_next_licence_is_measured_as_it_arrives_and_then_opened_from_the_bro
         # Without --dump-dom the browser stays open until it is stopped, once the page opened
         # has posted what it found.
         chrome = subprocess.Popen(
-            [
-                browser,
-                "--headless",
-                "--no-sandbox",
-                "--no-first-run",
-                "--disable-background-networking",
-                "--enable-unsafe-swiftshader",
-                "--use-angle=swiftshader",
-                f"--user-data-dir={tmp_path / 'browser'}",
-                "--window-size=900,700",
-                f"{address}/nudengiin-khar/",
-            ],
+            command(browser, f"{address}/nudengiin-khar/", profile=tmp_path / "browser"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,

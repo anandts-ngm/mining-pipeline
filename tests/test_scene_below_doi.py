@@ -232,28 +232,35 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const legend=()=>{updateLegend();return document.getElementById('legend-body').textContent;};
   const box=()=>document.getElementById('beyond-doi');
   result.opening={switch:box()?box().checked:null,shown:showBeyond,legend:legend()};
-  if(!box()){result.glError=gl.getError();return;}
+  const context=canvas.getContext('webgl2');
+  if(!box()){result.glError=context.getError();return;}
   // The pixels of the front of the part beyond, and the same pixels with its dots held off.
   const W=canvas.width,H=canvas.height;
-  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
+  const pixels=()=>{draw();const data=new Uint8Array(W*H*4);context.readPixels(0,0,W,H,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const at=(e,n,z)=>{draw();const p=project(e,n,z);return [Math.round(p.x),Math.round(p.y)];};
   const pick=(e,n,z)=>{const [x,y]=at(e,n,z);return inspector.pick(x,y)?.key??null;};
+  // Two pixels in from its edges, which the canvas's multisampling blends with what lies beside.
   const front=()=>{const [x0,y0]=at(-30,-40,-10),[x1,y1]=at(30,-40,-50),list=[];
-   for(let y=Math.min(y0,y1);y<=Math.max(y0,y1);y++)for(let x=Math.min(x0,x1);x<=Math.max(x0,x1);x++)list.push(4*((H-1-y)*W+x));return list;};
+   for(let y=Math.min(y0,y1)+2;y<=Math.max(y0,y1)-2;y++)for(let x=Math.min(x0,x1)+2;x<=Math.max(x0,x1)-2;x++)list.push(4*((H-1-y)*W+x));return list;};
   const off=pixels();result.pickedOff=[pick(0,-40,-30),pick(0,-40,20)];
   box().click();
   result.ticked={shown:showBeyond,drawn:beyondShown(0),ip:beyondShown(1),legend:legend()};
-  const dotted=pixels(),plain=(()=>{const set=gl.uniform4f.bind(gl);gl.uniform4f=(where,x,...rest)=>set(where,where===U.stipple?0:x,...rest);try{return pixels();}finally{gl.uniform4f=set;}})();
-  const area=front();
-  const luminance=(p,i)=>p[i]+p[i+1]+p[i+2];
-  // Where the part beyond is drawn now, and nothing was before: the red of its shell.
-  result.drawn=area.filter(i=>dotted[i]-off[i]>40&&dotted[i]>2*dotted[i+1]).length/area.length;
-  // The dots: the pixels the dots darken, and how dark they are against the plain colour.
-  const dots=area.filter(i=>luminance(plain,i)-luminance(dotted,i)>12);
+  const dotted=pixels(),area=front();
+  const luminance=i=>dotted[i]+dotted[i+1]+dotted[i+2];
+  // Where the part beyond is drawn now, and nothing was before: the red of its shell, plain or
+  // darkened by a dot.
+  const changed=i=>Math.abs(dotted[i]-off[i])+Math.abs(dotted[i+1]-off[i+1])+Math.abs(dotted[i+2]-off[i+2]);
+  const drawn=area.filter(i=>changed(i)>40&&dotted[i]>2*dotted[i+1]);
+  result.drawn=drawn.length/area.length;
+  // Its plain colour, that of its brightest quarter, the dots being darker; the dots, the pixels
+  // darker than it by more than shading across a flat face makes, and how dark they are.
+  const bright=drawn.map(luminance).sort((a,b)=>a-b)[Math.floor(0.75*drawn.length)]??0;
+  const lit=drawn.filter(i=>luminance(i)>=0.95*bright);
+  const plain=[0,1,2].map(k=>lit.reduce((sum,i)=>sum+dotted[i+k],0)/Math.max(1,lit.length));
+  const dots=drawn.filter(i=>luminance(i)<0.85*bright);
   result.dots=dots.length/area.length;
-  result.ratio=dots.map(i=>[0,1,2].map(k=>dotted[i+k]/Math.max(1,plain[i+k])));
-  result.ratio=[0,1,2].map(k=>result.ratio.reduce((sum,r)=>sum+r[k],0)/Math.max(1,result.ratio.length));
-  result.hue=dots.length?(()=>{const i=dots[0];return [plain[i]>plain[i+1]&&plain[i]>plain[i+2],dotted[i]>dotted[i+1]&&dotted[i]>dotted[i+2]];})():null;
+  result.ratio=[0,1,2].map(k=>dots.reduce((sum,i)=>sum+dotted[i+k],0)/Math.max(1,dots.length)/Math.max(1,plain[k]));
+  result.hue=dots.length?(()=>{const i=dots[0];return [plain[0]>plain[1]&&plain[0]>plain[2],dotted[i]>dotted[i+1]&&dotted[i]>dotted[i+2]];})():null;
   result.pickedOn=[pick(0,-40,-30),pick(0,-40,20)];
   inspector.inspect('beyond:0');result.details=document.getElementById('feature-inspector').textContent;
   SceneI18n.set('mn');result.mn={switch:box().parentElement.textContent.trim(),legend:legend()};SceneI18n.set('en');
@@ -264,7 +271,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   document.getElementById('tool-snapshot').click();await taken;
   result.snapshot=shot.filter(text=>text.includes('depth of investigation'));
   box().click();result.unticked={shown:showBeyond,picked:pick(0,-40,-30)};
-  result.glError=gl.getError();
+  result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  finally{const out=document.createElement('pre');out.id='below-doi-result';out.textContent=JSON.stringify(result);document.body.append(out);}
 },300));

@@ -316,16 +316,15 @@ def _sealed_run(run_folder: Path):
     return layout, manifest, sealed
 
 
-def _release(
-    run, artifact: str, assets, links, names: Mapping[str, str], what: str = "view"
-) -> SealedView:
-    """The release of the page ``artifact`` of ``run`` (:func:`_sealed_run`): the page as
-    ``index.html`` and the ``assets`` (paths) it loads and the local ``links`` (relative to the
-    page) it opens, each a sealed file of the run inside the page's folder."""
+def page_files(
+    page: Path, assets: Sequence[Path] = (), links: Sequence[str] = (), what: str = "view"
+) -> dict[Path, str]:
+    """Every file the page at ``page`` needs, each by its resolved path with the name the site
+    serves it under: the page itself as ``index.html``, the ``assets`` (paths) it loads and the
+    local ``links`` (relative to the page) it opens, a linked folder by each file in it. Each must
+    be inside the page's folder, since the page is served from a copy of that folder."""
 
-    layout, manifest, sealed = run
-    phase = sealed[artifact][0]
-    page = (layout.run_dir / artifact).resolve()
+    page = Path(page).resolve()
     base = page.parent
     needed: dict[Path, str] = {page: PAGE}
 
@@ -353,8 +352,30 @@ def _release(
                 include(path, link)
         else:
             include(target, link)
+    return dict(sorted(needed.items(), key=lambda item: (item[1] != PAGE, item[1])))
+
+
+def view_files(page: Path, scene: Mapping[str, Any] | None = None) -> dict[Path, str]:
+    """Every file the 3-D view page ``page`` loads or links to (:func:`page_files`): the geometry
+    and other assets its scene names and the local files the scene links to. ``scene`` is the
+    page's scene as read without its assets, where the caller has read it already."""
+
+    if scene is None:
+        scene = read_scene_payload(page, hydrate=False)
+    assets = scene_asset_dependencies(dict(scene), Path(page).resolve().parent)
+    return page_files(page, assets, [link for link, _kind in scene_links(dict(scene))])
+
+
+def _release(
+    run, artifact: str, needed: Mapping[Path, str], names: Mapping[str, str], what: str = "view"
+) -> SealedView:
+    """The release of the page ``artifact`` of ``run`` (:func:`_sealed_run`) with the files it
+    ``needed`` (:func:`page_files`), each a sealed file of the run."""
+
+    layout, manifest, sealed = run
+    phase = sealed[artifact][0]
     files = []
-    for path, name in sorted(needed.items(), key=lambda item: (item[1] != PAGE, item[1])):
+    for path, name in needed.items():
         relative = path.relative_to(layout.run_dir.resolve()).as_posix()
         if relative not in sealed:
             raise ValueError(f"the {what} needs {relative}, which run {layout.run_id} did not seal")
@@ -395,12 +416,8 @@ def _view_of(run, artifact: str | None) -> SealedView:
     elif artifact not in sealed or not artifact.lower().endswith(".html"):
         raise ValueError(f"{artifact} is not a sealed HTML page of run {layout.run_id}")
     page = (layout.run_dir / artifact).resolve()
-    base = page.parent
     scene = read_scene_payload(page, hydrate=False)
-    links = [link for link, _kind in scene_links(scene)]
-    return _release(
-        run, artifact, scene_asset_dependencies(scene, base), links, _licence_names(scene)
-    )
+    return _release(run, artifact, view_files(page, scene), _licence_names(scene))
 
 
 def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
@@ -467,7 +484,8 @@ def _page_of(run, artifact: str | None) -> tuple[SealedView, Shelf]:
             raise ValueError(f"the page's name cannot be published as it is: {name!r}")
     links = _Links()
     links.feed(text)
-    return _release(run, artifact, (), links.found, names, what="page"), PAGE_SHELVES[mark]
+    needed = page_files(layout.run_dir / artifact, links=links.found, what="page")
+    return _release(run, artifact, needed, names, what="page"), PAGE_SHELVES[mark]
 
 
 def sealed_page(run_folder: Path, artifact: str | None = None) -> tuple[SealedView, Shelf]:
