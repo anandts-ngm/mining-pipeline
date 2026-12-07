@@ -628,11 +628,13 @@ def test_a_section_is_drawn_in_full_colour_below_its_doi_line():
         stations=x[::4],
         station_ground=np.full(len(x[::4]), 797.5),
         line=SimpleNamespace(chargeable_mv_v=5.0),
+        base=None,
+        unmodelled=None,
     )
     figure = map_sheets.new_sheet()
     _draw_section(
         figure, (0.1, 0.1, 0.8, 0.8), s,  # ty: ignore[invalid-argument-type]
-        "chargeability", limits=((0.0, 100.0), (700.0, 800.0)), title="L1", bar=False,
+        "chargeability", limits=(0.0, 100.0, 700.0, 800.0), title="L1",
     )  # fmt: skip
     image = np.asarray(figure.axes[0].images[0].get_array())
     # Every cell keeps its whole colour, above and below the DOI line alike.
@@ -671,9 +673,9 @@ def test_a_depth_slice_draws_the_edge_of_its_doi_as_the_sections_draw_their_doi_
 
 
 def test_each_page_draws_its_line_at_the_true_scale_that_fills_its_panels():
-    """A page's panels share one true scale and span the line's own electrode spread: a long
-    shallow line fills its slots' width and shows more ground below, a short deep one keeps the
-    slots' height on panels narrowed to the line, never blank past its end."""
+    """A page's panels share one true scale and take their slots' whole width (the owner's
+    decision of 7 December 2026): a long shallow line fills the width and shows more ground
+    below, a short deep one keeps the slots' height and runs on past both its ends alike."""
 
     from mining_pipeline.products import map_sheets
 
@@ -685,24 +687,24 @@ def test_each_page_draws_its_line_at_the_true_scale_that_fills_its_panels():
             x_span=length, z_span=depth,
         )  # fmt: skip
         placed = _layout(slots, [section, section])  # ty: ignore[invalid-argument-type]
-        for (rect, (xs, zs)), (left, top, width, height) in zip(placed, slots, strict=True):
-            # The panel starts at its slot's top left corner and is never wider than its slot.
-            assert rect[:2] == pytest.approx((left, top - height)) and rect[3] == height
-            assert rect[2] <= width + 1e-12
+        for (rect, (x0, x1, z0, z1)), (left, top, width, height) in zip(placed, slots, strict=True):
+            # The panel is its slot, whatever the line's length.
+            assert rect == pytest.approx((left, top - height, width, height))
             # A metre along the line is as long on the sheet as a metre in depth.
-            assert (rect[2] * sheet_w) / (xs[1] - xs[0]) == pytest.approx(
-                (rect[3] * sheet_h) / (zs[1] - zs[0])
-            )
-            # The panel spans the line's electrode spread and nothing past it.
-            assert xs == pytest.approx((-DISPLAY / 2, length - DISPLAY / 2))
-            assert zs[1] == pytest.approx(800.0 + DISPLAY / 2) and zs[1] - zs[0] >= depth - 1e-9
-        (rect, (xs, zs)), _ = placed
+            assert (rect[2] * sheet_w) / (x1 - x0) == pytest.approx((rect[3] * sheet_h) / (z1 - z0))
+            # The panel spans the line's electrode spread, centred on it.
+            first, last = -DISPLAY / 2, length - DISPLAY / 2
+            assert x0 <= first + 1e-9 and x1 >= last - 1e-9
+            assert first - x0 == pytest.approx(x1 - last)
+            assert z1 == pytest.approx(800.0 + DISPLAY / 2) and z1 - z0 >= depth - 1e-9
+        (_, (x0, x1, z0, z1)), _ = placed
         if length == 2000.0:
             # The long line fills the width and the panel shows more ground below it.
-            assert rect[2] == pytest.approx(0.70) and zs[1] - zs[0] > depth
+            assert (x0, x1) == pytest.approx((-DISPLAY / 2, length - DISPLAY / 2))
+            assert z1 - z0 > depth
         else:
-            # The short deep line keeps true scale on a narrower panel, its full depth shown.
-            assert rect[2] < 0.70 and zs[1] - zs[0] == pytest.approx(depth)
+            # The short deep line keeps its full depth and runs on past both its ends.
+            assert x1 - x0 > length + 100.0 and z1 - z0 == pytest.approx(depth)
 
 
 def test_sections_fill_their_panels_at_one_scale_growing_along_or_down_never_back_or_up():
@@ -724,22 +726,20 @@ def test_sections_fill_their_panels_at_one_scale_growing_along_or_down_never_bac
     assert shallow == pytest.approx((0, 600, 500, 800))
 
 
-def test_a_section_along_a_line_spans_the_line_at_one_true_scale():
+def test_a_section_along_a_line_takes_its_panel_s_whole_width_at_one_true_scale():
     from mining_pipeline.products.ip_section_display import line_views, scale_denominator
 
     size = (10.0, 5.0)
     rects = [(0.1, 0.5, 0.4, 0.4), (0.1, 0.0, 0.4, 0.4)]  # each 4 x 2 inches
     # A long shallow line fills the panel's width; the panel shows more below it.
-    ((rect, view),) = line_views([(0, 3000, 500, 800)], rects[:1], size)
-    assert rect == pytest.approx(rects[0]) and view == pytest.approx((0, 3000, -700, 800))
-    assert scale_denominator(view[:2], rect, size) == pytest.approx(3000 / (4 * 0.0254))
-    # A short deep one keeps true scale on a narrower panel and is never drawn past its end.
-    ((rect, view),) = line_views([(100, 400, 500, 800)], rects[:1], size)
-    assert rect == pytest.approx((0.1, 0.5, 0.2, 0.4)) and view == pytest.approx(
-        (100, 400, 500, 800)
-    )
+    (view,) = line_views([(0, 3000, 500, 800)], rects[:1], size)
+    assert view == pytest.approx((0, 3000, -700, 800))
+    assert scale_denominator(view[:2], rects[0], size) == pytest.approx(3000 / (4 * 0.0254))
+    # A short deep one keeps true scale and runs on past both its ends alike, 150 m each way.
+    (view,) = line_views([(100, 400, 500, 800)], rects[:1], size)
+    assert view == pytest.approx((-50, 550, 500, 800))
     # Two panels of one page share the scale at which both fit.
-    (_, shallow), (_, deep) = line_views([(0, 600, 700, 800), (0, 600, 500, 800)], rects, size)
+    shallow, deep = line_views([(0, 600, 700, 800), (0, 600, 500, 800)], rects, size)
     assert deep == pytest.approx((0, 600, 500, 800)) and shallow == pytest.approx(deep)
 
 
@@ -862,9 +862,9 @@ def test_a_panel_hatches_the_ground_it_holds_no_model_in_and_colours_none_of_it(
     unmodelled = out.unmodelled["chargeability"]
     figure = map_sheets.new_sheet()
     half = 1.25
-    limits = ((out.x[0] - half, out.x[-1] + half), (out.z[0] - half, GROUND + 5.0))
+    limits = (out.x[0] - half, out.x[-1] + half, out.z[0] - half, GROUND + 5.0)
     _draw_section(
-        figure, (0.1, 0.1, 0.8, 0.8), out, "chargeability", limits=limits, title="L1", bar=False,
+        figure, (0.1, 0.1, 0.8, 0.8), out, "chargeability", limits=limits, title="L1",
     )  # fmt: skip
     axes = figure.axes[0]
     image = np.asarray(axes.images[0].get_array())
@@ -894,6 +894,114 @@ def test_a_panel_hatches_the_ground_it_holds_no_model_in_and_colours_none_of_it(
     # ground, as past a line's end electrodes.
     below = out.z <= GROUND
     assert np.isnan(model_base[-1]) and inside[below, -1].all()
+
+
+def test_a_section_running_on_past_its_line_s_ends_holds_no_model_there_and_is_hatched():
+    """Where a panel runs on past its line's ends, the section is carried on to the panel's
+    edges on the same display grid: the columns added hold no model and no depth of
+    investigation, under the model's surface held level from the line's end, and every pixel
+    of them under the ground is marked for the page to hatch; the line's own columns are drawn
+    as before."""
+
+    from mining_pipeline.products.ip_section_display import flush, line_section, widen
+
+    line, _cells = _grid_line()
+    line.chargeable_mv_v = float("nan")
+    s = line_section(line)
+    low = float(s.z.min())
+    out = flush(widen(s, float(s.x[0]) - 20.0, float(s.x[-1]) + 30.0), low)
+    own = flush(s, low)
+    added = (out.x < s.x[0]) | (out.x > s.x[-1])
+    assert out.x[0] == pytest.approx(s.x[0] - 20.0) and out.x[-1] == pytest.approx(s.x[-1] + 30.0)
+    assert np.allclose(np.diff(out.x), DISPLAY)
+    assert (out.ground[out.x < s.x[0]] == s.ground[0]).all()
+    assert (out.ground[out.x > s.x[-1]] == s.ground[-1]).all()
+    assert out.unmodelled is not None and own.unmodelled is not None
+    under = out.z[:, None] <= out.ground[None, :]
+    for name in ("chargeability", "resistivity"):
+        assert np.isnan(out.fields[name][:, added]).all()
+        assert np.isnan(out.doi[name][added]).all()
+        assert out.unmodelled[name][:, added][under[:, added]].all()
+        assert np.array_equal(out.fields[name][:, ~added], own.fields[name], equal_nan=True)
+        assert np.array_equal(out.unmodelled[name][:, ~added], own.unmodelled[name])
+
+
+def test_the_ip_and_drill_packages_draw_one_section_alike(monkeypatch):
+    """The IP package's line page and the drill package's long section hand the same section to
+    the one shared renderer (``products.section_panel``), so they draw it alike: the same
+    image, the same lines (depth of investigation, ground, electrodes), the same hatch over the
+    ground no model reaches, the same chargeable contour and the same colour bar."""
+
+    from types import SimpleNamespace
+
+    from matplotlib.patches import PathPatch
+
+    from mining_pipeline.products import drill_package_sections as sections
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.ip_package import _draw_section
+    from mining_pipeline.products.ip_section_display import flush, line_section, widen
+
+    line, _cells = _grid_line()
+    line.chargeable_mv_v = 20.0
+    own = line_section(line)
+    first, last = float(own.x[0]), float(own.x[-1])
+    s = flush(widen(own, first - 20.0, last + 20.0), float(own.z.min()) - 20.0)
+    half = DISPLAY / 2
+    limits = (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half)
+    rect = (0.1, 0.3, 0.6, 0.4)
+    ip_figure = map_sheets.new_sheet()
+    _draw_section(ip_figure, rect, s, "chargeability", limits=limits, title="L1")
+    (ip,) = ip_figure.axes
+
+    # The drill package's own marks: none reach this section, and the words it writes on the
+    # threshold's contour, which cut the line under them, are left off.
+    for name, none in (
+        ("draw_regions", False),
+        ("draw_historical", set()),
+        ("draw_trenches", False),
+        ("label_contour", None),
+    ):
+        monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
+    charge = s.fields["chargeability"]
+    source = SimpleNamespace(
+        line_id="L1", chargeable=20.0, display={"charge_scale": s.scales["chargeability"]}
+    )
+    sec = SimpleNamespace(
+        fine={"chargeability_mv_v_display": charge, "line:doi_ip_index": s.doi["chargeability"]},
+        fine_pick=np.where((s.x >= first) & (s.x <= last), 0, -1),
+        ip_sources=[source],
+        fxs=s.x, fzs=s.z, fground=s.ground, limits=limits, labels=[], threshold_note="",
+    )  # fmt: skip
+    drawing = SimpleNamespace(scene=SimpleNamespace(designs=[]))
+    drill_figure = map_sheets.new_sheet()
+    drill = drill_figure.add_axes(rect)
+    sections.draw_panel(drill, drawing, sec, "charge", stations=s.stations)  # ty: ignore[invalid-argument-type]
+
+    assert np.array_equal(ip.images[0].get_array(), drill.images[0].get_array())
+    assert len(ip.lines) == len(drill.lines) >= 3
+    for one, other in zip(ip.lines, drill.lines, strict=True):
+        assert np.array_equal(one.get_xydata(), other.get_xydata(), equal_nan=True)
+        assert (one.get_color(), one.get_linewidth(), one.get_linestyle()) == (
+            other.get_color(), other.get_linewidth(), other.get_linestyle(),
+        )  # fmt: skip
+    (ip_hatch,), (drill_hatch,) = (
+        [patch for patch in axes.patches if isinstance(patch, PathPatch)] for axes in (ip, drill)
+    )
+    assert np.array_equal(ip_hatch.get_path().vertices, drill_hatch.get_path().vertices)
+    (ip_contour,), (drill_contour,) = (
+        [item for item in axes.collections if hasattr(item, "levels")] for axes in (ip, drill)
+    )
+    assert list(ip_contour.levels) == list(drill_contour.levels) == [20.0]
+    assert len(ip_contour.get_paths()) == len(drill_contour.get_paths())
+    for one, other in zip(ip_contour.get_paths(), drill_contour.get_paths(), strict=True):
+        assert np.array_equal(one.vertices, other.vertices)
+    (ip_bar,), (drill_bar,) = ip.child_axes, drill.child_axes
+    assert ip_bar.get_position().bounds == drill_bar.get_position().bounds
+    assert np.array_equal(ip_bar.images[0].get_array(), drill_bar.images[0].get_array())
+    assert [line.get_ydata() for line in ip_bar.lines] == [
+        line.get_ydata() for line in drill_bar.lines
+    ]
+    assert ip.get_xlim() == drill.get_xlim() and ip.get_ylim() == drill.get_ylim()
 
 
 def test_a_section_is_drawn_through_every_cell_centre_and_linear_between_them():
@@ -1012,10 +1120,10 @@ def test_a_section_is_drawn_to_its_doi_and_a_margin_so_its_panel_takes_the_sheet
     from mining_pipeline.products.ip_package import _fit
 
     slot = [(0.06, 0.85, 0.66, 0.33)]
-    ((rect, drawn, (xs, zs)),) = _fit(slot, [full])
+    ((rect, drawn, (x0, x1, z0, _z1)),) = _fit(slot, [full])
     assert rect == pytest.approx((0.06, 0.52, 0.66, 0.33))
-    assert zs[0] <= low + DISPLAY_STEP_M and xs[1] - xs[0] >= s.x_span - DISPLAY_STEP_M
-    assert drawn.z[0] <= max(zs[0], full.z[0]) + DISPLAY_STEP_M
+    assert z0 <= low + DISPLAY_STEP_M and x1 - x0 >= s.x_span - DISPLAY_STEP_M
+    assert drawn.z[0] <= max(z0, full.z[0]) + DISPLAY_STEP_M
     # A section with no depth of investigation keeps its whole grid.
     blind = replace(full, doi={name: np.full_like(doi, np.nan) for name, doi in full.doi.items()})
     assert doi_window(blind)[0] == pytest.approx(full.z[0] - DISPLAY_STEP_M / 2)
@@ -1434,11 +1542,13 @@ def test_every_map_and_section_fills_its_panel_whatever_the_shape_of_what_it_sho
 
 
 def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, monkeypatch):
-    """Every section panel of a line's page, in the IP package and the IP 3-D package, spans the
-    line's electrode spread (0 to 500 m, with half a display step either side) and nothing
-    beyond it, takes the page's width with no column beside it, and the page states the true
-    scale its panels are drawn at, its coordinate system and its datum under its station axis.
-    What every page draws is said on the notes sheet ahead of them, none of it cut off."""
+    """Every section panel of a line's page, in the IP package and the IP 3-D package, takes
+    the page's width with no column beside it: the 2.5-D page's spans the line's electrode
+    spread (0 to 500 m, with half a display step either side), and the joint 3-D pages',
+    whose deeper window sets their scale, run on past both its ends alike. The page states the
+    true scale its panels are drawn at, its coordinate system and its datum under its station
+    axis. What every page draws is said on the notes sheet ahead of them, none of it cut
+    off."""
 
     from mining_pipeline.products import sheet_package
     from mining_pipeline.products.section_frame import BAR_IN, LEFT, RIGHT
@@ -1472,21 +1582,20 @@ def test_each_line_page_spans_its_line_at_the_true_scale_it_states(tmp_path, mon
         assert len(sections) == 2
         for panel in sections:
             x0, x1, z0, z1 = panel.limits
-            assert (x0, x1) == pytest.approx((-DISPLAY / 2, 500.0 + DISPLAY / 2))
+            first, last = -DISPLAY / 2, 500.0 + DISPLAY / 2
+            if suffix.endswith("Sections.png"):
+                assert (x0, x1) == pytest.approx((first, last))
+            else:
+                assert x0 < first and x1 > last and first - x0 == pytest.approx(x1 - last)
             assert not panel.shrunk
             assert (x1 - x0) / panel.drawn[2] == pytest.approx((z1 - z0) / panel.drawn[3])
-            # The panel runs from the elevation labels towards the colour bar's room at the
-            # page's right, more than four fifths of the page's width: the 500 m line of the
-            # 2.5-D page fills it, and the deeper window of the joint 3-D pages, which sets
-            # their scale by its height, narrows them to the line.
+            # The panel runs from the elevation labels to the colour bar's room at the page's
+            # right, more than four fifths of the page's width, on every page.
             width = panel.page[0]
             right = (panel.slot[0] + panel.slot[2]) / width
             assert panel.slot[0] / width < LEFT + 0.05
             assert RIGHT - BAR_IN / width - panel.slot[0] / width > 0.8
-            if suffix.endswith("Sections.png"):
-                assert right == pytest.approx(RIGHT - BAR_IN / width, abs=1e-3)
-            else:
-                assert right < RIGHT - BAR_IN / width + 1e-3
+            assert right == pytest.approx(RIGHT - BAR_IN / width, abs=1e-3)
         # The lower panel states the scale its panels are drawn at, the page's coordinate
         # system and its datum; the upper one writes no station axis.
         stated = [label for label in labels[page] if "true scale" in label]
@@ -1532,23 +1641,32 @@ def test_every_part_of_a_line_page_keeps_inside_the_pages_margins(tmp_path, monk
 def test_a_line_page_keys_the_model_base_and_the_hatch_only_where_a_panel_draws_them():
     from matplotlib.text import Text
 
-    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products import map_sheets, section_panel
     from mining_pipeline.products.ip_package import _key
+    from mining_pipeline.products.section_panel import scale_between
 
     x, z = np.arange(0.0, 50.0, 2.5), np.arange(900.0, 1000.0, 2.5)
     clear = np.zeros((len(z), len(x)), bool)
     hatched = clear.copy()
     hatched[:4] = True
-    limits = ((0.0, 50.0), (900.0, 1000.0))
+    limits = (0.0, 50.0, 900.0, 1000.0)
+    scale = scale_between("resistivity", "ohm m", 10.0, 1000.0)
 
     def keyed(*panels) -> set[str]:
         figure = map_sheets.new_sheet()
         drawn = [
-            (SimpleNamespace(base={"resistivity": np.full(len(x), base)}, unmodelled={
-                "resistivity": unmodelled}), "resistivity", limits)
+            section_panel.draw(
+                figure.add_axes((0.1, 0.1, 0.3, 0.3)),
+                section_panel.SectionPanel(
+                    x=x, z=z, field=np.full((len(z), len(x)), 100.0), scale=scale,
+                    ground=np.full(len(x), 995.0), base=np.full(len(x), base),
+                    unmodelled=unmodelled if unmodelled.any() else None,
+                ),
+                limits=limits,
+            )
             for base, unmodelled in panels
         ]  # fmt: skip
-        _key(figure, drawn, contoured=False)
+        _key(figure, drawn)
         return {text.get_text() for text in figure.findobj(Text)}
 
     base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"

@@ -5,7 +5,9 @@ model only beside the lines whose chargeability it fitted: within ``lateral_supp
 grounded electrodes and between the perpendiculars at each line's first and last such electrode
 (``geophysical_members.ip_volume_members``), because between lines the model only interpolates.
 The package draws a joint model on that ground alone, by the calculation's own rule, so what it
-draws is what the calculation read. Each model is read from its run's verified 3-D collection
+draws is what the calculation read; a hole's section also draws a strip between two lines' reach
+narrower than one of the model's cells, every cell of which the calculation read beside a line
+(:func:`bridged_columns`). Each model is read from its run's verified 3-D collection
 (``core.ip.package.read_volumes``), one volume per chargeability fit, with the fitted readings
 that place its lines; a model the calculation leaves out is not read (``package_ip``). Where no
 2.5-D line's electrode spread reaches a point of a planned path and a joint model does, the hole
@@ -14,6 +16,7 @@ quotes its IP there from that model's cells (:func:`joint_trace`).
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +24,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-__all__ = ["QUOTED_FIELDS", "JointModel", "joint_columns", "joint_trace", "read_joint_model"]
+__all__ = [
+    "QUOTED_FIELDS",
+    "JointModel",
+    "bridged_columns",
+    "joint_columns",
+    "joint_trace",
+    "read_joint_model",
+]
 
 
 @dataclass(eq=False)
@@ -31,13 +41,15 @@ class JointModel:
     chargeability a fit holds, the grounded electrodes of the readings that fit used, east and
     north in chainage order (``traces``), which bound the ground the calculation reads it in.
     ``decision`` is its decision state as its run recorded it, with the specification's basis
-    where it admits a diagnostic model (``package_ip``)."""
+    where it admits a diagnostic model (``package_ip``); ``core_cell_m`` the side of its mesh's
+    core cells as its run recorded them (``mesh.core_cell_m``), nought where it recorded none."""
 
     path: Path
     run_id: str
     volumes: list[Any]
     traces: dict[str, np.ndarray]
     decision: dict[str, Any] = field(default_factory=dict)
+    core_cell_m: float = 0.0
 
     def fit_of(self, line_id: str) -> Any | None:
         """The chargeability fit holding the line's chargeability, none for a line the model
@@ -66,7 +78,10 @@ def read_joint_model(path: Path, inputs: list) -> JointModel:
     volumes = read_volumes(path.parents[2])
     metadata, data = volume_model_files(path)
     traces = _chargeability_traces(pd.read_parquet(data, columns=list(VOLUME_TRACE_COLUMNS)))
-    model = JointModel(path, volumes[0].run_id, volumes, traces)
+    mesh = json.loads(metadata.read_text(encoding="utf-8")).get("mesh", {})
+    model = JointModel(
+        path, volumes[0].run_id, volumes, traces, core_cell_m=float(mesh.get("core_cell_m") or 0.0)
+    )
     inputs += [
         (f"IP joint 3-D model ({model.run_id})", path, True),
         (f"IP joint 3-D record ({model.run_id})", metadata, True),
@@ -122,6 +137,30 @@ def joint_columns(
 
     owner, _nearest, candidates = _beside(models, lateral_m, e, n)
     return _picked(owner, candidates)
+
+
+def bridged_columns(
+    pick: np.ndarray, found: list[tuple[int, str, Any]], models: list[JointModel], x
+) -> np.ndarray:
+    """``pick`` (:func:`joint_columns`, at the section's columns ``x``) with each gap between two
+    stretches one joint model holds given to the stretches beside it, each column to the nearer,
+    where the gap spans less than one of the model's core cells (``JointModel.core_cell_m``).
+
+    Two of a model's lines farther apart than twice the reach leave a strip between them that
+    the calculation reads beside neither, a column or two wide on a section. A cell is wider
+    than such a strip, so every cell under it also lies under a column the calculation reads
+    beside a line: drawing the strip shows only cells the calculation read, where leaving it out
+    would draw a sliver of no model through the middle of the model."""
+
+    pick, x = np.array(pick), np.asarray(x, float)
+    held = np.flatnonzero(pick >= 0)
+    for i, j in zip(held[:-1], held[1:], strict=True):
+        k = found[pick[i]][0]
+        if j - i < 2 or found[pick[j]][0] != k or x[j] - x[i] > models[k].core_cell_m:
+            continue
+        middle = i + 1 + (j - i) // 2
+        pick[i + 1 : middle], pick[middle:j] = pick[i], pick[j]
+    return pick
 
 
 def _picked(owner: np.ndarray, candidates: list) -> tuple[np.ndarray, list]:

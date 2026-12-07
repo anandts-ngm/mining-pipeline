@@ -15,11 +15,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from matplotlib.colors import LogNorm, Normalize
 
 from mining_pipeline.products import drill_package_section_marks as marks
 from mining_pipeline.products import drill_package_sections as sections
 from mining_pipeline.products.drill_package_section_marks import SectionLabel
+from mining_pipeline.products.section_panel import scale_between
 
 
 @pytest.fixture(autouse=True)
@@ -33,12 +33,19 @@ def _axes():
 
 
 def _section(ground: float = 990.0):
+    """A section east from (600000, 5400000) on a display grid of 5 m pixels."""
+
     xs = np.arange(0.0, 101.0, 5.0)
     zs = np.arange(900.0, 1001.0, 5.0)
-    X, Z = np.meshgrid(xs, zs)
+    _, Z = np.meshgrid(xs, zs)
+
+    def xy(along):
+        along = np.asarray(along, float)
+        return 600000.0 + along, np.full(along.shape, 5400000.0)
+
     return SimpleNamespace(
-        xs=xs, zs=zs, X=X, Z=Z, e=600000.0 + xs, n=np.full(len(xs), 5400000.0),
-        ground=np.full(len(xs), ground), air=ground < Z, labels=[],
+        fxs=xs, fzs=zs, plane=SimpleNamespace(xy=xy), fground=np.full(len(xs), ground),
+        fair=ground < Z, labels=[],
     )  # fmt: skip
 
 
@@ -53,10 +60,11 @@ def _cells(eastings, elevations, cell: float = 10.0) -> pd.DataFrame:
 
 
 def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground():
-    """A section cuts a deposit-hypothesis body where its points lie in the body's cubic cells:
-    the outline is drawn there, never above the ground, and the body's name joins the section's
-    labels in bold at the middle of its top, able to point at any column of that top. A body the
-    section misses is neither drawn nor keyed."""
+    """A section cuts a deposit-hypothesis body where its display pixels lie in the body's cubic
+    cells: those pixels are drawn, tinted and outlined along their own edges, never above the
+    ground, and the body's name joins the section's labels in bold at the middle of its top,
+    able to point at any column of that top. A body the section misses is neither drawn nor
+    keyed."""
 
     sec = _section()
     scene = SimpleNamespace(
@@ -73,12 +81,22 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     assert set(cuts) == {"T1", "T2"}
     rows, columns = np.nonzero(cuts["T1"])
     # The cubes span 600035-600065 m east and 945-975 m in elevation, faces included.
-    assert sorted(set(sec.xs[columns])) == [35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0]
-    assert sorted(set(sec.zs[rows])) == [945.0, 950.0, 955.0, 960.0, 965.0, 970.0, 975.0]
-    assert not (cuts["T2"] & sec.air).any()
-    assert sec.zs[np.nonzero(cuts["T2"])[0]].max() == 990.0
-    drawn = marks.draw_bodies(_axes(), D, sec)  # ty: ignore[invalid-argument-type]
+    assert sorted(set(sec.fxs[columns])) == [35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0]
+    assert sorted(set(sec.fzs[rows])) == [945.0, 950.0, 955.0, 960.0, 965.0, 970.0, 975.0]
+    assert not (cuts["T2"] & sec.fair).any()
+    assert sec.fzs[np.nonzero(cuts["T2"])[0]].max() == 990.0
+    from matplotlib.collections import LineCollection
+
+    ax = _axes()
+    drawn = marks.draw_bodies(ax, D, sec)  # ty: ignore[invalid-argument-type]
     assert drawn == frozenset({"T1", "T2"})
+    # T1's outline runs along its 7 by 7 pixels' outer edges, each segment one pixel's side.
+    outline = next(c for c in ax.collections if isinstance(c, LineCollection))
+    segments = np.asarray(outline.get_segments())
+    assert len(segments) == 28
+    assert segments[..., 0].min() == 32.5 and segments[..., 0].max() == 67.5
+    assert segments[..., 1].min() == 942.5 and segments[..., 1].max() == 977.5
+    assert np.allclose(np.abs(segments[:, 1] - segments[:, 0]).sum(axis=1), 5.0)
     first = next(label for label in sec.labels if label.text == "IP3D-05")
     assert (first.x, first.z, first.bold) == (50.0, 975.0, True)
     assert first.reach == (35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0)
@@ -86,7 +104,7 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     assert {label.text for label in sec.labels} == {"IP3D-05", "T2"}
     key = marks.body_key(scene, sections.PanelDrawn(bodies=frozenset({"T1"})))  # ty: ignore[invalid-argument-type]
     assert [handle.get_label() for handle in key] == [
-        "deposit-hypothesis body IP3D-05 (Porphyry Cu-Au), where the section cuts its cells"
+        "deposit-hypothesis body IP3D-05 (Porphyry Cu-Au), the cells the section cuts"
     ]
     assert marks.body_key(scene, sections.PanelDrawn()) == []  # ty: ignore[invalid-argument-type]
 
@@ -223,11 +241,16 @@ def _ip_panel(monkeypatch, sources: int = 2):
     reaching far above what the section draws of it, as a few strong cells elsewhere on a line
     would. The bottom rows lie below the depth of investigation and hold a value higher still."""
 
+    from mining_pipeline.products import section_panel
+
     drawn: list[tuple[np.ndarray, object]] = []
-    monkeypatch.setattr(
-        sections, "draw_field",
-        lambda ax, sec, values, norm, **kw: drawn.append((values, norm)),
-    )  # fmt: skip
+    render = section_panel.draw
+
+    def recorded(axes, panel, **kwargs):
+        drawn.append((np.asarray(panel.field), panel.scale))
+        return render(axes, panel, **kwargs)
+
+    monkeypatch.setattr(section_panel, "draw", recorded)
     for name, none in (
         ("draw_regions", False),
         ("draw_historical", set()),
@@ -238,7 +261,8 @@ def _ip_panel(monkeypatch, sources: int = 2):
         SimpleNamespace(
             line_id=f"Line-{k + 1}", chargeable=12.0 + 9.0 * k, bounds=None,
             display={
-                "charge_norm": Normalize(2.0, 400.0), "rho_norm": LogNorm(10.0, 100.0),
+                "charge_scale": scale_between("chargeability", "mV/V", 2.0, 400.0),
+                "rho_scale": scale_between("resistivity", "ohm m", 10.0, 100.0),
                 "stretch": (np.linspace(2.0, 400.0, 50), np.linspace(10.0, 100.0, 50)),
             },
         )
@@ -283,41 +307,40 @@ def test_an_ip_panel_of_two_lines_draws_one_stretch_names_its_strips_and_breaks_
     the values it draws above the depth of investigation, not over the lines' whole sections, so
     one colour is one value across the panel and the colours spread over what it shows; it names
     each strip over the ground, and draws each line's depth of investigation over its own strip
-    alone."""
+    alone, the line broken at the seam rather than jumping from one line's to the other's."""
 
     from mining_pipeline.products.ip_section_display import DOI_LINE
 
     D, sec, drawn = _ip_panel(monkeypatch)
     fig = plt.figure()
-    ax, cax = fig.add_axes((0.1, 0.1, 0.6, 0.8)), fig.add_axes((0.75, 0.1, 0.03, 0.8))
-    sections.draw_panel(ax, cax, D, sec, "charge")
-    (first, one), (second, other) = drawn
-    assert one is other
+    ax = fig.add_axes((0.1, 0.1, 0.6, 0.8))
+    sections.draw_panel(ax, D, sec, "charge")
+    ((field, scale),) = drawn
     low, high = np.percentile(sec.fine["chargeability_mv_v"][2:], [2, 98])
-    assert (one.vmin, one.vmax) == pytest.approx((low, high))
+    assert (scale.minimum, scale.maximum) == pytest.approx((low, high))
     assert high < 30.0
-    assert np.isnan(first[:, 16:]).all() and np.isnan(second[:, :16]).all()
-    label = cax.get_ylabel()
+    # Both strips are drawn in one image, each column its own line's values.
+    assert np.array_equal(field, sec.fine["chargeability_mv_v_display"])
+    (bar,) = ax.child_axes
+    label = " ".join(bar.get_ylabel().split())
     assert "2nd-98th percentile of the values drawn above the DOI" in label
     assert "values beyond take the end colours" in label
     names = {text.get_text(): text for text in ax.texts}
     assert names["Line-1"].get_position()[0] == pytest.approx(sec.fxs[:16].mean())
     assert names["Line-2"].get_position()[0] == pytest.approx(sec.fxs[16:].mean())
     assert names["Line-1"].get_color() == "purple"
-    doi = [line for line in ax.lines if line.get_linewidth() == DOI_LINE["lw"]]
-    assert [np.asarray(line.get_xdata()).tolist() for line in doi] == [
-        sec.fxs[:16].tolist(),
-        sec.fxs[16:].tolist(),
-    ]
+    (doi,) = [line for line in ax.lines if line.get_linewidth() == DOI_LINE["lw"]]
+    elevations = np.asarray(doi.get_ydata(), float)
+    assert np.flatnonzero(np.isnan(elevations)).tolist() == [15]
 
 
 def test_an_ip_panel_of_one_line_keeps_the_line_s_own_stretch_and_names_no_strip(monkeypatch):
     D, sec, drawn = _ip_panel(monkeypatch)
     sec.fine_pick = np.zeros(len(sec.fxs), int)
     ax = _axes()
-    sections.draw_panel(ax, None, D, sec, "charge")
-    ((_, norm),) = drawn
-    assert norm is sec.ip_sources[0].display["charge_norm"]
+    sections.draw_panel(ax, D, sec, "charge")
+    ((_, scale),) = drawn
+    assert scale is sec.ip_sources[0].display["charge_scale"]
     assert not [text for text in ax.texts if text.get_text().startswith("Line-")]
     assert sec.threshold_note == ""
 
@@ -327,16 +350,18 @@ def test_a_hole_section_s_colour_bar_caption_keeps_clear_of_panel_b_at_eight_lin
     lines long beside its bar and clear of panel b.: each line's chargeable threshold is written
     once, in plain words, in the note the page sets beside its key."""
 
-    from mining_pipeline.products import package_frame as frame
-
     D, sec, _ = _ip_panel(monkeypatch, sources=8)
     fig = plt.figure(figsize=sections.A4L)
     rect = sections.SECTION_PANELS[0]
+    # As on a page, the section fills its slot at true scale.
+    across, up = rect[2] * sections.A4L[0], rect[3] * sections.A4L[1]
+    length = sec.limits[1] - sec.limits[0]
+    sec.limits = (*sec.limits[:2], sec.limits[3] - length * up / across, sec.limits[3])
     ax = fig.add_axes(rect)
-    cax = frame.colour_bar(ax, rect)
-    sections.draw_panel(ax, cax, D, sec, "charge")
+    sections.draw_panel(ax, D, sec, "charge")
     renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
-    caption = cax.yaxis.label
+    (bar,) = ax.child_axes
+    caption = bar.yaxis.label
     assert caption.get_text().count(chr(10)) <= 3
     b_left = sections.SECTION_PANELS[1][0] * fig.bbox.width
     assert caption.get_window_extent(renderer).x1 <= b_left
@@ -372,7 +397,7 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
     fig = plt.figure(figsize=sections.A4L)
     rect = sections.SECTION_PANELS[0]
     ax = fig.add_axes(rect)
-    sections.draw_panel(ax, None, D, sec, "charge")
+    sections.draw_panel(ax, D, sec, "charge")
     renderer = fig.canvas.get_renderer()  # ty: ignore[unresolved-attribute]
     words = [text for text in ax.texts if text.get_text() == "12.0 mV/V"]
     assert words

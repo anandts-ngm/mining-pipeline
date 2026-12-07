@@ -1,5 +1,6 @@
 """The marks a drill package's section draws over its models beside the holes and trenches:
-the deposit-hypothesis bodies it cuts, the names of an IP panel's strips, and the placing of
+the deposit-hypothesis bodies it cuts, the names of an IP panel's strips, the 2.5-D lines
+crossing a joint 3-D model drawn in their place, and the placing of
 every name the section gathers (``Section.labels``: holes', trenches' and bodies') clear of one
 another, of what the panel already writes and of the traces drawn, placed as the plans place
 their names (:func:`place_labels`). ``drill_package_sections`` draws the panels and calls these;
@@ -8,15 +9,14 @@ they read a section only through the attributes they name."""
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-import matplotlib.patheffects as pe
-import matplotlib.pyplot as plt
 import numpy as np
 
 from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products import package_frame as frame
-from mining_pipeline.products.ip_section_display import HALO, clip_to_ground
+from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M, HALO, clip_to_ground
 
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
@@ -51,9 +51,11 @@ def metres_per_point(ax) -> float:
     return abs(x1 - x0) / (width_in * 72.0)
 
 
-#: A deposit-hypothesis body's outline on a section is drawn in its leading deposit model's colour
-#: over a black edge, as the trench pages draw its footprint, so it reads over every palette.
-BODY_EDGE = [pe.withStroke(linewidth=2.8, foreground="black")]
+#: A deposit-hypothesis body on a section: the cells the plane cuts, cell-true, tinted at this
+#: opacity in its leading deposit model's colour and outlined along the cells' edges by one thin
+#: line of that colour (the owner's decision of 7 December 2026). The heavy outline edged in
+#: black it replaced hid the model beneath and cut each cell's corners where it was contoured.
+BODY_TINT, BODY_LINE_WIDTH = 0.22, 0.9
 
 
 def body_style(S: PackageScene, target: str) -> tuple[str, str, str]:
@@ -72,18 +74,21 @@ def body_style(S: PackageScene, target: str) -> tuple[str, str, str]:
 
 def body_cuts(D: PackageDrawing, sec: Section) -> dict[str, np.ndarray]:
     """Where the section cuts each body of ``PackageScene.deposit_body_cells``: by the body's
-    key, whether each point of the section's grid below the ground lies in one of the body's
-    cubic cells; a body the section misses has no entry."""
+    key, whether each pixel of the section's display grid (``Section.fxs``, ``Section.fzs``)
+    below the ground lies in one of the body's cubic cells; a body the section misses has no
+    entry."""
 
     from scipy.spatial import KDTree
 
     found = getattr(D.scene, "deposit_body_cells", None) or {}
     if not found:
         return {}
+    e, n = sec.plane.xy(sec.fxs)
+    shape = (len(sec.fzs), len(sec.fxs))
     points = np.c_[
-        np.broadcast_to(sec.e[None, :], sec.X.shape).ravel(),
-        np.broadcast_to(sec.n[None, :], sec.X.shape).ravel(),
-        sec.Z.ravel(),
+        np.broadcast_to(np.asarray(e, float)[None, :], shape).ravel(),
+        np.broadcast_to(np.asarray(n, float)[None, :], shape).ravel(),
+        np.broadcast_to(np.asarray(sec.fzs, float)[:, None], shape).ravel(),
     ]
     cuts = {}
     for target, cells in found.items():
@@ -99,34 +104,63 @@ def body_cuts(D: PackageDrawing, sec: Section) -> dict[str, np.ndarray]:
         distance, _ = KDTree(centres).query(points[near], p=np.inf)
         inside = np.zeros(len(points), bool)
         inside[near] = distance <= half * (1 + 1e-9)
-        inside = inside.reshape(sec.X.shape) & ~sec.air
+        inside = inside.reshape(shape) & ~sec.fair
         if inside.any():
             cuts[target] = inside
     return cuts
 
 
+def pixel_edges(x, z, mask) -> list[np.ndarray]:
+    """The outline of the pixels ``mask`` marks (rows at elevations ``z``, columns at ``x``) as
+    segments along the pixels' own edges, each (start, end) of (x, z): every edge between a
+    marked pixel and one that is not, so the outline is the cells' as the plane cuts them."""
+
+    x, z = np.asarray(x, float), np.asarray(z, float)
+    dx = (x[-1] - x[0]) / (len(x) - 1) if len(x) > 1 else 1.0
+    dz = (z[-1] - z[0]) / (len(z) - 1) if len(z) > 1 else 1.0
+    across = np.r_[x - dx / 2, x[-1] + dx / 2]
+    up = np.r_[z - dz / 2, z[-1] + dz / 2]
+    marked = np.pad(np.asarray(mask, bool), 1)
+    row, column = np.nonzero(marked[1:-1, 1:] != marked[1:-1, :-1])
+    upright = np.stack([np.c_[across[column], up[row]], np.c_[across[column], up[row + 1]]], 1)
+    row, column = np.nonzero(marked[1:, 1:-1] != marked[:-1, 1:-1])
+    level = np.stack([np.c_[across[column], up[row]], np.c_[across[column + 1], up[row]]], 1)
+    return list(np.concatenate([upright, level]))
+
+
 def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
-    """The deposit-hypothesis bodies the section cuts (:func:`body_cuts`), each outlined in its
-    leading deposit model's colour, its id among the section's labels (``Section.labels``) at
-    the middle of its top, so the page places it with the holes' names: in a long section's rows
-    with a leader down to the body, in a hole's section clear of every word already written;
-    returns their keys."""
+    """The deposit-hypothesis bodies the section cuts (:func:`body_cuts`), each as its cells:
+    tinted in its leading deposit model's colour and outlined along their edges in it
+    (:data:`BODY_TINT`), its id among the section's labels (``Section.labels``) at the middle of
+    its top, so the page places it with the holes' names: in a long section's rows with a
+    leader down to the body, in a hole's section clear of every word already written; returns
+    their keys."""
+
+    from matplotlib.collections import LineCollection
+    from matplotlib.colors import to_rgba
+
+    from mining_pipeline.products import map_sheets
 
     cuts = body_cuts(D, sec)
+    half = (sec.fxs[1] - sec.fxs[0]) / 2 if len(sec.fxs) > 1 else 1.0
+    extent = (sec.fxs[0] - half, sec.fxs[-1] + half, sec.fzs[0] - half, sec.fzs[-1] + half)
     for target, inside in cuts.items():
         name, _, colour = body_style(D.scene, target)
-        outline = ax.contour(
-            sec.xs, sec.zs, inside.astype(float), levels=[0.5], colors=colour, linewidths=1.6,
-            zorder=6.5,
+        tint = np.zeros((*inside.shape, 4), np.uint8)
+        tint[inside] = np.round(np.array(to_rgba(colour, BODY_TINT)) * 255).astype(np.uint8)
+        fill = map_sheets.draw_cells(ax, tint, extent, origin="lower", zorder=6.4)
+        outline = LineCollection(
+            pixel_edges(sec.fxs, sec.fzs, inside), colors=colour, linewidths=BODY_LINE_WIDTH,
+            capstyle="projecting", zorder=6.5,
         )  # fmt: skip
-        outline.set_path_effects(BODY_EDGE)
-        # A cell can stand partly above the ground; the outline stops at the ground line.
-        clip_to_ground(ax, sec.xs, sec.ground, outline)
+        ax.add_collection(outline)
+        # A cell can stand partly above the ground; the body stops at the ground line.
+        clip_to_ground(ax, sec.fxs, sec.fground, fill, outline)
         zi, xi = np.nonzero(inside)
-        top = sec.xs[xi[zi == zi.max()]]
+        top = sec.fxs[xi[zi == zi.max()]]
         sec.labels.append(
             SectionLabel(
-                float(top.mean()), float(sec.zs[zi.max()]), name, "black", 5.8, bold=True,
+                float(top.mean()), float(sec.fzs[zi.max()]), name, "black", 5.8, bold=True,
                 reach=tuple(float(x) for x in top),
             )
         )  # fmt: skip
@@ -134,17 +168,20 @@ def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
 
 
 def body_key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
-    """The key's entry of each deposit-hypothesis body a page's panels outline
-    (:func:`draw_bodies`), in its leading deposit model's colour."""
+    """The key's entry of each deposit-hypothesis body a page's panels draw
+    (:func:`draw_bodies`): its tint and outline in its leading deposit model's colour."""
+
+    from matplotlib.colors import to_rgba
+    from matplotlib.patches import Patch
 
     handles: list[Any] = []
     for target in sorted(drawn.bodies):
         name, model, colour = body_style(S, target)
         handles.append(
-            plt.Line2D(
-                [], [], color=colour, lw=1.6, path_effects=BODY_EDGE,
+            Patch(
+                facecolor=to_rgba(colour, BODY_TINT), edgecolor=colour, lw=BODY_LINE_WIDTH,
                 label=f"deposit-hypothesis body {name}" + (f" ({model})" if model else "")
-                + ", where the section cuts its cells",
+                + ", the cells the section cuts",
             )
         )  # fmt: skip
     return handles
@@ -488,3 +525,56 @@ def clear_of_collars(labels: list[SectionLabel], wanted) -> list[SectionLabel]:
             label = label._replace(x=float(choices[np.argmin(np.abs(choices - label.x))]))
         out.append(label)
     return out
+
+
+#: A line meeting a section's plane at less than this angle runs along it rather than crossing
+#: it: its offset from the plane wanders about zero, and a crossing drawn wherever its sign
+#: flips would be noise (the IP note says the line runs along the plane instead).
+CROSSING_MIN_ANGLE_DEG = 10.0
+
+
+def line_crossings(D: PackageDrawing, sec: Section, columns) -> list[tuple[float, str]]:
+    """Where each 2.5-D line crosses the section's plane inside its electrode spread, within
+    the display columns ``columns`` (a mask over ``Section.fxs``), at no less than
+    :data:`CROSSING_MIN_ANGLE_DEG`: the position along the section and the line's id, in order
+    along the section."""
+
+    e, n = sec.plane.xy(sec.fxs)
+    x = np.asarray(sec.fxs, float)
+    columns = np.asarray(columns, bool)
+    steep = math.sin(math.radians(CROSSING_MIN_ANGLE_DEG))
+    out = []
+    for L in D.scene.ip_lines:
+        # The line carried straight on a step past its end electrodes, so a point beside its
+        # spread past its last station is measured across the line rather than to that
+        # station, and a point beyond the spread, measured to the carried line's end, lies
+        # past the electrodes.
+        s, o = L.line.reaching(
+            L.electrode_from - DISPLAY_STEP_M, L.electrode_to + DISPLAY_STEP_M
+        ).project(e, n)
+        inside = (s >= L.electrode_from) & (s <= L.electrode_to) & columns
+        # A crossing lies between two columns on opposite sides of the line; a column on it
+        # (offset nought) lies on neither.
+        sides = np.flatnonzero(o != 0)
+        for i, j in zip(sides[:-1], sides[1:], strict=True):
+            # Along the section the offset from the line changes by the sine of the angle
+            # between them per metre.
+            angled = abs(o[j] - o[i]) >= steep * abs(x[j] - x[i])
+            if o[i] * o[j] < 0 and inside[i : j + 1].all() and angled:
+                out.append((float(x[i] + o[i] / (o[i] - o[j]) * (x[j] - x[i])), L.line_id))
+    return sorted(out)
+
+
+def draw_crossings(ax, sec: Section) -> bool:
+    """The 2.5-D lines crossing a joint 3-D model drawn in their place (``Section.crossings``):
+    a thin dotted vertical at each, named with the line's id at the top of the panel; returns
+    whether it draws any."""
+
+    top = ax.get_ylim()[1]
+    for x, line_id in sec.crossings:
+        ax.axvline(x, color="black", lw=0.6, ls=":", zorder=6)
+        ax.annotate(
+            line_id, (x, top), xytext=(1.5, -2.0), textcoords="offset points", rotation=90,
+            fontsize=5.0, ha="left", va="top", zorder=15, path_effects=HALO,
+        )  # fmt: skip
+    return bool(sec.crossings)

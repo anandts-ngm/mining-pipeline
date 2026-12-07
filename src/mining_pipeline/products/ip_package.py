@@ -44,6 +44,7 @@ from mining_pipeline.products import (
     package_frame,
     package_outputs,
     section_frame,
+    section_panel,
     sheet_package,
     sheet_tables,
     table1,
@@ -76,12 +77,10 @@ from mining_pipeline.products.ip_section_display import (
     INTERPOLATED_WORDS,
     Section,
     ThresholdMarks,
-    clip_to_ground,
     crop,
     decade_ticks,
     doi_window,
     flush,
-    hatch_unmodelled,
     line_section,
     line_views,
     scale_denominator,
@@ -90,6 +89,7 @@ from mining_pipeline.products.ip_section_display import (
     threshold_words,
     unmodelled_key,
     volume_section,
+    widen,
 )
 
 __all__ = ["FOLDER", "SECTIONS", "VOLUMES", "DetailArea", "PackageSpec", "write_package"]
@@ -391,12 +391,13 @@ def _layout(slots, sections: Sequence[Section]):
     ``slots`` are (left, top, width, height) in figure fractions and ``sections`` the sections
     as far as each must be drawn (to its depth of investigation and margin), each over its
     line's electrode spread. The scale is the larger at which every section's length and depth
-    fit their slots (``ip_section_display.line_views``): the line fills its slot's width, or,
-    where its depth needs more height than the slot has, the panel is narrowed to the line;
-    nothing past the line's ends is drawn. Where a slot holds more depth at that scale, the
-    panel shows more ground below the section, under its DOI line, down to its foot, the
-    ground below its model's last cells hatched (:func:`_fit`). Returns each panel's rectangle
-    and its (x, z) limits in metres.
+    fit their slots (``ip_section_display.line_views``), and every panel takes its slot's whole
+    width, so every line's page has panels of one size (the owner's decision of 7 December
+    2026): the line fills the width, or, where its depth sets the scale, the panel runs on past
+    both its ends, the ground there hatched as holding no model (:func:`_fit`). Where a slot
+    holds more depth at that scale, the panel shows more ground below the section, under its
+    DOI line, down to its foot, the ground below its model's last cells hatched. Returns each
+    panel's rectangle and its (x0, x1, z0, z1) in metres.
     """
 
     half = DISPLAY_STEP_M / 2
@@ -407,89 +408,57 @@ def _layout(slots, sections: Sequence[Section]):
         x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
         windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
     views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
-    return [(rect, (view[:2], view[2:])) for rect, view in views]
+    return list(zip(rects, views, strict=True))
 
 
 def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
-    ``joint`` the deepest of them all), and each is drawn as deep as its panel then reaches, the
-    ground below its model's last cells left in no colour and hatched as holding no model
+    ``joint`` the deepest of them all), and each is drawn as far along and as deep as its panel
+    then reaches, past its line's ends (``ip_section_display.widen``) and below its model's
+    last cells the ground left in no colour and hatched as holding no model
     (``ip_section_display.flush``), so every panel of a page keeps its whole slot. Returns
     (rectangle, section to draw, limits) per panel."""
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
-    return [
-        (rect, flush(crop(full, min(limits[1][0], window[0]), window[1]), limits[1][0]), limits)
-        for (rect, limits), full, window in zip(_layout(slots, shown), fulls, windows, strict=True)
-    ]
+    placed = []
+    for (rect, view), full, window in zip(_layout(slots, shown), fulls, windows, strict=True):
+        x0, x1, low, _ = view
+        drawn = widen(crop(full, min(low, window[0]), window[1]), x0, x1)
+        placed.append((rect, flush(drawn, low), view))
+    return placed
 
 
 def _axis(c: _Context, line, placed) -> str:
     """The station axis of a line's page: its true scale, from its first placed panel
     (:func:`_fit`), the package's coordinate system and the datum of the line's elevations."""
 
-    rect, _, (x_limits, _) = placed[0]
+    rect, _, limits = placed[0]
     return section_frame.axis_words(
         f"station along {line.line_id} (m)",
-        scale_denominator(x_limits, rect, map_sheets.SHEET_SIZE_IN),
+        scale_denominator(limits[:2], rect, map_sheets.SHEET_SIZE_IN),
         c.epsg,
         section_frame.datum_words(line.metadata),
     )
 
 
 def _draw_section(
-    figure, rect, s: Section, name: str, *, limits, title: str, bar: bool = True,
-    size: float = 6.5, axis: str | None = None, bar_label: str = "",
-):  # fmt: skip
-    """One panel over ``limits`` ((x, z) in metres, :func:`_layout`): the field on its line's
-    scale in full colour, the DOI line, the ground and the electrodes, with its colour bar to
-    the right of the panel and ``bar_label`` beside the bar's ticks. The ground the model does
-    not reach is hatched over no colour, with the model's base a thin dashed line
-    (``ip_section_display.flush``). The chargeable threshold of the section's run is a dashed
-    contour on the section and a dashed mark on the bar where they reach it
-    (:func:`_threshold_marks`). ``axis`` labels the station axis; a panel without it writes no
-    station labels, the panel below writing them for both."""
+    figure, rect, s: Section, name: str, *, limits, title: str, size: float = 6.5,
+    axis: str | None = None, bar_label: str = "",
+) -> section_panel.Drawn:  # fmt: skip
+    """One panel over ``limits`` ((x0, x1, z0, z1) in metres, :func:`_layout`), drawn by the
+    shared section renderer (``products.section_panel``): the field on its line's scale in full
+    colour, the DOI line, the ground and the electrodes, the ground no model reaches hatched
+    over no colour with the model's base a thin dashed line, and the chargeable threshold of
+    the section's run a dashed contour and a dashed mark on the bar where they reach it; its
+    colour bar to the right of the panel with ``bar_label`` beside the bar's ticks. ``axis``
+    labels the station axis; a panel without it writes no station labels, the panel below
+    writing them for both. Returns what the panel draws, for the page's key."""
 
     axes = figure.add_axes(rect)
-    scale = s.scales[name]
-    half = DISPLAY_STEP_M / 2
-    rgba = color_ramps.colourize(s.fields[name], scale)
-    drawn = [
-        map_sheets.draw_cells(
-            axes, rgba, (s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
-            origin="lower", zorder=1,
-        )
-    ]  # fmt: skip
-    unmodelled = (getattr(s, "unmodelled", None) or {}).get(name)
-    if unmodelled is not None:
-        drawn.append(hatch_unmodelled(axes, s.x, s.z, unmodelled))
-    threshold = s.line.chargeable_mv_v if name == "chargeability" else math.nan
-    marks = _threshold_marks(s) if name == "chargeability" else ThresholdMarks()
-    if marks.contour:
-        # Below the DOI line the model is the reference model's, so the threshold is not
-        # contoured there.
-        beyond = s.z[:, None] < np.asarray(s.doi[name], float)[None, :]
-        values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields[name]))
-        drawn.append(
-            axes.contour(
-                s.x, s.z, values, levels=[threshold], colors="black", linewidths=0.6,
-                linestyles=[CONTOUR_DASHES], zorder=4,
-            )
-        )  # fmt: skip
-    clip_to_ground(axes, s.x, s.ground, *drawn)
-    axes.plot(s.x, s.doi[name], zorder=4, **DOI_LINE)
-    if _no_model_marks(s, name, limits)[0]:
-        axes.plot(s.x, (s.base or {})[name], zorder=4, **BASE_LINE)
-    axes.plot(s.x, s.ground, color="black", lw=0.9, zorder=5)
-    axes.plot(
-        s.stations, s.station_ground, ls="none", marker="|", markersize=3, color="black",
-        markeredgewidth=0.6, zorder=5,
-    )  # fmt: skip
-    axes.set_xlim(*limits[0])
-    axes.set_ylim(*limits[1])
-    axes.set_aspect(1.0, adjustable="box", anchor="NW")
+    panel = section_panel.of_section(s, name)
+    drawn = section_panel.draw(axes, panel, limits=limits)
     across = rect[2] * map_sheets.SHEET_SIZE_IN[0] + section_frame.BAR_IN
     package_frame.fit_title(axes, title, across, 1, size=size + 0.5)
     if axis is None:
@@ -498,45 +467,15 @@ def _draw_section(
         axes.set_xlabel(axis, fontsize=size, loc="left")
     axes.set_ylabel("elevation (m)", fontsize=size)
     axes.tick_params(labelsize=size - 0.5, length=2.5)
-    axes.grid(alpha=0.18, lw=0.4)
-    if bar:
-        axes.apply_aspect()
-        box = axes.get_position()
-        height = box.height * 0.86
-        ramp = map_sheets.ramp_bar(
-            figure, scale, (box.x1 + 0.008, box.y0 + (box.height - height) / 2, 0.009, height),
-            title=scale.unit, size=size - 0.5,
-        )  # fmt: skip
-        decade_ticks(ramp, scale)
-        if marks.mark:
-            ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
-        if bar_label:
-            section_frame.bar_words(ramp, bar_label, height * map_sheets.SHEET_SIZE_IN[1])
-    return axes
-
-
-def _no_model_marks(s: Section, name: str, limits) -> tuple[bool, bool]:
-    """Whether a panel of ``name`` drawn from ``s`` over ``limits`` (:func:`_draw_section`)
-    draws its model's base, a dashed line above the panel's foot, and hatches ground no model
-    reaches, so the page keys only what it draws."""
-
-    base = (getattr(s, "base", None) or {}).get(name)
-    unmodelled = (getattr(s, "unmodelled", None) or {}).get(name)
-    based = base is not None and bool(np.isfinite(base).any())
-    return (
-        based and float(np.nanmax(base)) > limits[1][0],
-        unmodelled is not None and bool(np.asarray(unmodelled, bool).any()),
-    )
+    section_panel.bar(figure, axes, panel, drawn, words=bar_label, size=size - 0.5)
+    return drawn
 
 
 def _threshold_marks(s: Section) -> ThresholdMarks:
-    """How the chargeability of section ``s`` shows the threshold of its line's run, so its
-    notes name only the marks drawn."""
+    """How the chargeability of section ``s`` shows the threshold of its line's run
+    (``section_panel.marks``), so its notes name only the marks drawn."""
 
-    beyond = s.z[:, None] < np.asarray(s.doi["chargeability"], float)[None, :]
-    values = np.ma.masked_invalid(np.where(beyond, np.nan, s.fields["chargeability"]))
-    scale = s.scales["chargeability"]
-    return threshold_marks(s.line.chargeable_mv_v, values, (scale.minimum, scale.maximum))
+    return section_panel.marks(section_panel.of_section(s, "chargeability"))[0]
 
 
 def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
@@ -558,9 +497,9 @@ def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
     return words
 
 
-def _key(figure, drawn, *, contoured: bool) -> None:
-    """The key row under a line page's panels: the symbols its panels draw, ``drawn`` holding
-    each panel's section, quantity and limits (:func:`_no_model_marks`)."""
+def _key(figure, drawn: Sequence[section_panel.Drawn]) -> None:
+    """The key row under a line page's panels: the symbols its panels draw (``drawn``,
+    :func:`_draw_section`)."""
 
     from matplotlib.lines import Line2D
 
@@ -569,14 +508,13 @@ def _key(figure, drawn, *, contoured: bool) -> None:
         Line2D([], [], ls="none", marker="|", markersize=4, color="black", label="electrodes"),
         Line2D([], [], **DOI_LINE, label="depth of investigation, by each run's rule"),
     ]
-    if contoured:
+    if any(panel.contoured for panel in drawn):
         handles.append(
             Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
         )
-    marks = [_no_model_marks(s, name, limits) for s, name, limits in drawn]
-    if any(based for based, _ in marks):
+    if any(panel.based for panel in drawn):
         handles.append(Line2D([], [], **BASE_LINE, label="model base: no model below it"))
-    if any(hatched for _, hatched in marks):
+    if any(panel.hatched for panel in drawn):
         handles.append(unmodelled_key("no model: hatched, drawn in no colour"))
     height = map_sheets.SHEET_SIZE_IN[1]
     box = (
@@ -596,15 +534,20 @@ def _line_sheet(c: _Context, line):
     )  # fmt: skip
     placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), (full, full))
     axis = _axis(c, line, placed)
-    for index, ((rect, s, limits), name) in enumerate(zip(placed, QUANTITIES, strict=True)):
+    drawn = [
         _draw_section(
-            figure, rect, s, name, limits=limits,
+            figure,
+            rect,
+            s,
+            name,
+            limits=limits,
             title=f"{'ab'[index]}. {QUANTITIES[name]}, {line.line_id}, 2.5-D model, run {line.run_id}",
             axis=axis if index == len(placed) - 1 else None,
             bar_label=_bar_words(s, name),
         )  # fmt: skip
-    drawn = [(s, name, limits) for (_, s, limits), name in zip(placed, QUANTITIES, strict=True)]
-    _key(figure, drawn, contoured=_threshold_marks(placed[0][1]).contour)
+        for index, ((rect, s, limits), name) in enumerate(zip(placed, QUANTITIES, strict=True))
+    ]
+    _key(figure, drawn)
     _locator(figure, c, line.line_id)
     return figure
 
@@ -633,9 +576,10 @@ def _sections_notes(c: _Context, lines: Sequence[Any] | None = None) -> list[str
     notes = [
         "What each line's page draws",
         "  Two panels at one true scale, no vertical exaggeration: a. the chargeability above b. "
-        "the resistivity of the line's 2.5-D model. They span the line's electrode spread at the "
-        "scale at which it fills the page's width, narrower where its depth needs more height "
-        f"than the page has, and are drawn at least to {DEPTH_MARGIN:.0%} of the section's "
+        "the resistivity of the line's 2.5-D model. They take the page's whole width on every "
+        "line's page: the line's electrode spread fills it, or, where its depth needs more height "
+        "than the page has, the panels run on past both its ends, hatched there as holding no "
+        f"model; they are drawn at least to {DEPTH_MARGIN:.0%} of the section's "
         "elevation range below its deepest DOI and as deep as the panel then holds, in full "
         "colour; below the DOI line the model is the inversion's reference model rather than the "
         f"readings'. {FLUSH_WORDS}. Sections {INTERPOLATED_WORDS}. The station axis states the "
@@ -727,11 +671,13 @@ def _volume_line_sheet(c: _Context, line, volume, name: str):
     placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), [s, v], joint=True)
     axis = _axis(c, line, placed)
     (rect, drawn, limits), (low_rect, low_drawn, low_limits) = placed
-    _draw_section(
-        figure, rect, drawn, name, limits=limits,
-        title=f"a. {QUANTITIES[name]}, {line.line_id}, 2.5-D model, run {line.run_id}",
-        bar_label=_bar_words(s, name),
-    )  # fmt: skip
+    panels = [
+        _draw_section(
+            figure, rect, drawn, name, limits=limits,
+            title=f"a. {QUANTITIES[name]}, {line.line_id}, 2.5-D model, run {line.run_id}",
+            bar_label=_bar_words(s, name),
+        )
+    ]  # fmt: skip
     title = (
         f"b. {QUANTITIES[name]}, {line.line_id}, joint 3-D model of {', '.join(volume.lines)}, "
         f"run {volume.run_id}, on the vertical plane through the line's stations"
@@ -739,15 +685,13 @@ def _volume_line_sheet(c: _Context, line, volume, name: str):
     if alone:
         _resistivity_only_panel(figure, low_rect, line, volume, title, axis)
     else:
-        _draw_section(
-            figure, low_rect, low_drawn, name, limits=low_limits, title=title, axis=axis,
-            bar_label=_bar_words(v, name, own=False),
+        panels.append(
+            _draw_section(
+                figure, low_rect, low_drawn, name, limits=low_limits, title=title, axis=axis,
+                bar_label=_bar_words(v, name, own=False),
+            )
         )  # fmt: skip
-    contoured = name == "chargeability" and (
-        _threshold_marks(s).contour or (not alone and _threshold_marks(v).contour)
-    )
-    panels = [(drawn, name, limits)] + ([] if alone else [(low_drawn, name, low_limits)])
-    _key(figure, panels, contoured=contoured)
+    _key(figure, panels)
     return figure
 
 
@@ -787,9 +731,10 @@ def _volume_notes(c: _Context, volumes: Sequence[Any] | None = None) -> list[str
         "  For each line a page of its chargeability and a page of its resistivity: a. the line's "
         "2.5-D model above b. the joint 3-D model on the vertical plane through the line's "
         "stations, at one true scale, no vertical exaggeration, both on the line's own colour "
-        "stretch, so one colour is one value in both models. Every panel spans the line's "
-        "electrode spread, filling the page's width or narrower where the depth needs more "
-        f"height, and reaches at least {DEPTH_MARGIN:.0%} of the elevation range below the deeper "
+        "stretch, so one colour is one value in both models. Every panel takes the page's whole "
+        "width: the line's electrode spread fills it, or, where the depth needs more height, "
+        "the panels run on past both its ends, hatched there as holding no model; each reaches "
+        f"at least {DEPTH_MARGIN:.0%} of the elevation range below the deeper "
         f"of the two models' DOI, in full colour under each DOI line. Both {INTERPOLATED_WORDS}, "
         f"the 3-D model's between the centres of the cells the plane cuts. {FLUSH_WORDS}. The "
         "station axis states the page's true scale, coordinate system and elevation datum.",

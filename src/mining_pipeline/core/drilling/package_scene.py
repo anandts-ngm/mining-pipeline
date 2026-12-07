@@ -69,6 +69,7 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
+from mining_pipeline.core.magnetics.body_response import block_files
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -215,6 +216,12 @@ class PackageScene:
     mag_doi_level: float
     mag_paths: list[Path]
     mag_names: list[str]
+    #: The readings each magnetic model was fitted to, with the field it predicts at them, and
+    #: its inversion's record (``<scope>_Scalar_Data_Residuals_v01.parquet`` and
+    #: ``<scope>_Inversion_Metadata_v01.json`` beside the model, ``body_response.block_files``),
+    #: where its run wrote them, by the model's name; a long section's susceptibility page draws
+    #: the readings as a profile.
+    mag_readings: dict[str, tuple[Path, Path]]
     volumes: list[dict[str, Any]]
     volume_by_rank: dict[int, dict[str, Any]]
     volume_by_id: dict[str, dict[str, Any]]
@@ -592,8 +599,15 @@ def _read_magnetics(S: PackageScene) -> None:
             continue
         S.mag_paths += [Path(p) for p in sorted(glob.glob(str(S.resolve(m["pattern"]))))]
     S.mag_names = [re.sub(r"^block_", "", p.parent.name) for p in S.mag_paths]
+    S.mag_readings = {}
     for name, path in zip(S.mag_names, S.mag_paths, strict=True):
         S.inputs.append((f"magnetic model ({name}, scalar susceptibility)", path, True))
+        readings, record = block_files(path, "scalar")
+        if readings.is_file():
+            S.mag_readings[name] = (readings, record)
+            S.inputs.append(
+                (f"magnetic readings fitted ({name}), observed and predicted", readings, True)
+            )
 
 
 def _read_extent_layers(S: PackageScene) -> None:
@@ -1622,7 +1636,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             "Pyrite (Fe) with the base-metal sulphides where the hole is chargeable: "
             + "; ".join(
                 f"{rng(lo, hi, '.1f', 'mV/V')} at {span(a, b)}"
-                + (f" ({source.line_id})" if len(named) > 1 else "")
+                + (f" ({source.model_name})" if len(named) > 1 else "")
                 for a, b, lo, hi, _cls, source in chargeable
             )
             + f" ({threshold_words(named)})."

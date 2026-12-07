@@ -384,7 +384,7 @@ def _inches_per_metre(pairs, size) -> float:
     )
 
 
-def section_views(windows, rects, size) -> list[tuple[float, float, float, float]]:
+def section_views(windows, rects, size) -> list[Box]:
     """What each panel of a section with no ends of its own shows, such as a plane along a hole,
     every panel at one true scale and in its whole rectangle.
 
@@ -406,32 +406,63 @@ def section_views(windows, rects, size) -> list[tuple[float, float, float, float
     ]
 
 
-def line_views(windows, rects, size) -> list[tuple[Box, Box]]:
-    """Where each panel of a page of sections along a line lies and what it shows: every panel
-    at one true scale, spanning its line's own extent.
+def line_views(windows, rects, size) -> list[Box]:
+    """What each panel of a page of sections along a line shows: every panel at one true scale
+    and in its slot's whole width, so every page of a package keeps its panels' size whatever
+    its line's length (the owner's decision of 7 December 2026).
 
-    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's electrode
-    spread and as deep as it must be drawn, and ``rects`` their slots (left, bottom, width,
-    height as fractions of a sheet ``size`` inches wide and high). The scale is the larger at
-    which every window fits its slot, the same along the line and in elevation, so no section is
-    exaggerated vertically: a line fills its slot's width unless its depth needs more height than
-    the slot has. A panel spans exactly its window's length, from its slot's left edge, narrower
-    than its slot where the line is shorter than the slot at that scale, so nothing past the
-    line's ends is drawn; it shows from its window's top as far down as its slot reaches, the
-    ground below its model's last cells hatched as holding no model (:func:`flush`). Returns
-    each panel's rectangle and its (x0, x1, z0, z1).
+    ``windows`` are the sections' (x0, x1, z0, z1) in metres, each over its line's extent and as
+    deep as it must be drawn, and ``rects`` their slots (left, bottom, width, height as
+    fractions of a sheet ``size`` inches wide and high). The scale is the larger at which every
+    window fits its slot, the same along the line and in elevation, so no section is
+    exaggerated vertically: a line fills its slot's width unless its depth needs more height
+    than the slot has. There the panel runs on past both ends of its line alike, the ground past
+    them holding no model (:func:`widen`, hatched by :func:`flush`). Each panel shows from its
+    window's top as far down as its slot reaches. Returns each panel's (x0, x1, z0, z1).
     """
 
     width, height = size
     pairs = list(zip(windows, rects, strict=True))
     inches = _inches_per_metre(pairs, size)
-    return [
-        (
-            (left, bottom, min(across, (x1 - x0) * inches / width), up),
-            (x0, x1, z1 - up * height / inches, z1),
+    views = []
+    for (x0, x1, _z0, z1), (_left, _bottom, across, up) in pairs:
+        run_on = max(0.0, across * width / inches - (x1 - x0)) / 2
+        views.append((x0 - run_on, x1 + run_on, z1 - up * height / inches, z1))
+    return views
+
+
+def widen(s: Section, start: float, end: float) -> Section:
+    """``s`` on a display grid carried on past its line's ends to ``start`` and ``end``
+    (positions along the line), where its panel runs on past them (:func:`line_views`): the
+    columns added hold no model and no depth of investigation, under the model's surface held
+    level from the line's end, so :func:`flush` hatches the ground there as holding no model."""
+
+    step = DISPLAY_STEP_M
+    x = np.asarray(s.x, float)
+    before = np.arange(x[0] - step, start - step / 2.0, -step)[::-1]
+    after = np.arange(x[-1] + step, end + step / 2.0, step)
+    if not len(before) and not len(after):
+        return s
+
+    def padded(values) -> np.ndarray:
+        values = np.asarray(values, float)
+        shape = values.shape[:-1]
+        return np.concatenate(
+            [np.full((*shape, len(before)), np.nan), values, np.full((*shape, len(after)), np.nan)],
+            axis=-1,
         )
-        for (x0, x1, _z0, z1), (left, bottom, across, up) in pairs
-    ]
+
+    ground = np.r_[np.full(len(before), s.ground[0]), s.ground, np.full(len(after), s.ground[-1])]
+    return replace(
+        s,
+        x=np.r_[before, x, after],
+        ground=ground,
+        fields={name: padded(values) for name, values in s.fields.items()},
+        cell_fields={name: padded(values) for name, values in s.cell_fields.items()},
+        doi={name: padded(values) for name, values in s.doi.items()},
+        base=None,
+        unmodelled=None,
+    )
 
 
 def flush(s: Section, low: float) -> Section:
