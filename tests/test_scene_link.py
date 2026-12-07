@@ -124,6 +124,7 @@ def test_a_link_opens_another_page_on_the_same_view(tmp_path):
         timeout=120,
         path=page,
         url=page.as_uri() + hash_,
+        language=None,
     )
     assert "error" not in received, received["error"]
     got, wanted = received["pose"], sent["pose"]
@@ -148,6 +149,7 @@ def test_a_link_opens_another_page_on_the_same_view(tmp_path):
             timeout=120,
             path=page,
             url=f"{site}/view.html{hash_}",
+            language=None,
         )
     assert "error" not in served, served["error"]
     assert served["view"] == received["view"] and served["hash"] == hash_

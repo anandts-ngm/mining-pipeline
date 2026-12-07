@@ -17,7 +17,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.interpretation import body_dimensions as bd
 from tests.helpers import deposit_runs
-from tests.helpers.browser import require_node, run_node
+from tests.helpers.browser import require_node, run_node, viewer_scripts
 
 CELL = 25.0
 PRIORS = {"porphyry_cu_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
@@ -477,7 +477,6 @@ def test_the_packages_read_and_bind_the_run_the_deposit_body_tier_read(tmp_path)
 # ---- the 3-D view --------------------------------------------------------------------------------
 def test_the_view_gives_a_deposit_body_s_size_and_depth_in_both_languages(tmp_path):
     node = require_node("a deposit body's size and depth")
-    viewer = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer"
     checks = r"""
 const assert=require('node:assert/strict');
 const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
@@ -510,9 +509,7 @@ assert.ok(!english.test(size({...deposit,long_axis_bearing_deg:null})['Long-axis
     run_node(
         node,
         tmp_path,
-        (viewer / "scene_i18n.js").read_text(encoding="utf8")
-        + (viewer / "scene_inspection.js").read_text(encoding="utf8")
-        + checks,
+        viewer_scripts("scene_inspection.js") + checks,
         name="deposit_size.cjs",
         timeout=20,
     )

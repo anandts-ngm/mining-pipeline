@@ -98,13 +98,18 @@ def run_node(
     return result
 
 
-def viewer_scripts(*names: str) -> str:
+def viewer_scripts(*names: str, language: str | None = "en") -> str:
     """The viewer scripts ``names`` (in ``products/viewer``) as one script, after the dictionary
-    every page runs first (scene_i18n.js), which the others read the page's words from."""
+    every page runs first (scene_i18n.js), which the others read the page's words from. The
+    dictionary is set to ``language``, since a reader who has never chosen reads Mongolian; None
+    leaves it as a new reader's."""
 
     viewer = SRC_PRODUCTS / "viewer"
     ordered = ["scene_i18n.js", *(name for name in names if name != "scene_i18n.js")]
-    return "".join((viewer / name).read_text(encoding="utf8") for name in ordered)
+    scripts = [(viewer / name).read_text(encoding="utf8") for name in ordered]
+    if language is not None:
+        scripts.insert(1, f"\nSceneI18n.set({json.dumps(language)});\n")
+    return "".join(scripts)
 
 
 def run_product_script(
@@ -137,6 +142,7 @@ def browser_result(
     path: Path | None = None,
     url: str | None = None,
     flags: tuple[str, ...] = (),
+    language: str | None = "en",
 ) -> Any:
     """Load ``page`` in headless Chromium and return the JSON it writes to ``<pre id=result_id>``.
 
@@ -144,6 +150,10 @@ def browser_result(
     by the pipeline's own harness (``engine/publication/headless``). SwiftShader gives every
     machine the same software WebGL, so rendered pixels and picking do not depend on the local
     graphics driver. ``flags`` are further command-line switches.
+
+    A 3-D view opens in Mongolian for a reader who has never chosen, so the page is asked for
+    ``language`` by its link's language parameter (``l``, read once the view has opened); None
+    opens it as a new reader would.
     """
 
     from mining_pipeline.engine.publication.headless import dumped, launch
@@ -152,6 +162,8 @@ def browser_result(
     path.write_text(page, encoding="utf8")
     width, height = (int(side) for side in window.split(","))
     address = url or path.as_uri()
+    if language is not None:
+        address += f"&l={language}" if "#v=" in address else f"#v=1&l={language}"
 
     def load(profile: str) -> subprocess.CompletedProcess[bytes]:
         return launch(

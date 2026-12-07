@@ -39,9 +39,11 @@ __all__ = ["CHECK_PAGE", "check_view"]
 
 #: The page the view's copy is opened in, beside the licence's folder.
 CHECK_PAGE = "view-check.html"
-#: What the page says when the browser gives it no WebGL 2 (``scene_page.ts``), in English, the
-#: language a fresh browser profile opens it in.
-_NO_WEBGL = "This view needs WebGL 2"
+#: How a page tells that the browser gives it no WebGL 2 (``scene_page.ts``): its notice carries
+#: ``data-missing="webgl2"``, whatever language the reader reads it in. A view sealed before the
+#: notice carried it opens in English in a fresh browser profile and is known by its words.
+_NO_WEBGL = '[data-missing="webgl2"]:not([hidden])'
+_NO_WEBGL_WORDS = "This view needs WebGL 2"
 #: The size of the window the view is opened in.
 WINDOW = (1600, 1000)
 
@@ -55,7 +57,7 @@ const frame = document.getElementById("view");
 frame.addEventListener("load", () => setTimeout(() => {{
   const w = frame.contentWindow, d = frame.contentDocument, out = {{}};
   out.errors = (w.{ERRORS} || []).slice(0, 50);
-  out.webgl = !(d.body && d.body.innerText.includes({json.dumps(_NO_WEBGL)}));
+  out.webgl = !(d.querySelector({json.dumps(_NO_WEBGL)}) || (d.body && d.body.innerText.includes({json.dumps(_NO_WEBGL_WORDS)})));
   out.text = d.body ? d.body.innerText.trim().length : 0;
   const canvas = d.querySelector("canvas");
   out.canvas = canvas ? [canvas.width, canvas.height] : null;

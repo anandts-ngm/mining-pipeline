@@ -130,7 +130,7 @@ const SceneInspection = (() => {
         return [['path_basis', 'Display trajectory'], ['position_basis', 'Position basis'],
             ['elevation_basis', 'Elevation basis'], ['survey_record', 'Survey / trajectory source'],
             ['azimuth_reference', 'Display north reference']]
-            .filter(([key]) => hole[key] != null && hole[key] !== '').map(([key, label]) => [label, value(hole[key])]);
+            .filter(([key]) => hole[key] != null && hole[key] !== '').map(([key, label]) => [label, say(value(hole[key]))]);
     }
     function evidenceSections(record, attributes = {}) {
         const rows = [];
@@ -141,7 +141,7 @@ const SceneInspection = (() => {
         }
         for (const [key, label] of [['role', 'Evidence role'], ['qualification', 'Qualification'], ['dataset_manifest', 'Canonical scientific contract'], ['scientific_metadata', 'Source and scientific metadata']]) {
             if (record[key] != null)
-                rows.push([label, typeof record[key] === 'object' ? JSON.stringify(record[key], null, 2) : String(record[key])]);
+                rows.push([label, typeof record[key] === 'object' ? JSON.stringify(record[key], null, 2) : say(String(record[key]))]);
         }
         return rows.length ? [{ title: 'Source and qualification', rows }] : [];
     }
@@ -339,7 +339,7 @@ const SceneInspection = (() => {
             rows.push(["Target interval", `${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
         const collar = [["CRS", local ? say('LOCAL metres — CRS unknown') : `EPSG:${epsg}`], [local ? 'Relative Z (not RL)' : 'Elevation', number(hole.z, 2, "m")]];
         if (local)
-            collar.push(['Elevation basis', hole.elevation_basis || say('Relative origin; RL and vertical datum unknown')]);
+            collar.push(['Elevation basis', say(hole.elevation_basis) || say('Relative origin; RL and vertical datum unknown')]);
         if (!proposed)
             collar.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")]);
         if (proposed && finite(hole.z) && finite(hole.z1))
@@ -407,7 +407,7 @@ const SceneInspection = (() => {
     function heading(item) { return [item.heading.scope_area && say(item.heading.scope_area), item.heading.scope_method && say(item.heading.scope_method)].filter(Boolean).join(" — "); }
     // What a decision may take from a shell's model, as its run records it.
     function decisionRows(body) {
-        return [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]].filter(([key]) => body[key]).map(([key, label]) => [label, body[key]]);
+        return [["decision_use", "Decision use"], ["decision_basis", "Decision basis"]].filter(([key]) => body[key]).map(([key, label]) => [label, say(String(body[key]))]);
     }
     function locationRows(epsg, bounds) {
         const location = [["CRS", `EPSG:${epsg}`]];
@@ -653,7 +653,7 @@ const SceneInspection = (() => {
         const model = body.scope ? [["Model", body.scope]] : [];
         for (const [key, label] of [["fit_status", "Fit"], ["doi_state", "DOI state"]])
             if (body[key])
-                model.push([label, body[key]]);
+                model.push([label, say(String(body[key]))]);
         model.push(["DOI coverage", finite(body.doi_constrained_fraction) ? number(body.doi_constrained_fraction * 100, 1, "%") : say("Unknown")], ...decisionRows(body));
         if (body.exclusion_reason)
             model.push(["Exclusion reason", body.exclusion_reason]);
@@ -832,7 +832,7 @@ const SceneInspection = (() => {
         const holeShown = (index) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
         holes.forEach((hole, i) => add(`hole:${i}`, () => holeShown(i), () => {
             const details = drillDetails(hole.h, scene.epsg);
-            details.rows.push(['Display trajectory', hole.path_basis || say('Not displayed — collar or trajectory coordinates incomplete')]);
+            details.rows.push(['Display trajectory', say(hole.path_basis) || say('Not displayed — collar or trajectory coordinates incomplete')]);
             if (!hole.path)
                 for (const channel of hole.h.logs || [])
                     details.sections.push({ title: `${channel.label} · source intervals, spatial position unavailable`, table: {

@@ -321,6 +321,28 @@ const SceneI18n = (() => {
         'Survey / trajectory source': 'Хэмжилт / замналын эх сурвалж', 'Display north reference': 'Харуулах хойд зүгийн суурь',
         'Evidence role': 'Нотолгооны үүрэг', 'Qualification': 'Үнэлгээ', 'Canonical scientific contract': 'Шинжлэх ухааны үндсэн гэрээ',
         'Source and scientific metadata': 'Эх сурвалж ба шинжлэх ухааны мета өгөгдөл', 'Source and qualification': 'Эх сурвалж ба үнэлгээ',
+        // The words the runs record of a layer, a model or a hole that its details write as they
+        // are: an evidence role, a decision use, a depth-of-investigation state, a north reference,
+        // and the sentences the pipeline writes the same for every hole of a kind.
+        'observation': 'ажиглалт', 'derived': 'тооцоолж гаргасан', 'model_prediction': 'загварын таамаг', 'interpretation': 'тайлал',
+        'design_assumption': 'төслийн таамаглал', 'plan': 'төлөвлөгөө', 'geological_support': 'геологийн дэмжлэг',
+        'optical_context': 'оптик дэвсгэр', 'terrain_context': 'газрын гадаргын дэвсгэр',
+        'eligible': 'шийдвэрт ашиглаж болно', 'diagnostic_only': 'зөвхөн оношилгоонд', 'support_evidence_only': 'зөвхөн дэмжих нотолгоо',
+        'computed': 'тооцоолсон', 'failed': 'амжилтгүй', 'disabled': 'унтраасан', 'grid': 'торын',
+        "planned straight path at the design's grid azimuth and dip; not drilled": 'төслийн торын азимут ба налуугаар төлөвлөсөн шулуун зам; өрөмдөөгүй',
+        'planned design; no survey': 'төлөвлөсөн төсөл; хэмжилтгүй',
+        "the design's collar RL in its run (rl_m)": 'ажиллагаанд бүртгэсэн төслийн амсрын өндөр (rl_m)',
+        "the view's terrain (the run records no collar RL)": 'харагдацын газрын гадарга (ажиллагаа амсрын өндөр бүртгээгүй)',
+        "No downhole survey: the nominal straight path the drilling specification's calculation spreads its plausible positions around.": 'Цооногийн доторх хэмжилтгүй: өрөмдлөгийн тодорхойлолтын тооцоо боломжит байрлалуудаа тойруулан тараадаг нэрлэсэн шулуун зам.',
+        "No downhole survey: the collar's azimuth and dip only.": 'Цооногийн доторх хэмжилтгүй: зөвхөн амсрын азимут ба налуу.',
+        'Depth never recorded: no register, map or sample gives how deep the hole went, so it is drawn as its collar only, with nothing below the ground.': 'Гүн хэзээ ч бүртгэгдээгүй: ямар ч бүртгэл, зураг, дээж цооног хэр гүн орсныг заадаггүй тул зөвхөн амсрыг нь зурж, газраас доош юу ч зураагүй.',
+        'DC and IP fits reached their target; IP judged against its reference-model DOI.': 'Тогтмол гүйдэл ба ӨТ-ийн тохирол зорилтдоо хүрсэн; ӨТ-г жишиг загварын судалгааны гүнээр үнэлсэн.',
+        'DC and IP fits reached their target; IP judged against its sensitivity DOI.': 'Тогтмол гүйдэл ба ӨТ-ийн тохирол зорилтдоо хүрсэн; ӨТ-г мэдрэмжийн судалгааны гүнээр үнэлсэн.',
+        'DC and IP fits reached their target; IP DOI computed.': 'Тогтмол гүйдэл ба ӨТ-ийн тохирол зорилтдоо хүрсэн; ӨТ-ийн судалгааны гүнийг тооцоолсон.',
+        'DC fit reached its target; resistivity judged against its reference-model DOI.': 'Тогтмол гүйдлийн тохирол зорилтдоо хүрсэн; хувийн эсэргүүцлийг жишиг загварын судалгааны гүнээр үнэлсэн.',
+        'DC fit reached its target; resistivity judged against its sensitivity DOI.': 'Тогтмол гүйдлийн тохирол зорилтдоо хүрсэн; хувийн эсэргүүцлийг мэдрэмжийн судалгааны гүнээр үнэлсэн.',
+        'Complete model qualification is unrecorded; inspection only.': 'Загварын бүрэн үнэлгээ бүртгэгдээгүй; зөвхөн үзэхэд.',
+        'Recorded decision-use state is unknown; inspection only.': 'Бүртгэсэн шийдвэрт ашиглах төлөв тодорхойгүй; зөвхөн үзэхэд.',
         'Logged display extent': 'Бүртгэлийн харуулах урт', 'Local X': 'Дотоод X', 'Local Y': 'Дотоод Y', 'Spatial basis': 'Орон зайн үндэслэл',
         'Illustrative local metres; no authoritative collar or licence alignment': 'Жишээ дотоод метр; баталгаат амсар эсвэл тусгай зөвшөөрлийн уялдаа алга',
         'Display extent basis': 'Харуулах уртын үндэслэл', 'Recorded log coverage, not an end-of-hole declaration': 'Бүртгэлийн хамрах хүрээ, цооногийн төгсгөлийн мэдэгдэл биш',
@@ -591,6 +613,7 @@ const SceneI18n = (() => {
     // translations name it.
     const PATTERNS = [
         ['{0}: 3-D view', '{0}: 3D харагдац'],
+        ["the design's collar in drill calculation {0}", 'өрөмдлөгийн тооцоо {0}-ийн төслийн амсар'],
         ['Surface samples: {0}', 'Гадаргын дээж: {0}'],
         ['Satellite ({0})', 'Хиймэл дагуул ({0})'],
         ['Mineral systems ({0})', 'Ашигт малтмалын систем ({0})'],
@@ -727,8 +750,9 @@ const SceneI18n = (() => {
         }
     }
     // The page's load bar speaks before the scene, and with it the project's translations, has
-    // been read, so the language is the reader's from the start.
-    let language = saved() || 'en', project = {}, listeners = [];
+    // been read, so the language is the reader's from the start. A reader who has never chosen
+    // reads Mongolian (the owner's request of 7 December 2026).
+    let language = saved() || 'mn', project = {}, listeners = [];
     function configure(scene) {
         project = (scene && scene.translations) || {};
         language = saved() || language;

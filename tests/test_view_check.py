@@ -13,7 +13,8 @@ DRAWS = """<!doctype html><html><head><title>view</title>
 <button aria-label="Plan view, north up"><svg></svg></button><button>Documents</button><canvas width="320" height="200"></canvas>
 <script>
 const gl = document.querySelector("canvas").getContext("webgl2");
-if (!gl) document.body.append("This view needs WebGL 2, which this browser does not offer.");
+if (!gl) { const notice = document.createElement("div"); notice.dataset.missing = "webgl2";
+  notice.textContent = "Энэ харагдацад WebGL 2 шаардлагатай"; document.body.append(notice); }
 else { gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
 </script></body></html>"""
 
@@ -72,6 +73,19 @@ def test_a_view_without_webgl_or_a_canvas_fails_the_check(tmp_path):
     no_webgl = DRAWS.replace('getContext("webgl2")', "null")
     report = check_view(
         _view(tmp_path / "a", no_webgl), "test-area", browser=browser, budget_ms=5000,
+        settle_ms=500,
+    )  # fmt: skip
+    assert report["ok"] is False and report["webgl"] is False
+
+    # A view sealed before its notice was marked opens in English and is known by its words.
+    sealed_before = DRAWS.replace('getContext("webgl2")', "null").replace(
+        '{ const notice = document.createElement("div"); notice.dataset.missing = "webgl2";\n'
+        '  notice.textContent = "Энэ харагдацад WebGL 2 шаардлагатай"; document.body.append(notice); }',
+        'document.body.append("This view needs WebGL 2, which this browser does not offer.");',
+    )
+    assert "data-missing" not in sealed_before and "dataset.missing" not in sealed_before
+    report = check_view(
+        _view(tmp_path / "c", sealed_before), "test-area", browser=browser, budget_ms=5000,
         settle_ms=500,
     )  # fmt: skip
     assert report["ok"] is False and report["webgl"] is False

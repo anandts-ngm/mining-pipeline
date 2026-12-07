@@ -31,7 +31,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-__all__ = ["PROPOSED_NOTE", "proposed_holes"]
+__all__ = [
+    "ELEVATION_BASIS",
+    "PATH_BASIS",
+    "POSITION_BASIS",
+    "PROPOSED_NOTE",
+    "SURVEY_RECORD",
+    "TERRAIN_ELEVATION_BASIS",
+    "proposed_holes",
+]
 
 #: The note behind About where the view draws proposed holes.
 PROPOSED_NOTE = (
@@ -59,6 +67,13 @@ PROPOSED_NOTE = (
     "say so."
 )
 CLASSES = ("resource", "exploration")
+#: What a proposed hole's details say of where it stands and how it is drawn, the same for every
+#: hole the view draws from a design (``scene_i18n.ts`` holds their Mongolian).
+POSITION_BASIS = "the design's collar in drill calculation {run_id}"
+ELEVATION_BASIS = "the design's collar RL in its run (rl_m)"
+TERRAIN_ELEVATION_BASIS = "the view's terrain (the run records no collar RL)"
+PATH_BASIS = "planned straight path at the design's grid azimuth and dip; not drilled"
+SURVEY_RECORD = "planned design; no survey"
 
 
 def proposed_holes(
@@ -249,7 +264,7 @@ def _hole(
     name = _name(row, programme)
     e, n = float(row["easting"]), float(row["northing"])
     z = _number(row.get("rl_m"))
-    elevation_basis = "the design's collar RL in its run (rl_m)"
+    elevation_basis = ELEVATION_BASIS
     if z is None:
         ground = None if terrain is None else _number(np.atleast_1d(terrain([e], [n]))[0])
         if ground is None:
@@ -257,7 +272,7 @@ def _hole(
                 f"{run_id} records no collar RL for {name}, and the view's terrain "
                 "does not reach it"
             )
-        z, elevation_basis = ground, "the view's terrain (the run records no collar RL)"
+        z, elevation_basis = ground, TERRAIN_ELEVATION_BASIS
     azimuth = float(row["azimuth_deg"]) % 360.0
     dip = -abs(float(row["dip_deg"]))
     length = float(row["planned_depth_m"])
@@ -311,10 +326,10 @@ def _hole(
         "azimuth_deg": azimuth,
         "dip_deg": dip,
         "azimuth_reference": "grid",
-        "position_basis": f"the design's collar in drill calculation {run_id}",
+        "position_basis": POSITION_BASIS.format(run_id=run_id),
         "elevation_basis": elevation_basis,
-        "path_basis": "planned straight path at the design's grid azimuth and dip; not drilled",
-        "survey_record": "planned design; no survey",
+        "path_basis": PATH_BASIS,
+        "survey_record": SURVEY_RECORD,
         "proposal": proposal,
     }
 

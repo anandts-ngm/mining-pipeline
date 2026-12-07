@@ -45,8 +45,9 @@ const canvas=document.getElementById('c') as HTMLCanvasElement;
 const offered=SceneThree.context(canvas);
 let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevision=0;
 // A browser that gives no WebGL 2 (Safari and iOS before 15, or one with WebGL switched off)
-// draws no view: the page says so and stops here, before anything uses the context.
-if(!offered){const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent=say('This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.');return;}
+// draws no view: the page says so and stops here, before anything uses the context. The notice
+// is marked, so the site's check before publishing knows it in either language.
+if(!offered){const warning=document.getElementById('warn')!;warning.hidden=false;warning.dataset.missing='webgl2';warning.textContent=say('This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.');return;}
 const context: WebGL2RenderingContext=offered;
 let contextLost=false,applyingRestoredState=false,switchingArea=false;
 // A page reloaded after a lost graphics context finds its state under its address without the
@@ -855,14 +856,13 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // body its run ranks barren ground first takes its place after the others' (the owner's choice
  // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
  // first keep their places; its full name is the label's hover and heads its details. Every
- // body is named when the page opens, and a name that finds no clear place is written over the
- // labels there, though never under a panel (SceneLabels.place, ``always``), except the name of
- // a body its run ranks barren ground first that does not glow, which there gives way: on the
- // licence's opening view some sixty names otherwise pile up over one another, none readable.
- // Closer in, where there is room, it is written; the pointer resting on the body names it. Its
- // dot is its leading deposit model's colour, whatever the body is filled in.
+ // body is named whenever it is shown (the owner's request of 7 December 2026), each name in
+ // the one style and size: a name whose places beside its body are taken moves to the nearest
+ // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
+ // clear is written over the labels there, though never under a panel (SceneLabels.place,
+ // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
  meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds)return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
-  put('deposit','deposit',SceneInspection.depositLabel(deposit),top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:!(SceneInspection.barrenFirst(deposit)&&!(glowOf(i)>0)),swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
+  put('deposit','deposit',SceneInspection.depositLabel(deposit),top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.
  if(showHoles)holes.forEach((o,i)=>{if(!(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical)))return;const best=!!o.h.proposal?.best,point: [number, number, number]=[o.h.e,o.h.n,o.z+6];
@@ -894,7 +894,12 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  for(const [own,index] of ticks){const step=SceneLabels.thin(own,index);kept.push(...own.filter(tick=>index(tick)%step===0));}
  const placed=SceneLabels.place([...candidates.filter(item=>item.opacity===undefined||item.opacity>0),...kept],viewW,viewH,labelObstacles());
  const safe=(s: unknown)=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
- host.innerHTML=placed.map(item=>{const [x,y]=SceneLabels.at(item),style=[`left:${x.toFixed(1)}px`,`top:${y.toFixed(1)}px`];if(item.opacity!==undefined&&item.opacity<1)style.push(`opacity:${item.opacity.toFixed(2)}`);if(item.swatch)style.push(`--swatch:${item.swatch}`);
+ // A body's name moved away from its body to find a clear place is led back to it by a line
+ // ending in a dot at the body, under every label (SceneLabels.leader).
+ const leaders=placed.map(item=>SceneLabels.leader(item)).filter((line): line is [number, number, number, number]=>!!line);
+ const leaderSvg=leaders.length?`<svg class="leaders" width="${viewW}" height="${viewH}">${leaders.map(([x0,y0,x1,y1])=>{const d=`M${x0.toFixed(1)} ${y0.toFixed(1)}L${x1.toFixed(1)} ${y1.toFixed(1)}`;
+  return `<path class="under" d="${d}"/><path d="${d}"/><circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2"/>`;}).join('')}</svg>`:'';
+ host.innerHTML=leaderSvg+placed.map(item=>{const [x,y]=SceneLabels.at(item),style=[`left:${x.toFixed(1)}px`,`top:${y.toFixed(1)}px`];if(item.opacity!==undefined&&item.opacity<1)style.push(`opacity:${item.opacity.toFixed(2)}`);if(item.swatch)style.push(`--swatch:${item.swatch}`);
   return `<div class="${item.cls}"${item.key?` data-inspect="${safe(item.key)}"`:''}${item.title?` title="${safe(item.title)}"`:''} style="${style.join(';')}">${safe(item.text)}</div>`;}).join('');}
 // What an outline's label names, which decides its place among the labels: an area of the view,
 // an observed line, a trench, or any other feature. The view records it on the layer
@@ -1768,6 +1773,14 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
   ctx.fillStyle=token('--bp-dark-gray-1','#1c2127');ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(image,0,band);
   ctx.fillStyle=token('--edge','rgba(255,255,255,.2)');ctx.fillRect(0,band-1,W,1);
   const host=canvas.getBoundingClientRect();
+  // The lines leading moved names back to their bodies, under the labels, each stroke as the
+  // page draws it.
+  const layer=document.getElementById('labels')!.getBoundingClientRect(),lx=(v: number)=>(layer.left+v-host.left)*W/host.width,ly=(v: number)=>band+(layer.top+v-host.top)*H/host.height;
+  document.querySelectorAll<SVGElement>('#labels svg.leaders path,#labels svg.leaders circle').forEach(el=>{const style=getComputedStyle(el),at=(name: string)=>+(el.getAttribute(name)??0);
+   ctx.save();ctx.strokeStyle=style.stroke;ctx.lineWidth=(parseFloat(style.strokeWidth)||1)*W/host.width;ctx.globalAlpha=parseFloat(style.strokeOpacity)||1;ctx.beginPath();
+   if(el.tagName==='circle'){ctx.arc(lx(at('cx')),ly(at('cy')),at('r')*W/host.width,0,2*Math.PI);ctx.fillStyle=style.fill;ctx.fill();}
+   else{const [x0,y0,x1,y1]=(el.getAttribute('d')!.match(/-?[\d.]+/g)||[]).map(Number);ctx.moveTo(lx(x0),ly(y0));ctx.lineTo(lx(x1),ly(y1));}
+   ctx.stroke();ctx.restore();});
   // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
   // deposit body's swatch before it.
   document.querySelectorAll<HTMLElement>('#labels div').forEach(el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el),sx=W/host.width,sy=H/host.height;

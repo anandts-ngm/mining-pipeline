@@ -382,7 +382,6 @@ def test_a_deposit_body_trench_names_its_body_tier_and_class_in_both_languages(t
     from mining_pipeline.products.proposed_trenches import PROPOSED_TRENCH_NOTE
 
     node = require_node("a deposit-body trench names its body, tier and class")
-    viewer = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer"
     checks = r"""
 const assert=require('node:assert/strict');
 const trench={id:'BT1TR-DB03',run:'run',drawn:3,design_id:'DB03-TR01',region_id:'DB03',ground_kind:'deposit body',programme_rank:3,
@@ -433,10 +432,7 @@ assert.notEqual(SceneI18n.t(NOTE),NOTE,'the note on proposed trenches has no Mon
     run_node(
         node,
         tmp_path,
-        (viewer / "scene_i18n.js").read_text(encoding="utf8")
-        + (viewer / "scene_inspection.js").read_text(encoding="utf8")
-        + note
-        + checks,
+        viewer_scripts("scene_inspection.js") + note + checks,
         name="body_trench.cjs",
         timeout=20,
     )

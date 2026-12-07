@@ -14,6 +14,7 @@ from tests.helpers.browser import (
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 
 #: Element symbols, which stay as recorded in every language. The one-letter symbols are left
@@ -498,7 +499,7 @@ if(missing.length){{console.error(JSON.stringify(missing,null,1));process.exit(1
     run_node(
         node,
         tmp_path,
-        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+        viewer_scripts() + checks,
     )
 
 
@@ -550,7 +551,7 @@ assert.equal(format('top {0} m below ground',12),'top 12 m below ground');
     run_node(
         node,
         tmp_path,
-        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+        viewer_scripts() + checks,
     )
 
 
@@ -572,8 +573,57 @@ details=SceneInspection.bodyDetails(body,32649,body.parts[0]);
 assert.equal(details.title,'Цахилгаан дамжуулах чанар ≥ 10.9 mS/m (P90) · Хэсэг 1');
 assert.equal(Object.fromEntries(details.rows).Type,'Цахилгаан дамжуулах чанар');
 """
-    scripts = "".join(
-        (SRC_PRODUCTS / "viewer" / name).read_text(encoding="utf-8")
-        for name in ("scene_i18n.js", "scene_inspection.js")
-    )
+    scripts = viewer_scripts("scene_inspection.js")
     run_node(node, tmp_path, scripts + checks)
+
+
+def test_the_words_a_run_records_of_a_model_or_a_hole_read_in_mongolian(tmp_path):
+    """A shell's details write its model's decision use, fit and depth-of-investigation state as
+    its run records them, and a hole's details its position, elevation, path and survey basis.
+    The words and the sentences the pipeline writes the same for every model or hole of a kind
+    read in Mongolian; a run identifier inside one stays as recorded."""
+
+    from mining_pipeline.core.ip import model_support
+    from mining_pipeline.core.model_support import DECISION_ELIGIBLE, DIAGNOSTIC_ONLY
+    from mining_pipeline.products import drill_database, historical_holes, proposed_holes
+
+    node = require_node("the recorded words in Mongolian")
+    eligible = f"DC and IP fits reached their target; {model_support._DOI_BASIS['computed_reference_pair']}"
+    sentences = [
+        DECISION_ELIGIBLE,
+        DIAGNOSTIC_ONLY,
+        "grid",
+        "interpretation",
+        "model_prediction",
+        "observation",
+        *(
+            f"DC and IP fits reached their target; {model_support._DOI_BASIS[key]}"
+            for key in ("computed", "computed_reference_pair", "computed_sensitivity")
+        ),
+        *(f"DC fit reached its target; {basis}" for basis in model_support._DC_DOI_BASIS.values()),
+        proposed_holes.ELEVATION_BASIS,
+        proposed_holes.TERRAIN_ELEVATION_BASIS,
+        proposed_holes.PATH_BASIS,
+        proposed_holes.SURVEY_RECORD,
+        drill_database.COLLAR_SURVEY_RECORD,
+        historical_holes.HISTORICAL_SURVEY,
+        historical_holes.COLLAR_ONLY_RECORD,
+    ]
+    position = proposed_holes.POSITION_BASIS.format(run_id="nkh-drill-altan-jim-r1")
+    checks = f"""
+const assert=require('node:assert/strict');
+SceneI18n.set('mn');
+for(const sentence of {json.dumps(sentences)}){{const said=SceneI18n.t(sentence);
+ assert.notEqual(said,sentence,sentence);
+ assert.ok(!/[A-Za-z]{{4,}}/.test(said.replace('rl_m','')),said);}}
+const position=SceneI18n.t({json.dumps(position)});
+assert.ok(position.includes('nkh-drill-altan-jim-r1')&&position!=={json.dumps(position)},position);
+const body={{name:'ip-3d: IP_3D chargeability p90',scope:'ip-3d: IP_3D',quantity:'chargeability',level:6.3,unit:'mV/V',
+ percentile:90,parts:[{{part:1}}],decision_use:{json.dumps(DECISION_ELIGIBLE)},decision_basis:{json.dumps(eligible)}}};
+const details=SceneInspection.bodyDetails(body,32649);
+const rows=[...(details.rows||[]),...(details.sections||[]).flatMap(section=>section.rows||[])];
+const row=label=>(rows.find(([key])=>key===label)||[])[1];
+assert.equal(row('Decision use'),SceneI18n.t({json.dumps(DECISION_ELIGIBLE)}));
+assert.equal(row('Decision basis'),SceneI18n.t({json.dumps(eligible)}));
+"""
+    run_node(node, tmp_path, viewer_scripts("scene_inspection.js") + checks)

@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
-    SRC_PRODUCTS,
     before_first_draw,
     browser_result,
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.test_scene_search import _view
 
@@ -110,10 +110,7 @@ for(const title of [shellBody,coincidenceBody].flatMap(body=>SceneInspection.bod
 
 def test_a_deposit_body_s_essentials_come_first_and_the_rest_is_kept_behind_more(tmp_path):
     node = require_node("a deposit body's essentials")
-    scripts = "".join(
-        (SRC_PRODUCTS / "viewer" / name).read_text(encoding="utf-8")
-        for name in ("scene_i18n.js", "scene_inspection.js")
-    )
+    scripts = viewer_scripts("scene_inspection.js")
     run_node(node, tmp_path, scripts + ESSENTIALS, name="essentials.cjs", timeout=20)
 
 

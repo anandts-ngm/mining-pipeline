@@ -27,12 +27,12 @@ from mining_pipeline.products import scene_browser
 from mining_pipeline.products.scene_assets import write_scene_document
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
-    SRC_PRODUCTS,
     before_first_draw,
     browser_result,
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 from tests.helpers.scenes import _scene
 
@@ -173,8 +173,9 @@ def _bar(tmp_path: Path, page: str, *, flags: tuple[str, ...] = ()) -> dict:
     browser = require_browser("the 3-D view's load bar")
     tmp_path.mkdir(parents=True, exist_ok=True)
     return browser_result(
-        browser, tmp_path, page, "bar-result", budget_ms=5000, timeout=90, flags=flags
-    )
+        browser, tmp_path, page, "bar-result", budget_ms=5000, timeout=90, flags=flags,
+        language=None,
+    )  # fmt: skip
 
 
 def test_the_load_bar_counts_the_page_as_it_is_read_and_goes_once_the_view_is_drawn(
@@ -296,12 +297,10 @@ def test_the_switcher_measures_the_next_page_by_the_size_its_head_gives(tmp_path
     plain.write_bytes(
         re.sub(r'<meta name="mining-pipeline:page-bytes"[^>]*>', "", text).encode("utf8")
     )
-    viewer = SRC_PRODUCTS / "viewer"
     run_node(
         node,
         tmp_path,
-        (viewer / "scene_i18n.js").read_text(encoding="utf-8")
-        + (viewer / "scene_site.js").read_text(encoding="utf-8")
+        viewer_scripts("scene_site.js")
         + DOWNLOAD_CHECKS.replace("__PAGE__", json.dumps(str(page))).replace(
             "__PLAIN__", json.dumps(str(plain))
         ),
@@ -557,9 +556,10 @@ def test_the_next_licence_is_measured_as_it_arrives_and_then_opened_from_the_bro
     log, posted = tmp_path / "requests.log", tmp_path / "result.json"
     with _served(site, log, posted) as address:
         # Without --dump-dom the browser stays open until it is stopped, once the page opened
-        # has posted what it found.
+        # has posted what it found. The view is asked for English by its link, and the next
+        # licence's page opens in the language the reader then has.
         chrome = subprocess.Popen(
-            command(browser, f"{address}/nudengiin-khar/", profile=tmp_path / "browser"),
+            command(browser, f"{address}/nudengiin-khar/#v=1&l=en", profile=tmp_path / "browser"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
