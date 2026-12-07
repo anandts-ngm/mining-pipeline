@@ -51,8 +51,10 @@ __all__ = [
     "block_models",
     "discover_blocks",
     "interpret_campaign",
+    "magnetic_body_words",
     "magnetic_level_floor",
     "mesh_cells",
+    "scope_words",
     "target_row",
 ]
 
@@ -206,6 +208,28 @@ def block_prefix(block: str) -> str:
     if stem.startswith("GROUND_"):
         return "G" + stem.removeprefix("GROUND_").removeprefix("B")
     return stem.replace("MAG_", "")
+
+
+def scope_words(scope: str) -> str:
+    """An inverted magnetic scope in words: a walked scope (``GROUND_Tsagaan_Del``) is "Tsagaan
+    Del ground survey", a flown one (``MAG_B02``) "flown block B02"."""
+
+    stem = scope.removeprefix("block_")
+    if stem.startswith("GROUND_"):
+        return f"{stem.removeprefix('GROUND_').replace('_', ' ')} ground survey"
+    return f"flown block {stem.removeprefix('MAG_').replace('_', ' ')}"
+
+
+def magnetic_body_words(body_id: str, scope: str, tag: str) -> str | None:
+    """A magnetic body as a reader is told it: by its number in its model and the model's scope
+    in words ("magnetic body 09 of the Altan Jim ground survey"), not by the id its inventory
+    gives it (``GAltan_Jim-SCALAR-09``), which joins the two in one code (:func:`block_prefix`).
+    None where ``body_id`` is no body of the model ``tag`` of ``scope``."""
+
+    prefix = f"{block_prefix(scope)}-{tag}-"
+    if not body_id.startswith(prefix):
+        return None
+    return f"magnetic body {body_id.removeprefix(prefix)} of the {scope_words(scope)}"
 
 
 def discover_blocks(deliverables: Path) -> tuple[str, ...]:

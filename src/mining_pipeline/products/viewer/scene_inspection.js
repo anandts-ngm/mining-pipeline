@@ -19,16 +19,18 @@ const SceneInspection = (() => {
     // Whether a body's run ranks barren ground above every deposit model (a page written before
     // 30 November 2026 says so by its evidence alone).
     function barrenFirst(deposit) { return deposit.barren_first ?? deposit.evidence === "barren"; }
-    const weightPercent = (weight) => finite(weight) ? `${Math.round(100 * weight)}%` : "?";
-    // A body a deposit-hypotheses run ranked: its rank in its area, its id, its leading deposit
+    // A body a deposit-hypotheses run ranked: its rank in its area, its name, its leading deposit
     // model and that model's relative weight; barren ground's weight after it where the run ranks
     // barren ground first (the owner's decision of 3 December 2026: the candidate first).
     function depositName(deposit) {
         const lead = deposit.leading, model = lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked");
         if (barrenFirst(deposit) && finite(deposit.barren_weight))
-            return `#${deposit.rank} ${deposit.body} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
-        return `#${deposit.rank} ${deposit.body} · ${model}`;
+            return `#${deposit.rank} ${bodyName(deposit)} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
+        return `#${deposit.rank} ${bodyName(deposit)} · ${model}`;
     }
+    // What the view calls a deposit body: a magnetic body in words, as the line sheets name it,
+    // in the reader's language; any other by its id.
+    function bodyName(deposit) { return deposit.name ? say(deposit.name) : deposit.body; }
     // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
     // by its key), which a body's label in the scene carries: the catalogue's full name is a
     // sentence that no label at licence scale has room for, and stays on the label's hover and
@@ -39,25 +41,25 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
-    // A body's band of evidence as its label words it. A page written before 30 November 2026
-    // records barren ground ranked first as a band of its own, which its label says in its last
-    // words instead.
-    const EVIDENCE_LABELS = {
-        weak: "weak evidence", positive: "positive evidence", strong: "strong evidence", "very strong": "very strong evidence",
-    };
-    /** A body's label in the scene: its rank in its area, its leading deposit model's short name,
-        that model's weight as a percentage and the band of its evidence, and "barren ground
-        first" with barren ground's weight after them where its run ranks barren ground first. The candidate is
-        named first on every body, so a body reads by what it may hold (the owner's decisions of 3
-        December 2026), and every body says how strong its evidence is, so a label never reads as
-        a target's on evidence too weak to glow (the owner's decisions of 4 December 2026). */
+    // The bands of evidence a body's label names (Kass and Raftery, 1995). A page written before
+    // 30 November 2026 records barren ground ranked first as a band of its own, which no label
+    // names: its details say it.
+    const LABEL_BANDS = new Set(["weak", "positive", "strong", "very strong"]);
+    /** A body's label in the scene, the one place its form is made: its rank in its area, its
+        leading deposit model's short name, then that model's Bayes factor against barren ground
+        as the packages print it and its band of evidence, "#1 Polymetallic vein · BF 47
+        (strong)". The candidate is named first on every body, so a body reads by what it may
+        hold (the owner's decisions of 3 December 2026), and every body says how strong its
+        evidence is in the number the drill, trench and line packages give, so a label never
+        reads as a target's on evidence too weak to glow (the owner's decisions of 4 December
+        2026; the consistency audit of 7 December 2026, F02). The models' weights and whether its
+        run ranks barren ground first are in its details and on its hover. */
     function depositLabel(deposit) {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
-        const band = EVIDENCE_LABELS[deposit.glow ?? deposit.evidence ?? ""];
-        const words = [`#${deposit.rank} ${short}`, ...(lead ? [weightPercent(lead.relative_weight)] : []), ...(band ? [say(band)] : [])];
-        if (barrenFirst(deposit))
-            words.push(format("barren ground first ({0})", weightPercent(deposit.barren_weight)));
-        return words.join(" · ");
+        if (!lead)
+            return `#${deposit.rank} ${short}`;
+        const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
+        return `#${deposit.rank} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
     }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
@@ -537,7 +539,7 @@ const SceneInspection = (() => {
         const source = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
-        return { title: `${d.body} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
+        return { title: `${bodyName(d)} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
             sections: [{ title: "How it is drawn", open: true, rows: drawn }, ranking, { title: "Size and depth", open: true, rows: depositSize(d) }, { title: "Drawn from", open: true, rows: source },
                 { title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]] }, { title: "Location", rows: locationRows(epsg, bounds) }] };
     }
@@ -1151,5 +1153,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
+    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
 })();

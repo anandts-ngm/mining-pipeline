@@ -1300,9 +1300,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 put('part', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i });
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
-        // leading deposit model's short name and weight and its band of evidence (barren ground's
-        // weight and "first" after them where the run ranks barren ground first), in one style
-        // whatever its run ranks first (the owner's decisions of 3 and 4 December 2026). The name of a
+        // leading deposit model's short name and that model's Bayes factor and band of evidence
+        // (SceneInspection.depositLabel), in one style whatever its run ranks first (the owner's
+        // decisions of 3 and 4 December 2026). The name of a
         // body its run ranks barren ground first takes its place after the others' (the owner's choice
         // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
         // first keep their places; its full name is the label's hover and heads its details. Every
@@ -2536,7 +2536,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
         }
         else if (hidden.has('deposits'))
@@ -3359,7 +3359,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             // A deposit body's card holds the first two of its details' essentials: its leading deposit
             // model and barren ground, each with its relative weight.
             if (d)
-                return { title: `#${d.rank} ${d.body}`, kind: say('Deposit-hypothesis body'),
+                return { title: `#${d.rank} ${SceneInspection.bodyName(d)}`, kind: say('Deposit-hypothesis body'),
                     rows: SceneInspection.depositEssentials(d).slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
             const rows = [];
             if (bd.scope)
@@ -3419,7 +3419,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 items.push({ key: `section:${m.index}`, name: say(record.name), kind: 'Section', also: [record.name], ...within(m.area) });
         });
         S.bodies.forEach((bd, i) => { const d = bd.deposit; if (d)
-            items.push({ key: `body:${i}`, name: d.body, kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d), also: [SceneInspection.depositLabel(d), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
+            items.push({ key: `body:${i}`, name: SceneInspection.bodyName(d), kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d), also: [SceneInspection.depositLabel(d), d.body, ...(d.name ? [d.name] : []), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
         (S.overlays || []).forEach((ov, oi) => {
             const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi];
             (rings || []).forEach((r, ri) => {

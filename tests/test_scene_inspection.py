@@ -380,19 +380,40 @@ assert.equal(cut.Status,'Planned, not dug');
 assert.equal(cut['Trench and stepped trench'],'3 m deep, 1 m wide at the floor and 7 m at the ground');
 assert.equal(cut.Pits,'1 m square, 1.5 m deep');
 assert.equal(cut['Dimensions from'],'the run\'s trench settings');
-// A body's label: its rank, its leading model's short name and weight, its band of evidence
-// (4 December 2026), and barren ground's weight after them where its run ranks barren ground
-// first, saying it is first (the candidate first, in the same letters as every other label, 3
-// December 2026); a page from before 30 November 2026 records barren ground first as a band.
+// A body's label: its rank, its leading model's short name, and that model's Bayes factor against
+// barren ground as the packages print it with its band of evidence, whatever its run ranks first
+// (the consistency audit of 7 December 2026, F02); a page from before 30 November 2026 records
+// barren ground first as a band, which the label does not name. The weights and barren ground
+// first are in its details and on its hover.
 const lead={rank:1,model:'porphyry_mo',label:'Porphyry Mo',barren:false,bayes_factor_vs_barren:1.27,factor_text:'1.3',relative_weight:0.31};
 const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ranked:9,method:'electrical',model:'m',level:1,unit:'mV/V',level_basis:'P90',cells:1,cell_m:25,volume_m3:1,depth_from_m:0,depth_to_m:1,leading:lead,top:lead,barren_weight:0.68,models:[lead]};
-assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · 44% · weak evidence');
-assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · 44% · positive evidence');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · 31% · very strong evidence');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · weak evidence · barren ground first (68%)');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · 31% · strong evidence · barren ground first (68%)');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren ground first (68%)');
+assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:2.04,factor_text:'2'},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · BF 2 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:4.7,factor_text:'4.7'},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · BF 4.7 (positive)');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:1234.5,factor_text:'1,234'},evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · BF 1,234 (very strong)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:47,factor_text:'47'},evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · BF 47 (strong)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · BF 1.3');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,factor_text:''},glow:'weak'}),'#3 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,leading:null,top:null,models:[],glow:'weak'}),'#3 no deposit model ranked');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
+// A magnetic body is called by its number in its model and the model's scope in words, as the
+// line sheets call it, on its hover, its details' title and its search entry; its details keep
+// its id. A page written before its name was recorded calls it by its id.
+const magnetic={...body,body:'GAltan_Jim-SCALAR-09',name:'magnetic body 09 of the Altan Jim ground survey',method:'magnetic'};
+assert.equal(SceneInspection.bodyName(magnetic),'magnetic body 09 of the Altan Jim ground survey');
+assert.equal(SceneInspection.bodyName({...magnetic,name:undefined}),'GAltan_Jim-SCALAR-09');
+assert.equal(SceneInspection.shellName({name:'b',deposit:{...magnetic,barren_first:false}}),'#3 magnetic body 09 of the Altan Jim ground survey · Porphyry Mo · weight 0.31');
+const card=SceneInspection.bodyDetails({name:'b',deposit:magnetic},32647);
+assert.equal(card.title,'magnetic body 09 of the Altan Jim ground survey · Porphyry Mo');
+assert.equal(card.id,'GAltan_Jim-SCALAR-09');
+assert.equal(Object.fromEntries(card.sections.find(s=>s.title==='Drawn from').rows).Body,'GAltan_Jim-SCALAR-09');
+SceneI18n.set('mn');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,model:'polymetallic_vein',bayes_factor_vs_barren:2.04,factor_text:'2'},rank:20,glow:'weak'}),'#20 Олон металлын судал · BF 2 (сул)');
+SceneI18n.configure({translations:{mn:{'Altan Jim':'Алтан Жим'}}});
+assert.equal(SceneInspection.bodyName(magnetic),'Алтан Жим явган зураглалын соронзон биет 09');
+SceneI18n.configure({});
+assert.equal(SceneInspection.bodyName({...magnetic,name:'magnetic body 02 of the flown block B02'}),'агаарын зураглалын B02 блокийн соронзон биет 02');
+SceneI18n.set('en');
 """
     run_node(
         node, tmp_path, viewer_scripts("scene_inspection.js") + checks, name="tiers.cjs", timeout=20

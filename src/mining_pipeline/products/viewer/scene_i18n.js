@@ -394,7 +394,6 @@ const SceneI18n = (() => {
         "barren ground ranked first": "хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй",
         "barren ground first, weight {0}": "хүдэржилтгүй чулуулаг нэгдүгээрт, жин {0}",
         "next {0}": "дараа нь {0}",
-        "barren ground first ({0})": "хүдэржилтгүй чулуулаг нэгдүгээрт ({0})",
         "barren ({0} next)": "хүдэржилтгүй (дараа нь {0})",
         "Deposit type (colour)": "Ордын төрөл (өнгө)",
         "Evidence (white glow)": "Нотолгоо (цагаан гэрэлтэлт)",
@@ -409,7 +408,7 @@ const SceneI18n = (() => {
         "Filled in the colour of what was measured, {0}; the dot on its label is its leading deposit model's colour, which Colour bodies by deposit model, under Display, fills it in instead.": "Юу хэмжсэний өнгөөр ({0}) будсан; шошгон дээрх цэг нь тэргүүлэх ордын загварынх нь өнгө бөгөөд Харагдац хэсгийн «Биетүүдийг ордын загвараар будах» нь биетийг оронд нь тэр өнгөөр будна.",
         "Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.": "Ажиллагаа нь хүдэржилтгүй чулуулгийг ордын бүх загвараас дээгүүр эрэмбэлсэн тул хүдэржилтгүй чулуулаг нь илүү магадлалтай бөгөөд үүнийг шошго нь заана; гэсэн ч Байесийн фактороороо гэрэлтэнэ.",
         "Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing": "Хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй, бусдын адил зурсан: {0}, үүнээс {1} нь гэрэлтэнэ",
-        "Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away.": "Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын харьцангуй жин, нотолгооны зэрэглэлээр нь нэрлэсэн; ажиллагаа хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн бол «хүдэржилтгүй чулуулаг нэгдүгээрт» гэдгийг хүдэржилтгүй чулуулгийн жингийн хамт ард нь бичнэ. Гэрэлтдэг нь цул, гэрэлтдэггүй нь хагас тунгалаг; тэдгээрийн урвуу бодлогын бүрхүүлүүд нуугдсан байдлаар нээгдэх бөгөөд нэг товшилтоор харагдана.",
+        "Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away.": "Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор (BF), нотолгооны зэрэглэлээр нь нэрлэсэн; загваруудын жин, ажиллагаа хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн эсэхийг биет бүрийн дэлгэрэнгүй өгнө. Гэрэлтдэг нь цул, гэрэлтдэггүй нь хагас тунгалаг; тэдгээрийн урвуу бодлогын бүрхүүлүүд нуугдсан байдлаар нээгдэх бөгөөд нэг товшилтоор харагдана.",
         // A deposit body filled in its measured quantity's colour, its deposit model on its label's
         // dot (the owner's choice of 7 December 2026); drafts.
         'Colour bodies by deposit model': 'Биетүүдийг ордын загвараар будах',
@@ -447,8 +446,7 @@ const SceneI18n = (() => {
         'More': 'Бусад мэдээлэл', 'How it is drawn': 'Хэрхэн зурсан', 'Model and fit': 'Загвар ба тохирол',
         'Barren ground': 'Хүдэржилтгүй чулуулаг', '{0}, ranked first': '{0}, нэгдүгээр эрэмбэтэй', 'Evidence': 'Нотолгоо',
         'Bayes factor {0} ({1})': 'Байесийн фактор {0} ({1})',
-        'weak': 'сул', 'positive': 'эерэг', 'strong': 'хүчтэй', 'very strong': 'маш хүчтэй', 'weak evidence': 'нотолгоо сул',
-        'positive evidence': 'нотолгоо эерэг', 'strong evidence': 'нотолгоо хүчтэй', 'very strong evidence': 'нотолгоо маш хүчтэй',
+        'weak': 'сул', 'positive': 'эерэг', 'strong': 'хүчтэй', 'very strong': 'маш хүчтэй',
         'no glow': 'гэрэлтэхгүй', 'faint glow': 'бүдэг гэрэлтэлт', 'bright glow': 'тод гэрэлтэлт', 'brightest glow': 'хамгийн тод гэрэлтэлт',
         '{0} of {1} in {2}': '{2} талбайд {1}-ээс {0}-р', '{0} of {1} outside the detail areas': 'Нарийвчилсан талбайнуудаас гадна {1}-ээс {0}-р',
         'Depth below ground': 'Газраас доошх гүн', 'Size': 'Хэмжээ', '{0}–{1} m, top to base': '{0}–{1} m, оройгоос ёроол хүртэл',
@@ -616,6 +614,8 @@ const SceneI18n = (() => {
     // translations name it.
     const PATTERNS = [
         ['{0}: 3-D view', '{0}: 3D харагдац'],
+        ['magnetic body {0} of the {1} ground survey', '{1} явган зураглалын соронзон биет {0}'],
+        ['magnetic body {0} of the flown block {1}', 'агаарын зураглалын {1} блокийн соронзон биет {0}'],
         ["the design's collar in drill calculation {0}", 'өрөмдлөгийн тооцоо {0}-ийн төслийн амсар'],
         ['Surface samples: {0}', 'Гадаргын дээж: {0}'],
         ['Satellite ({0})', 'Хиймэл дагуул ({0})'],

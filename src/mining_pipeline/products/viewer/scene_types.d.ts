@@ -218,7 +218,12 @@ type SceneDepositModel = {
 type SceneDeposit = {
     run: string;
     target: string;
+    /** The id its body inventory gives it. */
     body: string;
+    /** What the view calls it (SceneInspection.bodyName): a magnetic body in words, "magnetic
+        body 09 of the Altan Jim ground survey" (target_table.magnetic_body_words), any other
+        body its id. A page written before 8 December 2026 has none, and names it by its id. */
+    name?: string;
     /** The area the run assigned the body to, none outside every area. */
     area: string | null;
     /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */

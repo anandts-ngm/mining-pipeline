@@ -333,6 +333,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
+    from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
     from mining_pipeline.products.sheet_package import safe_name
@@ -349,6 +350,14 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "run": hypotheses.run_id,
         "target": target,
         "body": lattice.body_id,
+        # What the view calls it: a magnetic body in words, as the line sheets name it; any other
+        # by its id.
+        "name": (
+            magnetic_body_words(lattice.body_id, model.model.scope, model.model.tag)
+            if body.method == "magnetic"
+            else None
+        )
+        or lattice.body_id,
         **rank,
         "method": body.method,
         "model": model.label,
