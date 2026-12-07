@@ -4,19 +4,20 @@ in place of its target holes (``core.drilling.hole_tiers``).
 After the designs stage has searched the target volumes, the run designs, by the same search, a
 hole into each ground it calls a near miss (and each undecided volume), keeping clear of the
 target holes, and proposes them as near-miss holes: beside the target holes where there are
-any, in their place where there are none (the owner's decisions of 24 November 2026). Where its
-specification links the realisations to the deposit models, it then designs a hole through each
-deposit-hypothesis body that glows in the 3-D view and that no hole proposed before it tests
-(``drill_body_holes``; the owner's request of 30 November 2026). Where neither the target
-volumes nor the near misses give a hole, it designs holes aimed at the ground closest to being a
-target, keeping clear of the deposit-body holes, and proposes the best of them with the next
-options behind it as best exploration holes. The programme ranks them in that order: target,
-near-miss, deposit-body and best exploration holes. Their forecasts are made and written as the
+any, in their place where there are none (the owner's decisions of 24 November 2026), each near
+miss searched at every one of its cells however shallow (the owner's decision of 7 December
+2026). Where its specification links the realisations to the deposit models, it then designs a
+hole through each deposit-hypothesis body that glows in the 3-D view and that no hole proposed
+before it tests (``drill_body_holes``; the owner's request of 30 November 2026). Only where no
+target, near-miss or deposit-body hole is proposed (the owner's decision of 7 December 2026)
+does it design holes aimed at the ground closest to being a target and propose the best of them
+with the next two options behind it as best exploration holes. The programme ranks them in that
+order: target, near-miss and deposit-body holes, or best exploration holes alone. Their forecasts are made and written as the
 target programme's are (``drill_records``), into the same tables after the target holes, each
 row carrying its ``tier``; ``Hole_Tier_Grounds.csv`` lists every ground considered with what
-became of it, and ``Deposit_Body_Holes.csv`` every body of the linked area. A near miss too
-shallow for a hole is handed to the trench design, as is every body the deposit-body holes aim
-at, which it trenches where it comes within reach. The base run alone proposes them, as it alone
+became of it, and ``Deposit_Body_Holes.csv`` every body of the linked area. Every near miss is
+handed to the trench design, as is every body the deposit-body holes aim at, which it trenches
+where it comes within reach. The base run alone proposes them, as it alone
 draws the contingent plans: the hold-out, the back-test's plan and the sensitivity variants
 compare target holes. No tier hole enters a contingent plan or the economic layer.
 """
@@ -51,25 +52,27 @@ METHOD = (
     "Beside the target holes, or in their place where the target volumes give none, the run "
     "proposes near-miss holes: each ground the survey design calls a near miss (the connected "
     "cells whose persistence reaches its floor and that hold no cell of a target or undecided "
-    "volume) and each undecided volume is searched for holes at its cells at or below the "
-    "minimum target depth by the hole search the target volumes are searched with, keeping "
-    "clear of the holes proposed before it, ranked by the same utility, and its best hole "
-    "proposed; a near miss too shallow for a hole is trenched instead. Best exploration holes, "
-    "where neither target volumes nor near misses give a hole: the ground closest to being a "
+    "volume) and each undecided volume is searched for holes at every one of its cells, however "
+    "shallow, by the hole search the target volumes are searched with (a target volume is "
+    "searched at its cells at or below the minimum target depth), keeping clear of the holes "
+    "proposed before it, ranked by the same utility, and its best hole proposed; a near miss "
+    "that reaches the ground is trenched too. Best exploration holes, only where no target, "
+    "near-miss or deposit-body hole is proposed: the ground closest to being a "
     "target is the connected cells around the highest "
     "persistence a hole can reach, or where no such cell has any the highest mean combined "
     "belief, that stand at least half the peak's height above the background; it is searched "
     "with the paths screened on that aim, its designs ranked by the aim along them, and the best "
     "hole proposed with the next ones, each kept apart from those before it. Every hole's chance "
     "of meeting target, expected target metres and intervals are the plausible realisations' as "
-    "for every design: a near-miss or best exploration hole is not a target hole, and its chance "
-    "may be small or nothing."
+    "for every design: a near-miss, deposit-body or best exploration hole is not a target hole, "
+    "and its chance may be small or nothing."
 )
 
 
 def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -> dict[str, Any]:
-    """The near-miss holes the run proposes beside its target holes, or in their place, and
-    where neither gives one its best exploration holes, written into ``06_designs`` after the
+    """The near-miss and deposit-body holes the run proposes beside its target holes, or in
+    their place, and where none of them gives one its best exploration holes, written into
+    ``06_designs`` after the
     target programme; returns the run's record of every proposed hole's tier (``hole_tiers``,
     which ``Designs_Summary.json`` and ``Targeting_Run.json`` hold) and the near misses with
     their cells (``near_misses``, each with ``region_id``, ``cells``, ``status`` and ``holds``)
@@ -162,9 +165,8 @@ def _tier_holes(ctx: Context, targets, designs, settings):
     """The tier holes in programme order, each tier a block of its proposed holes, options,
     predicted outcomes, grounds and the streams its deviated paths and grades are drawn from:
     the near-miss holes, kept clear of the target programme's; the deposit-body holes
-    (``drill_body_holes``), kept clear of both and of each other; and, where the run has neither
-    a target hole nor a near-miss hole, the best exploration holes, kept clear of the
-    deposit-body holes. Also every ground's row, the exploration aim's record, the near-miss
+    (``drill_body_holes``), kept clear of both and of each other; and, where the run has no
+    target, near-miss or deposit-body hole, the best exploration holes. Also every ground's row, the exploration aim's record, the near-miss
     settings, the named near misses with their cells (``hole_tiers.named_near_misses``) and the
     deposit-body tier's result."""
 
@@ -209,7 +211,6 @@ def _tier_holes(ctx: Context, targets, designs, settings):
         model,
         designs["depth"],
         **common,
-        minimum_depth_m=float(ctx.spec["designs"]["minimum_target_depth_m"]),
         minimum_cells=minimum,
         minimum_kinds=settings.minimum_kinds,
     )
@@ -241,7 +242,7 @@ def _tier_holes(ctx: Context, targets, designs, settings):
          (drill_body_holes.STREAM, drill_body_holes.GRADE_STREAM)),
     ]  # fmt: skip
     aim: dict[str, Any] = {}
-    if proposed.empty and not len(programme):
+    if proposed.empty and not len(programme) and not len(body_holes):
         found, more, aim = exploration_grounds(
             model,
             designs["depth"],
@@ -253,10 +254,8 @@ def _tier_holes(ctx: Context, targets, designs, settings):
         )
         rows += more
         explored, pooled, explored_outcomes = _exploration_holes(
-            ctx, model, found, more, designs, settings,
-            existing=kept_apart(designs["existing"], body_holes, search),
-            first_rank=len(body_holes) + 1,
-        )  # fmt: skip
+            ctx, model, found, more, designs, settings, existing=designs["existing"]
+        )
         blocks.append(
             (EXPLORATION, explored, pooled, explored_outcomes,
              {g["region_id"]: g for g in found}, (STREAM, GRADE_STREAM))
@@ -291,10 +290,11 @@ def _infeasible(row: dict, designs: dict[str, Any]) -> None:
 
 def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, existing,
                      first_rank: int = 1):  # fmt: skip
-    """Each near miss searched in turn, keeping clear of ``existing`` (the target holes and the
-    drilled and context holes) and the holes proposed before it, its designs ranked by the
-    programme's utility and its best ``holes_per_near_miss`` chosen as the programme chooses
-    them; ranked from ``first_rank``, after the target holes."""
+    """Each near miss searched in turn at every one of its cells below the ground, however
+    shallow, keeping clear of ``existing`` (the target holes and the drilled and context holes)
+    and the holes proposed before it, its designs ranked by the programme's utility and its best
+    ``holes_per_near_miss`` chosen as the programme chooses them; ranked from ``first_rank``,
+    after the target holes."""
 
     from mining_pipeline.core.drilling.hole_tiers import NEAR_MISS, TIER_CODES
     from mining_pipeline.core.drilling.planning import rank_designs, select_programme
@@ -307,8 +307,13 @@ def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, e
     by_id = {row["region_id"]: row for row in rows}
     chosen, options, outcomes = [], [], {}
     persistence = np.asarray(model.persistence, float)
+    # A near miss counts target metres in its cells at any depth (the owner's decision of 7
+    # December 2026), where the designs stage's cells stop at the minimum target depth.
+    below = np.asarray(model.below_ground, bool).reshape(-1)
     for ground in grounds:
-        found, scored = search_ground(ctx, model, ground, designs, existing, tier=NEAR_MISS)
+        found, scored = search_ground(
+            ctx, model, ground, designs, existing, tier=NEAR_MISS, eligible=below
+        )
         row = by_id[ground["region_id"]]
         row["feasible_designs"] = int(len(found))
         if found.empty:
@@ -331,7 +336,7 @@ def _near_miss_holes(ctx: Context, model, grounds, rows, designs, settings, *, e
 def _exploration_holes(ctx: Context, model, grounds, rows, designs, settings, *, existing,
                        first_rank: int = 1):  # fmt: skip
     """Every exploration ground searched with its paths screened on its aim, keeping clear of
-    ``existing`` (the drilled and context holes and the deposit-body holes), the designs pooled
+    ``existing`` (the drilled and context holes), the designs pooled
     and ranked by the aim along them, and the best ``exploration_holes`` kept apart, ranked from
     ``first_rank``."""
 
@@ -517,17 +522,23 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
             else f"mean combined belief against the belief cutoff of {cutoff:g} that makes a target"
         )
         return (
-            "NOT TARGET HOLES: no target hole was designed and no near miss gave a hole, so the "
-            f"run proposes the best exploration hole {proposed['drill_hole_id'].iloc[0]} with "
-            f"{len(proposed) - 1} option(s) behind it, aimed at the ground closest to being a "
-            f"target by its {word}. Chance of meeting target (share of plausible models): "
-            f"{chances}.{tail}"
+            "NOT TARGET HOLES: no target hole was designed and no near miss or deposit-hypothesis "
+            f"body gave a hole, so the run proposes the best exploration hole "
+            f"{proposed['drill_hole_id'].iloc[0]} with {len(proposed) - 1} option(s) behind it, "
+            f"aimed at the ground closest to being a target by its {word}. Chance of meeting "
+            f"target (share of plausible models): {chances}.{tail}"
+        )
+    if drilled:
+        return (
+            "DEPOSIT-BODY HOLES: no target hole was designed and no near miss gave a hole, so the "
+            "run proposes the deposit-body holes, each testing a deposit-hypothesis body on that "
+            "body's own evidence, and no best exploration hole beside them (the owner's decision "
+            f"of 7 December 2026).{tail}"
         )
     why = aim.get("why") or "no ground gave a feasible hole"
-    opening = "NOT TARGET HOLES" if drilled else "NO HOLE PROPOSED"
     return (
-        f"{opening}: no target hole was designed, no near miss gave a hole and no best "
-        f"exploration hole could be designed: {why}.{tail}"
+        "NO HOLE PROPOSED: no target hole was designed, no near miss or deposit-hypothesis body "
+        f"gave a hole and no best exploration hole could be designed: {why}.{tail}"
     )
 
 

@@ -95,11 +95,13 @@ def declared_sites(ctx: Context):
 
 
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
-                  screen=None, *, tier: str):  # fmt: skip
+                  screen=None, *, tier: str, eligible=None):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
     (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
     reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
-    paths where persistence cannot. What each collar rule removed is counted under ``tier``."""
+    paths where persistence cannot. ``eligible`` (flat) holds the cells whose target metres a
+    design counts, the designs stage's cells at or below the minimum target depth unless given.
+    What each collar rule removed is counted under ``tier``."""
 
     from mining_pipeline.core.drilling.planning import search_region
 
@@ -107,7 +109,7 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
     found = search_region(
         model,
         ground,
-        eligible=designs["eligible"],
+        eligible=designs["eligible"] if eligible is None else eligible,
         terrain=sites.terrain,
         boundary=designs["boundary"],
         rigs=designs["rigs"],

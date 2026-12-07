@@ -294,7 +294,7 @@ def test_a_3d_slice_stretch_leaves_out_the_cells_held_at_an_inversion_bound(tmp_
     import rasterio
     from rasterio.transform import from_origin
 
-    from mining_pipeline.products.ip_package import _volume_scale
+    from mining_pipeline.products.ip_section_display import volume_scale
 
     profile = {
         "driver": "GTiff", "width": 8, "height": 4, "count": 1, "dtype": "float32",
@@ -317,11 +317,11 @@ def test_a_3d_slice_stretch_leaves_out_the_cells_held_at_an_inversion_bound(tmp_
         slices={25.0: paths},
         doi_threshold=0.4,
     )
-    scale = _volume_scale(volume, "resistivity")
+    scale = volume_scale(volume, "resistivity")
     assert scale.maximum < 2_000.0
     # A run that records no bounds keeps every resolved cell.
     assert (
-        _volume_scale(SimpleNamespace(**{**vars(volume), "metadata": {}}), "resistivity").maximum
+        volume_scale(SimpleNamespace(**{**vars(volume), "metadata": {}}), "resistivity").maximum
         > 10_000.0
     )
 
@@ -788,6 +788,9 @@ def _grid_line():
             "cell_m": 10.0,
             "chargeability_mv_v": along + depth / 2,
             "resistivity_ohm_m": 10.0 ** (1.0 + (along - 5.0) / 10.0),
+            # Every cell inside both depths of investigation.
+            "doi_index": 0.1,
+            "doi_dc_index": 0.1,
         }
     )
     line = SimpleNamespace(
@@ -796,7 +799,7 @@ def _grid_line():
         electrode_to=40.0,
         stations=pd.DataFrame({"station_m": [5.0, 40.0]}),
         bounds=None,
-        admitted=lambda quantity: np.ones(len(cells), bool),
+        doi_threshold=0.4,
     )
     return line, cells
 
@@ -1023,7 +1026,9 @@ def test_the_ip_and_drill_packages_draw_one_section_alike(monkeypatch):
         monkeypatch.setattr(sections, name, lambda *args, none=none, **kwargs: none)
     charge = s.fields["chargeability"]
     source = SimpleNamespace(
-        line_id="L1", chargeable=20.0, display={"charge_scale": s.scales["chargeability"]}
+        line_id="L1",
+        chargeable=20.0,
+        display={"charge_scale": s.scales["chargeability"], "section": s},
     )
     sec = SimpleNamespace(
         fine={"chargeability_mv_v_display": charge, "line:doi_ip_index": s.doi["chargeability"]},

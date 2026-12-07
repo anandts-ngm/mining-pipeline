@@ -544,6 +544,9 @@ class RealisationSet:
     #: realisation's, as an index into them; empty and ``None`` where none were.
     deposit_types: tuple[str, ...] = ()
     deposit_type: np.ndarray | None = None
+    #: (cells,): each cell's largest combined belief over the realisations, nought above the
+    #: ground; ``None`` for a set built before it was kept.
+    largest_belief: np.ndarray | None = None
 
     @property
     def count(self) -> int:
@@ -718,6 +721,8 @@ def build_realisations(
     cell_largest = {name: sums.largest[k] for k, name in enumerate(names)}
     one_cell = attainable_belief(cell_largest, together)
     weights = np.full(count, 1.0 / count)
+    most = np.zeros(cells)
+    most[active.index] = sums.largest_belief
     return RealisationSet(
         grid=grid,
         target=target,
@@ -752,6 +757,7 @@ def build_realisations(
         dependent=together,
         deposit_types=type_names,
         deposit_type=kinds,
+        largest_belief=most,
     )
 
 

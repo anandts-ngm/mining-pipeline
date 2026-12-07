@@ -11,7 +11,6 @@ every package of a drill calculation; the trench package (``drilling.trench-pack
 from __future__ import annotations
 
 import glob
-import json
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -179,6 +178,54 @@ def draw(
         )
 
 
+def _crossings(scene, run) -> dict[str, list[dict[str, Any]]]:
+    """Every body of the deposit-hypotheses run ``run`` that each drawn design's planned path
+    crosses, by design id, in order down the hole: the stretches the drill calculation finds for
+    a deposit-body hole's other bodies and ``drilling.deposit-check`` and the 3-D view find for
+    every hole, by the same samples every ``deposit_check.TRACE_STEP_M`` down the straight
+    planned path from the drawn collar and the same reading of each body's own cells
+    (``body_holes.path_crossings``, ``deposit_check.body_crossings``), so a hole's page names
+    every body the view shows it passing through."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.body_holes import path_crossings
+    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+    from mining_pipeline.engine.workflows.drill_body_holes import every_body
+
+    designs = {str(d["design_id"]): d for d in scene.designs}
+    if not designs:
+        return {}
+    rows = pd.DataFrame(
+        {
+            "design_id": list(designs),
+            "easting": [float(d["collar"][0]) for d in designs.values()],
+            "northing": [float(d["collar"][1]) for d in designs.values()],
+            "rl_m": [float(d["collar"][2]) for d in designs.values()],
+            "azimuth_deg": [float(d["azimuth_grid"]) for d in designs.values()],
+            "dip_deg": [-abs(float(d["dip"])) for d in designs.values()],
+            "planned_depth_m": [float(d["length"]) for d in designs.values()],
+        }
+    )
+    bodies = {body.target: body for body in every_body(run)}
+    found: dict[str, list[dict[str, Any]]] = {name: [] for name in designs}
+    stretches = path_crossings(rows, list(bodies.values()), float(TRACE_STEP_M))
+    for item in stretches.sort_values(["hole_id", "from_m"]).to_dict("records"):
+        body = bodies[str(item["target"])]
+        found[str(item["hole_id"])].append(
+            {
+                "key": body.target,
+                "body": body.body,
+                "model": body.label,
+                "factor": body.factor,
+                "band": body.band,
+                "from_m": round(float(item["from_m"]), 1),
+                "to_m": round(float(item["to_m"]), 1),
+            }
+        )
+    return found
+
+
 def _hypotheses_files(spec: dict[str, Any], resolve) -> tuple[Path | None, list[Path]]:
     """The deposit-hypotheses run the drill calculation's deposit-body tier read
     (``drill_body_holes.body_source``) and the files of its package the bodies' dimensions are
@@ -198,12 +245,13 @@ def _hypotheses_files(spec: dict[str, Any], resolve) -> tuple[Path | None, list[
 
 
 def _deposit_bodies(scene) -> None:
-    """Give the scene the depth below ground and size of the bodies of the deposit-hypotheses
-    run its deposit-body tier read (``PackageScene.deposit_bodies``, by body key), measured as
-    that run's package measures them (``HypothesesRun.dimensions``), and the cells of the bodies
-    its holes and trenches test or its holes cross (``PackageScene.deposit_body_cells``), where
-    it draws a deposit-body hole or trench; a run that is no longer there is noted and given
-    none."""
+    """Give the scene every body of the deposit-hypotheses run its specification links that each
+    drawn hole's planned path crosses (``PackageScene.body_crossings``, :func:`_crossings`); and,
+    where it draws a deposit-body hole or trench or a hole crosses a body, the depth below ground
+    and size of the run's bodies (``PackageScene.deposit_bodies``, by body key), measured as that
+    run's package measures them (``HypothesesRun.dimensions``), and the cells of the bodies its
+    holes and trenches test or its holes cross (``PackageScene.deposit_body_cells``). A run that
+    is no longer there is noted where a hole or trench tests one of its bodies, and given none."""
 
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -211,32 +259,30 @@ def _deposit_bodies(scene) -> None:
     tested = any(d["tier"] == DEPOSIT_BODY for d in scene.designs) or any(
         t["kind"] == DEPOSIT_BODY for t in scene.trench_designs
     )
-    if not tested:
-        return
     folder, files = _hypotheses_files(scene.spec, scene.resolve)
     if folder is None:
         return
     if not (folder / "Operation_Facts.json").is_file():
-        scene.notes.append(
-            f"The deposit-hypotheses run the deposit-body holes and trenches test ({folder}) is "
-            "not there, so the bodies' dimensions are not given."
-        )
+        if tested:
+            scene.notes.append(
+                f"The deposit-hypotheses run the deposit-body holes and trenches test ({folder}) "
+                "is not there, so the bodies' dimensions are not given."
+            )
         return
     run = read_results(folder)
-    scene.deposit_bodies = {str(row["target"]): row for row in run.dimensions().to_dict("records")}
+    scene.inputs += [(f"deposit hypotheses: {path.name}", path, True) for path in files]
     scene.deposit_bodies_run = run.run_id
+    scene.body_crossings = _crossings(scene, run)
+    crossed = {item["key"] for items in scene.body_crossings.values() for item in items}
+    if not tested and not crossed:
+        return
+    scene.deposit_bodies = {str(row["target"]): row for row in run.dimensions().to_dict("records")}
     # The trench package names what a body trench's logging should look for, from the models
     # the body's run ranks, and draws the body's plan footprint.
     barren = str((run.facts.get("licence") or {}).get("barren") or "")
     tested = {str(t["row"].get("body_target")) for t in scene.trench_designs}
     tested |= {str(d["row"].get("body_target")) for d in scene.designs}
     # The sections outline the bodies a hole is aimed at and those its path crosses on the way.
-    crossed = {
-        str(item.get("target"))
-        for d in scene.designs
-        if isinstance(d["row"].get("bodies_crossed"), str)
-        for item in json.loads(d["row"]["bodies_crossed"])
-    }
     cells = run.body_cells
     if cells is not None and len(cells):
         scene.deposit_body_cells = {
@@ -258,7 +304,6 @@ def _deposit_bodies(scene) -> None:
             for row in bodies.itertuples()
             if str(row.target) in tested
         }
-    scene.inputs += [(f"deposit hypotheses: {path.name}", path, True) for path in files]
 
 
 def _hole_values(drill_run: Path, value_run: Path | None):
@@ -306,15 +351,16 @@ def provenance_tables(parameters: dict[str, Any], base: Path) -> list[Path]:
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the package reads beyond the run itself: the terrain, the boundary and area
-    footprints, the IP sections, joint 3-D IP models and magnetic models with their records and
-    their runs' gridded field."""
+    footprints, the IP sections, joint 3-D IP models, and the scalar and MVI magnetic models,
+    each scalar model with the readings it was fitted to and its inversion's record, which the
+    hole data copy."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         volume_model_files,
         volume_model_patterns,
     )
     from mining_pipeline.core.ip.storage import MANIFEST
-    from mining_pipeline.core.magnetics.body_response import fitted_readings
+    from mining_pipeline.core.magnetics.body_response import block_files
 
     def resolve(value) -> Path:
         return beside(value, base)
@@ -340,12 +386,12 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
             path = Path(name)
             found += [path, *volume_model_files(path), path.parent / MANIFEST]
     for model in geophysics.get("magnetics", {}).get("models", []):
-        if model.get("kind", "scalar") != "scalar":
+        kind = model.get("kind", "scalar")
+        if kind not in ("scalar", "mvi"):
             continue
         for name in sorted(glob.glob(str(resolve(model["pattern"])))):
             path = Path(name)
-            fitted = fitted_readings(path, "scalar")
-            found += [path, fitted.readings, fitted.record, *filter(None, [fitted.grid])]
+            found += [path, *(block_files(path, "scalar") if kind == "scalar" else ())]
     # The deposit-hypotheses run the deposit-body holes and trenches test, whose bodies' sizes
     # the packages give.
     found += _hypotheses_files(spec, resolve)[1]

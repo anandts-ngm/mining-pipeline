@@ -29,7 +29,6 @@ from mining_pipeline.products.drill_package_section_marks import place_labels
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     HALO,
-    OPTION_COLOUR,
     REGION_COLOUR,
     TRENCH_COLOUR,
     PackageDrawing,
@@ -336,13 +335,20 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         ax.plot(
             d["e"],
             d["n"],
-            color=OPTION_COLOUR,
+            color=color_ramps.PROPOSED_OPTION_COLOUR,
             lw=0.9 if detail else 0.6,
             zorder=10,
             path_effects=[pe.withStroke(linewidth=1.8 if detail else 1.2, foreground="black")],
         )
         ax.plot(
-            d["e"][0], d["n"][0], "o", ms=3.0, mfc=OPTION_COLOUR, mec="black", mew=0.5, zorder=11
+            d["e"][0],
+            d["n"][0],
+            "o",
+            ms=3.0,
+            mfc=color_ramps.PROPOSED_OPTION_COLOUR,
+            mec="black",
+            mew=0.5,
+            zorder=11,
         )
     # The option numbers are placed once the map's extent is set, as they are kept within it.
     numbered = []
@@ -725,7 +731,7 @@ def plan_figure(D: PackageDrawing):
             plt.Line2D(
                 [],
                 [],
-                color=OPTION_COLOUR,
+                color=color_ramps.PROPOSED_OPTION_COLOUR,
                 lw=0.9,
                 marker="o",
                 ms=3,
@@ -745,8 +751,13 @@ def plan_figure(D: PackageDrawing):
     kind = "compared" if S.settings.declared else "programme"
 
     def keyed(d: dict) -> str:
-        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole.
-        return kind if d["tier"] == "target" else f"{d['tier']}, NOT A TARGET"
+        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole;
+        # a deposit-body hole with the body it tests.
+        if d["tier"] == "target":
+            return kind
+        if d["tier"] == "deposit body":
+            return f"deposit-body hole through {d['row'].get('body_id')}"
+        return f"{d['tier']}, NOT A TARGET"
 
     handles += [
         plt.Line2D(

@@ -175,6 +175,37 @@ TRENCH_COLOUR = "#bf731a"
 #: drill packages' green best hole is not kept here: green lies 12 from viridis; a view draws
 #: the best hole of each drill calculation wider instead.
 PROPOSED_HOLE_COLOUR = "#00ffea"
+#: The proposed holes as the drill packages draw them, each in a colour of its own by its place
+#: in its run's programme (:func:`proposed_hole_colour`): the run's first hole lime, every later
+#: one the next of the rest in turn (orange, gold, dark orchid, chocolate, hot pink, slate blue),
+#: and a design option drawn beside them deep sky blue. The 3-D view draws every proposed hole
+#: in its one aquamarine and records each hole's package colour beside it
+#: (``proposed_holes``), so a hole is found in both. Judgement: the drill packages' colours since
+#: their first pages, kept as drawn; where they lie near a colour the view or a sheet keeps for
+#: another meaning, the drawing standard's tests say so (tests/test_scene_drawing_standard.py).
+PROPOSED_HOLE_COLOURS = (
+    "#00ff00",
+    "#ffa500",
+    "#ffd700",
+    "#9932cc",
+    "#d2691e",
+    "#ff69b4",
+    "#6a5acd",
+)
+PROPOSED_OPTION_COLOUR = "#00bfff"
+
+
+def proposed_hole_colour(rank: int | None) -> str:
+    """A proposed hole's colour in the drill packages (:data:`PROPOSED_HOLE_COLOURS`) by its
+    programme rank in its run (1 the first), whatever a package names it; a design option, of
+    no rank (``None``), takes :data:`PROPOSED_OPTION_COLOUR`."""
+
+    if rank is None:
+        return PROPOSED_OPTION_COLOUR
+    rest = PROPOSED_HOLE_COLOURS[1:]
+    return PROPOSED_HOLE_COLOURS[0] if rank <= 1 else rest[(rank - 2) % len(rest)]
+
+
 #: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its trench
 #: package and every 3-D view, where each is cut into the ground as a channel: every programme
 #: trench one electric blue (the owner's request of 30 November 2026; each trench is labelled

@@ -44,7 +44,6 @@ from mining_pipeline.core.drilling.package_models import (
     Grid3D,
     IPLine,
     IPModel,
-    admitted_cells,
     class_runs,
     ip_columns,
     ip_sample,
@@ -69,7 +68,6 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
-from mining_pipeline.core.magnetics.body_response import MagneticReadings, fitted_readings
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -144,9 +142,12 @@ class PackageSettings(BaseModel):
     section_window_m: float = Field(default=150.0, gt=0)
     long_window_m: float = Field(default=100.0, gt=0)
     log_radius_m: float = Field(default=1500.0, gt=0)
-    doi_surface: Literal["deepest", "top-down"] = "deepest"
-    doi_fade_floor: float = Field(default=1.0, ge=0, le=1)
-    doi_fade_band: float = Field(default=0.2, ge=0)
+    doi_surface: Literal["deepest", "top-down"] = Field(
+        default="deepest",
+        description="how a magnetic model's depth of investigation is read down each section "
+        "column: the deepest depth its index is still at or below the level, or the first depth "
+        "it exceeds it; an IP line's is its IP package's (ip_section_display.line_section)",
+    )
     structure_distance_m: float = Field(
         default=50.0,
         gt=0,
@@ -214,12 +215,14 @@ class PackageScene:
     #: (``package_ip.read_ip_models``).
     ip_left_out: list[dict[str, Any]]
     mag_doi_level: float
+    #: The scalar susceptibility models (``kind`` ``scalar`` in the specification's
+    #: ``geophysics.magnetics.models``), which every magnetic value the package quotes and every
+    #: section's susceptibility panel is read from, and their scopes' names.
     mag_paths: list[Path]
     mag_names: list[str]
-    #: What each magnetic model was fitted to (``body_response.MagneticReadings``), where its
-    #: run wrote it, by the model's name; a long section's susceptibility page draws it as a
-    #: profile.
-    mag_readings: dict[str, MagneticReadings]
+    #: The MVI models the specification reads beside them (``kind`` ``mvi``), whose
+    #: magnetisation amplitude a long section's susceptibility page draws below the scalar model.
+    mvi_paths: list[Path]
     volumes: list[dict[str, Any]]
     volume_by_rank: dict[int, dict[str, Any]]
     volume_by_id: dict[str, dict[str, Any]]
@@ -269,6 +272,11 @@ class PackageScene:
     #: (``deposit_hypotheses.BODY_CELL_COLUMNS``), by its key in that run, which the sections
     #: outline; none for a run that recorded no cells.
     deposit_body_cells: dict[str, pd.DataFrame] | None = None
+    #: Every body of that run each drawn design's planned path crosses, by design id, in order
+    #: down the hole (``key``, ``body``, ``model``, ``factor``, ``band``, ``from_m``, ``to_m``),
+    #: found as the drill calculation, ``drilling.deposit-check`` and the 3-D view find them
+    #: (``body_holes.path_crossings``); none where the run links no deposit-hypotheses run.
+    body_crossings: dict[str, list[dict[str, Any]]] | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
 
@@ -591,26 +599,20 @@ def _read_geology(S: PackageScene) -> None:
 def _read_magnetics(S: PackageScene) -> None:
     mag = S.spec.get("geophysics", {}).get("magnetics", {})
     S.mag_doi_level = float(mag.get("doi_threshold", 0.2))
-    S.mag_paths = []
+    found: dict[str, list[Path]] = {"scalar": [], "mvi": []}
     for m in mag.get("models", []):
-        if m.get("kind", "scalar") != "scalar":
-            continue
-        S.mag_paths += [Path(p) for p in sorted(glob.glob(str(S.resolve(m["pattern"]))))]
+        kind = m.get("kind", "scalar")
+        if kind in found:
+            found[kind] += [Path(p) for p in sorted(glob.glob(str(S.resolve(m["pattern"]))))]
+    S.mag_paths, S.mvi_paths = found["scalar"], found["mvi"]
     S.mag_names = [re.sub(r"^block_", "", p.parent.name) for p in S.mag_paths]
-    S.mag_readings = {}
-    for name, path in zip(S.mag_names, S.mag_paths, strict=True):
-        S.inputs.append((f"magnetic model ({name}, scalar susceptibility)", path, True))
-        fitted = fitted_readings(path, "scalar")
-        if not fitted.readings.is_file():
-            continue
-        S.mag_readings[name] = fitted
-        S.inputs.append(
-            (f"magnetic readings fitted ({name}), observed and predicted", fitted.readings, True)
-        )
-        if fitted.grid is not None:
-            S.inputs.append(
-                (f"magnetic field grid ({name}), residual total field", fitted.grid, True)
-            )
+    for kind, words in (
+        ("scalar", "scalar susceptibility"),
+        ("mvi", "MVI magnetisation amplitude"),
+    ):
+        for path in found[kind]:
+            name = re.sub(r"^block_", "", path.parent.name)
+            S.inputs.append((f"magnetic model ({name}, {words})", path, True))
 
 
 def _read_extent_layers(S: PackageScene) -> None:
@@ -880,10 +882,6 @@ def trace_values(S: PackageScene, e, n, z) -> dict[str, np.ndarray]:
     for name, key in (("chargeability_mv_v", "charge_q"), ("resistivity_ohm_m", "rho_q")):
         values[key] = np.where(values["ip_unknown"], np.nan, values[name])
     return values
-
-
-def ip_admitted(S: PackageScene, cells: pd.DataFrame, level: float) -> np.ndarray:
-    return admitted_cells(S.ip_member_doi, cells, level)
 
 
 # ---- volumes, holes, designs -------------------------------------------------------------------

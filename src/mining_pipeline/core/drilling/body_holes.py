@@ -27,9 +27,11 @@ barren ground first is listed and not drilled:
 
 A body a hole aims at and that gets no hole is recorded with why: tested by another hole, outside the
 calculation's ground, too shallow for a hole, no feasible collar, or no design running through it.
-A deposit-body hole is not a target hole: it is aimed at a deposit model's evidence, not at the
-calculation's target, whose chance of being met it states as every hole does. Nothing here is
-drawn at random but the deviated paths, whose generator the caller gives.
+A deposit-body hole is not a target hole: it tests a deposit-hypothesis body on that body's own
+evidence, not the calculation's target, so it is named by the body's evidence
+(:func:`body_evidence`); its chance of meeting the target is recorded as every hole's is, in the
+columns that state it. Nothing here is drawn at random but the deviated paths, whose generator
+the caller gives.
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ __all__ = [
     "TOO_SHALLOW",
     "DeclaredBodies",
     "DepositBody",
+    "body_evidence",
     "body_metres",
     "brightest_first",
     "crossing_frames",
@@ -170,10 +173,11 @@ BODY_BASES = {
     ),
     "programme": (
         "Judgement: deposit-body holes follow the target and near-miss holes, whose ground the "
-        "calculation's own evidence makes or nearly makes a target, and come before the best "
-        "exploration holes, whose ground no plausible model makes a target and no deposit "
-        "model's evidence singles out; their programme ranks continue in that order, and each "
-        "keeps the programme's separation from the holes proposed before it."
+        "calculation's own evidence makes or nearly makes a target; their programme ranks "
+        "continue in that order, and each keeps the programme's separation from the holes "
+        "proposed before it. Where any is proposed no best exploration hole is, whose ground no "
+        "plausible model makes a target and no deposit model's evidence singles out (the "
+        "owner's decision of 7 December 2026)."
     ),
     "chance": (
         "Each states its chance of meeting the calculation's target as every hole does, in the "
@@ -269,6 +273,24 @@ class DepositBody:
             "depth_from_m": self.depth_from_m,
             "depth_to_m": self.depth_to_m,
         }
+
+
+def body_evidence(row: dict[str, Any]) -> str:
+    """The body a deposit-body hole runs through with its own evidence, as every page and note
+    names the hole by it (the owner's decision of 7 December 2026): its id, its leading deposit
+    model, that model's Bayes factor against barren ground and the band of evidence the 3-D view
+    glows it in, ``IP3D-01 (Polymetallic vein, Bayes factor 47, strong)``. ``row`` is a hole's
+    row of the programme (``body_id``, ``body_model_label``, ``body_bayes_factor``,
+    ``body_band``)."""
+
+    from mining_pipeline.core.datasets.values import as_float
+    from mining_pipeline.core.interpretation.deposit_bands import factor_text
+
+    factor = factor_text(as_float(row.get("body_bayes_factor")))
+    return (
+        f"{row.get('body_id')} ({row.get('body_model_label')}, Bayes factor {factor}, "
+        f"{row.get('body_band')})"
+    )
 
 
 def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:

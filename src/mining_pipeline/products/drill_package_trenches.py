@@ -481,12 +481,12 @@ def evidence_lines(S: PackageScene, wrap) -> list[str]:
     summary's own line wrapping."""
 
     out = ["", "IP LINES"]
-    verb = "are" if "indices" in S.ip_doi_label else "is"
     for L in S.ip_lines:
         out += wrap(
             f"{L.line_id}: 2.5-D model {L.path.name}; electrodes from station {L.electrode_from:.0f} to "
             f"{L.electrode_to:.0f} m; weakly chargeable at {L.weak:.1f} mV/V, chargeable at {L.chargeable:.1f} mV/V; depth "
-            f"of investigation where {S.ip_doi_label} {verb} at or below {S.ip_doi_level:g}."
+            "of investigation where the IP index (chargeability) and the DC index (resistivity) "
+            f"are at or below its run's level, {L.doi_threshold:g}."
         )
     out += ["", "MAGNETICS"]
     out += wrap(

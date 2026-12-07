@@ -3,8 +3,9 @@
 A package turns its own section into a :class:`SectionPanel` (its display grid, the field as
 drawn, the colour scale, the ground, the depth of investigation, the model's base, the ground no
 model reaches, the chargeable thresholds and the electrodes) and draws it with :func:`draw`, then
-its colour bar with :func:`bar`; over it each package draws only its own marks (holes, bodies,
-labels). The IP packages (``ip_package``), the line sheets (``line_sheet_panels``) and the drill
+its colour bar with :func:`bar`; over it each package draws only its own marks (holes, labels),
+and the deposit-hypothesis bodies in the one outline every section draws them in
+(:func:`draw_outline`, keyed by :func:`outline_key`). The IP packages (``ip_package``), the line sheets (``line_sheet_panels``) and the drill
 design package's long and hole sections (``drill_package_sections``) draw every model section
 here, so a model drawn along the same line looks the same in each of them: the same colours, the
 same lines and the same hatch. Nothing here reads a model or changes a value.
@@ -35,6 +36,9 @@ from mining_pipeline.products.ip_section_display import (
 __all__ = [
     "BAR_GAP_IN",
     "BAR_WIDTH_IN",
+    "BODY_CASING_WIDTH",
+    "BODY_DOTS",
+    "BODY_LINE_WIDTH",
     "GROUND_LINE",
     "Contour",
     "Drawn",
@@ -43,9 +47,13 @@ __all__ = [
     "bar_rect",
     "contour_values",
     "draw",
+    "draw_outline",
     "marks",
     "of_section",
+    "outline_key",
+    "pixel_outline",
     "scale_between",
+    "threshold_key",
 ]
 
 #: The ground line every section panel draws.
@@ -87,8 +95,7 @@ class SectionPanel:
     the depth of investigation's elevation at each column (NaN breaks the line, as at a seam
     between two models); ``base`` the model's base, drawn dashed where it lies above the panel's
     foot; ``unmodelled`` the pixels under the ground no model reaches, hatched; ``contours`` the
-    chargeable thresholds; ``stations`` the electrodes' positions along the section; and
-    ``opacity`` each pixel's opacity, where the drawing fades below the depth of investigation.
+    chargeable thresholds; and ``stations`` the electrodes' positions along the section.
     """
 
     x: np.ndarray
@@ -101,7 +108,6 @@ class SectionPanel:
     unmodelled: np.ndarray | None = None
     contours: tuple[Contour, ...] = ()
     stations: np.ndarray | None = None
-    opacity: np.ndarray | None = None
 
     @property
     def extent(self) -> tuple[float, float, float, float]:
@@ -193,9 +199,6 @@ def draw(axes, panel: SectionPanel, *, limits) -> Drawn:
 
     x, z = np.asarray(panel.x, float), np.asarray(panel.z, float)
     rgba = color_ramps.colourize(panel.field, panel.scale)
-    if panel.opacity is not None:
-        opacity = np.clip(np.nan_to_num(np.asarray(panel.opacity, float), nan=1.0), 0.0, 1.0)
-        rgba[..., 3] = np.round(rgba[..., 3] * opacity).astype(np.uint8)
     clipped: list[Any] = [
         map_sheets.draw_cells(axes, rgba, panel.extent, origin="lower", zorder=1),
     ]
@@ -274,3 +277,84 @@ def bar(
     if words:
         section_frame.bar_words(ramp, words, rect[3] * figure.get_figheight(), size=size - 0.2)
     return ramp
+
+
+def threshold_key(label: str = "chargeable threshold") -> Any:
+    """The key's entry of a panel's chargeable threshold: the dashed contour :func:`draw`
+    draws."""
+
+    from matplotlib.lines import Line2D
+
+    return Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label=label)
+
+
+#: A deposit-hypothesis body on a section, in every package that draws one: the outline of its
+#: cells as one black dotted line over a thin white casing (the owner's decision of 7 December
+#: 2026). Black over white reads on any colour of the model beneath, as the depth of
+#: investigation does; the dots keep it apart from the chargeable threshold's dashed contour and
+#: the depth of investigation's solid line. Nothing fills a body, so the colours that carry the
+#: model's values are left as they are. The dots are round caps on dashes a tenth of a point
+#: long, the gaps in points times the line's width, as matplotlib scales dashes.
+BODY_LINE_WIDTH, BODY_CASING_WIDTH = 1.0, 2.2
+BODY_DOTS = (0, (0.1, 2.0))
+
+
+def pixel_outline(x, z, mask) -> list[np.ndarray]:
+    """The outline of the pixels ``mask`` marks (rows at elevations ``z``, increasing, columns
+    at ``x``, each evenly spaced) as closed rings of (x, z) along the pixels' own edges, an
+    outer ring for each connected group and an inner ring for each hole in one, so the outline
+    is the cells' as the plane cuts them and each ring is one line, its dots evenly spaced."""
+
+    from affine import Affine
+    from rasterio.features import shapes
+
+    x, z = np.asarray(x, float), np.asarray(z, float)
+    marked = np.asarray(mask, bool)
+    if not marked.any():
+        return []
+    dx = (x[-1] - x[0]) / (len(x) - 1) if len(x) > 1 else DISPLAY_STEP_M
+    dz = (z[-1] - z[0]) / (len(z) - 1) if len(z) > 1 else DISPLAY_STEP_M
+    transform = Affine(dx, 0.0, x[0] - dx / 2, 0.0, dz, z[0] - dz / 2)
+    rings = []
+    for geometry, _ in shapes(marked.astype(np.uint8), mask=marked, transform=transform):
+        rings += [np.asarray(ring, float) for ring in geometry["coordinates"]]
+    return rings
+
+
+def draw_outline(axes, rings, *, zorder: float = 6.4) -> list[Any]:
+    """A deposit-hypothesis body's outline (``rings``, each an (n, 2) array of (x, z)) as every
+    section draws one (:data:`BODY_DOTS`): its white casing as a collection of its own under the
+    dotted line, so no ring's casing lies over another's dots. Returns the two collections, for
+    the caller to clip at the ground."""
+
+    from matplotlib.collections import LineCollection
+
+    casing = LineCollection(
+        rings, colors="white", linewidths=BODY_CASING_WIDTH, capstyle="butt",
+        joinstyle="miter", zorder=zorder,
+    )  # fmt: skip
+    line = LineCollection(
+        rings, colors="black", linewidths=BODY_LINE_WIDTH, linestyles=[BODY_DOTS],
+        capstyle="round", zorder=zorder + 0.1,
+    )  # fmt: skip
+    for collection in (casing, line):
+        axes.add_collection(collection)
+    return [casing, line]
+
+
+def outline_key(label: str) -> Any:
+    """The key's entry of a body's outline: the dotted line over its casing, as
+    :func:`draw_outline` draws it."""
+
+    import matplotlib.patheffects as pe
+    from matplotlib.lines import Line2D
+
+    solid = {"dash_offset": 0, "dash_list": None}
+    return Line2D(
+        [], [], color="black", lw=BODY_LINE_WIDTH, ls=BODY_DOTS, dash_capstyle="round",
+        path_effects=[
+            pe.Stroke(linewidth=BODY_CASING_WIDTH, foreground="white", dashes=solid),
+            pe.Normal(),
+        ],
+        label=label,
+    )  # fmt: skip

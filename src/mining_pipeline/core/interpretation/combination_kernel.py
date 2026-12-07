@@ -125,7 +125,8 @@ class CombinedRealisations:
     ``against`` are (sources, cells) sums of each source's masses and ``largest`` each source's
     largest target mass in each cell, in single precision. ``family_target`` is (families,
     sources), each source's largest target mass in any cell of the family's realisations, and
-    ``family_belief`` the largest combined belief.
+    ``family_belief`` the largest combined belief. ``largest_belief`` is each cell's largest combined
+    belief over the realisations, a belief that is not a number left out.
     """
 
     reached: np.ndarray
@@ -137,6 +138,7 @@ class CombinedRealisations:
     largest: np.ndarray
     family_target: np.ndarray
     family_belief: np.ndarray
+    largest_belief: np.ndarray
 
 
 @numba.njit(cache=True, nogil=True)
@@ -245,6 +247,7 @@ def _combine(
     target_sum,
     against_sum,
     largest,
+    largest_belief,
     highest,
     flags,
 ):
@@ -277,6 +280,7 @@ def _combine(
         own_belief = belief[first:last]
         own_plausibility = plausibility[first:last]
         own_conflict = conflict[first:last]
+        own_most = largest_belief[first:last]
         own_cells = cells[first:last]
         for row in range(rows):
             for source in range(sources):
@@ -330,8 +334,11 @@ def _combine(
                 own_conflict[cell] += 1.0 - kept[cell]
                 if target[cell] != target[cell]:
                     flag |= 1
-                elif target[cell] > top:
-                    top = target[cell]
+                else:
+                    if target[cell] > top:
+                        top = target[cell]
+                    if target[cell] > own_most[cell]:
+                        own_most[cell] = target[cell]
             for cell in range(width):
                 if target[cell] >= threshold:
                     own_reached[cell] += 1
@@ -478,6 +485,7 @@ def combine_realisations(
     target = np.zeros((len(sources), size))
     against = np.zeros((len(sources), size))
     largest = np.zeros((len(sources), size), dtype=np.float32)
+    largest_belief = np.zeros(size)
     family_target = np.zeros((families, len(sources)))
     family_belief = np.zeros(families)
     for start in range(0, count, CHUNK_REALISATIONS):
@@ -515,6 +523,7 @@ def combine_realisations(
                 target,
                 against,
                 largest,
+                largest_belief,
                 highest,
                 flags,
             )
@@ -542,6 +551,7 @@ def combine_realisations(
         largest,
         family_target,
         family_belief,
+        largest_belief,
     )
 
 

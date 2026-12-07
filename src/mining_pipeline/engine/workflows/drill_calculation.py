@@ -5,8 +5,8 @@ hold-out tests (``drill_holdout``) with the target model's test against the null
 of its deposit types where the holes falsify the leading ones (``drill_falsification``), the
 designs, which read the hold-out and repeat the test's verdict, the near-miss holes beside
 the target holes or in their place, the deposit-body holes through the deposit-hypothesis
-bodies that glow and the best exploration holes where neither target volumes nor near
-misses give one (``drill_tiers``), the trenches over the target volumes, the near misses, the
+bodies that glow and the best exploration holes where none of these gives one
+(``drill_tiers``), the trenches over the target volumes, the near misses, the
 glowing deposit-hypothesis bodies and the shared surface anomalies that reach the ground
 (``drill_trenches``), the contingent plans over the target holes
 and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
@@ -187,8 +187,8 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
             # target holes only.
             tiers = hole_tiers(ctx, targets, designs)
             result["hole_tiers"] = tiers["hole_tiers"]
-            # The trenches follow the tiers, which hand them the near misses too shallow for a
-            # hole and the glowing deposit-hypothesis bodies; on the base run alone.
+            # The trenches follow the tiers, which hand them the near misses and the glowing
+            # deposit-hypothesis bodies; on the base run alone.
             trenches = trench_programme(
                 ctx, targets, designs, tiers["near_misses"], tiers["deposit_bodies"]
             )

@@ -636,7 +636,7 @@ def target_model(
     own (``drill_falsification.rejuvenate``'s renewed types).
     """
 
-    from mining_pipeline.core.interpretation.attainability import target_attainability
+    from mining_pipeline.core.interpretation.attainability import best_cell, target_attainability
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
         drilled_sources,
@@ -756,25 +756,38 @@ def target_model(
         }
     if not label:
         ctx.notes.append(f"Target attainability: {attainability['statement']}")
+    # Where the highest belief any realisation reached lies, so that ground can be found.
+    if ctx.ground is not None:
+        from mining_pipeline.core.interpretation.geophysical_members import (
+            cell_centres,
+            ground_of_cells,
+        )
+
+        depth = ground_of_cells(grid, ctx.ground) - cell_centres(grid)[:, 2]
+        attainability = {**attainability, "best_cell": best_cell(model, depth)}
     table.to_csv(out / "Target_Regions.csv", index=False)
     undecided = undecided_regions(
         model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
     )
     undecided.to_csv(out / "Undecided_Regions.csv", index=False)
     lower, upper = rule.bounds(model.persistence, model.count)
-    np.savez_compressed(
-        out / "Target_Model.npz",
-        persistence=model.persistence.astype(np.float32),
-        persistence_lower=lower.astype(np.float32),
-        persistence_upper=upper.astype(np.float32),
-        realisations=np.int64(model.count),
-        belief=model.belief_mean.astype(np.float32),
-        plausibility=model.plausibility_mean.astype(np.float32),
-        conflict=model.conflict_mean.astype(np.float32),
-        origin=np.asarray(grid.origin),
-        cell=grid.cell,
-        shape=np.asarray(grid.shape),
-    )
+    arrays: dict[str, Any] = {
+        "persistence": model.persistence.astype(np.float32),
+        "persistence_lower": lower.astype(np.float32),
+        "persistence_upper": upper.astype(np.float32),
+        "realisations": np.int64(model.count),
+        "belief": model.belief_mean.astype(np.float32),
+        "plausibility": model.plausibility_mean.astype(np.float32),
+        "conflict": model.conflict_mean.astype(np.float32),
+        "origin": np.asarray(grid.origin),
+        "cell": grid.cell,
+        "shape": np.asarray(grid.shape),
+    }
+    # Each cell's largest combined belief over the realisations. Runs made before 7 December 2026
+    # hold no such array, so a reader must not need it.
+    if model.largest_belief is not None:
+        arrays["largest_belief"] = model.largest_belief.astype(np.float32)
+    np.savez_compressed(out / "Target_Model.npz", **arrays)
     if len(undecided) and not label:
         ctx.notes.append(
             f"{len(undecided)} undecided target volumes ({', '.join(undecided.region_id)}; "

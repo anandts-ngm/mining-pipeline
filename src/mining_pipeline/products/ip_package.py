@@ -83,10 +83,12 @@ from mining_pipeline.products.ip_section_display import (
     line_views,
     run_terrain,
     scale_denominator,
+    stretch_words,
     threshold_bar_words,
     threshold_marks,
     threshold_words,
     unmodelled_key,
+    volume_scale,
     volume_section,
     widen,
 )
@@ -250,7 +252,7 @@ def write_package(
     )
     for volume in context.volumes:
         for name in QUANTITIES:
-            context.volume_scales[(volume.key, name)] = _volume_scale(volume, name)
+            context.volume_scales[(volume.key, name)] = volume_scale(volume, name)
         scales = {name: context.volume_scales[(volume.key, name)] for name in QUANTITIES}
         context.beyond_doi[volume.key], context.repeated[volume.key] = ip_depth_slices.left_out(
             volume, scales
@@ -487,7 +489,7 @@ def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
     scale = s.scales[name]
     kind = "linear" if name == "chargeability" else "logarithmic"
     words = f"{_palette(name)}, {kind} {_value(scale.minimum)}-{_value(scale.maximum)}: " + (
-        f"the line's 2nd-98th percentiles {_stretch_words(s, name)}"
+        f"the line's 2nd-98th percentiles {stretch_words(s, name)}"
         if own
         else "the line's own stretch, as panel a's"
     )
@@ -525,9 +527,7 @@ def _key(figure, drawn: Sequence[section_panel.Drawn], ground: str) -> None:
         Line2D([], [], **DOI_LINE, label="depth of investigation, by each run's rule"),
     ]
     if any(panel.contoured for panel in drawn):
-        handles.append(
-            Line2D([], [], color="black", lw=0.6, ls=CONTOUR_DASHES, label="chargeable threshold")
-        )
+        handles.append(section_panel.threshold_key())
     if any(panel.based for panel in drawn):
         handles.append(Line2D([], [], **BASE_LINE, label="model base: no model below it"))
     if any(panel.hatched for panel in drawn):
@@ -657,13 +657,6 @@ def _line_notes(c: _Context, line) -> list[str]:
         )
         + ".",
     ]
-
-
-def _stretch_words(s: Section, name: str) -> str:
-    label = "IP" if name == "chargeability" else "DC"
-    if s.stretched_in_doi[name]:
-        return f"inside its {label} DOI"
-    return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
@@ -800,33 +793,6 @@ def _read_slice(path: Path, epsg: int):
         values = source.read(1, masked=True).astype(float).filled(np.nan)
         left, bottom, right, top = source.bounds
     return values, (left, right, bottom, top)
-
-
-def _volume_scale(volume, name: str) -> color_ramps.ColorScale:
-    """One colour stretch for a 3-D model's quantity at every depth: its resolved slice cells,
-    leaving out those held at a bound of the inversion (drawn at their values, as a section's
-    are), so a limit such as 100,000 ohm m saturates the end of the scale instead of setting it."""
-
-    from mining_pipeline.core.ip.model_support import at_bound, member_bounds
-
-    index = "doi_ip" if name == "chargeability" else "doi_dc"
-    unit = "mV/V" if name == "chargeability" else "ohm m"
-    bounds = member_bounds(
-        {"dc_fit": volume.metadata.get("dc"), "ip_fit": volume.metadata.get("ip")}
-    )
-    held = () if bounds is None else (
-        bounds.chargeability_mv_v if name == "chargeability" else bounds.resistivity_ohm_m
-    )  # fmt: skip
-    resolved = []
-    for slices in volume.slices.values():
-        if name not in slices or index not in slices:
-            continue
-        values = read_slice_values(slices[name])
-        doi = read_slice_values(slices[index])
-        keep = np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)
-        resolved.append(values[keep & ~at_bound(values, held)])
-    found = np.concatenate(resolved) if resolved else np.zeros(0)
-    return color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), found)
 
 
 def _draw_doi_edge(axes, xs, ys, values, index, level: float) -> None:

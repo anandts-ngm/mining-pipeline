@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.package_models import admitted_cells, class_runs
+from mining_pipeline.core.drilling.package_models import class_runs
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
     PackageSettings,
@@ -27,7 +27,6 @@ from mining_pipeline.products.drill_package_sections import (
     deepest_admitted_depth,
     design_colour,
     first_exceedance_depth,
-    line_norms,
 )
 
 EPSG = 32649
@@ -779,188 +778,91 @@ def test_a_dotted_crossing_marks_only_a_line_crossing_the_plane_inside_its_sprea
     assert line_crossings(D, sec, sec.fxs < 0.0) == []
 
 
-def test_a_susceptibility_page_lays_its_panel_where_its_ip_pages_lay_their_lowest():
-    """The susceptibility page of a long section draws its model at the IP pages' one scale:
-    where they hold two panels, in the slot of the lower, over the same stretch and depth, under
-    a profile of the readings taking the upper slot; where they hold one, under a band for the
-    profile, as far along and from the same top, reaching the section's floor."""
+def test_a_susceptibility_page_lays_its_panels_as_an_ip_page_of_as_many_does():
+    """The susceptibility page of a long section draws one panel per magnetic model, the scalar
+    model's and the MVI model's, one above the other as an IP page of as many panels lays its
+    own, every page of the section at one true scale from the same top: where the IP pages hold
+    two panels and the area has an MVI model, the pages lie alike; where the area has none, the
+    scalar model takes the page's one slot, reaching deeper; and where the IP pages hold one
+    panel, the scale is fitted to the susceptibility page's two, so each reaches the floor."""
 
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_long import long_slots, long_views
-
-    window = (0.0, 600.0, 1000.0, 1500.0)
-    views = long_views(window, 2, chi=True)
-    (profile, (px0, px1, _, _)), panel = views["chi"]
-    assert panel == views[2][-1]
-    upper, lower = long_slots(2)
-    assert (px0, px1) == panel[1][:2]
-    assert profile[1] == pytest.approx(upper[1])
-    assert profile[1] + profile[3] == pytest.approx(upper[1] + upper[3])
-    assert profile[0] == lower[0] and profile[2] == lower[2]
 
     def metres_per_inch(view) -> float:
         rect, (x0, x1, _, _) = view
         return (x1 - x0) / (rect[2] * frame.PAGE[0])
 
-    views = long_views(window, 1, chi=True)
+    window = (0.0, 600.0, 1000.0, 1500.0)
+    views = long_views(window, 2, magnetic=2)
+    assert views["chi"] == views[2]
+    assert set(long_views(window, 2)) == {2}
+
+    views = long_views(window, 2, magnetic=1)
+    (alone,) = views["chi"]
+    assert alone[0] == long_slots(1)[0]
+    assert alone[1][:2] == views[2][0][1][:2] and alone[1][3] == views[2][0][1][3] == 1500.0
+    assert metres_per_inch(alone) == pytest.approx(metres_per_inch(views[2][0]))
+    assert alone[1][2] < views[2][-1][1][2]
+
+    views = long_views(window, 1, magnetic=2)
     (ip,) = views[1]
-    (profile, _), panel = views["chi"]
-    assert panel[1][:2] == ip[1][:2] and panel[1][3] == ip[1][3] == 1500.0
-    assert metres_per_inch(panel) == pytest.approx(metres_per_inch(ip))
-    assert panel[0][0] == ip[0][0] and panel[0][2] == ip[0][2]
-    assert profile[1] > panel[0][1] + panel[0][3] and panel[1][2] <= 1000.0
+    assert [rect for rect, _ in views["chi"]] == long_slots(2)
+    for view in views["chi"]:
+        assert view[1][:2] == ip[1][:2] and view[1][3] == ip[1][3] == 1500.0
+        assert metres_per_inch(view) == pytest.approx(metres_per_inch(ip))
+        assert view[1][2] <= 1000.0 + 1e-6
 
 
-def test_a_susceptibility_page_draws_the_readings_its_model_fitted_or_says_none_lie_near(
-    tmp_path,
-):
-    """Above the susceptibility panel the page draws the readings the magnetic model was fitted
-    to within one of its cells of the section, each measured field and the field the model
-    predicts there; where none lies that near, one line says so in place of an empty frame. The
-    readings and the inversion's record are found beside the model as its run wrote them."""
+def test_the_package_reads_the_scalar_and_mvi_models_its_specification_lists(tmp_path):
+    """The package reads the specification's scalar models (``kind`` ``scalar``, the default)
+    and its MVI models (``mvi``), each listed as an input; a model of another kind is not
+    read."""
 
-    import matplotlib.pyplot as plt
-
-    from mining_pipeline.core.drilling.package_models import StraightPlane
     from mining_pipeline.core.drilling.package_scene import _read_magnetics
-    from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_long import field_profile, long_views
 
     scope = tmp_path / "block_MAG"
     scope.mkdir()
-    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
-    pd.DataFrame(
-        {
-            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
-            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
-            "observed_nt": [1.0, 2.0, 3.0, 4.0],
-            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
-        }
-    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
-    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
-        json.dumps({"base_cell_m": 25.0}), encoding="utf-8"
-    )
-    pattern = str(tmp_path / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
+    for stem in ("Scalar_Susceptibility", "MVI_Sparse_Spherical", "Other"):
+        (scope / f"block_MAG_{stem}_Model_v01.vtu").write_bytes(b"")
+    models = [
+        {"pattern": str(tmp_path / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")},
+        {"pattern": str(tmp_path / "*" / "*_MVI_Sparse_Spherical_Model_v01.vtu"), "kind": "mvi"},
+        {"pattern": str(tmp_path / "*" / "*_Other_Model_v01.vtu"), "kind": "pair"},
+    ]
     scene: Any = SimpleNamespace(
-        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
-        resolve=Path,
-        inputs=[],
+        spec={"geophysics": {"magnetics": {"models": models}}}, resolve=Path, inputs=[]
     )
     _read_magnetics(scene)
-    assert list(scene.mag_readings) == ["MAG"]
-    drawing: Any = SimpleNamespace(scene=scene)
-    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
+    assert scene.mag_paths == [scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu"]
+    assert scene.mvi_paths == [scope / "block_MAG_MVI_Sparse_Spherical_Model_v01.vtu"]
+    assert scene.mag_names == ["MAG"]
+    assert [label for label, _, _ in scene.inputs] == [
+        "magnetic model (MAG, scalar susceptibility)",
+        "magnetic model (MAG, MVI magnetisation amplitude)",
+    ]
 
-    def along(north: float) -> Any:
-        return SimpleNamespace(
-            sec=SimpleNamespace(plane=StraightPlane(600_000.0, north, 90.0)), line=None
-        )
 
-    figure = plt.figure(figsize=frame.PAGE)
-    assert field_profile(figure, drawing, along(5_400_000.0), view, 10.0)
-    (axes,) = figure.axes
-    observed, predicted = axes.lines[:2]
-    # The reading 200 m off the section is not drawn.
-    assert sorted(np.asarray(observed.get_xdata(), float)) == [10.0, 50.0, 90.0]
-    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
-    assert sorted(np.asarray(predicted.get_ydata(), float)) == [1.5, 2.5, 3.5]
-    assert axes.get_xlim() == view[1][:2]
-    plt.close(figure)
-    figure = plt.figure(figsize=frame.PAGE)
-    assert not field_profile(figure, drawing, along(5_401_000.0), view, 10.0)
-    assert not figure.axes
-    (said,) = [text.get_text() for text in figure.texts]
-    assert said == (
-        "a. Measured magnetic field: no reading the 3-D model MAG was fitted to lies within "
-        "25 m of this section."
+def test_a_magnetic_panel_names_its_model_files_and_their_run(tmp_path):
+    """A susceptibility page's caption names each model file it draws, those of one run
+    together and named with the run, so the reader can find the model."""
+
+    from mining_pipeline.products.drill_package_long import model_files
+
+    def model(run: str, scope: str) -> Path:
+        folder = tmp_path / "runs" / run / "phases" / "11" / "scientific" / "inversion" / scope
+        folder.mkdir(parents=True)
+        (tmp_path / "runs" / run / "run_manifest.json").write_text("{}", encoding="utf-8")
+        return folder / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu"
+
+    first, second = model("mag-r1", "block_A"), model("mag-r1", "block_B")
+    other = model("mag-r2", "block_C")
+    assert model_files([first]) == "block_A_MVI_Sparse_Spherical_Model_v01.vtu of run mag-r1"
+    assert model_files([first, second, other]) == (
+        "block_A_MVI_Sparse_Spherical_Model_v01.vtu and block_B_MVI_Sparse_Spherical_Model_v01"
+        ".vtu of run mag-r1, block_C_MVI_Sparse_Spherical_Model_v01.vtu of run mag-r2"
     )
-    plt.close(figure)
-
-
-@pytest.mark.parametrize("levelled", [True, False])
-def test_a_susceptibility_page_draws_its_runs_grid_under_the_readings_on_their_reference(
-    tmp_path, levelled
-):
-    """Under the readings the page draws the magnetics run's gridded field along the section as
-    a grey line, each cell less the level the inversion took as its reference, over the ground
-    the model's readings cover only. Where the inversion's record does not say it fitted the
-    levelled field the grid is made from, the grid is on another reference and no line is drawn."""
-
-    import matplotlib.pyplot as plt
-    import rasterio
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.core.drilling.package_models import StraightPlane
-    from mining_pipeline.core.drilling.package_scene import _read_magnetics
-    from mining_pipeline.core.magnetics.body_response import MagneticReadings
-    from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_long import (
-        GRIDDED_FIELD_COLOUR,
-        field_profile,
-        long_views,
-    )
-
-    run = tmp_path / "run"
-    scope = run / "inversion" / "block_MAG"
-    scope.mkdir(parents=True)
-    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
-    pd.DataFrame(
-        {
-            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
-            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
-            "observed_nt": [1.0, 2.0, 3.0, 4.0],
-            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
-        }
-    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
-    record: dict[str, Any] = {"base_cell_m": 25.0, "data_reference": {"level_nt": 56.0}}
-    if levelled:
-        record["observed_field"] = "levelled_nt with the level of data_reference removed"
-    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
-        json.dumps(record), encoding="utf-8"
-    )
-    grid = run / "Test_Ground_Magnetic_residual_tmi_v01.tif"
-    columns = np.tile(np.arange(30, dtype="float32"), (30, 1))
-    with rasterio.open(
-        grid, "w", driver="GTiff", width=30, height=30, count=1, dtype="float32",
-        crs="EPSG:32648", transform=from_origin(599_900.0, 5_400_150.0, 10.0, 10.0),
-    ) as target:  # fmt: skip
-        target.write(100.0 + 10.0 * columns, 1)
-    pattern = str(run / "inversion" / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
-    scene: Any = SimpleNamespace(
-        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
-        resolve=Path,
-        inputs=[],
-    )
-    _read_magnetics(scene)
-    assert scene.mag_readings["MAG"] == MagneticReadings(
-        scope / "block_MAG_Scalar_Data_Residuals_v01.parquet",
-        scope / "block_MAG_Inversion_Metadata_v01.json",
-        grid,
-    )
-    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
-    drawing: Any = SimpleNamespace(scene=scene)
-    section: Any = SimpleNamespace(
-        sec=SimpleNamespace(plane=StraightPlane(600_000.0, 5_400_000.0, 90.0)), line=None
-    )
-    figure = plt.figure(figsize=frame.PAGE)
-    assert field_profile(figure, drawing, section, view, 10.0)
-    (axes,) = figure.axes
-    grey = [line for line in axes.lines if line.get_color() == GRIDDED_FIELD_COLOUR]
-    observed = next(line for line in axes.lines if line.get_marker() == "o")
-    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
-    if not levelled:
-        assert not grey
-        plt.close(figure)
-        return
-    (line,) = grey
-    assert line.get_zorder() < observed.get_zorder()
-    x, values = (np.asarray(v, float) for v in line.get_data())
-    # The readings' hull meets the section from 18 m to 90 m east of its origin.
-    inside, outside = (x > 18.5) & (x < 89.5), (x < 17.5) | (x > 90.5)
-    assert inside.any() and outside.any() and np.isnan(values[outside]).all()
-    expected = 100.0 + 10.0 * np.floor((x[inside] + 100.0) / 10.0) - 56.0
-    assert values[inside] == pytest.approx(expected)
-    plt.close(figure)
+    assert model_files([tmp_path / "loose.vtu"]) == "loose.vtu"
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -1603,9 +1505,24 @@ def test_renumbering_by_hit_puts_initial_holes_first_by_their_deviated_hit_fract
 
 
 def test_the_first_programme_hole_alone_is_green():
-    colours = [design_colour({"programme": True, "index": i}) for i in range(9)]
-    assert colours[0] == "lime" and "lime" not in colours[1:]
-    assert design_colour({"programme": False, "index": 0}) == "deepskyblue"
+    """A drawn hole's colour is the shared standard's by its programme rank in its run
+    (``color_ramps.proposed_hole_colour``), whatever the package names it: the run's first hole
+    alone is lime, and a design option is deep sky blue."""
+
+    from mining_pipeline.products import color_ramps
+
+    def hole(i, row):
+        return {"programme": True, "index": i, "row": row}
+
+    colours = [design_colour(hole(i, {"run_programme_rank": i + 1})) for i in range(9)]
+    assert colours[0] == "#00ff00" and "#00ff00" not in colours[1:]
+    assert colours == [color_ramps.proposed_hole_colour(rank) for rank in range(1, 10)]
+    assert colours[1:8] == [*color_ramps.PROPOSED_HOLE_COLOURS[1:], "#ffa500"]
+    # A package renumbering its holes keeps each hole's run colour.
+    assert design_colour(hole(0, {"run_programme_rank": 3, "programme_rank": 1})) == "#ffd700"
+    assert design_colour(hole(4, {})) == colours[4]
+    option = {"programme": False, "index": 0, "row": {}}
+    assert design_colour(option) == color_ramps.PROPOSED_OPTION_COLOUR == "#00bfff"
 
 
 def test_the_package_colours_come_from_the_shared_standard():
@@ -1626,52 +1543,60 @@ def test_the_package_colours_come_from_the_shared_standard():
     ]
 
 
-def test_chargeability_is_a_sequential_stretch_over_the_lines_admitted_cells():
-    rng = np.random.default_rng(3)
-    charge = rng.uniform(2.0, 30.0, 200)
-    doi = np.where(np.arange(200) < 150, 0.1, 0.9)
-    rho = np.full(200, 100.0)
-    # A cell beyond the DOI and one held at a resistivity bound would stretch the scale; neither
-    # takes part.
-    charge[160], charge[10], rho[10] = 500.0, 400.0, 0.1
+def test_each_ip_panel_of_a_line_takes_its_ip_package_section_s_doi_and_stretch():
+    """The drill package draws an IP line's depths of investigation and colour stretches as its
+    IP package does, from the one section ``ip_section_display.line_section`` lays the line on:
+    chargeability stretched over the cells inside the IP DOI and resistivity over those inside
+    the DC DOI, at the level the line's IP run recorded, whatever rule the drill calculation reads
+    its evidence by. A cell held at a resistivity bound takes no part in a stretch."""
+
+    from mining_pipeline.core.drilling.package_models import IPLine
+    from mining_pipeline.products.drill_package_sections import prepare_ip_lines
+    from mining_pipeline.products.ip_section_display import line_section
+
+    along, depth = (
+        values.ravel()
+        for values in np.meshgrid(np.arange(5.0, 400.0, 10.0), np.arange(5.0, 200.0, 10.0))
+    )
+    # The IP index resolves the upper 100 m, the DC index the upper 60 m; resistivity rises with
+    # depth, so a stretch over the IP DOI's cells would reach far higher than the DC DOI's.
     cells = pd.DataFrame(
         {
-            "along_m": np.linspace(0.0, 990.0, 200),
-            "chargeability_mv_v": charge,
-            "resistivity_ohm_m": rho,
-            "doi_ip_index": doi,
+            "along_m": along,
+            "depth_m": depth,
+            "elevation_m": 1000.0 - depth,
+            "cell_m": 10.0,
+            "chargeability_mv_v": 10.0 + 0.1 * depth,
+            "resistivity_ohm_m": 100.0 + 10.0 * depth,
+            "doi_index": np.where(depth < 100.0, 0.1, 0.9),
+            "doi_ip_index": np.where(depth < 100.0, 0.1, 0.9),
+            "doi_dc_index": np.where(depth < 60.0, 0.1, 0.9),
         }
     )
-    line = SimpleNamespace(
-        model=SimpleNamespace(cells=cells),
-        electrode_from=0.0,
-        electrode_to=1000.0,
-        bounds=SimpleNamespace(resistivity_ohm_m=(0.1, 1.0e5)),
-        display={},
+    cells.loc[(along == 195.0) & (depth == 5.0), "resistivity_ohm_m"] = 1.0e5
+    line = IPLine(
+        line_id="L1", path=Path("L1_Model_v01.parquet"), model=SimpleNamespace(cells=cells),  # ty: ignore[invalid-argument-type]
+        line=None, chargeable=15.0, weak=7.5, stations=None, run="ip", electrode_from=0.0,  # ty: ignore[invalid-argument-type]
+        electrode_to=400.0, bounds=SimpleNamespace(resistivity_ohm_m=(0.1, 1.0e5)),
+        doi_threshold=0.4,
+        set_aside=SimpleNamespace(by_rule={"at_resistivity_bound": np.zeros(len(cells), bool)}),
+    )  # fmt: skip
+    prepare_ip_lines(SimpleNamespace(scene=SimpleNamespace(ip_lines=[line])))  # ty: ignore[invalid-argument-type]
+    section = line.display["section"]
+    assert section.scales == line_section(line).scales
+    assert line.display["charge_scale"] == section.scales["chargeability"]
+    assert line.display["rho_scale"] == section.scales["resistivity"]
+    # Resistivity reaches no higher than its cells inside the DC DOI, chargeability than its
+    # cells inside the IP DOI.
+    assert line.display["rho_scale"].maximum <= 100.0 + 10.0 * 55.0
+    assert line.display["charge_scale"].maximum == pytest.approx(10.0 + 0.1 * 95.0, abs=0.1)
+    # Each panel's DOI line is its own index's: 60 m down for resistivity, 100 m for
+    # chargeability.
+    below = section.ground - section.doi["resistivity"]
+    assert below == pytest.approx(np.full(len(section.x), 60.0))
+    assert section.ground - section.doi["chargeability"] == pytest.approx(
+        np.full(len(section.x), 100.0)
     )
-    drawing = SimpleNamespace(
-        scene=SimpleNamespace(ip_doi_level=0.4, ip_member_doi="base_judged_ip")
-    )
-    line_norms(drawing, line)  # ty: ignore[invalid-argument-type]
-    scale = line.display["charge_scale"]
-    assert scale.normalization == "linear"
-    stretched = np.r_[charge[:10], charge[11:150]]
-    assert (scale.minimum, scale.maximum) == pytest.approx(tuple(np.percentile(stretched, [2, 98])))
-
-
-def test_a_section_cell_counts_by_the_runs_own_doi_rule():
-    cells = pd.DataFrame(
-        {
-            "in_core": [True, True, False],
-            "doi_ip_index": [0.1, 0.5, 0.1],
-            "doi_dc_index": [0.6, 0.1, 0.1],
-            "sensitivity_doi_ip_index": [0.1, 0.1, 0.1],
-            "sensitivity_doi_dc_index": [0.1, 0.1, 0.1],
-        }
-    )
-    assert list(admitted_cells("base_judged_ip", cells, 0.4)) == [True, False, False]
-    assert list(admitted_cells("base_judged", cells, 0.4)) == [False, False, False]
-    assert list(admitted_cells("member_sensitivity", cells, 0.4)) == [True, True, False]
 
 
 def test_the_depth_of_investigation_is_read_down_or_up_each_column():
@@ -2417,12 +2342,18 @@ def _two_by_two_line():
         chargeable=10.0,
         display={
             "cells": section_cells(cells),
-            "doi_surface": {"stations": [0.0, 200.0], "top": [50.0, 50.0], "pale": [60.0, 60.0]},
+            # Its section's depths of investigation (``line_section``): the IP index's 50 m below
+            # its model's surface, the DC index's 30 m.
+            "section": SimpleNamespace(
+                x=np.array([0.0, 200.0]),
+                ground=np.full(2, 1000.0),
+                doi={"chargeability": np.full(2, 950.0), "resistivity": np.full(2, 970.0)},
+                stations=np.array([0.0, 200.0]),
+                stretched_in_doi={"chargeability": True, "resistivity": True},
+            ),
         },
     )
-    scene = SimpleNamespace(
-        ip_lines=[ip], lateral=50.0, ground=ground, settings=SimpleNamespace(doi_fade_floor=1.0)
-    )
+    scene = SimpleNamespace(ip_lines=[ip], lateral=50.0, ground=ground, settings=SimpleNamespace())
     return SimpleNamespace(scene=scene), cells
 
 
@@ -2484,6 +2415,10 @@ def test_the_ip_panels_draw_through_each_cell_centre_linear_between_on_the_packa
     # At the centres exactly the cells' values.
     assert [charge[1, 1], charge[1, 3], charge[3, 1], charge[3, 3]] == [2.0, 30.0, 7.0, 11.0]
     assert [rho[1, 1], rho[1, 3], rho[3, 1], rho[3, 3]] == [100.0, 10.0, 1000.0, 50.0]
+    # Each panel's depth of investigation is its line section's own, at the same depth below the
+    # package's ground (1005 m): chargeability's by the IP index, resistivity's by the DC index.
+    assert fields["line:doi_ip_index"] == pytest.approx(np.full(len(along), 955.0))
+    assert fields["line:doi_dc_index"] == pytest.approx(np.full(len(along), 975.0))
     assert charge[1, 2] == pytest.approx(16.0) and charge[3, 2] == pytest.approx(9.0)
     assert charge[2, 1] == pytest.approx(4.5)
     assert rho[1, 2] == pytest.approx(np.sqrt(100.0 * 10.0))
@@ -2568,10 +2503,8 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         fine={
             "chi": np.zeros((12, 16)),
             "chi_display": shown,
-            "alpha:mag_doi": np.ones((12, 16)),
             "chargeability_mv_v": np.zeros((12, 16)),
             "chargeability_mv_v_display": charge,
-            "alpha:doi_ip_index": np.ones((12, 16)),
         },
         fine_pick=pick,
         ip_sources=[line],
@@ -2742,7 +2675,7 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
     FX, FZ = np.meshgrid(fxs, fzs)
     fair = np.zeros(FX.shape, bool)
     points = np.c_[FX.ravel(), np.full(FX.size, 12.5), FZ.ravel()]
-    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    settings = SimpleNamespace(doi_surface="deepest")
     drawing = SimpleNamespace(
         scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
         mag_core_m=np.inf,
@@ -2752,7 +2685,7 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
         D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=np.full(len(fxs), 975.0), fine={},
         mag_points=points,
     )  # fmt: skip
-    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    Section.take_magnetics(sec, {"chi": sampled})  # ty: ignore[invalid-argument-type]
     shown, cells = sec.fine["chi_display"], sec.fine["chi"]
 
     def chi(x, z):
@@ -2808,7 +2741,7 @@ def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_p
     fground = np.full(len(fxs), 985.0)
     fair = fground[None, :] < FZ
     points = np.c_[FX[~fair], np.full(int((~fair).sum()), 12.5), FZ[~fair]]
-    settings = SimpleNamespace(doi_fade_band=0.2, doi_fade_floor=1.0, doi_surface="deepest")
+    settings = SimpleNamespace(doi_surface="deepest")
     drawing = SimpleNamespace(
         scene=SimpleNamespace(mag_paths=[path], mag_doi_level=0.4, settings=settings),
         mag_core_m=np.inf,
@@ -2817,7 +2750,7 @@ def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_p
     sec = SimpleNamespace(
         D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=fground, fine={}, mag_points=points,
     )  # fmt: skip
-    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    Section.take_magnetics(sec, {"chi": sampled})  # ty: ignore[invalid-argument-type]
     shown = sec.fine["chi_display"]
     gap = (fzs > 975.0) & (fzs <= 985.0)
     assert gap.any()
@@ -2841,6 +2774,11 @@ def test_the_package_settings_hold_no_display_smoothing():
     for setting in ("mag_smooth_m", "ip_smooth_m"):
         with pytest.raises(ValidationError, match=setting):
             PackageSettings(**base, **{setting: 12.5})  # ty: ignore[invalid-argument-type]
+    # Nor does it fade below the depth of investigation: every panel is drawn in full colour
+    # with its DOI as a line, as the IP package draws its sections.
+    for setting in ("doi_fade_floor", "doi_fade_band"):
+        with pytest.raises(ValidationError, match=setting):
+            PackageSettings(**base, **{setting: 0.5})  # ty: ignore[invalid-argument-type]
 
 
 def test_a_plan_amount_in_the_search_s_units_carries_its_standard_error():
@@ -3101,7 +3039,9 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert not any("collar E" in line for line in lines)
     first = scene.designs[0]
     assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET)"
-    assert first["purpose"].startswith("No target volume and no near miss gave a hole, so it is")
+    assert first["purpose"].startswith(
+        "No target volume, near miss or deposit-hypothesis body gave a hole, so it is"
+    )
     assert first["intervals"][0]["kind"] == "aimed ground"
     assert first["intervals"][0]["statement"] == "the ground it is aimed at, EX01"
     # The design page says once that the hole is no target, in its label, and in place of an
@@ -3299,11 +3239,12 @@ def _with_body_hole(run, rank: int) -> None:
     (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
 
 
-def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
+def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     """A deposit-body hole beside the target holes (the owner's request of 30 November 2026):
-    labelled with its tier and body wherever it is named, its purpose and design page naming
-    the body, its rank in its area, its leading model's Bayes factor, band and where the hole
-    runs through it, and the summary heading the programme as both."""
+    named wherever it is named by its body's own evidence, the body, its leading deposit model,
+    that model's Bayes factor and band, never by a nought chance of meeting a target it is not
+    aimed at (the owner's decision of 7 December 2026); its purpose gives the body's rank in its
+    area and where the hole runs through it, and the summary heads the programme as both."""
 
     from mining_pipeline.products.drill_package import design_lines, design_rows, summary_lines
 
@@ -3319,11 +3260,11 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
-    assert body["label"] == ("AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET)")
+    evidence = "IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47, strong)"
+    assert body["label"] == f"AR-DB01, deposit-body hole through {evidence}"
     assert body["purpose"].startswith(
-        "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
-        "model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 against barren ground, strong "
-        "evidence), which glows in the 3-D view"
+        "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim by its leading "
+        "deposit model's Bayes factor against barren ground, which glows in the 3-D view"
     )
     assert "runs 120 m through the body's own cells, entering at 40 m" in body["purpose"]
     assert "it also crosses IP3D-03 (Cu skarn, positive) 170-190 m" in body["purpose"]
@@ -3331,34 +3272,41 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     assert body["intervals"][0]["kind"] == "deposit body"
     assert body["intervals"][0]["statement"] == "the body it is aimed at, IP3D-01 (DB01)"
     assert body["intervals"][0]["values"] == "Bayes factor 47 against barren ground"
-    # Its design page describes the body once, in its purpose, and says once, in its label, that
-    # the hole is no target (the owner's decision of 3 December 2026).
+    # Its design page names the body's evidence once, in its label, and its rank once, in its
+    # purpose (the owner's decision of 3 December 2026), and never heads it as no target.
     page = " ".join(" ".join([body["label"], *design_lines(scene, body)]).split())
-    assert page.upper().count("NOT A TARGET") == 1
+    assert "NOT A TARGET" not in page.upper()
     assert page.count("rank 1 of 5") == 1 and page.count("Polymetallic") == 1
     assert "PREDICTED TARGET INTERVAL: none - no plausible model makes a target" in page
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert (
-        "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - THESE ARE NOT "
-        "TARGETS" in lines
+        "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - EACH DEPOSIT-BODY "
+        "HOLE TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
     )
-    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
-    # The summary names the body in the hole's one line; the design page describes it.
-    assert (
-        "AR-DB01 (deposit-body hole 1): aimed at body IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein); "
-        "chance of meeting target 0.00." in lines
-    )
+    assert "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
+    # The summary names the body by its evidence in the hole's one line, with how far the hole
+    # runs through it and no chance of meeting target; the design page describes it.
     text = " ".join(lines)
-    assert "rank 1 of 5" not in text and "Bayes factor 47" not in text
+    line = (
+        f"AR-DB01, deposit-body hole through {evidence}: its planned path runs 120 m through the "
+        "body's own cells."
+    )
+    assert line in text
+    assert "rank 1 of 5" not in text
     assert "IP3D-03 (tested by AR-DB01); IP3D-04 (no feasible collar" in text
     assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
     table, _, _ = design_rows(scene)
     row = table.set_index("drill_hole_id").loc["AR-DB01"]
-    assert row["status"] == "deposit-body hole 1 through IP3D-01 (NOT A TARGET)"
+    assert row["status"] == f"deposit-body hole 1 through {evidence}"
     assert row["body_id"] == "IP3D-01"
+    # Its chance of meeting target stays in the table's column.
+    assert row["hit_fraction"] == 0.0
 
 
 def test_deposit_body_holes_where_no_target_is_head_the_programme_before_exploration(tmp_path):
+    """A run made before 7 December 2026 proposed best exploration holes beside its deposit-body
+    holes; its package still names both."""
+
     from mining_pipeline.core.drilling.package_tiers import programme_heading, tier_target
     from mining_pipeline.products.drill_package import summary_lines
 
@@ -3373,11 +3321,16 @@ def test_deposit_body_holes_where_no_target_is_head_the_programme_before_explora
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     assert [d["name"] for d in scene.designs if d["programme"]][0] == "AR-DB01"
     assert programme_heading(scene) == (
-        "PROGRAMME HOLES: DEPOSIT-BODY HOLES, THEN BEST EXPLORATION HOLES - NOT TARGETS"
+        "PROGRAMME HOLES: DEPOSIT-BODY HOLES, THEN BEST EXPLORATION HOLES - EACH DEPOSIT-BODY "
+        "HOLE TESTS A DEPOSIT-HYPOTHESIS BODY; THE BEST EXPLORATION HOLES ARE NOT TARGETS"
     )
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
-    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
+    assert "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
     assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
+    # Its best exploration holes say only what is so of the run: no target volume or near miss
+    # gave a hole, while a deposit-hypothesis body did.
+    (best,) = [d for d in scene.designs if d["programme"] and d["name"] == "AR-EX01"]
+    assert best["purpose"].startswith("No target volume or near miss gave a hole, so it is")
     assert tier_target(
         {"tier": "deposit body", "body_id": "IP3D-01", "region_id": "DB01",
          "ground_from_m": 40.0, "ground_to_m": 160.0}

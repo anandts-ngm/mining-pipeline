@@ -89,7 +89,7 @@ from mining_pipeline.products.drill_package_sections import (
     palette_name,
     prepare_drawing,
     section_for,
-    section_magnetics,
+    take_section_magnetics,
 )
 from mining_pipeline.products.drill_package_tiers import programme_hole_line, tier_summary_lines
 from mining_pipeline.products.package_pages import fitted_text_page, table_pages, text_pages
@@ -221,19 +221,7 @@ def write_package(
     D.background = background
     sections = {d["name"]: section_for(D, d) for d in S.designs}
     longs = long_sections(D)
-    requests: dict[str, np.ndarray] = {}
-    for key, sec in [
-        *((f"section:{k}", v) for k, v in sections.items()),
-        *((f"long:{ls.name}", ls.sec) for ls in longs),
-    ]:
-        if sec.mag_points is not None:
-            requests[key] = sec.mag_points
-    magnetics = section_magnetics(D, requests)
-    for k, sec in sections.items():
-        sec.take_magnetics(magnetics[f"section:{k}"])
-    for ls in longs:
-        ls.sec.take_magnetics(magnetics[f"long:{ls.name}"])
-    del magnetics, requests
+    take_section_magnetics(D, list(sections.values()), [ls.sec for ls in longs])
     take_joint_models(D, list(sections.values()), longs)
     quote_joint_models(D)
     build_norms(D, [*sections.values(), *(ls.sec for ls in longs)])
@@ -373,7 +361,7 @@ def design_rows(S: PackageScene):
         e, n, z = d["collar"]
         rank = int(num(row.get("programme_rank", 0)))
         if d["tier"] != TARGET:
-            status = tier_status(d) if d["programme"] else "design option (NOT A TARGET)"
+            status = tier_status(d)
         elif not d["programme"]:
             status = "Pareto-optimal option"
         elif S.settings.declared:
@@ -609,8 +597,8 @@ def _cells(values) -> str:
 
 
 def design_lines(S: PackageScene, d: dict) -> list[str]:
-    """A hole's design page below its label: what it tests (and a deposit-body hole's body), its
-    class and value, its collar and survey, its predicted target interval, what it should cut, its
+    """A hole's design page below its label: what it tests (and a deposit-body hole's body), the
+    deposit-hypothesis bodies its planned path crosses, its class and value, its collar and survey, its predicted target interval, what it should cut, its
     expected intervals and the drilled holes nearest it. How the values along the hole are read
     is the Methods' (``drill_package_outputs.methods``), said once for every hole."""
 
@@ -619,10 +607,12 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     value = drill_package_outputs.value_of(d)
     role = drill_package_contingent.contingent_role(S, d)
     body = body_size_lines(S, d, _wrap)
+    crossed = drill_package_bodies.crossing_lines(S, d, _wrap)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
         *(["", *body] if body else []),
+        *(["", *crossed] if crossed else []),
         "",
         *(
             ["CLASS AND VALUE", *_wrap(drill_package_outputs.value_words(value)), ""]
@@ -1029,6 +1019,7 @@ def write_hole_data(
     from scipy.spatial import KDTree
 
     from mining_pipeline.core.drilling.package_models import magnetic_doi_field
+    from mining_pipeline.core.magnetics.body_response import block_files
 
     if folder.exists():
         shutil.rmtree(folder)
@@ -1112,7 +1103,7 @@ def write_hole_data(
                 index=False,
                 encoding="utf-8-sig",
             )
-            residuals = scope / f"{scope.name}_Scalar_Data_Residuals_v01.parquet"
+            residuals, record = block_files(model_path, "scalar")
             if residuals.is_file():
                 readings = pd.read_parquet(residuals)
                 readings[[c for c in MAGNETIC_READING_COLUMNS if c in readings]].to_csv(
@@ -1120,7 +1111,6 @@ def write_hole_data(
                     index=False,
                     encoding="utf-8-sig",
                 )
-            record = scope / f"{scope.name}_Inversion_Metadata_v01.json"
             if record.is_file():
                 shutil.copy(record, target / f"Magnetics_{scope.name}_Inversion_Record.json")
             models.append(model_path.name)

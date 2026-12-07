@@ -15,7 +15,10 @@ limit); with every source at its largest in the same cell (``largest_in_one_cell
 this ground, where the sources' strongest readings may lie apart); and as the largest combined
 belief any cell reached in any realisation. Each is given for the whole run and for every
 realisation family (``target_model.realisation_family``: the deposit type and the competing
-readings, the non-magnetic reading of the magnetics among them, which commits nothing).
+readings, the non-magnetic reading of the magnetics among them, which commits nothing). Where
+the largest belief was reached is recorded too (:func:`best_cell`): the cell, its depth, and its
+persistence and mean belief, which say how often and how strongly that ground comes near a
+target over all the realisations, where the largest belief is one realisation's alone.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import numpy as np
 if TYPE_CHECKING:
     from mining_pipeline.core.interpretation.target_model import RealisationSet
 
-__all__ = ["ATTAINABILITY_BASIS", "attainable_belief", "target_attainability"]
+__all__ = ["ATTAINABILITY_BASIS", "attainable_belief", "best_cell", "target_attainability"]
 
 ATTAINABILITY_BASIS = (
     "Dempster's rule gives a cell a combined belief of 1 - prod(1 - t_i) / (1 - K), where t_i is "
@@ -106,6 +109,31 @@ def target_attainability(model: RealisationSet) -> dict[str, Any]:
     }
     record["statement"] = statement(record)
     return record
+
+
+def best_cell(model: RealisationSet, depth) -> dict[str, float] | None:
+    """The cell below the ground whose largest combined belief over the realisations
+    (``RealisationSet.largest_belief``) is the highest, the first in the grid's order where several
+    share it: its centre's easting, northing and RL, its centre's depth below the ground
+    (``depth``, flat, one per cell), that largest belief, its persistence and its mean belief.
+    ``None`` for a set built without ``largest_belief`` or with no cell below the ground."""
+
+    most = model.largest_belief
+    below = np.asarray(model.below_ground, bool).reshape(-1)
+    if most is None or not below.any():
+        return None
+    values = np.where(below, np.nan_to_num(np.asarray(most, float), nan=-np.inf), -np.inf)
+    cell = int(np.argmax(values))
+    easting, northing, rl = (float(v) for v in model.centres()[cell])
+    return {
+        "easting": easting,
+        "northing": northing,
+        "rl_m": rl,
+        "depth_m": float(np.asarray(depth, float).reshape(-1)[cell]),
+        "largest_belief": float(values[cell]),
+        "persistence": float(np.asarray(model.persistence, float)[cell]),
+        "belief_mean": float(np.asarray(model.belief_mean, float)[cell]),
+    }
 
 
 def _masses(largest: Mapping[str, float]) -> str:

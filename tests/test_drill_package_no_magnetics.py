@@ -9,7 +9,7 @@ from mining_pipeline.products.drill_package_sections import colour_caption
 
 
 def _drawing(mag_paths):
-    return SimpleNamespace(scene=SimpleNamespace(mag_paths=mag_paths), chi_top=0.005)
+    return SimpleNamespace(scene=SimpleNamespace(mag_paths=mag_paths, mvi_paths=[]), chi_top=0.005)
 
 
 def test_an_area_with_no_magnetic_model_gets_no_susceptibility_long_section():

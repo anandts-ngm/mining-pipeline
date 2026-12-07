@@ -348,8 +348,9 @@ def _draw_models(axes, s, models, *, clip) -> None:
 
 def _draw_bodies(axes, s, bodies) -> None:
     """Each body drawn on this panel: its plan footprint where the line crosses it, between its
-    top and base below the ground, outlined, with its number. A number that would sit on one
-    already placed is moved along the line, so stacked bodies keep both numbers legible."""
+    top and base below the ground, in the outline every section draws a body in
+    (``section_panel.draw_outline``), with its number. A number that would sit on one already
+    placed is moved along the line, so stacked bodies keep both numbers legible."""
 
     placed: list[tuple[float, float]] = []
     x_room = (s.x[-1] - s.x[0]) * 0.025
@@ -360,11 +361,8 @@ def _draw_bodies(axes, s, bodies) -> None:
             x = np.array([body["from_m"], body["to_m"]])
         ground = np.interp(x, s.x, s.ground)
         top, base = ground - body["depth_from_m"], ground - body["depth_to_m"]
-        outline = np.r_[top, base[::-1], top[:1]]
-        axes.plot(
-            np.r_[x, x[::-1], x[:1]], outline, color=BODY_COLOUR, lw=0.9, zorder=6,
-            path_effects=HALO,
-        )  # fmt: skip
+        ring = np.c_[np.r_[x, x[::-1], x[:1]], np.r_[top, base[::-1], top[:1]]]
+        section_panel.draw_outline(axes, [ring], zorder=6)
         tag_x, tag_z = float(x.mean()), float(top.mean() + base.mean()) / 2
         while any(abs(tag_x - a) < x_room and abs(tag_z - b) < z_room for a, b in placed):
             tag_x += x_room
@@ -621,9 +619,14 @@ def draw_plan(figure, rect, *, frame, epsg, stretch, corridor, others, areas, la
     if len(collars):
         axes.scatter(collars.easting, collars.northing, s=12, marker="v", color=HOLE_COLOUR,
                      edgecolors="black", linewidths=0.4, zorder=7)  # fmt: skip
+    # The plan outlines each body as its section does, so the sheet keys one outline.
     for body in bodies:
-        map_sheets.draw_outline(axes, map_sheets.exterior(body["footprint"]),
-                                colour=BODY_COLOUR, width=0.6, dashes=(3, 1.5))  # fmt: skip
+        footprint = body["footprint"]
+        rings = [
+            np.asarray(part.exterior.coords, float)
+            for part in getattr(footprint, "geoms", [footprint])
+        ]
+        section_panel.draw_outline(axes, rings, zorder=6)
         point = body["footprint"].representative_point()
         if frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
             axes.text(point.x, point.y, str(body["number"]), fontsize=5, ha="center",

@@ -330,7 +330,13 @@ def _summary(
     for row in holes.itertuples():
         tier = getattr(row, "tier", "target")
         tier = "target" if not isinstance(tier, str) else tier
-        tier = tier if tier == "target" else f"{tier.upper()} (NOT A TARGET)"
+        tier = (
+            tier
+            if tier == "target"
+            else "DEPOSIT BODY (tests a deposit-hypothesis body)"
+            if tier == "deposit body"
+            else f"{tier.upper()} (NOT A TARGET)"
+        )
         target = f"{row.target} ({row.target_decision})" if isinstance(row.target, str) else "none"
         of = f" ({row.information_target})" if isinstance(row.information_target, str) else ""
         others = row.holes_sharing_information_target
