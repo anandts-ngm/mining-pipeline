@@ -1,15 +1,8 @@
 """A layer that opens hidden keeps its geometry beside the page until it is first shown."""
 
-import contextlib
 import copy
 import hashlib
 import json
-import os
-import re
-import subprocess
-import sys
-from collections.abc import Iterator
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,6 +12,7 @@ from mining_pipeline.core.datasets.scene_transport import (
     scene_asset_dependencies,
 )
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+from mining_pipeline.engine.publication import headless
 from mining_pipeline.products import scene_assets
 from mining_pipeline.products.scene_assets import package_scene_assets, write_scene_document
 from mining_pipeline.products.scene_compose import textured_mesh
@@ -284,31 +278,6 @@ _REFUSED = r"""
 """
 
 
-@contextlib.contextmanager
-def _served(folder: Path) -> Iterator[str]:
-    """The address of ``folder`` served on this machine, as the office web server serves a view.
-
-    The suite keeps sockets out of its own process, so the server runs in a process of its own,
-    on the loopback address only."""
-
-    process = subprocess.Popen(
-        [sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"],
-        cwd=folder,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    try:
-        assert process.stdout is not None
-        port = re.search(r"port (\d+)", process.stdout.readline())
-        assert port, "the local web server did not start"
-        yield f"http://127.0.0.1:{port.group(1)}"
-    finally:
-        process.terminate()
-        process.wait(timeout=10)
-
-
 def _open(
     tmp_path, scenario: str, *, tamper: bool = False, served: bool = False, engine: str = "webgl"
 ):
@@ -334,7 +303,7 @@ def _open(
             budget_ms=15000,
             url=path.as_uri() + query,
         )
-    with _served(tmp_path) as address:
+    with headless.served(tmp_path) as address:
         return browser_result(
             browser,
             tmp_path,

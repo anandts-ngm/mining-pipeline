@@ -222,7 +222,6 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
         window="900,700",
         budget_ms=15000,
         timeout=50,
-        headless="--headless",
     )
     assert report == {
         "passed": True,

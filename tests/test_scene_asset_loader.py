@@ -317,7 +317,6 @@ def test_classic_asset_script_loads_from_file_url_without_cors_or_server(tmp_pat
         window="900,700",
         budget_ms=10000,
         timeout=30,
-        headless="--headless",
     )
     assert _browser_report == {
         "passed": True,

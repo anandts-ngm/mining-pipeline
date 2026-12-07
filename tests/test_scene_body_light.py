@@ -102,7 +102,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     path.write_text(page, encoding="utf8")
     result = browser_result(
         browser, tmp_path, page, "light-result", path=path, window="900,700", budget_ms=3000,
-        timeout=50, headless="--headless",
+        timeout=50,
     )  # fmt: skip
     assert "error" not in result, result
     assert result["glError"] == 0

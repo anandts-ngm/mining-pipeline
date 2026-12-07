@@ -572,7 +572,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="900,700",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
     )
     assert report == {"passed": True}, report
 
@@ -773,7 +772,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
     )
     assert report == {"passed": True}, report
 
@@ -826,7 +824,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="900,700",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
     )
     assert _browser_report == {"passed": True}
 

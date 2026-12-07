@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+from mining_pipeline.engine.publication.headless import command
 from mining_pipeline.engine.publication.web_site import LicenceState, WebSite, site_front
 from mining_pipeline.products import scene_browser
 from mining_pipeline.products.scene_assets import write_scene_document
@@ -555,18 +556,7 @@ def test_the_next_licence_is_measured_as_it_arrives_and_then_opened_from_the_bro
         # Without --dump-dom the browser stays open until it is stopped, once the page opened
         # has posted what it found.
         chrome = subprocess.Popen(
-            [
-                browser,
-                "--headless",
-                "--no-sandbox",
-                "--no-first-run",
-                "--disable-background-networking",
-                "--enable-unsafe-swiftshader",
-                "--use-angle=swiftshader",
-                f"--user-data-dir={tmp_path / 'browser'}",
-                "--window-size=900,700",
-                f"{address}/nudengiin-khar/",
-            ],
+            command(browser, f"{address}/nudengiin-khar/", profile=tmp_path / "browser"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,

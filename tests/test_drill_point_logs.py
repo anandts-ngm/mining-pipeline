@@ -333,7 +333,6 @@ const out=document.createElement('pre');out.id='point-result';out.textContent=JS
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        headless="--headless",
         url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
     )
     assert report == {"passed": engine}, report

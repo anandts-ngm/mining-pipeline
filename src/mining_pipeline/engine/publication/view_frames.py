@@ -2,11 +2,12 @@
 drawings of the same view pixel by pixel.
 
 A change to how the view draws (its code, not its data) is meant to leave what the reader sees
-unchanged unless it sets out to change it. ``capture`` copies a view's page and the geometry
-files beside it into a temporary folder, splices a short script into the copy (never the run's
-own page) and opens it in headless Chrome or Edge. The script waits until every layer the view
-opens with has loaded, then draws the canvas from each of ``VIEWS`` in turn and reads it back as
-a PNG. ``compare`` counts the pixels two drawings differ in and by how much. ``with_viewer``
+unchanged unless it sets out to change it. ``capture`` copies a view's page and every file it
+loads or links to into a temporary folder as the site would serve them (``web_site.view_files``),
+splices a short script into the copy (never the run's own page) and opens it served over HTTP in
+headless Chrome or Edge by the harness the view check uses (``headless``), which collects every
+error the page raises. The script waits until every layer the view opens with has
+loaded, then draws the canvas from each of ``VIEWS`` in turn and reads it back as a PNG. ``compare`` counts the pixels two drawings differ in and by how much. ``with_viewer``
 gives a page the viewer scripts of another checkout, so one view's data can be drawn by the code
 before a change and by the code after it.
 
@@ -19,13 +20,9 @@ from __future__ import annotations
 
 import argparse
 import base64
-import html
 import io
 import json
-import os
 import re
-import shutil
-import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,35 +30,48 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["VIEWS", "capture", "compare", "with_viewer"]
+from mining_pipeline.engine.publication.headless import (
+    ERRORS,
+    collecting,
+    dumped,
+    find_browser,
+    launch,
+    served,
+    stage,
+)
+from mining_pipeline.engine.publication.web_site import PAGE, view_files
+
+__all = ["VIEWS", "capture", "compare", "with_viewer"]
 
 #: The camera positions drawn, each with the camera at rest. ``opening`` is the view as the page
 #: opens on the licence. The others start from the area framed as Go to frames it (the licence
-#: where no area is named): ``area`` that framing itself; ``shell`` closed in on the area's
-#: largest shell shown; ``trench`` on the area's first dug trench, the ground cut open over it,
+#: where no area is named): ``area`` that framing itself; ``shell`` closed in on the shell shown
+#: in the area whose box is largest; ``trench`` on the area's first dug trench, the ground cut
+#: open over it,
 #: with the holes beside it; ``holes`` on the hole nearest the middle of the holes collared in the
 #: area's frame. A view without a shell, trench or hole in the area draws nothing for that
 #: position.
 VIEWS = ("opening", "area", "shell", "trench", "holes")
-#: The statements the compiled scene_page.js ends its start-up with (tests/helpers/browser.py).
+#: The statements the compiled scene_page.js ends its start-up with, which the capture (and the
+#: tests' checks) are put in front of so they run before the first frame is drawn.
 FIRST_DRAW = "window.addEventListener('resize', draw);\n    draw();"
 #: The first line of each viewer script, compiled or vendored, which ``with_viewer`` finds them
 #: by.
 _GENERATED = re.compile(r"// ((?:scene|vendor)_[a-z0-9_]+\.js) is generated from")
 
-#: Put at the top of the page: collects the errors the page raises, and reports them where the
-#: page never reaches the capture (an error in its start-up) or the capture does not finish.
-_COLLECTOR = r"""<script>window.__viewFrameErrors=[];
-addEventListener('error',e=>__viewFrameErrors.push('error: '+(e.message||e.type)));
-addEventListener('unhandledrejection',e=>__viewFrameErrors.push('rejection: '+((e.reason&&(e.reason.message||e.reason))||'unknown')));
-addEventListener('load',()=>setTimeout(()=>{if(document.getElementById('view-frames'))return;
- const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify({frames:{},cameras:{},notes:{},errors:['the view did not finish drawing',...__viewFrameErrors]});document.body.append(pre);},__GIVE_UP__));
-</script>"""
+#: Run before the page's own scripts: reports what the page raised where it never reaches the
+#: capture (an error in its start-up) or the capture does not finish in time.
+_GIVE_UP = (
+    "addEventListener('load',()=>setTimeout(()=>{if(document.getElementById('view-frames'))return;"
+    "const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify("
+    f"{{frames:{{}},cameras:{{}},notes:{{}},errors:['the view did not finish drawing',...{ERRORS}]}});"
+    "document.body.append(pre);},__GIVE_UP__));"
+)
 
 _CAPTURE = r"""
 window.addEventListener('load',()=>{
- const out={frames:{},cameras:{},notes:{},errors:window.__viewFrameErrors},AREA=__AREA__,pending=[...__VIEWS__];
- try{const x=gl.getExtension('WEBGL_debug_renderer_info');out.renderer=x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);}catch(e){out.renderer=null;}
+ const out={frames:{},cameras:{},notes:{},errors:window[__ERRORS__]},AREA=__AREA__,pending=[...__VIEWS__];
+ try{const c=canvas.getContext('webgl2')||gl,x=c.getExtension('WEBGL_debug_renderer_info');out.renderer=x?c.getParameter(x.UNMASKED_RENDERER_WEBGL):c.getParameter(c.RENDERER);}catch(e){out.renderer=null;}
  const loading=()=>meshes.some((m,i)=>visible[i]&&m.geometry==='loading')||textured.some(m=>texturedVisible[m.toggle]&&(m.geometry==='loading'||m.status==='loading'))
   ||surfaces.some(s=>s.status==='loading')||overlayStatus.includes('loading');
  const inArea=record=>AREA===null||layerArea(record)===AREA;
@@ -70,7 +80,7 @@ window.addEventListener('load',()=>{
   if(k<0)throw Error('the view has no area '+AREA);const go=document.getElementById('goto');go.value=String(k);go.dispatchEvent(new Event('change'));}
  function frameOn(e,n,z,extent){camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],extent);}
  const VIEW={opening,area,
-  shell(){area();let best=-1,most=0;meshes.forEach((m,i)=>{if(!visible[i]||S.bodies[i].deposit||!inArea(S.bodies[i])||!m.bounds)return;const g=drawnBody(m);if(g.count>most){most=g.count;best=i;}});
+  shell(){area();let best=-1,most=0;meshes.forEach((m,i)=>{const b=m.bounds;if(!visible[i]||S.bodies[i].deposit||!inArea(S.bodies[i])||!b)return;const size=(b[3]-b[0])*(b[4]-b[1])*Math.max(1,b[5]-b[2]);if(size>most){most=size;best=i;}});
    if(best<0)return false;const b=meshes[best].bounds;frameOn((b[0]+b[3])/2,(b[1]+b[4])/2,(b[2]+b[5])/2,Math.max(b[3]-b[0],b[4]-b[1])*0.6);},
   trench(){area();const t=textured.find(m=>S.textured[m.index].trench&&texturedVisible[m.toggle]&&inArea(m));if(!t)return false;
    const x=S.textured[t.index].extent_m;frameOn((x[0]+x[3])/2,(x[1]+x[4])/2,(x[2]+x[5])/2,Math.max(60,1.5*Math.max(x[3]-x[0],x[4]-x[1])));},
@@ -78,13 +88,15 @@ window.addEventListener('load',()=>{
    const own=(S.drillholes||[]).filter(h=>Number.isFinite(h.e)&&Number.isFinite(h.n)&&Number.isFinite(h.z)&&(!box||(h.e>=box[0]&&h.e<=box[2]&&h.n>=box[1]&&h.n<=box[3])));if(!own.length)return false;
    const e=own.reduce((s,h)=>s+h.e,0)/own.length,n=own.reduce((s,h)=>s+h.n,0)/own.length;
    const h=own.reduce((a,b)=>Math.hypot(b.e-e,b.n-n)<Math.hypot(a.e-e,a.n-n)?b:a);frameOn(h.e,h.n,h.z-100,300);}};
+ function seen(){const c=document.createElement('canvas');c.width=canvas.width;c.height=canvas.height;const x=c.getContext('2d');
+  x.fillStyle=getComputedStyle(document.body).backgroundColor;x.fillRect(0,0,c.width,c.height);x.drawImage(canvas,0,0);return c.toDataURL('image/png');}
  let calm=0;
  function next(){
   if(loading()){calm=0;draw();setTimeout(next,250);return;}
   if(++calm<3){draw();setTimeout(next,250);return;}
   const name=pending.shift();
   if(name===undefined){const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify(out);document.body.append(pre);return;}
-  try{if(VIEW[name]()===false){out.frames[name]=null;}else{draw();out.frames[name]=canvas.toDataURL('image/png');
+  try{if(VIEW[name]()===false){out.frames[name]=null;}else{draw();out.frames[name]=seen();
    out.cameras[name]={yaw:camera.yaw,pitch:camera.pitch,target:camera.target,distance:camera.distance,canvas:[canvas.width,canvas.height]};
    out.notes[name]=window.__viewFrameNotes?JSON.parse(JSON.stringify(window.__viewFrameNotes)):null;}}
   catch(e){out.errors.push(name+': '+String(e&&e.stack||e));}
@@ -123,17 +135,6 @@ def with_viewer(page: str, viewer: Path) -> str:
     return re.sub(r"(<script>)(.*?)(</script>)", replaced, page, flags=re.S)
 
 
-def _stage(page: Path, folder: Path, text: str) -> Path:
-    """A copy of ``page`` holding ``text`` in ``folder``, beside a copy of its geometry files."""
-
-    assets = page.parent / "Scene_Assets"
-    if assets.is_dir() and not (folder / "Scene_Assets").exists():
-        shutil.copytree(assets, folder / "Scene_Assets")
-    staged = folder / page.name
-    staged.write_text(text, encoding="utf-8")
-    return staged
-
-
 def capture(
     page: Path,
     *,
@@ -150,7 +151,10 @@ def capture(
 ) -> dict[str, Any]:
     """The canvas of the view ``page`` drawn from each of ``views`` (:data:`VIEWS`), as RGBA
     arrays under ``frames`` (``None`` for a position the view has nothing to frame), with the
-    camera of each, the renderer that drew them and any error the page raised.
+    camera of each, the renderer that drew them and any error the page raised. Each drawing is
+    the canvas laid over the page's background, as the reader sees it: where a drawing leaves the
+    canvas less than opaque, the canvas read alone gives its colours divided by that opacity,
+    lighter than any reader sees them.
 
     ``area`` names the area the positions are framed in, as the page's Go to lists it. ``viewer``
     draws the view with another checkout's viewer scripts (:func:`with_viewer`). ``splice`` is
@@ -168,52 +172,29 @@ def capture(
         text = with_viewer(text, Path(viewer))
     if text.count(FIRST_DRAW) != 1:
         raise ValueError(f"{page} is not a 3-D view page this check can draw")
-    script = _CAPTURE.replace("__AREA__", json.dumps(area)).replace(
-        "__VIEWS__", json.dumps(list(views))
+    script = (
+        _CAPTURE.replace("__AREA__", json.dumps(area))
+        .replace("__VIEWS__", json.dumps(list(views)))
+        .replace("__ERRORS__", json.dumps(ERRORS))
     )
     text = text.replace(FIRST_DRAW, splice + script + FIRST_DRAW)
-    head = re.search(r"<head[^>]*>", text, re.IGNORECASE)
-    at = head.end() if head else 0
-    collector = _COLLECTOR.replace("__GIVE_UP__", str(int(budget_ms * 0.9)))
-    first = f"<script>{early}</script>" if early else ""
-    text = text[:at] + collector + first + text[at:]
-    flags = (
-        ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-        if angle == "swiftshader"
-        else [f"--use-angle={angle}", "--ignore-gpu-blocklist"]
-    )
+    text = collecting(text, _GIVE_UP.replace("__GIVE_UP__", str(int(budget_ms * 0.9))), early)
     with tempfile.TemporaryDirectory(prefix="view-frames-") as temporary:
-        folder = Path(temporary)
-        staged = _stage(Path(page), folder, text)
-        result = subprocess.run(
-            [
-                browser,
-                "--headless=new",
-                "--no-sandbox",
-                "--no-first-run",
-                "--disable-background-networking",
-                "--hide-scrollbars",
-                *flags,
-                f"--user-data-dir={folder / 'profile'}",
-                f"--window-size={window[0]},{window[1]}",
-                f"--virtual-time-budget={int(budget_ms)}",
-                "--dump-dom",
-                staged.as_uri(),
-            ],
-            capture_output=True,
-            timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            check=False,
-        )
-    found = re.search(
-        r'<pre id="view-frames">(.*?)</pre>', result.stdout.decode("utf8", "replace"), re.S
-    )
-    if result.returncode != 0 or not found:
+        root = Path(temporary)
+        folder = root / "view"
+        stage(view_files(Path(page)).items(), folder)
+        (folder / PAGE).write_text(text, encoding="utf-8")
+        with served(folder) as base:
+            result = launch(
+                browser, f"{base}/", profile=root / "profile", window=window, angle=angle,
+                budget_ms=budget_ms, timeout=timeout,
+            )  # fmt: skip
+    drawn = dumped(result, "view-frames")
+    if drawn is None:
         raise RuntimeError(
             "the view did not finish drawing in the browser: "
             + result.stderr.decode("utf8", "replace")[-1500:]
         )
-    drawn = json.loads(html.unescape(found.group(1)))
     drawn["frames"] = {
         name: None if uri is None else _pixels(uri) for name, uri in drawn["frames"].items()
     }
@@ -259,8 +240,6 @@ def _save(frames: dict[str, np.ndarray | None], folder: Path, tag: str) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Draw one view by two viewers (or two pages) and report how their drawings differ."""
-
-    from mining_pipeline.engine.publication.view_check import find_browser
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("before", type=Path, help="the view's page as drawn before")

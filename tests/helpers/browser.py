@@ -6,10 +6,8 @@ skipping it; locally the test is skipped.
 
 from __future__ import annotations
 
-import html
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,15 +15,12 @@ from typing import Any
 
 import pytest
 
+from mining_pipeline.engine.publication.view_frames import FIRST_DRAW
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SRC_PRODUCTS = REPOSITORY_ROOT / "src" / "mining_pipeline" / "products"
 #: The compiler ``npm ci --ignore-scripts`` installs at the version package.json pins.
 TYPESCRIPT = REPOSITORY_ROOT / "node_modules" / "typescript"
-
-#: The statements every rendered scene page ends its start-up with, as tsc prints them in the
-#: compiled viewer/scene_page.js. Checks are spliced in front of them so they register before the
-#: first frame is drawn.
-FIRST_DRAW = "window.addEventListener('resize', draw);\n    draw();"
 
 
 def _unavailable(runtime: str, purpose: str) -> None:
@@ -60,10 +55,10 @@ def require_typescript(purpose: str) -> Path:
 
 
 def browser_executable() -> str | None:
-    """The browser the tests drive: the pipeline's own choice (``view_check.find_browser``), a
+    """The browser the tests drive: the pipeline's own choice (``headless.find_browser``), a
     ``CHROME_BIN`` that names none failing the test."""
 
-    from mining_pipeline.engine.publication.view_check import find_browser
+    from mining_pipeline.engine.publication.headless import find_browser
 
     try:
         return find_browser()
@@ -127,41 +122,28 @@ def browser_result(
     budget_ms: int = 3000,
     timeout: float = 50,
     path: Path | None = None,
-    headless: str = "--headless",
     url: str | None = None,
     flags: tuple[str, ...] = (),
 ) -> Any:
     """Load ``page`` in headless Chromium and return the JSON it writes to ``<pre id=result_id>``.
 
-    The page is written to ``path`` and opened from disk, or from ``url`` where a test serves it.
-    SwiftShader gives every machine the same software WebGL, so rendered pixels and picking do
-    not depend on the local graphics driver. ``flags`` are further command-line switches.
+    The page is written to ``path`` and opened from disk, or from ``url`` where a test serves it,
+    by the pipeline's own harness (``engine/publication/headless``). SwiftShader gives every
+    machine the same software WebGL, so rendered pixels and picking do not depend on the local
+    graphics driver. ``flags`` are further command-line switches.
     """
+
+    from mining_pipeline.engine.publication.headless import dumped, launch
 
     path = path or tmp_path / f"{result_id}.html"
     path.write_text(page, encoding="utf8")
+    width, height = (int(side) for side in window.split(","))
 
     def load(profile: str) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run(
-            [
-                browser,
-                headless,
-                "--no-sandbox",
-                "--no-first-run",
-                "--disable-background-networking",
-                "--enable-unsafe-swiftshader",
-                "--use-angle=swiftshader",
-                f"--user-data-dir={tmp_path / profile}",
-                f"--window-size={window}",
-                f"--virtual-time-budget={budget_ms}",
-                *flags,
-                "--dump-dom",
-                url or path.as_uri(),
-            ],
-            capture_output=True,
-            timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        return launch(
+            browser, url or path.as_uri(), profile=tmp_path / profile, window=(width, height),
+            budget_ms=budget_ms, timeout=timeout, extra=(*flags, "--dump-dom"),
+        )  # fmt: skip
 
     # Software WebGL competes for the processor with whatever else the machine runs (an
     # inversion, the other test workers), and a browser that starts slowly under that load can
@@ -172,10 +154,6 @@ def browser_result(
     except subprocess.TimeoutExpired:
         result = load("browser-again")
     assert result.returncode == 0, result.stderr.decode("utf8", errors="replace")[-2000:]
-    match = re.search(
-        rf'<pre id="{re.escape(result_id)}">(.*?)</pre>',
-        result.stdout.decode("utf8", errors="replace"),
-        re.S,
-    )
-    assert match, result.stderr.decode("utf8", errors="replace")[-2000:]
-    return json.loads(html.unescape(match.group(1)))
+    found = dumped(result, result_id)
+    assert found is not None, result.stderr.decode("utf8", errors="replace")[-2000:]
+    return found

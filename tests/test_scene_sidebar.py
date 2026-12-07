@@ -123,7 +123,6 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
         window="1200,900",
         budget_ms=3000,
         timeout=30,
-        headless="--headless=new",
     )
     assert result.get("passed"), result
     assert scene == original

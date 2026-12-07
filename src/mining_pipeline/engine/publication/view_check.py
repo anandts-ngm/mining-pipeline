@@ -18,58 +18,31 @@ from __future__ import annotations
 
 import html
 import json
-import os
-import re
-import shutil
-import subprocess
-import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from mining_pipeline.engine.publication.headless import (
+    ERRORS,
+    collecting,
+    dumped,
+    find_browser,
+    launch,
+    served,
+    stage,
+)
 
 if TYPE_CHECKING:
     from mining_pipeline.engine.publication.web_site import SealedView
 
-__all__ = ["CHECK_PAGE", "check_view", "find_browser"]
+__all__ = ["CHECK_PAGE", "check_view"]
 
-#: The browsers looked for, in order, after ``CHROME_BIN``.
-_COMMANDS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
-_WINDOWS_BROWSERS = (
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-)
 #: The page the view's copy is opened in, beside the licence's folder.
 CHECK_PAGE = "view-check.html"
 #: What the page says when the browser gives it no WebGL (``scene_page.ts``).
 _NO_WEBGL = "WebGL is not available"
-_COLLECTOR = (
-    "<script>window.__viewCheckErrors=[];"
-    "addEventListener('error',e=>__viewCheckErrors.push('error: '+(e.message||e.type)));"
-    "addEventListener('unhandledrejection',e=>__viewCheckErrors.push('rejection: '+"
-    "((e.reason&&(e.reason.message||e.reason))||'unknown')));"
-    "(()=>{const c=console.error;console.error=(...a)=>{__viewCheckErrors.push('console.error: '+"
-    "a.map(String).join(' '));c.apply(console,a);};})();</script>"
-)
-
-
-def find_browser() -> str | None:
-    """Chrome or Edge to check a view with: ``CHROME_BIN`` where set (a path or a command),
-    else the first found of Chrome, Chromium and, on Windows, Chrome or Edge where they install."""
-
-    configured = os.environ.get("CHROME_BIN")
-    if configured:
-        if Path(configured).is_file():
-            return configured
-        resolved = shutil.which(configured)
-        if resolved and Path(resolved).is_file():
-            return resolved
-        raise ValueError(f"CHROME_BIN does not name an available browser executable: {configured}")
-    candidates = [shutil.which(command) for command in _COMMANDS] + list(_WINDOWS_BROWSERS)
-    return next((path for path in candidates if path and Path(path).is_file()), None)
+#: The size of the window the view is opened in.
+WINDOW = (1600, 1000)
 
 
 def _check_page(licence: str, settle_ms: int) -> str:
@@ -80,7 +53,7 @@ def _check_page(licence: str, settle_ms: int) -> str:
 const frame = document.getElementById("view");
 frame.addEventListener("load", () => setTimeout(() => {{
   const w = frame.contentWindow, d = frame.contentDocument, out = {{}};
-  out.errors = (w.__viewCheckErrors || []).slice(0, 50);
+  out.errors = (w.{ERRORS} || []).slice(0, 50);
   out.webgl = !(d.body && d.body.innerText.includes({json.dumps(_NO_WEBGL)}));
   out.text = d.body ? d.body.innerText.trim().length : 0;
   const canvas = d.querySelector("canvas");
@@ -91,64 +64,12 @@ frame.addEventListener("load", () => setTimeout(() => {{
 </script></body></html>"""
 
 
-@contextmanager
-def _served(folder: Path) -> Iterator[str]:
-    """The address of ``folder`` served on this machine's loopback address only, by a web server
-    in a process of its own (the test suite keeps sockets out of its own process)."""
-
-    process = subprocess.Popen(
-        [sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"],
-        cwd=folder,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    try:
-        line = process.stdout.readline() if process.stdout else ""
-        port = re.search(r"port (\d+)", line)
-        if not port:
-            raise RuntimeError(f"the local web server for the view check did not start: {line!r}")
-        yield f"http://127.0.0.1:{port.group(1)}"
-    finally:
-        process.terminate()
-        process.wait(timeout=10)
-
-
 def _stage(view: SealedView, root: Path, licence: str) -> None:
     folder = root / licence
-    for item in view.files:
-        target = folder / item.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(item.source, target)
+    stage(((item.source, item.name) for item in view.files), folder)
     page = folder / "index.html"
     text = page.read_text(encoding="utf-8", errors="surrogateescape")
-    head = re.search(r"<head[^>]*>", text, re.IGNORECASE)
-    at = head.end() if head else 0
-    page.write_text(text[:at] + _COLLECTOR + text[at:], encoding="utf-8", errors="surrogateescape")
-
-
-def _browse(browser: str, url: str, profile: Path, budget_ms: int, timeout: float, *extra: str):
-    return subprocess.run(
-        [
-            browser,
-            "--headless=new",
-            "--no-first-run",
-            "--disable-background-networking",
-            "--disable-gpu-sandbox",
-            "--use-angle=swiftshader",
-            "--enable-unsafe-swiftshader",
-            f"--user-data-dir={profile}",
-            "--window-size=1600,1000",
-            f"--virtual-time-budget={int(budget_ms)}",
-            *extra,
-            url,
-        ],
-        capture_output=True,
-        timeout=timeout,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        check=False,
-    )
+    page.write_text(collecting(text), encoding="utf-8", errors="surrogateescape")
 
 
 def check_view(
@@ -178,14 +99,13 @@ def check_view(
         root = Path(temporary)
         _stage(view, root, licence)
         (root / CHECK_PAGE).write_text(_check_page(licence, settle_ms), encoding="utf-8")
-        with _served(root) as base:
-            result = _browse(
-                browser, f"{base}/{CHECK_PAGE}", root / "profile", budget_ms, timeout, "--dump-dom"
-            )
-            match = re.search(
-                r'<pre id="result">(.*?)</pre>', result.stdout.decode("utf8", "replace"), re.S
-            )
-            if result.returncode != 0 or not match or not match.group(1).strip():
+        with served(root) as base:
+            result = launch(
+                browser, f"{base}/{CHECK_PAGE}", profile=root / "profile", window=WINDOW,
+                budget_ms=budget_ms, timeout=timeout,
+            )  # fmt: skip
+            found = dumped(result, "result")
+            if found is None:
                 return {
                     "checked": True,
                     "ok": False,
@@ -193,13 +113,12 @@ def check_view(
                     "errors": ["the page did not finish loading in the browser"],
                     "stderr": result.stderr.decode("utf8", "replace")[-1500:],
                 }
-            found = json.loads(html.unescape(match.group(1)))
             if screenshot is not None:
                 screenshot = Path(screenshot).resolve()
                 screenshot.parent.mkdir(parents=True, exist_ok=True)
-                _browse(
-                    browser, f"{base}/{licence}/", root / "profile-shot", budget_ms, timeout,
-                    f"--screenshot={screenshot}",
+                launch(
+                    browser, f"{base}/{licence}/", profile=root / "profile-shot", window=WINDOW,
+                    budget_ms=budget_ms, timeout=timeout, extra=(f"--screenshot={screenshot}",),
                 )  # fmt: skip
     canvas = found.get("canvas")
     drew = bool(canvas) and all(int(side) > 0 for side in canvas)

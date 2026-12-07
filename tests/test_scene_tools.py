@@ -126,7 +126,6 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
         window="1200,900",
         budget_ms=5000,
         timeout=60,
-        headless="--headless=new",
     )
     assert result.get("passed"), result
     name, data = result["snapshot"]
