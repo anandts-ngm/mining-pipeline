@@ -492,8 +492,8 @@ const SceneInspection = (() => {
     // see-through.
     const GLOWING_BANDS = { positive: true, strong: true, "very strong": true };
     // How a deposit body is drawn: solid where it glows and see-through where it does not, and
-    // in what colour. A page written before 4 December 2026 records no fill, and fills its
-    // bodies in their leading deposit models' colours.
+    // in what colour. A page written before the bodies were filled by their quantity (7 December
+    // 2026) records no fill, and fills its bodies in their leading deposit models' colours.
     function depositDrawn(d) {
         const glows = !!GLOWING_BANDS[d.glow ?? d.evidence ?? ""];
         const how = say(glows ? "Solid, as every body that glows is." : "See-through, as every body that does not glow is, so what lies inside it shows.");

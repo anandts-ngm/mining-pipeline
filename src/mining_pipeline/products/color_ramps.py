@@ -344,7 +344,7 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 
 
 #: The fill of a deposit-hypothesis body in every 3-D view, by the quantity of the model it was
-#: found in, one colour per quantity (the owner's trial of 4 December 2026). A body filled in its
+#: found in, one colour per quantity (the owner's choice of 7 December 2026). A body filled in its
 #: leading deposit model's colour made hue mean two things in one view: on a shell or a section
 #: it says what was measured and how much, on a body which deposit type a run ranks first, so a
 #: chargeable body in a sea green read as anything but chargeability. Filled by its quantity, a

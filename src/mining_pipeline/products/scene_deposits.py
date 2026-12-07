@@ -86,13 +86,14 @@ OPENING_RULE = (
     "ground, highest first, equal factors sharing a rank. Every body is shown when the page "
     "opens, and carries its label in the scene, its band of evidence in it."
 )
-#: How a body is drawn (the owner's requests of 24 and 30 November 2026, decision of 3 December
-#: 2026 and trial of 4 December 2026): solid, in the colour of the quantity of the model it was
-#: found in (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was measured, as a shell's
-#: does; its leading deposit model in that model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``)
-#: on its label's dot, its details, the legend and the layer tree, and as its fill while the
-#: reader asks for it; glowing white by the band of that model's Bayes factor alone
-#: (``deposit_bands.glow_band``), so the glow says how strong the evidence is.
+#: How a body is drawn (the owner's requests of 24 and 30 November 2026 and decisions of 3 and 7
+#: December 2026): in the colour of the quantity of the model it was found in
+#: (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was measured, as a shell's does; its
+#: leading deposit model in that model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``) on its
+#: label's dot, its details, the legend and the layer tree, and as its fill while the reader asks
+#: for it; glowing white by the band of that model's Bayes factor alone
+#: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid where it
+#: glows and see-through where it does not, so what lies inside a body too weak to glow shows.
 GLOW_RULE = (
     "Each deposit-hypothesis body is drawn in the colour of the quantity it was found in: "
     "a chargeable body yellow, a magnetic body red (a body of a resistivity model would be "

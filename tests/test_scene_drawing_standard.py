@@ -204,8 +204,8 @@ def test_the_glow_white_stays_apart_from_every_body_for_every_reader():
 
 
 def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
-    """A deposit body's fill says the quantity it was found in, one colour each (the owner's trial
-    of 4 December 2026): chargeability yellow, magnetic red and resistivity green, the high ends
+    """A deposit body's fill says the quantity it was found in, one colour each (the owner's choice
+    of 7 December 2026): chargeability yellow, magnetic red and resistivity green, the high ends
     of their palettes in the solids' band. The three lie 15 CIEDE2000 or more from one another and
     from every colour the view keeps for one meaning, the trench brown, the proposed trenches'
     blue, the licence boundary's red and both ends of the backdrop, and above the colour-blind

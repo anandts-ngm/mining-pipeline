@@ -87,11 +87,11 @@ def deposit_of(body: dict) -> dict:
 
 
 def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path):
-    """Each body the run ranked is drawn from the view's own model, solid, with its rank in its
-    area, the run's ranking of the deposit models and its source, and every one opens shown, in
-    the colour of the quantity it was found in (the owner's trial of 4 December 2026): the
-    chargeable body yellow with positive evidence (a Bayes factor of 4.2), its leading model the
-    porphyry, the magnetic body, which the run ranks barren ground first for, red and solid too,
+    """Each body the run ranked is drawn from the view's own model, with its rank in its area, the
+    run's ranking of the deposit models and its source, and every one opens shown, in the colour
+    of the quantity it was found in (the owner's choice of 7 December 2026): the chargeable body
+    yellow with positive evidence (a Bayes factor of 4.2), its leading model the porphyry, the
+    magnetic body, which the run ranks barren ground first for, red,
     its leading model the skarn, each model's colour recorded for the body's label; the view
     records the opening and glow rules, the ranks, each body's bands and fill, the bodies barren
     ground leads and what it drew, and opens every shell of both bodies' inversions hidden."""
@@ -682,7 +682,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
     rank with their leading model and weight; every body is shown when the page opens, solid if it
-    glows and see-through if it does not (the owner's trial of 4 December 2026), and the shells
+    glows and see-through if it does not (the owner's choice of 7 December 2026), and the shells
     of their inversions hidden, a tick away and solid when switched on (the owner's decision of 3
     December 2026). The one whose run ranks a deposit model first is labelled by its
     rank, its leading model's short name, weight and band of evidence (the full name its label's
@@ -879,6 +879,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
    const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   result.colour=c.colour;result.shown=read();
+  const tick=document.getElementById('by-model');tick.checked=true;tick.dispatchEvent(new Event('change'));
+  result.modelColour=S.bodies[bi].deposit.model_colour;result.byModel=read();
+  tick.checked=false;tick.dispatchEvent(new Event('change'));result.shownAgain=read();
   updateLegend();result.legend=document.getElementById('legend-body').textContent;
   inspector.inspect('hole:'+hi);result.details=document.getElementById('feature-inspector').textContent;
   visible[bi]=false;updateLegend();result.legendHidden=document.getElementById('legend-body').textContent;
@@ -896,8 +899,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path, engine):
     """In the page the hole's stretch inside the body is drawn in the body's colour, through the
     body's surface, while the body is shown, with a legend line saying so and the stretch in the
-    hole's details; hidden, the body leaves the hole its ordinary trace there. three.js draws it
-    as the page's own WebGL does."""
+    hole's details, and in the body's leading model's colour while Colour bodies by deposit model
+    is on; hidden, the body leaves the hole its ordinary trace there. three.js draws it as the
+    page's own WebGL does."""
 
     from mining_pipeline.products import color_ramps
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -915,6 +919,9 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     assert result["glError"] == 0
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)
+    model = [round(255 * v) for v in color_ramps.hex_to_rgb(result["modelColour"])]
+    assert np.abs(np.array(result["byModel"]) - model).max() <= 3, (result["byModel"], model)
+    assert np.abs(np.array(result["shownAgain"]) - body).max() <= 3, result["shownAgain"]
     # The hole is a historical one, so its ordinary trace is the historical holes' sage.
     assert result["kind"] == "historical"
     assert result["trace"] == [

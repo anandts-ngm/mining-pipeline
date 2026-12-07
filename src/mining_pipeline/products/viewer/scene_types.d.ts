@@ -236,8 +236,9 @@ type SceneDeposit = {
     method: string;
     model: string;
     /** The fill its quantity takes (color_ramps.BODY_FILL_COLOURS): ``chargeability``,
-        ``magnetic`` or ``resistivity``. A page written before 4 December 2026 has none, and
-        fills its bodies in their leading deposit models' colours. */
+        ``magnetic`` or ``resistivity``. A page written before the bodies were filled by their
+        quantity (7 December 2026) has none, and fills its bodies in their leading deposit
+        models' colours. */
     fill?: 'chargeability' | 'magnetic' | 'resistivity';
     /** Its leading deposit model's colour (color_ramps.DEPOSIT_MODEL_COLOURS), on its label's
         dot, its details, the legend and the layer tree, and its fill while the reader colours

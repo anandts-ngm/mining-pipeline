@@ -411,7 +411,7 @@ const SceneI18n = (() => {
         "The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour.": "Цагаан гэрэлтэлт нь өнгөнөөс үл хамааран тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор юм (Касс ба Рафтери, 1995).",
         "Barren ground ranked first": "Хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй",
         // How a deposit body is drawn, in its details: solid where it glows, see-through where it
-        // does not (the owner's trial of 4 December 2026), drafts.
+        // does not (the owner's choice of 7 December 2026), drafts.
         "Solid, as every body that glows is.": "Гэрэлтдэг бүх биетийн адил цул.",
         "See-through, as every body that does not glow is, so what lies inside it shows.": "Гэрэлтдэггүй бүх биетийн адил хагас тунгалаг тул дотор нь байгаа зүйл харагдана.",
         "In its leading deposit model's colour.": "Тэргүүлэх ордын загварынх нь өнгөөр.",
@@ -420,7 +420,7 @@ const SceneI18n = (() => {
         "Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing": "Хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй, бусдын адил зурсан: {0}, үүнээс {1} нь гэрэлтэнэ",
         "Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away.": "Тус бүрийг талбай дахь эрэмбэ, тэргүүлэх ордын загвар, тэр загварын харьцангуй жин, нотолгооны зэрэглэлээр нь нэрлэсэн; ажиллагаа хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн бол «хүдэржилтгүй чулуулаг нэгдүгээрт» гэдгийг хүдэржилтгүй чулуулгийн жингийн хамт ард нь бичнэ. Гэрэлтдэг нь цул, гэрэлтдэггүй нь хагас тунгалаг; тэдгээрийн урвуу бодлогын бүрхүүлүүд нуугдсан байдлаар нээгдэх бөгөөд нэг товшилтоор харагдана.",
         // A deposit body filled in its measured quantity's colour, its deposit model on its label's
-        // dot (the owner's trial of 4 December 2026); drafts.
+        // dot (the owner's choice of 7 December 2026); drafts.
         'Colour bodies by deposit model': 'Биетүүдийг ордын загвараар будах',
         "Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label.": "Унтраасан үед: ордын таамаглалын биет бүрийг олдсон хэмжигдэхүүнийх нь өнгөөр будах ба тэргүүлэх ордын загварынх нь өнгө шошгон дээрх цэг болно.",
         'Measured quantity (fill)': 'Хэмжсэн хэмжигдэхүүн (будаг)',

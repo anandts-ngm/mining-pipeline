@@ -1,9 +1,10 @@
 """The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
 shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
-trial of 4 December 2026), its leading deposit model's colour on its label's dot, glowing in one
-white as strongly as that model's Bayes factor against barren ground, none below 3; a body whose
-run ranks barren ground first is filled like the rest and glows by the same rule. Colour bodies by
-deposit model, under Display, fills them in their models' colours."""
+choice of 7 December 2026), its leading deposit model's colour on its label's dot, glowing in one
+white as strongly as that model's Bayes factor against barren ground, none below 3, solid where it
+glows and see-through where it does not; a body whose run ranks barren ground first is filled like
+the rest and glows by the same rule. Colour bodies by deposit model, under Display, fills them in
+their models' colours."""
 
 from __future__ import annotations
 
@@ -169,7 +170,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
     # A body that glows is solid and one that does not see-through, whatever its run ranks first
-    # (the owner's trial of 4 December 2026).
+    # (the owner's choice of 7 December 2026).
     assert result["opacity"] == [1, 1, 1, 0.45, 1, 0.45, 1]
     # What lies behind a see-through body shows through it: its red, the fill's strongest channel,
     # rises above the grey view behind it by less than three quarters of a solid red body's.

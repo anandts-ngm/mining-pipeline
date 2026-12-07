@@ -436,20 +436,28 @@ void main(){if(clipped(wp)||(ground!=0&&inCut(wp.xy)))discard;vec3 L=normalize(v
     // is, solid where it glows and see-through where it does not: its label says barren ground is
     // first.
     const barrenFirst = (i) => { const d = S.bodies[i].deposit; return !!d && (d.barren_first ?? d.evidence === 'barren'); };
-    // A deposit body's leading deposit model's colour, null on a page written before 4 December
-    // 2026, whose bodies are filled in it already.
+    // A deposit body's leading deposit model's colour, null on a page written before the bodies were
+    // filled by their quantity (7 December 2026), whose bodies are filled in it already.
     function modelColour(i) { const hex = S.bodies[i].deposit?.model_colour; return hex && /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255) : null; }
     // A deposit body's fill: its quantity's colour, or its model's while the reader asks for it.
     function depositFill(i) { return colourByModel && modelColour(i) || S.bodies[i].colour; }
-    function recolourDeposits() { meshes.forEach((m, i) => { if (S.bodies[i].deposit)
-        m.colour = depositFill(i); }); }
+    // A hole's stretch inside a body takes the body's fill too. The page's own drawing reads it from
+    // the body each frame, but three.js holds each stretch's colour array as its shader's value, so
+    // the array is refilled in place rather than replaced.
+    function recolourDeposits() {
+        meshes.forEach((m, i) => { if (S.bodies[i].deposit)
+            m.colour = depositFill(i); });
+        for (const x of crossings)
+            if (x.mesh)
+                x.mesh.colour.splice(0, 3, ...depositFill(x.body));
+    }
     const FILL_NAMES = SceneInspection.FILL_NAMES;
     // Nothing is drawn see-through but by the reader's choice (the owner's decision of 3 December
     // 2026), save a deposit body that does not glow: the shells take the shell opacity, the ground
     // the ground opacity, and isolating a layer ghosts the others. A coincidence volume and a
     // glowing deposit body are solid whatever the shell opacity, so lowering it shows them inside
     // the shells around them. A deposit body that does not glow, its evidence too weak to call a
-    // target, is drawn at DEPOSIT_SEE_ALPHA whatever the shell opacity (the owner's trial of 4
+    // target, is drawn at DEPOSIT_SEE_ALPHA whatever the shell opacity (the owner's choice of 7
     // December 2026, which partly reverses that decision), so the holes, sections and bodies
     // inside it show and the solid bodies are the ones the eye goes to.
     const DEPOSIT_SEE_ALPHA = 0.45;
