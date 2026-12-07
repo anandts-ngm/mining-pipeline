@@ -111,6 +111,20 @@ Gaps in what is built, not yet fixed. Remove an item when its fix lands.
   - A hole's name on the plans, the structure map and the hole sections keeps off every hole's trace and reads as another hole's only where it lies beside that hole's collar or trace end (`sheet_labels.MISREAD` knows points only), not beside the rest of its trace. In a tight cluster a name can then sit by another hole's trace on its leader: Altan Jim's structure map sets AJDH-EX01 by the foot of EX02's trace, and the AJDH-DB02 section sets AJDH-EX02 (26 m off) beside EX01's projected trace (`C:\MINING_PIPELINE_WORK\design\docs_fixes_20261205\residuals\after\`). Telling `sheet_labels.place` each hole's trace, so a name nearer another hole's trace than its own point counts as misread, would keep them apart.
 
 - The two core rigs, Bright Core C1300 and C1800G (`config/equipment/bright_core.json`, from the supplier's specifications). Since 30 November 2026 `drilling.hole-value` times each hole on each rig from a drillhole database run's shift reports where its specification declares `rig_time` and the invocation gives the `database_run`; no specification declares it yet, so no run carries the times. Measured from `nu-drillholes-2026-rev-20261127-r1` (121 drilling-shift rows, 1 October to 9 November 2026; ZHDH2602's unverified first 74 m and UGDH2601's C-1600 shift not read): the C1300 67.0 m a day pooled over 9 holes (55.5 on DTDH2602 to 95.7 on ZHDH2605), the C1800G 43.9 m a day over 5 (11.1 on STDH2601 to 57.6 on ZHDH2604), so a 300 m HQ hole takes 4.5 days (3.1-5.4) on the C1300 and 6.8 (5.2-27.1) on the C1800G; every measured move took no whole shift (4 on the C1300, 1 on the C1800G; the other 7 gaps hold drilling no shift records). Open: the rate is taken as the same at every depth and in every ground, which 14 holes cannot test (the C1800G's slow end is STDH2601 at Sant, whose reports stop at 72 of its 234 m); the database does not read the reports' drilling hours or stand-by, so lost time cannot be told from drilling; some reports date a night shift by the morning it ended (DTDH2603's last), lengthening a stretch by a shift (`rows_out_of_depth_order` counts them); the collar sheets' start and finish dates, which would time whole holes, are not read; the drill calculations take no time or cost from the rates (a design names the first rig able to drill it), the database gives no rig per hole, and the 3-D view shows no hole's days.
+- The consistency audit of 7 December 2026 (`C:\MINING_PIPELINE_WORK\design\consistency_audit_20261207\FINDINGS.md`) left drill and trench package findings for a follow-up once the drill-tier branch is merged. These are:
+  - one value of information for a hole and its trench, with both base rates (F01);
+  - one body id with its alias the same way round, line-sheet bodies by id, and one name for magnetic bodies (F02);
+  - the line sheets' body outlines from the same cut cells as the drill package's, with the drill long sections drawing magnetic bodies (F08);
+  - the map's own rock code (νδ₁C₂b, not δ₁C₂b) and one colour per unit (F09);
+  - susceptibility in SI on the trench strips, not SI × 10⁻³ (F10);
+  - the trenches already dug drawn on the drill and trench plans (F11);
+  - line labels on their own lines on the plans (F14);
+  - one rounding and statistic per number (F15);
+  - one terrain name, axis word and end labels on every section (F16);
+  - one colour per body on the trench strips (F19);
+  - the dip sign on the Nergui Undur drillhole package (F20).
+
+  The drill and trench plans also adopt the shared outline, IP-line colour, title and north arrow (F12, F13, F17, F18) once the map-page branch is merged.
 
 ### Interpretation: bodies, deposit models and value
 
