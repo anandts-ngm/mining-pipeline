@@ -25,6 +25,7 @@ class RasterTerrain:
         self, path, *, epsg, fallback, offset=0.0, cache_bytes=64 * 1024**2, bilinear=False
     ):
         self.path = Path(path)
+        self.epsg, self.cache_bytes = int(epsg), int(cache_bytes)
         self.fallback, self.offset = float(fallback), float(offset)
         self.bilinear = bool(bilinear)
         with rasterio.open(self.path) as ds:
@@ -118,6 +119,7 @@ class RasterTerrain:
 
 class SceneRasterTerrain:
     def __init__(self, path, *, epsg, fallback, offset=0, bilinear=False):
+        self.epsg, self.offset = int(epsg), float(offset)
         self.native = RasterTerrain(
             path, epsg=epsg, fallback=np.nan, offset=offset, bilinear=bilinear
         )
@@ -188,6 +190,30 @@ class InsetTerrain:
         if missing.any():
             values[missing] = np.asarray(self.base(x[missing], y[missing]), float)
         return values
+
+
+def read_bilinear(terrain):
+    """The same surface as ``terrain`` read bilinearly between its rasters' cell centres: a
+    :class:`RasterTerrain` or :class:`SceneRasterTerrain` read again with ``bilinear``, an
+    :class:`InsetTerrain` with both of its surfaces so read, and any other sampler (a fixed
+    elevation, a function) as it is.
+
+    Points read at a spacing near a raster's cell, each from the cell holding it, alias: two
+    neighbours read one cell, or two cells a cell apart, so a steady slope reads as flat steps and
+    risers up to a cell's width steeper than it is. A slope read between neighbouring points is
+    read bilinearly to be the slope of the ground."""
+
+    if isinstance(terrain, InsetTerrain):
+        return InsetTerrain(read_bilinear(terrain.inset), read_bilinear(terrain.base))
+    if isinstance(terrain, SceneRasterTerrain):
+        native = terrain.native
+        return SceneRasterTerrain(native.path, epsg=terrain.epsg, fallback=terrain.fallback,
+                                  offset=terrain.offset, bilinear=True)  # fmt: skip
+    if isinstance(terrain, RasterTerrain):
+        return RasterTerrain(terrain.path, epsg=terrain.epsg, fallback=terrain.fallback,
+                             offset=terrain.offset, cache_bytes=terrain.cache_bytes,
+                             bilinear=True)  # fmt: skip
+    return terrain
 
 
 def terrain_cells(path, extent, epsg: int, *, bilinear: bool = False):

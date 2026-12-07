@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from mining_pipeline.core.drilling.information import LoggingChannel, logging_channel
 
 #: The blocks of ``designs.search`` that declare where a collar or trench may stand
-#: (``collar_sites``): the access and the finer terrain sites stand on.
-SITE_DECLARATIONS = ("access", "site_terrain")
+#: (``collar_sites``): the access, the finer terrain sites stand on and the vehicle reach.
+SITE_DECLARATIONS = ("access", "site_terrain", "reachability")
 _NOT_SETTINGS = frozenset({"basis", *SITE_DECLARATIONS})
 
 

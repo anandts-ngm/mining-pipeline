@@ -85,9 +85,9 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
 
 def declared_sites(ctx: Context):
     """Where this run's collars and trenches may stand (``collar_sites.Sites``): on the extent's
-    terrain, or the specification's finer site terrain laid over it, under its declared access.
-    Read afresh for every designs stage, so a back-test's or a variant's count of what each rule
-    removed is its own."""
+    terrain, or the specification's finer site terrain laid over it, under its declared access
+    and where a vehicle can reach. Read afresh for every designs stage, so a back-test's or a
+    variant's count of what each rule removed is its own."""
 
     from mining_pipeline.core.drilling.collar_sites import declared_sites as read
 
@@ -117,6 +117,7 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
         channel=designs["channel"],
         screen=screen,
         access=sites.access,
+        reach=sites.reach,
     )
     sites.count(tier, ground)
     return found

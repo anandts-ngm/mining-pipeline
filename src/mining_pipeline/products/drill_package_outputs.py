@@ -1135,11 +1135,51 @@ def volume_method(S: PackageScene) -> str:
     )
 
 
+def site_methods(record: dict, *, trench: bool) -> list[str]:
+    """The Methods sentences on the declared access, the vehicle reach and the declared site
+    terrain, each with its basis, from the run's record of them: ``Designs_Summary.json``'s
+    ``collar_sites`` for the holes, its ``trenches`` for the trenches (``trench``). The drill and
+    the trench packages both state them through this, so the two say the same rules."""
+
+    from mining_pipeline.core.drilling.collar_sites import access_words
+    from mining_pipeline.core.drilling.site_reach import reach_words
+
+    subject = "every trench's dug stretch" if trench else "every searched collar"
+    statements = []
+    access = record.get("access")
+    if access:
+        statements.append(
+            f"Access (designs.search.access): {subject} lies {access_words(access)}: "
+            f"{access['basis']}"
+        )
+    reach = record.get("reachability")
+    if reach:
+        where = ", at one point at least," if trench else ""
+        statements.append(
+            f"Vehicle reach (designs.search.reachability): {subject} is{where} {reach_words(reach)}"
+        )
+    terrain = record.get("site_terrain")
+    if terrain:
+        offset = terrain.get("vertical_offset_m")
+        shift = f", shifted {float(offset):+g} m onto the extent terrain's datum" if offset else ""
+        role = (
+            "is the ground the trenches are laid and dug on"
+            if trench
+            else "gives each collar its elevation and slope and the ground its hole stays below"
+        )
+        statements.append(
+            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
+            f"{terrain['vertical_datum']}{shift}, {role} wherever it covers, the extent's terrain "
+            f"elsewhere: {terrain['basis']}"
+        )
+    return statements
+
+
 def collar_methods(S: PackageScene) -> list[str]:
     """The Methods statement on where the run let a collar stand, where the package draws a
     designed hole: the rules in the order the run applied them, with what each removed where the
-    run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access and site terrain
-    the specification declares, each with its basis."""
+    run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access, vehicle reach
+    and site terrain it recorded, each with its basis (:func:`site_methods`)."""
 
     import json
 
@@ -1152,20 +1192,15 @@ def collar_methods(S: PackageScene) -> list[str]:
     record = (
         json.loads(path.read_text(encoding="utf-8")).get("collar_sites") if path.is_file() else None
     ) or {}
-    search = S.spec["designs"]["search"]
-    access = search.get("access")
     if record:
         rules = record["rules"]
     else:
-        slope = TrajectorySearch.declared(search).maximum_terrain_slope_deg
+        # A run made before it recorded its collar sites kept collars by these rules alone.
+        slope = TrajectorySearch.declared(S.spec["designs"]["search"]).maximum_terrain_slope_deg
         rules = (
             "inside the licence within the analysis extent; no steeper than "
             f"{slope:g} degrees across {SLOPE_BASELINE_M:g} m"
         )
-        if access and access.get("no_go"):
-            rules += "; outside the declared no-go areas"
-        if access and access.get("tracks"):
-            rules += f"; within {access['tracks']['max_distance_m']:g} m of a declared track"
     text = f"Collars: every searched collar stands {rules}, and its whole hole below the ground"
     totals = record.get("totals")
     if totals:
@@ -1174,25 +1209,14 @@ def collar_methods(S: PackageScene) -> list[str]:
             removed.append(f"{totals['in_no_go']} lay inside a no-go area")
         if totals.get("beyond_track"):
             removed.append(f"{totals['beyond_track']} lay too far from a track")
+        if totals.get("unreachable"):
+            removed.append(f"{totals['unreachable']} could not be reached by a vehicle")
         text += (
             f"; of the {totals['sites']} candidate sites within reach of the grounds searched, "
             + ", ".join(removed)
             + " (Collar_Sites.csv)"
         )
-    statements = [text + "."]
-    if access:
-        statements.append(f"Access (designs.search.access): {access['basis']}")
-    terrain = search.get("site_terrain")
-    if terrain:
-        offset = terrain.get("vertical_offset_m")
-        shift = f", shifted {float(offset):+g} m onto the extent terrain's datum" if offset else ""
-        statements.append(
-            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
-            f"{terrain['vertical_datum']}{shift}, gives each collar its elevation and slope and "
-            "the ground its hole stays below wherever it covers, the extent's terrain elsewhere: "
-            f"{terrain['basis']}"
-        )
-    return statements
+    return [text + ".", *site_methods(record, trench=False)]
 
 
 def methods(D: PackageDrawing) -> list[str]:

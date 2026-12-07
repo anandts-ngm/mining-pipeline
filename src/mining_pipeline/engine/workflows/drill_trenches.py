@@ -62,11 +62,9 @@ METHOD = (
 def _boundary(ctx: Context):
     """The ground a trench must stay inside: the licence within the analysis extent."""
 
-    import geopandas as gpd
+    from mining_pipeline.core.drilling.collar_sites import licence_area
 
-    epsg = int(ctx.spec["epsg"])
-    licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
-    return licence.intersection(ctx.extent)
+    return licence_area(ctx.spec, ctx.path).intersection(ctx.extent)
 
 
 def _structures(ctx: Context):
@@ -174,8 +172,11 @@ def retrench(ctx: Context) -> dict[str, Any]:
             f"designs.trenches.reach_m is {search.reach_m:g} m: a new reach needs the targets "
             "stage"
         )
+    sites = declared_sites(ctx)
+    if sites.reach is not None:
+        sites.reach.write(out, int(ctx.spec["epsg"]))
     summary = _design(
-        ctx, layer, grounds, channel, search, _boundary(ctx), declared_sites(ctx), out,
+        ctx, layer, grounds, channel, search, _boundary(ctx), sites, out,
         bodies={"grounds": trenched, "from": "the stored trench layer"} if trenched else None,
     )  # fmt: skip
     ctx.notes.append(
@@ -198,6 +199,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
     from mining_pipeline.core.drilling.trench_design import (
         ACCESS_REFUSALS,
+        REACH_REFUSALS,
         TRENCH_BASES,
         design_trenches,
         ground_columns,
@@ -236,9 +238,10 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
         measured=measured,
         traces=traces,
         access=sites.access,
+        reach=sites.reach,
     )
     table.to_csv(out / TRENCH_FILES[0], index=False)
-    columns = ground_columns(every, access=sites.access is not None)
+    columns = ground_columns(every, access=sites.access is not None, reach=sites.reach is not None)
     pd.DataFrame(records, columns=columns).to_csv(out / TRENCH_FILES[2], index=False)
     files = [TRENCH_FILES[0], TRENCH_FILES[2], LAYER_FILE]
     stale = out / TRENCH_FILES[1]
@@ -249,11 +252,14 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
         files.append(TRENCH_FILES[1])
     programme = table[table.programme.astype(bool)] if len(table) else table
     if every:
-        ctx.notes.append(_note(programme, records, search, sites.access))
+        ctx.notes.append(_note(programme, records, search, sites.access, sites.reach))
     sited: dict[str, Any] = {}
     if sites.access is not None:
         refused = {key: int(sum(r[key] for r in records)) for key in ACCESS_REFUSALS}
         sited["access"] = {**sites.access.record(), "lines_refused": refused}
+    if sites.reach is not None:
+        refused = {key: int(sum(r[key] for r in records)) for key in REACH_REFUSALS}
+        sited["reachability"] = {**sites.reach.record(), "lines_refused": refused}
     if sites.site_terrain is not None:
         sited["site_terrain"] = sites.site_terrain
     summary = {
@@ -347,10 +353,10 @@ def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
         )
 
 
-def _note(programme: pd.DataFrame, records: list[dict], search, access=None) -> str:
+def _note(programme: pd.DataFrame, records: list[dict], search, access=None, reach=None) -> str:
     """The run's note on its trenches: each programme trench, and each ground left without one
-    with why, those considered and not proposed among them; where an access is declared, the
-    lines it refused."""
+    with why, those considered and not proposed among them; where an access is declared or the
+    vehicle reach applies, the lines each refused."""
 
     from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
@@ -392,5 +398,11 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None) -> 
             f" Every trench lies {access.words()} (designs.search.access); the access refused "
             f"{no_go} candidate lines crossing a no-go area and {far} lying farther from every "
             "track."
+        )
+    if reach is not None:
+        cut_off = sum(int(record.get("unreachable") or 0) for record in records)
+        sited += (
+            f" Every trench is {reach.words()}, at one point of its dug stretch at least "
+            f"(designs.search.reachability); the rule refused {cut_off} candidate lines."
         )
     return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs + sited

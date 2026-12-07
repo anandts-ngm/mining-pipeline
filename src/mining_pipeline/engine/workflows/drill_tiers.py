@@ -136,13 +136,16 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
 
 def _sites(ctx: Context, out, designs: dict[str, Any]) -> dict[str, Any]:
     """What each collar rule removed at every ground the target holes and the tiers searched
-    (``Collar_Sites.csv``), with the record ``Designs_Summary.json`` keeps of it; where an access
-    or a site terrain is declared, the run's note on it."""
+    (``Collar_Sites.csv``), with the record ``Designs_Summary.json`` keeps of it, and the ground a
+    vehicle reaches where that rule applies (``site_reach.REACH_FILES``); where any rule beyond
+    the slope applies, the run's note on it."""
 
     from mining_pipeline.core.drilling.collar_sites import SITES_FILE
 
     sites = designs["sites"]
     sites.table().to_csv(out / SITES_FILE, index=False)
+    if sites.reach is not None:
+        sites.reach.write(out, int(ctx.spec["epsg"]))
     note = sites.note(designs["search"])
     if note:
         ctx.notes.append(note)
