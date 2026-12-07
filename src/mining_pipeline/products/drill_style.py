@@ -161,7 +161,8 @@ def drillhole_style(scene: dict) -> dict:
         "trench_color": list(color_ramps.hex_to_rgb(color_ramps.TRENCH_COLOUR)),
         # Every proposed hole, whatever its class, drawn as a continuous line along its planned
         # path and a sleeve wider over its predicted target interval; the best-ranked hole of
-        # each drill calculation is drawn wider.
+        # each drill calculation is drawn wider. The 3-D view draws a hole in its drill package's
+        # colour (proposal.package_colour) and in this one only where the scene records none.
         "planned_color": list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOUR)),
         "proposed_best_radius_m": radius * 1.6,
         "proposed_target_radius_m": radius * 2.2,

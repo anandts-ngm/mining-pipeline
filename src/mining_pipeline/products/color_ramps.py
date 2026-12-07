@@ -156,10 +156,11 @@ DRILL_TRACE_HALO = "#1a0420"
 #: a burnt orange-brown, 32 CIEDE2000 from the historical holes' sage. A trench's logged zones
 #: and lithologies keep their own colours.
 TRENCH_COLOUR = "#bf731a"
-#: Every hole a drill calculation proposes, in every 3-D view, whatever class a hole-value run
-#: gives it (resource, exploration or none), which the view names in words: neon aquamarine
-#: (the owner's request of 1 December 2026). A proposed hole is drawn as a continuous line, not
-#: dashed, so its colour alone tells a planned hole from a drilled one. A search over the sRGB
+#: The one planned colour: a proposed hole the native viewers draw, and one a 3-D view draws from
+#: a scene that records no drill-package colour for it (a scene written before 7 December 2026;
+#: the view draws every other in :func:`proposed_hole_colour`), whatever class a hole-value run
+#: gives it: neon aquamarine (the owner's request of 1 December 2026). A proposed hole is drawn
+#: as a continuous line, not dashed. A search over the sRGB
 #: cube on 1 December 2026, against everything a view draws, found it the bright colour farthest
 #: (CIEDE2000) from all of it: 58 from the current holes' magenta and 27 from the historical
 #: holes' sage; 55 from the trench brown and 66 from a dug trench's unlogged walls and floor; 65
@@ -178,9 +179,9 @@ PROPOSED_HOLE_COLOUR = "#00ffea"
 #: The proposed holes as the drill packages draw them, each in a colour of its own by its place
 #: in its run's programme (:func:`proposed_hole_colour`): the run's first hole lime, every later
 #: one the next of the rest in turn (orange, gold, dark orchid, chocolate, hot pink, slate blue),
-#: and a design option drawn beside them deep sky blue. The 3-D view draws every proposed hole
-#: in its one aquamarine and records each hole's package colour beside it
-#: (``proposed_holes``), so a hole is found in both. Judgement: the drill packages' colours since
+#: and a design option drawn beside them deep sky blue. The 3-D view draws each proposed hole in
+#: it too (``package_colour``, ``proposed_holes``, since 7 December 2026), so
+#: a hole reads alike in both. Judgement: the drill packages' colours since
 #: their first pages, kept as drawn; where they lie near a colour the view or a sheet keeps for
 #: another meaning, the drawing standard's tests say so (tests/test_scene_drawing_standard.py).
 PROPOSED_HOLE_COLOURS = (
@@ -388,7 +389,7 @@ RESERVED_SCENE_COLOURS = {
     "terrain relief": RELIEF_COLOUR,
     "hole of the current drilling": DRILL_TRACE_COLOUR,
     "historical hole": HISTORICAL_HOLE_COLOUR,
-    "proposed hole": PROPOSED_HOLE_COLOUR,
+    "proposed hole, no package colour recorded": PROPOSED_HOLE_COLOUR,
 }
 
 

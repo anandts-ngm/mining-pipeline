@@ -693,13 +693,12 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             if (mesh) stencil(mesh.material as Material3, HOLE, HOLE);
             return mesh;
         };
-        // Every proposed hole is drawn in the one planned colour, whatever its class, as a
-        // continuous line along its planned path, wider where it is the best-ranked hole of its
-        // drill calculation, with a sleeve wider still over its predicted target interval (a
-        // deposit-body hole's over its stretch through its body). The colour lies far from every
-        // other colour the view draws (color_ramps.PROPOSED_HOLE_COLOUR), so it alone tells a
-        // planned hole from a drilled one; the class is named in words, in the layer tree, the
-        // legend and the details. A drilled hole is drawn in its campaign's colour: a historical
+        // Every proposed hole is drawn in the colour its drill package draws it in, whatever its
+        // class (SceneInspection.proposedColour), as a continuous line along its planned path,
+        // wider where it is the best-ranked hole of its drill calculation, with a sleeve wider
+        // still over its predicted target interval (a deposit-body hole's over its stretch
+        // through its body); the class is named in words, in the layer tree, the legend and the
+        // details. A drilled hole is drawn in its campaign's colour: a historical
         // hole in historical_color, a hole of the current drilling in actual_color. Each is drawn
         // after the see-through bodies, over them, and before the ground, which leaves its pixels
         // to it. A trace is picked by its distance on the screen from the traced path and its
@@ -708,7 +707,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         o.holes.forEach((hole, i) => {
             if (!hole.path) return;
             const p = hole.h.proposal, proposed = hole.kind === "proposed", meshes: Mesh3[] = [];
-            const colour = proposed ? ds.planned_color : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
+            const colour = proposed ? SceneInspection.proposedColour(p, ds.planned_color) : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
             const radius = proposed && p?.best ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (radius > ds.radius_m ? 2 : 0);
             const trace = tube(hole.path, colour, radius, minimum);
             if (trace) meshes.push(trace);

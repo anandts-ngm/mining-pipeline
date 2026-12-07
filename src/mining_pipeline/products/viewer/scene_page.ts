@@ -270,7 +270,7 @@ const GLOW: Record<string, number>={positive:0.35,strong:0.7,'very strong':1};
 function glowOf(i: number){const deposit=S.bodies[i].deposit;return deposit&&!ghostBody(i)?GLOW[deposit.glow??deposit.evidence??'']??0:0;}
 // A deposit body's leading deposit model's colour, null on a page written before the bodies were
 // filled by their quantity (7 December 2026), whose bodies are filled in it already.
-function modelColour(i: number): Colour | null{const hex=S.bodies[i].deposit?.model_colour;return hex&&/^#[0-9a-f]{6}$/i.test(hex)?[1,3,5].map(k=>parseInt(hex.slice(k,k+2),16)/255) as Colour:null;}
+function modelColour(i: number): Colour | null{return SceneInspection.hexColour(S.bodies[i].deposit?.model_colour);}
 // A deposit body's fill: its quantity's colour, or its model's while the reader asks for it.
 function depositFill(i: number): Colour{return colourByModel&&modelColour(i)||S.bodies[i].colour;}
 // A hole's stretch inside a body takes the body's fill too. three.js holds each stretch's colour
@@ -689,7 +689,8 @@ function pointMesh(point: Vec3,colour: Colour): DrillMesh{return {colour,point};
 const holeAreaOn: Record<string, boolean>={},proposedAreaOn: Record<string, boolean>={};
 holes.forEach(o=>{(o.kind==='proposed'?proposedAreaOn:holeAreaOn)[layerArea(o.h)]=true;});
 function holeAreaShown(i: number){const o=holes[i];return (o?.kind==='proposed'?proposedAreaOn:holeAreaOn)[layerArea(o?.h)]!==false;}
-const proposedSwatch=()=>`<span class="sw" style="background:rgb(${drillStyle.planned_color.map(v=>Math.round(v*255)).join(',')})"></span>`;
+// A swatch of a proposed hole's colour, its drill package's (SceneInspection.proposedColour).
+const proposedSwatch=(p?: SceneProposal | null)=>`<span class="sw" style="background:rgb(${SceneInspection.proposedColour(p,drillStyle.planned_color).map(v=>Math.round(v*255)).join(',')})"></span>`;
 // Whether any recorded hole is drawn: whether one has a trace.
 const tracedHoles=holes.some(o=>o.kind!=='proposed'&&(o.path?.length??0)>1);let showHoles=true;
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
@@ -697,9 +698,8 @@ const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,pointMesh,drillSty
 // sleeve as wide as a proposed hole's target interval, in the body's fill as it is drawn, drawn
 // while the body, solid, and the hole are shown: through a body drawn see-through the hole itself
 // shows. A stretch whose body the page lacks is not drawn.
-const hexColour=(hex: string): Colour=>[1,3,5].map(k=>parseInt(hex.slice(k,k+2),16)/255) as Colour;
 const crossings=holes.flatMap((o,i)=>(o.h.deposit_crossings||[]).map(c=>{const body=nodeIndex.get(c.node_id),piece=o.path?SceneDrillLogs.along(o.path,c.from_m,c.to_m):null;
- return {c,hole:i,body:body??-1,placed:!!piece&&body!==undefined,mesh:piece&&body!==undefined?holeMesh([{path:piece}],hexColour(c.colour),drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>x.placed);
+ return {c,hole:i,body:body??-1,placed:!!piece&&body!==undefined,mesh:piece&&body!==undefined?holeMesh([{path:piece}],SceneInspection.hexColour(c.colour)??drillStyle.planned_color,drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>x.placed);
 const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&bodyOpacity(x.body)>=1&&holeAreaShown(x.hole);
 // Where the camera was when the drill symbols were last drawn, which the track labels follow.
 let drillView: DrillView | null=null;
@@ -1171,7 +1171,7 @@ function treeHtml(){
  const proposedRows=(area: string | null)=>{const own=holes.map((o,i)=>({o,i})).filter(({o})=>o.kind==='proposed'&&(area===null||layerArea(o.h)===area));if(!own.length)return '';
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-   +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
+   +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
  // first, then by area, each area's in their rank order (the owner's decision of 4 December
@@ -1380,10 +1380,19 @@ function updateSurfaceLegend(index=surfaceIndex){
  const surface=S.surfaces![index];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
 // What a proposed hole's colour and drawing mean, and the classes of the holes shown with their
-// counts, in words.
+// counts, in words. Each hole is drawn in its drill package's colour, by its place in its
+// calculation's programme (color_ramps.proposed_hole_colour), so the legend gives a row for each
+// colour shown, naming the places it stands for, a design option's last; a hole whose page
+// records no package colour is drawn in the one planned colour, its row as before.
 function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter((o,i)=>o.kind==='proposed'&&o.path&&holeAreaShown(i));if(!shownHoles.length)return '';
  const counts=new Map<string, number>();shownHoles.forEach(o=>{const key=SceneInspection.proposedClass(o.h.proposal);counts.set(key,(counts.get(key)||0)+1);});
- return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(SceneInspection.PROPOSED_CLASSES).filter(k=>counts.has(k)).map(k=>`<div><small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;}
+ const colours=new Map<string, {p: SceneProposal | undefined; places: Set<number>}>();
+ shownHoles.forEach(o=>{const p=o.h.proposal,key=p?.package_colour||'',row=colours.get(key)||{p,places:new Set<number>()};
+  if(key&&SceneInspection.finite(p?.programme_rank))row.places.add(p!.programme_rank!);colours.set(key,row);});
+ const first=([key,row]: [string, {places: Set<number>}])=>!key?-1:row.places.size?Math.min(...row.places):Infinity;
+ const rows=[...colours.entries()].sort((a,b)=>first(a)-first(b)).map(([key,row])=>`<div>${proposedSwatch(row.p)}${escapeHTML(!key?say('Proposed drill hole: planned, not drilled'):row.places.size?format('Programme hole {0}',[...row.places].sort((a,b)=>a-b).join(', ')):say('Pareto-optimal option'))}</div>`).join('');
+ const coloured=[...colours.keys()].some(Boolean);
+ return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${coloured?`<div><small>${escapeHTML(say("Planned, not drilled, each in the colour its drill package draws it in, by its place in its drill calculation's programme:"))}</small></div>`:''}${rows}${Object.keys(SceneInspection.PROPOSED_CLASSES).filter(k=>counts.has(k)).map(k=>`<div><small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;}
 // The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
 function tierLegend(shown: typeof holes){const tiers=new Set<string>(shown.map(o=>o.h.proposal?.tier||'target'));
  return Object.keys(SceneInspection.TIER_KEYS).filter(t=>tiers.has(t)).map(t=>`<div><small>${escapeHTML(say(SceneInspection.TIER_KEYS[t]))}</small></div>`).join('');}

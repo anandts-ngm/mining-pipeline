@@ -213,11 +213,13 @@ def test_the_view_binds_drill_and_hole_value_runs_as_run_folders():
         assert key in OPERATION.run_folder_inputs
 
 
-def test_the_proposed_hole_colour_is_far_from_the_traces_and_every_data_palette():
-    """Every proposed hole takes one colour, whatever its class. Drawn as a continuous line, its
-    colour alone tells it from a drilled hole, so it lies far (CIEDE2000) from the drilled
-    traces' magenta and sage and from the trench brown, and from the palettes the view draws
-    data in, the terrain and the geology units."""
+def test_the_planned_hole_colour_is_far_from_the_traces_and_every_data_palette():
+    """The one planned colour, which the native viewers draw every proposed hole in and a 3-D
+    view a hole its scene records no drill-package colour for, whatever its class, lies far
+    (CIEDE2000) from the drilled traces' magenta and sage and from the trench brown, and from the
+    palettes the view draws data in, the terrain and the geology units. The drill packages'
+    colours, which the view draws every other proposed hole in, are held to the drawing
+    standard in tests/test_scene_drawing_standard.py."""
 
     import matplotlib
     from skimage.color import deltaE_ciede2000, rgb2lab
@@ -291,8 +293,13 @@ setTimeout(()=>{
   check(drilled.length===1&&same(drilled[0].tubes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
   const proposed=holes.filter(o=>o.kind==='proposed'&&o.path),planned=of('proposed'),tubes=planned.flatMap(s=>s.tubes);
   check(new Set(proposed.map(o=>o.h.proposal.hole_class)).size===2,'the holes drawn are of both classes');
-  check(planned.length===3&&tubes.every(t=>same(t.colour,drillStyle.planned_color)),'every proposed hole, resource or exploration, takes the one proposed colour');
-  check(same(drillStyle.planned_color.map(v=>Math.round(v*255)),[0,255,234]),'the proposed colour is aquamarine');
+  // Each is drawn in the colour its drill package draws it in, whatever its class: the run's
+  // first programme hole lime, an option deep sky blue; one whose scene records no package
+  // colour in the planned aquamarine.
+  const rgb=c=>c.map(v=>Math.round(v*255)),packaged=s=>SceneInspection.hexColour(holes[s.hole].h.proposal.package_colour);
+  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  check(same(planned.map(s=>rgb(s.tubes[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.tubes[0].colour))));
+  check(same(rgb(SceneInspection.proposedColour({},drillStyle.planned_color)),[0,255,234]),'a hole whose scene records no package colour takes the planned aquamarine');
   // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
   const tube=(o,radius)=>SceneDrillLogs.tubeGeometry([o.path],radius,drillStyle.tube_sides).indices.length;
   const trace=o=>symbols.find(s=>holes[s.hole]===o).tubes[0];
@@ -313,9 +320,11 @@ setTimeout(()=>{
   const boxes=proposedLabels.map(l=>l.getBoundingClientRect());
   check(boxes.every((a,i)=>boxes.every((b,j)=>j<=i||a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top)),'no two hole names overlap');
   const legend=document.getElementById('legend-layers').textContent;
-  check(legend.includes('Proposed drill holes')&&legend.includes('Proposed drill hole: planned, not drilled')&&legend.includes('Resource hole (1)')&&legend.includes('Exploration hole (2)')&&legend.includes('Line: the planned path. Sleeve: the predicted target interval')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend names the one colour, counts the classes and explains the drawing: '+legend);
+  check(legend.includes('Proposed drill holes')&&legend.includes("Planned, not drilled, each in the colour its drill package draws it in, by its place in its drill calculation's programme:")&&legend.includes('Programme hole 1')&&legend.includes('Pareto-optimal option')&&legend.includes('Resource hole (1)')&&legend.includes('Exploration hole (2)')&&legend.includes('Line: the planned path. Sleeve: the predicted target interval')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend names each colour shown by the places it stands for, counts the classes and explains the drawing: '+legend);
   const entry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.textContent.includes('Proposed drill holes'));
-  check(entry.querySelectorAll('.sw').length===1,'the proposed holes have one swatch in the legend');
+  check(entry.querySelectorAll('.sw').length===2,'the proposed holes have a swatch in the legend for each colour shown');
+  const rows=[...document.querySelectorAll('#hud .proposed-hole')];
+  check(rows.length===proposed.length&&rows.every(row=>{const i=+row.querySelector('[data-inspect]').dataset.inspect.split(':')[1];return row.querySelector('.sw').style.background===`rgb(${rgb(packaged({hole:i})).join(', ')})`;}),'each hole row\'s swatch is its own colour');
   check(!legend.includes('Dashed'),'nothing in the legend is dashed');
   // Picked on its path, half way down.
   const o=holes[best],a=o.path[0],b=o.path[o.path.length-1],at=project((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2);
@@ -337,10 +346,11 @@ setTimeout(()=>{
 
 def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
     """Proposed holes head the layer tree, each area's with a switch; each is drawn as a
-    continuous line in the one proposed colour whatever its class (never the drilled traces'
-    magenta), the best of its drill calculation wider, its predicted target interval a wider
-    sleeve, labelled with its id and rank, and picked on its path; the legend gives the one
-    colour and counts the classes in words; its details give its rank, class, value of
+    continuous line in the colour its drill package draws it in whatever its class (never the
+    drilled traces' magenta), the best of its drill calculation wider, its predicted target
+    interval a wider sleeve, labelled with its id and rank, and picked on its path; the legend
+    gives each colour shown with the programme places it stands for and counts the classes in
+    words, and each hole's row its own colour; its details give its rank, class, value of
     information with its standard error, cost, net value, hit fractions, predicted intervals
     along the hole and below the collar, and its runs."""
 

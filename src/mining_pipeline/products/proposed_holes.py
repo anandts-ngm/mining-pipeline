@@ -46,9 +46,12 @@ __all__ = [
 #: The note behind About where the view draws proposed holes.
 PROPOSED_NOTE = (
     "Proposed drill holes are the holes the drill calculations designed, as their drill packages "
-    "draw them: each drawn in one aquamarine, a continuous line along its planned straight path "
-    "and a sleeve wider over its predicted target interval, from the run's median entry to its "
-    "median exit, where the drilled holes are neon magenta and the historical holes sage green. "
+    "draw them: each drawn in the colour its drill package draws it in, by its place in its "
+    "calculation's programme (the first hole lime, the later ones orange, gold, dark orchid, "
+    "chocolate, hot pink and slate blue in turn, a Pareto-optimal option deep sky blue), a "
+    "continuous line along its planned straight path and a sleeve wider over its predicted "
+    "target interval, from the run's median entry to its median exit, where the drilled holes "
+    "are neon magenta and the historical holes sage green. "
     "A hole's class (a resource hole, an exploration hole or not worth drilling, as its "
     "hole-value run classes it at its base rate of record, its details giving its class and "
     "value at each published base rate; not classed where no hole-value run values it) is not "
@@ -62,12 +65,14 @@ PROPOSED_NOTE = (
     "sum. A planned path is not a drilled one, and its intervals are predictions over the "
     "calculation's plausible models. Each hole carries its tier: a target hole is aimed at a "
     "target volume; a near-miss hole (its id carries NM) at ground whose persistence came near "
-    "the bar without clearing it, proposed beside the target holes or in their place; a "
+    "the bar without clearing it, at any depth, proposed beside the target holes or in their "
+    "place; a "
     "deposit-body hole (DB) through a deposit-hypothesis body that glows, its leading deposit "
     "model's Bayes factor against barren ground at least 3, brightest body first, where no hole "
     "proposed before it already runs through the body, drawn a sleeve wider over its stretch "
     "through the body, and its details name the body; a best exploration hole (EX) at the "
-    "ground closest to being a target where neither target volumes nor near misses gave a hole. "
+    "ground closest to being a target, only where the calculation proposes no target, "
+    "near-miss or deposit-body hole. "
     "Near-miss, deposit-body and best exploration holes are not target holes, and their details "
     "say so."
 )
@@ -306,8 +311,8 @@ def _hole(
         "tier": tier_of(row.get("tier")),
         "deposit_body": _deposit_body(row) if tier_of(row.get("tier")) == DEPOSIT_BODY else None,
         "programme_rank": programme_rank,
-        # The colour its drill package draws it in, by its programme rank in its run; the view
-        # draws every proposed hole in its one aquamarine.
+        # The colour its drill package draws it in, by its programme rank in its run, which the
+        # view draws it in too.
         "package_colour": color_ramps.proposed_hole_colour(
             None if programme_rank is None else int(programme_rank)
         ),

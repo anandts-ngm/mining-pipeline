@@ -154,6 +154,15 @@ const SceneInspection = (() => {
     const PROPOSED_CLASSES = { resource: "Resource hole", exploration: "Exploration hole",
         "not worth drilling": "Not worth drilling", unclassed: "Not classed" };
     const proposedClass = (p) => p?.hole_class || "unclassed";
+    /** A colour the pipeline records as "#rrggbb", as the view's colour; null where it is none. */
+    function hexColour(hex) {
+        return hex && /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255) : null;
+    }
+    /** A proposed hole's colour: the one its drill package draws it in, by its place in its run's
+        programme (``package_colour``), so a hole reads alike in the view and on the package's
+        pages; ``planned``, the one planned colour, where a scene written before 7 December 2026
+        records none. */
+    const proposedColour = (p, planned) => hexColour(p?.package_colour) ?? planned;
     // Every proposed hole names how the run chose it, so a near-miss, deposit-body or best
     // exploration hole is never read as a target hole; TIER_TAGS are the sidebar's short forms and
     // TIER_KEYS the legend's lines, each led by the code the tier's ids carry.
@@ -1153,5 +1162,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
+    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
 })();

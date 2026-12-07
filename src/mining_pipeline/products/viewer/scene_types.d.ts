@@ -881,6 +881,11 @@ type SceneProposal = {
     drawn: number;
     rank_basis: "value" | "programme";
     best: boolean;
+    /** Its place in its run's programme, 1 the first; null for a design option. */
+    programme_rank?: number | null;
+    /** The colour its drill package draws it in ("#rrggbb", color_ramps.proposed_hole_colour),
+        which the view draws it in too (SceneInspection.proposedColour). */
+    package_colour?: string;
     /** Its class by its hole-value run at the run's base rate of record (``base_rate``); null
         where no hole-value run values it. */
     hole_class: "resource" | "exploration" | "not worth drilling" | null;
