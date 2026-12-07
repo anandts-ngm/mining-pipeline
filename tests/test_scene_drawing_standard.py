@@ -84,11 +84,21 @@ def body_colours() -> dict[str, tuple[float, float, float]]:
 
 
 def hole_colours() -> dict[str, tuple[float, float, float]]:
+    """The colour of each status of hole: the current drilling's, the historical campaigns' and
+    the one planned colour a proposed hole takes where its scene records no drill-package colour.
+    The view draws every other proposed hole in its package colour (package_hole_colours)."""
+
     return {
         "current hole": hex_rgb(color_ramps.DRILL_TRACE_COLOUR),
         "historical hole": hex_rgb(color_ramps.HISTORICAL_HOLE_COLOUR),
-        "proposed hole": hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR),
+        "proposed hole, no package colour": hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR),
     }
+
+
+def drawn_hole_colours() -> dict[str, tuple[float, float, float]]:
+    """Every colour a hole's line can take in the view."""
+
+    return hole_colours() | package_hole_colours()
 
 
 def fills() -> dict[str, tuple[float, float, float]]:
@@ -112,7 +122,7 @@ def fills() -> dict[str, tuple[float, float, float]]:
         "backdrop top": hex_rgb(color_ramps.BACKDROP_TOP_COLOUR),
         "backdrop bottom": hex_rgb(color_ramps.BACKDROP_BOTTOM_COLOUR),
     }
-    return body_colours() | hole_colours() | trenches | walls | context
+    return body_colours() | drawn_hole_colours() | trenches | walls | context
 
 
 def seen(first, second, kind: str | None = None) -> float:
@@ -190,7 +200,7 @@ def test_the_glow_white_stays_apart_from_every_body_for_every_reader():
     never as a body's own colour."""
 
     white = hex_rgb(color_ramps.DEPOSIT_GLOW_COLOUR)
-    for name, colour in (body_colours() | hole_colours()).items():
+    for name, colour in (body_colours() | drawn_hole_colours()).items():
         assert seen(white, colour) >= 25.0, name
     for model, colour in color_ramps.DEPOSIT_MODEL_COLOURS.items():
         for kind, floor in COLOUR_BLIND_FLOOR.items():
@@ -237,7 +247,7 @@ def test_no_body_shell_or_hole_is_drawn_in_a_grey():
     shell, coincidence volume or hole takes a colour of OKLCH chroma below 0.03, where the barren
     grey has 0.008 and the relief 0.016."""
 
-    for name, colour in (body_colours() | hole_colours()).items():
+    for name, colour in (body_colours() | drawn_hole_colours()).items():
         assert color_ramps.oklch(colour)[1] >= 0.03, name
     for grey in (color_ramps.DEPOSIT_BARREN_COLOUR, color_ramps.RELIEF_COLOUR):
         assert color_ramps.oklch(grey)[1] < 0.03, grey
@@ -266,8 +276,8 @@ def test_barren_ground_stands_apart_from_the_relief():
 
 def test_the_hole_statuses_stay_apart_for_every_reader():
     """A hole's line says its status alone, by colour: the current drilling's magenta, the
-    historical campaigns' sage and the proposed holes' aquamarine lie 15 CIEDE2000 or more apart,
-    and above the colour-blind floor for every reader."""
+    historical campaigns' sage and the planned aquamarine lie 15 CIEDE2000 or more apart, and
+    above the colour-blind floor for every reader."""
 
     for (first, a), (second, b) in combinations(hole_colours().items(), 2):
         assert seen(a, b) >= APART, (first, second)
@@ -277,13 +287,31 @@ def test_the_hole_statuses_stay_apart_for_every_reader():
 
 def package_hole_colours() -> dict[str, tuple[float, float, float]]:
     """The proposed holes' colours in the drill packages (``color_ramps.proposed_hole_colour``),
-    which the view records beside each hole."""
+    which the view draws each hole in too."""
 
     holes = {
         f"package hole {rank}": hex_rgb(colour)
         for rank, colour in enumerate(color_ramps.PROPOSED_HOLE_COLOURS, start=1)
     }
     return holes | {"package option": hex_rgb(color_ramps.PROPOSED_OPTION_COLOUR)}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A design option's deep sky blue, which its drill package and the view draw it in, lies "
+    "4.6 CIEDE2000 from the current holes' magenta for a deuteranope, where the view tells a "
+    "proposed hole from a drilled one by its dark casing too (BACKLOG.md, 3-D view).",
+)
+def test_each_package_hole_colour_stays_apart_from_the_drilled_holes_for_every_reader():
+    drilled = {
+        "current hole": hex_rgb(color_ramps.DRILL_TRACE_COLOUR),
+        "historical hole": hex_rgb(color_ramps.HISTORICAL_HOLE_COLOUR),
+    }
+    for hole, a in package_hole_colours().items():
+        for status, b in drilled.items():
+            assert seen(a, b) >= APART, (hole, status)
+            for kind, floor in COLOUR_BLIND_FLOOR.items():
+                assert seen(a, b, kind) >= floor, (hole, status, kind)
 
 
 def test_each_proposed_hole_has_one_package_colour_from_the_shared_standard():
@@ -296,32 +324,6 @@ def test_each_proposed_hole_has_one_package_colour_from_the_shared_standard():
     assert set(colours[1:]) == set(color_ramps.PROPOSED_HOLE_COLOURS[1:])
     assert color_ramps.proposed_hole_colour(None) == color_ramps.PROPOSED_OPTION_COLOUR
     assert color_ramps.PROPOSED_OPTION_COLOUR not in color_ramps.PROPOSED_HOLE_COLOURS
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="The drill packages' hole colours lie near colours the view keeps for other meanings: "
-    "the third hole's gold 3.9 CIEDE2000 from the chargeability body fill, the options' deep sky "
-    "blue 3.0 from the coincidence blue, the fifth hole's chocolate 7.5 from the trench brown, "
-    "the fourth's dark orchid 13.9 and the seventh's slate blue 12.6 from the proposed trenches' "
-    "blue (BACKLOG.md, 3-D view).",
-)
-def test_the_package_hole_colours_stay_apart_from_the_colours_the_view_keeps():
-    kept = {
-        **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
-        **{f"fill {name}": hex_rgb(c) for name, c in color_ramps.BODY_FILL_COLOURS.items()},
-        "coincidence": hex_rgb(color_ramps.COINCIDENCE_COLOUR),
-        "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
-        "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
-        "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
-    }
-    near = [
-        (hole, name, round(seen(colour, other), 1))
-        for hole, colour in package_hole_colours().items()
-        for name, other in kept.items()
-        if seen(colour, other) < APART
-    ]
-    assert not near, near
 
 
 @pytest.mark.xfail(
@@ -373,6 +375,51 @@ def test_a_holes_status_and_its_downhole_data_never_share_a_colour(palette):
     for status, colour in hole_colours().items():
         nearest = min(seen(colour, other) for other in colours)
         assert nearest >= APART, (status, round(nearest, 1))
+
+
+def data_palette_colours() -> dict[str, tuple[float, ...]]:
+    """Every colour the view draws data in, sampled along each palette: the sections, shells and
+    drapes coloured by value, the hillshade, the terrain and the geology units."""
+
+    import matplotlib
+
+    colours: dict[str, tuple[float, ...]] = {}
+    for key in (
+        "resistivity", "chargeability", "susceptibility", "magnetic_field",
+        "signed_geophysics", "geochemistry", "magnitude", "hillshade",
+    ):  # fmt: skip
+        for k, t in enumerate(np.linspace(0, 1, 65)):
+            colours[f"{key} {k}"] = tuple(color_ramps.sample(key, t))
+    for k, t in enumerate(np.linspace(0, 1, 65)):
+        colours[f"terrain {k}"] = tuple(matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3])
+    for name in color_ramps.GEOLOGY_PALETTES:
+        for i in range(matplotlib.colormaps[name].N):
+            colours[f"{name} {i}"] = tuple(matplotlib.colormaps[name](i)[:3])
+    return colours
+
+
+def test_each_proposed_hole_reads_on_every_colour_it_can_cross_for_every_reader():
+    """A proposed hole's line and sleeves are drawn in its drill package's colour over a dark
+    casing (drill_style's proposed_casing_px, in the trace's rim colour), as the packages stroke
+    them in black: of the two tones one lies 15 CIEDE2000 or more from every colour the hole can
+    cross, every body, hole, trench, the relief, the licence boundary and the backdrop, every
+    palette the view draws data in, the terrain and the geology units, and above the colour-blind
+    floor for every reader. Its package colour alone does not: gold lies 1.7 from plasma."""
+
+    casing = hex_rgb(color_ramps.DRILL_TRACE_HALO)
+    style = drill_style.drillhole_style({})
+    assert style["trace_halo_color"] == pytest.approx(casing)
+    assert style["proposed_casing_px"] > 0
+    crossed = fills() | data_palette_colours()
+    holes = package_hole_colours() | {"planned": hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR)}
+    for hole, colour in holes.items():
+        for name, other in crossed.items():
+            assert max(seen(colour, other), seen(casing, other)) >= APART, (hole, name)
+            for kind, floor in COLOUR_BLIND_FLOOR.items():
+                best = max(seen(colour, other, kind), seen(casing, other, kind))
+                assert best >= floor, (hole, name, kind)
+    gold = hex_rgb(color_ramps.proposed_hole_colour(3))
+    assert min(seen(gold, other) for other in crossed.values()) < APART
 
 
 @pytest.mark.xfail(

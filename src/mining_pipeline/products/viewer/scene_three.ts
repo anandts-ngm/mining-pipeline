@@ -667,14 +667,16 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         const POINT_FRAGMENT = `uniform vec3 colour;varying vec3 vn;${SceneShading.PLAIN_GLSL}void main(){gl_FragColor=vec4(colour*plainLight(vn),1.);}`;
         // A drill symbol as the page's builders describe it (DrillMesh): a tube along its paths
         // with the trace's dark rim, a track's ribbon, or a point log's marker; null where it has
-        // no triangle.
+        // no triangle. Every tube's material holds its own casing (0, none, unless the tube
+        // helper below makes it a casing): materials of one shader share a program, which would
+        // otherwise keep the last casing drawn.
         function drillSymbol(m: DrillMesh, settings: Partial<Material3> = {}) {
             const colour = {value: m.colour};
             let made: MeshGeometry | null = null, look: Material3 | null = null;
             if (m.paths) {
                 const radius = m.radius ?? ds.radius_m;
                 made = SceneDrillLogs.tubeGeometry(m.paths, radius, ds.tube_sides);
-                look = material(HOLE_VERTEX, HOLE_FRAGMENT, {colour, halo: {value: ds.trace_halo_color}, drill: {value: 1}, drillSize: {value: [radius, m.minimum_px ?? ds.trace_minimum_px, ds.track_width_m, ds.track_minimum_px]}}, settings);
+                look = material(HOLE_VERTEX, HOLE_FRAGMENT, {colour, halo: {value: ds.trace_halo_color}, drill: {value: 1}, casing: {value: 0}, drillSize: {value: [radius, m.minimum_px ?? ds.trace_minimum_px, ds.track_width_m, ds.track_minimum_px]}}, settings);
             } else if (m.shape) {
                 made = m.shape;
                 look = material(HOLE_VERTEX, TRACK_FRAGMENT, {colour, hatchColour: {value: ds.hatch_color}, hatch: {value: m.hatch ? 1 : 0}, drill: {value: 2},
@@ -688,18 +690,29 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             mesh.frustumCulled = false;
             return mesh;
         }
-        const tube = (path: Vec3[], colour: Colour, radius: number, minimumPx: number) => {
-            const mesh = drillSymbol({colour, radius, minimum_px: minimumPx, paths: [path]});
-            if (mesh) stencil(mesh.material as Material3, HOLE, HOLE);
-            return mesh;
+        // A tube along ``path``, and where ``casingPx`` is above 0 its casing after it, that many
+        // pixels wider on each side in the trace's dark rim colour (SceneDrillLogs.GLSL).
+        const tube = (path: Vec3[], colour: Colour, radius: number, minimumPx: number, casingPx = 0) => {
+            const meshes: Mesh3[] = [];
+            for (const [tone, casing] of casingPx > 0 ? [[colour, 0], [ds.trace_halo_color, casingPx]] as const : [[colour, 0]] as const) {
+                const mesh = drillSymbol({colour: tone, radius, minimum_px: minimumPx, paths: [path]});
+                if (!mesh) continue;
+                mesh.material.uniforms.casing!.value = casing;
+                stencil(mesh.material, HOLE, HOLE);
+                meshes.push(mesh);
+            }
+            return meshes;
         };
-        // Every proposed hole is drawn in the one planned colour, whatever its class, as a
-        // continuous line along its planned path, wider where it is the best-ranked hole of its
-        // drill calculation, with a sleeve wider still over its predicted target interval (a
-        // deposit-body hole's over its stretch through its body). The colour lies far from every
-        // other colour the view draws (color_ramps.PROPOSED_HOLE_COLOUR), so it alone tells a
-        // planned hole from a drilled one; the class is named in words, in the layer tree, the
-        // legend and the details. A drilled hole is drawn in its campaign's colour: a historical
+        // Every proposed hole is drawn in the colour its drill package draws it in, whatever its
+        // class (SceneInspection.proposedColour), as a continuous line along its planned path,
+        // wider where it is the best-ranked hole of its drill calculation, with a sleeve wider
+        // still over its predicted target interval (a deposit-body hole's over its stretch
+        // through its body); the class is named in words, in the layer tree, the legend and the
+        // details. Its line and sleeves are cased, drawn over a dark rim proposed_casing_px wider
+        // on each side, as its drill package strokes them in black: the package colours lie near
+        // the palettes the view draws data in (gold 1.7 CIEDE2000 from plasma), and of the two
+        // tones one lies 15 or more from every colour the hole can cross, the drawing standard's
+        // two-tone rule. A drilled hole is drawn in its campaign's colour: a historical
         // hole in historical_color, a hole of the current drilling in actual_color. Each is drawn
         // after the see-through bodies, over them, and before the ground, which leaves its pixels
         // to it. A trace is picked by its distance on the screen from the traced path and its
@@ -708,17 +721,17 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         o.holes.forEach((hole, i) => {
             if (!hole.path) return;
             const p = hole.h.proposal, proposed = hole.kind === "proposed", meshes: Mesh3[] = [];
-            const colour = proposed ? ds.planned_color : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
+            const colour = proposed ? SceneInspection.proposedColour(p, ds.planned_color) : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
             const radius = proposed && p?.best ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (radius > ds.radius_m ? 2 : 0);
-            const trace = tube(hole.path, colour, radius, minimum);
-            if (trace) meshes.push(trace);
+            const casing = proposed ? ds.proposed_casing_px : 0;
+            meshes.push(...tube(hole.path, colour, radius, minimum, casing));
             if (proposed) for (const zone of p?.intervals || []) {
                 if (zone.kind !== "target zone" && zone.kind !== "deposit body") continue;
-                const piece = SceneDrillLogs.along(hole.path, zone.from_m, zone.to_m), sleeve = piece && tube(piece, colour, ds.proposed_target_radius_m, ds.trace_minimum_px + 4);
-                if (sleeve) meshes.push(sleeve);
+                const piece = SceneDrillLogs.along(hole.path, zone.from_m, zone.to_m);
+                if (piece) meshes.push(...tube(piece, colour, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, casing));
             }
             for (const mesh of meshes) keyed(mesh, `hole:${i}`, ORDER.holes, LAYER.last);
-            holeParts.set(i, {meshes, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2)});
+            holeParts.set(i, {meshes, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2) + casing});
         });
 
         // ------------------------------------------------------------------ drill logs
@@ -1523,10 +1536,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number}),
             outlined: () => outlined,
             /** The tubes each hole is drawn with, for measuring: its trace, then its sleeves, each
-                with its colour, its radius in metres and its count of triangle indices. */
+                followed by its casing where it has one, each with its colour, its radius in metres,
+                its casing's pixels on each side (0 for the tube itself) and its count of triangle
+                indices. */
             holeSymbols: () => [...holeParts].map(([hole, part]) => ({hole, tubes: part.meshes.map(mesh => {
                 const uniforms = (mesh.material as Material3).uniforms;
-                return {colour: uniforms.colour!.value as Colour, radius: (uniforms.drillSize!.value as number[])[0], indices: mesh.geometry.index?.count ?? 0};
+                return {colour: uniforms.colour!.value as Colour, radius: (uniforms.drillSize!.value as number[])[0], casing: (uniforms.casing?.value as number | undefined) ?? 0, indices: mesh.geometry.index?.count ?? 0};
             })})),
         } satisfies SceneEngineApi & Record<string, unknown>;
     }

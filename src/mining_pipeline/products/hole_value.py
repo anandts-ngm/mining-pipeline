@@ -50,6 +50,7 @@ __all__ = [
     "RIG_RATES",
     "TARGETS",
     "HoleValues",
+    "at_base_rates",
     "information_usd",
     "read_hole_values",
     "rig_days_brief",
@@ -213,6 +214,31 @@ def _millions(value: Any) -> str:
 #: Said beside a value of information that rounds to nothing. 'USD 0' alone read as a value never
 #: set, where it means that no result of the hole or trench would change a choice.
 NO_CHOICE_CHANGED = "no result would change a choice"
+
+
+def at_base_rates(row: Mapping[str, Any], class_column: str) -> list[dict[str, Any]]:
+    """A hole's or trench's class and value at each published base rate it was valued at
+    (``mine_economics.BASE_RATES``), from its row of ``Hole_Values.csv`` or ``Trench_Values.csv``
+    (``class_column`` ``hole_class`` or ``trench_class``): each its ``rate``, ``class``, value of
+    information and net value, a value the run left empty None. Empty for a run made before the
+    two rates."""
+
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
+
+    def given(value: Any) -> float | None:
+        number = _number(value)
+        return number if math.isfinite(number) else None
+
+    return [
+        {
+            "rate": rate,
+            "class": str(row[f"{class_column}_{rate}"]),
+            "value_of_information_usd": given(row.get(f"value_of_information_usd_{rate}")),
+            "net_value_of_information_usd": given(row.get(f"net_value_of_information_usd_{rate}")),
+        }
+        for rate in BASE_RATES
+        if isinstance(row.get(f"{class_column}_{rate}"), str)
+    ]
 
 
 def information_usd(value: Any, *, millions: bool = False) -> str:
@@ -431,6 +457,7 @@ def _rate_lines(facts: Mapping[str, Any], holes: pd.DataFrame) -> list[str]:
     at each base rate the holes were valued at."""
 
     from mining_pipeline.core.economics.information_value import CLASSES
+    from mining_pipeline.core.economics.mine_economics import BASE_RATES
 
     base_rate = facts.get("base_rate")
     if not base_rate:
@@ -438,7 +465,7 @@ def _rate_lines(facts: Mapping[str, Any], holes: pd.DataFrame) -> list[str]:
     counted = [
         f"at the {rate} base rate "
         + ", ".join(f"{int((holes[column] == name).sum())} {name}" for name in CLASSES)
-        for rate in ("low", "high")
+        for rate in BASE_RATES
         if (column := f"hole_class_{rate}") in holes
     ]
     return [

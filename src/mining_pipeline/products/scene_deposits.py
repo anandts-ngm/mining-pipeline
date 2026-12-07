@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +106,7 @@ GLOW_RULE = (
     "above 150 (very strong). A body that glows is drawn solid, and one that does not "
     "see-through, so what lies inside it shows. A body the run ranks barren ground first for "
     "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
-    "same rule; its label says barren ground is first."
+    "same rule; its details say barren ground is first."
 )
 #: How a shown body and the shells it came from are drawn (the owner's decision of 3 December
 #: 2026). A body is the body inventory's base body of its model, at the model's 90th percentile or
@@ -133,10 +133,12 @@ DEPOSIT_NOTE = (
     "interpretable cells at or above the model's 90th percentile, or the model's floor where that "
     "is higher), found in the same model of this view's runs and drawn only where it holds the "
     "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
-    "Each is labelled with its rank in its area, its leading deposit model, that model's relative "
-    "weight as a percentage and the band of its evidence (very strong, strong, positive or weak, "
-    "the bands of the glow below), and a body whose run ranks barren ground first ends in the "
-    "words barren ground first and barren ground's weight. In each area the bodies are ranked "
+    "Each is labelled with its rank in its area, its leading deposit model, that model's Bayes "
+    "factor against barren ground (BF) and the band of its evidence (very strong, strong, "
+    "positive or weak, the bands of the glow below), and where bodies of equal evidence share a "
+    "rank and model, so that two labels would read the same, with its name too, as the list and "
+    "its details name it; the models' weights, and whether its run ranks barren ground first "
+    "with barren ground's weight, are in its details. In each area the bodies are ranked "
     "by their leading deposit model's Bayes factor against barren ground, highest first, equal "
     "factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
     "Every body is shown when the page opens, solid if it glows and see-through if it does not, "
@@ -151,7 +153,7 @@ DEPOSIT_NOTE = (
     "20 (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from 20 to 150 "
     "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
     "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
-    "by the same rule; its label says barren ground is first. Every body is labelled; where the "
+    "by the same rule; its details say barren ground is first. Every body is labelled; where the "
     "labels crowd, the label of a body whose run ranks barren ground first and that does not glow "
     "gives way to the others, and the card the pointer shows over the body names it. The glow is "
     "presentation only: its white "
@@ -333,6 +335,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
+    from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
     from mining_pipeline.products.sheet_package import safe_name
@@ -349,6 +352,14 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "run": hypotheses.run_id,
         "target": target,
         "body": lattice.body_id,
+        # What the view calls it: a magnetic body in words, as the line sheets name it; any other
+        # by its id.
+        "name": (
+            magnetic_body_words(lattice.body_id, model.model.scope, model.model.tag)
+            if body.method == "magnetic"
+            else None
+        )
+        or lattice.body_id,
         **rank,
         "method": body.method,
         "model": model.label,
@@ -444,6 +455,7 @@ def deposit_bodies(
     ip_volume_runs: Sequence[tuple[str, Path]],
     areas: Sequence[str],
     shells: Sequence[dict] = (),
+    headings: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
@@ -451,7 +463,9 @@ def deposit_bodies(
     (the opening and glow rules, every body's rank, those drawn and shown, each one's band of
     evidence, the inversion each was found in, and those not drawn with why); and the notes
     behind About. ``areas`` are the view's: a body is listed under the area the run assigned it
-    to where the view has it, else licence-wide. Each of the view's ``shells`` in the inversion of
+    to where the view has it, else under the area whose survey made it, the area heading the
+    inversion it was found in (``headings``, by each inversion's ``<run>: <scope>``, as the view
+    heads its shells), else licence-wide. Each of the view's ``shells`` in the inversion of
     a body shown opens hidden (``SHELL_RULE``). Every body opens shown (``OPENING_RULE``), solid
     in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
     by the band of that model's factor (``GLOW_RULE``)."""
@@ -478,6 +492,11 @@ def deposit_bodies(
         key: {item.body_id: item for item in inventory_bodies(model)}
         for key, model in painted.items()
     }
+    heads: dict[str, str] = {}
+    for scope, heading in (headings or {}).items():
+        run_id, _, within = str(scope).partition(": ")
+        if heading.get("scope_area"):
+            heads.setdefault(_inversion(run_id, within), str(heading["scope_area"]))
     records: list[dict] = []
     inversions: dict[str, str] = {}
     not_drawn: dict[str, str] = {}
@@ -501,10 +520,13 @@ def deposit_bodies(
         if surface is None:
             not_drawn[target] = NO_SURFACE
             continue
-        records.append(
-            _record(hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas)
+        record = _record(
+            hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas
         )
-        inversions[records[-1]["node_id"]] = _inversion(source[0], model.model.scope)
+        inversions[record["node_id"]] = _inversion(source[0], model.model.scope)
+        if "scope_area" not in record and inversions[record["node_id"]] in heads:
+            record["scope_area"] = heads[inversions[record["node_id"]]]
+        records.append(record)
     shown = [record for record in records if record["visible_default"]]
     hidden = {inversions[record["node_id"]] for record in shown}
     _hide_sources(hidden, shells)

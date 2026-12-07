@@ -1030,6 +1030,7 @@ def _models(
             electrical,
             [name for name, _ in areas],
             shells=shells,
+            headings=headings,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])

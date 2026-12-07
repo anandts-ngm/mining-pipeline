@@ -306,7 +306,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A deposit body's leading deposit model's colour, null on a page written before the bodies were
     // filled by their quantity (7 December 2026), whose bodies are filled in it already.
-    function modelColour(i) { const hex = S.bodies[i].deposit?.model_colour; return hex && /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255) : null; }
+    // The deposit bodies whose labels would read the same as another's, which are labelled with
+    // their names too (SceneInspection.namedDeposits); the same in either language.
+    const namedDeposits = SceneInspection.namedDeposits(S.bodies.map(bd => bd.deposit));
+    function modelColour(i) { return SceneInspection.hexColour(S.bodies[i].deposit?.model_colour); }
     // A deposit body's fill: its quantity's colour, or its model's while the reader asks for it.
     function depositFill(i) { return colourByModel && modelColour(i) || S.bodies[i].colour; }
     // A hole's stretch inside a body takes the body's fill too. three.js holds each stretch's colour
@@ -1007,9 +1010,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const holeAreaOn = {}, proposedAreaOn = {};
     holes.forEach(o => { (o.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o.h)] = true; });
     function holeAreaShown(i) { const o = holes[i]; return (o?.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o?.h)] !== false; }
-    const PROPOSED_CLASSES = { resource: 'Resource hole', exploration: 'Exploration hole', unclassed: 'Not classed' };
-    const proposedKey = (p) => p?.hole_class || 'unclassed';
-    const proposedSwatch = () => `<span class="sw" style="background:rgb(${drillStyle.planned_color.map(v => Math.round(v * 255)).join(',')})"></span>`;
+    // A swatch of a proposed hole's colour, its drill package's (SceneInspection.proposedColour).
+    const proposedSwatch = (p) => `<span class="sw" style="background:rgb(${SceneInspection.proposedColour(p, drillStyle.planned_color).map(v => Math.round(v * 255)).join(',')})"></span>`;
     // Whether any recorded hole is drawn: whether one has a trace.
     const tracedHoles = holes.some(o => o.kind !== 'proposed' && (o.path?.length ?? 0) > 1);
     let showHoles = true;
@@ -1018,10 +1020,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // sleeve as wide as a proposed hole's target interval, in the body's fill as it is drawn, drawn
     // while the body, solid, and the hole are shown: through a body drawn see-through the hole itself
     // shows. A stretch whose body the page lacks is not drawn.
-    const hexColour = (hex) => [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255);
     const crossings = holes.flatMap((o, i) => (o.h.deposit_crossings || []).map(c => {
         const body = nodeIndex.get(c.node_id), piece = o.path ? SceneDrillLogs.along(o.path, c.from_m, c.to_m) : null;
-        return { c, hole: i, body: body ?? -1, placed: !!piece && body !== undefined, mesh: piece && body !== undefined ? holeMesh([{ path: piece }], hexColour(c.colour), drillStyle.proposed_target_radius_m, drillStyle.trace_minimum_px + 4) : null };
+        return { c, hole: i, body: body ?? -1, placed: !!piece && body !== undefined, mesh: piece && body !== undefined ? holeMesh([{ path: piece }], SceneInspection.hexColour(c.colour) ?? drillStyle.planned_color, drillStyle.proposed_target_radius_m, drillStyle.trace_minimum_px + 4) : null };
     })).filter(x => x.placed);
     const crossingShown = (x) => showHoles && visible[x.body] && bodyOpacity(x.body) >= 1 && holeAreaShown(x.hole);
     // Where the camera was when the drill symbols were last drawn, which the track labels follow.
@@ -1302,9 +1303,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 put('part', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i });
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
-        // leading deposit model's short name and weight and its band of evidence (barren ground's
-        // weight and "first" after them where the run ranks barren ground first), in one style
-        // whatever its run ranks first (the owner's decisions of 3 and 4 December 2026). The name of a
+        // leading deposit model's short name and that model's Bayes factor and band of evidence
+        // (SceneInspection.depositLabel), in one style whatever its run ranks first (the owner's
+        // decisions of 3 and 4 December 2026). The name of a
         // body its run ranks barren ground first takes its place after the others' (the owner's choice
         // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
         // first keep their places; its full name is the label's hover and heads its details. Every
@@ -1313,12 +1314,14 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
         // clear is written over the labels there, though never under a panel (SceneLabels.place,
         // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
+        // Bodies of equal evidence share a rank, so where two labels would read the same each carries
+        // its body's name too (namedDeposits).
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit, namedDeposits.has(i)), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -1870,7 +1873,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return '';
             const key = area ?? layerArea(own[0].o.h);
             return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key] !== false ? 'checked' : ''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
+                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
         };
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
@@ -1879,12 +1882,16 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // 2026), every one a tick of its own, every one shown when the page opens
         // (scene_deposits.OPENING_RULE). Each is marked by a dot in its leading deposit model's colour,
         // as its label is, beside its name, which names that model; the kind of body after it names
-        // what its fill says.
+        // what its fill says. A body its run ranks in no area of the view's is listed under the area
+        // whose survey made it (scene_deposits.deposit_bodies), after that area's own bodies, its row
+        // saying where it is ranked, since its rank counts among other bodies than theirs.
         const depositRows = (band) => (area) => {
             const own = S.bodies.map((bd, i) => ({ bd, i })).filter(({ bd }) => bd.deposit && depositBand(bd.deposit) === band && inArea(bd, area));
-            return own.sort((a, b) => a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
-                const model = modelColour(i), c = (model ?? bd.colour).map(v => Math.round(v * 255));
-                return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw${model ? ' dot' : ''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(bd.deposit))}</small></label>${rowActions(`body:${i}`)}</div>`;
+            const away = (d) => area && d.area !== area ? 1 : 0;
+            return own.sort((a, b) => away(a.bd.deposit) - away(b.bd.deposit) || a.bd.deposit.rank - b.bd.deposit.rank || a.i - b.i).map(({ bd, i }) => {
+                const model = modelColour(i), c = (model ?? bd.colour).map(v => Math.round(v * 255)), d = bd.deposit;
+                const ranked = away(d) ? ' · ' + (d.area ? format('ranked in {0}', say(d.area)) : say('ranked outside the detail areas')) : '';
+                return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw${model ? ' dot' : ''}" style="background:rgb(${c.join(',')})"></span>${escapeHTML(shellName(bd))} <small>${escapeHTML(SceneInspection.depositSource(d) + ranked)}</small></label>${rowActions(`body:${i}`)}</div>`;
             }).join('');
         };
         if (S.bodies.some(bd => bd.deposit)) {
@@ -2311,7 +2318,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         }
     }
     // What a proposed hole's colour and drawing mean, and the classes of the holes shown with their
-    // counts, in words.
+    // counts, in words. Each hole is drawn in its drill package's colour, by its place in its
+    // calculation's programme (color_ramps.proposed_hole_colour), so the legend gives a row for each
+    // colour shown, naming the places it stands for, a design option's last; a hole whose page
+    // records no package colour is drawn in the one planned colour, its row as before.
     function proposedLegend() {
         if (!showHoles)
             return '';
@@ -2319,8 +2329,18 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (!shownHoles.length)
             return '';
         const counts = new Map();
-        shownHoles.forEach(o => { const key = proposedKey(o.h.proposal); counts.set(key, (counts.get(key) || 0) + 1); });
-        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(PROPOSED_CLASSES).filter(k => counts.has(k)).map(k => `<div><small>${escapeHTML(say(PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;
+        shownHoles.forEach(o => { const key = SceneInspection.proposedClass(o.h.proposal); counts.set(key, (counts.get(key) || 0) + 1); });
+        const colours = new Map();
+        shownHoles.forEach(o => {
+            const p = o.h.proposal, key = p?.package_colour || '', row = colours.get(key) || { p, places: new Set() };
+            if (key && SceneInspection.finite(p?.programme_rank))
+                row.places.add(p.programme_rank);
+            colours.set(key, row);
+        });
+        const first = ([key, row]) => !key ? -1 : row.places.size ? Math.min(...row.places) : Infinity;
+        const rows = [...colours.entries()].sort((a, b) => first(a) - first(b)).map(([key, row]) => `<div>${proposedSwatch(row.p)}${escapeHTML(!key ? say('Proposed drill hole: planned, not drilled') : row.places.size ? format('Programme hole {0}', [...row.places].sort((a, b) => a - b).join(', ')) : say('Pareto-optimal option'))}</div>`).join('');
+        const coloured = [...colours.keys()].some(Boolean);
+        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b>${coloured ? `<div><small>${escapeHTML(say("Planned, not drilled, each in the colour its drill package draws it in, by its place in its drill calculation's programme:"))}</small></div>` : ''}${rows}${Object.keys(SceneInspection.PROPOSED_CLASSES).filter(k => counts.has(k)).map(k => `<div><small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;
     }
     // The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
     function tierLegend(shown) {
@@ -2538,7 +2558,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, that model's relative weight and its band of evidence, and barren ground first with barren ground's weight after them where the run ranks barren ground first. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
         }
         else if (hidden.has('deposits'))
@@ -3351,7 +3371,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (kind === 'hole') {
             const o = holes[index], h = o.h, p = h.proposal, rows = [[say('Depth'), h.collar_only ? say('Never recorded') : metres(h.depth_m)]];
             if (p)
-                rows.push([say('Class'), `${say(PROPOSED_CLASSES[proposedKey(p)])}${p.tier && p.tier !== 'target' ? ` · ${say(SceneInspection.TIER_TAGS[p.tier])}` : ''} · #${p.rank}`]);
+                rows.push([say('Class'), `${say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)])}${p.tier && p.tier !== 'target' ? ` · ${say(SceneInspection.TIER_TAGS[p.tier])}` : ''} · #${p.rank}`]);
             else if (layerArea(h))
                 rows.push([say('Area'), say(layerArea(h))]);
             return { title: h.id, kind: say(HOLE_KINDS[o.kind] || 'Drill hole'), rows };
@@ -3361,7 +3381,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             // A deposit body's card holds the first two of its details' essentials: its leading deposit
             // model and barren ground, each with its relative weight.
             if (d)
-                return { title: `#${d.rank} ${d.body}`, kind: say('Deposit-hypothesis body'),
+                return { title: `#${d.rank} ${SceneInspection.bodyName(d)}`, kind: say('Deposit-hypothesis body'),
                     rows: SceneInspection.depositEssentials(d).slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
             const rows = [];
             if (bd.scope)
@@ -3421,7 +3441,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 items.push({ key: `section:${m.index}`, name: say(record.name), kind: 'Section', also: [record.name], ...within(m.area) });
         });
         S.bodies.forEach((bd, i) => { const d = bd.deposit; if (d)
-            items.push({ key: `body:${i}`, name: d.body, kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d), also: [SceneInspection.depositLabel(d), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
+            items.push({ key: `body:${i}`, name: SceneInspection.bodyName(d), kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d, namedDeposits.has(i)), also: [SceneInspection.depositLabel(d, namedDeposits.has(i)), d.body, ...(d.name ? [d.name] : []), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
         (S.overlays || []).forEach((ov, oi) => {
             const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi];
             (rings || []).forEach((r, ri) => {

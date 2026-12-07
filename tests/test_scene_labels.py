@@ -1,8 +1,9 @@
 """The 3-D view's labels: no two overlap, an area's name goes before a deposit body's, a body's
 before a line's and a line's before any other feature's, a label whose place is taken stands
 beside its point or is left out, the ticks of each axis keep the round values that clear each
-other, and a deposit body is labelled by its rank and its leading model's short name, its full
-name on the label's hover. They are written in one sans-serif face over a halo, without boxes."""
+other, and a deposit body is labelled by its rank, its leading model's short name and that model's
+Bayes factor against barren ground, its full name on the label's hover. They are written in one
+sans-serif face over a halo, without boxes."""
 
 from __future__ import annotations
 
@@ -259,8 +260,8 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     assert result["overlaps"] == [], result
     assert result["area"] == ["Altan Jim"]
     full = "#1 IP3D-01 · Polymetallic Ag-Pb-Zn(-Cu) vein or replacement · weight 0.37"
-    # Its rank, its leading model's short name and that model's weight.
-    assert ["#1 Polymetallic vein · 37%", full] in result["deposits"], result
+    # Its rank, its leading model's short name and that model's Bayes factor against barren ground.
+    assert ["#1 Polymetallic vein · BF 30", full] in result["deposits"], result
     assert all(text.startswith("#") and len(text) < 30 for text, _ in result["deposits"])
     family, background, border, halo = result["font"]
     assert "monospace" not in family.casefold() and "consolas" not in family.casefold()
@@ -268,7 +269,7 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     # Far off the twenty lines are too short to carry their names; close in some come in, and
     # still none overlaps another.
     assert result["lines"] == 0 and result["linesNear"] > 0 and not result["overlapsNear"], result
-    assert "#1 Олон металлын судал · 37%" in result["mongolian"], result
+    assert "#1 Олон металлын судал · BF 30" in result["mongolian"], result
 
 
 #: Once the page has loaded: every deposit body's label and how it looks, the labels that overlap,

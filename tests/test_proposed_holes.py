@@ -140,6 +140,43 @@ def test_the_best_hole_is_the_first_of_each_drill_calculation_and_the_view_says_
     assert "of each area" not in PROPOSED_NOTE
 
 
+def test_a_drill_programme_is_listed_under_its_area_wherever_its_collars_lie(tmp_path):
+    """Every hole of a drill calculation is listed under the area the calculation is about,
+    though a collar lies outside that area's outline: the area its deposit-type link aims at,
+    else the area its deposit-body tier reads (a link aimed at one body); a run about an area the
+    view does not have lists each hole under the area holding its collar (the consistency audit
+    of 7 December 2026, F03)."""
+
+    from mining_pipeline.core.drilling.design_records import programme_area
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    def record(folder: Path, name: str, content: dict) -> None:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(json.dumps(content), encoding="utf-8")
+
+    linked = drill_run(tmp_path / "linked", E0, N0, epsg=EPSG)
+    record(linked, "05_targets/Target_Summary.json",
+           {"deposit_types": {"hypotheses_run": "h", "target": {"kind": "area", "name": "east"}}})  # fmt: skip
+    body = drill_run(tmp_path / "body", E0, N0, epsg=EPSG, prefix="BH")
+    record(body, "05_targets/Target_Summary.json",
+           {"deposit_types": {"hypotheses_run": "h", "target": {"kind": "body", "name": "h IP3D-01"}}})  # fmt: skip
+    record(body, "Targeting_Run.json", {"hole_tiers": {"deposit_bodies": {"area": "West"}}})
+    elsewhere = drill_run(tmp_path / "elsewhere", E0, N0, epsg=EPSG, prefix="EH")
+    record(elsewhere, "Targeting_Run.json", {"hole_tiers": {"deposit_bodies": {"area": "North"}}})
+    unnamed = drill_run(tmp_path / "unnamed", E0, N0, epsg=EPSG, prefix="UH")
+    assert [programme_area(run) for run in (linked, body, elsewhere, unnamed)] == [
+        "east", "West", "North", None
+    ]  # fmt: skip
+    holes, _ = proposed_holes([linked, body, elsewhere, unnamed], epsg=EPSG, areas=AREAS)
+    listed: dict[str, list] = {}
+    for hole in holes:
+        listed.setdefault(hole["proposal"]["drill_run"], []).append(hole["area"])
+    by_collar = ["West", "East", "East", "West"]
+    assert listed == {
+        "linked": ["East"] * 4, "body": ["West"] * 4, "elsewhere": by_collar, "unnamed": by_collar
+    }  # fmt: skip
+
+
 def test_a_run_with_nothing_to_draw_says_so_and_the_view_still_draws(tmp_path):
     empty = empty_drill_run(tmp_path / "empty", epsg=EPSG)
     holes, runs = _holes(tmp_path, {"TV01-0001": ("not worth drilling", 1)}, more=[empty])
@@ -176,11 +213,13 @@ def test_the_view_binds_drill_and_hole_value_runs_as_run_folders():
         assert key in OPERATION.run_folder_inputs
 
 
-def test_the_proposed_hole_colour_is_far_from_the_traces_and_every_data_palette():
-    """Every proposed hole takes one colour, whatever its class. Drawn as a continuous line, its
-    colour alone tells it from a drilled hole, so it lies far (CIEDE2000) from the drilled
-    traces' magenta and sage and from the trench brown, and from the palettes the view draws
-    data in, the terrain and the geology units."""
+def test_the_planned_hole_colour_is_far_from_the_traces_and_every_data_palette():
+    """The one planned colour, which the native viewers draw every proposed hole in and a 3-D
+    view a hole its scene records no drill-package colour for, whatever its class, lies far
+    (CIEDE2000) from the drilled traces' magenta and sage and from the trench brown, and from the
+    palettes the view draws data in, the terrain and the geology units. The drill packages'
+    colours, which the view draws every other proposed hole in, are held to the drawing
+    standard in tests/test_scene_drawing_standard.py."""
 
     import matplotlib
     from skimage.color import deltaE_ciede2000, rgb2lab
@@ -254,8 +293,17 @@ setTimeout(()=>{
   check(drilled.length===1&&same(drilled[0].tubes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
   const proposed=holes.filter(o=>o.kind==='proposed'&&o.path),planned=of('proposed'),tubes=planned.flatMap(s=>s.tubes);
   check(new Set(proposed.map(o=>o.h.proposal.hole_class)).size===2,'the holes drawn are of both classes');
-  check(planned.length===3&&tubes.every(t=>same(t.colour,drillStyle.planned_color)),'every proposed hole, resource or exploration, takes the one proposed colour');
-  check(same(drillStyle.planned_color.map(v=>Math.round(v*255)),[0,255,234]),'the proposed colour is aquamarine');
+  // Each is drawn in the colour its drill package draws it in, whatever its class: the run's
+  // first programme hole lime, an option deep sky blue; one whose scene records no package
+  // colour in the planned aquamarine.
+  const rgb=c=>c.map(v=>Math.round(v*255)),packaged=s=>SceneInspection.hexColour(holes[s.hole].h.proposal.package_colour);
+  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.filter(t=>!t.casing).every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  // Its line and each sleeve are cased: a tube proposed_casing_px wider on each side in the
+  // trace's dark rim colour; a drilled hole has none.
+  check(planned.every(s=>{const own=s.tubes.filter(t=>!t.casing),cased=s.tubes.filter(t=>t.casing);return own.length===cased.length&&cased.every((t,k)=>t.casing===drillStyle.proposed_casing_px&&same(t.colour,drillStyle.trace_halo_color)&&t.radius===own[k].radius);}),'each proposed line and sleeve is cased in the dark rim colour');
+  check(drilled.every(s=>s.tubes.every(t=>!t.casing)),'a drilled hole has no casing');
+  check(same(planned.map(s=>rgb(s.tubes[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.tubes[0].colour))));
+  check(same(rgb(SceneInspection.proposedColour({},drillStyle.planned_color)),[0,255,234]),'a hole whose scene records no package colour takes the planned aquamarine');
   // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
   const tube=(o,radius)=>SceneDrillLogs.tubeGeometry([o.path],radius,drillStyle.tube_sides).indices.length;
   const trace=o=>symbols.find(s=>holes[s.hole]===o).tubes[0];
@@ -276,9 +324,11 @@ setTimeout(()=>{
   const boxes=proposedLabels.map(l=>l.getBoundingClientRect());
   check(boxes.every((a,i)=>boxes.every((b,j)=>j<=i||a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top)),'no two hole names overlap');
   const legend=document.getElementById('legend-layers').textContent;
-  check(legend.includes('Proposed drill holes')&&legend.includes('Proposed drill hole: planned, not drilled')&&legend.includes('Resource hole (1)')&&legend.includes('Exploration hole (2)')&&legend.includes('Line: the planned path. Sleeve: the predicted target interval')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend names the one colour, counts the classes and explains the drawing: '+legend);
+  check(legend.includes('Proposed drill holes')&&legend.includes("Planned, not drilled, each in the colour its drill package draws it in, by its place in its drill calculation's programme:")&&legend.includes('Programme hole 1')&&legend.includes('Pareto-optimal option')&&legend.includes('Resource hole (1)')&&legend.includes('Exploration hole (2)')&&legend.includes('Line: the planned path. Sleeve: the predicted target interval')&&legend.includes('Wider: the best-ranked hole of each drill calculation.'),'the legend names each colour shown by the places it stands for, counts the classes and explains the drawing: '+legend);
   const entry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.textContent.includes('Proposed drill holes'));
-  check(entry.querySelectorAll('.sw').length===1,'the proposed holes have one swatch in the legend');
+  check(entry.querySelectorAll('.sw').length===2,'the proposed holes have a swatch in the legend for each colour shown');
+  const rows=[...document.querySelectorAll('#hud .proposed-hole')];
+  check(rows.length===proposed.length&&rows.every(row=>{const i=+row.querySelector('[data-inspect]').dataset.inspect.split(':')[1];return row.querySelector('.sw').style.background===`rgb(${rgb(packaged({hole:i})).join(', ')})`;}),'each hole row\'s swatch is its own colour');
   check(!legend.includes('Dashed'),'nothing in the legend is dashed');
   // Picked on its path, half way down.
   const o=holes[best],a=o.path[0],b=o.path[o.path.length-1],at=project((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2);
@@ -300,10 +350,11 @@ setTimeout(()=>{
 
 def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
     """Proposed holes head the layer tree, each area's with a switch; each is drawn as a
-    continuous line in the one proposed colour whatever its class (never the drilled traces'
-    magenta), the best of its drill calculation wider, its predicted target interval a wider
-    sleeve, labelled with its id and rank, and picked on its path; the legend gives the one
-    colour and counts the classes in words; its details give its rank, class, value of
+    continuous line in the colour its drill package draws it in whatever its class (never the
+    drilled traces' magenta) over a dark casing, the best of its drill calculation wider, its predicted target
+    interval a wider sleeve, labelled with its id and rank, and picked on its path; the legend
+    gives each colour shown with the programme places it stands for and counts the classes in
+    words, and each hole's row its own colour; its details give its rank, class, value of
     information with its standard error, cost, net value, hit fractions, predicted intervals
     along the hole and below the collar, and its runs."""
 
@@ -395,12 +446,13 @@ def test_a_run_with_contingent_plans_draws_its_programme_and_the_plans_holes(tmp
         },
     )
     holes, runs = proposed_holes([drill], [values], epsg=EPSG, areas=AREAS)
-    drawn = [hole["id"] for hole in holes]
-    # The programme holes and the plan's hole, the programme hole not worth drilling among them
-    # unclassed; the Pareto-optimal options no plan names are left to the package's tables.
-    assert set(drawn) == {"TH-01", "TH-02", "TV01-0005"}
-    unclassed = [hole["id"] for hole in holes if hole["proposal"]["hole_class"] is None]
-    assert unclassed == ["TH-02"] and drawn[-1] == "TH-02"
+    # The programme holes and the plan's hole in the hole-value run's order, the programme hole
+    # not worth drilling among them with its class, values and rank; the Pareto-optimal options
+    # no plan names are left to the package's tables.
+    assert [hole["id"] for hole in holes] == ["TH-01", "TH-02", "TV01-0005"]
+    not_worth = holes[1]["proposal"]
+    assert not_worth["hole_class"] == "not worth drilling" and not_worth["hole_value_rank"] == 4
+    assert not_worth["value_of_information_usd"] == pytest.approx(250_000.0)
     assert runs[0]["not_worth_drilling"] == []
 
 
@@ -419,10 +471,11 @@ def test_a_best_exploration_hole_is_drawn_with_its_tier_whatever_its_class(tmp_p
     )  # fmt: skip
     holes, runs = proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
     programme_holes = [hole for hole in holes if hole["proposal"]["candidate"] == "programme"]
-    # The run proposes them whatever they are worth: drawn unclassed, each with its tier.
+    # The run proposes them whatever they are worth: drawn each with its tier and the class its
+    # hole-value run gives it.
     assert [hole["id"] for hole in programme_holes] == ["TH-01", "TH-02"]
     assert {hole["proposal"]["tier"] for hole in programme_holes} == {"best exploration"}
-    assert {hole["proposal"]["hole_class"] for hole in programme_holes} == {None}
+    assert {hole["proposal"]["hole_class"] for hole in programme_holes} == {"not worth drilling"}
     # Its options the hole-value run does not class are left out, as ever.
     assert runs[0]["not_worth_drilling"] == ["TV01-0004", "TV01-0003"]
     # A run made before the tiers designed target holes.
@@ -439,6 +492,7 @@ def _body_holes(tmp_path):
         tmp_path / "value",
         drill,
         {"TV01-0001": ("exploration", 1), "DB01-0001": ("not worth drilling", 2)},
+        high={"DB01-0001": ("exploration", 16_691_921.0)},
     )
     return proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
 
@@ -447,8 +501,30 @@ def test_a_deposit_body_hole_is_drawn_with_its_tier_and_names_its_body(tmp_path)
     holes, runs = _body_holes(tmp_path)
     hole = next(hole for hole in holes if hole["id"] == "TH-DB01")
     proposal = hole["proposal"]
-    # The run proposes it whatever it is worth: drawn unclassed, with its tier and its body.
-    assert proposal["tier"] == "deposit body" and proposal["hole_class"] is None
+    # The run proposes it whatever it is worth: drawn with its tier and its body, and with what
+    # its hole-value run makes of it at the base rate of record and at each base rate, as Altan
+    # Jim's AJDH-DB01 is not worth drilling at the low base rate and an exploration hole worth
+    # USD 16.7 M at the high (nkh-hole-value-altan-jim-tradeoff2-20261204-r1).
+    assert proposal["tier"] == "deposit body" and proposal["hole_class"] == "not worth drilling"
+    assert (proposal["base_rate"], proposal["hole_value_rank"], proposal["candidates"]) == (
+        "low",
+        2,
+        2,
+    )
+    assert proposal["at_base_rates"] == [
+        {
+            "rate": "low",
+            "class": "not worth drilling",
+            "value_of_information_usd": 500_000.0,
+            "net_value_of_information_usd": 445_000.0,
+        },
+        {
+            "rate": "high",
+            "class": "exploration",
+            "value_of_information_usd": 16_691_921.0,
+            "net_value_of_information_usd": 16_636_921.0,
+        },
+    ]
     body = proposal["deposit_body"]
     assert (body["body"], body["area"], body["rank"], body["ranked"]) == ("IP3D-01", "North", 1, 4)
     assert (body["model_label"], body["bayes_factor"], body["band"]) == (
@@ -482,10 +558,18 @@ setTimeout(()=>{
   const legend=document.getElementById('legend-layers').textContent;
   check(legend.includes('DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target'),'the legend names the tier: '+legend);
   check(legend.includes("Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body"),'the legend says what the sleeve is: '+legend);
+  check(legend.includes('Not worth drilling (1)')&&!legend.includes('Not classed'),'the legend counts the hole by its hole-value run\'s class: '+legend);
   inspector.inspect('hole:'+holes.findIndex(o=>o.h.id==='TH-DB01'));
   for(const details of document.querySelectorAll('#feature-inspector details'))details.open=true;
   const text=document.getElementById('feature-inspector').textContent;
   for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a Bayes factor of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, Bayes factor 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
+  // What its hole-value run makes of it, at the base rate of record and at each base rate.
+  const rows=Object.fromEntries([...document.querySelectorAll('#feature-inspector dl>dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]));
+  check(rows.Class==='Not worth drilling'&&rows['Valued at']==='The low published base rate'&&rows.Cost==='USD 55,000','the class, cost and base rate of record: '+JSON.stringify(rows));
+  const rated=[...document.querySelectorAll('#feature-inspector details')].find(d=>d.querySelector('summary').textContent==='At each base rate');
+  const cells=rated?[...rated.querySelectorAll('tbody tr')].map(tr=>[...tr.children].map(td=>td.textContent)):[];
+  check(JSON.stringify(cells)===JSON.stringify([['The low published base rate','Not worth drilling','USD 500,000','USD 445,000'],['The high published base rate','Exploration hole','USD 16,691,921','USD 16,636,921']]),'both base rates: '+JSON.stringify(cells));
+  check(rows['Hole-value rank']==='2 of 2 candidates'&&!text.includes('Not classed'),'its rank among the candidates: '+JSON.stringify(rows));
   check(document.getElementById('about').textContent.includes('a deposit-body hole (DB) through a deposit-hypothesis body that glows'),'About says what the tier is');
   check(canvas.getContext('webgl2').getError()===0,'leaves WebGL clean');result.passed=true;
  }catch(error){result.error=String(error&&error.stack||error);}

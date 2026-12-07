@@ -41,8 +41,9 @@ TRENCH_LAYER = "Proposed trenches"
 PROPOSED_TRENCH_NOTE = (
     "Proposed trenches are the programme trenches the drill calculations designed, one for each "
     "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
-    "that came near a target without becoming one, a near miss too shallow for a hole among "
-    "them), a shared surface anomaly (SA; shallow ground where at least two kinds of surface "
+    "that came near a target without becoming one, trenched whether or not a hole is also "
+    "proposed into it), a shared surface anomaly (SA; shallow ground where at least two kinds "
+    "of surface "
     "evidence argue for a target) or a deposit-hypothesis body that glows and comes within a "
     "trench's depth of the ground (DB; its leading deposit model's Bayes factor against barren "
     "ground at least 3, trenched whether or not a hole is also proposed through it). Near "
@@ -59,8 +60,9 @@ PROPOSED_TRENCH_NOTE = (
     "interpretations, and its details give each one's dimensions, volume to dig, channel "
     "samples and, where prices are declared, cost. A deposit-body trench is proposed for what its "
     "channel samples would tell about its body's deposit models; where a hole-value run has "
-    "valued it, its details give that value, its cost and its class, as a deposit-body hole's "
-    "do. A planned trench is not a dug one: the blue "
+    "valued it, its details give its class and value at the run's base rate of record and at "
+    "each published base rate, and its cost, as a deposit-body hole's do. A planned trench is "
+    "not a dug one: the blue "
     "channel is a plan, not a logged wall, and its target metres are predictions over the "
     "calculation's plausible models."
 )
@@ -179,18 +181,29 @@ def _plain(value):
 
 def _body(row: dict, valued: dict | None, values) -> dict[str, Any]:
     """A deposit-body trench's body and, where a hole-value run valued it (``valued``, its row of
-    ``Trench_Values.csv``, ``values`` the run), its value and class; nothing for another kind."""
+    ``Trench_Values.csv``, ``values`` the run), its value and class at the run's base rate of
+    record and at each base rate; nothing for another kind."""
 
     if row.get("ground_kind") != "deposit body":
         return {}
     found = {name: _plain(row.get(name)) for name in BODY_COLUMNS}
     found["body_hole"] = found["body_hole"] or None
+    from mining_pipeline.products.hole_value import at_base_rates
+
     if valued is None:
-        return found | dict.fromkeys(VALUE_COLUMNS) | {"value_run": None, "base_rate": None}
+        return (
+            found
+            | dict.fromkeys(VALUE_COLUMNS)
+            | {"value_run": None, "base_rate": None, "at_base_rates": []}
+        )
     return (
         found
         | {name: _plain(valued.get(name)) for name in VALUE_COLUMNS}
-        | {"value_run": values.run_id, "base_rate": values.facts.get("base_rate")}
+        | {
+            "value_run": values.run_id,
+            "base_rate": values.facts.get("base_rate"),
+            "at_base_rates": at_base_rates(valued, "trench_class"),
+        }
     )
 
 
@@ -236,12 +249,14 @@ def proposed_trenches(
     ``drilling.calculate`` runs), each with its line, colour, dug pieces, pits, dimensions and
     values, and what each run drew. A deposit-body trench carries its body and, where one of
     ``hole_value_runs`` values its drill run's trenches (``Trench_Values.csv``), its value and
-    class.
+    class. Each records its drill programme's area (``programme_area``,
+    ``design_records.programme_area``), None where its run names none.
 
     Two runs whose trenches share an id are told apart by their run's id beside it."""
 
     from shapely.geometry import LineString
 
+    from mining_pipeline.core.drilling.design_records import programme_area
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.hole_value import read_hole_values
     from mining_pipeline.products.sheet_package import run_folder
@@ -265,6 +280,7 @@ def proposed_trenches(
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
         settings, source = _settings(folder / "06_designs")
+        area = programme_area(folder)
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}
         )
@@ -281,6 +297,7 @@ def proposed_trenches(
                 {
                     "id": str(row["trench_id"]),
                     "run": run_id,
+                    "programme_area": area,
                     "geometry": line,
                     "colour": colour,
                     "row": row,
@@ -388,10 +405,10 @@ def trench_channels(
     trenches: Sequence[dict[str, Any]], terrain, areas
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Every programme trench (:func:`proposed_trenches`) as a channel cut into ``terrain`` (the
-    ground the page draws), a textured mesh in the drilling category under the area holding its
-    first point, shown when the page opens, carrying its trench record (``trench``: its id,
-    start, openings, undug stretches, colour and details, ``proposed``); and what the facts
-    record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
+    ground the page draws), a textured mesh in the drilling category under its drill programme's
+    area where the view has that area, else under the area holding its first point, shown when
+    the page opens, carrying its trench record (``trench``: its id, start, openings, undug
+    stretches, colour and details, ``proposed``); and what the facts record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
 
     from shapely.geometry import Point
 
@@ -412,7 +429,7 @@ def trench_channels(
             continue
         (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
         start_z = float(np.asarray(terrain(np.array([x0]), np.array([y0])), float)[0])
-        area = layer_area(areas, start=Point(x0, y0))
+        area = layer_area(areas, declared=trench.get("programme_area"), start=Point(x0, y0))
         layer = channel_layer(
             trench["label"],
             points,

@@ -322,6 +322,31 @@ assert.equal(target.subtitle,'Proposed drill hole');
 assert.equal(Object.fromEntries(hole(undefined).rows).Tier,'Target hole');
 assert.equal(Object.fromEntries(hole('best exploration').rows).Tier,'Best exploration hole: not a target');
 assert.equal(SceneInspection.TIER_TAGS['near miss'],'near miss, not a target');
+// A hole its hole-value run values gives its class, cost and base rate of record, its rank
+// among the candidates and its class and values at each base rate, as Altan Jim's AJDH-DB01:
+// not worth drilling at the low base rate, an exploration hole worth USD 16.7 M at the high.
+const valued={...proposal('deposit body'),value_run:'values',hole_class:'not worth drilling',hole_value_rank:295,candidates:356,value_of_information_usd:0,
+ value_of_information_se_usd:0,hole_cost_usd:25386,net_value_of_information_usd:-25386,base_rate:'low',
+ at_base_rates:[{rate:'low',class:'not worth drilling',value_of_information_usd:0,net_value_of_information_usd:-25386},
+  {rate:'high',class:'exploration',value_of_information_usd:16691921,net_value_of_information_usd:16666535}]};
+const valuedHole=()=>SceneInspection.drillDetails({id:'AJDH-DB01',kind:'proposed',e:1,n:2,z:3,depth_m:200,azimuth_deg:40,dip_deg:-60,proposal:valued},32648);
+const worth=valuedHole(),worthRows=Object.fromEntries(worth.rows);
+assert.equal(worthRows.Class,'Not worth drilling');
+assert.equal(worthRows.Cost,'USD 25,386');
+assert.equal(worthRows['Valued at'],'The low published base rate');
+assert.equal(Object.fromEntries(worth.sections.find(s=>s.title==='Runs').rows)['Hole-value rank'],'295 of 356 candidates');
+assert.deepEqual(worth.sections.find(s=>s.title==='At each base rate').table.records,[
+ {rate:'The low published base rate',kind:'Not worth drilling',value:'USD 0',net:'USD -25,386'},
+ {rate:'The high published base rate',kind:'Exploration hole',value:'USD 16,691,921',net:'USD 16,666,535'}]);
+// A hole whose run values none of the designs drawn says so, with no rank and no number missing.
+const unvalued=SceneInspection.drillDetails({id:'NTDH-NM01',kind:'proposed',e:1,n:2,z:3,depth_m:200,azimuth_deg:40,dip_deg:-60,proposal:{...proposal('near miss'),value_run:'values'}},32647);
+assert.equal(Object.fromEntries(unvalued.rows).Class,'Not valued by its hole-value run');
+assert.ok(!Object.hasOwn(Object.fromEntries(unvalued.sections.find(s=>s.title==='Runs').rows),'Hole-value rank'));
+SceneI18n.set('mn');
+for(const record of valuedHole().sections.find(s=>s.title==='At each base rate').table.records)
+ for(const text of Object.values(record))assert.ok(!/[A-Za-z]{3,}/.test(text.replace(/USD/g,'')),'left in English: '+text);
+for(const label of ['At each base rate','Base rate','Not worth drilling','Not valued by its hole-value run'])assert.notEqual(SceneI18n.t(label),label);
+SceneI18n.set('en');
 const trench={id:'NTTR-NM01',run:'run',drawn:2,design_id:'NM01-TR01',region_id:'NM01',ground_kind:'near miss',programme_rank:1,
  length_m:96.2,azimuth_deg:44.6,strike_deg:134.4,strike_source:'measured attitudes',angle_to_strike_deg:89.8,trench_m:60,stepped_m:12,pits:3,undug_m:8,shortened_m:5,
  volume_m3:723.4,samples:61,cost_usd:null,information_gain_nats:0.0812,information_gain_se_nats:0.004,expected_target_m:6.1,target_m_p10:0,target_m_p90:25,
@@ -355,19 +380,50 @@ assert.equal(cut.Status,'Planned, not dug');
 assert.equal(cut['Trench and stepped trench'],'3 m deep, 1 m wide at the floor and 7 m at the ground');
 assert.equal(cut.Pits,'1 m square, 1.5 m deep');
 assert.equal(cut['Dimensions from'],'the run\'s trench settings');
-// A body's label: its rank, its leading model's short name and weight, its band of evidence
-// (4 December 2026), and barren ground's weight after them where its run ranks barren ground
-// first, saying it is first (the candidate first, in the same letters as every other label, 3
-// December 2026); a page from before 30 November 2026 records barren ground first as a band.
+// A body's label: its rank, its leading model's short name, and that model's Bayes factor against
+// barren ground as the packages print it with its band of evidence, whatever its run ranks first
+// (the consistency audit of 7 December 2026, F02); a page from before 30 November 2026 records
+// barren ground first as a band, which the label does not name. The weights and barren ground
+// first are in its details and on its hover.
 const lead={rank:1,model:'porphyry_mo',label:'Porphyry Mo',barren:false,bayes_factor_vs_barren:1.27,factor_text:'1.3',relative_weight:0.31};
 const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ranked:9,method:'electrical',model:'m',level:1,unit:'mV/V',level_basis:'P90',cells:1,cell_m:25,volume_m3:1,depth_from_m:0,depth_to_m:1,leading:lead,top:lead,barren_weight:0.68,models:[lead]};
-assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · 44% · weak evidence');
-assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,relative_weight:0.44,leading:{...lead,relative_weight:0.44},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · 44% · positive evidence');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · 31% · very strong evidence');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · 31% · weak evidence · barren ground first (68%)');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · 31% · strong evidence · barren ground first (68%)');
-assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · 31% · barren ground first (68%)');
+assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:2.04,factor_text:'2'},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · BF 2 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:4.7,factor_text:'4.7'},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · BF 4.7 (positive)');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:1234.5,factor_text:'1,234'},evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · BF 1,234 (very strong)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:47,factor_text:'47'},evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · BF 47 (strong)');
+assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · BF 1.3');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,factor_text:''},glow:'weak'}),'#3 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...body,leading:null,top:null,models:[],glow:'weak'}),'#3 no deposit model ranked');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
+// A magnetic body is called by its number in its model and the model's scope in words, as the
+// line sheets call it, on its hover, its details' title and its search entry; its details keep
+// its id. A page written before its name was recorded calls it by its id.
+const magnetic={...body,body:'GAltan_Jim-SCALAR-09',name:'magnetic body 09 of the Altan Jim ground survey',method:'magnetic'};
+assert.equal(SceneInspection.bodyName(magnetic),'magnetic body 09 of the Altan Jim ground survey');
+assert.equal(SceneInspection.bodyName({...magnetic,name:undefined}),'GAltan_Jim-SCALAR-09');
+assert.equal(SceneInspection.shellName({name:'b',deposit:{...magnetic,barren_first:false}}),'#3 magnetic body 09 of the Altan Jim ground survey · Porphyry Mo · weight 0.31');
+const card=SceneInspection.bodyDetails({name:'b',deposit:magnetic},32647);
+assert.equal(card.title,'magnetic body 09 of the Altan Jim ground survey · Porphyry Mo');
+assert.equal(card.id,'GAltan_Jim-SCALAR-09');
+assert.equal(Object.fromEntries(card.sections.find(s=>s.title==='Drawn from').rows).Body,'GAltan_Jim-SCALAR-09');
+// Bodies of equal evidence share a rank: where two labels would read the same, each carries its
+// body's name after its rank, as the layer tree and the details name it; a label no other body's
+// repeats stays short.
+const tied=[{...magnetic,rank:12,glow:'weak'},{...magnetic,body:'GShar_Aarag-SCALAR-03',name:'magnetic body 03 of the Shar Aarag ground survey',rank:12,glow:'weak'},undefined,{...body,rank:12,glow:'positive'},{...magnetic,rank:13,glow:'weak'}];
+const named=SceneInspection.namedDeposits(tied);
+assert.deepEqual([...named].sort(),[0,1]);
+assert.equal(SceneInspection.depositLabel(tied[0],named.has(0)),'#12 magnetic body 09 of the Altan Jim ground survey · Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel(tied[1],named.has(1)),'#12 magnetic body 03 of the Shar Aarag ground survey · Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel(tied[4],named.has(4)),'#13 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...tied[3],leading:null,top:null,models:[]},true),'#12 IP3D-04 · no deposit model ranked');
+SceneI18n.set('mn');
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,model:'polymetallic_vein',bayes_factor_vs_barren:2.04,factor_text:'2'},rank:20,glow:'weak'}),'#20 Олон металлын судал · BF 2 (сул)');
+SceneI18n.configure({translations:{mn:{'Altan Jim':'Алтан Жим'}}});
+assert.equal(SceneInspection.bodyName(magnetic),'Алтан Жим явган зураглалын соронзон биет 09');
+SceneI18n.configure({});
+assert.equal(SceneInspection.bodyName({...magnetic,name:'magnetic body 02 of the flown block B02'}),'агаарын зураглалын B02 блокийн соронзон биет 02');
+SceneI18n.set('en');
 """
     run_node(
         node, tmp_path, viewer_scripts("scene_inspection.js") + checks, name="tiers.cjs", timeout=20
@@ -407,6 +463,16 @@ assert.equal(body.Rank,"1 of 20 in its area, by its leading deposit model's Baye
 assert.equal(body['Across the body'],'25 m dug or pitted across its own cells');
 assert.ok(!Object.hasOwn(body,'Deposit-body hole through it'));
 assert.equal(Object.fromEntries(details.sections.find(s=>s.title==='Runs').rows)['Hole-value run'],'values');
+// Its class and values at each base rate, as its hole-value run gives them: Altan Jim's
+// AJTR-DB01 would change no choice at the low base rate, so is not worth digging at any price,
+// and is worth USD 16.7 M at the high, not costed as no trench price is declared.
+const AT_RATES=[{rate:'low',class:'not worth digging',value_of_information_usd:0,net_value_of_information_usd:null},
+ {rate:'high',class:'not costed',value_of_information_usd:16691921,net_value_of_information_usd:null}];
+const rated=SceneInspection.proposedTrenchDetails({...trench,trench_class:'not worth digging',value_of_information_usd:0,net_value_of_information_usd:null,at_base_rates:AT_RATES});
+assert.deepEqual(rated.sections.find(s=>s.title==='At each base rate').table.records,[
+ {rate:'The low published base rate',kind:'Not worth digging',value:'USD 0',net:'No cost declared'},
+ {rate:'The high published base rate',kind:'Not costed: no trench price declared',value:'USD 16,691,921',net:'No cost declared'}]);
+assert.ok(!details.sections.some(s=>s.title==='At each base rate'),'a run made before the two base rates gives none');
 // Unvalued, it says no hole-value run classed it; drilled too, it names the hole.
 const plain=SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'});
 assert.equal(Object.fromEntries(plain.rows).Class,'Not classed: no hole-value run');
@@ -422,8 +488,10 @@ const english=/[A-Za-z]{3,}/;
 // The inspector says a details' title, subtitle, section titles and row labels as it draws them;
 // the values come already said.
 const said=rows=>rows.flatMap(([label,text])=>[SceneI18n.t(label),text]);
-const shown=d=>[d.title,SceneI18n.t(d.subtitle),...said(d.rows),...d.sections.flatMap(s=>[SceneI18n.t(s.title),...said(s.rows)])];
+const shown=d=>[d.title,SceneI18n.t(d.subtitle),...said(d.rows),...d.sections.flatMap(s=>[SceneI18n.t(s.title),...said(s.rows||[]),
+ ...(s.table?[...s.table.columns.map(([,label])=>SceneI18n.t(label)),...s.table.records.flatMap(record=>Object.values(record))]:[])])];
 for(const item of [SceneInspection.proposedTrenchDetails(trench),SceneInspection.proposedTrenchDetails({...trench,trench_class:'not worth digging',base_rate:'high'}),
+ SceneInspection.proposedTrenchDetails({...trench,at_base_rates:AT_RATES}),
  SceneInspection.proposedTrenchDetails({...trench,trench_class:'not costed'}),SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'})])
  for(const text of shown(item)){const rest=String(text).split(/(BT1TR-DB03|DB03-TR01|bkh-ip-3d-bt-1a-r1 IP3D-04|IP3D-04|BT1DH-DB01|Greisen Sn-W|USD)/).filter(part=>!data.has(part)&&part!=='USD').join(' ');
   assert.ok(!english.test(rest),`left in English: ${text}`);}

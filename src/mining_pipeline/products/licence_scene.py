@@ -1225,7 +1225,11 @@ def layer_area(
       line, where that is one of the view's areas, else by the area its ``trace`` runs furthest
       through;
     - a drill hole by the area holding its collar, a trench by the area holding its first point
-      (``start``);
+      (``start``), but a proposed hole or trench by its drill programme's ``declared`` area
+      (``design_records.programme_area``) where the view has it, so a programme is listed whole
+      under its area wherever its collars lie;
+    - a deposit-hypothesis body by the area its run assigns it to (``scope_area``), else by the
+      area heading the inversion it was found in (``scene_deposits.deposit_bodies``);
     - a sample population by the area holding every one of its samples, a draped image by the
       area holding its whole extent (``within``), or a geological map by the area it is
       ``declared`` for;

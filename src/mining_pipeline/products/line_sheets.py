@@ -1245,46 +1245,38 @@ def _body_key(sheet: LineSheet, number: int, body: dict[str, Any]) -> str:
 MODEL_QUANTITIES = {"SCALAR": "susceptibility", "MVI": "magnetisation (MVI)"}
 
 
-def _scope_words(scope: str) -> str:
-    """An inverted magnetic scope in words: a walked scope (``GROUND_Tsagaan_Del``) is "Tsagaan
-    Del ground survey", a flown one (``MAG_B02``) "flown block B02"."""
-
-    stem = scope.removeprefix("block_")
-    if stem.startswith("GROUND_"):
-        return f"{stem.removeprefix('GROUND_').replace('_', ' ')} ground survey"
-    return f"flown block {stem.removeprefix('MAG_').replace('_', ' ')}"
-
-
 def model_words(label: str, *also: str) -> str:
     """A 3-D magnetic model's label (``<run> <scope> <tag>``, as the workflow names it) in
     words: its scope's and its quantity's, with its run and ``also`` in brackets."""
+
+    from mining_pipeline.core.interpretation.target_table import scope_words
 
     parts = label.rsplit(" ", 2)
     if len(parts) != 3:
         return label
     run, scope, tag = parts
     said = "; ".join([f"run {run}", *also])
-    return f"{_scope_words(scope)} {MODEL_QUANTITIES.get(tag, tag)} model ({said})"
+    return f"{scope_words(scope)} {MODEL_QUANTITIES.get(tag, tag)} model ({said})"
 
 
 def body_name(sheet: LineSheet, body: dict[str, Any]) -> str:
-    """How the sheets name a body: a magnetic body by its number in its model and the model's
-    scope in words ("magnetic body 06 of the Tsagaan Del ground survey"), not by the id its
-    inventory gives it, which joins the two in one code; a body of an IP model by its id
-    (``IP3D2-08``), the name the drill packages give it. The facts and tables keep the ids."""
+    """How the sheets name a body: a magnetic body in words (``magnetic_body_words``, as the 3-D
+    view names it), a body of an IP model by its id (``IP3D2-08``), the name the drill packages
+    give it. The facts and tables keep the ids."""
 
-    from mining_pipeline.core.interpretation.target_table import block_prefix
+    from mining_pipeline.core.interpretation.target_table import magnetic_body_words
 
     run, ident = _run_of(body), str(body["target"]).rsplit(" ", 1)[-1]
     if body.get("method") != "magnetic":
         return ident
     for model in sheet.magnetic_models:
         parts = model.label.rsplit(" ", 2)
-        if len(parts) != 3 or parts[0] != run:
-            continue
-        prefix = f"{block_prefix(parts[1])}-{parts[2]}-"
-        if ident.startswith(prefix):
-            return f"magnetic body {ident.removeprefix(prefix)} of the {_scope_words(parts[1])}"
+        if (
+            len(parts) == 3
+            and parts[0] == run
+            and (named := magnetic_body_words(ident, *parts[1:]))
+        ):
+            return named
     return ident
 
 

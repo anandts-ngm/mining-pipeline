@@ -4,12 +4,13 @@
 specification declares) and ``interpretation.scene`` draws the same holes as proposed holes; both
 read them here: the design tables (``design_tables``) in the order the package draws them
 (``drawn_rows``), a programme hole's predicted log (``predicted_log``, ``merged_rocks``) and the
-minerals the run's elements are carried by (``run_elements``, ``sulphides``). Nothing is
-recalculated: every value is the run's.
+minerals the run's elements are carried by (``run_elements``, ``sulphides``), and the area its
+programme is for (``programme_area``). Nothing is recalculated: every value is the run's.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ __all__ = [
     "drawn_rows",
     "merged_rocks",
     "predicted_log",
+    "programme_area",
     "run_elements",
     "sulphides",
 ]
@@ -58,6 +60,26 @@ def sulphides(elements) -> list[str]:
     """The sulphide (or oxide) carrying each of ``elements`` the package names a mineral for."""
 
     return [MINERAL_OF[element] for element in elements if element in MINERAL_OF]
+
+
+def programme_area(folder: Path) -> str | None:
+    """The area a finished drill calculation (its scientific ``folder``) is about, which its
+    programme is for wherever a hole of it is collared: the area its deposit-type link aims at
+    (``targets.deposit_types``, as ``05_targets/Target_Summary.json`` records it), else the area
+    its deposit-body tier reads (``Targeting_Run.json``'s ``hole_tiers``), which is also the
+    area of the one body a link aims at; None where the run names no area."""
+
+    def record(path: Path) -> dict[str, Any]:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    folder = Path(folder)
+    link = record(folder / "05_targets" / "Target_Summary.json").get("deposit_types") or {}
+    target = link.get("target") or {}
+    if (target.get("kind") or "area") == "area" and target.get("name"):
+        return str(target["name"])
+    tiers = record(folder / "Targeting_Run.json").get("hole_tiers") or {}
+    area = (tiers.get("deposit_bodies") or {}).get("area")
+    return str(area) if area else None
 
 
 @dataclass(frozen=True)

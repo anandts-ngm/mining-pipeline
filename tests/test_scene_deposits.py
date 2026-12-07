@@ -155,6 +155,11 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert deposit["evidence"] == "positive" and magnetic["deposit"]["evidence"] == "barren"
     assert (deposit["rank"], deposit["ranked"], deposit["method"]) == (1, 2, "electrical")
     assert deposit["model"] == "ip: IP_3D:IP3D" and deposit["body"] == "IP3D-01"
+    # A chargeable body is called by its id, a magnetic body by its number in its model and the
+    # model's scope in words, as the line sheets call it.
+    assert deposit["name"] == "IP3D-01"
+    assert magnetic["deposit"]["body"] == "G01-SCALAR-01"
+    assert magnetic["deposit"]["name"] == "magnetic body 01 of the B01 ground survey"
     assert deposit["cells"] == 4 * 12 * 7 and deposit["volume_m3"] == pytest.approx(336 * CELL**3)
     # Four columns east by twelve north and seven cells deep: its size as the package gives it.
     assert (deposit["plan_length_m"], deposit["plan_width_m"]) == pytest.approx((300.0, 100.0))
@@ -197,6 +202,39 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
         element.name: element.description for element in _read(out / facts["omf"]).elements
     }
     assert any("ranked 1 of 2 in Block" in text for text in described.values())
+
+
+def test_a_body_its_run_ranks_in_no_area_is_listed_under_the_area_whose_survey_made_it(tmp_path):
+    """A body the run ranks outside every area (its footprint shares no ground with any) is
+    listed under the area heading the inversion it was found in, Block, which heads both
+    surveys' shells, not licence-wide; its details still say it is ranked outside the detail
+    areas (the consistency audit of 7 December 2026, F03)."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    magnetic = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC)
+    chargeable = joint_ip_run(tmp_path / "ip", ORIGIN, CHARGEABLE, epsg=EPSG, graded=True)
+    far = box(WEST + 5000, SOUTH + 5000, WEST + 5500, SOUTH + 5500)
+    hypotheses = deposit_runs.body_hypotheses_run(
+        tmp_path / "hypotheses",
+        deposit_runs.licence(tmp_path, PRIORS),
+        magnetic_runs=[magnetic],
+        ip_volume_runs=[chargeable],
+        areas=[("Far", far)],
+        levels=LEVELS,
+    )
+    facts = execute(
+        _spec(tmp_path),
+        tmp_path / "out",
+        magnetics_runs=[magnetic],
+        ip_volume_runs=[chargeable],
+        deposit_hypotheses_run=hypotheses,
+    )
+    scene = read_scene_payload(tmp_path / "out" / facts["html"])
+    bodies = [body for body in scene["bodies"] if "deposit" in body]
+    assert len(bodies) == 2
+    assert {(body["deposit"]["area"], body["scope_area"]) for body in bodies} == {(None, "Block")}
 
 
 def test_the_shells_of_a_shown_bodys_inversion_open_hidden_saying_why():
@@ -681,14 +719,15 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
-    rank with their leading model and weight; every body is shown when the page opens, solid if it
-    glows and see-through if it does not (the owner's choice of 7 December 2026), and the shells
-    of their inversions hidden, a tick away and solid when switched on (the owner's decision of 3
-    December 2026). The one whose run ranks a deposit model first is labelled by its
-    rank, its leading model's short name, weight and band of evidence (the full name its label's
-    hover); the barren-first one, which does not glow, in the same style with "barren ground first" and
-    barren ground's weight after them, whether it glows or not (the owner's decision of 4 December 2026), and
-    written always, as every body's name is (the owner's request of 7 December 2026). Nothing in the tree, the
+    rank with their leading model and weight, a magnetic body called in words; every body is shown
+    when the page opens, solid if it glows and see-through if it does not (the owner's choice of 7
+    December 2026), and the shells of their inversions hidden, a tick away and solid when switched
+    on (the owner's decision of 3 December 2026). Each is labelled by its rank, its leading
+    model's short name, and that model's Bayes factor against barren ground with its band of
+    evidence (the full name, the weights and barren ground first on its label's hover), in one
+    style whatever its run ranks first and whether it glows or not (the owner's decision of 4
+    December 2026; the consistency audit of 7 December 2026, F02), and written always, as every
+    body's name is (the owner's request of 7 December 2026). Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
     is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
@@ -712,29 +751,30 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["glError"] == 0
     assert result["group"] == "Deposit hypotheses"
     assert result["rows"][0].startswith("#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68")
-    assert result["rows"][1].startswith("#2 G01-SCALAR-01 · Cu(-Au-Mo) skarn · weight 0.03")
+    assert result["rows"][1].startswith(
+        "#2 magnetic body 01 of the B01 ground survey · Cu(-Au-Mo) skarn · weight 0.03"
+    )
     assert "· barren ground first, weight 0." in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, True] and result["opacity"] == [1, 0.45]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
-    # Both bodies are named alike at opening: the one a deposit model leads by its band of
-    # evidence, the barren-first one, which does not glow, as weak evidence, its leading deposit
-    # model first and "barren ground first" with barren ground's weight after them.
+    # Both bodies are named alike at opening: the one a deposit model leads and the barren-first
+    # one, which does not glow, each by its leading deposit model's Bayes factor and band; the
+    # barren-first one's hover says barren ground is first, with its weight.
     labels = sorted(result["labels"])
     assert labels[0] == [
-        "#1 Porphyry Cu-Mo · 68% · positive evidence", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
+        "#1 Porphyry Cu-Mo · BF 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip
-    barren, _, kind = labels[1]
-    assert barren.startswith("#2 Cu skarn · ") and kind == "deposit", labels
-    assert re.search(r" · weak evidence · barren ground first \(\d+%\)$", barren), labels
+    barren, hover, kind = labels[1]
+    assert re.fullmatch(r"#2 Cu skarn · BF [\d.]+ \(weak\)", barren) and kind == "deposit", labels
+    assert hover.startswith("#2 magnetic body 01 of the B01 ground survey · Cu(-Au-Mo) skarn")
+    assert re.search(r" · barren ground first, weight 0\.\d\d$", hover), labels
     # Given a glow, the barren-first body is named in the same style, its band in its label.
     glowing = sorted(result["barrenGlowing"])
     assert [kind for _, kind in glowing] == ["deposit", "deposit"]
-    assert re.search(r" · positive evidence · barren ground first \(\d+%\)$", glowing[1][0]), (
-        glowing
-    )
+    assert re.fullmatch(r"#2 Cu skarn · BF [\d.]+ \(positive\)", glowing[1][0]), glowing
     # Every body's name is written always, the barren-first body's whether it glows or not; where
     # the names crowd, each finds a clear row with a line back (tests/test_scene_labels.py).
     assert result["crowd"] == [["#1", True], ["#2", True]]

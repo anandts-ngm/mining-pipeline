@@ -19,15 +19,17 @@ const SceneInspection = (() => {
     // Whether a body's run ranks barren ground above every deposit model (a page written before
     // 30 November 2026 says so by its evidence alone).
     function barrenFirst(deposit: SceneDeposit): boolean { return deposit.barren_first ?? deposit.evidence === "barren"; }
-    const weightPercent = (weight: number | null | undefined) => finite(weight) ? `${Math.round(100 * weight)}%` : "?";
-    // A body a deposit-hypotheses run ranked: its rank in its area, its id, its leading deposit
+    // A body a deposit-hypotheses run ranked: its rank in its area, its name, its leading deposit
     // model and that model's relative weight; barren ground's weight after it where the run ranks
     // barren ground first (the owner's decision of 3 December 2026: the candidate first).
     function depositName(deposit: SceneDeposit): string {
         const lead = deposit.leading, model = lead ? `${say(lead.label)} · ${format("weight {0}", lead.relative_weight.toFixed(2))}` : say("no deposit model ranked");
-        if (barrenFirst(deposit) && finite(deposit.barren_weight)) return `#${deposit.rank} ${deposit.body} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
-        return `#${deposit.rank} ${deposit.body} · ${model}`;
+        if (barrenFirst(deposit) && finite(deposit.barren_weight)) return `#${deposit.rank} ${bodyName(deposit)} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
+        return `#${deposit.rank} ${bodyName(deposit)} · ${model}`;
     }
+    // What the view calls a deposit body: a magnetic body in words, as the line sheets name it,
+    // in the reader's language; any other by its id.
+    function bodyName(deposit: SceneDeposit): string { return deposit.name ? say(deposit.name) : deposit.body; }
     // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
     // by its key), which a body's label in the scene carries: the catalogue's full name is a
     // sentence that no label at licence scale has room for, and stays on the label's hover and
@@ -38,24 +40,37 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
-    // A body's band of evidence as its label words it. A page written before 30 November 2026
-    // records barren ground ranked first as a band of its own, which its label says in its last
-    // words instead.
-    const EVIDENCE_LABELS: Record<string, string> = {
-        weak: "weak evidence", positive: "positive evidence", strong: "strong evidence", "very strong": "very strong evidence",
-    };
-    /** A body's label in the scene: its rank in its area, its leading deposit model's short name,
-        that model's weight as a percentage and the band of its evidence, and "barren ground
-        first" with barren ground's weight after them where its run ranks barren ground first. The candidate is
-        named first on every body, so a body reads by what it may hold (the owner's decisions of 3
-        December 2026), and every body says how strong its evidence is, so a label never reads as
-        a target's on evidence too weak to glow (the owner's decisions of 4 December 2026). */
-    function depositLabel(deposit: SceneDeposit): string {
+    // The bands of evidence a body's label names (Kass and Raftery, 1995). A page written before
+    // 30 November 2026 records barren ground ranked first as a band of its own, which no label
+    // names: its details say it.
+    const LABEL_BANDS = new Set(["weak", "positive", "strong", "very strong"]);
+    /** A body's label in the scene, the one place its form is made: its rank in its area, its
+        leading deposit model's short name, then that model's Bayes factor against barren ground
+        as the packages print it and its band of evidence, "#1 Polymetallic vein · BF 47
+        (strong)". The candidate is named first on every body, so a body reads by what it may
+        hold (the owner's decisions of 3 December 2026), and every body says how strong its
+        evidence is in the number the drill, trench and line packages give, so a label never
+        reads as a target's on evidence too weak to glow (the owner's decisions of 4 December
+        2026; the consistency audit of 7 December 2026, F02). The models' weights and whether its
+        run ranks barren ground first are in its details and on its hover. ``named``: the body's
+        name follows its rank, as the layer tree and its details give it (depositName), where
+        another body's label would read the same (namedDeposits). */
+    function depositLabel(deposit: SceneDeposit, named = false): string {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
-        const band = EVIDENCE_LABELS[deposit.glow ?? deposit.evidence ?? ""];
-        const words = [`#${deposit.rank} ${short}`, ...(lead ? [weightPercent(lead.relative_weight)] : []), ...(band ? [say(band)] : [])];
-        if (barrenFirst(deposit)) words.push(format("barren ground first ({0})", weightPercent(deposit.barren_weight)));
-        return words.join(" · ");
+        const head = named ? `#${deposit.rank} ${bodyName(deposit)} ·` : `#${deposit.rank}`;
+        if (!lead) return `${head} ${short}`;
+        const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
+        return `${head} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
+    }
+    /** The places in ``deposits`` (one for each body, undefined where it is no deposit body) of
+        the bodies whose labels would read the same as another's, which depositLabel therefore
+        names. Bodies of equal evidence share a rank (scene_deposits.OPENING_RULE), so a run's
+        magnetic bodies of one leading model and one Bayes factor carry one label otherwise:
+        Nudengiin Khar's six bodies ranked 12 with BF 0.81 among them. */
+    function namedDeposits(deposits: (SceneDeposit | undefined)[]): Set<number> {
+        const places = new Map<string, number[]>();
+        deposits.forEach((deposit, i) => { if (deposit) { const label = depositLabel(deposit); places.set(label, [...(places.get(label) ?? []), i]); } });
+        return new Set([...places.values()].filter(list => list.length > 1).flat());
     }
     function shellName(body: SceneBody): string {
         const key = String(body.quantity || "").toLowerCase();
@@ -130,7 +145,20 @@ const SceneInspection = (() => {
 
     // A hole a drill calculation designed: how it ranks, what its hole-value run makes of it and
     // what the calculation predicts along it, each interval along the hole and below its collar.
-    const PROPOSED_CLASSES: Record<string, string> = {resource: "Resource hole", exploration: "Exploration hole"};
+    // Its class is its hole-value run's at the run's base rate of record; a hole no run values is
+    // not classed. The layer tree, the legend and the hover card name it the same way.
+    const PROPOSED_CLASSES: Record<string, string> = {resource: "Resource hole", exploration: "Exploration hole",
+        "not worth drilling": "Not worth drilling", unclassed: "Not classed"};
+    const proposedClass = (p: SceneProposal | undefined) => p?.hole_class || "unclassed";
+    /** A colour the pipeline records as "#rrggbb", as the view's colour; null where it is none. */
+    function hexColour(hex: string | null | undefined): Colour | null {
+        return hex && /^#[0-9a-f]{6}$/i.test(hex) ? [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255) as Colour : null;
+    }
+    /** A proposed hole's colour: the one its drill package draws it in, by its place in its run's
+        programme (``package_colour``), so a hole reads alike in the view and on the package's
+        pages; ``planned``, the one planned colour, where a scene written before 7 December 2026
+        records none. */
+    const proposedColour = (p: SceneProposal | null | undefined, planned: Colour): Colour => hexColour(p?.package_colour) ?? planned;
     // Every proposed hole names how the run chose it, so a near-miss, deposit-body or best
     // exploration hole is never read as a target hole; TIER_TAGS are the sidebar's short forms and
     // TIER_KEYS the legend's lines, each led by the code the tier's ids carry.
@@ -164,9 +192,12 @@ const SceneInspection = (() => {
         const p = hole.proposal!, tier = p.tier || "target";
         const rows: DetailRow[] = [["Area", hole.area ? say(hole.area) : say("Licence-wide")], ["Tier", say(TIER_NAMES[tier] || TIER_NAMES.target)],
             ["Rank", format(p.rank_basis === "value" ? "{0} of {1}, by the value of its information less its cost" : "{0} of {1}, in its drill programme's order", p.rank, p.drawn)],
-            ["Class", p.hole_class ? say(PROPOSED_CLASSES[p.hole_class]) : say("Not classed: no hole-value run")]];
-        if (p.value_run) rows.push(["Value of information", format("{0} ± {1} (standard error)", usd(p.value_of_information_usd), usd(p.value_of_information_se_usd))],
-            ["Cost", usd(p.hole_cost_usd)], ["Net value", usd(p.net_value_of_information_usd)]);
+            ["Class", p.hole_class ? say(PROPOSED_CLASSES[p.hole_class]) : say(p.value_run ? "Not valued by its hole-value run" : "Not classed: no hole-value run")]];
+        if (p.hole_class) {
+            rows.push(["Value of information", format("{0} ± {1} (standard error)", usd(p.value_of_information_usd), usd(p.value_of_information_se_usd))],
+                ["Cost", usd(p.hole_cost_usd)], ["Net value", usd(p.net_value_of_information_usd)]);
+            if (p.base_rate) rows.push(["Valued at", say(BASE_RATES[p.base_rate] ?? p.base_rate)]);
+        }
         rows.push(["Hit fraction", finite(p.deviated_hit_fraction) ? format("{0} on the planned path; {1} over its deviated paths", fraction(p.hit_fraction), fraction(p.deviated_hit_fraction)) : fraction(p.hit_fraction)]);
         if (p.information_target) rows.push(["Target tested", say(p.information_target)]);
         rows.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")], ["Planned length", number(hole.depth_m, 1, "m")]);
@@ -176,10 +207,19 @@ const SceneInspection = (() => {
                 vertical: `${number(row.vertical_from_m)}–${number(row.vertical_to_m)} m`, expected: expected(row), named: row.rock ?? row.region_id ?? row.element ?? ""}))}};
         const runs: DetailRow[] = [["Drill run", p.drill_run], ["Design", p.design_id], [tier === "target" ? "Target volume" : "Ground tested", p.region_id],
             ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
-        if (p.value_run) runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
+        if (p.value_run) runs.push(["Hole-value run", p.value_run]);
+        if (finite(p.hole_value_rank)) runs.push(["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
         return {title: hole.id, id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
-            sections: [...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+            sections: [...baseRateSections(p.at_base_rates, PROPOSED_CLASSES), ...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+    }
+    // A hole's or trench's class and values at each published base rate its hole-value run valued
+    // it at, as the drill and trench packages give both; its class of record is at one of them.
+    function baseRateSections(rated: SceneBaseRateValue[] | undefined, classes: Record<string, string>): DetailSection[] {
+        if (!rated?.length) return [];
+        return [{title: "At each base rate", open: true, table: {columns: [["rate", "Base rate"], ["kind", "Class"], ["value", "Value of information"], ["net", "Net value"]],
+            records: rated.map(r => ({rate: say(BASE_RATES[r.rate] ?? r.rate), kind: say(classes[r.class] ?? r.class), value: usd(r.value_of_information_usd),
+                net: finite(r.net_value_of_information_usd) ? usd(r.net_value_of_information_usd) : say("No cost declared")}))}}];
     }
     // The deposit-hypothesis body a deposit-body hole is aimed through: which body, how its run
     // ranks it, how strongly its evidence favours its leading model, and where the hole runs
@@ -260,7 +300,8 @@ const SceneInspection = (() => {
             if (t.source) drawn.push(["Dimensions from", say(t.source)]);
         }
         const subtitle = kind === "target" ? "Proposed trench" : body ? "Proposed trench: deposit body, not a target" : "Proposed trench: not a target";
-        return {title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows], sections: [...trenchBodySections(t), {title: "Runs", rows: runs}]};
+        return {title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows],
+            sections: [...(body ? baseRateSections(t.at_base_rates, TRENCH_CLASSES) : []), ...trenchBodySections(t), {title: "Runs", rows: runs}]};
     }
     // The deposit-hypothesis body a deposit-body trench is laid across, named as a deposit-body
     // hole's details name the body it is aimed through.
@@ -456,7 +497,7 @@ const SceneInspection = (() => {
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
-        return {title: `${d.body} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
+        return {title: `${bodyName(d)} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
             sections: [{title: "How it is drawn", open: true, rows: drawn}, ranking, {title: "Size and depth", open: true, rows: depositSize(d)}, {title: "Drawn from", open: true, rows: source},
                 {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
@@ -870,5 +911,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install};
 })();
