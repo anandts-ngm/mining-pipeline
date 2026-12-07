@@ -75,7 +75,7 @@ def _quad(centre, normal, half=15.0):
 
 
 def _url(path, engine: str) -> str:
-    return path.as_uri() + ("?engine=three" if engine == "three" else "")
+    return path.as_uri() + f"?engine={engine}"
 
 
 @pytest.mark.parametrize("engine", ["webgl", "three"])
@@ -178,7 +178,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },300));
 """.replace("__CENTRES__", json.dumps(centres))
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
-    result = browser_result(browser, tmp_path, page, "unlit-result")
+    result = browser_result(browser, tmp_path, page, "unlit-result", engine="webgl")
     assert "error" not in result, result
     assert result["pixels"] == [[200, 60, 30], [200, 60, 30]], result
 

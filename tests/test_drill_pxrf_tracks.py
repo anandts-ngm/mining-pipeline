@@ -448,6 +448,6 @@ def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_p
         budget_ms=4000,
         timeout=60,
         path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri() + f"?engine={engine}",
     )
     assert report == {"passed": engine}, report

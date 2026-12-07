@@ -394,7 +394,7 @@ def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_
     result = browser_result(
         browser, tmp_path, before_first_draw(page, CHANNEL_CHECKS), "channel-result",
         window="900,700", budget_ms=6000, timeout=90, path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri() + f"?engine={engine}",
     )  # fmt: skip
     assert "error" not in result, result
     assert result["engine"] == engine

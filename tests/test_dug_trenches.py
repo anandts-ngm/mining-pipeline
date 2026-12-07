@@ -455,6 +455,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         before_first_draw(page.read_text(encoding="utf-8"), checks),
         "trench-result",
         window="900,700",
+        engine="webgl",
     )
     assert "error" not in result, result
     assert result["row"] == ["NK26-CH901"] and result["tick"] and result["label"] == 1
@@ -519,7 +520,7 @@ def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path
         window="900,700",
         budget_ms=6000,
         path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri() + f"?engine={engine}",
     )
     assert "error" not in result, result
     assert result["engine"] == engine

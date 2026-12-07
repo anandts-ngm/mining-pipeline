@@ -208,14 +208,16 @@ def test_a_section_hangs_from_the_view_terrain_on_its_shells_scale_with_its_doi_
         assert not (picture[17:] == DOI_LINE_RGBA).all(axis=-1).any()
         assert len(np.unique(picture[17:, 0, :3], axis=0)) > 1
     # Each pixel of the curtain is the section pixel holding its centre, 1.25 m below the top of
-    # its row, and the page draws it by nearest pixel: no colour between two cells'. On the fixed
-    # scale a value takes the colour a chargeability shell at that level is drawn in.
+    # its row: no colour between two cells'. On the fixed scale a value takes the colour a
+    # chargeability shell at that level is drawn in.
     rows = [i for i in range(len(image)) if i != 16]
     fixed = color_ramps.shell_scale_rgba(field, "chargeability", "mV/V")
     assert np.array_equal(image[rows], fixed[[39 - i for i in rows]])
     shown = color_ramps.colourize(field, section.scales["chargeability"])
     assert np.array_equal(stretched[rows], shown[[39 - i for i in rows]])
-    assert charge["interpolation"] == "nearest"
+    # A section coloured by value is drawn smooth close up, as the view draws IP sections
+    # (cell-true everywhere else).
+    assert charge["interpolation"] == "linear"
     legend = charge["legend"]
     assert (legend["scale"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
         "chargeability",

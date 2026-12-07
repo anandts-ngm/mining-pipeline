@@ -7,6 +7,9 @@ from __future__ import annotations
 from mining_pipeline.engine.publication.view_frames import VIEWS, capture, compare
 from tests.helpers.browser import require_browser
 
+#: Run before the page's own scripts: the address asks for the page's own WebGL, whose drawing
+#: these tests measure, until it is removed.
+OWN_ENGINE = "history.replaceState(null,'',location.pathname+'?engine=webgl');"
 #: Run before the page's own scripts: WebGL offers the page no EXT_shader_texture_lod, so the
 #: trench cut reads its textures with texture2D, as it did before.
 HIDE_TEXTURE_LOD = (
@@ -67,7 +70,12 @@ def test_the_trench_cut_read_at_its_one_level_draws_the_same_picture(tmp_path):
     proposed = _proposed_trench_view(tmp_path / "proposed")
     for page in (dug, proposed):
         read_at_level = capture(
-            page, browser=browser, area="Block", window=(700, 500), splice=CUT_READ
+            page,
+            browser=browser,
+            area="Block",
+            window=(700, 500),
+            splice=CUT_READ,
+            early=OWN_ENGINE,
         )
         read_plain = capture(
             page,
@@ -75,7 +83,7 @@ def test_the_trench_cut_read_at_its_one_level_draws_the_same_picture(tmp_path):
             area="Block",
             window=(700, 500),
             splice=CUT_READ,
-            early=HIDE_TEXTURE_LOD,
+            early=OWN_ENGINE + HIDE_TEXTURE_LOD,
         )
         assert read_at_level["notes"]["trench"] == {"cutLod": True}
         assert read_plain["notes"]["trench"] == {"cutLod": False}
@@ -93,7 +101,9 @@ def test_a_shell_outside_the_view_is_not_drawn_and_the_picture_is_the_same(tmp_p
     facts, out = _area_view(tmp_path, areas=True)
     page = out / facts["html"]
     culled, whole = (
-        capture(page, browser=browser, area="South", window=(700, 500), splice=splice)
+        capture(
+            page, browser=browser, area="South", window=(700, 500), splice=splice, early=OWN_ENGINE
+        )
         for splice in (COUNT_DRAWS, COUNT_DRAWS + NO_CULLING)
     )
     _identical(culled, whole)

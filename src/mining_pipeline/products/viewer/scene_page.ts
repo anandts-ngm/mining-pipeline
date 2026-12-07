@@ -39,11 +39,12 @@ const ipOnly=S.method==='ip';
 SceneI18n.configure(S);const say=SceneI18n.t,format=SceneI18n.format,letter=SceneI18n.letter;
 function nameThePage(){document.documentElement.lang=SceneI18n.language;document.title=say(localHole?'Illustrative local hole log':(S.title||(ipOnly?'DC/IP inversion 3-D scene':'Magnetic inversion 3-D scene')));}
 nameThePage();
-// Where its address asks three.js to draw the view (SceneEngine), three.js takes the page's canvas
-// with the WebGL 2 context it asks for (SceneThree.context); a browser that gives none draws with
-// the page's own WebGL. Under three.js the page makes none of its own WebGL, no context, program
-// or buffer, and builds no geometry to draw: three.js reads each layer's geometry itself as it
-// first draws it, so the page's start-up reads it once.
+// Where three.js draws the view (SceneEngine: wherever the browser has WebGL 2, unless the address
+// asks for the page's own WebGL), three.js takes the page's canvas with the WebGL 2 context it asks
+// for (SceneThree.context); a browser that gives none draws with the page's own WebGL. Under
+// three.js the page makes none of its own WebGL, no context, program or buffer, and builds no
+// geometry to draw: three.js reads each layer's geometry itself as it first draws it, so the
+// page's start-up reads it once.
 const canvas=document.getElementById('c') as HTMLCanvasElement;
 const threeContext=SceneEngine.chosen()==='three'?SceneThree.context(canvas):null;
 const engineName: SceneEngineApi['name']=threeContext?'three':'webgl',ownGL=!threeContext;

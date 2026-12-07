@@ -123,6 +123,7 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
         window="1200,900",
         budget_ms=3000,
         timeout=30,
+        engine="webgl",
     )
     assert result.get("passed"), result
     assert scene == original
@@ -190,6 +191,7 @@ def test_geophysics_lists_magnetics_and_ip_apart_with_their_own_ground_images(tm
         page.replace(FIRST_DRAW, FIRST_DRAW + GEOPHYSICS_CHECKS),
         "geophysics-result",
         window="1200,900",
+        engine="webgl",
     )
     assert result.get("passed"), result
     assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
@@ -264,6 +266,7 @@ def test_the_magnetic_maps_are_listed_under_their_area_and_survey(tmp_path):
         page.replace(FIRST_DRAW, FIRST_DRAW + HEADINGS_CHECKS),
         "headings-result",
         window="1200,900",
+        engine="webgl",
     )
     assert result.get("passed"), result
     assert result["english"] == {

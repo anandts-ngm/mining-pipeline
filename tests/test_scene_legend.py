@@ -149,7 +149,7 @@ def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path, engine):
         budget_ms=10000,
         timeout=120,
         path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri() + f"?engine={engine}",
     )
     assert "error" not in result, (result.get("error"), result)
     assert result["engine"] == ("three" if engine == "three" else "webgl")
@@ -218,9 +218,7 @@ def test_a_link_that_opens_close_lists_only_the_layers_on_the_screen(tmp_path, e
         budget_ms=10000,
         timeout=120,
         path=path,
-        url=path.as_uri()
-        + ("?engine=three" if engine == "three" else "")
-        + "#v=1&c=-500,250,-150,0,0,400,0,0&p=legend",
+        url=path.as_uri() + f"?engine={engine}" + "#v=1&c=-500,250,-150,0,0,400,0,0&p=legend",
     )
     assert "error" not in result, (result.get("error"), result)
     assert result["engine"] == engine

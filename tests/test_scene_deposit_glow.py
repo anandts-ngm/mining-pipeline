@@ -173,7 +173,9 @@ def _ratios(colour) -> tuple[float, float]:
 def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_path):
     browser = require_browser("the deposit bodies' glow")
     page = before_first_draw(render_scene_html(_scene()), GLOW)
-    result = browser_result(browser, tmp_path, page, "glow", window="1400,800", budget_ms=6000)
+    result = browser_result(
+        browser, tmp_path, page, "glow", window="1400,800", budget_ms=6000, engine="webgl"
+    )
     assert "error" not in result, result
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result

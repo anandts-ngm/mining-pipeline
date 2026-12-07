@@ -256,5 +256,6 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         window="900,700",
         budget_ms=10000,
         timeout=50,
+        engine="webgl",
     )
     assert report == {"passed": True}, report

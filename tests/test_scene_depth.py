@@ -86,7 +86,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def _frames(tmp_path, scene, setup: str = ""):
     browser = require_browser("surfaces that share faces")
     page = before_first_draw(render_scene_html(scene), FRAMES.replace("__SETUP__", setup))
-    result = browser_result(browser, tmp_path, page, "depth-result", window="900,700")
+    result = browser_result(
+        browser, tmp_path, page, "depth-result", window="900,700", engine="webgl"
+    )
     assert "error" not in result and result["glError"] == 0, result
     return result["frames"]
 

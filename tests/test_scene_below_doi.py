@@ -286,7 +286,7 @@ def test_the_part_below_the_depth_of_investigation_is_drawn_dotted_on_demand(tmp
     browser = require_browser("a magnetic model below its depth of investigation")
     page = before_first_draw(render_scene_html(_below_doi_view()), CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "below-doi-result", budget_ms=6000, timeout=120
+        browser, tmp_path, page, "below-doi-result", budget_ms=6000, timeout=120, engine="webgl"
     )
     assert "error" not in result, result["error"]
     assert result["glError"] == 0
@@ -332,7 +332,7 @@ def test_a_view_without_parts_beyond_has_the_note_and_no_switch(tmp_path):
     browser = require_browser("a magnetic model below its depth of investigation")
     page = before_first_draw(render_scene_html(_below_doi_view(beyond=False)), CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "below-doi-result", budget_ms=4000, timeout=120
+        browser, tmp_path, page, "below-doi-result", budget_ms=4000, timeout=120, engine="webgl"
     )
     assert "error" not in result, result["error"]
     assert result["glError"] == 0

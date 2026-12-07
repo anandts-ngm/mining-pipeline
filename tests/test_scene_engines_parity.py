@@ -339,7 +339,7 @@ def test_after_a_lost_context_the_page_opens_again_as_it_was(tmp_path, engine):
     browser = require_browser("a lost graphics context")
     page = before_first_draw(render_scene_html(_frame_view()), LOST)
     path = tmp_path / f"lost_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, "lost", budget_ms=10000, timeout=60, path=path, url=url
     )

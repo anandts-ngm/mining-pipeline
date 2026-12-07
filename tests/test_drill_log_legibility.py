@@ -124,6 +124,7 @@ const output=document.createElement('pre');output.id='layout-result';output.text
         window="1200,900",
         budget_ms=3000,
         timeout=50,
+        engine="webgl",
     )
     (tmp_path / "layout-metrics.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf8"

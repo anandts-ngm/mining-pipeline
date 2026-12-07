@@ -88,7 +88,7 @@ def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path,
     ]
     page = render_scene_html(scene).replace(FIRST_DRAW, CHECKS + FIRST_DRAW)
     path = tmp_path / "isolation.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, "isolation-result", budget_ms=5000, path=path, url=url
     )

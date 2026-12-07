@@ -1,6 +1,7 @@
-"""The 3-D view drawn by three.js (?engine=three, the first stage of the owner's decision of 4
-December 2026): the page's own WebGL stays the default; under three.js the page makes no WebGL
-of its own, and three.js reads each layer itself, on a multisampled canvas; it draws the deposit
+"""The 3-D view drawn by three.js (the owner's decision of 4 December 2026), the default since the
+two engines were compared on every licence's view on 7 December 2026: the page draws with
+three.js unless its address asks for its own WebGL (?engine=webgl); under three.js it makes no
+WebGL of its own, and three.js reads each layer itself, on a multisampled canvas; it draws the deposit
 bodies with the glow the page's own WebGL gives them, see-through shells and the ground at any
 opacity as the page's own WebGL composes them, finds what lies under the pointer, opens its
 details (a shell's piece where its record measures its pieces) and marks it in two tones while
@@ -101,15 +102,17 @@ def _drawn(tmp_path, engine: str | None) -> dict:
 
 @pytest.fixture(scope="module")
 def drawn(tmp_path_factory) -> dict[str, dict]:
+    """The page drawn as it opens, by three.js, and by its own WebGL where its address asks."""
+
     return {
-        engine: _drawn(tmp_path_factory.mktemp(engine), None if engine == "webgl" else engine)
+        engine: _drawn(tmp_path_factory.mktemp(engine), engine if engine == "webgl" else None)
         for engine in ("webgl", "three")
     }
 
 
-def test_the_page_draws_with_its_own_webgl_unless_its_address_asks_for_three(drawn) -> None:
-    assert drawn["webgl"]["engine"] == "webgl"
+def test_the_page_draws_with_three_unless_its_address_asks_for_its_own_webgl(drawn) -> None:
     assert drawn["three"]["engine"] == "three"
+    assert drawn["webgl"]["engine"] == "webgl"
 
 
 def test_three_draws_the_deposit_bodies_and_their_glow_as_the_pages_own_webgl_does(
@@ -245,7 +248,7 @@ def test_under_three_the_page_makes_no_webgl_of_its_own(tmp_path, engine) -> Non
     assert page.count("<head>") == 1
     page = page.replace("<head>", "<head>" + WEBGL_RECORDER)
     path = tmp_path / f"{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, "contexts", window="1400,800", budget_ms=8000, path=path, url=url
     )
@@ -347,7 +350,7 @@ def test_a_shells_box_is_its_whole_surfaces_under_either_engine(tmp_path, engine
         window="1200,800",
         budget_ms=6000,
         path=path,
-        url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        url=path.as_uri() + f"?engine={engine}",
     )
     assert "error" not in result, result
     assert result["engine"] == engine
@@ -407,7 +410,7 @@ def _see_through(tmp_path, engine: str, reverse: bool) -> dict:
         render_scene_html(scene), SEE_THROUGH.replace("__POINTS__", str(points))
     )
     path = tmp_path / f"see_{engine}_{int(reverse)}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser,
         tmp_path,
@@ -551,10 +554,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 #: Where the section test reads the view (east, north, RL): two in the section's chargeable upper
 #: half, one in its lower half above its depth of investigation and one below it, each at least a
-#: cell from where the chargeability changes, so the picture's nearest pixel and its neighbours
-#: agree there (SwiftShader filters a picture that is anisotropically filtered between its pixels
-#: even when it is magnified, which three.js, asking for no anisotropy with nearest pixels, does
-#: not).
+#: cell from where the chargeability changes, so the picture's pixel there and its neighbours
+#: agree, the section being drawn smooth between its pixels close up.
 SECTION_POINTS = [(260.0, 100.0, -30.0), (360.0, 100.0, -60.0), (460.0, 100.0, -125.0)]
 SECTION_POINTS += [(540.0, 100.0, -175.0)]
 
@@ -595,7 +596,7 @@ def _sections(tmp_path, engine: str) -> dict:
     checks = SECTIONS.replace("__POINTS__", str([list(p) for p in SECTION_POINTS]))
     page = before_first_draw(render_scene_html(scene), checks)
     path = tmp_path / f"sections_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, "sections", window="1200,800", budget_ms=8000, path=path, url=url
     )

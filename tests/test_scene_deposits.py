@@ -700,7 +700,14 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     facts, out = _view(tmp_path)
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), PAGE_CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "deposit-result", window="1200,900", budget_ms=6000, timeout=90
+        browser,
+        tmp_path,
+        page,
+        "deposit-result",
+        window="1200,900",
+        budget_ms=6000,
+        timeout=90,
+        engine="webgl",
     )
     assert "error" not in result, result
     assert result["glError"] == 0
@@ -912,7 +919,7 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     path = out / f"crossing_{engine}.html"
     result = browser_result(
         browser, tmp_path, page, "crossing-result", window="1000,800", budget_ms=6000,
-        timeout=90, path=path, url=path.as_uri() + ("?engine=three" if engine == "three" else ""),
+        timeout=90, path=path, url=path.as_uri() + f"?engine={engine}",
     )  # fmt: skip
     assert "error" not in result, result
     assert result["engine"] == engine

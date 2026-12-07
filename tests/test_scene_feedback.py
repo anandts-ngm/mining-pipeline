@@ -65,7 +65,14 @@ def test_the_view_says_what_it_did_lists_its_keys_and_marks_the_layers_loading(t
     browser = require_browser("the view's feedback")
     page = before_first_draw(render_scene_html(colour_bar_view()), CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "feedback-result", window="1400,900", budget_ms=10000, timeout=120
+        browser,
+        tmp_path,
+        page,
+        "feedback-result",
+        window="1400,900",
+        budget_ms=10000,
+        timeout=120,
+        engine="webgl",
     )
     assert "error" not in result, (result.get("error"), result)
     # A snapshot saved, then a link copied: a toast each in Blueprint's dark gray 3, the newest

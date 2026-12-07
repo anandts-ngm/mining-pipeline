@@ -181,7 +181,7 @@ def test_a_ground_image_opens_unlit_in_its_own_colours_and_shading_is_a_display_
         {"name": "Grid", "extent": [-100, -100, 100, 100], **ground_image(rgba, (0, 0, 1, 1))}
     ]
     page = before_first_draw(render_scene_html(scene), SHADING_CHECKS)
-    result = browser_result(browser, tmp_path, page, "shading", budget_ms=5000)
+    result = browser_result(browser, tmp_path, page, "shading", budget_ms=5000, engine="webgl")
     assert result["opened"] and set(result["opened"]) == {1}
     assert result["shaded"] and set(result["shaded"]) == {0}
     assert result["unshaded"] and set(result["unshaded"]) == {1}
@@ -214,6 +214,8 @@ def test_a_picture_of_the_ground_is_magnified_linearly_and_a_data_drape_by_neare
         page = before_first_draw(render_scene_html(scene), SHADING_CHECKS)
         folder = tmp_path / kind.value
         folder.mkdir()
-        filters[kind] = browser_result(browser, folder, page, "shading", budget_ms=5000)["filters"]
+        filters[kind] = browser_result(
+            browser, folder, page, "shading", budget_ms=5000, engine="webgl"
+        )["filters"]
     assert filters[ImageKind.PICTURE] == {"magnification": "linear", "minification": True}
     assert filters[ImageKind.DATA] == {"magnification": "nearest", "minification": True}

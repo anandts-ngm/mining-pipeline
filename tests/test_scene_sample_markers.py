@@ -124,8 +124,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         "markers",
         budget_ms=8000,
         path=tmp_path / f"markers_{engine}.html",
-        url=(tmp_path / f"markers_{engine}.html").as_uri()
-        + ("?engine=three" if engine == "three" else ""),
+        url=(tmp_path / f"markers_{engine}.html").as_uri() + f"?engine={engine}",
     )
     assert "error" not in result, result
     assert result["engine"] == engine

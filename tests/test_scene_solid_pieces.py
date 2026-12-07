@@ -273,7 +273,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_a_click_on_a_shell_opens_the_piece_under_it(tmp_path):
     browser = require_browser("a shell's pieces")
     page = before_first_draw(render_scene_html(_pieces_view()), CLICKS)
-    result = browser_result(browser, tmp_path, page, "pieces-result", budget_ms=6000, timeout=120)
+    result = browser_result(
+        browser, tmp_path, page, "pieces-result", budget_ms=6000, timeout=120, engine="webgl"
+    )
     assert "error" not in result, result["error"]
     assert result["glError"] == 0
     big, small = result["big"], result["small"]

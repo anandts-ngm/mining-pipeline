@@ -38,7 +38,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def _result(browser, tmp_path, page: str, name: str, engine: str) -> dict:
     path = tmp_path / f"{name}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(browser, tmp_path, page, name, path=path, url=url)
     assert "error" not in result and result["glError"] == 0, result
     assert result["engine"] == engine, result

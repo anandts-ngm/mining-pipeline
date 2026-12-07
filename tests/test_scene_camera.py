@@ -187,7 +187,7 @@ def test_close_in_the_view_turns_about_the_place_looked_at_and_stays_above_the_g
     scene["ground_opacity_over_solids"] = 0.3
     page = before_first_draw(render_scene_html(scene), LOOK_AROUND)
     result = browser_result(
-        browser, tmp_path, page, "look-around", window="1200,800", budget_ms=8000
+        browser, tmp_path, page, "look-around", window="1200,800", budget_ms=8000, engine="webgl"
     )
     assert "error" not in result and result["glError"] == 0, result
     zoomed = np.array(result["zoomed"]["spot"])

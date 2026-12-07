@@ -86,7 +86,7 @@ def test_one_level_of_a_quantity_shows_at_a_time_and_geology_is_solid(tmp_path, 
     browser = require_browser("one level of a quantity at a time")
     page = before_first_draw(render_scene_html(_levels_view()), CHECKS)
     path = tmp_path / f"levels_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, "levels-result", budget_ms=5000, timeout=120, path=path, url=url
     )

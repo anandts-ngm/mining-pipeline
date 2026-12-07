@@ -69,7 +69,9 @@ def test_the_dots_keep_their_size_on_the_screen_as_the_camera_zooms(tmp_path):
     assert overlay is not None
     scene["overlays"] = [{**overlay, "category": "context"}]
     page = before_first_draw(render_scene_html(scene), DOTS)
-    result = browser_result(browser, tmp_path, page, "dots", window="1200,800", budget_ms=6000)
+    result = browser_result(
+        browser, tmp_path, page, "dots", window="1200,800", budget_ms=6000, engine="webgl"
+    )
     assert "error" not in result and result["glError"] == 0, result
     far, near = result["far"], result["near"]
     # The camera came in close: the same ground spans far more of the screen.

@@ -42,7 +42,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
         assert page.count("<head>") == 1
         page = page.replace("<head>", "<head>" + head)
     path = tmp_path / f"{name}_{engine}.html"
-    url = path.as_uri() + ("?engine=three" if engine == "three" else "")
+    url = path.as_uri() + f"?engine={engine}"
     result = browser_result(
         browser, tmp_path, page, name, window=window, budget_ms=5000, path=path, url=url
     )

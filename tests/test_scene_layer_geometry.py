@@ -282,7 +282,7 @@ def _open(
     tmp_path, scenario: str, *, tamper: bool = False, served: bool = False, engine: str = "webgl"
 ):
     browser = require_browser("loading a hidden layer's geometry when it is first shown")
-    query = "?engine=three" if engine == "three" else ""
+    query = f"?engine={engine}"
     path = tmp_path / "view.html"
     write_scene_document(path, _layers(), asset_threshold_bytes=0)
     if tamper:

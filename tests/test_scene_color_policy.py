@@ -120,7 +120,9 @@ const result={};try{
 }catch(error){result.error=String(error);}
 const out=document.createElement('pre');out.id='colour-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },200));"""
-    result = browser_result(browser, tmp_path, before_first_draw(page, checks), "colour-result")
+    result = browser_result(
+        browser, tmp_path, before_first_draw(page, checks), "colour-result", engine="webgl"
+    )
     assert "error" not in result
     assert result["textureLoaded"] and result["glError"] == 0
     pixels = np.array(result["pixels"], dtype="uint8").reshape(1, 4, 4)

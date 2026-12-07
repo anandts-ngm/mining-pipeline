@@ -42,6 +42,7 @@ def test_the_view_is_drawn_at_the_screens_own_pixels_moving_or_still(tmp_path):
         "density-result",
         window="1000,700",
         flags=("--force-device-scale-factor=2",),
+        engine="webgl",
     )
     assert "error" not in result and result["glError"] == 0, result
     assert result["density"] == 2

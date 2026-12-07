@@ -352,7 +352,14 @@ def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them
     }
     page = before_first_draw(render_scene_html(scene), PROPOSED_CHECKS)
     report = browser_result(
-        browser, tmp_path, page, "proposed-result", window="1300,900", budget_ms=4000, timeout=90
+        browser,
+        tmp_path,
+        page,
+        "proposed-result",
+        window="1300,900",
+        budget_ms=4000,
+        timeout=90,
+        engine="webgl",
     )
     assert report == {"passed": True}, report
 
@@ -520,6 +527,13 @@ def test_the_view_shows_a_deposit_body_hole_distinctly_with_its_body(tmp_path):
     }
     page = before_first_draw(render_scene_html(scene), BODY_CHECKS)
     report = browser_result(
-        browser, tmp_path, page, "body-result", window="1300,900", budget_ms=4000, timeout=90
+        browser,
+        tmp_path,
+        page,
+        "body-result",
+        window="1300,900",
+        budget_ms=4000,
+        timeout=90,
+        engine="webgl",
     )
     assert report == {"passed": True}, report

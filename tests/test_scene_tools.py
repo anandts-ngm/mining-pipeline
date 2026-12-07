@@ -126,6 +126,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
         window="1200,900",
         budget_ms=5000,
         timeout=60,
+        engine="webgl",
     )
     assert result.get("passed"), result
     name, data = result["snapshot"]
@@ -173,7 +174,7 @@ def test_the_cursor_reading_follows_the_pointer_while_it_moves(tmp_path):
     )
     page = before_first_draw(render_scene_html(scene), CURSOR)
     result = browser_result(
-        browser, tmp_path, page, "cursor-result", window="1400,900", budget_ms=4000
+        browser, tmp_path, page, "cursor-result", window="1400,900", budget_ms=4000, engine="webgl"
     )
     assert "error" not in result, result["error"]
     moving = [reading for reading in result["readings"] if reading]

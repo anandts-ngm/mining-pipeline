@@ -397,7 +397,14 @@ def test_the_page_draws_one_extent_of_each_certain_shell_and_picks_a_coincidence
     facts, out = _view(tmp_path, ((7, 11), (4, 8), (6, 9)))
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), VIEW_CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "view-result", window="1200,900", budget_ms=6000, timeout=90
+        browser,
+        tmp_path,
+        page,
+        "view-result",
+        window="1200,900",
+        budget_ms=6000,
+        timeout=90,
+        engine="webgl",
     )
     assert "error" not in result, result
     assert result["glError"] == 0
