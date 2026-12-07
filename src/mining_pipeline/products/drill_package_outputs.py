@@ -53,6 +53,7 @@ from mining_pipeline.products.drill_package_sections import (
     REGION_COLOUR,
     PackageDrawing,
     design_colour,
+    magnetic_panels,
     palette_name,
 )
 from mining_pipeline.products.drill_package_structure import (
@@ -1273,8 +1274,15 @@ def methods(D: PackageDrawing) -> list[str]:
         "the long axis of each target volume no line passes over, where a drawn hole passes within "
         f"the long section's window ({settings.long_window_m:.0f} m; the nearest where none does, "
         "every one in a package of no hole), each drawn at true scale across a page of its own "
-        "for chargeability, for resistivity and for magnetic susceptibility. Holes within the "
-        "window are projected with their distance"
+        "for chargeability, for resistivity and for magnetic susceptibility"
+        + (
+            ", the susceptibility page drawing the scalar model above the MVI model's "
+            "magnetisation amplitude (effective susceptibility), each with its own depth of "
+            "investigation by the same rule"
+            if "mvi" in magnetic_panels(S)
+            else ""
+        )
+        + ". Holes within the window are projected with their distance"
         + (f"; drilled holes carry their {composite_words(S)}." if S.holes else "."),
         geophysics,
         doi,
@@ -1285,8 +1293,13 @@ def methods(D: PackageDrawing) -> list[str]:
         "at a resistivity bound left out of the stretch; susceptibility "
         f"{palette_name('susceptibility')}, linear from 0 to {D.chi_top:g} SI (the larger of "
         f"{CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile, {D.chi_p98:.4g} SI, of the drawn "
-        f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it); "
-        f"composites {palette_name('concentration')}, log10 from the 5th percentile to the "
+        f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it)"
+        + (
+            ", the MVI magnetisation amplitude on the same scale"
+            if "mvi" in magnetic_panels(S)
+            else ""
+        )
+        + f"; composites {palette_name('concentration')}, log10 from the 5th percentile to the "
         "maximum of each element's composites.",
         "Quoted values: every value in the text, tables and GeoPackage is the model's own cell "
         "value along the planned path, sampled every 2.5 m"

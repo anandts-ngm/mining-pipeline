@@ -306,15 +306,16 @@ def provenance_tables(parameters: dict[str, Any], base: Path) -> list[Path]:
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the package reads beyond the run itself: the terrain, the boundary and area
-    footprints, the IP sections, joint 3-D IP models and magnetic models with their records and
-    their runs' gridded field."""
+    footprints, the IP sections, joint 3-D IP models, and the scalar and MVI magnetic models,
+    each scalar model with the readings it was fitted to and its inversion's record, which the
+    hole data copy."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         volume_model_files,
         volume_model_patterns,
     )
     from mining_pipeline.core.ip.storage import MANIFEST
-    from mining_pipeline.core.magnetics.body_response import fitted_readings
+    from mining_pipeline.core.magnetics.body_response import block_files
 
     def resolve(value) -> Path:
         return beside(value, base)
@@ -340,12 +341,12 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
             path = Path(name)
             found += [path, *volume_model_files(path), path.parent / MANIFEST]
     for model in geophysics.get("magnetics", {}).get("models", []):
-        if model.get("kind", "scalar") != "scalar":
+        kind = model.get("kind", "scalar")
+        if kind not in ("scalar", "mvi"):
             continue
         for name in sorted(glob.glob(str(resolve(model["pattern"])))):
             path = Path(name)
-            fitted = fitted_readings(path, "scalar")
-            found += [path, fitted.readings, fitted.record, *filter(None, [fitted.grid])]
+            found += [path, *(block_files(path, "scalar") if kind == "scalar" else ())]
     # The deposit-hypotheses run the deposit-body holes and trenches test, whose bodies' sizes
     # the packages give.
     found += _hypotheses_files(spec, resolve)[1]

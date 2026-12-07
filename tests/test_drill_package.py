@@ -779,188 +779,91 @@ def test_a_dotted_crossing_marks_only_a_line_crossing_the_plane_inside_its_sprea
     assert line_crossings(D, sec, sec.fxs < 0.0) == []
 
 
-def test_a_susceptibility_page_lays_its_panel_where_its_ip_pages_lay_their_lowest():
-    """The susceptibility page of a long section draws its model at the IP pages' one scale:
-    where they hold two panels, in the slot of the lower, over the same stretch and depth, under
-    a profile of the readings taking the upper slot; where they hold one, under a band for the
-    profile, as far along and from the same top, reaching the section's floor."""
+def test_a_susceptibility_page_lays_its_panels_as_an_ip_page_of_as_many_does():
+    """The susceptibility page of a long section draws one panel per magnetic model, the scalar
+    model's and the MVI model's, one above the other as an IP page of as many panels lays its
+    own, every page of the section at one true scale from the same top: where the IP pages hold
+    two panels and the area has an MVI model, the pages lie alike; where the area has none, the
+    scalar model takes the page's one slot, reaching deeper; and where the IP pages hold one
+    panel, the scale is fitted to the susceptibility page's two, so each reaches the floor."""
 
     from mining_pipeline.products import package_frame as frame
     from mining_pipeline.products.drill_package_long import long_slots, long_views
-
-    window = (0.0, 600.0, 1000.0, 1500.0)
-    views = long_views(window, 2, chi=True)
-    (profile, (px0, px1, _, _)), panel = views["chi"]
-    assert panel == views[2][-1]
-    upper, lower = long_slots(2)
-    assert (px0, px1) == panel[1][:2]
-    assert profile[1] == pytest.approx(upper[1])
-    assert profile[1] + profile[3] == pytest.approx(upper[1] + upper[3])
-    assert profile[0] == lower[0] and profile[2] == lower[2]
 
     def metres_per_inch(view) -> float:
         rect, (x0, x1, _, _) = view
         return (x1 - x0) / (rect[2] * frame.PAGE[0])
 
-    views = long_views(window, 1, chi=True)
+    window = (0.0, 600.0, 1000.0, 1500.0)
+    views = long_views(window, 2, magnetic=2)
+    assert views["chi"] == views[2]
+    assert set(long_views(window, 2)) == {2}
+
+    views = long_views(window, 2, magnetic=1)
+    (alone,) = views["chi"]
+    assert alone[0] == long_slots(1)[0]
+    assert alone[1][:2] == views[2][0][1][:2] and alone[1][3] == views[2][0][1][3] == 1500.0
+    assert metres_per_inch(alone) == pytest.approx(metres_per_inch(views[2][0]))
+    assert alone[1][2] < views[2][-1][1][2]
+
+    views = long_views(window, 1, magnetic=2)
     (ip,) = views[1]
-    (profile, _), panel = views["chi"]
-    assert panel[1][:2] == ip[1][:2] and panel[1][3] == ip[1][3] == 1500.0
-    assert metres_per_inch(panel) == pytest.approx(metres_per_inch(ip))
-    assert panel[0][0] == ip[0][0] and panel[0][2] == ip[0][2]
-    assert profile[1] > panel[0][1] + panel[0][3] and panel[1][2] <= 1000.0
+    assert [rect for rect, _ in views["chi"]] == long_slots(2)
+    for view in views["chi"]:
+        assert view[1][:2] == ip[1][:2] and view[1][3] == ip[1][3] == 1500.0
+        assert metres_per_inch(view) == pytest.approx(metres_per_inch(ip))
+        assert view[1][2] <= 1000.0 + 1e-6
 
 
-def test_a_susceptibility_page_draws_the_readings_its_model_fitted_or_says_none_lie_near(
-    tmp_path,
-):
-    """Above the susceptibility panel the page draws the readings the magnetic model was fitted
-    to within one of its cells of the section, each measured field and the field the model
-    predicts there; where none lies that near, one line says so in place of an empty frame. The
-    readings and the inversion's record are found beside the model as its run wrote them."""
+def test_the_package_reads_the_scalar_and_mvi_models_its_specification_lists(tmp_path):
+    """The package reads the specification's scalar models (``kind`` ``scalar``, the default)
+    and its MVI models (``mvi``), each listed as an input; a model of another kind is not
+    read."""
 
-    import matplotlib.pyplot as plt
-
-    from mining_pipeline.core.drilling.package_models import StraightPlane
     from mining_pipeline.core.drilling.package_scene import _read_magnetics
-    from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_long import field_profile, long_views
 
     scope = tmp_path / "block_MAG"
     scope.mkdir()
-    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
-    pd.DataFrame(
-        {
-            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
-            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
-            "observed_nt": [1.0, 2.0, 3.0, 4.0],
-            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
-        }
-    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
-    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
-        json.dumps({"base_cell_m": 25.0}), encoding="utf-8"
-    )
-    pattern = str(tmp_path / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
+    for stem in ("Scalar_Susceptibility", "MVI_Sparse_Spherical", "Other"):
+        (scope / f"block_MAG_{stem}_Model_v01.vtu").write_bytes(b"")
+    models = [
+        {"pattern": str(tmp_path / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")},
+        {"pattern": str(tmp_path / "*" / "*_MVI_Sparse_Spherical_Model_v01.vtu"), "kind": "mvi"},
+        {"pattern": str(tmp_path / "*" / "*_Other_Model_v01.vtu"), "kind": "pair"},
+    ]
     scene: Any = SimpleNamespace(
-        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
-        resolve=Path,
-        inputs=[],
+        spec={"geophysics": {"magnetics": {"models": models}}}, resolve=Path, inputs=[]
     )
     _read_magnetics(scene)
-    assert list(scene.mag_readings) == ["MAG"]
-    drawing: Any = SimpleNamespace(scene=scene)
-    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
+    assert scene.mag_paths == [scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu"]
+    assert scene.mvi_paths == [scope / "block_MAG_MVI_Sparse_Spherical_Model_v01.vtu"]
+    assert scene.mag_names == ["MAG"]
+    assert [label for label, _, _ in scene.inputs] == [
+        "magnetic model (MAG, scalar susceptibility)",
+        "magnetic model (MAG, MVI magnetisation amplitude)",
+    ]
 
-    def along(north: float) -> Any:
-        return SimpleNamespace(
-            sec=SimpleNamespace(plane=StraightPlane(600_000.0, north, 90.0)), line=None
-        )
 
-    figure = plt.figure(figsize=frame.PAGE)
-    assert field_profile(figure, drawing, along(5_400_000.0), view, 10.0)
-    (axes,) = figure.axes
-    observed, predicted = axes.lines[:2]
-    # The reading 200 m off the section is not drawn.
-    assert sorted(np.asarray(observed.get_xdata(), float)) == [10.0, 50.0, 90.0]
-    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
-    assert sorted(np.asarray(predicted.get_ydata(), float)) == [1.5, 2.5, 3.5]
-    assert axes.get_xlim() == view[1][:2]
-    plt.close(figure)
-    figure = plt.figure(figsize=frame.PAGE)
-    assert not field_profile(figure, drawing, along(5_401_000.0), view, 10.0)
-    assert not figure.axes
-    (said,) = [text.get_text() for text in figure.texts]
-    assert said == (
-        "a. Measured magnetic field: no reading the 3-D model MAG was fitted to lies within "
-        "25 m of this section."
+def test_a_magnetic_panel_names_its_model_files_and_their_run(tmp_path):
+    """A susceptibility page's caption names each model file it draws, those of one run
+    together and named with the run, so the reader can find the model."""
+
+    from mining_pipeline.products.drill_package_long import model_files
+
+    def model(run: str, scope: str) -> Path:
+        folder = tmp_path / "runs" / run / "phases" / "11" / "scientific" / "inversion" / scope
+        folder.mkdir(parents=True)
+        (tmp_path / "runs" / run / "run_manifest.json").write_text("{}", encoding="utf-8")
+        return folder / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu"
+
+    first, second = model("mag-r1", "block_A"), model("mag-r1", "block_B")
+    other = model("mag-r2", "block_C")
+    assert model_files([first]) == "block_A_MVI_Sparse_Spherical_Model_v01.vtu of run mag-r1"
+    assert model_files([first, second, other]) == (
+        "block_A_MVI_Sparse_Spherical_Model_v01.vtu and block_B_MVI_Sparse_Spherical_Model_v01"
+        ".vtu of run mag-r1, block_C_MVI_Sparse_Spherical_Model_v01.vtu of run mag-r2"
     )
-    plt.close(figure)
-
-
-@pytest.mark.parametrize("levelled", [True, False])
-def test_a_susceptibility_page_draws_its_runs_grid_under_the_readings_on_their_reference(
-    tmp_path, levelled
-):
-    """Under the readings the page draws the magnetics run's gridded field along the section as
-    a grey line, each cell less the level the inversion took as its reference, over the ground
-    the model's readings cover only. Where the inversion's record does not say it fitted the
-    levelled field the grid is made from, the grid is on another reference and no line is drawn."""
-
-    import matplotlib.pyplot as plt
-    import rasterio
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.core.drilling.package_models import StraightPlane
-    from mining_pipeline.core.drilling.package_scene import _read_magnetics
-    from mining_pipeline.core.magnetics.body_response import MagneticReadings
-    from mining_pipeline.products import package_frame as frame
-    from mining_pipeline.products.drill_package_long import (
-        GRIDDED_FIELD_COLOUR,
-        field_profile,
-        long_views,
-    )
-
-    run = tmp_path / "run"
-    scope = run / "inversion" / "block_MAG"
-    scope.mkdir(parents=True)
-    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
-    pd.DataFrame(
-        {
-            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
-            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
-            "observed_nt": [1.0, 2.0, 3.0, 4.0],
-            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
-        }
-    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
-    record: dict[str, Any] = {"base_cell_m": 25.0, "data_reference": {"level_nt": 56.0}}
-    if levelled:
-        record["observed_field"] = "levelled_nt with the level of data_reference removed"
-    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
-        json.dumps(record), encoding="utf-8"
-    )
-    grid = run / "Test_Ground_Magnetic_residual_tmi_v01.tif"
-    columns = np.tile(np.arange(30, dtype="float32"), (30, 1))
-    with rasterio.open(
-        grid, "w", driver="GTiff", width=30, height=30, count=1, dtype="float32",
-        crs="EPSG:32648", transform=from_origin(599_900.0, 5_400_150.0, 10.0, 10.0),
-    ) as target:  # fmt: skip
-        target.write(100.0 + 10.0 * columns, 1)
-    pattern = str(run / "inversion" / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
-    scene: Any = SimpleNamespace(
-        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
-        resolve=Path,
-        inputs=[],
-    )
-    _read_magnetics(scene)
-    assert scene.mag_readings["MAG"] == MagneticReadings(
-        scope / "block_MAG_Scalar_Data_Residuals_v01.parquet",
-        scope / "block_MAG_Inversion_Metadata_v01.json",
-        grid,
-    )
-    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
-    drawing: Any = SimpleNamespace(scene=scene)
-    section: Any = SimpleNamespace(
-        sec=SimpleNamespace(plane=StraightPlane(600_000.0, 5_400_000.0, 90.0)), line=None
-    )
-    figure = plt.figure(figsize=frame.PAGE)
-    assert field_profile(figure, drawing, section, view, 10.0)
-    (axes,) = figure.axes
-    grey = [line for line in axes.lines if line.get_color() == GRIDDED_FIELD_COLOUR]
-    observed = next(line for line in axes.lines if line.get_marker() == "o")
-    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
-    if not levelled:
-        assert not grey
-        plt.close(figure)
-        return
-    (line,) = grey
-    assert line.get_zorder() < observed.get_zorder()
-    x, values = (np.asarray(v, float) for v in line.get_data())
-    # The readings' hull meets the section from 18 m to 90 m east of its origin.
-    inside, outside = (x > 18.5) & (x < 89.5), (x < 17.5) | (x > 90.5)
-    assert inside.any() and outside.any() and np.isnan(values[outside]).all()
-    expected = 100.0 + 10.0 * np.floor((x[inside] + 100.0) / 10.0) - 56.0
-    assert values[inside] == pytest.approx(expected)
-    plt.close(figure)
+    assert model_files([tmp_path / "loose.vtu"]) == "loose.vtu"
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -2767,7 +2670,7 @@ def test_the_susceptibility_is_drawn_through_each_cut_cell_s_centre_and_linear_b
         D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=np.full(len(fxs), 975.0), fine={},
         mag_points=points,
     )  # fmt: skip
-    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    Section.take_magnetics(sec, {"chi": sampled})  # ty: ignore[invalid-argument-type]
     shown, cells = sec.fine["chi_display"], sec.fine["chi"]
 
     def chi(x, z):
@@ -2832,7 +2735,7 @@ def test_the_susceptibility_is_drawn_up_to_the_ground_over_the_model_s_top(tmp_p
     sec = SimpleNamespace(
         D=drawing, fxs=fxs, fzs=fzs, fair=fair, fground=fground, fine={}, mag_points=points,
     )  # fmt: skip
-    Section.take_magnetics(sec, sampled)  # ty: ignore[invalid-argument-type]
+    Section.take_magnetics(sec, {"chi": sampled})  # ty: ignore[invalid-argument-type]
     shown = sec.fine["chi_display"]
     gap = (fzs > 975.0) & (fzs <= 985.0)
     assert gap.any()

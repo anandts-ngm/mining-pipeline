@@ -689,21 +689,30 @@ def sample_cells(
 
 
 def sample_magnetics(
-    paths: list[Path], requests: dict[str, np.ndarray], *, cells: bool = False
+    paths: list[Path],
+    requests: dict[str, np.ndarray],
+    *,
+    kind: str = "scalar",
+    cells: bool = False,
 ) -> dict[str, dict]:
-    """Susceptibility and its sensitivity DOI index at every requested point
+    """Each requested point's value of the ``kind`` of magnetic model at ``paths``
+    (:data:`MAGNETIC_FIELDS`, under ``chi``, in SI) and its own DOI index (``doi``)
     (:func:`sample_cells`, with each point's ``cell`` and its ``centre`` where ``cells``); every
     model must hold a DOI index."""
 
     return sample_cells(
         paths,
         requests,
-        {"chi": ("susceptibility_si",), "doi": MAGNETIC_DOI_FIELDS},
+        {"chi": (MAGNETIC_FIELDS[kind],), "doi": MAGNETIC_DOI_FIELDS},
         required=("chi", "doi"),
         cells=cells,
     )
 
 
+#: The cell field each kind of magnetic model is read from, as the magnetics run writes it: the
+#: scalar model's susceptibility and the MVI model's magnetisation amplitude (the length of its
+#: magnetisation vector in units of the inducing field, its effective susceptibility), both SI.
+MAGNETIC_FIELDS = {"scalar": "susceptibility_si", "mvi": "magnetization_amplitude_si"}
 #: A magnetic model's DOI index: the sensitivity index where the run wrote one, else the reference
 #: pair's.
 MAGNETIC_DOI_FIELDS = ("sensitivity_doi_index", "doi_index")
