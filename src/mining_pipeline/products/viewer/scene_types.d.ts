@@ -1048,6 +1048,8 @@ type DrillholeStyle = {
     hatch_color: Colour;
     proposed_best_radius_m: number;
     proposed_target_radius_m: number;
+    /** The pixels of the dark casing on each side of a proposed hole's line and sleeves. */
+    proposed_casing_px: number;
 };
 
 /** Mesh positions, normals and triangle indices before they reach the GPU; a drill symbol's

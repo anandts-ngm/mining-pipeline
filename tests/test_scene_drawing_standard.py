@@ -299,7 +299,8 @@ def package_hole_colours() -> dict[str, tuple[float, float, float]]:
 @pytest.mark.xfail(
     strict=True,
     reason="A design option's deep sky blue, which its drill package and the view draw it in, lies "
-    "4.6 CIEDE2000 from the current holes' magenta for a deuteranope (BACKLOG.md, 3-D view).",
+    "4.6 CIEDE2000 from the current holes' magenta for a deuteranope, where the view tells a "
+    "proposed hole from a drilled one by its dark casing too (BACKLOG.md, 3-D view).",
 )
 def test_each_package_hole_colour_stays_apart_from_the_drilled_holes_for_every_reader():
     drilled = {
@@ -323,32 +324,6 @@ def test_each_proposed_hole_has_one_package_colour_from_the_shared_standard():
     assert set(colours[1:]) == set(color_ramps.PROPOSED_HOLE_COLOURS[1:])
     assert color_ramps.proposed_hole_colour(None) == color_ramps.PROPOSED_OPTION_COLOUR
     assert color_ramps.PROPOSED_OPTION_COLOUR not in color_ramps.PROPOSED_HOLE_COLOURS
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="The drill packages' hole colours lie near colours the view keeps for other meanings: "
-    "the third hole's gold 3.9 CIEDE2000 from the chargeability body fill, the options' deep sky "
-    "blue 3.0 from the coincidence blue, the fifth hole's chocolate 7.5 from the trench brown, "
-    "the fourth's dark orchid 13.9 and the seventh's slate blue 12.6 from the proposed trenches' "
-    "blue (BACKLOG.md, 3-D view).",
-)
-def test_the_package_hole_colours_stay_apart_from_the_colours_the_view_keeps():
-    kept = {
-        **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
-        **{f"fill {name}": hex_rgb(c) for name, c in color_ramps.BODY_FILL_COLOURS.items()},
-        "coincidence": hex_rgb(color_ramps.COINCIDENCE_COLOUR),
-        "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
-        "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
-        "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
-    }
-    near = [
-        (hole, name, round(seen(colour, other), 1))
-        for hole, colour in package_hole_colours().items()
-        for name, other in kept.items()
-        if seen(colour, other) < APART
-    ]
-    assert not near, near
 
 
 @pytest.mark.xfail(
@@ -402,51 +377,49 @@ def test_a_holes_status_and_its_downhole_data_never_share_a_colour(palette):
         assert nearest >= APART, (status, round(nearest, 1))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The drill packages' hole colours, which the view draws its proposed holes in, lie near "
-    "the colours a hole's stretch through a deposit body takes: the third hole's gold 3.9 "
-    "CIEDE2000 from the chargeability fill, the second's orange 4.8 from intrusion-related gold, "
-    "the sixth's hot pink 8.3 from Cu-Zn VMS, the fifth's chocolate 11.8 from porphyry Cu-Mo and "
-    "the first's lime 14.9 from Cu-Au skarn (BACKLOG.md, 3-D view).",
-)
-def test_a_proposed_holes_colour_and_its_stretches_through_bodies_never_share_a_colour():
-    """A proposed hole carries no logged data, but its stretches through the deposit bodies are
-    drawn on it in their bodies' colours, so its own colour lies 15 CIEDE2000 or more from them."""
+def data_palette_colours() -> dict[str, tuple[float, ...]]:
+    """Every colour the view draws data in, sampled along each palette: the sections, shells and
+    drapes coloured by value, the hillshade, the terrain and the geology units."""
 
-    crossings = _sleeve_palettes()["deposit bodies crossed"]
-    near = {
-        hole: round(min(seen(colour, other) for other in crossings), 1)
-        for hole, colour in package_hole_colours().items()
-    }
-    assert min(near.values()) >= APART, near
+    import matplotlib
+
+    colours: dict[str, tuple[float, ...]] = {}
+    for key in (
+        "resistivity", "chargeability", "susceptibility", "magnetic_field",
+        "signed_geophysics", "geochemistry", "magnitude", "hillshade",
+    ):  # fmt: skip
+        for k, t in enumerate(np.linspace(0, 1, 65)):
+            colours[f"{key} {k}"] = tuple(color_ramps.sample(key, t))
+    for k, t in enumerate(np.linspace(0, 1, 65)):
+        colours[f"terrain {k}"] = tuple(matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3])
+    for name in color_ramps.GEOLOGY_PALETTES:
+        for i in range(matplotlib.colormaps[name].N):
+            colours[f"{name} {i}"] = tuple(matplotlib.colormaps[name](i)[:3])
+    return colours
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Every drill-package hole colour, which the view draws its proposed holes in, lies within "
-    "15 CIEDE2000 of a palette the view draws data in: gold 1.7 and orange 2.6 from plasma "
-    "(chargeability sections and shells), orange 3.6 and chocolate 5.4 from the rainbow "
-    "(magnetics), gold 5.2 from viridis (resistivity) the nearest; the planned aquamarine lies 15 "
-    "or more from all of them (BACKLOG.md, 3-D view).",
-)
-def test_the_package_hole_colours_stay_apart_from_the_data_palettes():
-    """A proposed hole is drawn through the sections, shells and drapes the view colours by value,
-    so its colour lies 15 CIEDE2000 or more from every palette they are drawn in."""
+def test_each_proposed_hole_reads_on_every_colour_it_can_cross_for_every_reader():
+    """A proposed hole's line and sleeves are drawn in its drill package's colour over a dark
+    casing (drill_style's proposed_casing_px, in the trace's rim colour), as the packages stroke
+    them in black: of the two tones one lies 15 CIEDE2000 or more from every colour the hole can
+    cross, every body, hole, trench, the relief, the licence boundary and the backdrop, every
+    palette the view draws data in, the terrain and the geology units, and above the colour-blind
+    floor for every reader. Its package colour alone does not: gold lies 1.7 from plasma."""
 
-    palettes = {
-        key: [tuple(color_ramps.sample(key, t)) for t in np.linspace(0, 1, 65)]
-        for key in (
-            "resistivity", "chargeability", "susceptibility", "magnetic_field",
-            "signed_geophysics", "geochemistry",
-        )
-    }  # fmt: skip
-    near = [
-        (hole, key, round(min(seen(colour, other) for other in ramp), 1))
-        for hole, colour in package_hole_colours().items()
-        for key, ramp in palettes.items()
-    ]
-    assert all(distance >= APART for _, _, distance in near), [n for n in near if n[2] < APART]
+    casing = hex_rgb(color_ramps.DRILL_TRACE_HALO)
+    style = drill_style.drillhole_style({})
+    assert style["trace_halo_color"] == pytest.approx(casing)
+    assert style["proposed_casing_px"] > 0
+    crossed = fills() | data_palette_colours()
+    holes = package_hole_colours() | {"planned": hex_rgb(color_ramps.PROPOSED_HOLE_COLOUR)}
+    for hole, colour in holes.items():
+        for name, other in crossed.items():
+            assert max(seen(colour, other), seen(casing, other)) >= APART, (hole, name)
+            for kind, floor in COLOUR_BLIND_FLOOR.items():
+                best = max(seen(colour, other, kind), seen(casing, other, kind))
+                assert best >= floor, (hole, name, kind)
+    gold = hex_rgb(color_ramps.proposed_hole_colour(3))
+    assert min(seen(gold, other) for other in crossed.values()) < APART
 
 
 @pytest.mark.xfail(

@@ -297,7 +297,11 @@ setTimeout(()=>{
   // first programme hole lime, an option deep sky blue; one whose scene records no package
   // colour in the planned aquamarine.
   const rgb=c=>c.map(v=>Math.round(v*255)),packaged=s=>SceneInspection.hexColour(holes[s.hole].h.proposal.package_colour);
-  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.filter(t=>!t.casing).every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  // Its line and each sleeve are cased: a tube proposed_casing_px wider on each side in the
+  // trace's dark rim colour; a drilled hole has none.
+  check(planned.every(s=>{const own=s.tubes.filter(t=>!t.casing),cased=s.tubes.filter(t=>t.casing);return own.length===cased.length&&cased.every((t,k)=>t.casing===drillStyle.proposed_casing_px&&same(t.colour,drillStyle.trace_halo_color)&&t.radius===own[k].radius);}),'each proposed line and sleeve is cased in the dark rim colour');
+  check(drilled.every(s=>s.tubes.every(t=>!t.casing)),'a drilled hole has no casing');
   check(same(planned.map(s=>rgb(s.tubes[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.tubes[0].colour))));
   check(same(rgb(SceneInspection.proposedColour({},drillStyle.planned_color)),[0,255,234]),'a hole whose scene records no package colour takes the planned aquamarine');
   // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
@@ -347,7 +351,7 @@ setTimeout(()=>{
 def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them(tmp_path):
     """Proposed holes head the layer tree, each area's with a switch; each is drawn as a
     continuous line in the colour its drill package draws it in whatever its class (never the
-    drilled traces' magenta), the best of its drill calculation wider, its predicted target
+    drilled traces' magenta) over a dark casing, the best of its drill calculation wider, its predicted target
     interval a wider sleeve, labelled with its id and rank, and picked on its path; the legend
     gives each colour shown with the programme places it stands for and counts the classes in
     words, and each hole's row its own colour; its details give its rank, class, value of

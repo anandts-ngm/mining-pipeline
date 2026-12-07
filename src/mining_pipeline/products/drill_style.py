@@ -166,6 +166,11 @@ def drillhole_style(scene: dict) -> dict:
         "planned_color": list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_HOLE_COLOUR)),
         "proposed_best_radius_m": radius * 1.6,
         "proposed_target_radius_m": radius * 2.2,
+        # A proposed hole's line and sleeves are cased in the trace's dark rim colour this many
+        # pixels on each side, as its drill package strokes it in black: in the two tones one
+        # lies 15 CIEDE2000 or more from every colour the hole can cross, the drawing standard's
+        # two-tone rule (tests/test_scene_drawing_standard.py).
+        "proposed_casing_px": 1.5,
         "inactive_color": [107 / 255, 123 / 255, 141 / 255],
         "missing_color": [168 / 255, 173 / 255, 180 / 255],
         "qualified_color": [168 / 255, 173 / 255, 180 / 255],

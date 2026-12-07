@@ -149,7 +149,9 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: (neon green 10 from viridis and the rainbow's green); the sage gives up saturation for 14 from
 #: everything, so it reads quieter than the current holes and is never read as a value.
 HISTORICAL_HOLE_COLOUR = "#88a08a"
-#: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground.
+#: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground,
+#: and the casing a proposed hole's line and sleeves are drawn over in a 3-D view
+#: (``drill_style`` ``proposed_casing_px``).
 DRILL_TRACE_HALO = "#1a0420"
 #: The trenches of the record (a drilling specification's trench centre-lines) and the rim of
 #: every trench channel a 3-D view cuts into the ground, in every view, sheet and QGIS project:
