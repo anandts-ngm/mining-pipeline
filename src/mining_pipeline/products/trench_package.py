@@ -753,27 +753,7 @@ def methods(
                 else "none, as the specification declares no price, so every trench is not costed."
             )
         )
-    access = record.get("access")
-    if access:
-        rules = []
-        if access.get("no_go"):
-            names = ", ".join(layer["name"] for layer in access["no_go"])
-            rules.append(f"touches no no-go area of {names}")
-        if access.get("tracks"):
-            tracks = access["tracks"]
-            rules.append(f"comes within {tracks['max_distance_m']:g} m of a track of "
-                         f"{tracks['name']}")  # fmt: skip
-        statements.append(
-            f"Access (designs.search.access): every trench's dug stretch {' and '.join(rules)}: "
-            f"{access['basis']}"
-        )
-    terrain = record.get("site_terrain")
-    if terrain:
-        statements.append(
-            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
-            f"{terrain['vertical_datum']}, is the ground the trenches are laid and dug on wherever "
-            f"it covers, the extent's terrain elsewhere: {terrain['basis']}"
-        )
+    statements += drill_package_outputs.site_methods(record, trench=True)
     statements += [
         "Programme: the best trench of each ground that reaches the surface (target volumes, "
         "near misses and undecided volumes, glowing deposit-hypothesis bodies and shared surface "

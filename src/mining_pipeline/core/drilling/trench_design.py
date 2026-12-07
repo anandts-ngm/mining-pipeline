@@ -27,10 +27,12 @@ where the ground is no steeper than the trench limit, as a stepped trench up to 
 limit, as hand-dug pits at a spacing where it is steeper but no steeper than the pit limit, and
 not dug where steeper still; an end in background that cannot be dug is cut short. A line is
 refused only where it leaves the licence or the analysis extent, is too long, leaves the
-terrain, or has nothing it can dig, and, where the specification declares an access
+terrain, or has nothing it can dig, where the specification declares an access
 (``designs.search.access``, ``collar_sites``), where its dug stretch touches a no-go area or lies
-farther than the declared distance from every track. The terrain is the calculation's, or a
-finer declared site terrain laid over it (``designs.search.site_terrain``).
+farther than the declared distance from every track, and, where the vehicle reach applies
+(``designs.search.reachability``, ``site_reach``), where no vehicle can drive to any point of its
+dug stretch. The terrain is the calculation's, or a finer declared site terrain laid over it
+(``designs.search.site_terrain``).
 
 Each line's dug metres and pits are counted against the realisations: the expected target
 metres, their spread, the chance it crosses target, and the information its channel samples
@@ -572,6 +574,9 @@ REFUSALS = ("too_long", "outside_boundary", "off_terrain", "too_steep")
 #: where one is declared: its dug stretch touches a no-go area, or lies wholly farther than the
 #: declared distance from every track.
 ACCESS_REFUSALS = ("in_no_go", "beyond_track")
+#: Why the vehicle reach (``designs.search.reachability``) refuses a line, counted per ground
+#: only where it applies: no vehicle can drive to any point of its dug stretch.
+REACH_REFUSALS = ("unreachable",)
 
 
 # --------------------------------------------------------------------------- footprints and strike
@@ -838,10 +843,10 @@ class _Scorer:
     under it, and what it would cost to dig and sample."""
 
     def __init__(self, layer: TrenchLayer, footprints, terrain, boundary, search: TrenchSearch,
-                 channel, seed, samples: int, access=None):  # fmt: skip
+                 channel, seed, samples: int, access=None, reach=None):  # fmt: skip
         self.layer, self.terrain, self.boundary, self.search = layer, terrain, boundary, search
         self.channel, self.seed, self.samples = channel, seed, int(samples)
-        self.access = access
+        self.access, self.reach = access, reach
         self.lookup = layer.lookup()
         self.columns_target = layer.targets(np.arange(len(layer.columns))).astype(float)
         self.member = {name: np.isin(np.arange(len(layer.columns)), f.grown)
@@ -858,8 +863,9 @@ class _Scorer:
         return np.where(on, self.lookup[np.where(on, i * ny + j, 0)], -1)
 
     def score(self, start, end, ground_id: str) -> dict | str:
-        """The line's row, or the reason it is refused (one of :data:`REFUSALS`, or of
-        :data:`ACCESS_REFUSALS` where an access is declared)."""
+        """The line's row, or the reason it is refused (one of :data:`REFUSALS`, of
+        :data:`ACCESS_REFUSALS` where an access is declared, or of :data:`REACH_REFUSALS` where
+        the vehicle reach applies)."""
 
         from shapely.geometry import LineString
 
@@ -913,6 +919,11 @@ class _Scorer:
             if refused:
                 return refused
             access = self.access.line_fields(dug_line)
+        if self.reach is not None:
+            refused = self.reach.line_refusal(dug_line)
+            if refused:
+                return refused
+            access.update(self.reach.line_fields(dug_line))
         dug_length = (hi + 1 - lo) * spacing
         stepped = dug & (kind == STEPPED)
         core = np.zeros(count, bool)
@@ -1074,8 +1085,8 @@ def _handling(*, dug: float, stepped: float, pits: int, undug: float, shortened:
 
 
 def _record(ground: TrenchGround, footprint: _Footprint | None, depth_top, *,
-            access: bool = False) -> dict:  # fmt: skip
-    columns = ground_columns([ground], access=access)
+            access: bool = False, reach: bool = False) -> dict:  # fmt: skip
+    columns = ground_columns([ground], access=access, reach=reach)
     record = dict.fromkeys(columns)
     record.update(
         {
@@ -1083,7 +1094,7 @@ def _record(ground: TrenchGround, footprint: _Footprint | None, depth_top, *,
             "ground_kind": ground.kind,
             "footprint_columns": int(len(ground.columns)),
             "candidates": 0,
-            **dict.fromkeys(_refusals(access), 0),
+            **dict.fromkeys(_refusals(access, reach), 0),
             "feasible": 0,
             "options": 0,
             "programme_trench": "",
@@ -1113,6 +1124,7 @@ def design_trenches(
     measured=None,
     traces=None,
     access=None,
+    reach=None,
 ) -> tuple[pd.DataFrame, list[dict]]:
     """Ranked trench options of every ground that reaches the trench's reach, the best of each
     numbered as the programme in the order of what it would settle, and a record per ground of
@@ -1122,9 +1134,10 @@ def design_trenches(
     declared site terrain laid over it); ``boundary`` is the ground a trench must stay inside (the
     licence within the analysis extent, as for holes); ``access`` (``collar_sites.SiteAccess``),
     where declared, refuses a line whose dug stretch touches a no-go area or lies farther than
-    its distance from every track, and gives each trench its distance to a track; a ground's
-    footprint counts
-    its columns grown by ``dilation_cells`` (``designs.search.region_dilation_cells``), and target
+    its distance from every track, and gives each trench its distance to a track; ``reach``
+    (``site_reach.Reach``), where it applies, refuses a line no point of whose dug stretch a
+    vehicle can drive to, and gives each trench the shortest route to it; a ground's footprint
+    counts its columns grown by ``dilation_cells`` (``designs.search.region_dilation_cells``), and target
     is counted wherever a trench reads it, each ground's share reported. ``channel`` is the run's
     logging channel (every bin read as predicted where None), ``information_seed`` and
     ``information_samples`` the run's information stream; ``measured`` (attitudes) and
@@ -1147,6 +1160,7 @@ def design_trenches(
         information_seed,
         information_samples,
         access,
+        reach,
     )
     every = np.arange(len(layer.columns))
     scorer.own = {
@@ -1158,7 +1172,9 @@ def design_trenches(
     for ground in grounds:
         footprint = footprints.get(ground.ground_id)
         depth_top = float(layer.top_depth_m[ground.columns].min()) if len(ground.columns) else None
-        record = _record(ground, footprint, depth_top, access=access is not None)
+        record = _record(
+            ground, footprint, depth_top, access=access is not None, reach=reach is not None
+        )
         records.append(record)
         if footprint is None:
             record["status"] = "not reached"
@@ -1220,7 +1236,7 @@ def design_trenches(
             )
         else:
             record["status"] = "no feasible trench"
-            record["reason"] = _infeasible_reason(record, search, access)
+            record["reason"] = _infeasible_reason(record, search, access, reach)
         rows += kept
     return _programme(rows, records, grounds, search, cell), records
 
@@ -1262,34 +1278,34 @@ def _body_fields(ground: TrenchGround, scored: dict) -> dict:
 
 
 def trench_columns(rows) -> list[str]:
-    """The columns of ``Trench_Designs.csv``: every trench's, the access fields where the rows
-    carry them (an access is declared) and the body columns where a deposit-body trench is among
-    ``rows``."""
+    """The columns of ``Trench_Designs.csv``: every trench's, the access and reach fields where
+    the rows carry them (an access is declared, the vehicle reach applies) and the body columns
+    where a deposit-body trench is among ``rows``."""
 
     from mining_pipeline.core.drilling.body_trenches import BODY_TRENCH_FIELDS
     from mining_pipeline.core.drilling.collar_sites import ACCESS_FIELDS
+    from mining_pipeline.core.drilling.site_reach import REACH_FIELDS
 
     body = any(row.get("ground_kind") == DEPOSIT_BODY_GROUND for row in rows)
-    access = [key for key in ACCESS_FIELDS if any(key in row for row in rows)]
-    return [*TRENCH_COLUMNS, *access, *(BODY_TRENCH_FIELDS if body else ())]
+    sited = [key for key in (*ACCESS_FIELDS, *REACH_FIELDS) if any(key in row for row in rows)]
+    return [*TRENCH_COLUMNS, *sited, *(BODY_TRENCH_FIELDS if body else ())]
 
 
-def _refusals(access: bool) -> tuple[str, ...]:
-    return (*REFUSALS, *ACCESS_REFUSALS) if access else REFUSALS
+def _refusals(access: bool, reach: bool = False) -> tuple[str, ...]:
+    return (*REFUSALS, *(ACCESS_REFUSALS if access else ()), *(REACH_REFUSALS if reach else ()))
 
 
-def ground_columns(grounds, *, access: bool = False) -> list[str]:
+def ground_columns(grounds, *, access: bool = False, reach: bool = False) -> list[str]:
     """The columns of ``Trench_Grounds.csv``: every ground's, the counts of the lines a declared
-    access refused (``access``) after the other refusals, and the body columns where a
-    deposit-body ground is among ``grounds``."""
+    access refused (``access``) and the vehicle reach refused (``reach``) after the other
+    refusals, and the body columns where a deposit-body ground is among ``grounds``."""
 
     from mining_pipeline.core.drilling.body_trenches import BODY_GROUND_FIELDS
 
     body = any(g.kind == DEPOSIT_BODY_GROUND for g in grounds)
     columns = list(GROUND_COLUMNS)
-    if access:
-        at = columns.index(REFUSALS[-1]) + 1
-        columns[at:at] = ACCESS_REFUSALS
+    at = columns.index(REFUSALS[-1]) + 1
+    columns[at:at] = _refusals(access, reach)[len(REFUSALS) :]
     return [*columns, *(BODY_GROUND_FIELDS if body else ())]
 
 
@@ -1318,7 +1334,7 @@ def _options(found: list[dict], search: TrenchSearch, cell: float, scorer: _Scor
     return kept
 
 
-def _infeasible_reason(record: dict, search: TrenchSearch, access=None) -> str:
+def _infeasible_reason(record: dict, search: TrenchSearch, access=None, reach=None) -> str:
     words = {
         "too_long": f"longer than {search.maximum_length_m:g} m",
         "outside_boundary": "leaving the licence or the analysis extent",
@@ -1328,8 +1344,11 @@ def _infeasible_reason(record: dict, search: TrenchSearch, access=None) -> str:
         "in_no_go": "crossing a declared no-go area",
         "beyond_track": "farther than "
         f"{getattr(access, 'max_distance_m', None) or 0:g} m from every declared track",
+        "unreachable": "where no vehicle can drive to any point of its dug stretch from the "
+        "open plain",
     }
-    parts = [f"{record[key]} {words[key]}" for key in _refusals(access is not None) if record[key]]
+    refusals = _refusals(access is not None, reach is not None)
+    parts = [f"{record[key]} {words[key]}" for key in refusals if record[key]]
     return f"none of the {record['candidates']} candidate trenches is feasible: " + ", ".join(parts)
 
 
