@@ -89,9 +89,10 @@ jobs:
           uv run --no-sync ty check
       # The pinned compiler also serves the suite's own check of the committed JavaScript. Each
       # viewer script is a .ts with its compiled .js beside it: a .js whose .ts was deleted would
-      # otherwise pass every step after. vendor_three.js alone has no .ts: it is three.js and
-      # three-mesh-bvh as package.json's vendor script builds them from the pinned packages,
-      # and must be exactly that build.
+      # otherwise pass every step after. vendor_three.js alone has no .ts: it is three.js,
+      # three-mesh-bvh and meshoptimizer's decoder as package.json's vendor script builds them
+      # from the pinned packages, and must be exactly that build, as must the meshopt
+      # WebAssembly modules the same script writes for Python.
       - name: Viewer TypeScript types and its committed JavaScript
         run: |
           $scripts = @(Get-ChildItem -LiteralPath src/mining_pipeline/products/viewer -File |
@@ -106,9 +107,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run vendor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code -- src/mining_pipeline/products/viewer
+          git diff --exit-code -- src/mining_pipeline/products/viewer src/mining_pipeline/core/spatial/meshopt_encoder.wasm src/mining_pipeline/core/spatial/meshopt_decoder.wasm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer
+          $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer src/mining_pipeline/core/spatial/meshopt_encoder.wasm src/mining_pipeline/core/spatial/meshopt_decoder.wasm
           if ($untracked) { throw "compiled but not committed: $untracked" }
       # The workstation renders the native 3-D views on its own GPU. A hosted Windows runner has
       # no OpenGL, and VTK crashes the pytest worker that opens a render window, so there the

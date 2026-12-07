@@ -18,6 +18,7 @@ from mining_pipeline.core.datasets.scene_transport import (
     _read_part,
     _validate_payload,
 )
+from mining_pipeline.core.datasets.scientific_scene import compressed_geometry
 
 MAX_SCENE_MANIFEST_BYTES = 64 * 1024 * 1024
 DEFAULT_ASSET_THRESHOLD_BYTES = 64 * 1024 * 1024
@@ -128,7 +129,7 @@ def package_scene_assets(
     if not isinstance(asset_threshold_bytes, int) or asset_threshold_bytes < 0:
         raise ValueError("scene asset threshold must be a nonnegative byte count")
     path = Path(path)
-    result = finite_or_none(scene)
+    result = compressed_geometry(finite_or_none(scene))
     directory = path.parent / "Scene_Assets"
     packed = False
     for collection, field, kind in _FIELDS:

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from mining_pipeline.core.datasets.scientific_scene import compressed_geometry
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import (
@@ -498,7 +499,7 @@ def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
     assert "<script src=" not in page and "__INSPECTION_JS__" not in page
     match = re.search(r'<script id="scene" type="application/json">(.*?)</script>', page, re.S)
     assert match is not None
-    assert json.loads(match.group(1)) == scene
+    assert json.loads(match.group(1)) == compressed_geometry(scene)
     assert "</script><script>bad()" not in page
     assert "SceneInspection.install" in page
 

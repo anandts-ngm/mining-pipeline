@@ -406,7 +406,7 @@ def _toolchain_change(change: str, manifest: dict, lock: dict) -> None:
     elif change == "range on three":
         manifest["devDependencies"]["three"] = "^0.187.0"
     elif change == "dependency nothing asks for":
-        packages["node_modules/@types/three"]["dependencies"].pop("meshoptimizer")
+        packages["node_modules/@types/three"]["dependencies"].pop("fflate")
     elif change == "platform binary everywhere":
         packages["node_modules/@esbuild/win32-x64"].pop("optional")
     elif change == "platform binary of another version":

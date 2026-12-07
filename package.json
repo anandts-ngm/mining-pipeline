@@ -6,11 +6,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "vendor": "node tools/vendor_three_build.mjs"
+    "vendor": "node tools/vendor_three_build.mjs && node tools/vendor_meshopt.mjs"
   },
   "devDependencies": {
     "@types/three": "0.187.0",
     "esbuild": "0.28.2",
+    "meshoptimizer": "1.1.1",
     "three": "0.187.0",
     "three-mesh-bvh": "0.10.0",
     "typescript": "7.0.2"

@@ -14,7 +14,7 @@ import pytest
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.helpers.scenes import _scene
+from tests.helpers.scenes import _scene, assert_same_surface
 from tests.test_scene_outlines import _cube
 
 EPSG = 32649
@@ -156,8 +156,8 @@ def test_the_page_carries_the_part_beyond_and_keeps_a_hidden_shells_beside_it(tm
         points, faces = decode_display_surface(record["beyond_doi"])
         expected_points, expected_faces = shell["beyond_doi"]
         shift = float(shell.get("elevation_shift_m", 0.0))
-        assert np.array_equal(faces, expected_faces)
-        assert np.allclose(points, expected_points + [0.0, 0.0, shift], atol=0.01)
+        shifted = expected_points + [0.0, 0.0, shift]
+        assert_same_surface(points, faces, shifted, expected_faces, atol=0.01)
     beside = tmp_path / "beside" / "scene.html"
     beside.parent.mkdir()
     write_scene_document(beside, scene, asset_threshold_bytes=0)

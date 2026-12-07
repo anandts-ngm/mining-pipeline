@@ -27,3 +27,4 @@ src/mining_pipeline/products/viewer/vendor_three.js -whitespace
 *.xlsx binary
 *.docx binary
 *.laz  binary
+*.wasm binary

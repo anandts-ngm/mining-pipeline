@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mining_pipeline.core.datasets.scene_transport import CONTINUES
+from mining_pipeline.core.datasets.scientific_scene import compressed_geometry
 from mining_pipeline.strict_json import finite_or_none
 
 #: The viewer's JavaScript, compiled from the TypeScript beside it and committed, so rendering a
@@ -94,17 +95,20 @@ PROVENANCE_ASSETS = (
     "viewer/LICENSE-blueprint.txt",
     "viewer/LICENSE-three.txt",
     "viewer/LICENSE-three-mesh-bvh.txt",
+    "viewer/LICENSE-meshoptimizer.txt",
 )
 
 #: The notices and licences every page carries in a comment in its head, since the page passes
 #: what they cover on to whoever opens it and each licence asks that its copy go with it:
 #: Blueprint's notice and its licence, the Apache License 2.0, for its icons and the values of its
-#: dark theme; and the MIT licences of three.js and three-mesh-bvh, which vendor_three.js holds.
+#: dark theme; and the MIT licences of three.js, three-mesh-bvh and meshoptimizer (whose decoder
+#: reads the page's surfaces), all three of which vendor_three.js holds.
 CREDITS = (
     "NOTICE-blueprint.txt",
     "LICENSE-blueprint.txt",
     "LICENSE-three.txt",
     "LICENSE-three-mesh-bvh.txt",
+    "LICENSE-meshoptimizer.txt",
 )
 
 
@@ -233,6 +237,8 @@ def render_scene_html(scene: dict) -> str:
                 raise ValueError(
                     "local hole geometry requires its own explicit local spatial path basis"
                 )
+    # The page reads its surfaces with meshoptimizer's decoder alone (scene_page.ts).
+    scene = compressed_geometry(scene)
     payload = json.dumps(finite_or_none(scene), allow_nan=False).replace("</", "<\\/")
     logs_payload = build_scene_logs(scene)
     style = drillhole_style(scene)

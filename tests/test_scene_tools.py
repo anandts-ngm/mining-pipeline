@@ -34,8 +34,10 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
     ]
     scene["translations"] = {"mn": {"Zuun": "Зүүн", "Inspection test": "Шалгалт"}}
     page = render_scene_html(scene)
+    # The checks start once three.js has read the surfaces, which waits for meshoptimizer's decoder
+    # (scene_page.decoderReady) and then for the tasks its readiness queues.
     checks = r"""
-(() => {
+decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  const near=(a,b,tolerance)=>Math.abs(a-b)<=tolerance;
  try{
@@ -112,7 +114,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   document.getElementById('tool-snapshot').click();
  }catch(error){result.error=String(error);finish();}
  function finish(){if(document.getElementById('tools-result'))return;if(!result.error&&result.snapshot)result.passed=true;const output=document.createElement('pre');output.id='tools-result';output.textContent=JSON.stringify(result);document.body.append(output);}
-})();
+});
 """
     anchor = FIRST_DRAW
     assert page.count(anchor) == 1

@@ -43,6 +43,6 @@ for (const marker of ["</script", "<!--"]) {
 }
 const header =
   `// vendor_three.js is generated from tools/vendor_three.mjs by \`npm run vendor\`: three ` +
-  `${version("three")}, three-mesh-bvh ${version("three-mesh-bvh")}, bundled by esbuild ` +
-  `${version("esbuild")}. Never edit it.\n`;
+  `${version("three")}, three-mesh-bvh ${version("three-mesh-bvh")}, meshoptimizer ` +
+  `${version("meshoptimizer")}, bundled by esbuild ${version("esbuild")}. Never edit it.\n`;
 writeFileSync(output, header + code, "utf8");
