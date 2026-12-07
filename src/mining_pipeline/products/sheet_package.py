@@ -5,6 +5,11 @@ named sheets. Every sheet is drawn once, given its footer, written as a PNG and 
 package's PDF, and the package's facts list the pages. Keeping that loop here keeps the packages
 writing their files alike; what a sheet shows stays with its product. Nothing here computes a
 scientific quantity.
+
+A map page (:func:`map_page`, :func:`side_column`) is the one layout of a map: the map large on
+the left and a column on its right holding the colour bar, the key, the north arrow and the
+notes. The magnetics, gamma-ray, geochemistry, satellite and deposit-map packages lay every map
+out so, each drawing only its own content on it.
 """
 
 from __future__ import annotations
@@ -26,15 +31,20 @@ if TYPE_CHECKING:
     from mining_pipeline.products.satellite_background import Background
 
 __all__ = [
+    "MAP_RECT",
+    "SIDE_X",
     "AreaOutline",
     "FrameShade",
+    "MapPage",
     "PresentationSpec",
     "Sheet",
+    "map_page",
     "numbered",
     "padded",
     "run_folder",
     "safe_name",
     "save_sheet",
+    "side_column",
     "to_aspect",
     "to_panel",
     "write_document",
@@ -210,6 +220,169 @@ class FrameShade:
             )
             self._frames[key] = light if ground is None else ground
         return self._frames[key]
+
+
+# ---- the map page --------------------------------------------------------------------------------
+#: Where a map page's map lies on the sheet (left, bottom, width, height): large on the left, as
+#: the magnetics package's grid sheets drew it first, with the page's side column right of it.
+#: Every map package lays its maps out so, and one licence lies at one size and place from
+#: package to package.
+MAP_RECT = (0.07, 0.11, 0.6, 0.76)
+#: The side column: its left edge and top, level with the top of the map; the colour bar at its
+#: top (left, bottom, width, height), and the left edge of the notes on its stretch beside it.
+SIDE_X = 0.71
+SIDE_TOP = 0.86
+BAR_RECT = (0.715, 0.48, 0.028, 0.38)
+BAR_NOTES_X = 0.805
+#: The top of the key under the colour bar.
+KEY_TOP = 0.43
+#: The north arrow (its foot), right of the key, and how high its letter reaches: notes beside
+#: it would run into it, so they stand above it or start under its words (:data:`NOTES_TOP`).
+ARROW = (0.935, 0.375)
+ARROW_REACH = 0.49
+NOTES_TOP = 0.335
+NOTES_BOTTOM = 0.075
+NOTE_SIZE = 7.0
+#: About 58 characters of the sheet font at 7 pt span the column from :data:`SIDE_X` to the
+#: page's edge; line identifiers and figures are wider than average text, and a wider wrap ran
+#: them off the sheet. Beside the colour bar the notes have 30.
+SIDE_CHARACTERS = 58
+BAR_NOTE_CHARACTERS = 30
+
+
+@dataclass
+class MapPage:
+    """A map page being drawn (:func:`map_page`): its figure, its map's axes, the frame the map
+    shows (widened to the map's shape), and whether it draws the licence and which named areas,
+    which its key lists and whose names are written once the page is drawn
+    (:func:`side_column`)."""
+
+    figure: Any
+    axes: Any
+    frame: tuple[float, float, float, float]
+    licence: bool = False
+    areas: tuple = ()
+
+
+def map_page(
+    project: str,
+    title: str,
+    frame,
+    *,
+    epsg: int,
+    place: str | None = None,
+    relief=None,
+    boundary=(),
+    areas=(),
+    geology=(),
+    geology_fill: bool = True,
+) -> MapPage:
+    """One A4 landscape map page: the project and ``title`` (for ``place``, where it is for one)
+    at its top (``map_sheets.titles``), and the map of ``frame`` (west, east, south, north)
+    widened to the map's shape (:func:`to_panel`), large on the left (:data:`MAP_RECT`), drawn by
+    ``map_sheets.base_map`` on ``relief`` with the ``geology`` (filled, or its contacts where not
+    ``geology_fill``), the licence ``boundary``, the named ``areas`` (name, geometry), the
+    coordinate grid and the scale bar. The caller draws its own content on the map
+    (``MapPage.axes``) and finishes the page with :func:`side_column`; its key lists the licence
+    and the areas only where the map shows them."""
+
+    from shapely.geometry import box
+
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, project, title, place=place)
+    frame = to_panel(frame, MAP_RECT)
+    boundary, areas = list(boundary), tuple(areas)
+    axes = map_sheets.base_map(
+        figure, MAP_RECT, frame, epsg=epsg, relief=relief, boundary=boundary, areas=areas,
+        labels=False, geology=geology, geology_fill=geology_fill,
+    )  # fmt: skip
+    shown = box(frame[0], frame[2], frame[1], frame[3])
+    return MapPage(
+        figure,
+        axes,
+        frame,
+        any(geometry.boundary.intersects(shown) for geometry in boundary),
+        tuple((name, geometry) for name, geometry in areas if geometry.intersects(shown)),
+    )
+
+
+def side_column(
+    page: MapPage,
+    *,
+    colour_scale=None,
+    scale_title: str = "",
+    scale_notes: Sequence[str] = (),
+    key: Sequence[Any] = (),
+    notes: Sequence[str] = (),
+    status: str | None = None,
+    below: float | None = None,
+) -> float:
+    """Finish a map page with its side column, right of the map, and return how high on the
+    sheet the column's notes start, under the key, for a page that sets more there.
+
+    At the top, where the page has one, the colour bar exactly as the map was coloured
+    (``map_sheets.ramp_bar``, ``colour_scale`` titled ``scale_title``), with ``scale_notes`` on
+    its stretch beside it; a page without one gives those notes first among its ``notes``. Under
+    the bar, or at the top without one, or from ``below`` where the page has set a key of its
+    own at the top (a class map's long key, in smaller type than this one), the key: the licence
+    and the named areas as the map draws them (``map_sheets.outline_handles``), then the page's
+    own entries ``key``. The north arrow stands right of the key, and the ``notes`` (empty ones
+    left out) under both: those that fit whole above the arrow first, the rest under its words.
+    ``status`` is written at the bottom right. Last, the areas are named outside their outlines,
+    clear of everything the map holds (``sheet_labels.name_areas``)."""
+
+    from mining_pipeline.products import sheet_labels
+
+    figure = page.figure
+    notes = [str(note) for note in notes if note]
+    top = SIDE_TOP if below is None else below
+    if colour_scale is not None:
+        map_sheets.ramp_bar(figure, colour_scale, BAR_RECT, title=scale_title)
+        map_sheets.wrapped(
+            figure, [str(note) for note in scale_notes if note], x=BAR_NOTES_X, y=SIDE_TOP,
+            width=BAR_NOTE_CHARACTERS, bottom=BAR_RECT[1], size=NOTE_SIZE,
+        )  # fmt: skip
+        top = KEY_TOP
+    else:
+        notes = [str(note) for note in scale_notes if note] + notes
+    handles = [*map_sheets.outline_handles(licence=page.licence, areas=bool(page.areas)), *key]
+    lowest = top
+    if handles:
+        legend = figure.legend(
+            handles=handles, loc="upper left", bbox_to_anchor=(SIDE_X - 0.005, top), fontsize=8,
+            frameon=False,
+        )  # fmt: skip
+        extent = legend.get_window_extent(figure.canvas.get_renderer())
+        lowest = extent.transformed(figure.transFigure.inverted()).y0
+    map_sheets.north_arrow(figure, x=ARROW[0], y=ARROW[1])
+    start = lowest - 0.015
+    above = _fitting(figure, notes, start - ARROW_REACH) if start > ARROW_REACH else 0
+    if above:
+        map_sheets.wrapped(
+            figure, notes[:above], x=SIDE_X, y=start, width=SIDE_CHARACTERS, bottom=ARROW_REACH,
+            size=NOTE_SIZE,
+        )  # fmt: skip
+    map_sheets.wrapped(
+        figure, notes[above:], x=SIDE_X, y=min(NOTES_TOP, start), width=SIDE_CHARACTERS,
+        bottom=NOTES_BOTTOM, size=NOTE_SIZE,
+    )  # fmt: skip
+    if status:
+        figure.text(map_sheets.RIGHT_MARGIN, 0.025, status, fontsize=7, color="#333333", ha="right")
+    sheet_labels.name_areas(page.axes, page.areas, colour=map_sheets.AREA_COLOUR)
+    return start
+
+
+def _fitting(figure, notes: Sequence[str], room: float) -> int:
+    """How many of ``notes``, from the first, fit whole in ``room`` (a share of the sheet's
+    height) of the side column at its own size, as ``map_sheets.wrapped`` lays them out."""
+
+    step = NOTE_SIZE * 1.45 / (figure.get_figheight() * 72)
+    used = -step * 0.5
+    for count, note in enumerate(notes):
+        used += step * (len(map_sheets.wrap_note(note, SIDE_CHARACTERS)) + 0.5)
+        if used > room:
+            return count
+    return len(notes)
 
 
 #: What no sheet handed to people may print, each with what it is: a value never set, as Python

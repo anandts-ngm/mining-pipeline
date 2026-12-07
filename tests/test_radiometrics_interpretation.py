@@ -137,7 +137,7 @@ def test_interpretation_sheets_draw_a_signed_scale_an_image_and_a_coarser_frame(
         dem_path=None,
         epsg=32646,
         tags={},
-        title="Synthetic survey",
+        project="Synthetic survey",
         extra=extra,
     )
 

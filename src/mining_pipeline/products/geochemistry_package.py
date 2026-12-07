@@ -3,8 +3,9 @@ one PDF of them all.
 
 The sheets draw what a sealed ``pxrf.process`` run and a sealed ``assays.process`` run wrote, with
 the shared colour standard as it is now: a summary of every population with its fences, a plan
-of every sample, each population's elements as maps, and each population's controls and
-duplicates, given a zonation run its zonation section (``products.geochemistry_zonation``), and
+of every sample, each population's elements as maps, one element to a map page
+(``sheet_package.map_page``) in the package's order of elements, and each population's controls
+and duplicates, given a zonation run its zonation section (``products.geochemistry_zonation``), and
 closing with its Table 1 (``products.table1``) and the Methods and Sources sheets every package
 ends with. Beside the sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
 population with its values in a GeoPackage, the tables behind the sheets, a QGIS project drawing
@@ -23,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,6 @@ from mining_pipeline.products import (
     geology_map,
     map_sheets,
     package_outputs,
-    sheet_labels,
     sheet_package,
     sheet_tables,
     table1,
@@ -56,11 +56,9 @@ __all__ = [
 
 FOLDER = "package"
 VERDICT_COLOURS = {"PASS": "#4d4d4d", "WARNING": "#f28e2b", "FAIL": "#d62728"}
-PANELS = (2, 3)
-_MAP_RECT = (0.05, 0.1, 0.9, 0.76)
-#: Characters on a line of the plan sheet's key: the key starts at 0.74 of the sheet's width,
-#: so a population's name and method are wrapped to stay inside the right margin.
-PLAN_KEY_WIDTH = 40
+#: Characters on a line of the plan sheet's key: the key stands in the map page's side column,
+#: so a population's name and method are wrapped to stay clear of the north arrow beside it.
+PLAN_KEY_WIDTH = 34
 
 
 AreaOutline = sheet_package.AreaOutline
@@ -449,8 +447,9 @@ def write_package(
     and source files (``package_layers.package_lineage``). ``zonation``, a sealed zonation run
     (``geochemistry_zonation.read_zonation_run``), adds its section after the populations'
     sheets, with its grids, layers and tables in the QGIS group ``Zonation``. ``geology``, the
-    declared geological maps (``geology_map.GeologyLayer``), are filled under every map and
-    written as layers of the group ``Geology``. Returns the package's facts, also written beside
+    declared geological maps (``geology_map.GeologyLayer``), are drawn as their units' contacts
+    over every map, so the samples' colours read through them, and written as layers of the
+    group ``Geology`` drawn so too. Returns the package's facts, also written beside
     it.
     """
 
@@ -501,15 +500,12 @@ def write_package(
         )
     for population in context.populations:
         stem = sheet_package.safe_name(population.key.replace("/", "_"), "Population")
-        elements = context.elements(population)
-        per_sheet = PANELS[0] * PANELS[1]
-        for start in range(0, len(elements), per_sheet):
-            chunk = elements[start : start + per_sheet]
+        for element in context.elements(population):
             makers.append(
                 (
-                    f"{stem}_{'_'.join(chunk)}",
-                    lambda population=population, chunk=chunk: _element_sheet(
-                        context, population, chunk
+                    f"{stem}_{element}",
+                    lambda population=population, element=element: _element_sheet(
+                        context, population, element
                     ),
                 )
             )
@@ -524,7 +520,7 @@ def write_package(
     package_stem = f"{stem}_Geochemistry_Package"
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
-    statements = METHODS + geology_map.statement(context.geology)
+    statements = METHODS + geology_map.statement(context.geology, drawn=GEOLOGY_DRAWN)
     if zonation is not None:
         furniture = geochemistry_zonation.zonation_layout(
             spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
@@ -587,8 +583,8 @@ def write_package(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
-    layers, views = _layers(context, boundary)
-    layers += package_outputs.geology_layers(context.geology)
+    layers, views = _layers(context)
+    layers += package_outputs.geology_layers(context.geology, fill=False)
     table1.write(folder, package_stem, rows)
     tables = _tables(context)
     if zonation is None:
@@ -604,7 +600,9 @@ def write_package(
             tables=[*tables, *geochemistry_zonation.zonation_tables(zonation)],
             files=lineage_files,
             rasters=geochemistry_zonation.zonation_rasters(zonation, folder),
-            groups=[*dict.fromkeys(p.name for p in context.populations),
+            # The contacts lie over the zonation's grids, as on the sheets: beneath, the grids
+            # would hide them.
+            groups=[*dict.fromkeys(p.name for p in context.populations), geology_map.GROUP,
                     geochemistry_zonation.GROUP, package_outputs.OUTLINES],
             background=background,
         )  # fmt: skip
@@ -612,16 +610,23 @@ def write_package(
     return facts
 
 
+#: How the Methods sheet says the package draws the geological maps: filled, they hid the
+#: samples' colours (Nudengiin Khar's soil maps, 7 December 2026).
+GEOLOGY_DRAWN = (
+    "as their units' contacts, not filled, so the samples' and the surfaces' colours read "
+    "through them, on the sheets and in the QGIS project"
+)
 #: What the package does, for its Methods sheet.
 METHODS = (
     "Each population is one instrument calibration or one laboratory programme on one medium, "
     "drawn as its run wrote it: values, censoring, detection limits, fences, control verdicts and "
     "duplicate pairs are the runs' own, nothing is pooled across populations and nothing is "
     "recalculated.",
-    "Element maps: detected results coloured on the geochemistry palette over the population's own "
-    "detected values; results below detection as hollow grey marks; a sample above the "
-    "population's fence drawn larger and outlined. A fence is the Tukey upper fence of the "
-    "population's logarithmic values.",
+    "Element maps: one element of a population to a page, in the order the package's "
+    "specification lists its elements; detected results coloured on the geochemistry palette "
+    "over the population's own detected values; results below detection as hollow grey marks; a "
+    "sample above the population's fence drawn larger and outlined. A fence is the Tukey upper "
+    "fence of the population's logarithmic values.",
     "Controls: reference materials pass, warn or fail against their certified windows and blanks "
     "against what their material may hold, as the runs judged them; duplicates as the runs paired "
     "them. pXRF against the laboratory: the comparison the pXRF run measured between its "
@@ -668,10 +673,8 @@ def _wide(population: Population) -> pd.DataFrame:
     return out
 
 
-def _layers(c: _Context, boundary) -> tuple[list, list]:
+def _layers(c: _Context) -> tuple[list, list]:
     import geopandas as gpd
-
-    from mining_pipeline.products.qgis_project import polygon_outline, single_symbol_qml
 
     crs = f"EPSG:{c.spec.epsg}"
     layers, views = [], []
@@ -708,44 +711,8 @@ def _layers(c: _Context, boundary) -> tuple[list, list]:
                 style=styled[0] if styled else None,
             )  # fmt: skip
         )
-    outline = lambda colour, dash: single_symbol_qml(  # noqa: E731
-        polygon_outline(_rgba(colour), 0.5, dash=dash), geometry_type=2
-    )
-    if c.areas:
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"name": [name for name, _ in c.areas]},
-            geometry=[geometry for _, geometry in c.areas], crs=crs,
-        )  # fmt: skip
-        layers.append(
-            package_outputs.Layer(
-                name="areas",
-                frame=frame,
-                title="Areas",
-                group=package_outputs.OUTLINES,
-                style=outline(map_sheets.AREA_COLOUR, False),
-            )  # fmt: skip
-        )
-    if c.boundary:
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            geometry=list(c.boundary), crs=crs
-        )
-        layers.append(
-            package_outputs.Layer(
-                name="licence",
-                frame=frame,
-                title="Licence",
-                group=package_outputs.OUTLINES,
-                style=outline(map_sheets.BOUNDARY_COLOUR, True),
-            )  # fmt: skip
-        )
+    layers += package_outputs.outline_layers(c.boundary, c.areas, epsg=c.spec.epsg)
     return layers, views
-
-
-def _rgba(colour: str) -> str:
-    from matplotlib.colors import to_rgb
-
-    red, green, blue = (round(value * 255) for value in to_rgb(colour))
-    return f"{red},{green},{blue},255"
 
 
 def _tables(c: _Context) -> list:
@@ -817,7 +784,9 @@ def _duplicate_samples(population: Population) -> int:
 
 def _summary_sheet(c: _Context):
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, c.spec.project, "Surface geochemistry: populations and fences")
+    map_sheets.titles(
+        figure, c.spec.project, "populations and fences", place="Surface geochemistry"
+    )
     rows: list[tuple[str, ...]] = [
         ("Population", "Method", "Samples", "Elements", "Fences", "Anomalous",
          "CRM pass/warn/fail", "Blank pass/fail", "Duplicates")
@@ -1048,7 +1017,9 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
     from mining_pipeline.core.geochemistry.pxrf_accuracy import WINDOW
 
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
+    map_sheets.titles(
+        figure, c.spec.project, "the same samples", place="pXRF against the laboratory"
+    )
     bottom = sheet_tables.table(
         figure, [_accuracy_header(), *_spanned(rows)], x=0.04, y=0.86, widths=ACCURACY_WIDTHS,
         size=ACCURACY_SIZE,
@@ -1092,41 +1063,42 @@ def _gate_note(c: _Context) -> str:
 
 
 # ---- maps ------------------------------------------------------------------------------------
-def _frame(
-    c: _Context, samples: pd.DataFrame, rect, *, share: float = 0.0
-) -> tuple[float, float, float, float]:
-    """The samples' extent widened by the plan margin and by ``share`` of its longer side (room
-    for the scale bar), at the aspect of ``rect``."""
+def _frame(c: _Context, samples: pd.DataFrame) -> tuple[float, float, float, float]:
+    """The samples' extent widened by the plan margin and by 6 % of its longer side (room for
+    the scale bar), at the shape of a map page's map."""
 
     margin = c.spec.plan_margin_m
     xs, ys = samples.easting.to_numpy(float), samples.northing.to_numpy(float)
     frame = (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin)
-    return sheet_package.to_panel(sheet_package.padded(frame, share), rect)
+    return sheet_package.to_panel(sheet_package.padded(frame, 0.06), sheet_package.MAP_RECT)
 
 
-def _base(c: _Context, figure, rect, frame, *, furniture: bool | Literal["panel"]):
-    return map_sheets.base_map(
-        figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
-        areas=c.areas, labels=False, furniture=furniture,
-        geology=geology_map.for_sheet(c.geology),
+def _page(
+    c: _Context, title: str, samples: pd.DataFrame, *, place: str | None = None
+) -> sheet_package.MapPage:
+    """A map page of the package over ``samples`` titled ``title`` for ``place``
+    (``map_sheets.sheet_title``): on the hillshade and the satellite background, with the
+    geology's contacts, the licence and the areas."""
+
+    frame = _frame(c, samples)
+    return sheet_package.map_page(
+        c.spec.project, title, frame, epsg=c.spec.epsg, place=place, relief=c.shade(frame),
+        boundary=c.boundary, areas=c.areas, geology=geology_map.for_sheet(c.geology),
+        geology_fill=False,
     )  # fmt: skip
 
 
 def _plan_sheet(c: _Context):
     from matplotlib.lines import Line2D
 
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, c.spec.project, "Surface geochemistry: every sample")
-    rect = (0.06, 0.08, 0.66, 0.79)
     every = pd.concat([population.samples for population in c.populations], ignore_index=True)
-    frame = _frame(c, every, rect, share=0.06)
-    axes = _base(c, figure, rect, frame, furniture=True)
+    page = _page(c, "every sample", every, place="Surface geochemistry")
     handles: list[Any] = []
     for population in c.populations:
         samples = population.samples
         colour = c.colours[population.key]
-        axes.plot(samples.easting, samples.northing, "o", ms=2.6, mfc=colour, mec="white",
-                  mew=0.3, zorder=5)  # fmt: skip
+        page.axes.plot(samples.easting, samples.northing, "o", ms=2.6, mfc=colour, mec="white",
+                       mew=0.3, zorder=5)  # fmt: skip
         handles.append(
             Line2D(
                 [],
@@ -1140,37 +1112,11 @@ def _plan_sheet(c: _Context):
                 + textwrap.fill(population.method, PLAN_KEY_WIDTH),
             )  # fmt: skip
         )
-    sheet_labels.name_areas(axes, c.areas, colour=map_sheets.AREA_COLOUR)
-    if c.boundary:
-        handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
-    if c.areas:
-        handles.append(Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"))
-    key = figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86),
-                        fontsize=6.6, frameon=False, labelspacing=0.9)  # fmt: skip
-    # The arrow stands under the key, which grows with the populations and their methods.
-    reach = key.get_window_extent(figure.canvas.get_renderer())
-    below = reach.transformed(figure.transFigure.inverted()).y0
-    map_sheets.north_arrow(figure, x=0.83, y=max(0.06, min(0.2, below - 0.11)))
-    return figure
+    sheet_package.side_column(page, key=handles)
+    return page.figure
 
 
-def _panel_rects() -> list[tuple[float, float, float, float]]:
-    rows, columns = PANELS
-    left, bottom, width, height = _MAP_RECT
-    cell_w, cell_h = width / columns, height / rows
-    return [
-        (
-            left + col * cell_w + 0.01,
-            bottom + (rows - 1 - row) * cell_h + 0.06,
-            cell_w - 0.02,
-            cell_h - 0.1,
-        )  # fmt: skip
-        for row in range(rows)
-        for col in range(columns)
-    ]
-
-
-#: What an element's panel says where the run screens against no fence, by a phrase of the run's
+#: What an element's page says where the run screens against no fence, by a phrase of the run's
 #: reason (its fence table gives the reason in full).
 NO_FENCE_WORDS = (
     ("at or above the observed maximum", "fence above every result"),
@@ -1179,9 +1125,9 @@ NO_FENCE_WORDS = (
 
 
 def _fence_words(population: Population, element: str) -> str:
-    """An element's fence as its panel's heading gives it: its value, "fence by method" where
-    each method has its own (each result is then screened against its method's), or, where the
-    run screens against none, why in a few words (:data:`NO_FENCE_WORDS`), else "no fence"."""
+    """An element's fence as its page gives it: its value, "fence by method" where each method
+    has its own (each result is then screened against its method's), or, where the run screens
+    against none, why in a few words (:data:`NO_FENCE_WORDS`), else "no fence"."""
 
     fence = population.fence(element)
     if fence is not None:
@@ -1196,67 +1142,124 @@ def _fence_words(population: Population, element: str) -> str:
     return "no fence"
 
 
-#: An element panel's counts of results detected and below detection: their size and the
-#: height of their line in points, with a point to spare above and below.
-COUNT_SIZE = 5.8
-COUNT_LINE_PT = 1.2 * COUNT_SIZE + 4.0
+#: The marks of an element's map, in points: a result below detection (a hollow circle's
+#: diameter and line), a detected result and one above the fence (a filled circle's area, as
+#: matplotlib's scatter sizes it, and the fence's outline).
+BELOW_MS, BELOW_MEW = 3.0, 0.5
+DETECTED_S, ABOVE_S, ABOVE_EDGE = 11.0, 26.0, 0.7
 
 
-def _element_sheet(c: _Context, population: Population, elements: Sequence[str]):
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(
-        figure, c.spec.project, f"{population.name}: {', '.join(elements)} ({population.method})"
+def _element_words(population: Population, element: str, detected: int, below: int,
+                   above: int | None) -> list[str]:  # fmt: skip
+    """What an element's page says beside its colour bar: its fence, or why it has none, with
+    how many results lie above it, and the results detected and below detection."""
+
+    fence = _fence_words(population, element)
+    fence = fence[0].upper() + fence[1:]
+    return [
+        f"{fence} ppm" + (f", {above} above." if above is not None else ".")
+        if population.fence(element) is not None
+        else f"{fence}.",
+        f"{detected} detected, {below} below detection.",
+    ]
+
+
+def _element_sheet(c: _Context, population: Population, element: str):
+    """One element of a population on a map page: its detected results coloured by value, those
+    above the fence larger and outlined, those below detection hollow, the fence and the counts
+    beside the colour bar. Where every detected result reads one value (Nudengiin Khar's 2025
+    soil Ag: one result of 798), a bar from that value to itself would label every tick alike,
+    so the page draws none and gives the value in words."""
+
+    page = _page(c, f"{element}, {population.method}", population.samples, place=population.name)
+    axes = page.axes
+    rows = population.values[population.values.element == element]
+    detected = rows[~rows.censored & rows.value_ppm.notna()]
+    below = rows[rows.censored]
+    axes.plot(below.easting, below.northing, "o", ms=BELOW_MS, mfc="none",
+              mec=map_sheets.BELOW_DETECTION, mew=BELOW_MEW, zorder=5)  # fmt: skip
+    scale = element_scale(population, element)
+    above = None
+    if scale is not None:
+        order = detected.sort_values("value_ppm")
+        rgba = color_ramps.colourize(order.value_ppm.to_numpy(float), scale) / 255.0
+        high = order.anomalous.to_numpy(bool)
+        axes.scatter(order.easting, order.northing, s=np.where(high, ABOVE_S, DETECTED_S), c=rgba,
+                     edgecolors=np.where(high, "black", "none"), linewidths=ABOVE_EDGE,
+                     zorder=6)  # fmt: skip
+        above = int(high.sum())
+    values = np.unique(detected.value_ppm.to_numpy(float))
+    stretch = []
+    if scale is not None and len(values) > 1:
+        stretch = [f"Stretch: {scale.limits_basis}."]
+    elif len(values) == 1:
+        stretch = [
+            f"{'The detected result reads' if len(detected) == 1 else 'Every detected result reads'}"
+            f" {map_sheets.format_value(values[0])} ppm, so no colour bar is drawn."
+        ]
+    sheet_package.side_column(
+        page,
+        colour_scale=scale if len(values) > 1 else None,
+        scale_title=f"{element} (ppm)",
+        scale_notes=[
+            *_element_words(population, element, len(detected), len(below), above),
+            *stretch,
+        ],
+        key=_symbol_handles(
+            detected=bool(len(detected)), above=bool(above), below=bool(len(below))
+        ),
     )
-    rects = _panel_rects()
-    frame = _frame(c, population.samples, rects[0])
-    for element, rect in zip(elements, rects, strict=False):
-        rows = population.values[population.values.element == element]
-        detected = rows[~rows.censored & rows.value_ppm.notna()]
-        axes = _base(c, figure, rect, frame, furniture="panel")
-        below = rows[rows.censored]
-        axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
-                  mew=0.5, zorder=5)  # fmt: skip
-        fence = population.fence(element)
-        heading = f"{element} (ppm)  {_fence_words(population, element)}"
-        scale = element_scale(population, element)
-        if scale is not None:
-            order = detected.sort_values("value_ppm")
-            rgba = color_ramps.colourize(order.value_ppm.to_numpy(float), scale) / 255.0
-            high = order.anomalous.to_numpy(bool)
-            axes.scatter(order.easting, order.northing, s=np.where(high, 16, 7), c=rgba,
-                         edgecolors=np.where(high, "black", "none"), linewidths=0.6, zorder=6)  # fmt: skip
-            if fence is not None:
-                heading += f", {int(high.sum())} above"
-            bar = (rect[0] + 0.02, rect[1] - 0.04, rect[2] - 0.04, 0.012)
-            map_sheets.ramp_bar(figure, scale, bar, title="", size=5.5, horizontal=True)
-        # The counts stand on a line of their own between the heading and the map, not on the
-        # map, where the licence boundary and the areas' outlines ran through them (Buduunkhad,
-        # the documents re-audit of 5 December 2026). Beside the heading they would not fit
-        # where the heading gives why an element has no fence.
-        axes.set_title(heading, fontsize=8, loc="left", pad=3 + COUNT_LINE_PT)
-        axes.annotate(
-            f"{len(detected)} detected, {len(below)} below detection", (0.0, 1.0),
-            xycoords="axes fraction", xytext=(0.0, 2.0), textcoords="offset points",
-            ha="left", va="bottom", fontsize=COUNT_SIZE, color="#333333",
-        )  # fmt: skip
-    _map_legend(figure)
-    map_sheets.north_arrow(figure, x=0.045, y=0.058, height=0.04)
-    map_sheets.sheet_credit(figure, c.shade.credit, x=0.96, y=0.05, ha="right")
-    return figure
+    return page.figure
 
 
-def _map_legend(figure) -> None:
+def _symbol_handles(*, detected: bool, above: bool, below: bool) -> list:
+    """The key's entries of the marks an element's map draws."""
+
     from matplotlib.lines import Line2D
 
-    handles = [
-        Line2D([], [], marker="o", ls="", mfc="#fd8d3c", mec="none", label="detected, coloured by value"),
-        Line2D([], [], marker="o", ls="", mfc="#fd8d3c", mec="black", ms=7, label="above the fence"),
-        Line2D([], [], marker="o", ls="", mfc="none", mec=map_sheets.BELOW_DETECTION, label="below detection"),
-        Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"),
-        Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"),
-    ]  # fmt: skip
-    figure.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.045), ncol=5,
-                  fontsize=6.8, frameon=False)  # fmt: skip
+    handles = []
+    if detected:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                marker="o",
+                ls="",
+                ms=2 * (DETECTED_S / np.pi) ** 0.5,
+                mfc="#fd8d3c",
+                mec="none",
+                label="Detected, coloured by value",
+            )
+        )
+    if above:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                marker="o",
+                ls="",
+                ms=2 * (ABOVE_S / np.pi) ** 0.5,
+                mfc="#fd8d3c",
+                mec="black",
+                mew=ABOVE_EDGE,
+                label="Above the fence",
+            )
+        )
+    if below:
+        handles.append(
+            Line2D(
+                [],
+                [],
+                marker="o",
+                ls="",
+                ms=BELOW_MS,
+                mfc="none",
+                mec=map_sheets.BELOW_DETECTION,
+                mew=BELOW_MEW,
+                label="Below detection",
+            )
+        )
+    return handles
 
 
 # ---- quality control -------------------------------------------------------------------------
@@ -1273,8 +1276,9 @@ def _quality_sheet(c: _Context, population: Population):
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(
-        figure, c.spec.project, f"{population.name}: controls and duplicates ({population.method})"
-    )
+        figure, c.spec.project, f"controls and duplicates ({population.method})",
+        place=population.name,
+    )  # fmt: skip
     mapped = set(c.elements(population))
     controls = population.controls
     crm = controls[

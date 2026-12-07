@@ -1,6 +1,7 @@
 """Map sheets of the gamma-ray grids: one A4 PNG per quantity, ratio and interpretation product.
 
-Each sheet draws one grid on the shared colour scheme (``color_ramps``) over the hillshade of the
+Each sheet is a map page of the shared layout (``sheet_package.map_page``): one grid on the shared
+colour scheme (``color_ramps``), each cell drawn the square it is, over the hillshade of the
 registered terrain (``map_sheets.hillshade``), with the licence boundary, the blocks' reach, grid
 lines, a scale bar, a north arrow and a colour bar drawn exactly as the map was coloured. Its
 notes say what the values are and what they are not: the levelling state with each block's
@@ -65,14 +66,24 @@ class Sheet:
     reach_label: str = "Gridded reach of the flown blocks"
 
 
+#: The blocks' reach, drawn as the magnetic grids draw a survey's coverage.
 COVERAGE_COLOUR = "#3b3b3b"
+#: How opaque the values are drawn over the terrain, so the relief stays readable through them.
+VALUE_OPACITY = 0.82
 
 
 def sheet_directory(output_dir: Path, prefix: str) -> Path:
     return Path(output_dir) / f"{prefix}_Phase11_Radiometric_Sheets"
 
 
-def _terrain_shade(dem_path: Path | None, frame, epsg: int) -> map_sheets.Relief | None:
+def map_view(extent) -> tuple[float, float, float, float]:
+    """The ground a sheet of grids over ``extent`` (west, east, south, north) shows: 4 % of its
+    longer side clear on every side, widened to the shape of the page's map."""
+
+    return sheet_package.to_panel(sheet_package.padded(extent, 0.04), sheet_package.MAP_RECT)
+
+
+def terrain_shade(dem_path: Path | None, frame, epsg: int) -> map_sheets.Relief | None:
     """The hillshade of the terrain over ``frame`` (west, east, south, north) on its own cells,
     or None."""
 
@@ -123,10 +134,6 @@ def _agreement_notes(agreement: list[dict], quantity: str) -> list[str]:
     return [f"Shared ground, median ratio: {'; '.join(pairs)}."] if pairs else []
 
 
-def _percent(value: float | None) -> str:
-    return f"{100 * value:.1f}%" if value is not None else "not available"
-
-
 def quantity_notes(
     name: str, layers: dict, tag: dict, blocks: dict, agreement: list[dict]
 ) -> list[str]:
@@ -136,10 +143,10 @@ def quantity_notes(
     return [
         f"Levelling: {tag.get('levelling', 'not recorded')}.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
-        f"Judge anomalies by anomaly_sigma, median {_percent(medians.get('anomaly_sigma'))} "
+        f"Judge anomalies by anomaly_sigma, median {map_sheets.percent(medians.get('anomaly_sigma'))} "
         "(kriging, with the readings' random scatter, and flight level). Absolute values: "
-        f"total_sigma, median {_percent(medians.get('total_sigma'))}, adding the shared part of "
-        f"the counting floor ({_percent(medians.get('floor_sigma'))}), which cancels between "
+        f"total_sigma, median {map_sheets.percent(medians.get('total_sigma'))}, adding the shared part of "
+        f"the counting floor ({map_sheets.percent(medians.get('floor_sigma'))}), which cancels between "
         "places.",
         *_validation_notes(blocks, name),
         *_agreement_notes(agreement, name),
@@ -156,7 +163,7 @@ def ratio_notes(name: str, layers: dict, tag: dict) -> list[str]:
         f"From the unlevelled pair: {TITLES[numerator]} over {TITLES[denominator]}, both kriged "
         "from their unlevelled values, so a level factor a flight shares cancels.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
-        f"Judge anomalies by the median relative uncertainty, {_percent(relative)} (the two "
+        f"Judge anomalies by the median relative uncertainty, {map_sheets.percent(relative)} (the two "
         "grids' kriging sigmas; their counting floors and shared flight levels cancel between "
         "places).",
     ]
@@ -172,11 +179,13 @@ def write_map_sheets(
     dem_path: Path | None,
     epsg: int,
     tags: dict[str, dict],
-    title: str,
+    project: str,
+    place: str | None = None,
     agreement: list[dict] | None = None,
     extra: Sequence[Sheet] = (),
 ) -> list[Path]:
-    """One sheet per gridded quantity, ratio and ``extra`` sheet in ``sheet_directory``."""
+    """One sheet per gridded quantity, ratio and ``extra`` sheet in ``sheet_directory``, each
+    headed by the ``project`` and titled for its ``place`` (the survey)."""
 
     directory = sheet_directory(output_dir, prefix)
     directory.mkdir(parents=True, exist_ok=True)
@@ -187,8 +196,8 @@ def write_map_sheets(
         frame.north - frame.rows * frame.cell_m,
         frame.north,
     )
-    view = sheet_package.padded(extent, 0.04)
-    shade = _terrain_shade(dem_path, view, epsg)
+    view = map_view(extent)
+    shade = terrain_shade(dem_path, view, epsg)
     outlines = list(boundary.geometry) if boundary is not None else []
     reach = grids.coverage.union_all() if not grids.coverage.empty else None
     sheets = [
@@ -213,7 +222,7 @@ def write_map_sheets(
         if name in ratios
     ]
     return [
-        _render(
+        render(
             directory / f"{prefix}_Radiometric_{sheet.name}.png",
             sheet,
             sheet.extent or extent,
@@ -221,14 +230,15 @@ def write_map_sheets(
             shade,
             outlines,
             reach,
-            title,
+            project,
             epsg,
+            place=place,
         )
         for sheet in [*sheets, *extra]
     ]
 
 
-def _render(
+def render(
     destination: Path,
     sheet: Sheet,
     extent,
@@ -236,23 +246,22 @@ def _render(
     shade,
     outlines,
     reach,
-    title: str,
+    project: str,
     epsg: int,
+    *,
+    place: str | None = None,
 ) -> Path:
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
+    """Draw ``sheet`` over ``extent`` as a map page of ``view`` (:func:`map_view`) on ``shade``,
+    headed by the ``project`` and titled for its ``place``, with the licence ``outlines`` and the
+    blocks' ``reach``, and save it at ``destination``."""
+
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
-    figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    FigureCanvasAgg(figure)
     heading = (sheet.label or TITLES[sheet.name]) + (f" ({sheet.unit})" if sheet.unit else "")
-    figure.text(0.04, 0.955, title, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.04, 0.915, heading, fontsize=12, va="top", color="#222222")
-    axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
-    axes.set_facecolor(map_sheets.BACKGROUND)
-    map_sheets.draw_relief(axes, shade, view)
-    stretch = None
+    page = sheet_package.map_page(
+        project, heading, view, epsg=epsg, place=place, relief=shade, boundary=outlines
+    )
     colour_scale = None
     if sheet.image is not None:
         colours = sheet.image.copy()
@@ -264,52 +273,23 @@ def _render(
             sheet.values,
         )
         colours = color_ramps.colourize(sheet.values, colour_scale)
-        stretch = colour_scale.limits_basis
-    # The terrain stays readable through the values: colour at about four fifths opacity.
-    colours[..., 3] = (colours[..., 3] * 0.82).astype(np.uint8)
-    map_sheets.draw_cells(axes, colours, extent, zorder=1)
-    for geometry in outlines:
-        map_sheets.draw_outline(
-            axes, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=1.3, dashes=(5, 3)
-        )
+    colours[..., 3] = (colours[..., 3] * VALUE_OPACITY).astype(np.uint8)
+    map_sheets.draw_cells(page.axes, colours, extent, zorder=1)
     if reach is not None:
-        map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=COVERAGE_COLOUR, width=0.9)
-    axes.set_xlim(view[0], view[1])
-    axes.set_ylim(view[2], view[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    map_sheets.graticule(axes, view, epsg)
-    map_sheets.scale_bar(axes, view)
-    map_sheets.north_arrow(figure)
-    if colour_scale is not None:
-        map_sheets.ramp_bar(figure, colour_scale, (0.715, 0.48, 0.028, 0.38), title=heading)
-    else:
-        figure.legend(
-            handles=[Patch(facecolor=colour, label=label) for colour, label in sheet.legend],
-            loc="upper left",
-            bbox_to_anchor=(0.705, 0.86),
-            fontsize=8,
-            frameon=False,
-            title=heading,
-            title_fontsize=9,
+        map_sheets.draw_outline(
+            page.axes, map_sheets.exterior(reach), colour=COVERAGE_COLOUR, width=0.9
         )
-    figure.legend(
-        handles=[
-            Line2D(
-                [],
-                [],
-                color=map_sheets.BOUNDARY_COLOUR,
-                lw=1.3,
-                dashes=(5, 3),
-                label="Licence boundary",
-            ),
+    channels = [Patch(facecolor=colour, label=label) for colour, label in sheet.legend]
+    sheet_package.side_column(
+        page,
+        colour_scale=colour_scale,
+        scale_title=heading,
+        scale_notes=[f"Stretch: {colour_scale.limits_basis}."] if colour_scale is not None else [],
+        key=[
+            *(channels if colour_scale is None else []),
             Line2D([], [], color=COVERAGE_COLOUR, lw=0.9, label=sheet.reach_label),
         ],
-        loc="upper left",
-        bbox_to_anchor=(0.705, 0.43),
-        fontsize=8,
-        frameon=False,
+        notes=[*sheet.notes, sheet.caveat],
     )
-    notes = [*sheet.notes, sheet.caveat, *([f"Stretch: {stretch}."] if stretch else [])]
-    map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
-    figure.text(0.04, 0.035, destination.stem, fontsize=7.5, color="#333333")
-    return sheet_package.save_sheet(figure, destination)
+    map_sheets.footer(page.figure, destination.stem)
+    return sheet_package.save_sheet(page.figure, destination)

@@ -1,7 +1,8 @@
 """A drill calculation always proposes holes, each labelled with its tier: target holes where a
 target volume clears the bar, with near-miss holes beside them into the ground that came near
-it, or near-miss holes alone, else the best exploration hole with the next two options behind it
-(``hole_tiers``, ``drill_tiers``)."""
+it at any depth, or near-miss holes alone, else, where no deposit-body hole is proposed either,
+the best exploration hole with the next two options behind it (``hole_tiers``,
+``drill_tiers``)."""
 
 from __future__ import annotations
 
@@ -142,9 +143,10 @@ SPEC: dict[str, Any] = {
 }
 
 
-def _run(tmp_path, model, name="run"):
-    """The designs stage and the tiers over ``model``, as the calculation runs them; returns
-    the target designs, the tiers' record and the designs folder."""
+def _run(tmp_path, model, name="run", minimum_depth=30.0):
+    """The designs stage and the tiers over ``model``, as the calculation runs them, a target
+    volume drilled at its cells at least ``minimum_depth`` below the ground; returns the target
+    designs, the tiers' record and the designs folder."""
 
     import geopandas as gpd
 
@@ -157,8 +159,10 @@ def _run(tmp_path, model, name="run"):
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
         ).to_file(tmp_path / "boundary.gpkg")
+    spec = json.loads(json.dumps(SPEC))
+    spec["designs"]["minimum_target_depth_m"] = minimum_depth
     ctx = Context(
-        spec=json.loads(json.dumps(SPEC)),
+        spec=spec,
         spec_dir=tmp_path,
         output=tmp_path / name,
         rng=np.random.default_rng(0),
@@ -256,6 +260,26 @@ def test_near_misses_get_near_miss_holes_scored_as_designs_are(tmp_path):
     assert summary["programme_holes"] == 1 and summary["hole_tiers"]["holes"] == ["TT-NM01"]
 
 
+def test_a_near_miss_above_the_minimum_target_depth_still_gets_a_hole(tmp_path):
+    """A near miss lying wholly above the minimum target depth is drilled, its hole counting
+    target metres in its shallow cells, and is handed to the trench design too (the owner's
+    decision of 7 December 2026)."""
+
+    model = _model((0.3, 0.3, 0.3, 0.3, 1.0))
+    designs, record, folder, _, ctx = _run(tmp_path, model, minimum_depth=400.0)
+    assert designs["programme"].empty
+    near = ctx.near_misses[0]
+    assert near["region_id"] == "NM01" and (_depth(model)[near["cells"]] < 400.0).all()
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert list(programme.drill_hole_id) == ["TT-NM01"]
+    hole = programme.iloc[0]
+    assert hole.tier == NEAR_MISS and 0.0 < hole.hit_fraction < 0.5
+    assert hole.ground_to_m > hole.ground_from_m
+    grounds = pd.read_csv(folder / "Hole_Tier_Grounds.csv")
+    assert grounds.loc[0, "status"] == "searched" and grounds.loc[0, "holes"] == "TT-NM01"
+    assert record["tier"] == NEAR_MISS and EXPLORATION not in record["tiers"]
+
+
 def test_neither_gives_the_best_exploration_hole_and_two_options(tmp_path):
     model = _model(host=0.3, reliability=0.15)
     # No realisation makes a target anywhere: the aim is the mean combined belief.
@@ -286,24 +310,23 @@ def test_neither_gives_the_best_exploration_hole_and_two_options(tmp_path):
     assert all(paths_apart(paths[a], paths[b], 50.0) for a in range(3) for b in range(a + 1, 3))
 
 
-def test_a_near_miss_is_drilled_at_its_deep_cells_and_a_shallow_one_is_left_to_trenching():
+def test_a_near_miss_is_drilled_at_every_one_of_its_cells_however_shallow():
+    """The owner's decision of 7 December 2026: a near miss gets a hole at any depth, where a
+    target volume is drilled only below the minimum target depth."""
+
     model = _model((0.3, 0.3, 0.3, 0.3, 1.0))
-    depth = _depth(model)
     floor_args: dict[str, Any] = {
         "floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6
     }  # fmt: skip
-    grounds, rows = near_miss_grounds(
-        model, depth, **floor_args, minimum_depth_m=30.0, minimum_cells=4
-    )
+    # The near miss lies wholly within 30 m of the ground.
+    shallow = _depth(model) - 290.0
+    grounds, rows = near_miss_grounds(model, shallow, **floor_args, minimum_cells=4)
     assert [g["region_id"] for g in grounds] == ["NM01"]
     assert rows[0]["status"] == "searched" and rows[0]["focus_id"] == "F01"
-    assert (depth[grounds[0]["cells"]] >= 30.0).all()
-    # The same ground with a minimum depth below all of it is ground for a trench.
-    grounds, rows = near_miss_grounds(
-        model, depth, **floor_args, minimum_depth_m=400.0, minimum_cells=4
-    )
-    assert grounds == [] and rows[0]["status"] == "too shallow"
-    assert "ground for a trench" in rows[0]["reason"]
+    cells = grounds[0]["cells"]
+    assert (shallow[cells] < 30.0).all()
+    assert rows[0]["deep_cells"] == rows[0]["cells"] == len(cells)
+    assert rows[0]["depth_bottom_m"] < 30.0
 
 
 def test_the_exploration_ground_stands_at_half_its_peak_above_the_background():
@@ -380,15 +403,14 @@ def test_a_near_miss_one_kind_of_evidence_alone_reads_is_not_drilled():
         "floor": 0.1, "dilation": 1, "regions": [], "undecided": [], "maximum": 6
     }  # fmt: skip
     grounds, rows = near_miss_grounds(
-        model, _depth(model), **floor_args, minimum_depth_m=30.0, minimum_cells=4,
-        minimum_kinds=2,
-    )  # fmt: skip
+        model, _depth(model), **floor_args, minimum_cells=4, minimum_kinds=2
+    )
     assert grounds == [] and rows[0]["status"] == "one kind of evidence"
     assert rows[0]["reason"].endswith("read by ip")
     # Where the geology reads the ground too, the near miss is drilled.
     grounds, rows = near_miss_grounds(
-        _model((0.3, 0.3, 0.3, 0.3, 1.0)), _depth(model), **floor_args, minimum_depth_m=30.0,
-        minimum_cells=4, minimum_kinds=2,
+        _model((0.3, 0.3, 0.3, 0.3, 1.0)), _depth(model), **floor_args, minimum_cells=4,
+        minimum_kinds=2,
     )  # fmt: skip
     assert [g["region_id"] for g in grounds] == ["NM01"] and rows[0]["status"] == "searched"
 

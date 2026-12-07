@@ -437,7 +437,8 @@ class IPLine:
     cell counts as held at a bound; ``set_aside`` is what the calculation's rules set aside of
     its base model's cells (``section_cells.set_aside``). ``decision`` is its decision state as
     its run recorded it, with the specification's basis where it admits a diagnostic section
-    (``package_ip``). The display fields below are filled by the products that draw the line.
+    (``package_ip``). ``doi_threshold`` is the DOI index level its IP run judged it by. The
+    display fields below are filled by the products that draw the line.
     """
 
     line_id: str
@@ -451,9 +452,16 @@ class IPLine:
     electrode_from: float
     electrode_to: float
     bounds: Any
+    doi_threshold: float
     set_aside: Any = None
     decision: dict[str, Any] = field(default_factory=dict)
     display: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def cells(self) -> pd.DataFrame:
+        """The section's core cells."""
+
+        return self.model.cells
 
     @property
     def model_name(self) -> str:
@@ -472,7 +480,9 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
     electrodes, so the line is built from them: along_m is the station inside the electrode spread
     and continues beyond it. Where the section records no chargeable threshold, the 90th
     percentile of its cells inside the DOI at ``doi_level`` stands for it. ``read_stations`` reads a
-    GeoPackage layer (the located stations, when the section's IP run wrote them). The cells the
+    GeoPackage layer (the located stations, when the section's IP run wrote them). The DOI
+    level is the one the section's run recorded, or ``doi_level`` for a section that records none.
+    The cells the
     calculation sets aside, outside the electrode span of the readings its chargeability fit used
     or held at a bound its fits record, are set aside by the calculation's own rules
     (``section_cells``) and painted into the model (``IPModel.SET_ASIDE``); a section written
@@ -488,6 +498,7 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         read_electrode_span,
         set_aside,
     )
+    from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
     cells = pd.read_parquet(path, columns=["line_id", "along_m", "easting", "northing", "in_core"])
     cells = cells[cells.in_core.astype(bool)]
@@ -540,30 +551,9 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         electrode_from=float(span[0]),
         electrode_to=float(span[1]),
         bounds=bounds,
+        doi_threshold=recorded_doi_threshold(meta) or doi_level,
         set_aside=aside,
     )
-
-
-def admitted_cells(member_doi: str, cells: pd.DataFrame, level: float) -> np.ndarray:
-    """The base model's cells the drill calculation's DOI rule (``geophysics.ip.member_doi``)
-    admits at ``level``.
-
-    base_judged_ip: the chargeability index alone; base_judged: the chargeability and DC indices
-    both; member_sensitivity: the model's own sensitivity indices where written, else both judged
-    indices.
-    """
-
-    sensitivity = ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
-    if member_doi == "base_judged_ip":
-        columns: tuple[str, ...] = ("doi_ip_index",)
-    elif member_doi == "member_sensitivity" and set(sensitivity) <= set(cells.columns):
-        columns = sensitivity
-    else:
-        columns = ("doi_ip_index", "doi_dc_index")
-    ok = np.array(cells.in_core, dtype=bool) if "in_core" in cells else np.ones(len(cells), bool)
-    for column in columns:
-        ok = ok & (cells[column].to_numpy(float) <= level)
-    return ok
 
 
 def ip_columns(lines: list[IPLine], lateral_m: float, e, n):
@@ -689,21 +679,30 @@ def sample_cells(
 
 
 def sample_magnetics(
-    paths: list[Path], requests: dict[str, np.ndarray], *, cells: bool = False
+    paths: list[Path],
+    requests: dict[str, np.ndarray],
+    *,
+    kind: str = "scalar",
+    cells: bool = False,
 ) -> dict[str, dict]:
-    """Susceptibility and its sensitivity DOI index at every requested point
+    """Each requested point's value of the ``kind`` of magnetic model at ``paths``
+    (:data:`MAGNETIC_FIELDS`, under ``chi``, in SI) and its own DOI index (``doi``)
     (:func:`sample_cells`, with each point's ``cell`` and its ``centre`` where ``cells``); every
     model must hold a DOI index."""
 
     return sample_cells(
         paths,
         requests,
-        {"chi": ("susceptibility_si",), "doi": MAGNETIC_DOI_FIELDS},
+        {"chi": (MAGNETIC_FIELDS[kind],), "doi": MAGNETIC_DOI_FIELDS},
         required=("chi", "doi"),
         cells=cells,
     )
 
 
+#: The cell field each kind of magnetic model is read from, as the magnetics run writes it: the
+#: scalar model's susceptibility and the MVI model's magnetisation amplitude (the length of its
+#: magnetisation vector in units of the inducing field, its effective susceptibility), both SI.
+MAGNETIC_FIELDS = {"scalar": "susceptibility_si", "mvi": "magnetization_amplitude_si"}
 #: A magnetic model's DOI index: the sensitivity index where the run wrote one, else the reference
 #: pair's.
 MAGNETIC_DOI_FIELDS = ("sensitivity_doi_index", "doi_index")

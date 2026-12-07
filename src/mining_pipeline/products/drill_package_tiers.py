@@ -1,7 +1,10 @@
 """What a drill package's summary says of near-miss, deposit-body and best exploration holes:
 what they are and why no target hole was designed, then one line for each programme hole of any
-tier, naming what it is aimed at and its chance of meeting target (``core.drilling.package_tiers``
-holds their labels and purposes). Each body and ground is described in full once, on its hole's
+tier, naming what it is aimed at and, for every tier but the deposit-body holes, its chance of
+meeting target (``core.drilling.package_tiers`` holds their labels and purposes). A deposit-body
+hole's line names its body with the body's evidence, as its label does, and how far its path runs
+through the body, never a nought chance of meeting a target it is not aimed at (the owner's
+decision of 7 December 2026). Each body and ground is described in full once, on its hole's
 design page; the summary names it (the owner's decision of 3 December 2026)."""
 
 from __future__ import annotations
@@ -41,7 +44,8 @@ TIER_SUMMARIES = {
     ),
     EXPLORATION: (
         "BEST EXPLORATION HOLE AND THE OPTIONS BEHIND IT - NOT TARGETS",
-        "The run found no target a hole can reach and no near miss gave a hole (why below). The "
+        "The run found no target a hole can reach, and no near miss or deposit-hypothesis body "
+        "gave a hole (why below). The "
         "best exploration hole and the options behind it are aimed at the ground closest to "
         "being a target; they are not target holes. Each one's chance of meeting target is the "
         "share of the plausible models in which it crosses target.",
@@ -61,14 +65,15 @@ BESIDE_SUMMARY = (
 
 #: What a package says of the deposit-body holes it draws.
 BODY_SUMMARY = (
-    "DEPOSIT-BODY HOLES - NOT TARGETS",
+    "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY",
     "Through each deposit-hypothesis body of {run} in {area} that glows in the 3-D view (its "
     "leading deposit model's Bayes factor against barren ground at least 3, positive evidence "
     "on the scale of Kass and Raftery, 1995), brightest first, the run proposes one hole, unless "
     "a hole proposed before it already runs the minimum target metres through the body. Each is "
-    "designed by the hole search every hole is designed with, ranked after the target and "
-    "near-miss holes and before the best exploration holes, and aimed at a deposit model's "
-    "evidence, not at a target; each hole's design page describes its body.",
+    "designed by the hole search every hole is designed with and ranked after the target and "
+    "near-miss holes; where any is proposed, no best exploration hole is (the owner's decision "
+    "of 7 December 2026). Each tests a deposit-hypothesis body on its leading deposit model's "
+    "evidence and is no target hole; each hole's design page describes its body.",
 )
 
 
@@ -115,8 +120,8 @@ def tier_summary_lines(S: PackageScene) -> list[str]:
     if tier is None:
         return [*bodies, *why]
     heading, words = TIER_SUMMARIES[tier]
-    # The near misses that gave no hole, and why (too shallow, no feasible collar), so a reader
-    # sees why the tier passed on to the best exploration hole.
+    # The near misses that gave no hole, and why (one kind of evidence, no feasible collar), so
+    # a reader sees why the tier passed on.
     passed = [
         f"{region} ({ground.get('ground_status')}, persistence up to "
         f"{num(ground.get('persistence_max')):.2f}): {ground.get('reason')}"
@@ -137,10 +142,19 @@ def programme_hole_line(S: PackageScene, d: dict) -> str:
     """A programme hole as the summary lists it, in one line, its collar, path, value and body
     being its design page's. A target hole gives its label, the target volume it is aimed at (a
     declared hole is scored against it) and where it enters and leaves the target at the median;
-    a near-miss, deposit-body or best exploration hole what it is and what it is aimed at, the
-    heading it is listed under saying that it is no target. Each ends with its chance of meeting
-    target."""
+    a near-miss or best exploration hole what it is and what it is aimed at, the heading it is
+    listed under saying that it is no target; each of these ends with its chance of meeting
+    target. A deposit-body hole gives its label, which names the body by its evidence, and how
+    far its planned path runs through the body."""
 
+    if d["tier"] == DEPOSIT_BODY:
+        metres = num(d["row"].get("body_m"))
+        through = (
+            f": its planned path runs {metres:.0f} m through the body's own cells"
+            if np.isfinite(metres)
+            else ""
+        )
+        return f"{d['label']}{through}."
     if d["tier"] != TARGET:
         return (
             f"{d['name']} ({tier_kind(d, d['tier_rank'])}): aimed at {tier_aim(d)}; chance of meeting "

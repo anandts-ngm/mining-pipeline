@@ -3,11 +3,13 @@ of them all.
 
 The sheets draw what a sealed ``magnetics.process`` run wrote, with the shared colour standard as
 it is now rather than as it was when the run drew its own sheets: a summary of the survey from
-the run's records; the survey coverage and the reading density; every grid of the licence-wide
-field; and, for each declared detail area, the grids of the survey block covering most of it,
+the run's records; the survey coverage and the reading density, each on a page of its own;
+every grid of the licence-wide field; and, for each declared detail area, the grids of the survey block covering most of it,
 with the run's anomaly picks and Euler solutions there, closing with its Table 1
-(``products.table1``) and the Methods and Sources sheets every package ends with. Grids are
-coloured and laid out by ``products.magnetic_grids``, the renderer of the run's own sheets. Beside the sheets lie the package's standard outputs
+(``products.table1``) and the Methods and Sources sheets every package ends with. Every map is a
+map page of the shared layout (``sheet_package.map_page``); grids are coloured and drawn by
+``products.magnetic_grids``, the renderer of the run's own sheets, as images alone, their
+contours left to the 3-D view. Beside the sheets lie the package's standard outputs
 (``products.magnetics_package_layers``): every vector the sheets draw in a GeoPackage, every grid
 as its sheet draws it, the tables behind the sheets, a QGIS project of them, the sources list and
 the index. Nothing here computes a scientific quantity: the stretches, counts and medians
@@ -21,7 +23,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Self
 
 import numpy as np
@@ -35,7 +36,6 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
 from mining_pipeline.core.spatial.vector_io import read_layer_in
 from mining_pipeline.products import (
-    between_centres,
     color_ramps,
     geology_map,
     magnetic_grids,
@@ -48,7 +48,7 @@ from mining_pipeline.products import (
     table1,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
-from mining_pipeline.products.magnetics_package_layers import AREA_COLOUR, LINE_COLOUR
+from mining_pipeline.products.magnetics_package_layers import LINE_COLOUR
 from mining_pipeline.products.magnetics_run import MagneticRun, read_run
 
 __all__ = [
@@ -76,8 +76,6 @@ EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
 DENSITY_CELL_M = 100.0
 #: Where the coverage sheet's two maps and a detail area's Euler map lie on the page.
-_COVERAGE_MAPS = ((0.05, 0.2, 0.42, 0.68), (0.53, 0.2, 0.42, 0.68))
-_EULER_MAP = (0.05, 0.11, 0.58, 0.76)
 _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
 
@@ -162,8 +160,6 @@ class _Context:
     grids: list[layers.Grid] = field(default_factory=list)
     #: Each Euler sheet's area, the solutions it draws and their depth colour scale.
     euler: list[tuple[_Detail, Any, color_ramps.ColorScale]] = field(default_factory=list)
-    #: The contours each grid sheet draws, as GeoPackage tables.
-    contours: list[package_outputs.Layer] = field(default_factory=list)
     geology: tuple = ()
     #: The satellite background under the maps (``satellite_background.Background``), if any.
     background: Any = None
@@ -229,6 +225,7 @@ def write_package(
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
         ("Coverage", lambda: _coverage_sheet(context)),
+        ("Reading_density", lambda: _density_sheet(context)),
     ]
     # A grid sheet writes the grid it draws as a raster named after the sheet.
     makers += [
@@ -287,7 +284,8 @@ def write_package(
         file_name=sheet_package.numbered(stem),
         title=f"{spec.project}: magnetics",
         footer=lambda file: (
-            f"Run {context.run.run_id} | EPSG:{context.epsg} | generated {context.created} | {file}"
+            f"Run {context.run.run_id} | EPSG:{context.epsg} | colour standard "
+            f"{color_ramps.STYLE_VERSION} | generated {context.created} | {file}"
         ),
         describe=lambda sheet: _page_record(context),
     )
@@ -309,8 +307,8 @@ def _methods(c: _Context) -> tuple[str, ...]:
     """What the package draws and how, for its Methods sheet."""
 
     relief = (
-        f" Grids are drawn at {100 * magnetic_grids.RELIEF_GRID_ALPHA:.0f} % opacity over the "
-        "hillshade of the terrain, lit from 315 degrees at 45 degrees."
+        f" Grids are drawn at {map_sheets.percent(magnetic_grids.RELIEF_GRID_ALPHA, digits=0)} "
+        "opacity over the hillshade of the terrain, lit from 315 degrees at 45 degrees."
         if c.terrain is not None
         else ""
     )
@@ -321,28 +319,17 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "a run without one) on the colour standard's palette for its quantity, over the stretch "
         "its colour bar states; the cells the run marked as interpolated beyond its stated "
         "distance from a reading are drawn blank, as on the run's own sheets." + relief,
-        "Drawn between cell centres: a magnetic grid "
-        "is an interpolated continuous surface, so every sheet draws it interpolated "
-        "bilinearly between its cell centres and contours it there by marching squares, never "
-        "into a blank cell: every interval of the 1, 2, 2.5, 5 series (times a power of ten) "
-        "that spans the colour stretch in at most "
-        f"{between_centres.display_standard().continuous_grids.most_intervals} intervals, every "
-        f"{between_centres.display_standard().continuous_grids.index_every}th an index contour "
-        "drawn heavier and labelled, and beyond the stretch only index contours; a signed grid's "
-        "below zero dashed. The vertical derivatives and the tilt derivative are contoured at "
-        "zero alone, near the edges of sources magnetised along the field (Miller and Singh "
-        "1994; Blakely 1995), and the horizontal derivative, the analytic signal, the horizontal "
-        "tilt angle and the theta map, never below zero and marking edges by their highs, not "
-        "at all. Each sheet states how it is contoured. A display only: the rasters keep the "
-        "cells.",
+        "Drawn between cell centres: a magnetic grid is an interpolated continuous surface, so "
+        "every sheet draws it as an image interpolated bilinearly between its cell centres, "
+        "never into a blank cell, without contours (the 3-D view contours it). A display only: "
+        "the rasters keep the cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
         "on a flown block, the Euler solutions coloured by depth below ground.",
         "Coverage: each block's coverage and survey lines, beside the readings per hectare in "
         f"{DENSITY_CELL_M:.0f} m cells, summed from the run's 10 m reading-count grids.",
-        "GeoPackage: every vector the sheets draw, in the style the sheets draw it, each grid "
-        "sheet's contours among them (<sheet>_contours). Rasters: every grid as its sheet draws "
-        "it, cell for cell. Tables: the survey blocks, the detail areas, the "
+        "GeoPackage: every vector the sheets draw, in the style the sheets draw it. Rasters: "
+        "every grid as its sheet draws it, cell for cell. Tables: the survey blocks, the detail areas, the "
         "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
@@ -370,21 +357,17 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         )
         for detail, solutions, _ in c.euler
     ]
-    vectors = (
-        layers.layers(
-            epsg=c.epsg,
-            boundary=c.boundary,
-            areas=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                areas, geometry=[detail.geometry for detail in c.details], crs=f"EPSG:{c.epsg}"
-            ),
-            coverage=c.run.coverage,
-            lines=c.run.lines,
-            picks=picks,
-            euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
-        )
-        + package_outputs.geology_layers(c.geology, fill=False)
-        + c.contours
-    )
+    vectors = layers.layers(
+        epsg=c.epsg,
+        boundary=c.boundary,
+        areas=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            areas, geometry=[detail.geometry for detail in c.details], crs=f"EPSG:{c.epsg}"
+        ),
+        coverage=c.run.coverage,
+        lines=c.run.lines,
+        picks=picks,
+        euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
+    ) + package_outputs.geology_layers(c.geology, fill=False)
     tables = [
         package_outputs.Table("survey_blocks", _blocks(c)),
         package_outputs.Table("detail_areas", areas),
@@ -479,7 +462,7 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         _relief_note(c),
     ]
     frame = magnetic_grids.map_frame(c.frame)
-    figure, axes = magnetic_grids.draw_sheet(
+    figure, _axes = magnetic_grids.draw_sheet(
         values=values,
         extent=extent,
         product=product,
@@ -487,17 +470,15 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         boundary=c.boundary,
         outline=_union(c.run.coverage.values()),
         outline_label="Survey coverage",
-        header=f"{c.project} | {label}",
-        footer="",
-        status_note=_status(c),
+        project=c.project,
+        place=label,
         epsg=c.epsg,
-        notes=[note for note in notes if note],
+        notes=notes,
         frame=frame,
         relief=c.shade(frame),
-        legend=_area_handles(c),
+        areas=_named(c.details),
+        geology=geology_map.for_sheet(c.geology),
     )
-    _draw_areas(axes, c.details, labels=True)
-    geology_map.draw_sheet_maps(axes, c.geology, frame, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
         visible=name == c.quantities[0],
@@ -517,8 +498,8 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     colour_scale = magnetic_grids.scale(name, values)
     picks = _picks_in(c, view)
     notes = [
-        f"{detail.label} covers {_percent(detail.share)} of {detail.name}; cells outside the "
-        "block are not drawn.",
+        f"{detail.label} covers {map_sheets.percent(detail.share)} of {detail.name}; cells "
+        "outside the block are not drawn.",
         _prediction_note(tags, "", detail.block_id),
         *_rtp_note(c.run, scope, name),
         _relief_note(c),
@@ -531,19 +512,18 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
         boundary=c.boundary,
         outline=detail.block,
         outline_label=f"{detail.block_id} coverage",
-        header=f"{c.project} | {detail.name} | {detail.label}",
-        footer="",
-        status_note=_status(c),
+        project=c.project,
+        place=f"{detail.name}, {detail.label}",
         epsg=c.epsg,
-        notes=[note for note in notes if note],
+        notes=notes,
         frame=view,
         relief=c.shade(view),
-        legend=[_area_handle(detail.name), *_pick_handles(picks)],
+        areas=_named([detail]),
+        geology=geology_map.for_sheet(c.geology, detail.name),
+        legend=_pick_handles(picks),
         marks=lambda axes: _mark_picks(axes, picks),
     )
-    _draw_areas(axes, [detail], labels=False)
     _name_picks(axes, picks)
-    geology_map.draw_sheet_maps(axes, c.geology, view, area=detail.name, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
     )
@@ -562,14 +542,6 @@ def _keep_grid(c: _Context, sheet: str, name: str, path: Path, values, where, co
 
     transform, crs, tags = where
     product = grid_product(name)
-    found = magnetic_grids.grid_contours(
-        values, _extent(transform, values.shape), colour_scale, product=name
-    )
-    table = layers.contour_layer(
-        sheet, found, crs, unit=product.unit, title=f"{product.title}: contours", group=group
-    )
-    if table is not None:
-        c.contours.append(table)
     grid = layers.write_grid(
         c.folder, sheet, values, transform, crs, scale=colour_scale,
         title=f"{product.title} ({product.unit})", group=group, unit=product.unit,
@@ -667,27 +639,38 @@ def _summary_notes(c: _Context) -> list[str]:
         notes.append(
             f"UAV survey: {len(airborne):,} flight lines ({int(roles.get('production', 0)):,} "
             f"production and {int(roles.get('tie', 0)):,} tie lines) in "
-            f"{0 if blocks is None else len(blocks)} blocks, "
+            f"{_counted(0 if blocks is None else len(blocks), 'block')}, "
             f"{_int(m.get('observations_10hz'))} readings at 10 Hz, flown a median "
             f"{_number(m.get('median_agl_m'), 0)} m above ground."
         )
     ground = run.lines.get("ground")
     if ground is not None:
         notes.append(
-            f"Walking survey: {len(ground):,} lines in {ground['block_id'].nunique()} blocks, "
+            f"Walking survey: {len(ground):,} lines in "
+            f"{_counted(ground['block_id'].nunique(), 'block')}, "
             f"{_int(m.get('ground_observations') or g.get('retained_line_observations'))} "
             f"readings, the sensor {_number(_setting(c, 'ground_sensor_height_m'), 1)} m above "
             "ground."
         )
-    if m.get("base_corrected_observations") is not None:
+    if airborne is None and g.get("base_corrected_observations") is not None:
+        total = (g.get("base_corrected_observations") or 0) + (
+            g.get("base_uncorrected_observations") or 0
+        )
+        notes.append(
+            f"Diurnal correction: {_int(g.get('base_corrected_observations'))} of {_int(total)} "
+            f"walking readings ({map_sheets.percent(g.get('base_coverage_fraction'))}) lie within "
+            f"the {_counted(g.get('base_source_count'), 'base-station record')}. The IGRF-14 field "
+            "is removed at every reading."
+        )
+    elif m.get("base_corrected_observations") is not None:
         total = (m.get("base_corrected_observations") or 0) + (
             m.get("base_uncorrected_observations") or 0
         )
         notes.append(
             f"Diurnal correction: {_int(m.get('base_corrected_observations'))} of {_int(total)} "
-            f"UAV readings ({_percent(m.get('base_coverage_fraction'))}) lie within a base-station "
-            f"record of {_int(m.get('base_source_count'))}; walking readings "
-            f"{_percent(g.get('base_coverage_fraction'))}. The IGRF-14 field is removed at every "
+            f"UAV readings ({map_sheets.percent(m.get('base_coverage_fraction'))}) lie within the "
+            f"{_counted(m.get('base_source_count'), 'base-station record')}; walking readings "
+            f"{map_sheets.percent(g.get('base_coverage_fraction'))}. The IGRF-14 field is removed at every "
             "reading."
         )
     if m.get("crossover_count") is not None:
@@ -715,16 +698,25 @@ def _summary_notes(c: _Context) -> list[str]:
             + table1.line_out_skill_text(m.get("lolo_skill"), "UAV")
             + table1.line_out_skill_text(g.get("grid_lolo_skill"), "walking")
         )
+    elif g.get("grid_lolo_lines") is not None:
+        notes.append(
+            f"Leave-one-line-out check: {_int(g.get('grid_lolo_lines'))} walking lines each left "
+            "out of the grid and compared with it, RMS difference "
+            f"{_number(g.get('grid_lolo_rmse_nt'), 1)} nT (bias "
+            f"{_number(g.get('grid_lolo_bias_nt'), 2, signed=True)} nT)."
+            + table1.line_out_skill_text(g.get("grid_lolo_skill"), "walking")
+        )
     if m.get("sensor_noise_p95_nt") is not None:
         notes.append(
             f"Sensor noise: {_number(m.get('sensor_noise_p95_nt'), 2)} nT at the 95th percentile "
             "of the lines."
         )
     heights = _setting(c, "upward_continuations_m") or []
+    spacing = m.get("grid_spacing_m") or g.get("grid_grid_spacing_m")
     notes.append(
-        f"Grids: {_number(m.get('grid_spacing_m'), 0)} m cells from equivalent sources predicted "
+        f"Grids: {_number(spacing, 0)} m cells from equivalent sources predicted "
         "on a terrain-draped surface; reduced to the pole at the IGRF-14 inclination of "
-        f"{_number(m.get('rtp_inclination_deg'), 1)} degrees"
+        f"{_number(_inclination(run, c.licence_scope), 1)} degrees"
         + (
             f"; upward continuations to {', '.join(f'{h:g}' for h in heights)} m."
             if heights
@@ -862,7 +854,7 @@ def _area_rows(c: _Context) -> list[tuple[str, ...]]:
             (
                 detail.name,
                 detail.label,
-                _percent(row["area_covered"]),
+                map_sheets.percent(row["area_covered"]),
                 _int(row["anomaly_picks"]),
                 _int(row["euler_solutions"]),
             )
@@ -871,14 +863,12 @@ def _area_rows(c: _Context) -> list[tuple[str, ...]]:
 
 
 def _coverage_sheet(c: _Context):
-    from affine import Affine
+    """The survey blocks' coverage, each block in a colour of its own, and the survey lines."""
+
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
-    figure = map_sheets.new_sheet()
-    _titles(figure, c, "Survey coverage and reading density")
-    frame = sheet_package.to_panel(c.frame, _COVERAGE_MAPS[0])
-    left = _map(figure, c, _COVERAGE_MAPS[0], frame)
+    page = _page(c, "Survey coverage", c.frame)
     blocks = [
         (scope, str(block_id), part.geometry.union_all())
         for scope, frame in c.run.coverage.items()
@@ -886,39 +876,51 @@ def _coverage_sheet(c: _Context):
     ]
     colours = color_ramps.categorical_colours(len(blocks))
     for (_scope, _block_id, geometry), colour in zip(blocks, colours, strict=True):
-        _fill(left, geometry, colour, alpha=0.35, width=0.6)
+        _fill(page.axes, geometry, colour, alpha=0.35, width=0.6)
     for lines in c.run.lines.values():
         for geometry in lines.geometry:
-            map_sheets.draw_outline(left, geometry, colour=LINE_COLOUR, width=0.15)
-    _draw_areas(left, c.details, labels=True)
-    for scope, block_id, geometry in blocks:
-        if scope == "airborne" and geometry.area > 1e5:
-            _label(left, geometry.representative_point(), block_id, size=6.0)
-    handles: list[Any] = [
-        Patch(facecolor=colour, alpha=0.6, edgecolor=colour, label=block_id)
-        for (_scope, block_id, _geometry), colour in zip(blocks, colours, strict=True)
+            map_sheets.draw_outline(page.axes, geometry, colour=LINE_COLOUR, width=0.15)
+    named = [
+        (block_id, geometry.representative_point())
+        for scope, block_id, geometry in blocks
+        if scope == "airborne" and geometry.area > 1e5
     ]
-    handles += [
-        Line2D([], [], color=LINE_COLOUR, lw=0.6, label="Survey lines"),
-        *_area_handles(c),
-        Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, lw=1.0, dashes=(5, 3), label="Licence"),
-    ]
-    figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(0.04, 0.165), ncols=5, fontsize=6.5,
-        frameon=False,
-    )  # fmt: skip
-    right = _map(figure, c, _COVERAGE_MAPS[1], frame)
+    if named:
+        sheet_labels.place_labels(
+            page.axes, [name for name, _ in named], [point.x for _, point in named],
+            [point.y for _, point in named], size=6.0, marker_pt=0.0,
+        )  # fmt: skip
+    sheet_package.side_column(
+        page,
+        key=[
+            *(
+                Patch(facecolor=colour, alpha=0.6, edgecolor=colour, label=block_id)
+                for (_scope, block_id, _geometry), colour in zip(blocks, colours, strict=True)
+            ),
+            Line2D([], [], color=LINE_COLOUR, lw=0.6, label="Survey lines"),
+        ],
+        notes=[
+            "Each block's coverage is its lines widened by their blanking distance, the ground "
+            "its grid fills; the readings per hectare are on the next sheet."
+        ],
+    )
+    return page.figure
+
+
+def _density_sheet(c: _Context):
+    """The readings per hectare: the run's 10 m reading-count grids summed in 100 m cells."""
+
+    from affine import Affine
+
+    page = _page(c, "Reading density", c.frame)
     density, extent = _density(c)
+    colour_scale = None
     if density is not None:
         style = color_ramps.quantity_style("reading_count", unit="readings per hectare")
         colour_scale = color_ramps.resolve_scale(style, density)
-        map_sheets.draw_cells(right, color_ramps.colourize(density, colour_scale), extent, zorder=1)
-        # Low enough that its title clears the map's easting label above it, and its tick
-        # labels the notes below.
-        map_sheets.ramp_bar(
-            figure, colour_scale, (0.56, 0.112, 0.36, 0.015),
-            title="Readings per hectare (100 m cell), UAV and walking added", horizontal=True,
-        )  # fmt: skip
+        map_sheets.draw_cells(
+            page.axes, color_ramps.colourize(density, colour_scale), extent, zorder=1
+        )
         grid = layers.write_grid(
             c.folder, "Coverage_readings_per_hectare", density,
             Affine(DENSITY_CELL_M, 0.0, extent[0], 0.0, -DENSITY_CELL_M, extent[3]),
@@ -926,22 +928,31 @@ def _coverage_sheet(c: _Context):
             group=layers.COVERAGE, unit="readings per hectare",
             tags={"quantity": "Readings per hectare", "units": "readings per hectare",
                   "definition": "the run's 10 m reading-count grids summed in 100 m cells, UAV "
-                  "and walking added", "source_run_id": c.run.run_id, "package_sheet": "Coverage"},
+                  "and walking added", "source_run_id": c.run.run_id,
+                  "package_sheet": "Reading_density"},
         )  # fmt: skip
         c.grids.append(grid)
         c.records.append(
             {"product": "reading_count", "scope": "survey", "color_scale": _scale(colour_scale),
              "raster": grid.file}
         )  # fmt: skip
-    _draw_areas(right, c.details, labels=False)
-    map_sheets.north_arrow(figure, x=0.965, y=0.78, height=0.06)
-    notes = [
-        "Left: each block's coverage is its lines widened by their blanking distance, the ground "
-        "its grid fills. Right: the readings of the run's 10 m reading-count grids summed in "
-        "100 m cells."
-    ]
-    map_sheets.wrapped(figure, notes, x=0.53, y=0.075, width=110, bottom=0.04, size=6.8)
-    return figure
+    sheet_package.side_column(
+        page,
+        colour_scale=colour_scale,
+        scale_title="Readings per hectare (100 m cell)",
+        scale_notes=(
+            [f"Stretch: {colour_scale.limits_basis}.", "UAV and walking readings added."]
+            if colour_scale is not None
+            else []
+        ),
+        notes=[
+            "The readings of the run's 10 m reading-count grids summed in "
+            f"{DENSITY_CELL_M:.0f} m cells, each cell drawn the square it is."
+            if density is not None
+            else "The run wrote no reading-count grid."
+        ],
+    )
+    return page.figure
 
 
 def _density(c: _Context):
@@ -1013,14 +1024,16 @@ def _euler_sheet(c: _Context, detail: _Detail):
 
     solutions = _euler_in(c, detail.frame)
     picks = _picks_in(c, detail.frame)
-    frame = sheet_package.to_panel(detail.frame, _EULER_MAP)
-    figure = map_sheets.new_sheet()
     title = "Euler solutions" + (" and anomaly picks" if len(picks) else "")
-    _titles(figure, c, f"{detail.name}: {title}", sub=detail.label)
-    axes = _map(figure, c, _EULER_MAP, frame)
+    page = _page(
+        c, title, detail.frame, place=f"{detail.name}, {detail.label}", areas=_named([detail]),
+        geology=geology_map.for_sheet(c.geology, detail.name),
+    )  # fmt: skip
+    axes = page.axes
     map_sheets.draw_outline(
-        axes, map_sheets.exterior(detail.block), colour=magnetic_grids.COVERAGE_COLOUR, width=0.9
-    )
+        axes, map_sheets.exterior(detail.block), colour=magnetic_grids.COVERAGE_COLOUR,
+        width=magnetic_grids.COVERAGE_WIDTH,
+    )  # fmt: skip
     depths = solutions["depth_below_ground_m"].to_numpy(float)
     style = color_ramps.quantity_style("depth_below_ground", unit="m")
     colour_scale = color_ramps.resolve_scale(style, depths)
@@ -1041,9 +1054,6 @@ def _euler_sheet(c: _Context, detail: _Detail):
                 label=f"N={index:g}, {euler_module.STRUCTURAL_INDEX_MEANING.get(index, '')}",
             )
         )  # fmt: skip
-    map_sheets.ramp_bar(
-        figure, colour_scale, (0.67, 0.6, 0.022, 0.27), title="Euler depth below ground (m)"
-    )
     c.records.append(
         {
             "product": "euler_depth_below_ground",
@@ -1054,22 +1064,25 @@ def _euler_sheet(c: _Context, detail: _Detail):
         }
     )
     c.euler.append((detail, solutions, colour_scale))
-    _draw_areas(axes, [detail], labels=False)
     _draw_picks(axes, picks)
     handles += [
-        _area_handle(detail.name),
-        Line2D([], [], color=magnetic_grids.COVERAGE_COLOUR, lw=0.9, label=f"{detail.block_id}"),
+        Line2D(
+            [], [], color=magnetic_grids.COVERAGE_COLOUR, lw=magnetic_grids.COVERAGE_WIDTH,
+            label=f"{detail.block_id}",
+        ),
         *_pick_handles(picks),
-    ]
-    figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(0.75, 0.875), fontsize=7,
-        frameon=False,
-    )  # fmt: skip
-    map_sheets.north_arrow(figure, x=0.695, y=0.5, height=0.06)
-    notes = _euler_notes(detail, _inside(solutions, detail.geometry))
-    map_sheets.wrapped(figure, notes, x=0.67, y=0.44, width=70, bottom=0.29, size=6.8)
-    _pick_table(figure, picks, solutions)
-    return figure
+    ]  # fmt: skip
+    # The notes on the solutions stand beside the colour bar, so the column under the key holds
+    # the table of the picks.
+    top = sheet_package.side_column(
+        page,
+        colour_scale=colour_scale,
+        scale_title="Euler depth below ground (m)",
+        scale_notes=_euler_notes(detail, _inside(solutions, detail.geometry)),
+        key=handles,
+    )
+    _pick_table(page.figure, picks, solutions, min(top, _PICK_TOP))
+    return page.figure
 
 
 def _euler_notes(detail: _Detail, inside) -> list[str]:
@@ -1092,7 +1105,10 @@ def _euler_notes(detail: _Detail, inside) -> list[str]:
     return notes
 
 
-def _pick_table(figure, picks, solutions) -> None:
+def _pick_table(figure, picks, solutions, top: float) -> None:
+    """The picks in the frame as a table from ``top`` down in the side column, with the Euler
+    depths near each; those that do not fit are counted on a line under it."""
+
     if not len(picks):
         return
     near = euler_module.depths_near_picks(solutions, picks)
@@ -1122,8 +1138,9 @@ def _pick_table(figure, picks, solutions) -> None:
                 ", ".join(depth.get(str(row.get("anomaly_id", "")), [])),
             )
         )
-    figure.text(0.67, 0.27, "Anomaly picks in the frame", fontsize=8, fontweight="bold")
-    room = _PICK_TOP - _PICK_FLOOR
+    x = sheet_package.SIDE_X
+    figure.text(x, top + 0.015, "Anomaly picks in the frame", fontsize=8, fontweight="bold")
+    room = top - _PICK_FLOOR
     shown = sheet_tables.table_pages(rows, widths=_PICK_WIDTHS, size=_PICK_SIZE, room=room)[0]
     left = len(rows) - 1 - len(shown)
     if left:
@@ -1133,22 +1150,23 @@ def _pick_table(figure, picks, solutions) -> None:
         )[0]
         left = len(rows) - 1 - len(shown)
     bottom = sheet_tables.table(
-        figure, [rows[0], *shown], x=0.67, y=_PICK_TOP, widths=_PICK_WIDTHS, size=_PICK_SIZE
+        figure, [rows[0], *shown], x=x, y=top, widths=_PICK_WIDTHS, size=_PICK_SIZE
     )
     if left:
         figure.text(
-            0.67, bottom, f"and {left} more, every pick in the package's {layers.PICKS} layer",
+            x, bottom, f"and {left} more, every pick in the package's {layers.PICKS} layer",
             fontsize=_PICK_SIZE, va="top",
         )  # fmt: skip
 
 
 #: The frame's table of anomaly picks on the Euler sheet: its type, its columns' widths (the
 #: depths column as wide as three structural indices' depths, 'N=1 64, N=2 107, N=3 120', and
-#: the last ending at the sheet's right margin), its top and how far down the sheet it may
-#: reach, clear of the footer that is set in 7 pt type at 0.025 of the sheet's height
-#: (``map_sheets.footer``). The picks that do not fit are counted on a line under it.
-_PICK_SIZE = 6.0
-_PICK_WIDTHS = (0.034, 0.027, 0.044, 0.043, 0.03, 0.112)
+#: the last ending at the sheet's right margin, from the side column's left edge), the highest
+#: it starts, under the key, and how far down the sheet it may reach, clear of the footer that
+#: is set in 7 pt type at 0.025 of the sheet's height (``map_sheets.footer``). The picks that
+#: do not fit are counted on a line under it.
+_PICK_SIZE = 5.6
+_PICK_WIDTHS = (0.033, 0.024, 0.043, 0.039, 0.028, 0.083)
 _PICK_TOP = 0.255
 _PICK_FLOOR = 0.035
 
@@ -1206,7 +1224,7 @@ def _draw_picks(axes, picks) -> None:
 def _mark_picks(axes, picks) -> None:
     """Each pick's triangle, over the map's furniture so that a scale bar never hides one (it
     hid Zuun's AN-014), and each drawn as its own mark that the words written later keep clear
-    of (``sheet_labels.KEPT_CLEAR``): a contour's value and a pick's name."""
+    of (``sheet_labels.KEPT_CLEAR``), the picks' names among them."""
 
     for row in picks.to_dict("records"):
         point = row["geometry"]
@@ -1245,62 +1263,28 @@ def _pick_handles(picks) -> list:
 
 
 # ---- drawing -------------------------------------------------------------------------------------
-def _titles(figure, c: _Context, title: str, *, sub: str = "") -> None:
-    map_sheets.titles(figure, c.project, title + (f" | {sub}" if sub else ""))
+def _page(
+    c: _Context, title: str, frame, *, place=None, areas=None, geology=None
+) -> sheet_package.MapPage:
+    """A map page of the package (``sheet_package.map_page``) over ``frame`` on the package's
+    ground, with the licence and, by default, every detail area and the geology's contacts."""
 
-
-def _status(c: _Context) -> str:
-    return f"Colour standard {color_ramps.STYLE_VERSION}"
-
-
-def _map(figure, c: _Context, rect, frame):
-    axes = figure.add_axes(rect)
-    axes.set_facecolor(map_sheets.BACKGROUND)
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    map_sheets.draw_relief(axes, c.shade(frame), frame, alpha=0.6)
-    map_sheets.graticule(axes, frame, c.epsg, labelsize=6)
-    map_sheets.scale_bar(axes, frame)
-    for geometry in c.boundary:
-        map_sheets.draw_outline(
-            axes, map_sheets.exterior(geometry), colour=map_sheets.BOUNDARY_COLOUR, width=1.0,
-            dashes=(5, 3),
-        )  # fmt: skip
-    return axes
-
-
-def _draw_areas(axes, details: Sequence[_Detail], *, labels: bool) -> None:
-    for detail in details:
-        map_sheets.draw_outline(axes, detail.geometry, colour=AREA_COLOUR, width=1.5)
-        if labels:
-            west, _south, east, north = detail.geometry.bounds
-            point = SimpleNamespace(x=(west + east) / 2.0, y=north)
-            _label(axes, point, detail.name, size=7.5, colour=AREA_COLOUR, dy=0.012, bold=True)
-
-
-def _area_handle(name: str):
-    from matplotlib.lines import Line2D
-
-    return Line2D([], [], color=AREA_COLOUR, lw=1.5, label=name)
-
-
-def _area_handles(c: _Context) -> list:
-    return [_area_handle("Detail areas (labelled)")] if c.details else []
-
-
-def _label(axes, point, text: str, *, size: float, colour="black", dy=0.0, bold=False) -> None:
-    import matplotlib.patheffects as effects
-
-    x0, x1 = axes.get_xlim()
-    y0, y1 = axes.get_ylim()
-    if not (x0 <= point.x <= x1 and y0 <= point.y <= y1):
-        return
-    axes.text(
-        point.x, point.y + dy * (y1 - y0), text, fontsize=size, color=colour, ha="center",
-        va="bottom" if dy else "center", zorder=7, fontweight="bold" if bold else "normal",
-        path_effects=[effects.withStroke(linewidth=2.0, foreground="white")],
+    frame = sheet_package.to_panel(frame, sheet_package.MAP_RECT)
+    return sheet_package.map_page(
+        c.project, title, frame, epsg=c.epsg, place=place, relief=c.shade(frame),
+        boundary=c.boundary,
+        areas=_named(c.details) if areas is None else areas,
+        geology=geology_map.for_sheet(c.geology) if geology is None else geology,
+        geology_fill=False,
     )  # fmt: skip
+
+
+def _named(details: Sequence[_Detail]) -> list[tuple[str, Any]]:
+    return [(detail.name, detail.geometry) for detail in details]
+
+
+def _titles(figure, c: _Context, title: str) -> None:
+    map_sheets.titles(figure, c.project, title)
 
 
 def _fill(axes, geometry, colour, *, alpha, width) -> None:
@@ -1347,14 +1331,21 @@ def _prediction_note(tags: dict[str, str], prefix: str, block: str | None) -> st
     return f"Predicted at a constant {height:,.0f} m elevation." if np.isfinite(height) else ""
 
 
-def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
-    if name not in {"reduced_to_pole", "pseudo_gravity"}:
-        return ()
-    inclination = {
+def _inclination(run: MagneticRun, scope: str):
+    """The IGRF-14 inclination the grids of ``scope`` were reduced to the pole at, as the run
+    recorded it, or ``None``."""
+
+    return {
         "merged": run.metrics.get("merged_rtp_inclination_deg"),
         "airborne": run.metrics.get("rtp_inclination_deg"),
         "ground": run.ground_metrics.get("grid_rtp_inclination_deg"),
     }[scope]
+
+
+def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
+    if name not in {"reduced_to_pole", "pseudo_gravity"}:
+        return ()
+    inclination = _inclination(run, scope)
     if inclination is None:
         return ()
     return (f"Reduced to the pole at the IGRF-14 inclination of {float(inclination):.1f} degrees.",)
@@ -1364,8 +1355,8 @@ def _relief_note(c: _Context) -> str:
     if c.terrain is None:
         return ""
     return (
-        f"The grid is drawn at {100 * magnetic_grids.RELIEF_GRID_ALPHA:.0f} % opacity over the "
-        "terrain's hillshade."
+        f"The grid is drawn at {map_sheets.percent(magnetic_grids.RELIEF_GRID_ALPHA, digits=0)} "
+        "opacity over the terrain's hillshade."
     )
 
 
@@ -1376,7 +1367,6 @@ def _setting(c: _Context, key: str):
 def _grid_record(
     scope: str, detail: _Detail | None, name: str, path: Path, colour_scale, values, transform
 ):
-    levels = magnetic_grids.contour_levels(name, values, colour_scale)
     record = {
         "product": name,
         "title": grid_product(name).title,
@@ -1384,12 +1374,6 @@ def _grid_record(
         "scope": scope,
         "grid": path.name,
         "color_scale": _scale(colour_scale),
-        "contours": {
-            "contouring": magnetic_grids.contouring(name),
-            "interval": levels.interval,
-            "outer_interval": levels.outer_interval,
-            "levels": list(levels.levels),
-        },
     }
     if detail is not None:
         record.update(detail_area=detail.name, block_id=detail.block_id)
@@ -1465,11 +1449,15 @@ def _number(value, digits: int, *, signed: bool = False) -> str:
     return f"{number:+,.{digits}f}" if signed else f"{number:,.{digits}f}"
 
 
+def _counted(count, noun: str) -> str:
+    """``count`` of ``noun``, the noun plural but for one: "1 block", "26 base-station records";
+    a count the run did not record reads as missing."""
+
+    if count is None:
+        return f"{map_sheets.MISSING} {noun}s"
+    return f"{_int(count)} {noun}" + ("" if int(count) == 1 else "s")
+
+
 def _int(value) -> str:
     number = as_float(value)
     return f"{int(round(number)):,}" if np.isfinite(number) else map_sheets.MISSING
-
-
-def _percent(value) -> str:
-    number = as_float(value)
-    return f"{100.0 * number:.1f} %" if np.isfinite(number) else map_sheets.MISSING

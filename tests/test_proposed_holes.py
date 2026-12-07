@@ -38,6 +38,10 @@ def test_a_drill_runs_holes_are_read_as_its_package_draws_them(tmp_path):
     assert {hole["proposal"]["rank_basis"] for hole in holes} == {"programme"}
     assert [hole["label"] for hole in holes][:2] == ["TH-01 · #1", "TH-02 · #2"]
     assert [hole["area"] for hole in holes] == ["West", "East", "East", "West"]
+    # Each records the colour its drill package draws it in (color_ramps.proposed_hole_colour):
+    # the run's first hole lime, the second orange, an option deep sky blue.
+    colours = [hole["proposal"]["package_colour"] for hole in holes]
+    assert colours == ["#00ff00", "#ffa500", "#00bfff", "#00bfff"]
     assert runs == [
         {
             "run": "drill",

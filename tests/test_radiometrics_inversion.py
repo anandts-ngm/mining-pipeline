@@ -818,7 +818,7 @@ def test_the_inversion_layers_are_written_and_drawn(surveyed, tmp_path):
         dem_path=dem,
         epsg=32646,
         tags=tags,
-        title="Test",
+        project="Test",
     )
     assert {path.stem.rsplit("_", 1)[-1] for path in sheets} >= {"estimate", "effect", "after"}
     assert all(path.stat().st_size > 10_000 for path in sheets)
@@ -959,7 +959,7 @@ def test_the_workflow_needs_the_terrain_to_invert_and_tags_eu_as_context(tmp_pat
             dem_path=None,
             target_epsg=32646,
             grid_tags={},
-            title="Test",
+            project="Test",
         )
     report = {
         "quantities": {

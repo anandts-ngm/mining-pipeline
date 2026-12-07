@@ -91,20 +91,24 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     ax = _axes()
     drawn = marks.draw_bodies(ax, D, sec)  # ty: ignore[invalid-argument-type]
     assert drawn == frozenset({"T1", "T2"})
-    # Nothing fills a body: each is one line in its colour over a wider white casing, as the
-    # DOI line is drawn, so the model's colours beneath are left as they are.
+    # Nothing fills a body: each is one black dotted line over a wider white casing (the owner's
+    # decision of 7 December 2026), so the model's colours beneath are left as they are.
     assert not ax.images
     casing, outline = [c for c in ax.collections if isinstance(c, LineCollection)][:2]
     assert tuple(casing.get_edgecolor()[0]) == to_rgba("white")
+    assert tuple(outline.get_edgecolor()[0]) == to_rgba("black")
+    assert outline.get_linestyle()[0][1] is not None and casing.get_linestyle()[0][1] is None
     assert casing.get_linewidth()[0] > outline.get_linewidth()[0]
     assert casing.get_zorder() < outline.get_zorder()
-    # T1's outline runs along its 7 by 7 pixels' outer edges, each segment one pixel's side.
-    segments = np.asarray(outline.get_segments())
-    assert np.array_equal(segments, np.asarray(casing.get_segments()))
-    assert len(segments) == 28
-    assert segments[..., 0].min() == 32.5 and segments[..., 0].max() == 67.5
-    assert segments[..., 1].min() == 942.5 and segments[..., 1].max() == 977.5
-    assert np.allclose(np.abs(segments[:, 1] - segments[:, 0]).sum(axis=1), 5.0)
+    # T1's outline is one closed ring along its 7 by 7 pixels' outer edges, so its dots run
+    # evenly round it.
+    (ring,) = outline.get_segments()
+    assert np.array_equal(ring, casing.get_segments()[0])
+    assert np.array_equal(ring[0], ring[-1])
+    assert ring[:, 0].min() == 32.5 and ring[:, 0].max() == 67.5
+    assert ring[:, 1].min() == 942.5 and ring[:, 1].max() == 977.5
+    steps = np.diff(ring, axis=0)
+    assert ((steps[:, 0] == 0) | (steps[:, 1] == 0)).all()
     first = next(label for label in sec.labels if label.text == "IP3D-05")
     assert (first.x, first.z, first.bold) == (50.0, 975.0, True)
     assert first.reach == (35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0)
@@ -114,11 +118,11 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     assert [handle.get_label() for handle in key] == [
         "deposit-hypothesis body IP3D-05 (Porphyry Cu-Au), the cells the section cuts"
     ]
-    # The key's swatch is the same cased line.
+    # The key's swatch is the same cased dotted line.
     (swatch,) = key
     assert to_rgba(swatch.get_color()) == tuple(outline.get_edgecolor()[0])
     assert swatch.get_linewidth() == outline.get_linewidth()[0]
-    assert swatch.get_path_effects()
+    assert swatch.get_linestyle() != "-" and swatch.get_path_effects()
     assert marks.body_key(scene, sections.PanelDrawn()) == []  # ty: ignore[invalid-argument-type]
 
 
@@ -273,10 +277,10 @@ def _ip_panel(monkeypatch, sources: int = 2):
     lines = [
         SimpleNamespace(
             line_id=f"Line-{k + 1}", chargeable=12.0 + 9.0 * k, bounds=None,
+            stretch=f"Line-{k + 1}'s own stretch",
             display={
                 "charge_scale": scale_between("chargeability", "mV/V", 2.0, 400.0),
                 "rho_scale": scale_between("resistivity", "ohm m", 10.0, 100.0),
-                "stretch": (np.linspace(2.0, 400.0, 50), np.linspace(10.0, 100.0, 50)),
             },
         )
         for k in range(sources)
@@ -286,15 +290,14 @@ def _ip_panel(monkeypatch, sources: int = 2):
     columns = width * sources
     pick = np.repeat(np.arange(sources), width)
     charge = rng.uniform(2.0, 10.0, size=(12, columns)) + 18.0 * pick[None, :] / max(1, sources - 1)
-    alpha = np.ones((12, columns))
-    charge[:2], alpha[:2] = 1000.0, 0.5
+    # The two lowest rows lie below the depth of investigation, at 4 m.
+    charge[:2] = 1000.0
     sec = SimpleNamespace(
         fine={
             "chargeability_mv_v": charge,
             "chargeability_mv_v_display": charge.copy(),
             "resistivity_ohm_m": np.full((12, columns), 50.0),
-            "alpha:doi_ip_index": alpha,
-            "line:doi_ip_index": np.full(columns, 6.0),
+            "line:doi_ip_index": np.full(columns, 4.0),
         },
         fine_pick=pick,
         ip_sources=lines,
@@ -400,7 +403,6 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
         "chargeability_mv_v": charge,
         "chargeability_mv_v_display": charge.copy(),
         "resistivity_ohm_m": np.full(shape, 50.0),
-        "alpha:doi_ip_index": np.ones(shape),
         "line:doi_ip_index": np.full(len(xs), 0.0),
     }
     sec.fine_pick = np.zeros(len(xs), int)

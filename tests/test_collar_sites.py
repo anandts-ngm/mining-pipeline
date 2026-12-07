@@ -117,7 +117,7 @@ def _region(model) -> dict[str, Any]:
     return dict(regions[0])
 
 
-def _search_region(model, *, terrain=_terrain, access=None):
+def _search_region(model, *, terrain=_terrain, access=None, reach=None):
     region = _region(model)
     depth = GROUND - model.centres()[:, 2]
     designs, _ = search_region(
@@ -130,6 +130,7 @@ def _search_region(model, *, terrain=_terrain, access=None):
         search=TrajectorySearch.declared(SPEC["designs"]["search"]),
         seed=(7, 71),
         access=access,
+        reach=reach,
     )
     return designs, region["collar_sites"]
 
@@ -369,9 +370,9 @@ def test_trenches_keep_out_of_no_go_areas_and_within_reach_of_a_track(tmp_path):
     assert list(plain.columns) == list(TRENCH_COLUMNS) and not set(ACCESS_REFUSALS) & set(bare)
 
 
-def _chain(folder: Path, spec, model):
-    """The designs stage, the tiers and the trenches over ``model``, as the calculation runs
-    them; returns the designs folder and the run's notes."""
+def _chain(folder: Path, spec, model, *, terrain=_terrain):
+    """The designs stage, the tiers and the trenches over ``model`` on ``terrain``, as the
+    calculation runs them; returns the designs folder and the run's notes."""
 
     from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
     from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
@@ -386,7 +387,7 @@ def _chain(folder: Path, spec, model):
         spec_dir=folder,
         output=folder / "run",
         rng=np.random.default_rng(0),
-        terrain=_terrain,
+        terrain=terrain,
         extent=box(0, 0, 1000, 1000),
         grid=GRID,
         ground=np.full(GRID.shape[:2], GROUND),
@@ -487,22 +488,28 @@ def test_a_design_row_says_where_its_collar_stands_in_plain_words(tmp_path):
     from mining_pipeline.products.drill_package_outputs import collar_methods
 
     (tmp_path / "06_designs").mkdir()
-    search = {"maximum_terrain_slope_deg": 12.0, "access": _access(tmp_path)}
+    search = {"maximum_terrain_slope_deg": 12.0}
     scene: Any = SimpleNamespace(designs=[{}], design_root=tmp_path,
                                  spec={"designs": {"search": search}})  # fmt: skip
-    (statement, access) = collar_methods(scene)
+    (statement,) = collar_methods(scene)
     assert statement.startswith("Collars: every searched collar stands inside the licence")
     assert "no steeper than 12 degrees across 25 m" in statement
-    assert "within 200 m of a declared track" in statement
-    assert access.startswith("Access (designs.search.access): test: camps and tracks")
-    record = {"collar_sites": {"rules": "R", "totals": {"sites": 10, "too_steep": 2,
-                                                         "in_no_go": 3, "beyond_track": 0}}}  # fmt: skip
+    # The access is stated from the run's record of it, as the trench package states it.
+    access = _read(tmp_path, _access(tmp_path)).record()
+    record = {"collar_sites": {"rules": "R", "access": access,
+                               "totals": {"sites": 10, "too_steep": 2, "in_no_go": 3,
+                                          "beyond_track": 0, "unreachable": 1}}}  # fmt: skip
     (tmp_path / "06_designs" / "Designs_Summary.json").write_text(json.dumps(record), "utf-8")
-    (statement, _) = collar_methods(scene)
+    (statement, rules) = collar_methods(scene)
     assert statement == (
         "Collars: every searched collar stands R, and its whole hole below the ground; of the 10 "
         "candidate sites within reach of the grounds searched, 2 were too steep, 3 lay inside a "
-        "no-go area (Collar_Sites.csv)."
+        "no-go area, 1 could not be reached by a vehicle (Collar_Sites.csv)."
+    )
+    assert rules == (
+        "Access (designs.search.access): every searched collar lies outside the no-go areas of "
+        "winter camps and within 200 m of a track of tracks.gpkg: test: camps and tracks drawn "
+        "from the field team's map"
     )
     empty: Any = SimpleNamespace(designs=[])
     assert collar_methods(empty) == []

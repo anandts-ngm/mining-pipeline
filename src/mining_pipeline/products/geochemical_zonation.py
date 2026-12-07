@@ -4,7 +4,8 @@ Everything drawn here arrives computed (:mod:`core.geochemistry.zonation`): surf
 uncertainty, sample values with their censoring states, vectors, drilled and trench intervals and
 the intrusion-affinity classes. The maps and diagrams are drawn by :mod:`products.zonation_sheets`,
 which the geochemistry package shares; this module frames them as the zonation's own sheets, with
-its notes and footer, and writes the GeoPackage, the tables and the summary. It derives no
+its notes and footer, each map a map page of the shared layout (``sheet_package.map_page``)
+drawn without contours, and writes the GeoPackage, the tables and the summary. It derives no
 scientific quantity.
 
 * Colours follow the shared standard (:mod:`products.color_ramps`).
@@ -33,42 +34,31 @@ __all__ = ["write_delivery"]
 FOOTER = "Screening geochemistry; zonation surfaces are declared readings, not probabilities."
 
 
-def _map_axes(figure, rect, frame, epsg: int, *, labels: bool = True):
-    """A map panel at ``rect`` over ``frame`` widened to the panel's shape, which it fills."""
-
-    frame = sheet_package.to_panel(frame, rect, figure.get_size_inches())
-    axes = figure.add_axes(rect)
-    axes.set_facecolor(map_sheets.BACKGROUND)
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    if labels:
-        map_sheets.graticule(axes, frame, epsg)
-        map_sheets.scale_bar(axes, frame)
-    else:
-        axes.set_xticks([])
-        axes.set_yticks([])
-    return axes
-
-
 def _layout(context: dict[str, Any]) -> drawing.Layout:
-    """The zonation's own sheets: titled ``<project> | <part>``, maps on a plain background."""
+    """The zonation's own sheets: the project, then ``<part>: <title>``
+    (``map_sheets.sheet_title``); maps on a plain background with the licence."""
 
-    def heading(figure, part: str, title: str) -> None:
-        figure.text(
-            0.04, 0.955, f"{context['project']} | {part}", fontsize=14, fontweight="bold",
-            va="top",
-        )  # fmt: skip
-        figure.text(0.04, 0.915, title, fontsize=12, va="top", color="#222222")
-
+    project, epsg, boundary = context["project"], context["epsg"], context["boundary"]
     return drawing.Layout(
-        heading=heading,
-        map_axes=lambda figure, rect, frame, labels: _map_axes(
-            figure, rect, frame, context["epsg"], labels=labels
+        heading=lambda figure, part, title: map_sheets.titles(figure, project, title, place=part),
+        map_page=lambda part, title, frame: sheet_package.map_page(
+            project, title, frame, epsg=epsg, place=part, boundary=boundary
         ),
+        map_axes=lambda figure, rect, frame, labels: _panel(figure, rect, frame, context, labels),
         overlays=context["overlays"],
         hole_sources=context["hole_sources"],
     )
+
+
+def _panel(figure, rect, frame, context: dict[str, Any], labels: bool = False):
+    """A small map panel of the zonation's own sheets at ``rect`` over ``frame``, widened to
+    the panel's shape, with the licence; with the graticule and scale bar where ``labels``."""
+
+    frame = sheet_package.to_panel(frame, rect, figure.get_size_inches())
+    return map_sheets.base_map(
+        figure, rect, frame, epsg=context["epsg"], boundary=context["boundary"], labels=False,
+        furniture=labels,
+    )  # fmt: skip
 
 
 def _surface_notes(surface: Surface, population: PopulationZonation) -> list[str]:
@@ -168,8 +158,8 @@ def _footer(figure, destination: Path, context: dict[str, Any]) -> None:
             destination.name,
         )
     )
-    figure.text(0.04, 0.025, footer, fontsize=7, color="#333333")
-    figure.text(0.96, 0.025, FOOTER, fontsize=7, color="#333333", ha="right")
+    map_sheets.footer(figure, footer)
+    figure.text(map_sheets.RIGHT_MARGIN, 0.025, FOOTER, fontsize=7, color="#333333", ha="right")
 
 
 def _index_sheet(destination: Path, *, population: PopulationZonation, context) -> dict:
@@ -288,13 +278,10 @@ def _trench_sheet(
     if not shown or not trenches:
         return None
     figure = map_sheets.new_sheet()
-    figure.text(
-        0.04, 0.955, f"{context['project']} | trench channel pXRF", fontsize=14,
-        fontweight="bold", va="top",
+    map_sheets.titles(
+        figure, context["project"], "quantities along each trench, by sample number",
+        place="Trench channel pXRF",
     )  # fmt: skip
-    figure.text(
-        0.04, 0.915, "Quantities along each trench, by sample number", fontsize=12, va="top"
-    )
     rows, columns = len(trenches), len(shown)
     width, height = 0.66 / columns, 0.74 / rows
     for r, trench in enumerate(trenches):
@@ -369,15 +356,11 @@ def _summary_sheet(
     destination: Path, *, populations: Sequence[PopulationZonation], summary: dict, context
 ) -> dict:
     figure = map_sheets.new_sheet()
-    figure.text(
-        0.04, 0.955, f"{context['project']} | metal zonation summary", fontsize=14,
-        fontweight="bold", va="top",
-    )  # fmt: skip
-    figure.text(
-        0.04, 0.915,
-        "Proximity index and its strongest ratios per soil population; drill and trench readings "
-        "on their own sheets",
-        fontsize=10, va="top",
+    map_sheets.titles(
+        figure, context["project"],
+        "the proximity index and its strongest ratios per soil population; drill and trench "
+        "readings on their own sheets",
+        place="Metal zonation summary",
     )  # fmt: skip
     rows = max(1, len(populations))
     height = 0.79 / rows
@@ -419,9 +402,7 @@ def _summary_sheet(
             )  # fmt: skip
             panels = []
         for c, (title, layer, scale) in enumerate(panels):
-            axes = _map_axes(
-                figure, (rect[0] + c * 0.215, *rect[1:]), frame, context["epsg"], labels=False
-            )
+            axes = _panel(figure, (rect[0] + c * 0.215, *rect[1:]), frame, context)
             map_sheets.draw_cells(
                 axes, color_ramps.colourize(np.flipud(layer), scale),
                 drawing.grid_extent(population.xs, population.ys), zorder=1,
@@ -667,11 +648,6 @@ def _write_layers(path: Path, *, populations, quantities, drilled, hole_summary,
                 )
                 style = _graduated(column, cell_scale, geometry="fill", values=cells[column])
             styled(cells, f"{population.id}_grid", style)
-        contours, style = drawing.contour_table(
-            population, [s for s in population.surfaces if s.mapped], epsg
-        )
-        if contours is not None:
-            styled(contours, f"{population.id}_contours", style)
         if len(population.vectors):
             length = population.settings.cell_m * population.settings.vector_step_cells * 0.8
             vectors = population.vectors
@@ -854,11 +830,8 @@ def write_delivery(
         "run_id": run_id,
         "epsg": epsg,
         "created": datetime.now(UTC).strftime("%Y-%m-%d"),
-        "overlays": {
-            "boundary": list(boundary.to_crs(epsg=epsg).geometry),
-            "traces": hole_traces,
-            "trench_lines": placed_trenches,
-        },
+        "boundary": list(boundary.to_crs(epsg=epsg).geometry),
+        "overlays": {"traces": hole_traces, "trench_lines": placed_trenches},
         "hole_sources": hole_sources or {},
         "trench_basis": (summary.get("trenches") or {}).get("basis"),
         "findings": findings(summary),

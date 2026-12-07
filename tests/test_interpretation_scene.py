@@ -259,6 +259,8 @@ def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
             "cell_m": 10.0,
             "chargeability_mv_v": along / 10.0 + depth / 100.0,
             "resistivity_ohm_m": 100.0 + along,
+            "doi_index": 0.1,
+            "doi_dc_index": 0.1,
         }
     )
     stations = pd.DataFrame(
@@ -266,7 +268,7 @@ def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
     )
     line = SimpleNamespace(
         line_id="L1", run_id="run-l1", cells=cells, electrode_from=5.0, electrode_to=95.0,
-        stations=stations, bounds=None, admitted=lambda quantity: np.ones(len(cells), bool),
+        stations=stations, bounds=None, doi_threshold=0.4,
     )  # fmt: skip
     section = line_section(line)
     assert np.allclose(section.ground, 1006.0)

@@ -9,6 +9,7 @@ import pytest
 
 from mining_pipeline.core.interpretation.attainability import (
     attainable_belief,
+    best_cell,
     target_attainability,
 )
 from mining_pipeline.core.interpretation.target_model import SourceModel, build_realisations
@@ -192,6 +193,37 @@ def test_the_run_records_whether_its_sources_can_reach_the_cutoff_and_notes_it(t
     assert written["target_attainability"]["statement"] == record["statement"]
     # No IP, magnetic or soil source is built here, so no absence is recorded.
     assert written["absence"] == []
+    # Without the calculation's ground no best cell is located; the cells' largest beliefs are
+    # still kept with the model.
+    assert "best_cell" not in written["target_attainability"]
+    with np.load(ctx.output / "05_targets" / "Target_Model.npz") as saved:
+        assert saved["largest_belief"].max() == pytest.approx(record["largest_belief"], abs=1e-6)
+
+
+def test_the_run_records_where_its_largest_belief_lies(tmp_path):
+    """Target_Summary.json locates the cell of the run's largest belief on the ground (the
+    owner's request of 7 December 2026)."""
+
+    from mining_pipeline.core.drilling.hole_evidence import no_hole_evidence
+    from mining_pipeline.engine.workflows import drill_targeting
+    from tests.test_grade_model import GRID, GROUND
+    from tests.test_satellite_source import SATELLITE, _anomalous_above, _context, _shared
+
+    evidence = no_hole_evidence(())
+    sources = {"ip": {}, "magnetics": {}, "satellite": SATELLITE}
+    shared = _shared(evidence, sources, satellite=_anomalous_above(410.0))
+    ctx = _context(tmp_path, sources)
+    ctx.ground = np.full(GRID.shape[:2], GROUND)
+    model = drill_targeting.target_model(ctx, evidence, shared, rng=np.random.default_rng(5))
+    written = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text("utf-8"))
+    cell = written["target_attainability"]["best_cell"]
+    assert cell == model["attainability"]["best_cell"]
+    assert cell["largest_belief"] == pytest.approx(model["attainability"]["largest_belief"])
+    assert cell["depth_m"] == pytest.approx(GROUND - cell["rl_m"])
+    assert cell["easting"] > 410.0
+    assert (
+        0.0 <= cell["persistence"] <= 1.0 and 0.0 <= cell["belief_mean"] <= cell["largest_belief"]
+    )
 
 
 def test_the_readers_of_a_run_say_when_no_target_can_be_reached(tmp_path):
@@ -335,3 +367,30 @@ def test_the_statement_names_each_source_in_words_also_for_a_run_sealed_before(t
     assert read is not None and read["statement"] == words
     assert why_no_hole(tmp_path, {})["attainability"]["statement"] == words
     assert attainability(tmp_path / "older") is None
+
+
+def test_the_best_cell_is_where_the_largest_belief_was_reached():
+    """Each cell keeps its largest combined belief over the realisations, and the run records the
+    cell where the highest of them lies (the owner's request of 7 December 2026): its centre, its
+    depth below the ground, and its persistence and mean belief, which may be nought where no
+    realisation took it to the cutoff."""
+
+    favour = np.zeros(GRID.count)
+    favour[7] = 0.45
+    model = _build([_single("ip", favour, 0.1), _single("surface", 0.0)])
+    assert model.largest_belief is not None
+    assert model.largest_belief.max() == pytest.approx(
+        target_attainability(model)["largest_belief"], abs=1e-9
+    )
+    depth = np.arange(GRID.count, dtype=float)
+    cell = best_cell(model, depth)
+    assert cell is not None
+    assert (cell["easting"], cell["northing"], cell["rl_m"]) == pytest.approx(
+        tuple(model.centres()[7])
+    )
+    assert cell["depth_m"] == 7.0
+    assert cell["largest_belief"] == pytest.approx(float(model.largest_belief[7]))
+    assert cell["persistence"] == 0.0
+    assert cell["belief_mean"] == pytest.approx(float(model.belief_mean[7]))
+    # A set built before the largest beliefs were kept records no best cell.
+    assert best_cell(dataclasses.replace(model, largest_belief=None), depth) is None

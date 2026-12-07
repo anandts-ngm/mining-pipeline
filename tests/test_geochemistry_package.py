@@ -103,6 +103,9 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     spec = _runs(tmp_path)
+    # The package's order of elements, not the alphabet's, orders the element pages.
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    spec.write_text(json.dumps(declared | {"elements": ["Zn", "Cu", "Mo"]}), encoding="utf-8")
     result = execute(
         spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", assay_run=tmp_path / "assay_run"
     )
@@ -114,7 +117,9 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     )
     sheets = [page["sheet"] for page in facts["pages"]]
     assert sheets[:2] == ["Summary", "Plan"] and sheets[-2:] == ["Methods", "Sources"]
-    assert "assay_soil_Cu_Mo_Zn" in sheets and "assay_soil_QAQC" in sheets
+    # One element to a page, in the package's order, then the population's controls.
+    soil = [sheet for sheet in sheets if sheet.startswith("assay_soil_")]
+    assert soil == ["assay_soil_Zn", "assay_soil_Cu", "assay_soil_Mo", "assay_soil_QAQC"]
     # The package's standard outputs lie beside its sheets.
     package = tmp_path / "out" / "package"
     index = json.loads(
@@ -128,7 +133,7 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     samples = gpd.read_file(package / "Test_Geochemistry_Package.gpkg", layer="samples_assay_soil")
     assert {"sample_id", "Cu_ppm", "Cu_censored", "Cu_anomalous"} <= set(samples.columns)
     assert len(samples) == len(read_assay_run(tmp_path / "assay_run")[0].samples)
-    assert facts["populations"]["assay/soil"]["elements_mapped"] == ["Cu", "Mo", "Zn"]
+    assert facts["populations"]["assay/soil"]["elements_mapped"] == ["Zn", "Cu", "Mo"]
     assert (tmp_path / "out" / "package" / "Test_Geochemistry_Package.pdf").stat().st_size > 0
     soil = read_assay_run(tmp_path / "assay_run")[0]
     observed = pd.read_csv(tmp_path / "assay_run" / "Assay_Observations.csv")
@@ -700,12 +705,23 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypat
     # The project lists the populations, then the zonation (this package draws no outlines).
     groups = list(dict.fromkeys(layer["group"] for layer in records.values()))
     assert groups == ["Area", "Zonation"]
+    # Every zonation map is a map page: its map at the shared page's place and size.
+    from mining_pipeline.products import sheet_package
+
+    width, height = panels[0].page
+    left, bottom, across, up = sheet_package.MAP_RECT
+    for name in ("Index", "Cu_Zn", "Cu_Zn_Variance"):
+        (drawn,) = [p for p in panels if p.equal and p.sheet.endswith(f"_Zonation_soil_{name}.png")]
+        assert drawn.drawn == pytest.approx(
+            (left * width, bottom * height, across * width, up * height), abs=0.01
+        )
 
 
-def test_a_zonation_map_names_its_areas_once_its_lines_are_drawn():
-    """The zonation's maps named their areas as the map panel was opened, before the surface's
-    contour lines, which then ran under the names (documents audit of 5 December 2026). A
-    zonation map opens without names and names its areas once drawn, off its lines."""
+def test_a_zonation_map_names_its_areas_once_its_marks_are_drawn():
+    """The zonation's maps named their areas as the map panel was opened, before what the map
+    draws, which then ran under the names (documents audit of 5 December 2026). A zonation map
+    page opens without names and names its areas once drawn (``sheet_package.side_column``),
+    off what it drew."""
 
     from types import SimpleNamespace
     from typing import Any, cast
@@ -713,7 +729,7 @@ def test_a_zonation_map_names_its_areas_once_its_lines_are_drawn():
     from matplotlib.text import Text
     from shapely.geometry import LineString, box
 
-    from mining_pipeline.products import geochemistry_zonation, map_sheets
+    from mining_pipeline.products import geochemistry_zonation, sheet_package
 
     area = box(272_500.0, 5_011_500.0, 273_500.0, 5_012_500.0)
     run = cast(
@@ -722,26 +738,26 @@ def test_a_zonation_map_names_its_areas_once_its_lines_are_drawn():
     layout = geochemistry_zonation.zonation_layout(
         "P", epsg=32647, run=run, boundary=[], areas=[("Zuun", area)], shade=lambda frame: None
     )
-    figure = map_sheets.new_sheet()
-    frame = (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0)
-    axes = layout.map_axes(figure, (0.05, 0.09, 0.5, 0.8), frame, True)
-    assert "Zuun" not in [text.get_text() for text in axes.texts]
-    # A contour just over the outline, where the name is tried first.
-    contour = LineString([(271_500.0, 5_012_600.0), (274_500.0, 5_012_600.0)])
-    map_sheets.draw_lines(axes, contour, colour="#7a0019", width=1.4, halo="#202020")
-    layout.name_areas(axes)
-    (name,) = [text for text in axes.texts if text.get_text() == "Zuun"]
-    figure.canvas.draw()
-    corners = Text.get_window_extent(name, figure.canvas.get_renderer()).get_points()
-    (x0, y0), (x1, y1) = axes.transData.inverted().transform(corners)
-    assert not box(x0, y0, x1, y1).intersects(contour)
+    page = layout.map_page("Soil", "Cu/Zn", (271_000.0, 275_000.0, 5_010_000.0, 5_014_000.0))
+    assert "Zuun" not in [text.get_text() for text in page.axes.texts]
+    # A trace just over the outline, where the name is tried first.
+    trace = LineString([(271_500.0, 5_012_600.0), (274_500.0, 5_012_600.0)])
+    page.axes.plot(*trace.xy, color="#7a0019", lw=1.4)
+    sheet_package.side_column(page)
+    (name,) = [text for text in page.axes.texts if text.get_text() == "Zuun"]
+    page.figure.canvas.draw()
+    corners = Text.get_window_extent(name, page.figure.canvas.get_renderer()).get_points()
+    (x0, y0), (x1, y1) = page.axes.transData.inverted().transform(corners)
+    assert not box(x0, y0, x1, y1).intersects(trace)
 
 
-def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_levels(tmp_path):
-    """Each population's surfaces and proximity index are contoured between their cell centres:
-    a P50 at the median and 90th percentile of its own mapped cells, the index at 0 and its
-    quantiles above 0. The lines enter no unmapped cell, are styled tables of the package's and
-    the zonation's own GeoPackage, and the sheets record what they drew."""
+def test_the_zonation_s_contours_are_the_3d_view_s_and_no_sheet_or_table_draws_them(tmp_path):
+    """Each population's surfaces and proximity index are contoured between their cell centres
+    for the 3-D view: a P50 at the median and 90th percentile of its own mapped cells, the index
+    at 0 and its quantiles above 0, entering no unmapped cell. The sheets draw the surfaces as
+    images alone (the owner's request of 7 December 2026): no map draws a contour line, label or
+    key entry, and neither the package's GeoPackage nor the zonation's own holds a table of
+    them."""
 
     import shapely
     from rasterio.features import shapes
@@ -754,7 +770,6 @@ def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_lev
 
     spec = _runs(tmp_path)
     zonation = zonation_run(tmp_path)
-    execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
     run = read_zonation_run(zonation)
     population, surface = run.mapped[0]
     lines = zonation_sheets.surface_contours(population, surface)
@@ -773,20 +788,43 @@ def test_the_zonation_is_contoured_between_its_cell_centres_at_the_standards_lev
         assert area.buffer(1e-6).contains(line.geometry)
     index = zonation_sheets.index_contours(population)
     assert index and index[0].level == 0.0 and all(line.level > 0 for line in index[1:])
+    assert not hasattr(zonation_sheets, "draw_contours")
+    assert not hasattr(zonation_sheets, "contour_table")
+
+    figures = []
+    original = zonation_sheets.sheet_package.side_column
+
+    def keeping(page, **kwargs):
+        figures.append(page.figure)
+        return original(page, **kwargs)
+
+    def refused(*args, **kwargs):
+        raise AssertionError("a sheet contoured a zonation surface")
+
+    from unittest.mock import patch
+
+    with (
+        patch.object(zonation_sheets.sheet_package, "side_column", keeping),
+        patch.object(zonation_sheets, "surface_contours", refused),
+        patch.object(zonation_sheets, "index_contours", refused),
+    ):
+        execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
+    # The plan, the zonation's index, its two P50s and their two variances.
+    assert len(figures) == 6
+    for figure in figures:
+        words = [text.get_text() for text in figure.texts] + [
+            text.get_text() for legend in figure.legends for text in legend.get_texts()
+        ]
+        assert not [word for word in words if "contoured there" in word or word == "Contours"]
     package = tmp_path / "out" / "package" / "Test_Geochemistry_Package.gpkg"
-    table = gpd.read_file(package, layer="zonation_contours_soil")
-    assert set(table.key) == {line.key for line in [*index, *lines]} | {
-        line.key for line in zonation_sheets.surface_contours(population, run.mapped[1][1])
-    }
-    styled = set(gpd.read_file(package, layer="layer_styles").f_table_name)
-    assert "zonation_contours_soil" in styled
-    # The zonation's own GeoPackage holds the same lines.
-    own = gpd.read_file(zonation / "T_Geochemical_Zonation.gpkg", layer="soil_contours")
-    assert set(own.key) == set(table.key)
+    assert not [name for name in gpd.list_layers(package).name if "contour" in name]
+    own = gpd.list_layers(zonation / "T_Geochemical_Zonation.gpkg").name
+    assert not [name for name in own if "contour" in name]
     facts = json.loads(
         (tmp_path / "out" / "package" / "Test_Geochemistry_Package_Facts.json").read_text("utf-8")
     )
     assert "Drawn between cell centres" in json.dumps(facts)
+    assert "the 3-D view contours the surfaces" in facts["zonation"]["between_centres"]["note"]
     # A reader is told how the map is drawn, not who chose it when.
     assert "owner" not in json.dumps(facts)
 
@@ -857,13 +895,7 @@ def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
     assert not [text for text in drawn if text.endswith("...")]
 
 
-def test_an_element_panel_counts_its_results_above_its_map_not_on_it(tmp_path):
-    """Buduunkhad's element panels wrote "26 detected, 0 below detection" in the map's lower
-    right, where the licence boundary and the areas' outlines ran through it (the documents
-    re-audit of 5 December 2026): the counts now stand between the heading and the map."""
-
-    import matplotlib.pyplot as plt
-
+def _element_context(tmp_path, geology=()):
     from mining_pipeline.products import geochemistry_package as package
 
     spec = package.PackageSpec.model_validate_json(_runs(tmp_path).read_text(encoding="utf-8"))
@@ -877,19 +909,144 @@ def test_an_element_panel_counts_its_results_above_its_map_not_on_it(tmp_path):
 
     context = package._Context(
         spec=spec, populations=[soil], boundary=[], areas=[], shade=Shade(),  # ty: ignore[invalid-argument-type]
-        colours={}, created="2026-12-05",
+        colours={}, created="2026-12-05", geology=geology,
     )  # fmt: skip
-    figure = package._element_sheet(context, soil, ["Cu", "Mo"])
-    renderer = figure.canvas.get_renderer()
-    maps = [axes for axes in figure.axes if axes.get_title(loc="left")]
-    assert len(maps) == 2
-    for axes in maps:
-        (counts,) = [text for text in axes.texts if "below detection" in text.get_text()]
-        seen, frame = counts.get_window_extent(renderer), axes.get_window_extent(renderer)
-        heading = axes._left_title
-        assert frame.y1 <= seen.y0
-        assert seen.y1 <= heading.get_window_extent(renderer).y0
+    return context, soil
+
+
+def test_an_element_is_a_map_page_of_its_own_with_its_fence_and_counts_beside_it(tmp_path):
+    """Nudengiin Khar's element maps were six small panels to a page under filled geology, the
+    dots hard to read (the owner's request of 7 December 2026). Each element is now a map page
+    of its own, its map the size and place of the magnetics maps (``sheet_package.MAP_RECT``),
+    its fence and counts beside its colour bar in the side column, off the map, and the
+    symbols kept: detected results coloured by value, those above the fence larger with a black
+    edge, those below detection hollow grey."""
+
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_hex
+
+    from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import map_sheets, sheet_package
+
+    context, soil = _element_context(tmp_path)
+    figure = package._element_sheet(context, soil, "Mo")
+    (axes,) = [axes for axes in figure.axes if axes.get_aspect() != "auto"]
+    assert tuple(axes.get_position(original=True).bounds) == pytest.approx(sheet_package.MAP_RECT)
+    figure.canvas.draw()
+    assert tuple(axes.get_position().bounds) == pytest.approx(sheet_package.MAP_RECT, abs=1e-3)
+    rows = soil.values[soil.values.element == "Mo"]
+    detected = rows[~rows.censored & rows.value_ppm.notna()]
+    below = rows[rows.censored]
+    above = int(detected.anomalous.sum())
+    words = " ".join(text.get_text() for text in figure.texts)
+    fence = package._fence_words(soil, "Mo")
+    assert fence.startswith("fence ") and fence[:1].upper() + fence[1:] in words
+    assert f"{above} above" in words
+    assert f"{len(detected)} detected, {len(below)} below detection" in words
+    # The words stand beside the map, not on it.
+    assert not [text for text in axes.texts if "detected" in text.get_text()]
+    (dots,) = [c for c in axes.collections if len(c.get_offsets()) == len(detected)]
+    sizes = dots.get_sizes()
+    edges = [to_hex(colour) for colour in dots.get_edgecolors()]
+    high = detected.sort_values("value_ppm").anomalous.to_numpy(bool)
+    assert (sizes[high] == package.ABOVE_S).all() and (sizes[~high] == package.DETECTED_S).all()
+    assert all(edge == "#000000" for edge, h in zip(edges, high, strict=True) if h)
+    (hollow,) = [line for line in axes.lines if line.get_marker() == "o"]
+    assert hollow.get_markerfacecolor() == "none"
+    assert to_hex(hollow.get_markeredgecolor()) == map_sheets.BELOW_DETECTION
+    assert len(hollow.get_xdata()) == len(below)
+    # The key lists the marks the map draws, and no other.
+    keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+    drawn = [("Detected, coloured by value", len(detected)), ("Above the fence", above),
+             ("Below detection", len(below))]  # fmt: skip
+    assert keys == [label for label, count in drawn if count]
     plt.close(figure)
+    # An element without a fence says why in its column, and its key lists no fence.
+    figure = package._element_sheet(context, soil, "Cu")
+    words = " ".join(text.get_text() for text in figure.texts)
+    copper = package._fence_words(soil, "Cu")
+    assert copper[:1].upper() + copper[1:] in words
+    keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+    assert "Above the fence" not in keys
+    plt.close(figure)
+
+
+def test_an_element_detected_at_one_value_draws_no_colour_bar(tmp_path):
+    """Nudengiin Khar's 2025 soil Ag was detected once in 798 samples, and its colour bar ran
+    from 2 to 2 ppm with every tick labelled 2. An element whose detected results all read one
+    value draws them without a bar and says the value."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+
+    context, soil = _element_context(tmp_path)
+    values = soil.values.copy()
+    copper = values.index[(values.element == "Cu") & ~values.censored]
+    values.loc[copper[1:], "censored"] = True
+    values.loc[copper[1:], "value_ppm"] = np.nan
+    one = dataclasses.replace(soil, values=values)
+    figure = package._element_sheet(context, one, "Cu")
+    value = values.loc[copper[0], "value_ppm"]
+    words = " ".join(text.get_text() for text in figure.texts)
+    assert f"The detected result reads {package.map_sheets.format_value(value)} ppm" in words
+    bars = [
+        axes for axes in figure.axes
+        if np.allclose(axes.get_position(original=True).bounds, package.sheet_package.BAR_RECT)
+    ]  # fmt: skip
+    assert bars == []
+    plt.close(figure)
+    figure = package._element_sheet(context, soil, "Cu")
+    assert [
+        axes for axes in figure.axes
+        if np.allclose(axes.get_position(original=True).bounds, package.sheet_package.BAR_RECT)
+    ]  # fmt: skip
+    plt.close(figure)
+
+
+def test_an_element_page_draws_the_geology_as_its_units_contacts(tmp_path):
+    """Filled geology under the element maps hid the samples' colours (Nudengiin Khar's soil
+    page, 7 December 2026): the package draws its geological maps as their units' contacts, on
+    every map and in its QGIS project, and its Methods says so."""
+
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_hex
+    from matplotlib.legend import Legend
+    from matplotlib.patches import PathPatch
+    from shapely.geometry import box
+
+    from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import geology_map
+
+    context, soil = _element_context(tmp_path)
+    xs, ys = soil.samples.easting, soil.samples.northing
+    middle = (float(xs.min() + xs.max()) / 2, float(ys.min() + ys.max()) / 2)
+    units = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"unit": ["granite", "schist"]},
+        geometry=[box(middle[0] - 5_000, middle[1] - 5_000, middle[0], middle[1] + 5_000),
+                  box(middle[0], middle[1] - 5_000, middle[0] + 5_000, middle[1] + 5_000)],
+        crs=context.spec.epsg,
+    )  # fmt: skip
+    layer = geology_map.GeologyLayer(
+        "Test map", None, units, {"granite": "#e07070", "schist": "#70a070"}
+    )
+    context = context.__class__(**{**context.__dict__, "geology": (layer,)})
+    figure = package._element_sheet(context, soil, "Cu")
+    (axes,) = [axes for axes in figure.axes if axes.get_aspect() != "auto"]
+    units_drawn = [patch for patch in axes.patches if isinstance(patch, PathPatch)]
+    contacts = [p for p in units_drawn if to_hex(p.get_edgecolor()) == geology_map.CONTACT_COLOUR]
+    assert len(contacts) == 2
+    assert all(patch.get_facecolor()[3] == 0 for patch in contacts)
+    keys = [
+        text.get_text() for legend in axes.get_children() if isinstance(legend, Legend)
+        for text in legend.get_texts()
+    ]  # fmt: skip
+    assert keys == ["Geological contacts: Test map"]
+    plt.close(figure)
+    (words,) = geology_map.statement((layer,), drawn=package.GEOLOGY_DRAWN)
+    assert "as their units' contacts, not filled" in words
 
 
 def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):

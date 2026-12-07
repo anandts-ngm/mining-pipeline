@@ -31,6 +31,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.products import color_ramps
+
 __all__ = [
     "ELEVATION_BASIS",
     "PATH_BASIS",
@@ -280,6 +282,7 @@ def _hole(
     key = "drill_hole_id" if programme else "design_id"
     logs = _rows(tables.logs, key, name)
     grades = _rows(tables.grade_intervals, key, name)
+    programme_rank = _number(row.get("programme_rank")) if programme else None
     proposal: dict[str, Any] = {
         "drill_run": run_id,
         "value_run": value_run,
@@ -289,7 +292,12 @@ def _hole(
         # target, near miss, deposit body or best exploration: only the first is a target.
         "tier": tier_of(row.get("tier")),
         "deposit_body": _deposit_body(row) if tier_of(row.get("tier")) == DEPOSIT_BODY else None,
-        "programme_rank": _number(row.get("programme_rank")) if programme else None,
+        "programme_rank": programme_rank,
+        # The colour its drill package draws it in, by its programme rank in its run; the view
+        # draws every proposed hole in its one aquamarine.
+        "package_colour": color_ramps.proposed_hole_colour(
+            None if programme_rank is None else int(programme_rank)
+        ),
         "rank": rank,
         "drawn": drawn,
         "rank_basis": "value" if value is not None else "programme",

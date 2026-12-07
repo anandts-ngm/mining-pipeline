@@ -1,8 +1,8 @@
 """The tier of every hole a drill calculation proposes: a target hole, a near-miss hole, a
 deposit-body hole or a best exploration hole.
 
-A calculation always proposes holes (the owner's decision of 24 November 2026), in the first of
-the three tiers its own evidence ranks that gives one:
+A calculation always proposes holes where its evidence allows (the owner's decision of 24
+November 2026), in these tiers:
 
 - **target**: the holes designed into the target volumes, the cells whose persistence is decided
   at or above the bar. They are the programme the calculation has always chosen.
@@ -11,22 +11,25 @@ the three tiers its own evidence ranks that gives one:
   holds no cell of a target or undecided volume (``survey_design.focus_regions``), and each
   undecided volume, whose persistence could reach the bar but is not decided to, which is nearer
   still. They are proposed beside the target holes where there are any (the owner's decision of
-  24 November 2026), and in their place where there are none. A near miss too shallow for a hole
-  is trenched instead (``trench_design``).
-- **best exploration**: where neither target volumes nor near misses gave a hole, the hole aimed
-  at the ground closest to being a target, with the next options behind it. Closest is the highest persistence among the cells
-  a hole can reach or, where none of them has any, the highest mean combined belief; a ground is
-  the connected cells around a peak that stand at or above half its height over the background.
+  24 November 2026), and in their place where there are none. A near miss is drilled at every
+  one of its cells, however shallow (the owner's decision of 7 December 2026), where a target
+  volume is drilled only at its cells at or below the minimum target depth; a near miss that
+  reaches the ground is trenched too (``trench_design``).
+- **deposit body**: where the specification links its realisations to the deposit models, a
+  hole through each deposit-hypothesis body that glows in the 3-D view and that no hole proposed
+  before it tests (``body_holes``, the owner's request of 30 November 2026), ranked after the
+  target and near-miss holes.
+- **best exploration**: only where the calculation proposes no target, near-miss or
+  deposit-body hole (the owner's decision of 7 December 2026), the hole aimed at the ground
+  closest to being a target, with the next two options behind it. Closest is the highest
+  persistence among the cells a hole can reach or, where none of them has any, the highest mean
+  combined belief; a ground is the connected cells around a peak that stand at or above half its
+  height over the background.
 
 A near-miss or best exploration hole is aimed only at ground at least two kinds of evidence read
 (``designs.tiers.minimum_kinds``, the owner's decision of 1 December 2026, as a trench needs two
 kinds of surface evidence); ground one kind of data alone reads gets no hole and waits for a
 second kind.
-
-Beside them, where the specification links its realisations to the deposit models, a
-deposit-body hole goes through each deposit-hypothesis body that glows in the 3-D view and that no
-hole proposed before it tests (``body_holes``, the owner's request of 30 November 2026): ranked
-after the target and near-miss holes and before the best exploration holes.
 
 What a target is changes in no tier: the bar, the target volumes, the hold-out and every chance
 of meeting target are the calculation's own. A hole's chance of meeting target is the share of
@@ -137,10 +140,11 @@ TIER_BASES = {
     "tiers": (
         "The owner's decisions of 24 November 2026: where the calculation finds a target, its "
         "target holes are proposed, with the near misses drilled beside them; where it finds "
-        "none, the near misses are drilled; where there is neither, the closest and best "
-        "exploration hole is proposed with the next two options behind it. The persistence bar "
-        "and what a target is stay as they are, and a near miss too shallow for a hole is "
-        "trenched."
+        "none, the near misses are drilled. The owner's decision of 7 December 2026: the closest "
+        "and best exploration hole, with the next two options behind it, is proposed only where "
+        "no target, near-miss or deposit-body hole is, so a calculation that drills the "
+        "deposit-hypothesis bodies proposes no exploration hole beside them. The persistence bar "
+        "and what a target is stay as they are."
     ),
     "near_miss": (
         "A near miss is a ground the calculation's survey design names (survey_design."
@@ -152,13 +156,14 @@ TIER_BASES = {
         "decided to, is nearer than a near miss and is drilled in this tier too (judgement)."
     ),
     "near_miss_depth": (
-        "A near miss is drilled at its cells at or below designs.minimum_target_depth_m, as a "
-        "target volume is (planning.admit_regions), and needs targets.minimum_cells such cells or, "
-        "where it has fewer cells than that, all of them; a target volume always holds at least "
-        "minimum_cells cells, so for it the rule is admit_regions' own. A near miss shallower "
-        "than that is ground for a trench, not a hole: the minimum target depth is not relaxed "
-        "for it and a trench is designed across it instead (the owner's decision of 24 November "
-        "2026)."
+        "The owner's decision of 7 December 2026: a near miss gets a hole at any depth, beside "
+        "the trench designed across it where it reaches the ground. Its hole search is aimed at "
+        "every one of its cells below the ground and counts target metres in them, however "
+        "shallow, where a target volume is drilled only at its cells at or below "
+        "designs.minimum_target_depth_m (planning.admit_regions); the near miss needs "
+        "targets.minimum_cells cells or, where it has fewer, all of them, read by the kinds of "
+        "evidence minimum_kinds asks for. It replaces the decision of 24 November 2026, under "
+        "which a near miss above the minimum target depth was trenched and not drilled."
     ),
     "holes_per_near_miss": (
         "Judgement: one hole tests whether a near miss holds target, chosen from the near "
@@ -189,7 +194,7 @@ TIER_BASES = {
         "target or against it (ground a survey cannot see is uncommitted); a group of dependent "
         "sources (targets.dependent_sources) counts once, as it counts once in the combination. "
         "Whether the kinds agree is weighed by the combined belief that picks the ground. A near "
-        "miss is drilled only where as many of its deep cells as it needs for a hole are read by "
+        "miss is drilled only where as many of its cells as it needs for a hole are read by "
         "that many kinds; the best exploration ground is sought only among such cells. Ground "
         "one kind alone reads waits for a second; target and deposit-body holes are chosen by "
         "their own tests."
@@ -202,7 +207,8 @@ TIER_BASES = {
     "exploration_holes": (
         "The owner's decision of 24 November 2026: the best exploration hole and the next two "
         "options behind it, each at least designs.search.minimum_separation_m from those before "
-        "it, as programme holes keep apart."
+        "it, as programme holes keep apart; proposed only where no target, near-miss or "
+        "deposit-body hole is (the owner's decision of 7 December 2026)."
     ),
     "exploration_ranking": (
         "Judgement: best exploration designs are ranked by the aim along them (the aim of the "
@@ -366,20 +372,20 @@ def near_miss_grounds(
     regions,
     undecided,
     maximum: int,
-    minimum_depth_m: float,
     minimum_cells: int,
     minimum_kinds: int = 1,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The near misses and undecided volumes to drill, most expected target cells first, and a
     row of ``Hole_Tier_Grounds.csv`` for every one of them, drilled or not.
 
-    The grounds are :func:`named_near_misses`'. A ground is drilled at its cells whose centre
-    lies at or below ``minimum_depth_m`` (``depth`` is each cell centre's depth below its
-    column's ground) and needs ``minimum_cells`` of them or, where it has fewer cells, all of
-    them, and as many of them read by at least ``minimum_kinds`` kinds of evidence
-    (:func:`kinds_agreeing`). Each drilled ground is a region as
-    ``planning.search_region`` takes one (``region_id`` ``NM01``, ..., its deep cells and their
-    persistence-weighted ``centroid``)."""
+    The grounds are :func:`named_near_misses`'. A ground is drilled at every one of its cells,
+    however shallow (the owner's decision of 7 December 2026; ``depth``, each cell centre's
+    depth below its column's ground, gives its rows' depths), and needs ``minimum_cells`` cells
+    or, where it has fewer, all of them, read by at least ``minimum_kinds`` kinds of evidence
+    (:func:`kinds_agreeing`). Each drilled ground is a region as ``planning.search_region``
+    takes one (``region_id`` ``NM01``, ..., its cells and their persistence-weighted
+    ``centroid``); its row's ``deep_cells`` counts the cells its holes are aimed at, every one
+    of its cells."""
 
     named, left = named_near_misses(
         model,
@@ -394,44 +400,35 @@ def near_miss_grounds(
     kinds = kinds_agreeing(model)
     grounds, rows = [], []
     for region_id, f in named:
-        deep = f.cells[depth[f.cells] >= minimum_depth_m]
-        needed = min(int(minimum_cells), len(f.cells))
-        agreeing = int((kinds[deep] >= int(minimum_kinds)).sum())
+        cells = np.asarray(f.cells)
+        needed = min(int(minimum_cells), len(cells))
+        agreeing = int((kinds[cells] >= int(minimum_kinds)).sum())
         row = ground_row(
             model,
             depth,
-            f.cells,
+            cells,
             region_id=region_id,
             tier=NEAR_MISS,
             ground_status=f.status,
             focus_id=f.focus_id,
             holds="; ".join(f.holds),
-            deep_cells=int(len(deep)),
-            expected_target_cells=float(persistence[deep].sum()),
+            deep_cells=int(len(cells)),
+            expected_target_cells=float(persistence[cells].sum()),
             aim_measure="persistence",
-            aim_peak=float(persistence[deep].max()) if len(deep) else math.nan,
+            aim_peak=float(persistence[cells].max()) if len(cells) else math.nan,
             aim_floor=float(floor),
         )
-        if len(deep) < needed:
-            row.update(
-                status="too shallow",
-                reason=(
-                    f"{len(deep)} of its {len(f.cells)} cell{'s' if len(f.cells) != 1 else ''} "
-                    f"lie at or below the minimum target depth of {minimum_depth_m:g} m and a hole "
-                    f"needs {needed}: ground for a trench, not a hole"
-                ),
-            )
-        elif agreeing < needed:
+        if agreeing < needed:
             row.update(
                 status="one kind of evidence",
                 reason=(
-                    f"{agreeing} of its deep cells are read by {int(minimum_kinds)} or more kinds "
+                    f"{agreeing} of its cells are read by {int(minimum_kinds)} or more kinds "
                     f"of evidence and a hole needs {needed} (designs.tiers.minimum_kinds); read "
-                    f"by {', '.join(kinds_in(model, deep)) or 'nothing'}"
+                    f"by {', '.join(kinds_in(model, cells)) or 'nothing'}"
                 ),
             )
         else:
-            centroid = _centroid(model, deep, persistence[deep])
+            centroid = _centroid(model, cells, persistence[cells])
             row.update(
                 status="searched",
                 reason="",
@@ -439,7 +436,7 @@ def near_miss_grounds(
                 centroid_northing=float(centroid[1]),
                 centroid_elevation_m=float(centroid[2]),
             )
-            grounds.append({"region_id": region_id, "cells": deep, "centroid": centroid})
+            grounds.append({"region_id": region_id, "cells": cells, "centroid": centroid})
         rows.append(row)
     for item in left:
         rows.append(

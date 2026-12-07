@@ -636,7 +636,7 @@ def target_model(
     own (``drill_falsification.rejuvenate``'s renewed types).
     """
 
-    from mining_pipeline.core.interpretation.attainability import target_attainability
+    from mining_pipeline.core.interpretation.attainability import best_cell, target_attainability
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
         drilled_sources,
@@ -756,25 +756,38 @@ def target_model(
         }
     if not label:
         ctx.notes.append(f"Target attainability: {attainability['statement']}")
+    # Where the highest belief any realisation reached lies, so that ground can be found.
+    if ctx.ground is not None:
+        from mining_pipeline.core.interpretation.geophysical_members import (
+            cell_centres,
+            ground_of_cells,
+        )
+
+        depth = ground_of_cells(grid, ctx.ground) - cell_centres(grid)[:, 2]
+        attainability = {**attainability, "best_cell": best_cell(model, depth)}
     table.to_csv(out / "Target_Regions.csv", index=False)
     undecided = undecided_regions(
         model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
     )
     undecided.to_csv(out / "Undecided_Regions.csv", index=False)
     lower, upper = rule.bounds(model.persistence, model.count)
-    np.savez_compressed(
-        out / "Target_Model.npz",
-        persistence=model.persistence.astype(np.float32),
-        persistence_lower=lower.astype(np.float32),
-        persistence_upper=upper.astype(np.float32),
-        realisations=np.int64(model.count),
-        belief=model.belief_mean.astype(np.float32),
-        plausibility=model.plausibility_mean.astype(np.float32),
-        conflict=model.conflict_mean.astype(np.float32),
-        origin=np.asarray(grid.origin),
-        cell=grid.cell,
-        shape=np.asarray(grid.shape),
-    )
+    arrays: dict[str, Any] = {
+        "persistence": model.persistence.astype(np.float32),
+        "persistence_lower": lower.astype(np.float32),
+        "persistence_upper": upper.astype(np.float32),
+        "realisations": np.int64(model.count),
+        "belief": model.belief_mean.astype(np.float32),
+        "plausibility": model.plausibility_mean.astype(np.float32),
+        "conflict": model.conflict_mean.astype(np.float32),
+        "origin": np.asarray(grid.origin),
+        "cell": grid.cell,
+        "shape": np.asarray(grid.shape),
+    }
+    # Each cell's largest combined belief over the realisations. Runs made before 7 December 2026
+    # hold no such array, so a reader must not need it.
+    if model.largest_belief is not None:
+        arrays["largest_belief"] = model.largest_belief.astype(np.float32)
+    np.savez_compressed(out / "Target_Model.npz", **arrays)
     if len(undecided) and not label:
         ctx.notes.append(
             f"{len(undecided)} undecided target volumes ({', '.join(undecided.region_id)}; "
@@ -907,8 +920,8 @@ def declared_designs(
     deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
     region the run did not make is recorded with that reason instead. Its collar stands where it
     is declared, on the run's ``sites`` terrain; where an access is declared a hole that breaks
-    it is not moved but says how in its ``access_status``, and the run's notes name it. A declared
-    hole's
+    it is not moved but says how in its ``access_status``, a hole no vehicle can reach says so in
+    its ``reachable``, and the run's notes name both. A declared hole's
     information gain is that of its log read through the run's ``channel``, estimated on the
     run's one stream, which no estimate uses up, and its deviated paths and grades are drawn
     from generators of its own, so declaring holes changes no other result of the run. Returns
@@ -955,6 +968,7 @@ def declared_designs(
             seed=ctx.information_seed,
             channel=channel,
             access=sites.access,
+            reach=sites.reach,
         )
         row["drill_hole_id"] = row["design_id"]
         row.update(
@@ -970,19 +984,7 @@ def declared_designs(
             grade_bins.append(bins)
             grade_runs.append(runs)
         logs += log_rows(model, row["drill_hole_id"], outcome, search)
-    if sites.access is not None:
-        from mining_pipeline.core.drilling.collar_sites import MEETS
-
-        broken = [
-            f"{row['design_id']} ({row['access_status']})"
-            for row in rows
-            if row.get("access_status", MEETS) != MEETS
-        ]
-        if broken:
-            ctx.notes.append(
-                "Declared holes that break the declared access (designs.search.access), scored "
-                "where they are declared and not moved: " + "; ".join(broken) + "."
-            )
+    ctx.notes += sites.declared_notes(rows)
     table = pd.DataFrame(rows)
     table.to_csv(out / "Declared_Designs.csv", index=False)
     pd.DataFrame(logs).to_csv(out / "Declared_Predicted_Logs.csv", index=False)
@@ -1028,8 +1030,7 @@ def design_programme(
     supports the targets.
     """
 
-    import geopandas as gpd
-
+    from mining_pipeline.core.drilling.collar_sites import licence_area
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
     from mining_pipeline.core.drilling.hole_tiers import TARGET
     from mining_pipeline.core.drilling.information import logging_channel, reading_note
@@ -1048,7 +1049,6 @@ def design_programme(
     )
 
     out = ctx.stage(f"06_designs{label}")
-    epsg = int(ctx.spec["epsg"])
     spec = ctx.spec["designs"]
     search = TrajectorySearch.declared(spec["search"])
     fraction = mineralised = None
@@ -1059,8 +1059,7 @@ def design_programme(
     ctx.notes.append(reading_note(reading))
     equipment = json.loads(ctx.path(ctx.spec["equipment"]).read_text(encoding="utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
-    licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
-    boundary = licence.intersection(ctx.extent)
+    boundary = licence_area(ctx.spec, ctx.path).intersection(ctx.extent)
     sites = declared_sites(ctx)
     planned_holes = [
         HolePosition(
@@ -1137,6 +1136,7 @@ def design_programme(
             seed=ctx.information_seed,
             channel=channel,
             access=sites.access,
+            reach=sites.reach,
         )
         sites.count(TARGET, region)
         searched = coverage.region_id == region["region_id"]
@@ -1285,8 +1285,8 @@ def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
 
     Targets, designs, the grade model, structure and the hold-out are rebuilt by every variant
     anyway. Overriding a block every variant shares (the grid, holes or geology) is an error, and
-    so is overriding where collars may stand (``designs.search.access`` and ``site_terrain``),
-    whose files are bound with the run's own.
+    so is overriding where collars may stand (``designs.search.access``, ``site_terrain`` and
+    ``reachability``), whose files are bound with the run's own.
     """
 
     from mining_pipeline.core.drilling.contracts import SITE_DECLARATIONS
@@ -1406,8 +1406,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     The invocation is bound through this, so a specification that reads neither IP nor
     magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
     (:func:`check_drilled_evidence`), whose surveys cannot be valued
-    (``survey_design.check_surveys``), or whose access or site terrain cannot be read
-    (``collar_sites.site_paths``), is refused before a run exists.
+    (``survey_design.check_surveys``), or whose access, site terrain or vehicle reach cannot be
+    read (``collar_sites.site_paths``), is refused before a run exists.
     """
 
     import glob

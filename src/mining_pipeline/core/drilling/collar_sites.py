@@ -7,6 +7,12 @@ the ground; a trench is laid on the same terrain. Two optional declarations in `
 add what the terrain alone cannot tell (the owner's request of 2 December 2026). Neither is
 declared by default, and a specification without them designs exactly as before.
 
+``reachability`` (``site_reach``; the owner's request of 7 December 2026) keeps only collars and
+trenches a vehicle can drive to from the open plain over ground the terrain and the declared
+Sentinel-2 water masks say it can cross. The processing standard turns it on for every
+specification read through it; a specification turns it off with ``reachability: null`` and its
+reason under ``standard_exceptions``.
+
 ``access`` (:class:`SiteAccess`): no-go areas (polygon layers) inside which no collar may stand
 and no trench may be dug, and a tracks layer (lines) with ``max_distance_m``, farther than which
 from every track no collar may stand and no trench may lie. A declared hole is never moved: it is
@@ -31,12 +37,16 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.site_reach import REACH_FIELDS, Reach
+
 __all__ = [
     "SITE_COLUMNS",
     "SITES_FILE",
     "SiteAccess",
     "Sites",
+    "access_words",
     "declared_sites",
+    "licence_area",
     "read_access",
     "read_site_terrain",
     "site_paths",
@@ -55,6 +65,7 @@ SITE_COLUMNS = (
     "too_steep",
     "in_no_go",
     "beyond_track",
+    "unreachable",
     "kept",
     "kept_on_site_terrain",
 )
@@ -64,7 +75,7 @@ ACCESS_FIELDS = ("access_status", "track_distance_m")
 #: collar elevation and which its slope.
 TERRAIN_FIELDS = ("collar_terrain", "slope_terrain")
 #: Every site field a design row may carry, as packages copy them.
-SITE_FIELDS = (*ACCESS_FIELDS, *TERRAIN_FIELDS)
+SITE_FIELDS = (*ACCESS_FIELDS, *REACH_FIELDS, *TERRAIN_FIELDS)
 MEETS = "meets the declared access"
 
 _ACCESS_KEYS = frozenset({"no_go", "tracks", "basis"})
@@ -268,17 +279,21 @@ class SiteAccess:
         return dict(self._record)
 
     def words(self) -> str:
-        """The rules in plain words: 'outside the no-go areas of A and within 300 m of a track of
-        B'."""
+        return access_words(self._record)
 
-        parts = []
-        if self.no_go:
-            parts.append("outside the no-go areas of " + ", ".join(name for name, _ in self.no_go))
-        if self.tracks is not None:
-            parts.append(
-                f"within {self.max_distance_m:g} m of a track of {self._record['tracks']['name']}"
-            )
-        return " and ".join(parts)
+
+def access_words(record: dict[str, Any]) -> str:
+    """A declared access's rules in plain words from its record (:meth:`SiteAccess.record`, as
+    ``Designs_Summary.json`` keeps it): 'outside the no-go areas of A and within 300 m of a
+    track of B'."""
+
+    parts = []
+    if record.get("no_go"):
+        parts.append("outside the no-go areas of " + ", ".join(n["name"] for n in record["no_go"]))
+    tracks = record.get("tracks")
+    if tracks:
+        parts.append(f"within {tracks['max_distance_m']:g} m of a track of {tracks['name']}")
+    return " and ".join(parts)
 
 
 def read_access(block, *, epsg: int, resolve) -> SiteAccess | None:
@@ -434,12 +449,22 @@ def read_site_terrain(block, *, epsg: int, resolve, base, extent_datum: str | No
     return InsetTerrain(inset, base), record
 
 
+def licence_area(spec: dict[str, Any], resolve):
+    """The licence the specification's ``boundary`` outlines, in its EPSG, as one geometry."""
+
+    import geopandas as gpd
+
+    return gpd.read_file(resolve(spec["boundary"])).to_crs(int(spec["epsg"])).geometry.union_all()
+
+
 def site_paths(spec: dict[str, Any], resolve) -> list[Path]:
     """The files the site declarations read, each checked as the run will read it, so a
     declaration that cannot be read is refused before a run exists."""
 
+    from mining_pipeline.core.drilling.site_reach import reachability_paths
+
     search = (spec.get("designs") or {}).get("search") or {}
-    found: list[Path] = []
+    found: list[Path] = reachability_paths(search.get("reachability"), resolve)
     access, terrain = search.get("access"), search.get("site_terrain")
     if access is None and terrain is None:
         return found
@@ -467,18 +492,22 @@ def site_paths(spec: dict[str, Any], resolve) -> list[Path]:
 @dataclass
 class Sites:
     """What proposed collars and trenches stand on (``terrain``: the extent's terrain, or the
-    declared finer terrain laid over it) and the declared ``access``, with what each collar rule
-    removed per searched ground (``tally``, rows of :data:`SITE_COLUMNS`)."""
+    declared finer terrain laid over it), the declared ``access`` and the vehicle ``reach``, with
+    what each collar rule removed per searched ground (``tally``, rows of :data:`SITE_COLUMNS`)."""
 
     terrain: Any
     access: SiteAccess | None = None
     #: The declared finer terrain's record, with its coverage of the analysis grid.
     site_terrain: dict[str, Any] | None = None
     tally: list[dict[str, Any]] = field(default_factory=list)
+    reach: Reach | None = None
 
     @property
     def declared(self) -> bool:
-        return self.access is not None or self.site_terrain is not None
+        """Whether any rule beyond the boundary, the terrain and the slope applies, so the run
+        notes what the rules removed."""
+
+        return self.access is not None or self.site_terrain is not None or self.reach is not None
 
     def count(self, tier: str, region: dict[str, Any]) -> None:
         """Add a searched ground's counts (``planning.search_region`` leaves them on it)."""
@@ -515,6 +544,8 @@ class Sites:
                 rules.append("outside the declared no-go areas")
             if self.access.tracks is not None:
                 rules.append(f"within {self.access.max_distance_m:g} m of a declared track")
+        if self.reach is not None:
+            rules.append(f"{self.reach.words()} (designs.search.reachability)")
         return "; ".join(rules)
 
     def record(self, search) -> dict[str, Any]:
@@ -532,10 +563,12 @@ class Sites:
             "totals": self.totals(),
             "access": None if self.access is None else self.access.record(),
             "site_terrain": self.site_terrain,
+            "reachability": None if self.reach is None else self.reach.record(),
         }
 
     def note(self, search) -> str | None:
-        """The run's note on its collar sites, where an access or a site terrain is declared."""
+        """The run's note on its collar sites, where an access or a site terrain is declared or
+        the vehicle reach applies."""
 
         if not self.declared:
             return None
@@ -551,6 +584,8 @@ class Sites:
             if self.access.tracks is not None:
                 parts.append(f"{t['beyond_track']} farther than {self.access.max_distance_m:g} m "
                              "from a declared track")  # fmt: skip
+        if self.reach is not None:
+            parts.append(f"{t['unreachable']} where no vehicle can drive from the open plain")
         kept = f"{t['kept']} remained"
         if self.site_terrain is not None:
             kept += f", {t['kept_on_site_terrain']} of them on the site terrain"
@@ -559,16 +594,44 @@ class Sites:
             f"the {len(self.tally)} grounds searched, " + ", ".join(parts) + f"; {kept}."
         )
 
+    def declared_notes(self, rows: list[dict[str, Any]]) -> list[str]:
+        """The run's notes on declared holes (``rows``, their design rows) that break the access
+        or that no vehicle reaches: each is scored where it is declared and never moved."""
+
+        notes = []
+        broken = [
+            f"{row['design_id']} ({row['access_status']})"
+            for row in rows
+            if row.get("access_status", MEETS) != MEETS
+        ]
+        if broken:
+            notes.append(
+                "Declared holes that break the declared access (designs.search.access), scored "
+                "where they are declared and not moved: " + "; ".join(broken) + "."
+            )
+        unreachable = [str(row["design_id"]) for row in rows if row.get("reachable") is False]
+        if unreachable:
+            notes.append(
+                "Declared holes no vehicle can drive to from the open plain "
+                "(designs.search.reachability), scored where they are declared and not moved: "
+                + ", ".join(unreachable)
+                + "."
+            )
+        return notes
+
     def no_collar_reason(self) -> str:
         access = "access, " if self.access is not None else ""
+        reach = "vehicle reach, " if self.reach is not None else ""
         return (
-            f"no collar and path satisfies the boundary, slope, {access}rig and separation limits"
+            f"no collar and path satisfies the boundary, slope, {access}{reach}rig and separation "
+            "limits"
         )
 
 
 def site_words(row: dict[str, Any]) -> str | None:
     """A design row's site fields in plain words ('access: meets the declared access; 120 m from
-    the nearest track; collar and slope on the site terrain'), None where it carries none."""
+    the nearest track; reachable by vehicle, 1,240 m over the ground from outside the licence or a
+    declared track; collar and slope on the site terrain'), None where it carries none."""
 
     parts = []
     status = row.get("access_status")
@@ -577,6 +640,18 @@ def site_words(row: dict[str, Any]) -> str | None:
     distance = row.get("track_distance_m")
     if isinstance(distance, int | float) and math.isfinite(distance):
         parts.append(f"{distance:,.0f} m from the nearest track")
+    reachable = row.get("reachable")
+    if isinstance(reachable, str):
+        # A table read back from its CSV can hold the flag as a word.
+        reachable = {"True": True, "False": False}.get(reachable)
+    if isinstance(reachable, bool | np.bool_):
+        route = row.get("route_length_m")
+        parts.append(
+            f"reachable by vehicle, {route:,.0f} m over the ground from outside the licence "
+            "or a declared track"
+            if reachable and isinstance(route, int | float) and math.isfinite(route)
+            else "no vehicle route from the open plain"
+        )
     collar, slope = row.get("collar_terrain"), row.get("slope_terrain")
     if isinstance(collar, str) and collar:
         parts.append(
@@ -591,22 +666,32 @@ def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=Non
     """The sites a drill calculation's specification declares, on ``base`` (the extent's
     terrain). With ``extent`` and ``grid`` (the analysis extent and its voxel grid) the declared
     site terrain's coverage of the grid's columns inside the extent is recorded, with how far it
-    lies above the extent's terrain there; one that covers none of them is refused."""
+    lies above the extent's terrain there; one that covers none of them is refused. With
+    ``extent`` the vehicle reach is built over the licence on the terrain the sites stand on
+    (``site_reach.build_reach``), where ``designs.search.reachability`` sets it."""
+
+    from mining_pipeline.core.drilling.site_reach import build_reach, read_reachability
 
     search = (spec.get("designs") or {}).get("search") or {}
-    if search.get("access") is None and search.get("site_terrain") is None:
+    rule = read_reachability(search.get("reachability"), resolve=resolve)
+    if search.get("access") is None and search.get("site_terrain") is None and rule is None:
         return Sites(terrain=base)
     epsg = int(spec["epsg"])
     access = read_access(search.get("access"), epsg=epsg, resolve=resolve)
-    if search.get("site_terrain") is None:
-        return Sites(terrain=base, access=access)
-    terrain, record = read_site_terrain(
-        search["site_terrain"], epsg=epsg, resolve=resolve, base=base,
-        extent_datum=extent_vertical_datum(spec, resolve),
-    )  # fmt: skip
-    if extent is not None and grid is not None:
-        record["coverage"] = _coverage(terrain, extent, grid)
-    return Sites(terrain=terrain, access=access, site_terrain=record)
+    terrain, record = base, None
+    if search.get("site_terrain") is not None:
+        terrain, record = read_site_terrain(
+            search["site_terrain"], epsg=epsg, resolve=resolve, base=base,
+            extent_datum=extent_vertical_datum(spec, resolve),
+        )  # fmt: skip
+        if extent is not None and grid is not None:
+            record["coverage"] = _coverage(terrain, extent, grid)
+    reach = None
+    if rule is not None and extent is not None:
+        reach = build_reach(
+            terrain, rule=rule, licence=licence_area(spec, resolve), access=access, epsg=epsg
+        )
+    return Sites(terrain=terrain, access=access, site_terrain=record, reach=reach)
 
 
 def _coverage(terrain, extent, grid) -> dict[str, Any]:

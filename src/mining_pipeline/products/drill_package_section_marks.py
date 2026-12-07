@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products import package_frame as frame
+from mining_pipeline.products import section_panel, sheet_labels
 from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M, HALO, clip_to_ground
 
 if TYPE_CHECKING:
@@ -51,27 +51,12 @@ def metres_per_point(ax) -> float:
     return abs(x1 - x0) / (width_in * 72.0)
 
 
-#: A deposit-hypothesis body on a section: the cells the plane cuts, cell-true, outlined along
-#: the cells' edges by one thin line in its leading deposit model's colour over a thin white
-#: casing, as the depth of investigation is drawn (black over white), so the line reads on any
-#: colour of the model beneath (the owner's decision of 7 December 2026). Nothing fills a body:
-#: a tint laid over the model would change the colours that carry its values. The heavy outline
-#: edged in black it replaced hid the model beneath and cut each cell's corners.
-BODY_LINE_WIDTH, BODY_CASING_WIDTH = 0.9, 2.0
-
-
-def body_style(S: PackageScene, target: str) -> tuple[str, str, str]:
-    """A deposit-hypothesis body as the sections name it: its id, its leading deposit model's
-    label and that model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``), from the
-    deposit-hypotheses run's dimension table (``PackageScene.deposit_bodies``)."""
+def body_name(S: PackageScene, target: str) -> tuple[str, str]:
+    """A deposit-hypothesis body as the sections name it: its id and its leading deposit model's
+    label, from the deposit-hypotheses run's dimension table (``PackageScene.deposit_bodies``)."""
 
     row = (getattr(S, "deposit_bodies", None) or {}).get(target) or {}
-    model = str(row.get("leading_deposit_model") or "")
-    return (
-        str(row.get("body") or target),
-        str(row.get("leading_label") or ""),
-        color_ramps.DEPOSIT_MODEL_COLOURS.get(model, "#888888"),
-    )
+    return str(row.get("body") or target), str(row.get("leading_label") or "")
 
 
 def body_cuts(D: PackageDrawing, sec: Section) -> dict[str, np.ndarray]:
@@ -112,46 +97,20 @@ def body_cuts(D: PackageDrawing, sec: Section) -> dict[str, np.ndarray]:
     return cuts
 
 
-def pixel_edges(x, z, mask) -> list[np.ndarray]:
-    """The outline of the pixels ``mask`` marks (rows at elevations ``z``, columns at ``x``) as
-    segments along the pixels' own edges, each (start, end) of (x, z): every edge between a
-    marked pixel and one that is not, so the outline is the cells' as the plane cuts them."""
-
-    x, z = np.asarray(x, float), np.asarray(z, float)
-    dx = (x[-1] - x[0]) / (len(x) - 1) if len(x) > 1 else 1.0
-    dz = (z[-1] - z[0]) / (len(z) - 1) if len(z) > 1 else 1.0
-    across = np.r_[x - dx / 2, x[-1] + dx / 2]
-    up = np.r_[z - dz / 2, z[-1] + dz / 2]
-    marked = np.pad(np.asarray(mask, bool), 1)
-    row, column = np.nonzero(marked[1:-1, 1:] != marked[1:-1, :-1])
-    upright = np.stack([np.c_[across[column], up[row]], np.c_[across[column], up[row + 1]]], 1)
-    row, column = np.nonzero(marked[1:, 1:-1] != marked[:-1, 1:-1])
-    level = np.stack([np.c_[across[column], up[row]], np.c_[across[column + 1], up[row]]], 1)
-    return list(np.concatenate([upright, level]))
-
-
 def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
     """The deposit-hypothesis bodies the section cuts (:func:`body_cuts`), each as its cells
-    outlined along their edges in its leading deposit model's colour over a white casing
-    (:data:`BODY_LINE_WIDTH`, :data:`BODY_CASING_WIDTH`), its id among the section's labels
-    (``Section.labels``) at the middle of its top, so the page places it with the holes' names:
-    in a long section's rows with a leader down to the body, in a hole's section clear of every
-    word already written; returns their keys."""
-
-    from matplotlib.collections import LineCollection
+    outlined along their edges in the one outline every section draws a body in
+    (``section_panel.draw_outline``), its id among the section's labels (``Section.labels``)
+    at the middle of its top, so the page places it with the holes' names: in a long section's
+    rows with a leader down to the body, in a hole's section clear of every word already
+    written; returns their keys."""
 
     cuts = body_cuts(D, sec)
     for target, inside in cuts.items():
-        name, _, colour = body_style(D.scene, target)
-        edges = pixel_edges(sec.fxs, sec.fzs, inside)
-        # The casing is a collection of its own under the line rather than a stroke around each
-        # edge, which would lay each edge's white over its neighbour's colour at every corner.
-        lines = [
-            LineCollection(edges, colors=c, linewidths=width, capstyle="projecting", zorder=z)
-            for c, width, z in (("white", BODY_CASING_WIDTH, 6.4), (colour, BODY_LINE_WIDTH, 6.5))
-        ]
-        for line in lines:
-            ax.add_collection(line)
+        name, _ = body_name(D.scene, target)
+        lines = section_panel.draw_outline(
+            ax, section_panel.pixel_outline(sec.fxs, sec.fzs, inside)
+        )
         # A cell can stand partly above the ground; the body stops at the ground line.
         clip_to_ground(ax, sec.fxs, sec.fground, *lines)
         zi, xi = np.nonzero(inside)
@@ -165,25 +124,32 @@ def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
     return frozenset(cuts)
 
 
+def body_words(S: PackageScene) -> str:
+    """What a drill package's section captions say of the deposit-hypothesis bodies, where it
+    draws any (:func:`draw_bodies`)."""
+
+    if not getattr(S, "deposit_body_cells", None):
+        return ""
+    return (
+        "Each deposit-hypothesis body a hole is aimed at or passes through is outlined where the "
+        "section cuts its cells, by a black dotted line over a thin white casing, and named. "
+    )
+
+
 def body_key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
     """The key's entry of each deposit-hypothesis body a page's panels draw
-    (:func:`draw_bodies`): its outline, a line in its leading deposit model's colour over a white
-    casing."""
-
-    import matplotlib.patheffects as pe
-    from matplotlib.lines import Line2D
+    (:func:`draw_bodies`): its outline, as ``section_panel.outline_key`` draws it."""
 
     handles: list[Any] = []
     for target in sorted(drawn.bodies):
-        name, model, colour = body_style(S, target)
+        name, model = body_name(S, target)
         handles.append(
-            Line2D(
-                [], [], color=colour, lw=BODY_LINE_WIDTH,
-                path_effects=[pe.withStroke(linewidth=BODY_CASING_WIDTH, foreground="white")],
-                label=f"deposit-hypothesis body {name}" + (f" ({model})" if model else "")
-                + ", the cells the section cuts",
+            section_panel.outline_key(
+                f"deposit-hypothesis body {name}"
+                + (f" ({model})" if model else "")
+                + ", the cells the section cuts"
             )
-        )  # fmt: skip
+        )
     return handles
 
 
@@ -565,16 +531,29 @@ def line_crossings(D: PackageDrawing, sec: Section, columns) -> list[tuple[float
     return sorted(out)
 
 
+#: A 2.5-D line crossing a joint 3-D model: a thin dash-dotted vertical, dash-dotted so it reads
+#: apart from a deposit-hypothesis body's dotted outline (``section_panel.BODY_DOTS``).
+CROSSING_LINE: dict[str, Any] = {"color": "black", "lw": 0.6, "ls": (0, (5.0, 1.5, 1.0, 1.5))}
+
+
 def draw_crossings(ax, sec: Section) -> bool:
     """The 2.5-D lines crossing a joint 3-D model drawn in their place (``Section.crossings``):
-    a thin dotted vertical at each, named with the line's id at the top of the panel; returns
-    whether it draws any."""
+    a thin dash-dotted vertical at each (:data:`CROSSING_LINE`), named with the line's id at the
+    top of the panel; returns whether it draws any."""
 
     top = ax.get_ylim()[1]
     for x, line_id in sec.crossings:
-        ax.axvline(x, color="black", lw=0.6, ls=":", zorder=6)
+        ax.axvline(x, zorder=6, **CROSSING_LINE)
         ax.annotate(
             line_id, (x, top), xytext=(1.5, -2.0), textcoords="offset points", rotation=90,
             fontsize=5.0, ha="left", va="top", zorder=15, path_effects=HALO,
         )  # fmt: skip
     return bool(sec.crossings)
+
+
+def crossing_key() -> Any:
+    """The key's entry of the crossings :func:`draw_crossings` draws, in their line style."""
+
+    from matplotlib.lines import Line2D
+
+    return Line2D([], [], **CROSSING_LINE, label="2.5-D IP line crossing, named")

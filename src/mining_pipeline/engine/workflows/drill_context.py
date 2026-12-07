@@ -85,9 +85,9 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
 
 def declared_sites(ctx: Context):
     """Where this run's collars and trenches may stand (``collar_sites.Sites``): on the extent's
-    terrain, or the specification's finer site terrain laid over it, under its declared access.
-    Read afresh for every designs stage, so a back-test's or a variant's count of what each rule
-    removed is its own."""
+    terrain, or the specification's finer site terrain laid over it, under its declared access
+    and where a vehicle can reach. Read afresh for every designs stage, so a back-test's or a
+    variant's count of what each rule removed is its own."""
 
     from mining_pipeline.core.drilling.collar_sites import declared_sites as read
 
@@ -95,11 +95,13 @@ def declared_sites(ctx: Context):
 
 
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
-                  screen=None, *, tier: str):  # fmt: skip
+                  screen=None, *, tier: str, eligible=None):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
     (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
     reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
-    paths where persistence cannot. What each collar rule removed is counted under ``tier``."""
+    paths where persistence cannot. ``eligible`` (flat) holds the cells whose target metres a
+    design counts, the designs stage's cells at or below the minimum target depth unless given.
+    What each collar rule removed is counted under ``tier``."""
 
     from mining_pipeline.core.drilling.planning import search_region
 
@@ -107,7 +109,7 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
     found = search_region(
         model,
         ground,
-        eligible=designs["eligible"],
+        eligible=designs["eligible"] if eligible is None else eligible,
         terrain=sites.terrain,
         boundary=designs["boundary"],
         rigs=designs["rigs"],
@@ -117,6 +119,7 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
         channel=designs["channel"],
         screen=screen,
         access=sites.access,
+        reach=sites.reach,
     )
     sites.count(tier, ground)
     return found

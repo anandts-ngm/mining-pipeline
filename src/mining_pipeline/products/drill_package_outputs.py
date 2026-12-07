@@ -49,11 +49,10 @@ from mining_pipeline.products.drill_package_sections import (
     CHI_DISPLAY_FLOOR_SI,
     DISPLAY_STEP_M,
     DOI_MEDIAN_MAG_CELLS,
-    DOI_MEDIAN_STATIONS,
-    OPTION_COLOUR,
     REGION_COLOUR,
     PackageDrawing,
     design_colour,
+    magnetic_panels,
     palette_name,
 )
 from mining_pipeline.products.drill_package_structure import (
@@ -67,6 +66,7 @@ from mining_pipeline.products.hole_value import (
     rig_time_statement,
     rig_time_words,
 )
+from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
 
 __all__ = [
     "CLASS_NOTE",
@@ -869,7 +869,7 @@ def _designs(colours: dict[str, str], symbol, geometry_type: int):
     def style(frame) -> str:
         categories = [
             (row.design_id, row.drill_hole_id or f"{row.design_id} (option)",
-             symbol(colours.get(row.design_id, OPTION_COLOUR), bool(row.drill_hole_id)))
+             symbol(colours.get(row.design_id, color_ramps.PROPOSED_OPTION_COLOUR), bool(row.drill_hole_id)))
             for row in frame.drop_duplicates("design_id").itertuples()
         ]  # fmt: skip
         return _by("design_id", categories, geometry_type)
@@ -1135,11 +1135,51 @@ def volume_method(S: PackageScene) -> str:
     )
 
 
+def site_methods(record: dict, *, trench: bool) -> list[str]:
+    """The Methods sentences on the declared access, the vehicle reach and the declared site
+    terrain, each with its basis, from the run's record of them: ``Designs_Summary.json``'s
+    ``collar_sites`` for the holes, its ``trenches`` for the trenches (``trench``). The drill and
+    the trench packages both state them through this, so the two say the same rules."""
+
+    from mining_pipeline.core.drilling.collar_sites import access_words
+    from mining_pipeline.core.drilling.site_reach import reach_words
+
+    subject = "every trench's dug stretch" if trench else "every searched collar"
+    statements = []
+    access = record.get("access")
+    if access:
+        statements.append(
+            f"Access (designs.search.access): {subject} lies {access_words(access)}: "
+            f"{access['basis']}"
+        )
+    reach = record.get("reachability")
+    if reach:
+        where = ", at one point at least," if trench else ""
+        statements.append(
+            f"Vehicle reach (designs.search.reachability): {subject} is{where} {reach_words(reach)}"
+        )
+    terrain = record.get("site_terrain")
+    if terrain:
+        offset = terrain.get("vertical_offset_m")
+        shift = f", shifted {float(offset):+g} m onto the extent terrain's datum" if offset else ""
+        role = (
+            "is the ground the trenches are laid and dug on"
+            if trench
+            else "gives each collar its elevation and slope and the ground its hole stays below"
+        )
+        statements.append(
+            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
+            f"{terrain['vertical_datum']}{shift}, {role} wherever it covers, the extent's terrain "
+            f"elsewhere: {terrain['basis']}"
+        )
+    return statements
+
+
 def collar_methods(S: PackageScene) -> list[str]:
     """The Methods statement on where the run let a collar stand, where the package draws a
     designed hole: the rules in the order the run applied them, with what each removed where the
-    run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access and site terrain
-    the specification declares, each with its basis."""
+    run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access, vehicle reach
+    and site terrain it recorded, each with its basis (:func:`site_methods`)."""
 
     import json
 
@@ -1152,20 +1192,15 @@ def collar_methods(S: PackageScene) -> list[str]:
     record = (
         json.loads(path.read_text(encoding="utf-8")).get("collar_sites") if path.is_file() else None
     ) or {}
-    search = S.spec["designs"]["search"]
-    access = search.get("access")
     if record:
         rules = record["rules"]
     else:
-        slope = TrajectorySearch.declared(search).maximum_terrain_slope_deg
+        # A run made before it recorded its collar sites kept collars by these rules alone.
+        slope = TrajectorySearch.declared(S.spec["designs"]["search"]).maximum_terrain_slope_deg
         rules = (
             "inside the licence within the analysis extent; no steeper than "
             f"{slope:g} degrees across {SLOPE_BASELINE_M:g} m"
         )
-        if access and access.get("no_go"):
-            rules += "; outside the declared no-go areas"
-        if access and access.get("tracks"):
-            rules += f"; within {access['tracks']['max_distance_m']:g} m of a declared track"
     text = f"Collars: every searched collar stands {rules}, and its whole hole below the ground"
     totals = record.get("totals")
     if totals:
@@ -1174,25 +1209,14 @@ def collar_methods(S: PackageScene) -> list[str]:
             removed.append(f"{totals['in_no_go']} lay inside a no-go area")
         if totals.get("beyond_track"):
             removed.append(f"{totals['beyond_track']} lay too far from a track")
+        if totals.get("unreachable"):
+            removed.append(f"{totals['unreachable']} could not be reached by a vehicle")
         text += (
             f"; of the {totals['sites']} candidate sites within reach of the grounds searched, "
             + ", ".join(removed)
             + " (Collar_Sites.csv)"
         )
-    statements = [text + "."]
-    if access:
-        statements.append(f"Access (designs.search.access): {access['basis']}")
-    terrain = search.get("site_terrain")
-    if terrain:
-        offset = terrain.get("vertical_offset_m")
-        shift = f", shifted {float(offset):+g} m onto the extent terrain's datum" if offset else ""
-        statements.append(
-            f"Site terrain (designs.search.site_terrain): {Path(terrain['path']).name}, heights on "
-            f"{terrain['vertical_datum']}{shift}, gives each collar its elevation and slope and "
-            "the ground its hole stays below wherever it covers, the extent's terrain elsewhere: "
-            f"{terrain['basis']}"
-        )
-    return statements
+    return [text + ".", *site_methods(record, trench=False)]
 
 
 def methods(D: PackageDrawing) -> list[str]:
@@ -1241,11 +1265,6 @@ def methods(D: PackageDrawing) -> list[str]:
         "stretches, the chargeable threshold, the depths of investigation and every value quoted "
         "are the cells' own, read as the drill calculation reads the models."
     )
-    ip_rule = (
-        "the base of the deepest admitted cell"
-        if deepest
-        else "the top of the shallowest cell not admitted"
-    )
     magnetic_rule = (
         "deepest depth at which the cells' sensitivity index is still at or below"
         if deepest
@@ -1253,41 +1272,51 @@ def methods(D: PackageDrawing) -> list[str]:
     )
     mag_core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
     doi = (
-        "Depth of investigation: one surface per IP line by the run's own rule "
+        "Depth of investigation: each IP panel's as its line's IP package draws it "
+        "(ip_section_display.line_section), chargeability by the IP index and resistivity by the "
+        "DC index, a cell admitted where the index is at or below the level its IP run judged it "
+        "by, at every electrode station the base of the deepest admitted cell, a running median "
+        f"over {DOI_MEDIAN_STATIONS} stations, at the same depth below the package's ground; "
+        f"for magnetics the {magnetic_rule} {S.mag_doi_level:g} in every section column, a "
+        f"running median over {DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. The models are drawn in "
+        "full colour throughout, each depth of investigation as a thin line. The drill "
+        "calculation reads its own cells as evidence by its own rule "
         f"(geophysics.ip.member_doi = {S.ip_member_doi}: a cell is admitted where its "
-        f"{S.ip_doi_words} at or below {S.ip_doi_level:g}), at every electrode station "
-        f"{ip_rule}, a running median over {DOI_MEDIAN_STATIONS} stations; for magnetics the "
-        f"{magnetic_rule} {S.mag_doi_level:g} in every section column, a running median over "
-        f"{DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. "
+        f"{S.ip_doi_words} at or below {S.ip_doi_level:g})."
     )
-    if settings.doi_fade_floor >= 1.0:
-        doi += "The models are drawn in full colour throughout, the surface as a thin line."
-    else:
-        doi += (
-            f"Full colour above it; below, the opacity falls linearly to "
-            f"{settings.doi_fade_floor:g} at the same surface taken at the threshold + "
-            f"{settings.doi_fade_band:g}."
-        )
     statements += [
         "Sections: vertical planes along each hole's grid azimuth at true scale "
         f"({settings.section_window_m:.0f} m window); long sections along each IP line and along "
         "the long axis of each target volume no line passes over, where a drawn hole passes within "
         f"the long section's window ({settings.long_window_m:.0f} m; the nearest where none does, "
         "every one in a package of no hole), each drawn at true scale across a page of its own "
-        "for chargeability, for resistivity and for magnetic susceptibility. Holes within the "
-        "window are projected with their distance"
+        "for chargeability, for resistivity and for magnetic susceptibility"
+        + (
+            ", the susceptibility page drawing the scalar model above the MVI model's "
+            "magnetisation amplitude (effective susceptibility), each with its own depth of "
+            "investigation by the same rule"
+            if "mvi" in magnetic_panels(S)
+            else ""
+        )
+        + ". Holes within the window are projected with their distance"
         + (f"; drilled holes carry their {composite_words(S)}." if S.holes else "."),
         geophysics,
         doi,
         f"Colours: chargeability {palette_name('chargeability')}, linear per IP line from the "
-        "2nd to the 98th percentile of its admitted cells inside the electrode spread, with a "
-        "dashed contour at the line's chargeable threshold; resistivity "
-        f"{palette_name('resistivity')}, per line in log10 over the same percentiles, cells held "
-        "at a resistivity bound left out of the stretch; susceptibility "
+        "2nd to the 98th percentile of its cells inside the electrode spread and its IP DOI, "
+        "with a dashed contour at the line's chargeable threshold; resistivity "
+        f"{palette_name('resistivity')}, per line in log10 over the same percentiles of its "
+        "cells inside its DC DOI, cells held at a resistivity bound left out of the stretch; "
+        "each line's as its IP package draws it; susceptibility "
         f"{palette_name('susceptibility')}, linear from 0 to {D.chi_top:g} SI (the larger of "
         f"{CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile, {D.chi_p98:.4g} SI, of the drawn "
-        f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it); "
-        f"composites {palette_name('concentration')}, log10 from the 5th percentile to the "
+        f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it)"
+        + (
+            ", the MVI magnetisation amplitude on the same scale"
+            if "mvi" in magnetic_panels(S)
+            else ""
+        )
+        + f"; composites {palette_name('concentration')}, log10 from the 5th percentile to the "
         "maximum of each element's composites.",
         "Quoted values: every value in the text, tables and GeoPackage is the model's own cell "
         "value along the planned path, sampled every 2.5 m"

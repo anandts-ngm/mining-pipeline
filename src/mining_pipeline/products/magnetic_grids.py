@@ -6,13 +6,15 @@ that description into the tags each GeoTIFF carries, the shared colour scale QGI
 draw it on, and one PNG map sheet per grid and block. It renders values already computed; it
 derives nothing.
 
-A grid is drawn between the centres of its cells and contoured there (``between_centres``, the
-owner's decision of 2 December 2026): a magnetic grid is an interpolated continuous surface, so
-its cells drawn whole show the grid, not the field. Its colours are interpolated bilinearly
-between the cell centres and its contours (:func:`grid_contours`) are drawn at the interval the
-processing standard's rule gives its colour stretch, every fifth an index contour drawn heavier
-and labelled; a vertical derivative and the tilt are contoured at zero alone and the edge
-detectors not at all (:func:`contouring`). The GeoTIFF keeps the cells, the values.
+A grid is drawn between the centres of its cells (``between_centres``, the owner's decision of
+2 December 2026): a magnetic grid is an interpolated continuous surface, so its cells drawn whole
+show the grid, not the field. The sheets draw its colours interpolated bilinearly between the
+cell centres as an image alone, a map page of the shared layout (``sheet_package.map_page``).
+Its contours (:func:`grid_contours`) are drawn in the 3-D view only (``scene_magnetic_drapes``;
+the owner's request of 7 December 2026), at the interval the processing standard's rule gives
+its colour stretch, every fifth an index contour; a vertical derivative and the tilt are
+contoured at zero alone and the edge detectors not at all (:func:`contouring`). The GeoTIFF keeps
+the cells, the values.
 """
 
 from __future__ import annotations
@@ -33,32 +35,20 @@ from mining_pipeline.core.magnetics.interpretation import (
     grid_product,
 )
 from mining_pipeline.products import between_centres, color_ramps, map_sheets, sheet_package
-from mining_pipeline.products.map_sheets import (
-    BACKGROUND,
-    BOUNDARY_COLOUR,
-    SHEET_DPI,
-    SHEET_SIZE_IN,
-    plain_number,
-    tick_label,
-)
+from mining_pipeline.products.map_sheets import SHEET_DPI
 
 #: The footer's reading of the campaign status, which the run's own status word would not give.
 SHEET_STATUS = {
     "PRODUCTION": "Production campaign grids; magnetic interpretation remains non-unique.",
 }
 SHEET_FOOTER = "Provisional, non-scoring magnetic interpretation."
+#: The outline of the ground a survey covers, on a grid's sheet and in the QGIS project (points).
 COVERAGE_COLOUR = "#1f2a5a"
-#: The contours over a grid: neutral dark lines, which read over every colour of its palette,
-#: an index contour darker and heavier (in points on a sheet).
+COVERAGE_WIDTH = 0.9
+#: A grid's contours in the 3-D view: neutral dark lines, which read over every colour of its
+#: palette, an index contour darker.
 CONTOUR_COLOUR = "#3d3d3d"
 INDEX_COLOUR = "#111111"
-CONTOUR_WIDTH = 0.35
-INDEX_WIDTH = 0.75
-#: A contour below zero of a signed grid (one drawn on a scale diverging about zero: the
-#: derivatives, the tilt) is dashed, so its sign reads without its colours. A field drawn on a
-#: sequential scale (the residual field, its reduction to the pole) keeps solid lines: its zero
-#: is no boundary, and a field lying mostly below zero would be dashed throughout.
-NEGATIVE_DASHES = (3.0, 2.0)
 #: The grids contoured at zero alone. A vertical derivative and the tilt derivative change sign
 #: near the edges of sources magnetised along the field, so their zero is the one level that marks
 #: a boundary (Blakely 1995, Potential Theory in Gravity and Magnetic Applications, chapter 12;
@@ -76,30 +66,20 @@ ZERO_CONTOURED = frozenset(
 UNCONTOURED = frozenset(
     {"horizontal_gradient", "analytic_signal", "horizontal_tilt_angle", "theta_map"}
 )
-#: What a sheet says of a grid contoured at zero alone, and of one drawn without contours.
-ZERO_NOTE = (
-    "The zero contour alone, drawn thin: a derivative changes sign near the edges of "
-    "sources magnetised along the field (Miller and Singh 1994; Blakely 1995), displaced where "
-    "the field is inclined or the sources carry remanence; its other levels would trace the noise "
-    "it amplifies."
-)
-UNCONTOURED_NOTE = (
-    "No contours: the grid is never below zero and marks the edges of sources by its highs, which "
-    "its colours show."
+#: What a sheet says of how its grid is drawn.
+BETWEEN_CENTRES_NOTE = (
+    "Drawn between cell centres, never into a blank cell; the GeoTIFF holds the cells, the values."
 )
 
 
 @dataclass(frozen=True)
 class GridContours:
-    """A grid's contours between its cell centres: each line with its level and whether it is an
-    index contour, the levels it is contoured at (:func:`contour_levels`) and how
-    (:func:`contouring`)."""
+    """A grid's contours between its cell centres, as the 3-D view draws them: each line with
+    its level and whether it is an index contour, the levels it is contoured at
+    (:func:`contour_levels`) and how (:func:`contouring`)."""
 
     lines: tuple[tuple[float, bool, Any], ...]
     levels: between_centres.GridLevels
-    #: Whether the grid is signed (drawn on a scale diverging about zero), its lines below zero
-    #: dashed.
-    signed: bool = False
     contouring: str = "levels"
 
     @property
@@ -108,7 +88,7 @@ class GridContours:
 
 
 def unit_text(unit: str) -> str:
-    """A grid's unit as a contour's label writes it: degrees as their sign."""
+    """A grid's unit as a contour class of the 3-D view writes it: degrees as their sign."""
 
     return "°" if unit == "degrees" else f" {unit}"
 
@@ -160,77 +140,7 @@ def grid_contours(
         (item.level, index[item.level], item.geometry)
         for item in between_centres.contour_lines(values, transform, levels.levels)
     )
-    signed = colour_scale.normalization == "symmetric"
-    return GridContours(lines, levels, signed, contouring(product))
-
-
-def contour_words(contours: GridContours, unit: str) -> str:
-    """What a sheet says of how its grid is drawn and contoured, in one note."""
-
-    levels = contours.levels
-    if contours.contouring == "none":
-        return f"{drawing_note(contoured=False)} {UNCONTOURED_NOTE}"
-    if contours.contouring == "zero":
-        crossing = "" if contours.lines else " The grid does not cross zero here."
-        return f"{drawing_note(contoured=bool(contours.lines))} {ZERO_NOTE}{crossing}"
-    if levels.interval is None:
-        return f"{drawing_note(contoured=False)} No contours: the colour stretch is empty."
-    every = levels.interval * between_centres.display_standard().continuous_grids.index_every
-    return (
-        f"{BETWEEN_CENTRES_NOTE} Contours every {plain_number(levels.interval)}{unit_text(unit)}, every "
-        f"{plain_number(every)}{unit_text(unit)} heavier and labelled"
-        + (", below zero dashed" if contours.signed else "")
-        + f"; beyond the colour stretch only every {plain_number(levels.outer_interval)}{unit_text(unit)}."
-    )
-
-
-def drawing_note(*, contoured: bool = True) -> str:
-    """What a grid sheet says of how it is drawn, naming its contours only where it has some."""
-
-    also = ", contours too," if contoured else ","
-    return (
-        f"Drawn between cell centres{also} never "
-        "into a blank cell; the GeoTIFF holds the cells, the values."
-    )
-
-
-#: What the package says of how its grids are drawn.
-BETWEEN_CENTRES_NOTE = drawing_note()
-
-
-def draw_contours(axes, contours: GridContours, frame, unit: str) -> list:
-    """Draw a grid's contours over its map, the index contours heavier and labelled with their
-    value; returns the legend entries."""
-
-    for level, index, geometry in contours.lines:
-        map_sheets.draw_lines(
-            axes, geometry, colour=INDEX_COLOUR if index else CONTOUR_COLOUR,
-            width=INDEX_WIDTH if index else CONTOUR_WIDTH, halo=None,
-            dashes=NEGATIVE_DASHES if contours.signed and level < 0 else None, zorder=2.5,
-        )  # fmt: skip
-        if index:
-            map_sheets.label_lines(
-                axes, geometry, tick_label(level), colour=INDEX_COLOUR, frame=frame, size=5.5
-            )
-    if contours.contouring == "zero" and contours.lines:
-        return [
-            map_sheets.line_handle(
-                CONTOUR_COLOUR, CONTOUR_WIDTH, f"Zero contour (0{unit_text(unit)})"
-            )
-        ]
-    if contours.interval is None:
-        return []
-    every = contours.interval * between_centres.display_standard().continuous_grids.index_every
-    return [
-        map_sheets.line_handle(
-            CONTOUR_COLOUR,
-            CONTOUR_WIDTH,
-            f"Contour every {plain_number(contours.interval)}{unit_text(unit)}",
-        ),
-        map_sheets.line_handle(
-            INDEX_COLOUR, INDEX_WIDTH, f"Index contour every {plain_number(every)}{unit_text(unit)}"
-        ),
-    ]
+    return GridContours(lines, levels, contouring(product))
 
 
 _FILE_NAME = re.compile(r"_(upward_\d+m)_v01\.tif$")
@@ -437,26 +347,20 @@ def write_map_sheets(
                 boundary=boundary_geometries,
                 outline=scope.outline,
                 outline_label=scope.outline_label,
-                header=f"{project_name} | {scope.label}",
-                footer=" | ".join(
-                    part
-                    for part in (
-                        f"Run {run_id}",
-                        f"generated {created}",
-                        f"EPSG:{epsg}",
-                        destination.name,
-                    )
-                    if part
-                ),
-                status_note=SHEET_STATUS.get(status, SHEET_FOOTER),
+                project=project_name,
+                place=scope.label,
+                status=SHEET_STATUS.get(status, SHEET_FOOTER),
                 epsg=epsg,
                 notes=scope.notes,
+            )
+            map_sheets.footer(
+                figure,
+                f"Run {run_id} | generated {created} | EPSG:{epsg} | {destination.name}",
             )
             sheet_package.save_sheet(figure, destination)
             written.append(destination)
             record = colour_scale.as_dict()
             record.pop("palette_stops")
-            levels = contour_levels(name, values, colour_scale)
             records.append(
                 {
                     "file": destination.name,
@@ -468,12 +372,6 @@ def write_map_sheets(
                     "definition": product.definition,
                     "reference": product.reference,
                     "color_scale": record,
-                    "contours": {
-                        "contouring": contouring(name),
-                        "interval": levels.interval,
-                        "outer_interval": levels.outer_interval,
-                        "levels": len(levels.levels),
-                    },
                 }
             )
     methods = directory / "Map_Methods.json"
@@ -547,15 +445,13 @@ def sheet_frame(extent) -> tuple[float, float, float, float]:
 
 #: How opaque a grid is drawn over a terrain hillshade, so the relief shows through it.
 RELIEF_GRID_ALPHA = 0.85
-#: Where a grid sheet's map lies on the page (left, bottom, width, height).
-MAP_RECT = (0.07, 0.11, 0.6, 0.76)
 
 
 def map_frame(frame) -> tuple[float, float, float, float]:
-    """``frame`` widened to the shape of a grid sheet's map, which then fills its whole panel
+    """``frame`` widened to the shape of a map page's map, which then fills its whole panel
     (``sheet_package.to_panel``)."""
 
-    return sheet_package.to_panel(frame, MAP_RECT)
+    return sheet_package.to_panel(frame, sheet_package.MAP_RECT)
 
 
 def draw_sheet(
@@ -567,125 +463,79 @@ def draw_sheet(
     boundary,
     outline,
     outline_label: str,
-    header: str,
-    footer: str,
-    status_note: str,
+    project: str,
     epsg: int,
+    place: str | None = None,
     notes: Sequence[str] = (),
     frame=None,
     relief=None,
+    areas: Sequence[tuple[str, Any]] = (),
+    geology: Sequence[Any] = (),
     legend: Sequence[Any] = (),
     marks: Callable[[Any], None] | None = None,
+    status: str | None = None,
 ):
-    """One A4 sheet of a grid: the map, its colour bar, legend and notes. Returns the figure and
-    the map axes, so a caller can draw more on the map before saving it.
+    """One A4 map page of a grid (``sheet_package.map_page``): the map, its colour bar, key and
+    notes. Returns the figure and the map axes.
 
-    ``values`` are top-row-first cells over ``extent`` (left, right, bottom, top). ``frame`` is
-    the map's extent, already widened to the map's shape (:func:`map_frame`), by default
-    :func:`sheet_frame` so widened. ``relief``, a hillshade from 0 to 1 over the frame or the
-    satellite background over it (``map_sheets.draw_relief``), is drawn under the grid and the
-    grid at :data:`RELIEF_GRID_ALPHA` over it.
-    ``legend`` adds handles after the boundary, the outline and the contours. The grid is drawn
-    between its cell centres and contoured there (:func:`grid_contours`). ``marks`` draws a
-    caller's marks on the map (its anomaly picks) before the contours' values are written,
-    which keep clear of the marks drawn as ``sheet_labels.KEPT_CLEAR``: written first, a value
-    covered Urtiin Gol's pick GN-008.
+    ``project`` heads the page and the grid's title follows ``place`` (``map_sheets.titles``).
+    ``values`` are top-row-first cells over ``extent`` (left, right, bottom, top), drawn between
+    their cell centres (``map_sheets.draw_surface``). ``frame`` is the map's extent, by default
+    :func:`sheet_frame`. ``relief``, a hillshade or the satellite background over it
+    (``map_sheets.draw_relief``), is drawn under the grid and the grid at
+    :data:`RELIEF_GRID_ALPHA` over it. The licence ``boundary``, the named ``areas`` and the
+    ``geology``'s contacts are drawn over the grid, and the survey's coverage ``outline`` (its
+    outer edge) named ``outline_label``; ``legend`` adds the caller's key entries. ``marks``
+    draws a caller's marks on the map (its anomaly picks) before the areas are named, which then
+    keep clear of them. ``status`` is written at the bottom right.
     """
 
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
+    from shapely.geometry import box
 
-    figure = Figure(figsize=SHEET_SIZE_IN, dpi=SHEET_DPI, facecolor="white")
-    canvas = FigureCanvasAgg(figure)
-    figure.text(0.04, 0.955, header, fontsize=14, fontweight="bold", va="top")
-    figure.text(
-        0.04, 0.915, f"{product.title} ({product.unit})", fontsize=12, va="top", color="#222222"
-    )
-
-    frame = map_frame(sheet_frame(extent)) if frame is None else tuple(frame)
-    axes = figure.add_axes(MAP_RECT)
-    axes.set_facecolor(BACKGROUND)
-    # The frame is set first: the contours' labels are placed clear of the text on the map.
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    map_sheets.draw_relief(axes, relief, frame)
+    page = sheet_package.map_page(
+        project, f"{product.title} ({product.unit})",
+        sheet_frame(extent) if frame is None else tuple(frame), epsg=epsg, place=place,
+        relief=relief, boundary=boundary, areas=areas, geology=geology, geology_fill=False,
+    )  # fmt: skip
     map_sheets.draw_surface(
-        axes,
+        page.axes,
         values,
         extent,
         colour_scale,
-        frame=frame,
+        frame=page.frame,
         alpha=RELIEF_GRID_ALPHA if relief is not None else None,
     )
     if marks is not None:
-        marks(axes)
-    contours = grid_contours(values, extent, colour_scale, product=product.name)
-    contour_handles = draw_contours(axes, contours, frame, product.unit)
-    for geometry in boundary:
-        map_sheets.draw_outline(axes, geometry, colour=BOUNDARY_COLOUR, width=1.3, dashes=(5, 3))
+        marks(page.axes)
     # Only the outer edge: a flown block's coverage is a strip per line, and outlining every
     # strip would bury the grid it frames.
-    map_sheets.draw_outline(axes, map_sheets.exterior(outline), colour=COVERAGE_COLOUR, width=0.9)
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    map_sheets.graticule(axes, frame, epsg)
-    map_sheets.scale_bar(axes, frame)
-    map_sheets.north_arrow(figure)
-
-    _colour_bar(figure, colour_scale, product, contour_words(contours, product.unit))
-    key = figure.legend(
-        handles=[
-            Line2D([], [], color=BOUNDARY_COLOUR, lw=1.3, dashes=(5, 3), label="Licence boundary"),
-            Line2D([], [], color=COVERAGE_COLOUR, lw=0.9, label=outline_label),
-            *contour_handles,
-            *legend,
-        ],
-        loc="upper left",
-        bbox_to_anchor=(0.705, 0.43),
-        fontsize=8,
-        frameon=False,
+    map_sheets.draw_outline(
+        page.axes, map_sheets.exterior(outline), colour=COVERAGE_COLOUR, width=COVERAGE_WIDTH
     )
-    # The notes start below the legend, which grows with the handles a caller adds.
-    below = key.get_window_extent(canvas.get_renderer()).transformed(figure.transFigure.inverted())
-    # About 58 characters of the sheet font at 7 pt span the column from x=0.71 to the page
-    # edge; line identifiers and figures are wider than average text, and a wider wrap ran
-    # them off the sheet.
-    map_sheets.wrapped(
-        figure,
-        [
-            f"Method: {product.definition}.",
-            f"Reference: {product.reference}.",
-            *notes,
-        ],
-        x=0.71,
-        y=min(0.335, below.y0 - 0.015),
-        width=58,
-        bottom=0.075,
-        size=7,
-    )
-    figure.text(0.04, 0.035, footer, fontsize=7.5, color="#333333")
-    figure.text(0.96, 0.035, status_note, fontsize=7.5, color="#333333", ha="right")
-    return figure, axes
-
-
-def _colour_bar(
-    figure, colour_scale: color_ramps.ColorScale, product: GridProduct, drawing: str
-) -> None:
-    """The ramp exactly as the map was coloured, labelled in the product's unit, with the notes
-    on its stretch and colours and how the grid is drawn and contoured (``drawing``)."""
-
-    map_sheets.ramp_bar(
-        figure,
-        colour_scale,
-        (0.715, 0.48, 0.028, 0.38),
-        title=f"{product.title} ({product.unit})",
-    )
+    west, east, south, north = page.frame
+    shown = outline is not None and outline.intersects(box(west, south, east, north))
     low = map_sheets.format_value(colour_scale.source_minimum)
     high = map_sheets.format_value(colour_scale.source_maximum)
-    source = f"Cells drawn: {colour_scale.finite_count:,}; values {low} to {high} {product.unit}"
-    stretch = f"Stretch: {colour_scale.limits_basis}."
-    palette = f"Colours: {colour_description(product.name)}."
-    notes = [stretch, palette, source, drawing]
-    map_sheets.wrapped(figure, notes, x=0.805, y=0.86, width=30, bottom=0.48, size=7)
+    sheet_package.side_column(
+        page,
+        colour_scale=colour_scale,
+        scale_title=f"{product.title} ({product.unit})",
+        scale_notes=[
+            f"Stretch: {colour_scale.limits_basis}.",
+            f"Colours: {colour_description(product.name)}.",
+            f"Cells drawn: {colour_scale.finite_count:,}; values {low} to {high} {product.unit}",
+            BETWEEN_CENTRES_NOTE,
+        ],
+        key=[
+            *(
+                [Line2D([], [], color=COVERAGE_COLOUR, lw=COVERAGE_WIDTH, label=outline_label)]
+                if shown
+                else []
+            ),
+            *legend,
+        ],
+        notes=[f"Method: {product.definition}.", f"Reference: {product.reference}.", *notes],
+        status=status,
+    )
+    return page.figure, page.axes

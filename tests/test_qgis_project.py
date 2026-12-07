@@ -1313,3 +1313,10 @@ def test_terrain_support_ramps_render_with_current_palette():
     for quantity, palette in (("elevation", "elevation"), ("slope_angle", "slope")):
         style = pseudocolor_style(0.0, 100.0, quantity=quantity)
         assert style.ramp == color_ramps.stops(palette)
+
+
+def test_a_colour_is_written_as_qgis_takes_it_opaque_or_at_an_opacity():
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    assert qgis_rgba("#ff8000") == "255,128,0,255"
+    assert qgis_rgba("#ff8000", 0.6) == "255,128,0,153"
