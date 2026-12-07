@@ -13,7 +13,6 @@ Nothing here is production-accepted geophysics.
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +23,7 @@ import numpy as np
 from mining_pipeline.core.datasets.files import dataset_files, dataset_sha256
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.strict_json import finite_or_none
 
 from .contracts import ChargeabilityDefinition, RemoteElectrode, RemoteElectrodes
 
@@ -136,7 +136,7 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
     (:func:`repeats.assign_receivers`). Different acquisitions sharing a line identifier require
     explicit disambiguation, never silent deduplication.
     """
-    from mining_pipeline.core.magnetics.acquisition import as_roots
+    from mining_pipeline.core.datasets.paths import as_roots
 
     from .repeats import assign_receivers
 
@@ -786,7 +786,7 @@ def build_ip_line_support(
                     *([READING_LAYER] if len(readings_all) else []),
                 ],
                 "lines": [
-                    {k: _json_safe(v) for k, v in row.items() if k != "geometry"}
+                    {k: finite_or_none(v) for k, v in row.items() if k != "geometry"}
                     for row in line_rows
                 ],
                 "images": [path.name for path in images],
@@ -1068,17 +1068,9 @@ def _quality(readings) -> dict[str, Any]:
         "model_blocks": int(len(readings)),
         "non_positive_resistivity": int((resistivity <= 0).sum()),
         "missing_chargeability": int((~np.isfinite(chargeability)).sum()),
-        "resistivity_ohm_m_min": _json_safe(float(finite_r.min())) if finite_r.size else None,
-        "resistivity_ohm_m_max": _json_safe(float(finite_r.max())) if finite_r.size else None,
-        "chargeability_mv_v_min": _json_safe(float(finite_c.min())) if finite_c.size else None,
-        "chargeability_mv_v_max": _json_safe(float(finite_c.max())) if finite_c.size else None,
+        "resistivity_ohm_m_min": float(finite_r.min()) if finite_r.size else None,
+        "resistivity_ohm_m_max": float(finite_r.max()) if finite_r.size else None,
+        "chargeability_mv_v_min": float(finite_c.min()) if finite_c.size else None,
+        "chargeability_mv_v_max": float(finite_c.max()) if finite_c.size else None,
         "readings_outside_station_range": int((~readings["inside_line"].astype(bool)).sum()),
     }
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, np.generic):
-        return _json_safe(value.item())
-    return value

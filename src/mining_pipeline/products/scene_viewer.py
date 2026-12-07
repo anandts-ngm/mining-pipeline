@@ -5,23 +5,12 @@ from __future__ import annotations
 import argparse
 import textwrap
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
-
-
-def _local_reference(root: Path, value: str) -> Path:
-    reference = Path(value)
-    if reference.is_absolute():
-        return reference
-    link = urlsplit(value.replace("\\", "/"))
-    if link.scheme or link.netloc or link.query or link.fragment:
-        raise ValueError("native viewer inputs must be local file references")
-    return root / unquote(link.path)
 
 
 def scene_plotter(source: Path, *, off_screen: bool = False):
     """Preserve projected scientific scenes and separate illustrative local drill exports."""
     source = Path(source).resolve()
-    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.core.datasets.scene_transport import local_reference, read_scene_payload
 
     payload = read_scene_payload(source)
     if (
@@ -35,7 +24,7 @@ def scene_plotter(source: Path, *, off_screen: bool = False):
     if payload.get("coordinate_mode") == "local_hole":
         reference = payload.get("native_drill_export")
         if reference:
-            manifest = _local_reference(source.parent, reference)
+            manifest = local_reference(source.parent, reference, absolute=True)
         else:
             holes = payload.get("drillholes", [])
             if len(holes) != 1:

@@ -22,7 +22,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float, natural_key
 from mining_pipeline.products import (
     color_ramps,
@@ -36,7 +35,7 @@ from mining_pipeline.products.drill_database_package import (
     lithology_column,
     lithology_names,
 )
-from mining_pipeline.strict_json import dump_json, finite_or_none
+from mining_pipeline.strict_json import write_json
 
 __all__ = [
     "FOLDER",
@@ -178,9 +177,7 @@ def write_package(
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": created,
     }
-    atomic_bytes(
-        folder / f"{package_stem}_Facts.json", dump_json(finite_or_none(facts)).encode("utf-8")
-    )
+    write_json(folder / f"{package_stem}_Facts.json", facts)
     layers, views = _layers(settings, collars, tables, epsg)
     package_outputs.write_outputs(
         folder, package_stem, title=title, epsg=epsg, layers=layers, views=views,

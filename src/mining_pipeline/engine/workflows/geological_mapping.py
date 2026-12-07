@@ -15,8 +15,8 @@ from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products
-from mining_pipeline.core.remote_sensing.aster_spectral import VEGETATION_NDVI, process_scene
-from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+from mining_pipeline.core.remote_sensing.aster_spectral import process_scene
+from mining_pipeline.core.remote_sensing.satellite_common import VEGETATION_NDVI, NoUsableData
 from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
 
 INVENTORY = "Geological_Campaign.json"

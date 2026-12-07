@@ -26,7 +26,6 @@ floor, is carried into each value's uncertainty.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -79,7 +78,7 @@ class HeightResponse:
     def as_dict(self) -> dict:
         """Plain values, with an unknown number (a fit that could not be made) as None."""
 
-        return cast(dict, finite_or_none(asdict(self)))
+        return finite_or_none(asdict(self))
 
 
 def _slope(log_values: np.ndarray, heights: np.ndarray, groups: np.ndarray) -> float:

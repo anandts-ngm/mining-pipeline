@@ -31,13 +31,13 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.engine.workflows import drill_body_holes
-from mining_pipeline.engine.workflows.drill_adaptive import _finite
 from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
 from mining_pipeline.engine.workflows.drill_records import (
     design_grades,
     programme_records,
     write_programme,
 )
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["GROUNDS_FILE", "hole_tiers"]
 
@@ -120,7 +120,7 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
         **base,
         "files": list(dict.fromkeys(files)),
     }
-    record = _finite(json.loads(json.dumps(record, default=_plain)))
+    record = finite_or_none(record)
     ctx.notes.append(record["why"])
     sites = _sites(ctx, out, designs)
     _record(
@@ -146,21 +146,13 @@ def _sites(ctx: Context, out, designs: dict[str, Any]) -> dict[str, Any]:
     note = sites.note(designs["search"])
     if note:
         ctx.notes.append(note)
-    return _finite(json.loads(json.dumps(sites.record(designs["search"]), default=_plain)))
+    return finite_or_none(sites.record(designs["search"]))
 
 
 def _ground_columns() -> list[str]:
     from mining_pipeline.core.drilling.hole_tiers import GROUND_COLUMNS
 
     return list(GROUND_COLUMNS)
-
-
-def _plain(value):
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    return str(value)
 
 
 def _tier_holes(ctx: Context, targets, designs, settings):
@@ -542,7 +534,7 @@ def _record(ctx: Context, record: dict[str, Any], *, programme_holes: int,
     (``Designs_Summary.json``), with the run's notes as they now stand; ``programme_holes``
     counts every proposed hole, ``target_holes`` the target holes among them."""
 
-    from mining_pipeline.engine.workflows.drill_targeting import _json
+    from mining_pipeline.strict_json import write_json
 
     path = ctx.output / "06_designs" / "Designs_Summary.json"
     summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -551,4 +543,4 @@ def _record(ctx: Context, record: dict[str, Any], *, programme_holes: int,
     summary["programme_holes"] = int(programme_holes)
     summary["target_holes"] = int(target_holes)
     summary["notes"] = ctx.notes
-    _json(path, summary)
+    write_json(path, summary)

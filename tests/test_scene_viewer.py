@@ -1,16 +1,18 @@
 import json
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.datasets.scene_transport import local_reference
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.run_context import PhaseResult
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.pipeline import run_pipeline
-from mining_pipeline.products.scene_viewer import _local_reference, open_scene
+from mining_pipeline.products.scene_viewer import open_scene
 from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 
 
@@ -91,17 +93,27 @@ def test_cli_renders_a_supported_sealed_projected_drill_scene(project, monkeypat
 @pytest.mark.parametrize(
     "value", ["https://example.org/x.json", "file:///x.json", "x.json?x=1", "x.json#data"]
 )
-def test_native_reference_rejects_external_or_ambiguous_urls(tmp_path, value):
+@pytest.mark.parametrize("absolute", [False, True])
+def test_a_local_reference_refuses_external_or_ambiguous_urls(tmp_path, value, absolute):
     with pytest.raises(ValueError, match="local file"):
-        _local_reference(tmp_path, value)
+        local_reference(tmp_path, value, absolute=absolute)
 
 
-def test_native_reference_preserves_windows_and_portable_unicode_paths(tmp_path):
+def test_a_local_reference_preserves_windows_and_portable_unicode_paths(tmp_path):
     assert (
-        _local_reference(tmp_path, "folder%20name/%D0%BA%D0%B5%D1%80%D0%BD.json")
+        local_reference(tmp_path, "folder%20name/%D0%BA%D0%B5%D1%80%D0%BD.json")
         == tmp_path / "folder name" / "керн.json"
     )
-    assert _local_reference(tmp_path, str(tmp_path / "absolute.json")) == tmp_path / "absolute.json"
+    assert local_reference(tmp_path, r"folder\x.json") == tmp_path / "folder" / "x.json"
+
+
+def test_only_a_native_reader_follows_an_absolute_reference(tmp_path):
+    # A portable view loads only files beside it; the native readers also open the models the
+    # scene builders name by their absolute path in a run.
+    for value in (str(tmp_path / "absolute.json"), "/rooted.json", r"\rooted.json"):
+        with pytest.raises(ValueError, match="relative local file"):
+            local_reference(tmp_path, value)
+        assert local_reference(tmp_path, value, absolute=True) == Path(value)
 
 
 def test_cli_rejects_unknown_crs_as_a_clear_failure(project, monkeypatch, tmp_path):

@@ -29,7 +29,8 @@ from mining_pipeline.core.drilling.target_test import (
 from mining_pipeline.engine.workflows.drill_backtest import drilling_dates
 from mining_pipeline.engine.workflows.drill_context import Context
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
-from mining_pipeline.engine.workflows.drill_targeting import _json, target_model
+from mining_pipeline.engine.workflows.drill_targeting import target_model
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["FILE", "held_out_holes", "rejuvenate", "target_model_test", "variant_test"]
 
@@ -93,7 +94,7 @@ def target_model_test(ctx: Context, holes, blind, historical) -> dict[str, Any]:
         "files": [TABLE, *([BY_TYPE] if len(result.by_type) else []), SUMMARY],
     }
     summary["decision"] = decision(summary, file=FILE)
-    _json(out / SUMMARY, summary)
+    write_json(out / SUMMARY, summary)
     note = f"Target model against the null: {summary['sentence']}"
     if summary["verdict"] == FALSIFIED:
         # Said first, so no one reads the designs' notes before it.
@@ -134,7 +135,7 @@ def rejuvenate(ctx: Context, holes, shared, targets: dict[str, Any], tested: dic
         )
         ctx.target_test = summary["decision"]
     summary["rejuvenation"] = record
-    _json(ctx.stage("07_holdout") / SUMMARY, summary)
+    write_json(ctx.stage("07_holdout") / SUMMARY, summary)
     if not record.get("triggered"):
         if record.get("brought_in") == []:
             ctx.notes.insert(0, f"Deposit types: {record['why']}.")
@@ -154,7 +155,7 @@ def rejuvenate(ctx: Context, holes, shared, targets: dict[str, Any], tested: dic
     )
     ctx.notes.extend(note for note in own.notes if note not in ctx.notes)
     renewed["summary"].setdefault("deposit_types", {})["rejuvenation"] = record
-    _json(out / "Target_Summary.json", renewed["summary"])
+    write_json(out / "Target_Summary.json", renewed["summary"])
     ctx.notes.insert(
         0,
         f"Deposit types renewed: {record['why']} ({', '.join(record['brought_in'])}; passed over "

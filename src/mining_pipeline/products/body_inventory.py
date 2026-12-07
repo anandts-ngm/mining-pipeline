@@ -31,13 +31,13 @@ import numpy as np
 
 from mining_pipeline.core.interpretation.body_inventory import (
     NO_RESOURCE_STATEMENT,
-    json_safe,
     persistence,
     plan_footprint,
     plan_trace,
 )
 from mining_pipeline.core.interpretation.rock_classes import ROCK_CLASSES
 from mining_pipeline.products import map_sheets, pdf_map
+from mining_pipeline.strict_json import write_json
 
 __all__ = [
     "CELLS",
@@ -342,9 +342,7 @@ def write_inventory(
         "relations": list(pairs),
         "no_resource_statement": NO_RESOURCE_STATEMENT,
     }
-    (output / MANIFEST).write_text(
-        json.dumps(json_safe(manifest), indent=2, allow_nan=False) + "\n", encoding="utf-8"
-    )
+    write_json(output / MANIFEST, manifest)
     written.append(output / MANIFEST)
     pages = [_sheet(item, document, number) for number, item in enumerate(sheeted, start=1)]
     if pages:

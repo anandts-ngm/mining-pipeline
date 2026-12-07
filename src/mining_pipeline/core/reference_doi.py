@@ -18,7 +18,7 @@ production fits are not built that way:
   too small: converged there, a fit overfits (the ZN-L5 DC pair ended at normalised misfits
   0.42 and 0.33), and the two fits of a pair overfit by different amounts, so their difference
   is largest where the data are most sensitive and the shallow ground reads as unconstrained.
-  Each fit therefore converges at a fixed trade-off (``regularization.ObjectiveSettled``, which
+  Each fit therefore converges at a fixed trade-off (``inversion_directives.ObjectiveSettled``, which
   waits for the data misfit as well as the objective to settle) that is moved until the
   converged fit sits at the target misfit (:func:`trade_off_at_target`), separately for each
   fit, since the reference changes the misfit a trade-off converges to. A fit stopped by its

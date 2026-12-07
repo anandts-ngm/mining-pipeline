@@ -569,7 +569,7 @@ def write_values(
     facts."""
 
     from mining_pipeline.products.workbooks import write_workbook
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -708,10 +708,7 @@ def write_values(
         },
         "runs": [getattr(item, "run_id", str(item)) for item in runs],
     }
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=project, package="deposit value")
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {
@@ -738,14 +735,6 @@ def write_values(
         ],
         "outputs": [name for name in outputs if "." in name.rsplit("/", 1)[-1]],
     }
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    return str(value)
 
 
 @dataclass(frozen=True)

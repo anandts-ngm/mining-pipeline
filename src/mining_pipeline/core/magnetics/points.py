@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pandas as pd
 import pyogrio
@@ -78,24 +76,6 @@ def survey_layers(path):
         if any(_ALIASES.get(str(f).casefold()) == "Mag" for f in fields):
             result.append(name)
     return result
-
-
-def dataset_files(path):
-    from mining_pipeline.core.spatial.vector_io import dataset_files as components
-
-    return components(path)
-
-
-def fingerprint(path):
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
-
-    records = [
-        {"name": p.name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
-        for p in dataset_files(path)
-    ]
-    import hashlib
-
-    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest(), records
 
 
 def read_points(path):

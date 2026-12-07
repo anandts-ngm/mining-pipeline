@@ -779,7 +779,7 @@ def write_hole_values(
     ``trenches`` are the deposit-body trenches valued by their bodies, None where the drill
     calculation proposed none."""
 
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -802,10 +802,7 @@ def write_hole_values(
         "alternatives": ALTERNATIVES,
         "qualification": qualification(facts),
     }
-    atomic_bytes(
-        output / FACTS,
-        dump_json(finite_or_none(json.loads(json.dumps(record, default=_plain)))).encode("utf-8"),
-    )
+    write_json(output / FACTS, record)
     atomic_bytes(output / SUMMARY, _summary(facts, holes, targets, trenches).encode("utf-8"))
     counts = holes["hole_class"].value_counts().to_dict() if len(holes) else {}
     return {
@@ -874,14 +871,6 @@ def _rig_time_result(record: Mapping[str, Any]) -> dict[str, Any]:
             for rig, total in record["programme"]["by_rig"].items()
         },
     }
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    return str(value)
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -33,6 +34,26 @@ def block_files(model_path, kind: str) -> tuple[Path, Path]:
         folder / f"{scope}_{label}_Data_Residuals_v01.parquet",
         folder / f"{scope}_Inversion_Metadata_v01.json",
     )
+
+
+class MagneticReadings(NamedTuple):
+    """What a block's model was fitted to, as its run wrote it (:func:`fitted_readings`): the
+    readings with the field the model predicts at them and the inversion's record
+    (:func:`block_files`), and the run's gridded measured field, its one residual total-field
+    grid (``*_residual_tmi_v01.tif``), none where the run holds no such grid or more than one."""
+
+    readings: Path
+    record: Path
+    grid: Path | None
+
+
+def fitted_readings(model_path, kind: str) -> MagneticReadings:
+    """The readings, record and gridded field (:class:`MagneticReadings`) of a block's model."""
+
+    readings, record = block_files(model_path, kind)
+    # The model lies in its run's inversion/<scope> folder, beside which the run's grids lie.
+    grids = sorted(Path(model_path).parents[2].glob("*_residual_tmi_v01.tif"))
+    return MagneticReadings(readings, record, grids[0] if len(grids) == 1 else None)
 
 
 @dataclass(frozen=True, eq=False)

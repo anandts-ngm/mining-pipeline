@@ -24,7 +24,7 @@ from mining_pipeline.engine.workflows.drill_economics import (
     record_economics,
     values_record,
 )
-from mining_pipeline.engine.workflows.drill_targeting import _json
+from mining_pipeline.strict_json import finite_or_none, write_json
 
 __all__ = ["ECONOMIC_PLAN", "GEOLOGICAL_PLAN", "adaptive_programme"]
 
@@ -94,8 +94,8 @@ def adaptive_programme(
                 "drill_first_hole": economic["drill_first_hole"],
             }
     if layer is not None:
-        record_economics(ctx, _finite(layer.record))
-        found["economics"] = _finite(layer.record)
+        record_economics(ctx, finite_or_none(layer.record))
+        found["economics"] = finite_or_none(layer.record)
     return found
 
 
@@ -171,8 +171,8 @@ def _plan(ctx: Context, model, designs, candidates, reward, settings, *, why: st
     }
     if eced:
         record["lookahead"] = {**record["lookahead"], "method": list(METHOD)}
-    record = _finite(record)
-    _json(out / f"{stem}.json", record)
+    record = finite_or_none(record)
+    write_json(out / f"{stem}.json", record)
     ctx.notes.append(_note(record))
     summary = {
         "first_hole": record["first_hole"]["design_id"],
@@ -243,21 +243,6 @@ def _planner(model, designs: dict[str, Any]):
         reference_length_m=search.reference_length_m,
         crossing_weight=1.0 if tuple(search.crossing_weights) else 0.0,
     )
-
-
-def _finite(value):
-    """``value`` with every number that is not finite written as null, as the run's records are
-    written without NaN."""
-
-    if isinstance(value, dict):
-        return {key: _finite(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_finite(item) for item in value]
-    if isinstance(value, float | np.floating):
-        return float(value) if np.isfinite(value) else None
-    if isinstance(value, np.integer | np.bool_):
-        return value.item()
-    return value
 
 
 def _note(record: dict[str, Any]) -> str:

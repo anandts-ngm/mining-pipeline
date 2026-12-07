@@ -59,12 +59,9 @@ from mining_pipeline.engine.workflows.drill_records import (
     programme_records,
     write_programme,
 )
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["hole_source_paths", "source_paths"]
-
-
-def _json(path: Path, value) -> None:
-    path.write_text(json.dumps(value, indent=2, allow_nan=False, default=str) + "\n", "utf-8")
 
 
 def build_grid(ctx: Context) -> None:
@@ -90,7 +87,7 @@ def build_grid(ctx: Context) -> None:
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {"name": ["analysis extent"]}, geometry=[area], crs=f"EPSG:{epsg}"
         ).to_file(out / "Analysis_Extent.gpkg", layer="analysis_extent", driver="GPKG")
-        _json(
+        write_json(
             out / "Analysis_Extent.json",
             {
                 "area_km2": area.area / 1e6,
@@ -221,7 +218,7 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
         if len(core.relation):
             core.pairs.to_csv(out / "Core_pXRF_Instrument_Pairs.csv", index=False)
             core.relation.to_csv(out / "Core_pXRF_Instrument_Relation.csv", index=False)
-    _json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
+    write_json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
     require_terrain_margin(holes.positions().values(), ctx.terrain)
     return holes
 
@@ -289,7 +286,7 @@ def geology_ensemble(
             f"{record['requested_inputs_fingerprint'][:12]}); the drill-log and magnetic "
             "weights, the classes on the grid and the tables were computed in this run."
         )
-    _json(out / "Geology_Summary.json", geology["summary"])
+    write_json(out / "Geology_Summary.json", geology["summary"])
     return geology
 
 
@@ -387,7 +384,7 @@ def surface_geochemistry(ctx: Context) -> dict[str, Any]:
     out = ctx.stage("04_surface")
     if "surface" not in ctx.spec:
         summary = {"elements": {}, "populations": {}, "basis": NO_SURFACE_SAMPLING}
-        _json(out / "Surface_Summary.json", summary)
+        write_json(out / "Surface_Summary.json", summary)
         return {"elements": [], "results": {}, "summary": summary, "tables": {}, "samples": {}}
     surface = surface_indicators(ctx.spec["surface"], ctx.grid, resolve=ctx.path)
     for name, table in surface["tables"].items():
@@ -396,7 +393,7 @@ def surface_geochemistry(ctx: Context) -> dict[str, Any]:
     arrays = {f"{k}_probability": v["probability"] for k, v in results.items()}
     arrays.update({f"{k}_supported": v["supported"] for k, v in results.items()})
     np.savez_compressed(out / "Surface_Indicators.npz", **arrays)
-    _json(out / "Surface_Summary.json", surface["summary"])
+    write_json(out / "Surface_Summary.json", surface["summary"])
     return surface
 
 
@@ -427,7 +424,7 @@ def satellite_evidence(ctx: Context) -> dict[str, Any] | None:
     )
     out = ctx.stage("04_surface")
     np.savez_compressed(out / "Satellite_Support.npz", support=support.astype(np.float32))
-    _json(out / "Satellite_Summary.json", record)
+    write_json(out / "Satellite_Summary.json", record)
     assemblage = block.system or "the declared groups"
     ctx.notes.append(
         f"Satellite source: {assemblage} ({len(record['groups'])} mineral groups) is observed "
@@ -551,7 +548,7 @@ def modelled_structure(ctx: Context, holes: HoleEvidence, geology) -> list:
     )
     out = ctx.stage("05_targets")
     built.table.to_csv(out / "Modelled_Structure_Sites.csv", index=False)
-    _json(out / "Modelled_Structure_Summary.json", built.record)
+    write_json(out / "Modelled_Structure_Summary.json", built.record)
     if built.source is None:
         ctx.notes.append("Modelled structure: no declared site lies below ground in any model")
         return []
@@ -561,7 +558,7 @@ def modelled_structure(ctx: Context, holes: HoleEvidence, geology) -> list:
 def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
     """The grade model's record: summary, variograms, the data it used and its grids."""
 
-    _json(
+    write_json(
         out / "Grade_Model_Summary.json",
         {
             "elements": grade.summary,
@@ -833,7 +830,7 @@ def target_model(
             minimum_cells=int(spec["minimum_cells"]),
             note=not label,
         )
-    _json(out / "Target_Summary.json", summary)
+    write_json(out / "Target_Summary.json", summary)
     return {
         "model": model,
         "regions": regions,
@@ -1121,7 +1118,7 @@ def design_programme(
     }
     plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
     if plane is not None and "measurements" in plane:
-        _json(out / "Declared_Plane.json", plane)
+        write_json(out / "Declared_Plane.json", plane)
     for region in drill_regions:
         if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]]):
             region["geometry"] = region_geometry(
@@ -1189,7 +1186,7 @@ def design_programme(
             out=out,
         )
     if not all_designs:
-        _json(
+        write_json(
             out / "Designs_Summary.json",
             {
                 "designs": 0,
@@ -1235,7 +1232,7 @@ def design_programme(
             targets_supported=ctx.target_test["targets_supported"],
         )
     write_programme(out, programme, logs, grade_bins, grade_runs)
-    _json(
+    write_json(
         out / "Designs_Summary.json",
         {
             "designs_evaluated": int(len(pooled)),

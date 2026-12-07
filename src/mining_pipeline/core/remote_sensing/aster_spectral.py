@@ -29,6 +29,7 @@ from mining_pipeline.core.remote_sensing.aster_bands import (
     WAVELENGTH_REFERENCE,
     solar_geometry,
 )
+from mining_pipeline.core.remote_sensing.satellite_common import VEGETATION_NDVI
 from mining_pipeline.core.spatial.raster_writers import write_cog, write_index_raster
 
 INDEX_BANDS = {
@@ -74,9 +75,6 @@ def select_products(products=None, *, profile="essentials"):
     return tuple(name for name in available if name in selected)
 
 
-#: The NDVI above which a VNIR pixel is flagged as vegetation (QA bit 2) and left out of every
-#: index, where the specification states none (the processing standard does).
-VEGETATION_NDVI = 0.35
 QA_BITS = {
     "1": "fill/invalid",
     "2": f"NDVI > {VEGETATION_NDVI:g}",

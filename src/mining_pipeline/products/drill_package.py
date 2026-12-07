@@ -34,7 +34,6 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import Point
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.information import information_words
@@ -94,6 +93,7 @@ from mining_pipeline.products.drill_package_sections import (
 )
 from mining_pipeline.products.drill_package_tiers import programme_hole_line, tier_summary_lines
 from mining_pipeline.products.package_pages import fitted_text_page, table_pages, text_pages
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["write_package"]
 
@@ -358,16 +358,9 @@ def write_package(
     facts["joint_ip_models"] = joint_facts(D, longs, list(sections.values()))
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{package_stem}_Facts.json",
-        (json.dumps(facts, indent=1, ensure_ascii=False, default=_plain)).encode("utf-8"),
-    )
+    write_json(folder / f"{package_stem}_Facts.json", facts)
     package_outputs.write_index(folder, package_stem, project=S.title, package="drill design")
     return facts
-
-
-def _plain(value):
-    return value.item() if isinstance(value, np.generic) else str(value)
 
 
 # ---- tables --------------------------------------------------------------------------------------
@@ -1084,14 +1077,9 @@ def write_hole_data(
             meta = L.path.with_name(L.path.name.replace("_Model_v01.parquet", "_Metadata_v01.json"))
             if meta.is_file():
                 record = json.loads(meta.read_text(encoding="utf-8"))
-                (target / f"IP_{L.line_id}_Inversion_Record.json").write_text(
-                    json.dumps(
-                        {k: record[k] for k in IP_RECORD_KEYS if k in record},
-                        indent=2,
-                        ensure_ascii=False,
-                        default=str,
-                    ),
-                    encoding="utf-8",
+                write_json(
+                    target / f"IP_{L.line_id}_Inversion_Record.json",
+                    {k: record[k] for k in IP_RECORD_KEYS if k in record},
                 )
         write_joint_cells(S, d, target, MAGNETIC_CELL_REACH_M)
         path_points = mine[["easting", "northing", "rl_m"]].to_numpy(float)
@@ -1427,19 +1415,19 @@ def package_facts(
                 "electrodes": [L.electrode_from, L.electrode_to],
                 "cells_at_resistivity_bound": L.display["pinned_cells"],
                 "charge_stretch_mv_v": [
-                    L.display["charge_norm"].vmin,
-                    L.display["charge_norm"].vmax,
+                    L.display["charge_scale"].minimum,
+                    L.display["charge_scale"].maximum,
                 ],
                 "resistivity_stretch_ohm_m": [
-                    L.display["rho_norm"].vmin,
-                    L.display["rho_norm"].vmax,
+                    L.display["rho_scale"].minimum,
+                    L.display["rho_scale"].maximum,
                 ],
                 **L.decision,
             }
             for L in S.ip_lines
         ],
         **ip_reading_facts(S),
-        "norms": {k: [float(v.vmin), float(v.vmax)] for k, v in D.norms.items()},
+        "norms": {k: [float(v.minimum), float(v.maximum)] for k, v in D.norms.items()},
         "chi_display_top_si": D.chi_top,
         "chi_p98_si": D.chi_p98,
         "chi_share_above_display_top": D.chi_display_share,

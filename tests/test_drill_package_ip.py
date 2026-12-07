@@ -193,7 +193,9 @@ def test_a_hole_no_2_5_d_line_reaches_quotes_the_joint_model(tmp_path):
     assert charge and all(
         item["statement"].startswith("joint 3-D ip-3d IP model") for item in charge
     )
-    assert any("joint 3-D ip-3d; chargeable from 17.5 mV/V" in line for line in near["expect"])
+    assert any(
+        "joint 3-D ip-3d IP model: chargeable from 17.5 mV/V" in line for line in near["expect"]
+    )
     # The hole and its section share the fit's one source, after the package's 2.5-D lines.
     assert near["ip_sources"][0] is S.ip_lines[0] and len(near["ip_sources"]) == 2
     assert near["ip_sources"][-1] is sections["AR-02"].ip_sources[-1]
@@ -203,8 +205,9 @@ def test_a_hole_past_a_line_s_spread_quotes_the_joint_model_beside_another_line(
     """AR-01 runs east along L1 from station 150, past its last electrode at 180 and down
     beneath L2. It reads L1's 2.5-D section where L1's electrode spread reaches it and, by the
     calculation's rule, the joint model where it comes within 50 m of L2's electrodes, though
-    its section's other columns hold L1: each stretch is classed and named by its own model,
-    and the section draws the joint model in the same columns."""
+    its section's other columns hold L1: each stretch is classed and named by its own model.
+    The section draws the joint model wherever it holds the plane, along L1's spread too, so
+    the page shows one model continuously and names the model of each value it quotes."""
 
     from mining_pipeline.products.drill_package_ip import ip_stretches, quote_joint_models
     from mining_pipeline.products.drill_package_joint import JointSource
@@ -243,12 +246,15 @@ def test_a_hole_past_a_line_s_spread_quotes_the_joint_model_beside_another_line(
         "L1 2.5-D IP model, chargeable",
         "joint 3-D ip-3d IP model, low",
     }
-    # The section draws L1 in its first columns along the hole and the joint model past them.
+    # The section draws the joint model along L1's spread and beside L2, and L1's 2.5-D
+    # section only in the gap between, where the joint model is not read.
     sec = sections["AR-01"]
     assert sec.ip_sources[0] is line and sec.ip_sources[1] is d["ip_sources"][1]
-    columns = {k: sec.fxs[np.asarray(sec.fine_pick) == k] for k in (0, 1)}
-    assert len(columns[0]) and len(columns[1]) and columns[0].max() < columns[1].min()
-    assert "L1 2.5-D model and joint 3-D ip-3d" in sec.ip_words["charge"]
+    picks = np.asarray(sec.fine_pick)
+    east = np.asarray(sec.plane.xy(sec.fxs)[0], float) - 600_000.0
+    assert (picks[(east > 0.0) & (east < 180.0)] == 1).all()
+    assert (east[picks == 0] > 180.0).all()
+    assert "joint 3-D ip-3d model and L1 2.5-D model" in sec.ip_words["charge"]
 
 
 def test_a_joint_fit_s_recorded_weak_threshold_classes_the_hole(tmp_path):

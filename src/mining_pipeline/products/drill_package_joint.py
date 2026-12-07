@@ -4,15 +4,17 @@ them (``core.drilling.package_volumes``).
 A long section along an IP line that a joint model holds draws the joint model's chargeability
 and resistivity below the line's own 2.5-D panel of each, on the same page at one scale
 (``drill_package_long.panels_of``), on the line's own colour stretch, so one colour is one value
-in both. A hole section draws a joint model in
-its IP panels where the model's lines reach it and no 2.5-D line's electrode spread does, beside
-the 2.5-D lines elsewhere, as the hole quotes them (``drill_package_ip``); a long section through
-a target volume draws one only where no 2.5-D line reaches it at all. Each fit is drawn on its
-own stretch over the cells the package draws inside its depth of investigation. The model is
-drawn as the IP 3-D package draws it (``ip_section_display.volume_fields``): interpolated
-in three dimensions between the centres of the model's cells, resistivity in log10, each column's
-uppermost cell drawn up to the ground, and the ground past its last cells hatched over no colour
-as on every panel (``drill_package_sections.draw_panel``).
+in both. A hole section draws a joint model continuously in its IP panels wherever the model's
+lines reach the plane, in place of the 2.5-D lines there, each 2.5-D line crossing it marked
+with a dotted vertical (``Section.crossings``), and the 2.5-D lines elsewhere; the values the
+hole's text quotes are the drill calculation's own readings (``drill_package_ip``), each named
+with its model. A long section through a target volume draws one only where no 2.5-D line
+reaches it at all. Each fit is drawn on its own stretch over the cells the package draws inside
+its depth of investigation. The model is drawn as the IP 3-D package draws it
+(``ip_section_display.volume_fields``): interpolated in three dimensions between the centres of
+the model's cells, resistivity in log10, each column's uppermost cell drawn up to the ground,
+and the ground past its last cells hatched over no colour as on every panel
+(``drill_package_sections.draw_panel``).
 """
 
 from __future__ import annotations
@@ -23,15 +25,20 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.drilling.package_volumes import JointModel, joint_columns
+from mining_pipeline.core.drilling.package_volumes import (
+    JointModel,
+    bridged_columns,
+    joint_columns,
+)
 from mining_pipeline.products.drill_package_long import LongSection
+from mining_pipeline.products.drill_package_section_marks import line_crossings
 from mining_pipeline.products.drill_package_sections import (
     PackageDrawing,
     Section,
     chargeable_marks,
     doi_ramp,
-    ip_norms,
     ip_note,
+    ip_scales,
 )
 from mining_pipeline.products.ip_section_display import (
     resolved_base,
@@ -171,21 +178,33 @@ def _plane_xy(sec: Section) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _section_jobs(D: PackageDrawing, sec: Section, *, beside_lines: bool) -> list[_Job]:
-    """A section takes its IP from the joint models in the columns their lines reach and no
-    2.5-D line's electrode spread does, each fit on one stretch for the whole package
-    (:func:`joint_source`); ``beside_lines`` draws them beside the 2.5-D lines a section reaches
-    elsewhere, as a hole's section does, else only in a section no 2.5-D line reaches. The
-    section's sources are then the package's 2.5-D lines followed by the fits it draws."""
+    """A section takes its IP from the joint models in the columns their lines reach, each fit
+    on one stretch for the whole package (:func:`joint_source`). A hole's section
+    (``beside_lines``) draws a joint model whole wherever it holds the plane, in place of the
+    2.5-D lines there, so its panels show one model continuously rather than a patchwork of
+    models whose values step at every seam (the owner's decision of 7 December 2026); the 2.5-D
+    lines keep the columns no joint model holds, and each one crossing the joint model's
+    columns is marked where it crosses (``Section.crossings``). Its columns are those the drill
+    calculation reads the model in, a strip narrower than a cell between two of its lines' reach
+    included (``package_volumes.bridged_columns``). A long section through a target
+    volume draws one only where no 2.5-D line reaches it at all. The section's sources are then
+    the package's 2.5-D lines followed by the fits it draws."""
 
     S = D.scene
     lines = np.asarray(sec.fine_pick) >= 0
     if lines.any() and not beside_lines:
         return []
     pick, found = joint_columns(S.joint_models, S.lateral, *_plane_xy(sec))
-    pick = np.where(lines, -1, pick)
+    if beside_lines:
+        pick = bridged_columns(pick, found, S.joint_models, sec.fxs)
     used = sorted(set(pick[pick >= 0].tolist()))
     if not used:
         return []
+    # The 2.5-D lines give up every column a joint model holds; ``_draw`` names the source of
+    # each such column its cells reach.
+    held = pick >= 0
+    sec.fine_pick = np.where(held, -1, np.asarray(sec.fine_pick))
+    sec.crossings = line_crossings(D, sec, held)
     sources, owner = [], np.full(len(found), -1)
     for index in used:
         k, line_id, volume = found[index]
@@ -195,7 +214,7 @@ def _section_jobs(D: PackageDrawing, sec: Section, *, beside_lines: bool) -> lis
         if source not in sources:
             sources.append(source)
         owner[index] = len(S.ip_lines) + sources.index(source)
-    picks = np.where(pick >= 0, owner[np.maximum(pick, 0)], -1)
+    picks = np.where(held, owner[np.maximum(pick, 0)], -1)
     sec.ip_words = _panel_words(D, sec, sources, [found[index][1] for index in used])
     sec.ip_sources = [*S.ip_lines, *sources]
     jobs = []
@@ -221,7 +240,7 @@ def _line_jobs(D: PackageDrawing, ls: LongSection, line) -> list[_Job]:
         columns = np.flatnonzero(np.isin(pick, on_line))
         source = JointSource(
             model, volume, _name(model, volume), volume.chargeable_mv_v,
-            display={key: line.display[key] for key in ("charge_norm", "rho_norm")},
+            display={key: line.display[key] for key in ("charge_scale", "rho_scale")},
             lines=[line.line_id],
         )  # fmt: skip
         source.caption, source.note = _page_words(D, source, line)
@@ -343,31 +362,46 @@ def _shared_norms(D: PackageDrawing, sections: list[Section], sources: list[Join
         keep = ~held if (~held).any() else np.ones(len(held), bool)
         chosen = stretch_cells(keep, inside)
         source.display["stretch"] = (charge[chosen], rho[chosen])
-        source.display["charge_norm"], source.display["rho_norm"] = ip_norms(
+        source.display["charge_scale"], source.display["rho_scale"] = ip_scales(
             *source.display["stretch"]
         )
 
 
 def _panel_words(D: PackageDrawing, sec: Section, sources, lines: list[str]) -> dict[str, str]:
     """What a section's IP panels say they draw where joint models fill them, beside the 2.5-D
-    lines the section already draws, if any."""
+    lines the section still draws, if any, and the 2.5-D lines whose crossings are dotted."""
 
     S = D.scene
     names = ", ".join(source.line_id for source in sources)
     drawn = np.asarray(sec.fine_pick)
-    beside = ", ".join(S.ip_lines[k].line_id for k in sorted(set(drawn[drawn >= 0].tolist())))
-    where = f"read within {S.lateral:.0f} m of {', '.join(lines)}"
+    own = sorted(set(drawn[(drawn >= 0) & (drawn < len(S.ip_lines))].tolist()))
+    beside = ", ".join(S.ip_lines[k].line_id for k in own)
+    crossing = list(dict.fromkeys(line_id for _, line_id in sec.crossings))
+    several = len(crossing) > 1
+    dotted = (
+        f"; dotted: where 2.5-D line{'s' if several else ''} {', '.join(crossing)} "
+        f"cross{'' if several else 'es'} it"
+        if crossing
+        else ""
+    )
+    where = (
+        f"{names} drawn wherever it holds the plane, within {S.lateral:.0f} m of the electrodes "
+        f"of {', '.join(dict.fromkeys(lines))}"
+    )
     if not beside:
         return {
-            "charge": f"a. Chargeability (mV/V), {names}; DOI: the 3-D model's IP index",
-            "rho": f"b. Resistivity (ohm m, log10), {names}; DOI: the 3-D model's DC index",
-            "note": f"no 2.5-D line within {S.lateral:.0f} m; {where}",
+            "charge": f"a. Chargeability (mV/V), {names} model{dotted}; DOI: the 3-D model's IP "
+            "index",
+            "rho": f"b. Resistivity (ohm m, log10), {names} model{dotted}; DOI: the 3-D model's "
+            "DC index",
+            "note": where,
         }
     return {
-        "charge": f"a. Chargeability (mV/V), {beside} 2.5-D model and {names}; DOI: "
-        f"{S.ip_doi_label} on the 2.5-D model, the IP index on the 3-D",
-        "rho": f"b. Resistivity (ohm m, log10), {beside} 2.5-D model and {names}; DOI: DC index",
-        "note": "; ".join([*ip_note(D, sec), f"{names} past the 2.5-D electrode spread, {where}"]),
+        "charge": f"a. Chargeability (mV/V), {names} model and {beside} 2.5-D model{dotted}; "
+        f"DOI: the IP index on the 3-D model, {S.ip_doi_label} on the 2.5-D",
+        "rho": f"b. Resistivity (ohm m, log10), {names} model and {beside} 2.5-D model{dotted}; "
+        "DOI: DC index",
+        "note": "; ".join([where, *ip_note(D, sec)]),
     }
 
 
@@ -427,9 +461,13 @@ def joint_methods(D: PackageDrawing) -> list[str]:
         "past their last cells hatched over no colour as on every panel. A long section along a "
         "line the model holds draws the model's chargeability below the line's 2.5-D "
         "chargeability and its resistivity below the line's resistivity, on one page at one "
-        "scale and on the line's own stretch; a hole's section draws the model in its IP panels where the model's lines "
-        "reach it and no 2.5-D line's electrode spread does, beside the 2.5-D lines elsewhere, "
-        "and a long section through a target volume where no 2.5-D line reaches it, each fit on "
+        "scale and on the line's own stretch; a hole's section draws the model continuously in "
+        "its IP panels wherever the model's lines reach the plane, in place of the 2.5-D lines "
+        "there, each 2.5-D line crossing it a thin dotted vertical named with its id, and the "
+        "2.5-D lines elsewhere; a long section through a target volume draws it where no 2.5-D "
+        "line reaches it. The values a hole's text quotes are the drill calculation's readings "
+        "along the hole, each named with the model it is read from: a 2.5-D line's within its "
+        "electrode spread, the joint model's elsewhere. Each fit is drawn on "
         "one stretch over the 2nd to 98th percentiles of the cells the package draws inside its "
         "DOI, the cells the run marked held at a bound left out. The DOI line is the 3-D "
         f"model's own index (sensitivity where written) at {S.ip_doi_level:g}, by the sections' "
@@ -443,13 +481,13 @@ def joint_facts(D: PackageDrawing, longs: list[LongSection], sections: list[Sect
     (``long_sections``) and the sections whose IP panels it fills (``sections``)."""
 
     def drawing(name: str, source: JointSource) -> dict[str, Any]:
-        charge, rho = source.display["charge_norm"], source.display["rho_norm"]
+        charge, rho = source.display["charge_scale"], source.display["rho_scale"]
         return {
             "name": name,
             "fit": source.volume.scope,
             "lines": source.lines,
-            "charge_stretch_mv_v": [float(charge.vmin), float(charge.vmax)],
-            "resistivity_stretch_ohm_m": [float(rho.vmin), float(rho.vmax)],
+            "charge_stretch_mv_v": [float(charge.minimum), float(charge.maximum)],
+            "resistivity_stretch_ohm_m": [float(rho.minimum), float(rho.maximum)],
         }
 
     S = D.scene

@@ -31,6 +31,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     contract_from_normalized,
 )
 from mining_pipeline.core.radiometrics import medusa_readers
+from mining_pipeline.strict_json import finite_or_none
 
 FAMILY = "gamma_spectrometry"
 SCHEMA_VERSION = 1
@@ -147,8 +148,8 @@ def _canonical(stream: str, frame: pd.DataFrame) -> tuple[pd.DataFrame, list[str
         # Fields this adapter does not name are kept verbatim so nothing is discarded.
         out["unmapped_json"] = [
             json.dumps(
-                {name: row[name] for name in unmapped if not _missing(row[name])},
-                default=_json_value,
+                finite_or_none({name: row[name] for name in unmapped if not _missing(row[name])}),
+                allow_nan=False,
             )
             for _, row in frame[unmapped].iterrows()
         ]
@@ -159,10 +160,6 @@ def _canonical(stream: str, frame: pd.DataFrame) -> tuple[pd.DataFrame, list[str
 
 def _missing(value) -> bool:
     return value is None or (isinstance(value, float) and np.isnan(value))
-
-
-def _json_value(value):
-    return value.item() if hasattr(value, "item") else str(value)
 
 
 def _nullable(values: np.ndarray) -> pd.Series:

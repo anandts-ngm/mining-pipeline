@@ -8,19 +8,17 @@ and the ground terrain the register declares through these functions.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mining_pipeline.core.datasets import paths
-from mining_pipeline.core.datasets.run_artifacts import sha256_file
+from mining_pipeline.core.datasets.files import dataset_sha256
 
 if TYPE_CHECKING:
     from mining_pipeline.config import InputRecord
 
-_CHUNK = 1024 * 1024  # 1 MiB
 _DUPLICATE_FOLDER = re.compile(r" \(\d+\)$")
 _DIRECTORY_DATASET_SUFFIXES = frozenset({".gdb"})
 
@@ -64,28 +62,6 @@ def dataset_size_bytes(path: Path) -> int:
     """Return the complete byte size of a file or directory-backed dataset."""
 
     return sum(paths.accessible_path(item).stat().st_size for item in iter_dataset_files(path))
-
-
-def compute_dataset_sha256(path: Path) -> str:
-    """Hash a file or an ordered directory dataset, including member paths and sizes."""
-
-    candidate = Path(path)
-    if candidate.is_file():
-        return sha256_file(candidate)
-    if not is_registered_dataset(candidate):
-        raise RawIntegrityError(f"unsupported registered dataset: {path}")
-    digest = hashlib.sha256()
-    for member in iter_files(candidate):
-        relative = member.relative_to(candidate).as_posix().encode("utf-8")
-        size = paths.accessible_path(member).stat().st_size
-        digest.update(relative)
-        digest.update(b"\0")
-        digest.update(str(size).encode("ascii"))
-        digest.update(b"\0")
-        with open(paths.windows_long_path(member), "rb") as stream:
-            for chunk in iter(lambda: stream.read(_CHUNK), b""):
-                digest.update(chunk)
-    return digest.hexdigest()
 
 
 def iter_files(root: Path) -> Iterator[Path]:
@@ -261,8 +237,10 @@ def resolve_registered_input(
     if len(matches) == 1:
         return matches[0]
 
+    # Equal copies of a shapefile must agree in every sidecar too (``dataset_sha256``): an
+    # identical .shp beside a different .dbf or .prj holds other attributes or another CRS.
     sizes = {dataset_size_bytes(path) for path in matches}
-    hashes = {compute_dataset_sha256(path) for path in matches} if len(sizes) == 1 else set()
+    hashes = {dataset_sha256(path) for path in matches} if len(sizes) == 1 else set()
     if len(hashes) != 1:
         relative = sorted(path.relative_to(root).as_posix() for path in matches)
         raise RawIntegrityError(

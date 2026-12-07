@@ -18,7 +18,6 @@ its summary, a page saying why no trench was designed
 
 from __future__ import annotations
 
-import json
 import math
 import textwrap
 from collections.abc import Callable, Mapping
@@ -29,7 +28,6 @@ import matplotlib
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling import trench_strip
 from mining_pipeline.core.drilling.information import INFORMATION_MEANING, information_words
 from mining_pipeline.core.drilling.package_scene import PackageScene
@@ -50,6 +48,7 @@ from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import PackageDrawing, prepare_drawing
 from mining_pipeline.products.package_pages import table_pages, text_page, text_pages
 from mining_pipeline.products.trench_strip_log import strip_log_figure
+from mining_pipeline.strict_json import write_json
 
 __all__ = [
     "FieldReading",
@@ -208,10 +207,7 @@ def write_trench_package(
     )
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{package_stem}_Facts.json",
-        json.dumps(facts, indent=1, ensure_ascii=False, default=_plain).encode("utf-8"),
-    )
+    write_json(folder / f"{package_stem}_Facts.json", facts)
     package_outputs.write_index(folder, package_stem, project=S.title, package="trench design")
     return facts
 
@@ -244,10 +240,6 @@ def _trench_pages(
         for k, fig in enumerate(figures)
     ]
     return makers
-
-
-def _plain(value):
-    return value.item() if isinstance(value, np.generic) else str(value)
 
 
 # ---- the tables and layers of the field pages --------------------------------------------------

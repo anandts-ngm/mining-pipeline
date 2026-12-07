@@ -6,6 +6,7 @@ import shutil
 
 import pytest
 
+from mining_pipeline.core.datasets.paths import as_roots
 from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.magnetics import acquisition
 
@@ -52,7 +53,7 @@ def test_campaign_files_are_read_once_across_roots(tmp_path):
     assert corrected in inputs.ignored
     # A single folder still works as before, as a path.
     assert acquisition.discover_campaign(operator).survey == (first,)
-    assert acquisition.as_roots(None) == () and acquisition.as_roots(str(operator)) == (operator,)
+    assert as_roots(None) == () and as_roots(str(operator)) == (operator,)
     with pytest.raises(Exception, match="does not exist"):
         acquisition.discover_campaign([operator, tmp_path / "missing"])
 

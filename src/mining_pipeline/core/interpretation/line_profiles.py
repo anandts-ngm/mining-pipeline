@@ -184,12 +184,18 @@ def hole_traces(line: StationLine, area, samples: pd.DataFrame) -> pd.DataFrame:
 
     ``samples`` are points down each hole (``hole_id``, ``depth_m``, ``easting``, ``northing``,
     ``elevation_m``; ``core.drilling.model_check.hole_samples`` gives them). A hole is kept
-    whole where any of its samples lies in the corridor."""
+    whole where any of its samples lies in the corridor. Each hole's chainage is laid along the
+    line's tangent at its point nearest the line (``StationLine.path``), so a straight hole is
+    drawn straight however the line bends under it."""
 
     if not len(samples):
         return samples.assign(chainage_m=[], offset_m=[], inside=[])
+    samples = samples.reset_index(drop=True)
     placed = inside_corridor(line, area, samples.easting, samples.northing)
-    frame = pd.concat([samples.reset_index(drop=True), placed], axis=1)
+    for _hole, rows in samples.groupby(samples.hole_id.astype(str), sort=False):
+        chainage, _offset = line.path(rows.easting, rows.northing)
+        placed.loc[rows.index, "chainage_m"] = chainage
+    frame = pd.concat([samples, placed], axis=1)
     entering = set(frame.loc[frame.inside, "hole_id"].astype(str))
     return frame[frame.hole_id.astype(str).isin(entering)].reset_index(drop=True)
 

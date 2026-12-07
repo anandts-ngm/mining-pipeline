@@ -99,7 +99,7 @@ def test_doi_pair_requires_both_fits_and_unexhausted_budgets():
 def test_irls_cycle_limit_does_not_finish_an_underfit_model(monkeypatch, phi_d, stopped, beta):
     from simpeg.directives import UpdateIRLS
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.inversion_directives import TargetMisfitIRLS
 
     optimizer = SimpleNamespace(stopNextIteration=False, maxIter=40)
     problem = SimpleNamespace(phi_d=phi_d, beta=10.0)
@@ -125,7 +125,7 @@ def test_a_fit_allowed_no_irls_cycles_does_not_end_on_their_limit(
 ):
     from simpeg.directives import UpdateIRLS
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.inversion_directives import TargetMisfitIRLS
 
     monkeypatch.setattr(UpdateIRLS, "stopping_criteria", lambda self: True)
     directive = TargetMisfitIRLS(max_irls_iterations=cycles)
@@ -274,7 +274,7 @@ def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch,
 
 
 def test_a_fixed_trade_off_fit_stops_only_once_its_data_misfit_settles():
-    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled
+    from mining_pipeline.core.inversion_directives import ObjectiveSettled
 
     problem = SimpleNamespace(beta=1.0, phi_d=0.0, phi_m=0.0, opt=SimpleNamespace())
     directive = ObjectiveSettled()

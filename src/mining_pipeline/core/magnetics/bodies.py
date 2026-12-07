@@ -50,6 +50,7 @@ from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,
     surface_geometry,
 )
+from mining_pipeline.strict_json import finite_or_none, write_json
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -358,24 +359,6 @@ def mask_outside_core(
         inside = contains_xy(footprint, xx.ravel(), yy.ravel()).reshape(ny, nx)
         masked[:, ~inside] = np.nan
     return masked
-
-
-def _json_safe(value):
-    """Recursively replace non-finite floats with ``None`` so the output is strict JSON.
-
-    ``json.dumps`` writes ``NaN`` by default, which Python reads back but browsers and QGIS
-    reject; an unclosed surface has no volume, and that must not break the scene page.
-    """
-
-    if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, (float, np.floating)):
-        return float(value) if math.isfinite(float(value)) else None
-    if isinstance(value, np.integer):
-        return int(value)
-    return value
 
 
 def body_surface_geometry(points: np.ndarray, faces: np.ndarray):
@@ -968,7 +951,7 @@ def write_scope_bodies(
                 {
                     "body": stem,
                     "scope": scope,
-                    **_json_safe(asdict(body)),
+                    **finite_or_none(asdict(body)),
                     **support.fields(),
                     "part_count": len(measured),
                     "caveat": _quantity_caveat((quantity,)),
@@ -983,7 +966,7 @@ def write_scope_bodies(
                         "quantity": quantity,
                         "percentile": percentile,
                         "level_kind": level_kind,
-                        **_json_safe(part),
+                        **finite_or_none(part),
                         **support.fields(),
                     }
                 )
@@ -1007,91 +990,82 @@ def write_scope_bodies(
             vector_io.write_layer(merged, gpkg, "inversion_body_footprints")
             outputs.append(gpkg)
     manifest = output_dir / f"{scope}_Inversion_Bodies_v01.json"
-    manifest.write_text(
-        json.dumps(
-            _json_safe(
+    write_json(
+        manifest,
+        {
+            "format_version": "1.5.0",
+            "surface_method": SURFACE_METHOD,
+            "sample_coordinates": "origin + (index + 0.5) * cell_m",
+            "boundary_closure": "Surfaces close at terrain, survey, depth and sensitivity limits; these caps are display boundaries",
+            "scientific_metadata": {
+                "centroid_basis": SURFACE_VERTEX_CENTROID_BASIS,
+                "centroid_basis_description": SURFACE_VERTEX_CENTROID_DESCRIPTION,
+                "part_orientation_basis": PART_ORIENTATION_BASIS,
+                "part_orientation_basis_description": PART_ORIENTATION_DESCRIPTION,
+                "part_dimension_basis": (
+                    "Surface-vertex coordinate ranges along horizontal PCA axes; "
+                    "geometric extents do not establish geological true width."
+                ),
+            },
+            "scope": scope,
+            "crs_epsg": epsg,
+            "levels_percentile": list(levels),
+            "levels_absolute_si": list(absolute_levels_si),
+            "level_unit": level_unit,
+            "display_cutoff": {
+                "min_sensitivity_percentile": min_sensitivity_percentile,
+                "basis": SENSITIVITY_CUT_BASIS,
+                "sensitivity_floor": floors,
+                "cells_blanked": cells_blanked,
+            },
+            "contour_scale": scales,
+            # Per quantity, the model field marking the cells its inversion held at a
+            # bound it was given and how many model cells were left out for it.
+            "held_at_bound": held_cells,
+            "inducing_field": (
                 {
-                    "format_version": "1.5.0",
-                    "surface_method": SURFACE_METHOD,
-                    "sample_coordinates": "origin + (index + 0.5) * cell_m",
-                    "boundary_closure": "Surfaces close at terrain, survey, depth and sensitivity limits; these caps are display boundaries",
-                    "scientific_metadata": {
-                        "centroid_basis": SURFACE_VERTEX_CENTROID_BASIS,
-                        "centroid_basis_description": SURFACE_VERTEX_CENTROID_DESCRIPTION,
-                        "part_orientation_basis": PART_ORIENTATION_BASIS,
-                        "part_orientation_basis_description": PART_ORIENTATION_DESCRIPTION,
-                        "part_dimension_basis": (
-                            "Surface-vertex coordinate ranges along horizontal PCA axes; "
-                            "geometric extents do not establish geological true width."
-                        ),
-                    },
-                    "scope": scope,
-                    "crs_epsg": epsg,
-                    "levels_percentile": list(levels),
-                    "levels_absolute_si": list(absolute_levels_si),
-                    "level_unit": level_unit,
-                    "display_cutoff": {
-                        "min_sensitivity_percentile": min_sensitivity_percentile,
-                        "basis": SENSITIVITY_CUT_BASIS,
-                        "sensitivity_floor": floors,
-                        "cells_blanked": cells_blanked,
-                    },
-                    "contour_scale": scales,
-                    # Per quantity, the model field marking the cells its inversion held at a
-                    # bound it was given and how many model cells were left out for it.
-                    "held_at_bound": held_cells,
-                    "inducing_field": (
-                        {
-                            "amplitude_nt": float(inducing_field[0]),
-                            "inclination_deg": float(inducing_field[1]),
-                            "declination_deg": float(inducing_field[2]),
-                        }
-                        if inducing_field is not None
-                        else None
-                    ),
-                    "smoothing_cells": smoothing_cells,
-                    "core_depth_m": max_depth_m,
-                    "footprint_basis": footprint_basis,
-                    # The ground the bodies were contoured within, in the scope's CRS, so a
-                    # view that contours the model again keeps to the same ground.
-                    "footprint_wkt": (
-                        None
-                        if footprint_geometry is None or footprint_geometry.is_empty
-                        else footprint_geometry.wkt
-                    ),
-                    "terrain_median_m": _terrain_median(grids_meta, terrain_of),
-                    "grids": grids_meta,
-                    "model_support": {
-                        quantity: (
-                            (model_support or {}).get(quantity) or body_model_support({}, quantity)
-                        ).fields()
-                        for quantity in quantities
-                    },
-                    "bodies": [
-                        {
-                            **asdict(body),
-                            "caveat": _quantity_caveat((body.quantity,)),
-                            **(
-                                (model_support or {}).get(body.quantity)
-                                or body_model_support({}, body.quantity)
-                            ).fields(),
-                            "parts": body_parts.get(stem, []),
-                        }
-                        for body, stem in zip(bodies, stems, strict=True)
-                    ],
-                    "bodies_geopackage": (
-                        f"{scope}_Inversion_Bodies_v01.gpkg" if body_rows else None
-                    ),
-                    "bodies_layer": BODIES_LAYER,
-                    "parts_layer": PARTS_LAYER if part_rows else None,
-                    "caveat": _quantity_caveat(quantities),
+                    "amplitude_nt": float(inducing_field[0]),
+                    "inclination_deg": float(inducing_field[1]),
+                    "declination_deg": float(inducing_field[2]),
                 }
+                if inducing_field is not None
+                else None
             ),
-            indent=2,
-            allow_nan=False,
-        )
-        + "\n",
-        encoding="utf-8",
+            "smoothing_cells": smoothing_cells,
+            "core_depth_m": max_depth_m,
+            "footprint_basis": footprint_basis,
+            # The ground the bodies were contoured within, in the scope's CRS, so a
+            # view that contours the model again keeps to the same ground.
+            "footprint_wkt": (
+                None
+                if footprint_geometry is None or footprint_geometry.is_empty
+                else footprint_geometry.wkt
+            ),
+            "terrain_median_m": _terrain_median(grids_meta, terrain_of),
+            "grids": grids_meta,
+            "model_support": {
+                quantity: (
+                    (model_support or {}).get(quantity) or body_model_support({}, quantity)
+                ).fields()
+                for quantity in quantities
+            },
+            "bodies": [
+                {
+                    **asdict(body),
+                    "caveat": _quantity_caveat((body.quantity,)),
+                    **(
+                        (model_support or {}).get(body.quantity)
+                        or body_model_support({}, body.quantity)
+                    ).fields(),
+                    "parts": body_parts.get(stem, []),
+                }
+                for body, stem in zip(bodies, stems, strict=True)
+            ],
+            "bodies_geopackage": (f"{scope}_Inversion_Bodies_v01.gpkg" if body_rows else None),
+            "bodies_layer": BODIES_LAYER,
+            "parts_layer": PARTS_LAYER if part_rows else None,
+            "caveat": _quantity_caveat(quantities),
+        },
     )
     outputs.append(manifest)
     return tuple(outputs)

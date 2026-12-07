@@ -1,7 +1,7 @@
 """Vector additions retain new acquisition times without repeating native readings."""
 
+import json
 from dataclasses import replace
-from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -101,12 +101,19 @@ def test_point_only_campaign_detects_lines_at_the_actual_sampling_rate(tmp_path)
     assert set(observations.sampling_rate_hz) == {1.0}
     assert not observations.source_file.str.contains("magdata").any()
     assert metrics["point_survey_new_rows"] == 200
-    digest, components = points.fingerprint(path)
-    assert len(digest) == 64 and {Path(c["name"]).suffix for c in components} >= {
-        ".dbf",
-        ".shp",
-        ".prj",
-    }
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.engine.workflows.magnetics import _provenance
+
+    row = next(
+        row
+        for row in _provenance(inputs, (), lines, observations, None)
+        if row["role"] == "airborne point survey"
+    )
+    # The inventory names the file as the register and the Sources sheet do, and lists the
+    # sidecars that hold its attributes and CRS beside it.
+    assert row["sha256"] == sha256_file(path) and row["bytes"] == path.stat().st_size
+    assert {c["suffix"] for c in json.loads(row["source_components"])} >= {".dbf", ".shp", ".prj"}
 
 
 @pytest.mark.parametrize("internal_repeats", [0, 3])

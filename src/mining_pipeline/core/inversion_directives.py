@@ -3,6 +3,10 @@ the record of a cooling fit's path.
 
 Each directive records why it ended its fit (``stop_reason``), so a fit's record can say whether
 it settled or ran out of a budget (``solvers.stop_reason``).
+
+The magnetic, DC/IP and radiometric inversions all use these directives, so they live outside
+any one method: a method's code identity, which keys its checkpoints and numerical reuse, then
+holds no module of another method.
 """
 
 import numpy as np

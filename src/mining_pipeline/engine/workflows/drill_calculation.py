@@ -42,7 +42,6 @@ from mining_pipeline.engine.workflows.drill_holdout import (
 from mining_pipeline.engine.workflows.drill_surveys import survey_options
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
-    _json,
     build_grid,
     design_programme,
     geology_ensemble,
@@ -55,6 +54,7 @@ from mining_pipeline.engine.workflows.drill_targeting import (
 )
 from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
 from mining_pipeline.engine.workflows.drill_trenches import retrench, trench_programme
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["execute"]
 
@@ -111,7 +111,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
             )
         found = retrench(ctx)
         result["trenches"] = found["programme"].to_dict("records")
-        _json(
+        write_json(
             output / "Targeting_Run.json",
             {
                 "stages": sorted(wanted),
@@ -210,7 +210,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
                 satellite,
                 designs="designs" in wanted,
             )
-    _json(
+    write_json(
         output / "Targeting_Run.json",
         {
             "stages": sorted(wanted),

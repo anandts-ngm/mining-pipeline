@@ -45,12 +45,12 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
 from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.qgis_views import QgzBookmark, QgzTheme
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister, safe_name
+from mining_pipeline.strict_json import write_json
 
 __all__ = [
     "BASE",
@@ -371,10 +371,7 @@ def write_licence_project(
     facts["background"] = None if background is None else background.record()
     facts["bookmarks"] = [{"name": item.name, "extent": list(item.extent)} for item in bookmarks]
     facts["themes"] = [{"name": item.name, "layers_shown": sum(item.visible)} for item in themes]
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=spec.project, package="licence project")
     return facts
 
