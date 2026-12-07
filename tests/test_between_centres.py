@@ -192,6 +192,39 @@ def test_a_sheet_draws_a_surface_between_its_centres_at_the_pages_resolution():
     assert tuple(image.get_extent()) == (0.0, 20.0, 0.0, 20.0)
 
 
+def test_a_sheet_draws_a_map_of_classes_between_its_centres_on_the_surfaces_squares():
+    """The deposit maps' model ranked first and their coverage are drawn as images on the
+    squares a surface is drawn on (the owner's request of 7 December 2026, the contours left to
+    the 3-D view): each layer interpolated between the centres, each square in the colour of
+    its class, blank where a layer holds no value; the classes drawn are returned for the key."""
+
+    from mining_pipeline.products import map_sheets
+
+    first = np.array([[np.nan, 0.0], [1.0, 0.0]])
+    second = np.array([[0.0, 1.0], [0.0, 1.0]])
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.5, 0.8))
+    axes.set_xlim(0.0, 20.0)
+    axes.set_ylim(0.0, 20.0)
+    colours = {0: "#ff0000", 1: "#0000ff", 2: "#00ff00"}
+    image, drawn = map_sheets.draw_classes(axes, [first, second], (0.0, 20.0, 0.0, 20.0), colours)
+    assert image is not None and drawn == [0, 1]
+    pixels = np.asarray(image.get_array())
+    assert pixels.shape == (16, 16, 4)
+    assert tuple(image.get_extent()) == (0.0, 20.0, 0.0, 20.0)
+    # The cell nothing observes stays blank; the west of the south row is the first layer's,
+    # the east the second's, each in its class's colour.
+    assert pixels[0, 0, 3] == 0
+    assert tuple(pixels[-1, 0]) == (255, 0, 0, 255)
+    assert tuple(pixels[-1, -1]) == (0, 0, 255, 255)
+    counts = np.array([[0.0, 1.0], [1.0, 2.0]])
+    _image, rounded = map_sheets.draw_classes(
+        axes, [counts], (0.0, 20.0, 0.0, 20.0), colours,
+        classify=lambda layers: np.floor(layers[0] + 0.5),
+    )  # fmt: skip
+    assert rounded == [0, 1, 2]
+
+
 def test_a_continuous_grid_is_contoured_at_a_round_interval_chosen_from_its_stretch():
     """The interval is the smallest 1, 2, 2.5 or 5 times a power of ten spanning the colour
     stretch in at most twelve intervals; every fifth level from zero is an index contour, and

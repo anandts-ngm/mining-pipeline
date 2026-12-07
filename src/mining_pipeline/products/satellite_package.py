@@ -1,15 +1,17 @@
 """The satellite package: a sealed ``remote-sensing.process`` run drawn as A4 sheets, with the
 standard outputs every package writes.
 
-The sheets are ``products.satellite_sheets``'. Beside them lie the GeoPackage (the licence and
-its areas, each scene's footprint and, where the run kept a usable-pixel mask, its usable and
-unusable ground as polygons, each table with its style), the rasters the sheets draw, copied from
-the run by hard link where the volume allows and styled as the sheets draw them, the natural
-colour written as the 8-bit image the sheets show, the run's uncertainty, fit and quality layers
-styled as the run's own project styles them, the tables behind the sheets, the QGIS project, the
-facts, the sources and the index (``products.package_outputs``). It has no Table 1: the
-mineral-system package, which reports what is read from these scenes, carries the scenes in its
-own. Nothing here computes a scientific quantity.
+The sheets are ``products.satellite_sheets``': map pages of the layout every map package shares,
+one scene, area or product date to a page. Beside them lie the GeoPackage (the licence and its
+areas as every package draws them, ``package_outputs.outline_layers``, each scene's footprint
+and, where the run kept a usable-pixel mask, its usable and unusable ground as polygons, each
+table with its style), the rasters the sheets draw, each product's dates in one project group,
+copied from the run by hard link where the volume allows and styled as the sheets draw them, the
+natural colour written as the 8-bit image the sheets show, the run's uncertainty, fit and quality
+layers styled as the run's own project styles them, the tables behind the sheets, the QGIS
+project, the facts, the sources and the index (``products.package_outputs``). It has no Table 1:
+the mineral-system package, which reports what is read from these scenes, carries the scenes in
+its own. Nothing here computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -26,7 +28,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.products import (
     color_ramps,
-    map_sheets,
     package_outputs,
     qgis_project,
     sheet_package,
@@ -107,7 +108,7 @@ def write_package(
         project=spec.project, epsg=spec.epsg, run=run, boundary=boundary, areas=list(areas),
         terrain=terrain, library=library, created=created, background=background,
     )  # fmt: skip
-    pages = satellite_sheets.plan(run, areas, drawing.frame)
+    pages = satellite_sheets.plan(drawing)
     prepare(drawing, pages)
     runs, files = provenance
     sources_name = f"{stem}_Sources.csv"
@@ -208,16 +209,16 @@ def _mask_style(product) -> qgis_project.RasterStyle:
 
 
 def _rasters(folder: Path, d: Drawing, pages: Sequence[Page]):
-    """Every raster the sheets draw, styled as they draw it, each sheet's in a group named for
-    it; the scenes' masks under Coverage; and the run's other layers, hidden, styled as the run
-    styles them."""
+    """Every raster the sheets draw, styled as they draw it, each product's dates in one group
+    named for it (``Page.group``); the scenes' masks under Coverage; and the run's other layers,
+    hidden, styled as the run styles them."""
 
     Raster = package_outputs.Raster
     found: list[package_outputs.Raster] = []
     groups: list[str] = []
     placed: set[tuple[str, str]] = set()
     for page in pages:
-        group = page.title
+        group = page.group or page.title
         if page.kind == "coverage":
             for scene in page.scenes:
                 for product in scene.products:
@@ -274,9 +275,8 @@ def _rasters(folder: Path, d: Drawing, pages: Sequence[Page]):
 
 
 # ---- layers ----------------------------------------------------------------------------------
-def _rgba(colour: str, alpha: float = 1.0) -> str:
-    red, green, blue = (round(255 * channel) for channel in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},{round(255 * alpha)}"
+#: How opaque the usable-ground classes are filled in the QGIS project.
+GROUND_OPACITY = 0.6
 
 
 def _polygons(mask: np.ndarray, extent: Sequence[float]):
@@ -354,8 +354,6 @@ def layers(d: Drawing, frames) -> list[package_outputs.Layer]:
     """Every vector the sheets draw, each with its style, title and group; ``frames`` are the
     scenes' footprints and ground (:func:`ground_frames`)."""
 
-    import geopandas as gpd
-
     Layer = package_outputs.Layer
     footprints, grounds = frames
     colours = dict(
@@ -363,25 +361,22 @@ def layers(d: Drawing, frames) -> list[package_outputs.Layer]:
             strict=False)
     )  # fmt: skip
     outlines = [
-        (scene, scene, qgis_project.polygon_outline(_rgba(colour), 0.6))
+        (scene, scene, qgis_project.polygon_outline(qgis_project.qgis_rgba(colour), 0.6))
         for scene, colour in colours.items()
     ]
     fills = [
-        (label, label, qgis_project.polygon_fill(_rgba(colour, 0.6), _rgba(colour), 0.1))
+        (
+            label,
+            label,
+            qgis_project.polygon_fill(
+                qgis_project.qgis_rgba(colour, GROUND_OPACITY), qgis_project.qgis_rgba(colour), 0.1
+            ),
+        )
         for colour, label in MASK_CLASSES.values()
         if label in set(grounds["class"])
     ]
-    areas = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"name": [name for name, _ in d.areas]},
-        geometry=[geometry for _, geometry in d.areas], crs=f"EPSG:{d.epsg}",
-    )  # fmt: skip
     found = [
-        Layer("licence", d.boundary[["geometry"]], "Licence", package_outputs.OUTLINES,
-              qgis_project.single_symbol_qml(qgis_project.polygon_outline(
-                  _rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2)),
-        Layer("areas", areas, "Detail areas", package_outputs.OUTLINES,
-              qgis_project.single_symbol_qml(qgis_project.polygon_outline(
-                  _rgba(map_sheets.AREA_COLOUR), 0.5), geometry_type=2), label="name"),
+        *package_outputs.outline_layers(d.shapes, d.areas, epsg=d.epsg),
         Layer("scene_footprints", footprints, "Scene footprints (where each scene holds a value)",
               COVERAGE, qgis_project.categorized_qml("scene_id", outlines, geometry_type=2)
               if outlines else None,
@@ -483,6 +478,12 @@ def methods(d: Drawing, pages: Sequence[Page]) -> list[str]:
         f"The sealed remote-sensing.process run {d.run.run_id} is drawn as it was sealed: its "
         "inventory and every product are checked against the bytes, contracts and grids the run "
         "recorded before they are read, and nothing is recalculated.",
+        "Every map is a page of its own, in the layout every map package shares (the map large "
+        "on the left, its colour bar or key, north arrow and notes in the column beside it): one "
+        "scene's coverage, one detail area, or one date of one product. A product the run holds "
+        "on several dates has a page per date, the most complete first: the largest share of "
+        "the licence holding a value, then the largest share of its scene usable, then the "
+        "later date.",
         "Each product is drawn at its own grid, a pixel per cell; one stored in another "
         f"coordinate system (EMIT's latitude-longitude grid) is placed on EPSG:{d.epsg} by "
         "nearest neighbour, so a value or a provider class is moved, never blended.",
@@ -492,10 +493,10 @@ def methods(d: Drawing, pages: Sequence[Page]) -> list[str]:
         "standard's palette for its quantity, stretched over the 2nd-98th percentiles of its "
         "values inside the licence, one stretch for every date of one product so the dates "
         "compare; emissivity is drawn band by band, each on its own stretch; provider mineral "
-        "classes are drawn cell by cell, each named by the provider library record its "
-        "contract's legend gives and coloured from the colour standard's qualitative palettes "
-        "in order of the share of the licence it covers, so the largest classes take the most "
-        "distinct colours. Products are drawn at "
+        "classes are drawn cell by cell, the group's band depth on the page after them, each "
+        "class named by the provider library record its contract's legend gives and coloured "
+        "from the colour standard's qualitative palettes in order of the share of the licence "
+        "it covers, so the largest classes take the most distinct colours. Products are drawn at "
         f"{PRODUCT_OPACITY:.0%} opacity over the hillshade and the faded natural colour, which "
         "show through where a product holds no value.",
         "Coverage: a scene covers the licence's cells where it holds a value; its usable-pixel "

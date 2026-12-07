@@ -26,7 +26,6 @@ __all__ = [
     "Label",
     "clearest_place",
     "drawn_marks",
-    "kept_clear_extents",
     "name_areas",
     "place",
     "place_labels",
@@ -39,10 +38,8 @@ __all__ = [
 FURNITURE = "map-furniture"
 
 #: The ``gid`` of a mark every word written after it keeps clear of, as of the furniture
-#: (:func:`written_extents`), a line's labels among them: a zonation high's star, which the
-#: value of a contour drawn after it covered (Buduunkhad's geochemistry, documents audit of 5
-#: December 2026). Each such mark is drawn on its own, as its extent is the box round all its
-#: points.
+#: (:func:`written_extents`): a zonation high's star, an anomaly pick's triangle. Each such mark
+#: is drawn on its own, as its extent is the box round all its points.
 KEPT_CLEAR = "kept-clear"
 
 #: The ``gid`` of lines drawn as a map's background, which an area's name is written over (its
@@ -236,10 +233,10 @@ def _beside_box(outline, width: float, height: float, pixels: float) -> Iterator
 
 
 def written_extents(axes, renderer) -> list:
-    """What a name or a line's label written now must keep clear of, in display units: every
-    text already written in ``axes`` (an annotation without its leader line), every legend in
-    them, the map's furniture (:data:`FURNITURE`, its scale bar and background credit) and the
-    marks drawn to be kept clear of (:data:`KEPT_CLEAR`)."""
+    """What a name written now must keep clear of, in display units: every text already written
+    in ``axes`` (an annotation without its leader line), every legend in them, the map's
+    furniture (:data:`FURNITURE`, its scale bar and background credit) and the marks drawn to be
+    kept clear of (:data:`KEPT_CLEAR`)."""
 
     from matplotlib.legend import Legend
     from matplotlib.text import Annotation, Text
@@ -258,16 +255,6 @@ def written_extents(axes, renderer) -> list:
         elif isinstance(child, Legend) or child.get_gid() in (FURNITURE, KEPT_CLEAR):
             extents.append(child.get_window_extent(renderer))
     return extents
-
-
-def kept_clear_extents(axes, renderer) -> list:
-    """The marks drawn in ``axes`` to be kept clear of (:data:`KEPT_CLEAR`), in display units."""
-
-    return [
-        child.get_window_extent(renderer)
-        for child in axes.get_children()
-        if child.get_visible() and child.get_gid() == KEPT_CLEAR
-    ]
 
 
 def drawn_marks(axes, ignore: Sequence = ()) -> list:
@@ -427,8 +414,8 @@ def _part_groups(axes, geometry) -> list[tuple[float, float, float, float]]:
 def place(axes, labels: Sequence[Label], *, size: float = 5.0, marker_pt: float = 2.6,
           zorder: float = 7.0, avoid_drawn: bool = False) -> None:  # fmt: skip
     """Each label beside its point where it is clear of the other points' marks, of every text
-    already written in the axes (:func:`written_extents`: area names, contour labels, the
-    furniture), of the names already placed and of their leader lines, inside the axes' frame
+    already written in the axes (:func:`written_extents`: area names, the furniture), of the
+    names already placed and of their leader lines, inside the axes' frame
     (:data:`FRAME_CLEAR_PT`), and, where ``avoid_drawn``, of the lines and marks drawn in them
     (:func:`drawn_marks`); else further out with a thin leader line back to its point, one that
     crosses no name. Points a few metres apart then do not print their names over each other.

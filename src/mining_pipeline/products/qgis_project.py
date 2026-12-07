@@ -1124,11 +1124,12 @@ def _contrast_enhancement(tag: str, minimum: float, maximum: float) -> ET.Elemen
     return element
 
 
-def qgis_rgba(colour: str) -> str:
-    """A ``#rrggbb`` colour as the opaque ``r,g,b,a`` text QGIS symbols take."""
+def qgis_rgba(colour: str, opacity: float = 1.0) -> str:
+    """A ``#rrggbb`` colour as the ``r,g,b,a`` text QGIS symbols take, opaque or at
+    ``opacity`` (0 to 1)."""
 
     red, green, blue = (round(channel * 255) for channel in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},255"
+    return f"{red},{green},{blue},{round(255 * opacity)}"
 
 
 def _gradient_colorramp_element(stops: tuple[tuple[float, str], ...]) -> ET.Element:

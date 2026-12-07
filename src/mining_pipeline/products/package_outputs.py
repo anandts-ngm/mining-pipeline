@@ -48,12 +48,14 @@ __all__ = [
     "BACKGROUND",
     "DETAIL_LABEL_SCALE",
     "FOLDER",
+    "MM_PER_POINT",
     "OUTLINES",
     "Layer",
     "Raster",
     "Table",
     "View",
     "opening_extent",
+    "outline_layers",
     "project_layer",
     "provenance_sheets",
     "raster_style",
@@ -204,6 +206,51 @@ def scale_qml(
         column, [float(edge) for edge in edges], symbols,
         geometry_type=0 if geometry == "point" else 1, label_precision=precision,
     )  # fmt: skip
+
+
+#: The sheets size lines in points; QGIS sizes them in millimetres.
+MM_PER_POINT = 25.4 / 72.0
+
+
+def outline_layers(boundary, areas, *, epsg: int, label: str = "name") -> list[Layer]:
+    """The licence boundary and the named areas as every package's QGIS project draws them, in
+    its :data:`OUTLINES` group: as the map sheets draw them (``map_sheets.LICENCE_WIDTH``,
+    ``map_sheets.AREA_WIDTH``), the licence dashed, each area named by its ``label`` field from
+    :data:`AREA_LABEL_SCALE` closer. ``boundary`` holds the licence's geometries; ``areas`` is
+    the areas' (name, geometry) pairs or a GeoDataFrame of them. A licence with no geometry or
+    no areas gives no layer."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import polygon_outline, qgis_rgba, single_symbol_qml
+
+    crs = f"EPSG:{epsg}"
+
+    def outline(colour: str, points: float, *, dash: bool = False) -> str:
+        width = round(points * MM_PER_POINT, 3)
+        return single_symbol_qml(polygon_outline(qgis_rgba(colour), width, dash=dash),
+                                 geometry_type=2)  # fmt: skip
+
+    found = []
+    licence = [geometry for geometry in boundary if geometry is not None]
+    if licence:
+        found.append(
+            Layer("licence", gpd.GeoDataFrame(geometry=licence, crs=crs),  # ty: ignore[no-matching-overload]
+                  map_sheets.LICENCE_KEY, OUTLINES,
+                  outline(map_sheets.BOUNDARY_COLOUR, map_sheets.LICENCE_WIDTH, dash=True))
+        )  # fmt: skip
+    if not isinstance(areas, gpd.GeoDataFrame):
+        areas = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {label: [name for name, _ in areas]}, geometry=[geometry for _, geometry in areas],
+            crs=crs,
+        )  # fmt: skip
+    if len(areas):
+        found.append(
+            Layer("detail_areas", areas, map_sheets.AREAS_KEY, OUTLINES,
+                  outline(map_sheets.AREA_COLOUR, map_sheets.AREA_WIDTH), label=label,
+                  label_scale=AREA_LABEL_SCALE)
+        )  # fmt: skip
+    return found
 
 
 def geology_layers(layers, *, fill: bool = True) -> list[Layer]:

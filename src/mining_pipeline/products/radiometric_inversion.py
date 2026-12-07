@@ -3,7 +3,7 @@
 Each quantity's layers (``core/radiometrics/inversion.LAYERS``) are written as Cloud-Optimised
 GeoTIFFs beside the Stage 2 grids, named ``<prefix>_Phase11_Radiometric_Inversion_<quantity>``
 (the estimate) and ``..._<quantity>_<layer>``. The sheets reuse the gamma-ray sheet layout
-(``radiometric_sheets._render``) with notes saying what the values are: ground concentrations in
+(``radiometric_sheets.render``) with notes saying what the values are: ground concentrations in
 the calibration's units, what the inversion models and what it does not correct. Nothing here
 computes a scientific quantity.
 """
@@ -14,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.products.radiometric_sheets import Sheet, _render, _terrain_shade
+from mining_pipeline.products.map_sheets import MISSING, percent
+from mining_pipeline.products.radiometric_sheets import Sheet, map_view, render, terrain_shade
 from mining_pipeline.products.radiometrics import _write_grid
 
 #: Layer -> (title, unit: None for the quantity's own, and whether it is a ratio about one).
@@ -88,12 +89,8 @@ def sheet_directory(output_dir: Path, prefix: str) -> Path:
     return Path(output_dir) / f"{prefix}_Phase11_Radiometric_Inversion_Sheets"
 
 
-def _percent(value) -> str:
-    return f"{100 * value:.1f}%" if value is not None and np.isfinite(value) else "not available"
-
-
 def _number(value, digits: int = 3) -> str:
-    return f"{value:.{digits}g}" if value is not None and np.isfinite(value) else "not available"
+    return f"{value:.{digits}g}" if value is not None and np.isfinite(value) else MISSING
 
 
 def _share(medians: dict, layer: str):
@@ -111,8 +108,8 @@ def layer_notes(quantity: str, layer: str, entry: dict, attenuation: dict, tag: 
     if layer == "estimate":
         notes += [f"{GROUND_UNITS}.", DOES]
         notes.append(
-            f"Compare places by anomaly_sigma, median {_percent(_share(medians, 'anomaly_sigma'))}"
-            f"; absolute values by total_sigma, {_percent(_share(medians, 'total_sigma'))}."
+            f"Compare places by anomaly_sigma, median {percent(_share(medians, 'anomaly_sigma'))}"
+            f"; absolute values by total_sigma, {percent(_share(medians, 'total_sigma'))}."
         )
         interval = attenuation.get("interval") or [None, None]
         notes.append(
@@ -126,18 +123,18 @@ def layer_notes(quantity: str, layer: str, entry: dict, attenuation: dict, tag: 
             "local attenuation sigmas: judges one place against another."
         )
         notes.append(
-            f"Medians: posterior {_percent(_share(medians, 'posterior_sigma'))}, noise alone "
-            f"{_percent(_share(medians, 'noise_sigma'))}, level "
-            f"{_percent(_share(medians, 'level_sigma'))}, attenuation "
-            f"{_percent(_share(medians, 'attenuation_sigma'))}; the total adds the shared floor "
-            f"({_percent(_share(medians, 'floor_sigma'))})."
+            f"Medians: posterior {percent(_share(medians, 'posterior_sigma'))}, noise alone "
+            f"{percent(_share(medians, 'noise_sigma'))}, level "
+            f"{percent(_share(medians, 'level_sigma'))}, attenuation "
+            f"{percent(_share(medians, 'attenuation_sigma'))}; the total adds the shared floor "
+            f"({percent(_share(medians, 'floor_sigma'))})."
         )
         coverage = entry.get("leave_lines_out", {}).get("coverage", {}).get("all", {})
         posterior = coverage.get("fit_posterior_and_level") or {}
         if posterior:
             notes.append(
                 "Held-out readings within one sigma (reading and prediction): "
-                f"{_percent(posterior.get('within_1_sigma'))} of {coverage['readings']}."
+                f"{percent(posterior.get('within_1_sigma'))} of {coverage['readings']}."
             )
     if layer == "resolution":
         notes.append(
@@ -180,9 +177,11 @@ def write_inversion_sheets(
     dem_path: Path | None,
     epsg: int,
     tags: dict[str, dict],
-    title: str,
+    project: str,
+    place: str | None = None,
 ) -> list[Path]:
-    """One sheet per quantity and layer in ``SHEET_LAYERS``, in ``sheet_directory``."""
+    """One sheet per quantity and layer in ``SHEET_LAYERS``, in ``sheet_directory``, each headed
+    by the ``project`` and titled for its ``place`` (the survey and its inversion)."""
 
     directory = sheet_directory(output_dir, prefix)
     directory.mkdir(parents=True, exist_ok=True)
@@ -212,9 +211,8 @@ def write_inversion_sheets(
         )
     else:
         array_extent = extent
-    pad = max(extent[1] - extent[0], extent[3] - extent[2]) * 0.04
-    view = (extent[0] - pad, extent[1] + pad, extent[2] - pad, extent[3] + pad)
-    shade = _terrain_shade(dem_path, view, epsg)
+    view = map_view(extent)
+    shade = terrain_shade(dem_path, view, epsg)
     outlines = list(boundary.geometry) if boundary is not None else []
     report = result.report
     sheets = []
@@ -242,7 +240,7 @@ def write_inversion_sheets(
                 reach_label="Published reach",
             )
             sheets.append(
-                _render(
+                render(
                     directory / f"{prefix}_Radiometric_Inversion_{quantity}_{layer}.png",
                     sheet,
                     array_extent,
@@ -250,8 +248,9 @@ def write_inversion_sheets(
                     shade,
                     outlines,
                     reach,
-                    title,
+                    project,
                     epsg,
+                    place=place,
                 )
             )
     return sheets

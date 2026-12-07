@@ -19,21 +19,27 @@ from typing import Literal
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, pdf_map, sheet_labels
+from mining_pipeline.products import color_ramps, package_frame, pdf_map, sheet_labels
 from mining_pipeline.products.image_kinds import ImageKind
 
 __all__ = [
+    "AREAS_KEY",
+    "AREA_COLOUR",
+    "AREA_WIDTH",
     "BACKGROUND",
     "BOUNDARY_COLOUR",
+    "LICENCE_DASHES",
+    "LICENCE_KEY",
+    "LICENCE_WIDTH",
+    "MISSING",
     "SHEET_DPI",
     "SHEET_SIZE_IN",
     "TITLE_TOP_IN",
     "Ground",
     "Relief",
     "cell_pixels",
-    "draw_areas",
+    "draw_classes",
     "draw_cells",
-    "draw_lines",
     "draw_outline",
     "draw_relief",
     "draw_surface",
@@ -47,11 +53,11 @@ __all__ = [
     "hillshade",
     "inches_per_metre",
     "key_under",
-    "label_lines",
-    "line_handle",
     "new_sheet",
     "north_arrow",
+    "outline_handles",
     "panel_furniture",
+    "percent",
     "plain_log_ticks",
     "plain_number",
     "plain_ticks",
@@ -61,14 +67,17 @@ __all__ = [
     "ramp_bar",
     "scale_bar",
     "sheet_credit",
+    "sheet_title",
     "tick_label",
     "terrain_relief",
     "titles",
+    "wrap_note",
     "wrapped",
 ]
 
-#: A4 landscape at 200 dots per inch.
-SHEET_SIZE_IN = (11.69, 8.27)
+#: A4 landscape at 200 dots per inch: the one A4 page of the sheets and of the drill and trench
+#: pages (``package_frame.PAGE``).
+SHEET_SIZE_IN = package_frame.PAGE
 SHEET_DPI = 200
 #: The top of the project's title below the page's top edge (:func:`titles`): the page's top
 #: margin, which nothing on a sheet crosses. Most printers print nothing in the outer 4-5 mm.
@@ -78,6 +87,14 @@ BOUNDARY_COLOUR = "#bf0d0d"
 BACKGROUND = "#f7f7f7"
 #: Named area outlines and their labels on every package map.
 AREA_COLOUR = "#1d5c3a"
+#: How every map draws the licence boundary (dashed, in points) and the named areas, and the
+#: words its key gives each; the packages' QGIS projects draw them so too
+#: (``package_outputs.outline_layers``).
+LICENCE_WIDTH = 1.0
+LICENCE_DASHES = (5, 3)
+AREA_WIDTH = 1.1
+LICENCE_KEY = "Licence boundary"
+AREAS_KEY = "Detail areas"
 #: A result read below detection, drawn hollow or as a tick at its limit.
 BELOW_DETECTION = "#8c8c8c"
 #: What every sheet, table and report prints for a missing value.
@@ -99,10 +116,21 @@ def new_sheet(*, portrait: bool = False):
     return figure
 
 
-def titles(figure, project: str, title: str) -> None:
-    """The project and the sheet's title, the same distance from the top of a landscape or a
-    portrait sheet, each within the sheet's right margin (:func:`fit_width`)."""
+def sheet_title(title: str, place: str | None = None) -> str:
+    """A sheet's title as every package writes it under the project's name: what the sheet shows,
+    after the ``place`` it shows it for (an area, a survey, a line) where it is for one,
+    "Altan Jim: Reduced to the pole (nT)". One format on every package's pages (consistency
+    audit of 7 December 2026, F17)."""
 
+    return f"{place}: {title}" if place else title
+
+
+def titles(figure, project: str, title: str, *, place: str | None = None) -> None:
+    """The project and the sheet's title (:func:`sheet_title`), the same distance from the top
+    of a landscape or a portrait sheet, each within the sheet's right margin
+    (:func:`fit_width`)."""
+
+    title = sheet_title(title, place)
     height = figure.get_figheight()
     top = 1 - TITLE_TOP_IN / height
     fit_width(
@@ -443,9 +471,89 @@ def draw_surface(
     from mining_pipeline.products import between_centres
 
     values = np.asarray(values, dtype=float)
+    window = _surface_window(axes, values.shape, extent, frame)
+    if window is None:
+        return None
+    rows, columns, factor, drawn_extent = window
+    drawn = between_centres.fine(
+        values[rows, columns], factor, log=colour_scale.normalization == "log"
+    )
+    return axes.imshow(
+        color_ramps.colourize(drawn, colour_scale),
+        extent=drawn_extent,
+        origin="upper",
+        interpolation=ImageKind.SURFACE.sheet_interpolation,
+        zorder=zorder,
+        alpha=alpha,
+    )
+
+
+def draw_classes(
+    axes,
+    layers,
+    extent,
+    colours,
+    *,
+    classify=None,
+    frame=None,
+    zorder: float = 1.0,
+    alpha: float | None = None,
+):
+    """Draw a map of classes between its cell centres, as :func:`draw_surface` draws a grid:
+    each of ``layers`` (layers by rows by columns, row 0 the northern) over ``extent`` is
+    interpolated between the cell centres on the same squares (``between_centres.fine``), and
+    each square takes the class ``classify`` gives it from the interpolated layers (by default
+    the index of the largest, ties to the earlier, as ``numpy.argmax`` gives it and
+    ``between_centres.leading`` draws the areas), coloured as ``colours`` (class to colour)
+    gives it. A square where any layer holds no value, or whose class has no colour, is blank.
+    Returns the image and the classes it colours, sorted (a key lists those and no other), or
+    ``None`` and none where no cell lies in the frame."""
+
+    from mining_pipeline.products import between_centres
+
+    layers = np.asarray(layers, dtype=float)
+    window = _surface_window(axes, layers.shape[1:], extent, frame)
+    if window is None:
+        return None, []
+    rows, columns, factor, drawn_extent = window
+    drawn = np.stack([between_centres.fine(layer[rows, columns], factor) for layer in layers])
+    known = np.isfinite(drawn).all(axis=0)
+    if classify is None:
+        classes = np.argmax(np.where(np.isfinite(drawn), drawn, -np.inf), axis=0)
+    else:
+        classes = np.asarray(classify(drawn))
+    image = np.zeros((*classes.shape, 4), dtype=np.uint8)
+    coloured = []
+    for code, colour in colours.items():
+        chosen = known & (classes == code)
+        if not chosen.any():
+            continue
+        image[chosen, :3] = [round(255 * part) for part in color_ramps.hex_to_rgb(colour)]
+        image[chosen, 3] = 255
+        coloured.append(code)
+    shown = axes.imshow(
+        image,
+        extent=drawn_extent,
+        origin="upper",
+        interpolation=ImageKind.SURFACE.sheet_interpolation,
+        zorder=zorder,
+        alpha=alpha,
+    )
+    return shown, sorted(coloured)
+
+
+def _surface_window(axes, shape, extent, frame):
+    """The cells of a grid of ``shape`` over ``extent`` (west, east, south, north) that a drawing
+    between cell centres draws on ``axes``: those within ``frame`` (by default the axes' limits)
+    and a cell around it, as row and column slices, each split into squares about one page
+    pixel across (:func:`cell_pixels`, at most the processing standard's ``subdivision_max`` to
+    a side), and the extent they cover; ``None`` where no cell lies in the frame."""
+
+    from mining_pipeline.products import between_centres
+
     if frame is None:
         frame = (*axes.get_xlim(), *axes.get_ylim())
-    rows, columns = values.shape
+    rows, columns = shape
     west, east, south, north = (float(value) for value in extent)
     width, height = (east - west) / columns, (north - south) / rows
     first_column = max(0, math.floor((frame[0] - west) / width) - 1)
@@ -454,7 +562,6 @@ def draw_surface(
     last_row = min(rows, math.ceil((north - frame[2]) / height) + 1)
     if first_column >= last_column or first_row >= last_row:
         return None
-    shown = values[first_row:last_row, first_column:last_column]
     figure = axes.figure
     box = axes.get_position()
     pixels = cell_pixels(
@@ -466,213 +573,13 @@ def draw_surface(
     )
     limit = between_centres.display_standard().subdivision_max
     factor = int(min(limit, max(1, math.ceil(pixels - 1e-9))))
-    drawn = between_centres.fine(shown, factor, log=colour_scale.normalization == "log")
-    return axes.imshow(
-        color_ramps.colourize(drawn, colour_scale),
-        extent=(
-            west + first_column * width,
-            west + last_column * width,
-            north - last_row * height,
-            north - first_row * height,
-        ),
-        origin="upper",
-        interpolation=ImageKind.SURFACE.sheet_interpolation,
-        zorder=zorder,
-        alpha=alpha,
+    covered = (
+        west + first_column * width,
+        west + last_column * width,
+        north - last_row * height,
+        north - first_row * height,
     )
-
-
-def draw_lines(
-    axes,
-    geometry,
-    *,
-    colour,
-    width: float,
-    halo: str | None = None,
-    halo_width: float = 0.6,
-    dashes=None,
-    zorder: float = 3.5,
-) -> None:
-    """Draw the lines of ``geometry`` (a (Multi)LineString, a polygon's rings), each over a
-    ``halo`` ``halo_width`` points wider where one is given, so a line keeps its colour over
-    any ground."""
-
-    from matplotlib import patheffects
-    from matplotlib.collections import LineCollection
-
-    paths = [np.asarray(part.coords)[:, :2] for part in _line_parts(geometry)]
-    if not paths:
-        return
-    lines = LineCollection(
-        paths, colors=[colour], linewidths=width, zorder=zorder, capstyle="round",
-        joinstyle="round",
-    )  # fmt: skip
-    if dashes is not None:
-        lines.set_linestyle((0, tuple(dashes)))
-    if halo is not None:
-        lines.set_path_effects(
-            [
-                patheffects.Stroke(linewidth=width + halo_width, foreground=halo),
-                patheffects.Normal(),
-            ]
-        )
-    axes.add_collection(lines)
-
-
-def line_handle(
-    colour,
-    width: float,
-    label: str,
-    *,
-    halo: str | None = None,
-    halo_width: float = 0.6,
-    dashes=None,
-):
-    """A legend entry drawn as :func:`draw_lines` draws its lines."""
-
-    from matplotlib import patheffects
-    from matplotlib.lines import Line2D
-
-    handle = Line2D([], [], color=colour, lw=width, label=label)
-    if dashes is not None:
-        handle.set_dashes(dashes)
-    if halo is not None:
-        handle.set_path_effects(
-            [
-                patheffects.Stroke(linewidth=width + halo_width, foreground=halo),
-                patheffects.Normal(),
-            ]
-        )
-    return handle
-
-
-def label_lines(
-    axes,
-    geometry,
-    text: str,
-    *,
-    colour,
-    frame,
-    size: float = 6.0,
-    most: int = 2,
-    zorder: float = 3.6,
-) -> int:
-    """Write ``text`` along the longest parts of ``geometry`` inside ``frame`` (at most
-    ``most``, each at least a twentieth of the frame's width long), turned along each part, on a
-    pale ground: at the part's middle, or, where that would cover a text already written (an
-    area's name, another line's label, the furniture, a mark kept clear:
-    ``sheet_labels.written_extents``) or run out of the map, at the nearest place along the part
-    that does neither. A part with no such place leaves its label to the next longest; where no
-    part has one, the longest carries it at its middle, so that a line keeps its label, over a
-    word if it must but never over a mark kept clear (``sheet_labels.KEPT_CLEAR``) nor within
-    the label's own height of one: then at the first place that misses every such mark, and
-    nowhere where none does (a small loop round an anomaly's pick, as round Urtiin Gol's GN-008,
-    whose value the index lines beside it give). Returns how many labels were written."""
-
-    from shapely.geometry import box
-
-    window = box(frame[0], frame[2], frame[1], frame[3])
-    least = (frame[1] - frame[0]) / 20.0
-    # A few more parts than labels are tried: each costs ten placements measured.
-    parts = sorted(
-        (part for part in _line_parts(geometry.intersection(window)) if part.length >= least),
-        key=lambda part: -part.length,
-    )[: 4 * most]
-    if not parts:
-        return 0
-    axes.apply_aspect()
-    renderer = axes.figure.canvas.get_renderer()
-    inside = axes.get_window_extent(renderer)
-
-    def set_along(item, part, share: float) -> None:
-        middle = part.interpolate(share, normalized=True)
-        ahead = part.interpolate(min(part.length, part.project(middle) + least / 4))
-        behind = part.interpolate(max(0.0, part.project(middle) - least / 4))
-        angle = math.degrees(math.atan2(ahead.y - behind.y, ahead.x - behind.x))
-        item.set_position((middle.x, middle.y))
-        item.set_rotation(angle - 180 if angle > 90 else angle + 180 if angle < -90 else angle)
-
-    def write():
-        return axes.text(
-            0.0, 0.0, text, fontsize=size, color=colour, rotation_mode="anchor", ha="center",
-            va="center", zorder=zorder,
-            bbox={"boxstyle": "round,pad=0.12", "facecolor": "white", "edgecolor": "none",
-                  "alpha": 0.75},
-        )  # fmt: skip
-
-    def ground(item):
-        # The pale ground reaches past the letters and hides what it covers as they do.
-        item.update_bbox_position_size(renderer)
-        return item.get_bbox_patch().get_window_extent(renderer)
-
-    # A value set closer to a pick's mark than its own height reads as part of the mark (a
-    # triangle and "0" read as one sign on Urtiin Gol's GN-008), so the marks are kept that far.
-    room = size * axes.figure.dpi / 72.0
-    marks = [mark.padded(room) for mark in sheet_labels.kept_clear_extents(axes, renderer)]
-    shares = (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9)
-    written = 0
-    for part in parts:
-        if written == most:
-            break
-        taken = [*sheet_labels.written_extents(axes, renderer), *marks]
-        item = write()
-        for share in shares:
-            set_along(item, part, share)
-            extent = ground(item)
-            clear = inside.contains(extent.x0, extent.y0) and inside.contains(extent.x1, extent.y1)
-            if clear and not any(extent.overlaps(other) for other in taken):
-                written += 1
-                break
-        else:
-            item.remove()
-    if written:
-        return written
-    item = write()
-    for part, share in [(parts[0], 0.5), *((part, share) for part in parts for share in shares)]:
-        set_along(item, part, share)
-        extent = ground(item)
-        if not any(extent.overlaps(mark) for mark in marks):
-            return 1
-    item.remove()
-    return 0
-
-
-def draw_areas(axes, geometry, *, colour, edge, width: float = 0.4, alpha=None, zorder=1.0):
-    """Fill the polygons of ``geometry`` in ``colour``, edged in ``edge``."""
-
-    from shapely.geometry import MultiPolygon, Polygon
-    from shapely.plotting import patch_from_polygon
-
-    parts = (
-        [geometry]
-        if isinstance(geometry, Polygon)
-        else list(geometry.geoms)
-        if isinstance(geometry, MultiPolygon)
-        else [part for part in getattr(geometry, "geoms", []) if isinstance(part, Polygon)]
-    )
-    for part in parts:
-        if part.is_empty:
-            continue
-        axes.add_patch(
-            patch_from_polygon(
-                part, facecolor=colour, edgecolor=edge, linewidth=width, alpha=alpha,
-                zorder=zorder,
-            )
-        )  # fmt: skip
-
-
-def _line_parts(geometry) -> list:
-    """The line strings of ``geometry``: its own, its parts' or its polygons' rings."""
-
-    from shapely.geometry import LinearRing, LineString, Polygon
-
-    if geometry is None or geometry.is_empty:
-        return []
-    if isinstance(geometry, LineString | LinearRing):
-        return [LineString(geometry.coords)]
-    if isinstance(geometry, Polygon):
-        return [LineString(ring.coords) for ring in (geometry.exterior, *geometry.interiors)]
-    return [line for part in getattr(geometry, "geoms", []) for line in _line_parts(part)]
+    return slice(first_row, last_row), slice(first_column, last_column), factor, covered
 
 
 @dataclass(frozen=True)
@@ -1110,6 +1017,14 @@ def format_value(value) -> str:
     return f"{float(value):.3g}"
 
 
+def percent(value, *, digits: int = 1) -> str:
+    """A share (0 to 1) as a sheet writes it, ``12.3%``; :data:`MISSING` where it is unknown."""
+
+    if value is None or not math.isfinite(float(value)):
+        return MISSING
+    return f"{100.0 * float(value):.{digits}f}%"
+
+
 def hectares(value: float) -> str:
     """An area in hectares as a sheet writes it: whole hectares from one up, two significant
     figures below, so a high of a third of a hectare is not written "0 ha"."""
@@ -1415,10 +1330,12 @@ def base_map(
     labels: bool = True,
     furniture: bool | Literal["panel"] = True,
     geology=(),
+    geology_fill: bool = True,
 ):
     """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade, or the
     satellite background over it, ``relief`` (:func:`draw_relief`), where given, the ``geology``
-    maps (``geology_map.GeologyLayer``) filled pale under everything else, the licence
+    maps (``geology_map.GeologyLayer``) filled pale under everything else, or, without
+    ``geology_fill``, as their units' contacts over what the map draws, the licence
     ``boundary`` dashed and the named ``areas`` (name, geometry) outlined and, where ``labels``,
     named outside their outlines clear of what the map holds so far
     (``sheet_labels.name_areas``); a sheet that draws lines or symbols over its areas names them
@@ -1437,7 +1354,7 @@ def base_map(
     if geology:
         from mining_pipeline.products import geology_map
 
-        handles = geology_map.draw(axes, geology, frame)
+        handles = geology_map.draw(axes, geology, frame, fill=geology_fill)
         if full:
             geology_map.legend(axes, handles, geology)
     if full:
@@ -1449,9 +1366,25 @@ def base_map(
         axes.set_xticks([])
         axes.set_yticks([])
     for geometry in boundary:
-        draw_outline(axes, exterior(geometry), colour=BOUNDARY_COLOUR, width=1.0, dashes=(5, 3))
+        draw_outline(
+            axes, exterior(geometry), colour=BOUNDARY_COLOUR, width=LICENCE_WIDTH,
+            dashes=LICENCE_DASHES,
+        )  # fmt: skip
     for _name, geometry in areas:
-        draw_outline(axes, geometry, colour=AREA_COLOUR, width=1.1)
+        draw_outline(axes, geometry, colour=AREA_COLOUR, width=AREA_WIDTH)
     if labels:
         sheet_labels.name_areas(axes, areas, colour=AREA_COLOUR)
     return axes
+
+
+def outline_handles(*, licence: bool = True, areas: bool = True) -> list:
+    """The key's entries of the licence boundary and the named areas, drawn as
+    :func:`base_map` draws them."""
+
+    from matplotlib.lines import Line2D
+
+    return [
+        *([Line2D([], [], color=BOUNDARY_COLOUR, lw=LICENCE_WIDTH, dashes=LICENCE_DASHES,
+                  label=LICENCE_KEY)] if licence else []),
+        *([Line2D([], [], color=AREA_COLOUR, lw=AREA_WIDTH, label=AREAS_KEY)] if areas else []),
+    ]  # fmt: skip

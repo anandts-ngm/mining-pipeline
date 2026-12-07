@@ -50,25 +50,37 @@ def _drawing(run, *, areas=()):
     )  # fmt: skip
 
 
-def test_the_package_writes_every_standard_output_and_one_sheet_per_product(built):
+def test_the_package_writes_every_standard_output_and_one_page_per_product_and_date(built):
     _, _, package, result = built
     for name in (".pdf", ".gpkg", ".qgz", "_Facts.json", "_Sources.csv", "_Index.json"):
         assert (package / f"{STEM}{name}").is_file(), name
     # The package reports what is read from the scenes nowhere; Table 1 is the mineral-system
     # package's.
     assert not list(package.glob("*_JORC_Table1.csv"))
+    # One scene, area or product date to a page: the clear date of a product first, since a
+    # quarter of the cloudy date's cells hold no value; the group's band depth after its classes.
+    clear, cloudy = "2026-10-04", "2026-09-14"
     assert _sheets(package) == [
-        "Summary", "Coverage", "Natural_colour", "Detail_areas", "IronOxideIndex_B04B02",
-        "FerricIndex_B11B08", "EMIT_AlOH_Sericite_2p20um", "EMIT_group_1_mineral_id",
-        f"Emissivity_{fixture.AST05}", "Methods", "Sources",
+        "Summary",
+        *(f"Coverage_{scene}" for scene in (fixture.CLOUDY, fixture.CLEAR, fixture.EMIT_A,
+                                            fixture.EMIT_B, fixture.AST05)),
+        f"Natural_colour_{clear}", f"Natural_colour_{cloudy}", "Detail_area_West",
+        f"IronOxideIndex_B04B02_{clear}", f"IronOxideIndex_B04B02_{cloudy}",
+        f"FerricIndex_B11B08_{clear}", f"FerricIndex_B11B08_{cloudy}",
+        "EMIT_AlOH_Sericite_2p20um", "EMIT_group_1_mineral_id", "EMIT_group_1_band_depth",
+        f"Emissivity_{fixture.AST05}_10", f"Emissivity_{fixture.AST05}_11", "Methods", "Sources",
     ]  # fmt: skip
-    assert result["pdf_pages"] == 11
+    assert result["pdf_pages"] == 20
     facts = json.loads((package / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     assert facts["run_id"] == "sat-r1" and facts["background"]["scene"] == fixture.CLEAR
-    ferric = next(page for page in facts["pages"] if page["sheet"] == "FerricIndex_B11B08")
-    # The dates of one product share one stretch, so they compare.
-    scales = list(ferric["scales"].values())
-    assert len(scales) == 2 and scales[0] == scales[1]
+    ferric = [page for page in facts["pages"] if page["sheet"].startswith("FerricIndex_B11B08")]
+    # One product a page, and the dates of one product share one stretch, so they compare.
+    assert [page["products"] for page in ferric] == [
+        [f"{fixture.CLEAR}/FerricIndex_B11B08"],
+        [f"{fixture.CLOUDY}/FerricIndex_B11B08"],
+    ]
+    (first,), (second,) = (list(page["scales"].values()) for page in ferric)
+    assert first == second
 
 
 def test_each_scene_is_covered_and_judged_by_its_own_mask(built):
@@ -80,7 +92,13 @@ def test_each_scene_is_covered_and_judged_by_its_own_mask(built):
     assert result["scenes"][fixture.AST05] == {"licence_covered": 1.0, "usable": "100%"}
     gpkg = package / f"{STEM}.gpkg"
     layers = {str(name) for name, _ in pyogrio.list_layers(gpkg)}
-    assert {"licence", "areas", "scene_footprints", "usable_ground", "layer_styles"} <= layers
+    assert {
+        "licence",
+        "detail_areas",
+        "scene_footprints",
+        "usable_ground",
+        "layer_styles",
+    } <= layers
     footprints = gpd.read_file(gpkg, layer="scene_footprints")
     assert set(footprints["scene_id"]) == {
         fixture.CLOUDY, fixture.CLEAR, fixture.EMIT_A, fixture.EMIT_B, fixture.AST05,
@@ -104,7 +122,7 @@ def test_provider_classes_are_drawn_cell_by_cell_in_their_own_colours(built):
 
     run, _, package, _ = built
     drawing = _drawing(run)
-    pages = plan(drawing.run, [], drawing.frame)
+    pages = plan(drawing)
     prepare(drawing, pages)
     page = next(page for page in pages if page.kind == "classes")
     product = page.products[0]
@@ -143,18 +161,21 @@ def test_a_class_that_names_no_mineral_is_drawn_clear_and_the_depth_stretched_wh
     """Nergui Undur's EMIT group 1 painted class 0, where EMIT found no feature over 98.8 % of the
     licence, as its largest class, stretched the depth beside it from 0 to 1e-06 and said each
     'holds a value over 99% of the licence'. Class 0 is now named for what it is and drawn
-    clear, the depth is stretched over the cells where the feature was found, and a group found
-    nowhere in the licence draws no map."""
+    clear, the depth, on the page after the classes, is stretched over the cells where the
+    feature was found, and a group found nowhere in the licence draws nothing over the ground
+    and its depth no page."""
 
     from mining_pipeline.products.satellite_sheets import plan, prepare, product_sheet
     from mining_pipeline.products.satellite_sheets import provider_classes as classes_of
 
     # Columns 0 to 11 of 20 hold class 0 and a depth of 0: ten of the licence's sixteen.
     drawing = _drawing(fixture.satellite_run(tmp_path, featureless=12))
-    pages = plan(drawing.run, [], drawing.frame)
+    pages = plan(drawing)
     prepare(drawing, pages)
-    page = next(page for page in pages if page.kind == "classes")
-    identification, depth = page.products
+    kinds = [page.kind for page in pages]
+    page, beside = pages[kinds.index("classes")], pages[kinds.index("classes") + 1]
+    assert beside.kind == "depth"
+    (identification,), (depth,) = page.products, beside.products
     classes = classes_of(drawing, identification)
     assert classes[0][1:] == (0.0, "0: no feature found (band depth 0)")
     assert [code for code, (_, opacity, _) in classes.items() if opacity] == [36, 8]
@@ -167,19 +188,23 @@ def test_a_class_that_names_no_mineral_is_drawn_clear_and_the_depth_stretched_wh
     assert "mineral_band_depth" not in words and "EMIT_group_1_band_depth" not in words
     assert "found over 37.5% of the licence" in " ".join(words.split())
     # Where the depth is zero the map is clear, in the classes and in the depth.
-    for axes in figure.axes:
-        for image in axes.get_images():
-            if image.get_array().shape[:2] == (fixture.CELLS, fixture.CELLS):
-                pixels = np.asarray(image.get_array())
-                assert not pixels[3:17, 3:10, 3].any()
-    # A group found nowhere in the licence says so and draws no map.
+    for drawn in (figure, product_sheet(drawing, beside)):
+        for axes in drawn.axes:
+            for image in axes.get_images():
+                if image.get_array().shape[:2] == (fixture.CELLS, fixture.CELLS):
+                    pixels = np.asarray(image.get_array())
+                    assert not pixels[3:17, 3:10, 3].any()
+    # A group found nowhere in the licence says so, draws nothing over the ground, and its
+    # depth, zero everywhere, has no page.
     nothing = _drawing(fixture.satellite_run(tmp_path / "none", featureless=fixture.CELLS))
-    pages = plan(nothing.run, [], nothing.frame)
+    pages = plan(nothing)
     prepare(nothing, pages)
+    assert "depth" not in {page.kind for page in pages}
     page = next(page for page in pages if page.kind == "classes")
     figure = product_sheet(nothing, page)
     assert not [image for axes in figure.axes for image in axes.get_images()]
-    assert "no map is drawn" in " ".join(" ".join(t.get_text() for t in figure.texts).split())
+    words = " ".join(" ".join(t.get_text() for t in figure.texts).split())
+    assert "nothing is drawn over the ground" in words
 
 
 def test_a_raster_in_latitude_and_longitude_is_drawn_in_the_package_crs(built):
@@ -222,42 +247,75 @@ def test_the_words_are_the_librarys_and_the_runs(built):
     assert library.dry_vegetation.basis in words
 
 
-def test_a_sheet_holds_only_as_many_panels_as_give_every_cell_a_pixel():
-    """Over Nudengiin Khar's licence, three to six panels a sheet drew 17 to 34 m a pixel
-    against 20 m cells; a sheet now holds the most panels that still give each cell of its
-    finest product a pixel, one where none can."""
+def test_a_product_of_several_dates_has_a_page_per_date_on_one_stretch_most_complete_first(built):
+    """Two dates stacked on one sheet drew each at half the size (Nudengiin Khar's iron-oxide
+    index, 6 December 2026); each date is now a page of its own, the date holding a value over
+    more of the licence first, both on one stretch, and each page says where the other is."""
 
-    from types import SimpleNamespace
+    from mining_pipeline.products.satellite_sheets import by_completeness, plan, prepare, sheets
 
-    from mining_pipeline.products import map_sheets
-    from mining_pipeline.products.satellite_sheets import MOST_PANELS, _aspect, _most, _rects
+    run, _, _, _ = built
+    drawing = _drawing(run, areas=[("West", fixture.AREA)])
+    products = [p for p in drawing.run.products if p.name == "IronOxideIndex_B04B02"]
+    # The cloudy date holds a value over three quarters of the licence, the clear date over all.
+    assert [p.scene for p in products] == [fixture.CLOUDY, fixture.CLEAR]
+    assert [p.scene for p in by_completeness(drawing, products)] == [fixture.CLEAR, fixture.CLOUDY]
+    pages = plan(drawing)
+    prepare(drawing, pages)
+    iron = [page for page in pages if page.group.startswith("IronOxideIndex_B04B02")]
+    assert [page.name for page in iron] == [
+        "IronOxideIndex_B04B02_2026-10-04",
+        "IronOxideIndex_B04B02_2026-09-14",
+    ]
+    assert all(len(page.products) == 1 and page.dates == iron[0].dates for page in iron)
+    assert drawing.scales[products[0].key] == drawing.scales[products[1].key]
+    numbered = {sheet.name: sheet for sheet in sheets(drawing, pages)}
+    figure = numbered[iron[1].name].draw()
+    words = " ".join(" ".join(text.get_text() for text in figure.texts).split())
+    assert "one stretch for the dates drawn" in words
+    assert "on 2 dates, each on a page of its own, the most complete first" in words
+    assert "(this page)" in words
+    # The scene is the place the page's title is for, in the one title format of every package.
+    scene = drawing.run.scene(fixture.CLOUDY)
+    assert f"{scene.source} 2026-09-14: IronOxideIndex_B04B02" in words
 
-    frame = (500_000.0, 520_000.0, 5_000_000.0, 5_015_000.0)
-    for cell, below in ((20.0, 0.0), (30.0, 0.42), (90.0, 0.0), (10.0, 0.0)):
-        products = [SimpleNamespace(native_m=cell)] * MOST_PANELS
-        count = _most(frame, products, below=below)
-        rect = _rects(count, _aspect(frame), below=below)[0]
-        if count > 1:
-            assert map_sheets.cell_pixels(rect, frame, cell) >= 1.0
-        if count < MOST_PANELS:
-            wider = _rects(count + 1, _aspect(frame), below=below)[0]
-            assert map_sheets.cell_pixels(wider, frame, cell) < 1.0
-    # 20 m cells over a 20 km frame take a sheet each; 90 m ASTER cells share one.
-    assert _most(frame, [SimpleNamespace(native_m=20.0)]) == 1
-    assert _most(frame, [SimpleNamespace(native_m=90.0)]) == MOST_PANELS
+
+def test_every_page_is_a_map_page_of_the_shared_layout(built):
+    """Every map of the package stands where every map package draws its map
+    (``sheet_package.MAP_RECT``), one map to a page, at one scale east and north, with a
+    coordinate grid and its cells at least a pixel each."""
+
+    from mining_pipeline.products import map_sheets, sheet_package
+    from mining_pipeline.products.satellite_sheets import plan, prepare, sheets
+
+    run, _, _, _ = built
+    drawing = _drawing(run, areas=[("West", fixture.AREA)])
+    pages = plan(drawing)
+    prepare(drawing, pages)
+    for sheet in sheets(drawing, pages)[1:]:
+        figure = sheet.draw()
+        maps = [axes for axes in figure.axes if axes.get_aspect() == 1.0]
+        assert len(maps) == 1, sheet.name
+        (axes,) = maps
+        box = axes.get_position(original=True)
+        assert (box.x0, box.y0, box.width, box.height) == pytest.approx(sheet_package.MAP_RECT)
+        assert axes.get_xticks().size and axes.get_yticks().size, sheet.name
+        frame = (*axes.get_xlim(), *axes.get_ylim())
+        assert map_sheets.cell_pixels(sheet_package.MAP_RECT, frame, fixture.CELL) >= 1.0
 
 
 def test_a_run_without_a_product_draws_no_sheet_for_it(tmp_path):
-    from mining_pipeline.products.satellite_run import read_run
     from mining_pipeline.products.satellite_sheets import plan
 
     folder = fixture.satellite_run(tmp_path / "work", omit=("S2", "EMIT_L2B"))
-    run, frame = read_run(folder), _drawing(folder).frame
-    kinds = {page.kind for page in plan(run, [("West", fixture.AREA)], frame)}
+    kinds = {page.kind for page in plan(_drawing(folder, areas=[("West", fixture.AREA)]))}
     # No Sentinel-2 natural colour: no natural-colour or detail-area sheet; no L2B: no classes.
     assert kinds == {"coverage", "scalar", "bands"}
-    names = [page.name for page in plan(run, [], frame)]
-    assert names == ["Coverage", "EMIT_AlOH_Sericite_2p20um", f"Emissivity_{fixture.AST05}"]
+    names = [page.name for page in plan(_drawing(folder))]
+    assert names == [
+        f"Coverage_{fixture.EMIT_A}", f"Coverage_{fixture.AST05}", "EMIT_AlOH_Sericite_2p20um",
+        f"Emissivity_{fixture.AST05}_10", f"Emissivity_{fixture.AST05}_11",
+    ]  # fmt: skip
 
 
 def test_the_index_and_project_carry_every_drawn_raster(built):
@@ -279,8 +337,15 @@ def test_the_index_and_project_carry_every_drawn_raster(built):
     crs = {layer["title"].rsplit(": ", 1)[-1]: layer["crs_wkt"] for layer in layers}
     assert "WGS 84" in crs["EMIT_AlOH_Sericite_2p20um"] and crs["FerricIndex_B11B08"] is None
     products = pd.read_csv(package / "tables" / "products.csv")
-    ferric = products[products["product"] == "FerricIndex_B11B08"].iloc[0]
-    assert ferric["library_group"] == "ferric_oxide" and ferric["sheet"] == "FerricIndex_B11B08"
+    ferric = products[products["product"] == "FerricIndex_B11B08"]
+    assert set(ferric["library_group"]) == {"ferric_oxide"}
+    assert set(ferric["sheet"]) == {
+        "FerricIndex_B11B08_2026-10-04",
+        "FerricIndex_B11B08_2026-09-14",
+    }
+    # Both dates of a product lie in one group of the project, named for the product.
+    groups = {layer["group"] for layer in layers if layer["title"].endswith("FerricIndex_B11B08")}
+    assert len(groups) == 1
     with zipfile.ZipFile(package / f"{STEM}.qgz") as archive:
         assert any(name.endswith(".qgs") for name in archive.namelist())
 
@@ -338,14 +403,3 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
     (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
     assert a4_landscape(pdf)
-
-
-def test_a_lone_panel_takes_the_whole_map_region_whatever_the_licence_shape():
-    from mining_pipeline.products import satellite_sheets
-
-    wide, tall = satellite_sheets._rects(1, 4.0), satellite_sheets._rects(1, 0.5)
-    # The panel is the region less the graticule's margins and title, for every frame shape;
-    # the frame is widened to it (sheet_package.to_panel), so no part of the sheet is left empty.
-    assert wide == tall
-    (left, _, width, height), (x0, _, w, h) = wide[0], satellite_sheets.REGION
-    assert left + width == pytest.approx(x0 + w) and width > 0.9 * w and height > 0.8 * h

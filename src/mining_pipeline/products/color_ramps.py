@@ -208,6 +208,24 @@ PROPOSED_TRENCH_COLOUR = "#3028ff"
 #: 25. Salmon: 37 and 38; 54; 55; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
 #: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
+#: Every surveyed DC/IP line (its electrodes' line, not a proposed survey) on every map page and
+#: in every 3-D view: orchid. The consistency audit of 7 December 2026 (F13) found one licence's
+#: lines red on the IP package's plan, purple on the drill and trench plans, orange in the view,
+#: black on the depth slices and grey on the line sheets. An IP line is drawn as a line beside
+#: other lines and over grids, so it is kept far (CIEDE2000) from every other line colour and
+#: every palette data is drawn in: searched over the sRGB cube, it is the colour farthest from
+#: all of them, 19.5 from the current holes' magenta (the nearest), 32 from the historical
+#: holes' sage, 45 from the trench brown, 38 from the proposed trenches' blue, 49 from the
+#: proposed holes' aquamarine, 53, 44 and 27 from the maroon, jade and salmon proposed surveys,
+#: 43 from the licence boundary's red, 51 from the areas' green and 47 from the magnetic
+#: coverage navy; 37 from YlOrRd, 35 from viridis, 24 from plasma (chargeability), 26 from the
+#: geophysics rainbow, 24 from RdBu_r, 22 from the hillshade greys and 21 from the terrain
+#: palette; and 35 from the view's backdrop. For protan and deutan readers (Machado, Oliveira and
+#: Fernandes 2009) it stays 16 and 11 from the nearest line colour, the magenta. The drill
+#: packages' purple lay 6 from plasma, so on a chargeability map it could pass for a value. It
+#: lies near some geology unit and deposit-model colours (6), which are areas and solids, never
+#: lines.
+IP_LINE_COLOUR = "#c396d2"
 #: The ground a magnetic body and a chargeable body both hold, in every 3-D view: sky blue, far
 #: (CIEDE2000) from both kinds of body it joins and from every hole and trench colour: 51 or
 #: more from a magnetic shell at any level from 0.001 SI up, 31 from a chargeability shell at

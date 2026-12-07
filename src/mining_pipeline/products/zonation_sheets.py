@@ -5,8 +5,9 @@ the geochemistry package (:mod:`products.geochemistry_zonation`) draw the same m
 each mapped quantity's P50 (or exceedance probability) and, on a sheet of its own, its relative
 kriging variance, the proximity index with its arrows and highs, the quantities down the holes
 and at their collars, and the intrusion-affinity diagrams. A :class:`Layout` says how the
-drawing product titles a sheet and opens a map panel, and the notes beside each drawing are the
-product's own, given the facts the drawing gathered. Everything drawn arrives computed
+drawing product titles a sheet and opens a map page (``sheet_package.map_page``: the map large
+on the left, the colour bar, key and notes in the column beside it) or a small map panel, and
+the notes beside each drawing are the product's own, given the facts the drawing gathered. Everything drawn arrives computed
 (:mod:`core.geochemistry.zonation`); this module colours it with the shared scientific scheme
 and lays it out.
 
@@ -15,11 +16,12 @@ and lays it out.
   relative kriging variances on the magnitude palette over their fixed interval.
 * A measured sample is a filled circle on the map's own colour scale. A bound is a hollow
   triangle pointing the way the true value lies (up: larger, down: smaller).
-* Every surface is drawn between the centres of its cells and contoured there
-  (``between_centres``, the owner's decision of 2 December 2026): a surface is kriged on cells a
-  quarter of the station spacing, finer than the samples resolve, so drawn cell for cell it shows
-  the grid. Its colours are interpolated bilinearly between the cell centres (a logarithmic
-  scale in its log10) and its lines (:func:`surface_contours`, :func:`index_contours`) are the
+* Every surface is drawn between the centres of its cells (``between_centres``, the owner's
+  decision of 2 December 2026): a surface is kriged on cells a quarter of the station spacing,
+  finer than the samples resolve, so drawn cell for cell it shows the grid. The sheets draw its
+  colours interpolated bilinearly between the cell centres (a logarithmic scale in its log10) as
+  an image alone. Its contours (:func:`surface_contours`, :func:`index_contours`) are drawn in
+  the 3-D view only (``scene_imagery``; the owner's request of 7 December 2026), at the
   processing standard's levels: a P50 at the median and the 90th percentile of its own mapped
   cells, an exceedance probability at fixed probabilities, the proximity index at zero and at its
   median and 90th percentile above zero. The cells are the values.
@@ -49,7 +51,6 @@ __all__ = [
     "between_centres_note",
     "variance_notes",
     "ZonationContour",
-    "contour_table",
     "grid_transform",
     "index_contours",
     "surface_contours",
@@ -110,8 +111,8 @@ def variance_notes(surface: Surface) -> list[str]:
 #: What every map of a zonation surface says of how it is drawn.
 BETWEEN_CENTRES_NOTE = (
     "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
-    "{cell} m cells{log}, lines contoured there, never into an unmapped cell; a display only. "
-    "The cells are the values."
+    "{cell} m cells{log}, never into an unmapped cell; a display only, without contours (the "
+    "3-D view contours the surface). The cells are the values."
 )
 
 
@@ -130,7 +131,8 @@ Notes = Callable[[dict[str, Any]], list[str]]
 
 @dataclass(frozen=True)
 class ZonationContour:
-    """One contour of a zonation surface drawn between its cell centres: of ``quantity`` (a
+    """One contour of a zonation surface between its cell centres, as the 3-D view draws it: of
+    ``quantity`` (a
     quantity's name, or ``proximity_index``), of its ``layer`` (``p50``, ``probability`` or
     ``proximity_index``) at ``level`` (in the layer's unit), set by ``rule`` (``fixed`` or the
     quantile of the mapped cells it is), with the words of its legend (``label``) and its
@@ -272,95 +274,29 @@ def index_contours(population: PopulationZonation) -> list[ZonationContour]:
     return found
 
 
-def contour_table(population: PopulationZonation, surfaces: Sequence[Surface], epsg: int):
-    """A population's contours (each mapped surface's and its proximity index's) as one
-    GeoPackage table and its QGIS style, each line in its surface's colour at its level;
-    ``(None, None)`` where it has none."""
-
-    import geopandas as gpd
-
-    from mining_pipeline.products import qgis_project
-
-    contours = [line for surface in surfaces for line in surface_contours(population, surface)]
-    if population.index.size and np.isfinite(population.index).any():
-        contours += index_contours(population)
-    if not contours:
-        return None, None
-    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        [
-            {
-                "population": population.id,
-                "quantity": line.quantity,
-                "layer": line.layer,
-                "rule": line.rule,
-                "level": line.level,
-                "label": line.label,
-                "key": line.key,
-                "geometry": line.geometry,
-            }
-            for line in contours
-        ],
-        geometry="geometry",
-        crs=f"EPSG:{epsg}",
-    )
-    style = qgis_project.categorized_qml(
-        "key",
-        [
-            (line.key, f"{line.quantity.replace('_', ' ')}: {line.label}",
-             qgis_project.line_symbol(qgis_project.qgis_rgba(line.colour), 0.45))
-            for line in {line.key: line for line in contours}.values()
-        ],
-        geometry_type=1,
-    )  # fmt: skip
-    return frame, style
-
-
-def draw_contours(axes, contours: Sequence[ZonationContour], frame) -> list:
-    """Draw ``contours`` over a map, each in its colour over a dark edge and labelled with its
-    value; returns the legend entries."""
-
-    handles = []
-    seen = set()
-    # Each quantity's highest level is drawn the heavier, its lower levels lighter.
-    highest = {}
-    for line in contours:
-        highest[line.quantity] = max(highest.get(line.quantity, line.level), line.level)
-    for line in contours:
-        width = 1.4 if line.level == highest[line.quantity] else 1.0
-        map_sheets.draw_lines(axes, line.geometry, colour=line.colour, width=width, halo="#202020")
-        map_sheets.label_lines(
-            axes, line.geometry, map_sheets.format_value(line.level), colour="#202020",
-            frame=frame,
-        )  # fmt: skip
-        if line.key not in seen:
-            seen.add(line.key)
-            handles.append(map_sheets.line_handle(line.colour, width, line.label, halo="#202020"))
-    return handles
-
-
 @dataclass(frozen=True)
 class Layout:
     """How a zonation sheet is framed by the product drawing it.
 
-    ``heading(figure, part, title)`` writes the sheet's titles for a ``part`` of the zonation (a
-    population's label, the drilled intervals); ``map_axes(figure, rect, frame, labels)`` opens
-    a map panel over ``frame`` (west, east, south, north), with its graticule and scale bar where
-    ``labels``. ``overlays`` are what every map draws over its surface: the ``boundary``
-    geometries (empty where ``map_axes`` draws the licence itself), the hole ``traces`` and the
-    ``trench_lines``. ``hole_sources`` give each drilled source's ``label`` and ``kind``.
-    ``credit`` is the credit of the maps' satellite background, which a sheet of small panels
-    without labels prints once (``map_sheets.sheet_credit``); ``None`` without a background.
-    ``name_areas(axes)`` names the areas a map panel with labels outlines, once its surface,
-    contours, samples and marks are drawn, so the names keep clear of them
-    (``sheet_labels.name_areas``); a map without areas names none.
+    ``map_page(part, title, frame)`` opens a map page (``sheet_package.map_page``) of a ``part``
+    of the zonation (a population's label) titled ``title`` over ``frame`` (west, east, south,
+    north), its licence and areas drawn, which ``sheet_package.side_column`` keys and names once
+    the map is drawn. ``heading(figure, part, title)`` writes the titles of a sheet that is not
+    a map page (the drilled intervals, the intrusion affinity); ``map_axes(figure, rect, frame,
+    labels)`` opens one of several small map panels of a sheet over ``frame``, with small
+    coordinates where ``labels``. ``overlays`` are what every map draws over its surface: the
+    hole ``traces`` and the ``trench_lines``. ``hole_sources`` give each drilled source's
+    ``label`` and ``kind``. ``credit`` is the credit of the maps' satellite background, which a
+    sheet of small panels prints once (``map_sheets.sheet_credit``); ``None`` without a
+    background.
     """
 
     heading: Callable[[Any, str, str], None]
+    map_page: Callable[[str, str, tuple], sheet_package.MapPage]
     map_axes: Callable[[Any, tuple, tuple, bool], Any]
     overlays: dict[str, Any]
     hole_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
     credit: str | None = None
-    name_areas: Callable[[Any], None] = lambda _axes: None
 
 
 #: Intrusion-affinity classes, from the muted family of the categorical legends: the fertile
@@ -484,13 +420,10 @@ def mapped_outline(mask: np.ndarray | None, xs: np.ndarray, ys: np.ndarray):
     return shapely.union_all(polygons)
 
 
-def draw_overlays(axes, *, boundary, traces: pd.DataFrame, trench_lines: pd.DataFrame) -> None:
-    """The licence, the hole traces with their collars and the trench lines over a map."""
+def draw_overlays(axes, *, traces: pd.DataFrame, trench_lines: pd.DataFrame) -> None:
+    """The hole traces with their collars and the trench lines over a map; the licence is the
+    map's own (``map_sheets.base_map``)."""
 
-    for geometry in boundary:
-        map_sheets.draw_outline(
-            axes, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=1.2, dashes=(5, 3)
-        )
     for path, historical in zip(traces.get("path", []), historical_traces(traces), strict=True):
         array = np.asarray(path, dtype=float)
         colour = color_ramps.hole_colour(historical)
@@ -550,26 +483,30 @@ def historical_traces(traces: pd.DataFrame) -> list[bool]:
     return [str(role) == "historical" for role in roles]
 
 
-def legend_handles(*, surface: bool, traces: pd.DataFrame, trenches: bool, bounds: bool = True):
-    """The legend entries of a map: what it draws of samples, reach, holes (each campaign in
-    its colour) and trenches."""
+def legend_handles(
+    *, surface: bool, traces: pd.DataFrame, trenches: bool, lower: bool = True,
+    upper: bool = True, samples: bool = True,
+):  # fmt: skip
+    """The key's entries of a map beside its licence and areas (``map_sheets.outline_handles``):
+    what it draws of samples (the ``lower`` and ``upper`` bounds where it draws one), reach,
+    holes (each campaign in its colour) and trenches."""
 
     from matplotlib.lines import Line2D
 
-    handles = [
-        Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, lw=1.2, dashes=(5, 3), label="Licence"),
-        Line2D(
-            [], [], marker="o", ls="", ms=4, mfc="#7f7f7f", mec="black", mew=0.4,
-            label="Measured sample",
-        ),
-    ]  # fmt: skip
-    if bounds:
-        handles += [
-            Line2D([], [], marker="^", ls="", ms=4, mfc="none", mec="#333333",
-                   label="Bound, truly larger"),
-            Line2D([], [], marker="v", ls="", ms=4, mfc="none", mec="#8a8a8a",
-                   label="Bound, truly smaller"),
-        ]  # fmt: skip
+    handles = []
+    if samples:
+        handles.append(
+            Line2D(
+                [], [], marker="o", ls="", ms=4, mfc="#7f7f7f", mec="black", mew=0.4,
+                label="Measured sample",
+            )
+        )  # fmt: skip
+    if samples and lower:
+        handles.append(Line2D([], [], marker="^", ls="", ms=4, mfc="none", mec="#333333",
+                              label="Bound, truly larger"))  # fmt: skip
+    if samples and upper:
+        handles.append(Line2D([], [], marker="v", ls="", ms=4, mfc="none", mec="#8a8a8a",
+                              label="Bound, truly smaller"))  # fmt: skip
     if surface:
         handles.append(Line2D([], [], color=REACH_COLOUR, lw=0.9, label="Mapped edge"))
     for historical in sorted(set(historical_traces(traces))):
@@ -603,109 +540,106 @@ def index_scale(population: PopulationZonation):
 def quantity_figure(
     layout: Layout, *, population: PopulationZonation, surface: Surface, notes: Notes
 ) -> tuple[Any, dict[str, Any]]:
-    """A quantity's map: its P50 (or its exceedance probability) over the population's samples,
-    the reach of the data and its colour bars. The relative kriging variance of a P50 has a sheet
-    of its own (:func:`uncertainty_figure`).
+    """A quantity's map page: its P50 (or its exceedance probability) over the population's
+    samples, the reach of the data and its colour bar. The relative kriging variance of a P50 has
+    a page of its own (:func:`uncertainty_figure`).
 
     ``notes`` receive the counts of samples drawn (``counts``). Returns the figure and its
     record of colour scales."""
 
     quantity = surface.quantity
     points = population.points
-    frame = population_frame(population)
-    figure = map_sheets.new_sheet()
     title = f"{quantity.label} ratio" if quantity.kind == "ratio" else f"{quantity.label} (ppm)"
     if surface.method == "indicator":
         title = f"P({quantity.label} > {quantity.level_ppm:g} ppm)"
-    layout.heading(figure, population.label, title)
-    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
+    page = layout.map_page(population.label, title, population_frame(population))
+    axes = page.axes
     extent = grid_extent(population.xs, population.ys)
     scale = value_scale(quantity, surface, points)
     record: dict[str, Any] = {"quantity": quantity.name, "status": surface.status}
+    drawn = scale
     if surface.method == "normal_score":
         map_sheets.draw_surface(axes, np.flipud(surface.layers["p50"]), extent, scale)
     elif surface.method == "indicator":
-        probability = color_ramps.resolve_scale(
+        drawn = color_ramps.resolve_scale(
             layer_style(quantity, "probability"), surface.layers["probability"]
         )
-        map_sheets.draw_surface(axes, np.flipud(surface.layers["probability"]), extent, probability)
-        record["probability_scale"] = probability.as_dict() | {"palette_stops": None}
-    lines = surface_contours(population, surface)
-    contour_handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
-    record["contours"] = [
-        {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
-    ]
+        map_sheets.draw_surface(axes, np.flipud(surface.layers["probability"]), extent, drawn)
+        record["probability_scale"] = drawn.as_dict() | {"palette_stops": None}
     reach = mapped_outline(surface.informed, population.xs, population.ys)
     if reach is not None:
         map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
     draw_overlays(axes, **layout.overlays)
     sparse = int(points[f"{quantity.name}_state"].eq("measured").sum()) < 50
     counts = draw_samples(axes, points, quantity.name, scale, size=22.0 if sparse else 9.0)
-    layout.name_areas(axes)
-    map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
-    if surface.method == "indicator":
-        map_sheets.ramp_bar(
-            figure, probability, (0.60, 0.84, 0.36, 0.022),
-            title="Probability of exceeding the level (map)", horizontal=True,
-        )  # fmt: skip
-        map_sheets.ramp_bar(
-            figure, scale, (0.60, 0.74, 0.36, 0.018),
-            title=f"Measured {quantity.label}, {quantity.unit} (samples)", horizontal=True,
-        )  # fmt: skip
-    else:
-        map_sheets.ramp_bar(
-            figure, scale, (0.60, 0.84, 0.36, 0.022),
-            title=f"{quantity.label} ({quantity.unit}), logarithmic", horizontal=True,
-        )  # fmt: skip
     stats = (
         f"Stretch: {scale.limits_basis}. Measured samples {counts['measured']}, "
         f"lower bounds {counts['lower']}, upper bounds {counts['upper']}."
     )
-    map_sheets.wrapped(figure, [stats], x=0.60, y=0.715, width=80, bottom=0.66, size=7)
-    _legend_and_notes(
-        figure, layout, reach,
-        [*notes({"counts": counts}), between_centres_note(population, scale)],
-        extra=contour_handles,
-    )  # fmt: skip
+    words = [*notes({"counts": counts}), between_centres_note(population, scale)]
+    top = sheet_package.side_column(
+        page,
+        colour_scale=drawn,
+        scale_title=(
+            "Probability of exceeding the level (map)"
+            if surface.method == "indicator"
+            else f"{quantity.label} ({quantity.unit}), logarithmic"
+        ),
+        scale_notes=[stats],
+        key=_key(layout, reach, lower=counts["lower"] > 0, upper=counts["upper"] > 0),
+        notes=[] if surface.method == "indicator" else words,
+    )
+    if surface.method == "indicator":
+        # The samples are coloured on their measured values, the map on the probability: the
+        # samples' scale stands under the key, and the notes under it.
+        bar = min(top, sheet_package.NOTES_TOP) - 0.05
+        map_sheets.ramp_bar(
+            page.figure, scale, (sheet_package.SIDE_X + 0.005, bar, 0.24, 0.016),
+            title=f"Measured {quantity.label}, {quantity.unit} (samples)", horizontal=True,
+        )  # fmt: skip
+        map_sheets.wrapped(
+            page.figure, words, x=sheet_package.SIDE_X, y=bar - 0.045,
+            width=sheet_package.SIDE_CHARACTERS, bottom=sheet_package.NOTES_BOTTOM,
+            size=sheet_package.NOTE_SIZE,
+        )  # fmt: skip
     record.update(
         {"population": population.id, "color_scale": scale.as_dict() | {"palette_stops": None}}
     )
-    return figure, record
+    return page.figure, record
 
 
 def uncertainty_figure(
     layout: Layout, *, population: PopulationZonation, surface: Surface, notes: Notes
 ) -> tuple[Any, dict[str, Any]]:
-    """A P50's relative kriging variance on a map of its own, the size of the P50's, so each of
-    its cells gets the pixels the P50's do: as an inset beside the P50 a 12 m cell got less than
-    one pixel and the inset could not show every cell. ``notes`` receive nothing (``{}``).
-    Returns the figure and its record of the colour scale."""
+    """A P50's relative kriging variance on a map page of its own, the size of the P50's, so
+    each of its cells gets the pixels the P50's do: as an inset beside the P50 a 12 m cell got
+    less than one pixel and the inset could not show every cell. ``notes`` receive nothing
+    (``{}``). Returns the figure and its record of the colour scale."""
 
     quantity = surface.quantity
-    figure = map_sheets.new_sheet()
-    layout.heading(figure, population.label, f"{quantity.label}: relative kriging variance")
-    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), population_frame(population), True)
+    page = layout.map_page(
+        population.label, f"{quantity.label}: relative kriging variance",
+        population_frame(population),
+    )  # fmt: skip
     scale = uncertainty_scale(quantity, surface)
     map_sheets.draw_surface(
-        axes,
+        page.axes,
         np.flipud(surface.layers["relative_variance"]),
         grid_extent(population.xs, population.ys),
         scale,
     )
     reach = mapped_outline(surface.informed, population.xs, population.ys)
     if reach is not None:
-        map_sheets.draw_outline(axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9)
-    draw_overlays(axes, **layout.overlays)
-    layout.name_areas(axes)
-    map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
-    map_sheets.ramp_bar(
-        figure, scale, (0.60, 0.84, 0.36, 0.022),
-        title="Kriging variance over the sill: 0 where the samples fix the value, 1 at the sill",
-        horizontal=True,
-    )  # fmt: skip
-    _legend_and_notes(
-        figure, layout, reach,
-        [*notes({}), between_centres_note(population, scale)],
+        map_sheets.draw_outline(
+            page.axes, map_sheets.exterior(reach), colour=REACH_COLOUR, width=0.9
+        )
+    draw_overlays(page.axes, **layout.overlays)
+    sheet_package.side_column(
+        page,
+        colour_scale=scale,
+        scale_title="Relative kriging variance",
+        key=_key(layout, reach, samples=False),
+        notes=[*notes({}), between_centres_note(population, scale)],
     )  # fmt: skip
     record = {
         "quantity": quantity.name,
@@ -713,34 +647,28 @@ def uncertainty_figure(
         "layer": "relative_variance",
         "color_scale": scale.as_dict() | {"palette_stops": None},
     }
-    return figure, record
+    return page.figure, record
 
 
-def _legend_and_notes(figure, layout: Layout, reach, notes: list[str], extra=()) -> None:
-    """The overlays' legend (with any ``extra`` entries) and the notes, in the column beside a
-    quantity's map."""
+def _key(
+    layout: Layout, reach, *, samples: bool = True, lower: bool = False, upper: bool = False
+) -> list:
+    """The key's entries of a zonation map beside its licence and areas: each bound's mark only
+    where the map draws one."""
 
-    legend = figure.legend(
-        handles=[
-            *legend_handles(
-                surface=reach is not None,
-                traces=layout.overlays["traces"],
-                trenches=bool(len(layout.overlays["trench_lines"])),
-            ),
-            *extra,
-        ],
-        loc="upper left", bbox_to_anchor=(0.595, 0.645), fontsize=6.5, frameon=False,
-    )  # fmt: skip
-    figure.canvas.draw()
-    box = legend.get_window_extent().transformed(figure.transFigure.inverted())
-    map_sheets.wrapped(
-        figure, notes, x=0.60, y=min(box.y0 - 0.02, 0.62), width=88, bottom=0.07, size=6.8
+    return legend_handles(
+        surface=reach is not None,
+        traces=layout.overlays["traces"],
+        trenches=bool(len(layout.overlays["trench_lines"])),
+        samples=samples,
+        lower=lower,
+        upper=upper,
     )
 
 
 def _map(layout: Layout, figure, rect, frame, labels: bool):
-    """A map panel of ``layout`` at ``rect`` over ``frame`` widened to the panel's shape, so it
-    fills the panel whatever the shape of the ground (``sheet_package.to_panel``)."""
+    """A small map panel of ``layout`` at ``rect`` over ``frame`` widened to the panel's shape,
+    so it fills the panel whatever the shape of the ground (``sheet_package.to_panel``)."""
 
     frame = sheet_package.to_panel(frame, rect, figure.get_size_inches())
     return layout.map_axes(figure, rect, frame, labels)
@@ -757,22 +685,24 @@ def population_frame(population: PopulationZonation):
 def index_figure(
     layout: Layout, *, population: PopulationZonation, notes: Notes
 ) -> tuple[Any, dict[str, Any]]:
-    """A population's proximity index with its arrows and the numbered peaks of its highs.
+    """A population's proximity index on a map page, with its arrows and the numbered peaks of
+    its highs.
 
     ``notes`` receive the ``highs`` drawn. Returns the figure and its record."""
 
-    figure = map_sheets.new_sheet()
+    from matplotlib.lines import Line2D
+
     names = " and ".join(name.replace("_", "/") for name in population.index_quantities)
-    layout.heading(figure, population.label, f"Proximity index from {names}")
-    frame = population_frame(population)
-    axes = _map(layout, figure, (0.05, 0.09, 0.50, 0.80), frame, True)
+    page = layout.map_page(
+        population.label, f"Proximity index from {names}", population_frame(population)
+    )
+    axes = page.axes
     scale = index_scale(population)
     extent = grid_extent(population.xs, population.ys)
     map_sheets.draw_surface(axes, np.flipud(population.index), extent, scale)
     highs = population.summary.get("vectors", {}).get("proximity_index", {}).get("highs", [])
-    # The stars and their numbers come before the contours, so that the contours' values are
-    # written clear of both; each star is a mark of its own, as a mark's extent is the box round
-    # all its points, and is drawn after the numbers, which are set beside it, not off it.
+    # Each star is a mark of its own, as a mark's extent is the box round all its points, and is
+    # drawn after the numbers, which are set beside it, not off it.
     numbers = [
         sheet_labels.Label(float(high["peak"][0]), float(high["peak"][1]), str(high["rank"]),
                            {"fontweight": "bold"}, mark_pt=PEAK_PT / 2)
@@ -782,8 +712,6 @@ def index_figure(
     for high in highs:
         axes.plot(*high["peak"], marker="*", ms=PEAK_PT, color="white", mec="black", mew=0.7,
                   zorder=7, gid=sheet_labels.KEPT_CLEAR)  # fmt: skip
-    lines = index_contours(population)
-    handles = draw_contours(axes, lines, (*axes.get_xlim(), *axes.get_ylim()))
     draw_overlays(axes, **layout.overlays)
     vectors, cells = drawn_vectors(axes, population)
     if len(vectors):
@@ -792,31 +720,27 @@ def index_figure(
             vectors.easting, vectors.northing, vectors.dx * length, vectors.dy * length,
             angles="xy", scale_units="xy", scale=1.0, width=0.0018, color="black", zorder=6,
         )  # fmt: skip
-    layout.name_areas(axes)
-    map_sheets.north_arrow(figure, x=0.575, y=0.12, height=0.06)
-    map_sheets.ramp_bar(
-        figure, scale, (0.60, 0.84, 0.36, 0.022),
-        title="Proximity index (mean signed normal score; positive reads proximal)",
-        horizontal=True,
+    key = [
+        *([Line2D([], [], marker="*", ls="", ms=8, mfc="white", mec="black", mew=0.7,
+                  label="Peak of a high, by rank")] if highs else []),
+        *([Line2D([], [], marker=r"$\rightarrow$", ls="", ms=9, color="black",
+                  label="Up the index")] if len(vectors) else []),
+        *_key(layout, None, samples=False),
+    ]  # fmt: skip
+    sheet_package.side_column(
+        page,
+        colour_scale=scale,
+        scale_title="Proximity index",
+        scale_notes=["Mean signed normal score; positive reads proximal.",
+                     f"Stretch: {scale.limits_basis}."],
+        key=key,
+        notes=[*notes({"highs": highs, "arrow_cells": cells}),
+               between_centres_note(population, scale)],
     )  # fmt: skip
-    key = figure.legend(
-        handles=handles, loc="upper left", bbox_to_anchor=(0.595, 0.79), fontsize=6.5,
-        frameon=False, title="Contours", title_fontsize=7, alignment="left",
-    )  # fmt: skip
-    figure.canvas.draw()
-    below = key.get_window_extent().transformed(figure.transFigure.inverted()).y0
-    map_sheets.wrapped(
-        figure,
-        [*notes({"highs": highs, "arrow_cells": cells}), between_centres_note(population, scale)],
-        x=0.60, y=min(0.76, below - 0.02), width=84, bottom=0.07, size=7.2,
-    )  # fmt: skip
-    return figure, {
+    return page.figure, {
         "population": population.id,
         "quantity": "proximity_index",
         "color_scale": scale.as_dict() | {"palette_stops": None},
-        "contours": [
-            {"rule": line.rule, "level": line.level, "label": line.label} for line in lines
-        ],
         "arrows_every_cells": cells,
     }
 

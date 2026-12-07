@@ -1,10 +1,10 @@
 """What the magnetics package draws, as layers beside its sheets.
 
 These are the package's standard outputs (``products.package_outputs``). The GeoPackage holds
-every vector the sheets draw, each table with the style its sheets draw it in: the licence, the
-detail areas, each survey block's coverage and its outer edge, the survey lines, the anomaly
-picks drawn in the detail frames, the solutions of each Euler sheet and each grid sheet's
-contours, drawn between the cell centres as the sheet draws them. ``rasters/`` holds each
+every vector the sheets draw, each table with the style its sheets draw it in: the licence and
+the detail areas (``package_outputs.outline_layers``), each survey block's coverage and its outer
+edge, the survey lines, the anomaly picks drawn in the detail frames and the solutions of each
+Euler sheet. ``rasters/`` holds each
 grid a sheet draws, with the cells the sheet leaves blank as no data, so a raster holds what its
 sheet coloured. The QGIS project draws them all, grouped as the sheets are, each grid on the
 colour scale of its sheet. The sheets take their colours from here too.
@@ -31,7 +31,6 @@ __all__ = [
     "AREA_COLOUR",
     "LINE_COLOUR",
     "Grid",
-    "contour_layer",
     "layers",
     "rasters",
     "write_grid",
@@ -45,8 +44,6 @@ PICKS = "Anomaly picks"
 COVERAGE = "Coverage"
 LICENCE = "Licence field"
 SURVEYS = {"airborne": "UAV", "ground": "walking"}
-#: The sheets size lines and markers in points; QGIS sizes them in millimetres.
-MM_PER_POINT = 25.4 / 72.0
 #: Pick columns the run keeps for its own record and the package does not repeat: the run's
 #: statement of what a pick is not evidence of, since packages state what they show.
 RUN_ONLY = ("qualification",)
@@ -99,66 +96,6 @@ def write_grid(
     return Grid(f"{RASTERS}/{path.name}", title, group, scale, visible)
 
 
-def _spacing(contours, unit: str) -> str:
-    """How a contour layer's title states its levels: their interval, or zero where a grid is
-    contoured there alone (``magnetic_grids.contouring``)."""
-
-    words = magnetic_grids.unit_text(unit)
-    if contours.interval is None:
-        return f"at 0{words}"
-    return f"every {map_sheets.plain_number(contours.interval)}{words}"
-
-
-def contour_layer(
-    sheet: str, contours, crs, *, unit: str, title: str, group: str
-) -> package_outputs.Layer | None:
-    """A grid sheet's contours (``magnetic_grids.GridContours``) as the GeoPackage table
-    ``<sheet>_contours``: each line's level, whether it is an index contour and its sign, styled
-    as the sheet draws them (dark lines, the index contours heavier, a signed grid's lines below
-    zero dashed); hidden
-    when the project opens. ``None`` where the sheet draws none."""
-
-    import geopandas as gpd
-
-    from mining_pipeline.products.qgis_project import categorized_qml, line_symbol
-
-    if not contours.lines:
-        return None
-    rows = [
-        {
-            "level": float(level),
-            "unit": unit,
-            "index_contour": bool(index),
-            "kind": ("index" if index else "contour")
-            + (" below zero" if contours.signed and level < 0 else ""),
-            "geometry": geometry,
-        }
-        for level, index, geometry in contours.lines
-    ]
-    styles = [
-        (
-            kind, kind,
-            line_symbol(
-                _rgba(magnetic_grids.INDEX_COLOUR if kind.startswith("index")
-                      else magnetic_grids.CONTOUR_COLOUR),
-                _mm(magnetic_grids.INDEX_WIDTH if kind.startswith("index")
-                    else magnetic_grids.CONTOUR_WIDTH),
-                dash=kind.endswith("below zero"),
-            ),
-        )
-        for kind in ("index", "contour", "index below zero", "contour below zero")
-    ]  # fmt: skip
-    return package_outputs.Layer(
-        name=f"{sheet_package.safe_name(sheet, 'grid')}_contours",
-        frame=gpd.GeoDataFrame(rows, geometry="geometry", crs=crs),  # ty: ignore[no-matching-overload]
-        title=f"{title} {_spacing(contours, unit)}",
-        group=group,
-        style=categorized_qml("kind", styles, geometry_type=1),
-        visible=False,
-        label=None,
-    )
-
-
 def layers(
     *,
     epsg: int,
@@ -196,7 +133,6 @@ def layers(
     ]
     # The coverage sheet colours the blocks in this order.
     colours = color_ramps.categorical_colours(len(blocks))
-    licence = gpd.GeoDataFrame(geometry=list(boundary), crs=crs)  # ty: ignore[no-matching-overload]
     outlines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "block_id": [block for _, block, _ in blocks],
@@ -206,27 +142,13 @@ def layers(
         crs=crs,
     )
     found = [
-        Layer(
-            "licence",
-            licence,
-            "Licence",
-            OUTLINES,
-            _outline(map_sheets.BOUNDARY_COLOUR, 1.3, dash=True),
-        ),
-        Layer(
-            "detail_areas",
-            areas,
-            "Detail areas",
-            OUTLINES,
-            _outline(AREA_COLOUR, 1.5),
-            label="area",
-        ),
+        *package_outputs.outline_layers(boundary, areas, epsg=epsg, label="area"),
         Layer(
             "coverage_outlines",
             outlines,
             "Survey coverage",
             OUTLINES,
-            _outline(magnetic_grids.COVERAGE_COLOUR, 0.9),
+            _outline(magnetic_grids.COVERAGE_COLOUR, magnetic_grids.COVERAGE_WIDTH),
         ),
     ]
     if coverage:
@@ -318,7 +240,7 @@ def rasters(grids: Sequence[Grid]) -> list[package_outputs.Raster]:
 
 
 def _mm(points: float) -> float:
-    return round(points * MM_PER_POINT, 3)
+    return round(points * package_outputs.MM_PER_POINT, 3)
 
 
 def _rgba(colour: str, alpha: float = 1.0) -> str:

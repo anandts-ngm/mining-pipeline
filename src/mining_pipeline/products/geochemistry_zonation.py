@@ -4,11 +4,13 @@ run drawn under the package standard.
 The run is read back from its own files (:func:`read_zonation_run`): its summary, its GeoPackage
 of mapped cells, arrows, hole traces and trench lines, and its tables of samples, drilled
 intervals, hole medians and intrusion affinity. The section draws them with the zonation's own
-figures (:mod:`products.zonation_sheets`) inside the package's furniture (titles, hillshade,
-licence and areas, graticule, scale bar and footer), and writes beside the package's other
-outputs the grids it draws (each mapped quantity's P50 and relative kriging variance, and the
-proximity index), its arrows, highs, samples, hole medians, hole traces and affinity points as
-GeoPackage layers, and its tables, all in the QGIS group ``Zonation``. Nothing is recalculated:
+figures (:mod:`products.zonation_sheets`) on the package's map pages (``sheet_package.map_page``:
+titles, hillshade and satellite background, the geology's contacts, licence and areas,
+graticule, scale bar and footer), and writes beside the package's other outputs the grids it
+draws (each mapped quantity's P50 and relative kriging variance, and the proximity index), its
+arrows, highs, samples, hole medians, hole traces and affinity points as GeoPackage layers, and
+its tables, all in the QGIS group ``Zonation``. The sheets draw no contours: the 3-D view draws
+them. Nothing is recalculated:
 every value, state, verdict and high is the run's own.
 """
 
@@ -34,7 +36,6 @@ from mining_pipeline.products import (
     color_ramps,
     map_sheets,
     package_outputs,
-    sheet_labels,
     sheet_package,
     sheet_tables,
 )
@@ -328,16 +329,23 @@ def zonation_layout(
     geology: Sequence[Any] = (),
     credit: str | None = None,
 ) -> drawing.Layout:
-    """The package's furniture around a zonation figure: its titles, and map panels on the
-    hillshade with the declared geology, the licence and areas, labelled with the graticule and
-    scale bar, or, for the small panels of a sheet, with small coordinates and a scale bar and
-    the background's ``credit`` once on the sheet. A labelled map names its areas once its
-    surface, contours and marks are drawn (``drawing.Layout.name_areas``)."""
+    """The package's furniture around a zonation figure: its titles, and the package's map
+    pages (``sheet_package.map_page``) on the hillshade with the declared geology's contacts,
+    the licence and areas, or, for the small panels of a sheet, with small coordinates and a
+    scale bar and the background's ``credit`` once on the sheet."""
+
+    def page(part: str, title: str, frame) -> sheet_package.MapPage:
+        frame = sheet_package.to_panel(frame, sheet_package.MAP_RECT)
+        return sheet_package.map_page(
+            project, title, frame, epsg=epsg, place=f"Zonation, {part}", relief=shade(frame),
+            boundary=boundary, areas=areas, geology=geology, geology_fill=False,
+        )  # fmt: skip
 
     return drawing.Layout(
         heading=lambda figure, part, title: map_sheets.titles(
-            figure, project, f"Zonation, {part}: {title}"
+            figure, project, title, place=f"Zonation, {part}"
         ),
+        map_page=page,
         map_axes=lambda figure, rect, frame, labels: map_sheets.base_map(
             figure,
             rect,
@@ -349,11 +357,11 @@ def zonation_layout(
             labels=False,
             furniture=True if labels else "panel",
             geology=geology,
+            geology_fill=False,
         ),  # fmt: skip
-        overlays={"boundary": [], "traces": run.traces, "trench_lines": run.trench_lines},
+        overlays={"traces": run.traces, "trench_lines": run.trench_lines},
         hole_sources=run.hole_sources,
         credit=credit,
-        name_areas=lambda axes: sheet_labels.name_areas(axes, areas, colour=map_sheets.AREA_COLOUR),
     )
 
 
@@ -596,7 +604,7 @@ def _affinity_notes(affinity: dict) -> list[str]:
 
 def _summary_sheet(run: ZonationRun, project: str):
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, project, f"Zonation: run {run.run_id}")
+    map_sheets.titles(figure, project, f"run {run.run_id}", place="Zonation")
     surfaces = _surface_rows(run)
     rows = [("Population", "Quantity", "Mapped as", "Measured", "Bounds", "Nugget share",
              "Range (m)", "Skill", "In the index")]  # fmt: skip
@@ -838,18 +846,12 @@ def zonation_rasters(run: ZonationRun, folder: Path) -> list[package_outputs.Ras
     return rasters
 
 
-def _rgba(colour: str) -> str:
-    red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},255"
-
-
 def zonation_layers(
     run: ZonationRun, epsg: int
 ) -> tuple[list[package_outputs.Layer], list[package_outputs.View]]:
     """The vectors the section's sheets draw, each with the style of its sheet: each mapped
-    quantity's samples, each population's contours drawn between the cell centres, each index's
-    arrows and highs, the hole medians, the hole traces, the trench lines and the affinity
-    points."""
+    quantity's samples, each index's arrows and highs, the hole medians, the hole traces, the
+    trench lines and the affinity points."""
 
     import geopandas as gpd
     from shapely.geometry import LineString
@@ -905,22 +907,6 @@ def zonation_layers(
                 visible=False,
             )  # fmt: skip
         )
-    for population in run.populations:
-        # The lines the sheets draw between the cell centres (zonation_sheets.contour_table).
-        surfaces = [s for p, s in run.mapped if p is population]
-        frame, style = drawing.contour_table(population, surfaces, epsg)
-        if frame is not None:
-            layers.append(
-                package_outputs.Layer(
-                    name=f"zonation_contours_{sheet_package.safe_name(population.id, 'population')}",
-                    frame=frame,
-                    title=f"{population.label}: contours between cell centres",
-                    group=GROUP,
-                    style=style,
-                    visible=False,
-                    tip="[% label %]",
-                )
-            )
     for population in run.indexed():
         key = sheet_package.safe_name(population.id, "population")
         vectors = population.vectors
@@ -1061,7 +1047,7 @@ def _drill_layers(run: ZonationRun, crs: str) -> list[package_outputs.Layer]:
             geometry=gpd.points_from_xy(located.easting, located.northing), crs=crs,
         )  # fmt: skip
         categories = [
-            (name, name, qgis_project.point_symbol(_rgba(colour), 2.0))
+            (name, name, qgis_project.point_symbol(qgis_project.qgis_rgba(colour), 2.0))
             for name, colour in drawing.AFFINITY_COLOURS.items()
         ]
         layers.append(
@@ -1106,25 +1092,16 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
             if len(run.affinity)
             else ()
         ),
-        "Drawn between cell centres: a surface is kriged on cells a quarter of the station spacing, finer than the samples resolve, so "
-        "each map is drawn interpolated bilinearly between its cell centres (a P50 in log10) and "
-        "contoured there by marching squares, no line entering an unmapped cell: a P50 at the "
-        + _levels_words(between_centres.display_standard().zonation.cell_quantiles)
-        + " of its own mapped cells, a probability at "
-        + ", ".join(
-            f"{level:g}" for level in between_centres.display_standard().zonation.probability_levels
-        )
-        + ", the proximity index at "
-        + ", ".join(
-            f"{level:g}" for level in between_centres.display_standard().zonation.index_levels
-        )
-        + " and at those quantiles above it. A display only: the rasters keep the cells, the "
-        "values every number is read from.",
+        "Drawn between cell centres: a surface is kriged on cells a quarter of the station "
+        "spacing, finer than the samples resolve, so each map is drawn as an image interpolated "
+        "bilinearly between its cell centres (a P50 in log10), never into an unmapped cell, "
+        "without contours: the 3-D view contours the surfaces. A display only: the rasters keep "
+        "the cells, the values every number is read from.",
         "The zonation's grids lie in rasters/ and its "
         + (
-            "samples, contours, arrows, highs, hole medians, hole traces and affinity points"
+            "samples, arrows, highs, hole medians, hole traces and affinity points"
             if len(run.drilled)
-            else "samples, contours, arrows and highs"
+            else "samples, arrows and highs"
         )
         + " in the GeoPackage, all in the QGIS group Zonation on the colours of the sheets.",
     )
@@ -1145,20 +1122,13 @@ def drill_words(drill: dict[str, Any]) -> str:
     return f"Drill holes: {holes:,}" + (f", with {intervals}." if intervals else ".")
 
 
-def _levels_words(quantiles) -> str:
-    words = [
-        "median" if quantile == 0.5 else f"{100 * quantile:g}th percentile"
-        for quantile in quantiles
-    ]
-    return " and ".join(words)
-
-
 def zonation_sheets_note() -> str:
     """What the facts say of the maps drawn between their cell centres."""
 
     return (
-        "Drawn between cell centres: every zonation map interpolated bilinearly between its cell centres and contoured there at the "
-        "processing standard's levels; a display only, the cells are the values."
+        "Drawn between cell centres: every zonation map an image interpolated bilinearly between "
+        "its cell centres, without contours (the 3-D view contours the surfaces); a display "
+        "only, the cells are the values."
     )
 
 
@@ -1175,7 +1145,6 @@ def zonation_facts(run: ZonationRun) -> dict[str, Any]:
         "between_centres": {
             "rule": between_centres.display_standard().interpolation,
             "note": zonation_sheets_note(),
-            **between_centres.display_standard().zonation.model_dump(),
         },
         "holes": int(run.drilled.hole_id.nunique()) if len(run.drilled) else 0,
         "affinity_holes": sorted((run.summary.get("affinity") or {}).get("by_hole") or {}),

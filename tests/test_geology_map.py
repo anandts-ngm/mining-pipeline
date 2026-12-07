@@ -417,13 +417,15 @@ def test_a_package_without_a_map_is_unchanged_and_with_one_draws_it(tmp_path):
     )  # fmt: skip
     assert pngs(drawn)["Test_02_Plan.png"] != pngs(without)["Test_02_Plan.png"]
     geology = [layer for layer in layers(drawn) if layer["group"] == geology_map.GROUP]
-    assert [layer["title"] for layer in geology] == ["Geology: Licence"]
+    assert [layer["title"] for layer in geology] == ["Geological contacts: Licence"]
     assert [layer for layer in layers(drawn) if layer["group"] != geology_map.GROUP] == layers(
         without
     )
-    # The package draws points and lines only: the map is filled beneath every one of them.
+    # The package draws points and lines only, under which the map lies as its units' contacts,
+    # as on its sheets: filled, it hid the samples' colours.
     assert layers(drawn)[-len(geology) :] == geology
-    assert 'type="categorizedSymbol"' in geology[0]["qml"]
+    assert 'type="singleSymbol"' in geology[0]["qml"]
+    assert 'type="categorizedSymbol"' not in geology[0]["qml"]
     units = gpd.read_file(next(drawn.glob("*.gpkg")), layer="geology_1")
     assert sorted(units[geology_map.UNIT]) == ["U01", "U02"]
 

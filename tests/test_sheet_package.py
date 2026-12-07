@@ -306,3 +306,34 @@ def test_an_unrecorded_inversion_state_reads_as_a_dash():
     assert _stated(True, ".0f") == "-"
     assert _stated(12, ".0f") == "12"
     assert _stated(1234.5, ",.0f") == "1,234"
+
+
+def test_a_map_page_has_one_title_format_one_arrow_and_keys_only_what_its_map_draws():
+    """Every package's map page is titled the project, then the place and what it shows; it
+    draws the one filled arrow named "grid north"; and its key lists the licence and the areas
+    only where its map shows them (consistency audit of 7 December 2026, F12, F17 and F18)."""
+
+    from shapely.geometry import box
+
+    licence = box(0.0, 0.0, 10_000.0, 10_000.0)
+    near, far = box(1_000.0, 1_000.0, 3_000.0, 3_000.0), box(50_000.0, 0.0, 52_000.0, 2_000.0)
+    page = sheet_package.map_page(
+        "Nudengiin Khar licence", "Reduced to the pole (nT)", (500.0, 4_000.0, 500.0, 4_000.0),
+        epsg=32649, place="Altan Jim", boundary=[licence], areas=[("Near", near), ("Far", far)],
+    )  # fmt: skip
+    sheet_package.side_column(page)
+    texts = [text.get_text() for text in page.figure.texts]
+    assert texts[:2] == ["Nudengiin Khar licence", "Altan Jim: Reduced to the pole (nT)"]
+    assert texts.count("grid north") == 1 and texts.count("N") == 1
+    (legend,) = page.figure.legends
+    # The frame lies inside the licence, whose line it never shows, and the far area is off it.
+    assert [text.get_text() for text in legend.get_texts()] == [map_sheets.AREAS_KEY]
+    assert [name for name, _ in page.areas] == ["Near"]
+
+    edge = sheet_package.map_page(
+        "Project", "Grid", (-500.0, 4_000.0, -500.0, 4_000.0), epsg=32649, boundary=[licence]
+    )
+    sheet_package.side_column(edge)
+    (legend,) = edge.figure.legends
+    assert [text.get_text() for text in legend.get_texts()] == [map_sheets.LICENCE_KEY]
+    assert map_sheets.sheet_title("Grid") == "Grid"

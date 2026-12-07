@@ -43,6 +43,8 @@ from mining_pipeline.products.radiometrics import (
 )
 from mining_pipeline.strict_json import dump_json, finite_or_none, write_json
 
+#: What the gamma-ray sheets are titled for, under the project's name (``map_sheets.titles``).
+SURVEY = "Drone gamma-ray spectrometry"
 LIMITATIONS = (
     "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
     "unit's calibration report is not held, so absolute values are unverified.",
@@ -366,7 +368,7 @@ def _invert(
     dem_path: Path | None,
     target_epsg: int,
     grid_tags: dict,
-    title: str,
+    project: str,
     levelling_report: dict | None = None,
 ) -> dict | None:
     """Run the terrain-aware inversion where ``terrain_inversion`` asks for it and write its
@@ -408,7 +410,8 @@ def _invert(
         dem_path=dem_path,
         epsg=target_epsg,
         tags=tags,
-        title=title,
+        project=project,
+        place=f"{SURVEY}, terrain-aware inversion",
     )
     write_json(output_dir / f"{data_prefix}_Phase11_Radiometric_Inversion.json", result.report)
     return {
@@ -682,7 +685,8 @@ def process_campaign(
             dem_path=dem_path,
             epsg=target_epsg,
             tags=tags,
-            title=f"{project_name}: drone gamma-ray spectrometry",
+            project=project_name,
+            place=SURVEY,
             agreement=agreement,
             extra=extra,
         )
@@ -698,7 +702,7 @@ def process_campaign(
         dem_path=dem_path,
         target_epsg=target_epsg,
         grid_tags=tags,
-        title=f"{project_name}: drone gamma-ray spectrometry, terrain-aware inversion",
+        project=project_name,
         levelling_report=report,
     )
     sheets += inverted["sheets"] if inverted else []
