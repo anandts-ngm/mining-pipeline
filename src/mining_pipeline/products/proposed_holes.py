@@ -49,12 +49,15 @@ PROPOSED_NOTE = (
     "draw them: each drawn in one aquamarine, a continuous line along its planned straight path "
     "and a sleeve wider over its predicted target interval, from the run's median entry to its "
     "median exit, where the drilled holes are neon magenta and the historical holes sage green. "
-    "A hole's class (a resource hole, an exploration hole, or not classed where no hole-value "
-    "run has classed it) is not its colour: its row in the list and its details name it. The "
+    "A hole's class (a resource hole, an exploration hole or not worth drilling, as its "
+    "hole-value run classes it at its base rate of record, its details giving its class and "
+    "value at each published base rate; not classed where no hole-value run values it) is not "
+    "its colour: its row in the list and its details name it. The "
     "best-ranked hole of each drill calculation is drawn wider. Where a calculation drew "
     "contingent plans, its programme holes and the holes the plans name are drawn, whatever "
-    "their class; otherwise its programme and Pareto-optimal options, less those a hole-value "
-    "run classes as not worth drilling. A hole's value of information is about the target its "
+    "their class; otherwise its programme and Pareto-optimal options, less the options and "
+    "target holes a hole-value run classes as not worth drilling. A hole's value of "
+    "information is about the target its "
     "details name as tested; the values of holes about the same target are alternatives, not a "
     "sum. A planned path is not a drilled one, and its intervals are predictions over the "
     "calculation's plausible models. Each hole carries its tier: a target hole is aimed at a "
@@ -152,18 +155,19 @@ def proposed_holes(
             kept = []
             for row, programme in designed:
                 design = str(row["design_id"])
-                classed = design in table.index and table.loc[design, "hole_class"] in CLASSES
-                if classed:
-                    kept.append((row, programme, table.loc[design]))
+                value = table.loc[design] if design in table.index else None
+                if value is not None and value["hole_class"] in CLASSES:
+                    kept.append((row, programme, value))
                 elif planned or (programme and tier_of(row.get("tier")) != TARGET):
-                    # A plan may drill it, and the run proposes its near-miss or best exploration
-                    # holes whatever they are worth: drawn unclassed, the value left to the package.
-                    kept.append((row, programme, None))
+                    # A plan may drill it, and the run proposes its near-miss, deposit-body or
+                    # best exploration holes whatever they are worth: drawn with the class and
+                    # values the hole-value run gives them, not worth drilling among them.
+                    kept.append((row, programme, value))
                 else:
                     record["not_worth_drilling"].append(_name(row, programme))
-            # The hole-value run's rank orders the holes it classes: by class, then by the value
-            # of their information less their cost, then by the share meeting the target.
-            # Unclassed plan holes follow the classed ones in the run's order.
+            # The hole-value run's rank orders the holes it values: by class, then by the value
+            # of their information less their cost, then by the share meeting the target. A plan
+            # hole it does not value follows them in the run's order.
             kept.sort(key=lambda item: int(item[2]["rank"]) if item[2] is not None else 1 << 30)
             if not kept:
                 record["note"] = (
@@ -186,6 +190,7 @@ def proposed_holes(
                 drawn=len(kept),
                 value=value,
                 value_run=values.run_id if values is not None else None,
+                base_rate=values.facts.get("base_rate") if values is not None else None,
                 candidates=candidates,
                 minerals=minerals,
             )
@@ -255,13 +260,17 @@ def _hole(
     drawn: int,
     value,
     value_run: str | None,
+    base_rate: str | None,
     candidates: int | None,
     minerals: list[str],
 ) -> dict:
-    """One drawn design as the view's proposed hole record."""
+    """One drawn design as the view's proposed hole record: where ``value``, its row of its
+    hole-value run, values it, its class, values and rank at the run's base rate of record
+    (``base_rate``) and its class and values at each base rate."""
 
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
     from mining_pipeline.core.drilling.package_models import straight_trace
+    from mining_pipeline.products.hole_value import at_base_rates
 
     name = _name(row, programme)
     e, n = float(row["easting"]), float(row["northing"])
@@ -319,6 +328,8 @@ def _hole(
             "value_of_information_se_usd": _number(value.get("value_of_information_se_usd")),
             "hole_cost_usd": _number(value.get("hole_cost_usd")),
             "net_value_of_information_usd": _number(value.get("net_value_of_information_usd")),
+            "base_rate": base_rate,
+            "at_base_rates": at_base_rates(value, "hole_class"),
         }
     return {
         "id": name,

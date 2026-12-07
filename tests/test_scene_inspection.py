@@ -322,6 +322,31 @@ assert.equal(target.subtitle,'Proposed drill hole');
 assert.equal(Object.fromEntries(hole(undefined).rows).Tier,'Target hole');
 assert.equal(Object.fromEntries(hole('best exploration').rows).Tier,'Best exploration hole: not a target');
 assert.equal(SceneInspection.TIER_TAGS['near miss'],'near miss, not a target');
+// A hole its hole-value run values gives its class, cost and base rate of record, its rank
+// among the candidates and its class and values at each base rate, as Altan Jim's AJDH-DB01:
+// not worth drilling at the low base rate, an exploration hole worth USD 16.7 M at the high.
+const valued={...proposal('deposit body'),value_run:'values',hole_class:'not worth drilling',hole_value_rank:295,candidates:356,value_of_information_usd:0,
+ value_of_information_se_usd:0,hole_cost_usd:25386,net_value_of_information_usd:-25386,base_rate:'low',
+ at_base_rates:[{rate:'low',class:'not worth drilling',value_of_information_usd:0,net_value_of_information_usd:-25386},
+  {rate:'high',class:'exploration',value_of_information_usd:16691921,net_value_of_information_usd:16666535}]};
+const valuedHole=()=>SceneInspection.drillDetails({id:'AJDH-DB01',kind:'proposed',e:1,n:2,z:3,depth_m:200,azimuth_deg:40,dip_deg:-60,proposal:valued},32648);
+const worth=valuedHole(),worthRows=Object.fromEntries(worth.rows);
+assert.equal(worthRows.Class,'Not worth drilling');
+assert.equal(worthRows.Cost,'USD 25,386');
+assert.equal(worthRows['Valued at'],'The low published base rate');
+assert.equal(Object.fromEntries(worth.sections.find(s=>s.title==='Runs').rows)['Hole-value rank'],'295 of 356 candidates');
+assert.deepEqual(worth.sections.find(s=>s.title==='At each base rate').table.records,[
+ {rate:'The low published base rate',kind:'Not worth drilling',value:'USD 0',net:'USD -25,386'},
+ {rate:'The high published base rate',kind:'Exploration hole',value:'USD 16,691,921',net:'USD 16,666,535'}]);
+// A hole whose run values none of the designs drawn says so, with no rank and no number missing.
+const unvalued=SceneInspection.drillDetails({id:'NTDH-NM01',kind:'proposed',e:1,n:2,z:3,depth_m:200,azimuth_deg:40,dip_deg:-60,proposal:{...proposal('near miss'),value_run:'values'}},32647);
+assert.equal(Object.fromEntries(unvalued.rows).Class,'Not valued by its hole-value run');
+assert.ok(!Object.hasOwn(Object.fromEntries(unvalued.sections.find(s=>s.title==='Runs').rows),'Hole-value rank'));
+SceneI18n.set('mn');
+for(const record of valuedHole().sections.find(s=>s.title==='At each base rate').table.records)
+ for(const text of Object.values(record))assert.ok(!/[A-Za-z]{3,}/.test(text.replace(/USD/g,'')),'left in English: '+text);
+for(const label of ['At each base rate','Base rate','Not worth drilling','Not valued by its hole-value run'])assert.notEqual(SceneI18n.t(label),label);
+SceneI18n.set('en');
 const trench={id:'NTTR-NM01',run:'run',drawn:2,design_id:'NM01-TR01',region_id:'NM01',ground_kind:'near miss',programme_rank:1,
  length_m:96.2,azimuth_deg:44.6,strike_deg:134.4,strike_source:'measured attitudes',angle_to_strike_deg:89.8,trench_m:60,stepped_m:12,pits:3,undug_m:8,shortened_m:5,
  volume_m3:723.4,samples:61,cost_usd:null,information_gain_nats:0.0812,information_gain_se_nats:0.004,expected_target_m:6.1,target_m_p10:0,target_m_p90:25,
@@ -407,6 +432,16 @@ assert.equal(body.Rank,"1 of 20 in its area, by its leading deposit model's Baye
 assert.equal(body['Across the body'],'25 m dug or pitted across its own cells');
 assert.ok(!Object.hasOwn(body,'Deposit-body hole through it'));
 assert.equal(Object.fromEntries(details.sections.find(s=>s.title==='Runs').rows)['Hole-value run'],'values');
+// Its class and values at each base rate, as its hole-value run gives them: Altan Jim's
+// AJTR-DB01 would change no choice at the low base rate, so is not worth digging at any price,
+// and is worth USD 16.7 M at the high, not costed as no trench price is declared.
+const AT_RATES=[{rate:'low',class:'not worth digging',value_of_information_usd:0,net_value_of_information_usd:null},
+ {rate:'high',class:'not costed',value_of_information_usd:16691921,net_value_of_information_usd:null}];
+const rated=SceneInspection.proposedTrenchDetails({...trench,trench_class:'not worth digging',value_of_information_usd:0,net_value_of_information_usd:null,at_base_rates:AT_RATES});
+assert.deepEqual(rated.sections.find(s=>s.title==='At each base rate').table.records,[
+ {rate:'The low published base rate',kind:'Not worth digging',value:'USD 0',net:'No cost declared'},
+ {rate:'The high published base rate',kind:'Not costed: no trench price declared',value:'USD 16,691,921',net:'No cost declared'}]);
+assert.ok(!details.sections.some(s=>s.title==='At each base rate'),'a run made before the two base rates gives none');
 // Unvalued, it says no hole-value run classed it; drilled too, it names the hole.
 const plain=SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'});
 assert.equal(Object.fromEntries(plain.rows).Class,'Not classed: no hole-value run');
@@ -422,8 +457,10 @@ const english=/[A-Za-z]{3,}/;
 // The inspector says a details' title, subtitle, section titles and row labels as it draws them;
 // the values come already said.
 const said=rows=>rows.flatMap(([label,text])=>[SceneI18n.t(label),text]);
-const shown=d=>[d.title,SceneI18n.t(d.subtitle),...said(d.rows),...d.sections.flatMap(s=>[SceneI18n.t(s.title),...said(s.rows)])];
+const shown=d=>[d.title,SceneI18n.t(d.subtitle),...said(d.rows),...d.sections.flatMap(s=>[SceneI18n.t(s.title),...said(s.rows||[]),
+ ...(s.table?[...s.table.columns.map(([,label])=>SceneI18n.t(label)),...s.table.records.flatMap(record=>Object.values(record))]:[])])];
 for(const item of [SceneInspection.proposedTrenchDetails(trench),SceneInspection.proposedTrenchDetails({...trench,trench_class:'not worth digging',base_rate:'high'}),
+ SceneInspection.proposedTrenchDetails({...trench,at_base_rates:AT_RATES}),
  SceneInspection.proposedTrenchDetails({...trench,trench_class:'not costed'}),SceneInspection.proposedTrenchDetails({...trench,trench_class:null,value_run:null,body_hole:'BT1DH-DB01'})])
  for(const text of shown(item)){const rest=String(text).split(/(BT1TR-DB03|DB03-TR01|bkh-ip-3d-bt-1a-r1 IP3D-04|IP3D-04|BT1DH-DB01|Greisen Sn-W|USD)/).filter(part=>!data.has(part)&&part!=='USD').join(' ');
   assert.ok(!english.test(rest),`left in English: ${text}`);}

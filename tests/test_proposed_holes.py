@@ -395,12 +395,13 @@ def test_a_run_with_contingent_plans_draws_its_programme_and_the_plans_holes(tmp
         },
     )
     holes, runs = proposed_holes([drill], [values], epsg=EPSG, areas=AREAS)
-    drawn = [hole["id"] for hole in holes]
-    # The programme holes and the plan's hole, the programme hole not worth drilling among them
-    # unclassed; the Pareto-optimal options no plan names are left to the package's tables.
-    assert set(drawn) == {"TH-01", "TH-02", "TV01-0005"}
-    unclassed = [hole["id"] for hole in holes if hole["proposal"]["hole_class"] is None]
-    assert unclassed == ["TH-02"] and drawn[-1] == "TH-02"
+    # The programme holes and the plan's hole in the hole-value run's order, the programme hole
+    # not worth drilling among them with its class, values and rank; the Pareto-optimal options
+    # no plan names are left to the package's tables.
+    assert [hole["id"] for hole in holes] == ["TH-01", "TH-02", "TV01-0005"]
+    not_worth = holes[1]["proposal"]
+    assert not_worth["hole_class"] == "not worth drilling" and not_worth["hole_value_rank"] == 4
+    assert not_worth["value_of_information_usd"] == pytest.approx(250_000.0)
     assert runs[0]["not_worth_drilling"] == []
 
 
@@ -419,10 +420,11 @@ def test_a_best_exploration_hole_is_drawn_with_its_tier_whatever_its_class(tmp_p
     )  # fmt: skip
     holes, runs = proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
     programme_holes = [hole for hole in holes if hole["proposal"]["candidate"] == "programme"]
-    # The run proposes them whatever they are worth: drawn unclassed, each with its tier.
+    # The run proposes them whatever they are worth: drawn each with its tier and the class its
+    # hole-value run gives it.
     assert [hole["id"] for hole in programme_holes] == ["TH-01", "TH-02"]
     assert {hole["proposal"]["tier"] for hole in programme_holes} == {"best exploration"}
-    assert {hole["proposal"]["hole_class"] for hole in programme_holes} == {None}
+    assert {hole["proposal"]["hole_class"] for hole in programme_holes} == {"not worth drilling"}
     # Its options the hole-value run does not class are left out, as ever.
     assert runs[0]["not_worth_drilling"] == ["TV01-0004", "TV01-0003"]
     # A run made before the tiers designed target holes.
@@ -439,6 +441,7 @@ def _body_holes(tmp_path):
         tmp_path / "value",
         drill,
         {"TV01-0001": ("exploration", 1), "DB01-0001": ("not worth drilling", 2)},
+        high={"DB01-0001": ("exploration", 16_691_921.0)},
     )
     return proposed_holes([drill], [valued], epsg=EPSG, areas=AREAS)
 
@@ -447,8 +450,30 @@ def test_a_deposit_body_hole_is_drawn_with_its_tier_and_names_its_body(tmp_path)
     holes, runs = _body_holes(tmp_path)
     hole = next(hole for hole in holes if hole["id"] == "TH-DB01")
     proposal = hole["proposal"]
-    # The run proposes it whatever it is worth: drawn unclassed, with its tier and its body.
-    assert proposal["tier"] == "deposit body" and proposal["hole_class"] is None
+    # The run proposes it whatever it is worth: drawn with its tier and its body, and with what
+    # its hole-value run makes of it at the base rate of record and at each base rate, as Altan
+    # Jim's AJDH-DB01 is not worth drilling at the low base rate and an exploration hole worth
+    # USD 16.7 M at the high (nkh-hole-value-altan-jim-tradeoff2-20261204-r1).
+    assert proposal["tier"] == "deposit body" and proposal["hole_class"] == "not worth drilling"
+    assert (proposal["base_rate"], proposal["hole_value_rank"], proposal["candidates"]) == (
+        "low",
+        2,
+        2,
+    )
+    assert proposal["at_base_rates"] == [
+        {
+            "rate": "low",
+            "class": "not worth drilling",
+            "value_of_information_usd": 500_000.0,
+            "net_value_of_information_usd": 445_000.0,
+        },
+        {
+            "rate": "high",
+            "class": "exploration",
+            "value_of_information_usd": 16_691_921.0,
+            "net_value_of_information_usd": 16_636_921.0,
+        },
+    ]
     body = proposal["deposit_body"]
     assert (body["body"], body["area"], body["rank"], body["ranked"]) == ("IP3D-01", "North", 1, 4)
     assert (body["model_label"], body["bayes_factor"], body["band"]) == (
@@ -482,10 +507,18 @@ setTimeout(()=>{
   const legend=document.getElementById('legend-layers').textContent;
   check(legend.includes('DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target'),'the legend names the tier: '+legend);
   check(legend.includes("Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body"),'the legend says what the sleeve is: '+legend);
+  check(legend.includes('Not worth drilling (1)')&&!legend.includes('Not classed'),'the legend counts the hole by its hole-value run\'s class: '+legend);
   inspector.inspect('hole:'+holes.findIndex(o=>o.h.id==='TH-DB01'));
   for(const details of document.querySelectorAll('#feature-inspector details'))details.open=true;
   const text=document.getElementById('feature-inspector').textContent;
   for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a Bayes factor of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, Bayes factor 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
+  // What its hole-value run makes of it, at the base rate of record and at each base rate.
+  const rows=Object.fromEntries([...document.querySelectorAll('#feature-inspector dl>dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]));
+  check(rows.Class==='Not worth drilling'&&rows['Valued at']==='The low published base rate'&&rows.Cost==='USD 55,000','the class, cost and base rate of record: '+JSON.stringify(rows));
+  const rated=[...document.querySelectorAll('#feature-inspector details')].find(d=>d.querySelector('summary').textContent==='At each base rate');
+  const cells=rated?[...rated.querySelectorAll('tbody tr')].map(tr=>[...tr.children].map(td=>td.textContent)):[];
+  check(JSON.stringify(cells)===JSON.stringify([['The low published base rate','Not worth drilling','USD 500,000','USD 445,000'],['The high published base rate','Exploration hole','USD 16,691,921','USD 16,636,921']]),'both base rates: '+JSON.stringify(cells));
+  check(rows['Hole-value rank']==='2 of 2 candidates'&&!text.includes('Not classed'),'its rank among the candidates: '+JSON.stringify(rows));
   check(document.getElementById('about').textContent.includes('a deposit-body hole (DB) through a deposit-hypothesis body that glows'),'About says what the tier is');
   check(canvas.getContext('webgl2').getError()===0,'leaves WebGL clean');result.passed=true;
  }catch(error){result.error=String(error&&error.stack||error);}

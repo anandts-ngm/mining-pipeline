@@ -59,8 +59,9 @@ PROPOSED_TRENCH_NOTE = (
     "interpretations, and its details give each one's dimensions, volume to dig, channel "
     "samples and, where prices are declared, cost. A deposit-body trench is proposed for what its "
     "channel samples would tell about its body's deposit models; where a hole-value run has "
-    "valued it, its details give that value, its cost and its class, as a deposit-body hole's "
-    "do. A planned trench is not a dug one: the blue "
+    "valued it, its details give its class and value at the run's base rate of record and at "
+    "each published base rate, and its cost, as a deposit-body hole's do. A planned trench is "
+    "not a dug one: the blue "
     "channel is a plan, not a logged wall, and its target metres are predictions over the "
     "calculation's plausible models."
 )
@@ -179,18 +180,29 @@ def _plain(value):
 
 def _body(row: dict, valued: dict | None, values) -> dict[str, Any]:
     """A deposit-body trench's body and, where a hole-value run valued it (``valued``, its row of
-    ``Trench_Values.csv``, ``values`` the run), its value and class; nothing for another kind."""
+    ``Trench_Values.csv``, ``values`` the run), its value and class at the run's base rate of
+    record and at each base rate; nothing for another kind."""
 
     if row.get("ground_kind") != "deposit body":
         return {}
     found = {name: _plain(row.get(name)) for name in BODY_COLUMNS}
     found["body_hole"] = found["body_hole"] or None
+    from mining_pipeline.products.hole_value import at_base_rates
+
     if valued is None:
-        return found | dict.fromkeys(VALUE_COLUMNS) | {"value_run": None, "base_rate": None}
+        return (
+            found
+            | dict.fromkeys(VALUE_COLUMNS)
+            | {"value_run": None, "base_rate": None, "at_base_rates": []}
+        )
     return (
         found
         | {name: _plain(valued.get(name)) for name in VALUE_COLUMNS}
-        | {"value_run": values.run_id, "base_rate": values.facts.get("base_rate")}
+        | {
+            "value_run": values.run_id,
+            "base_rate": values.facts.get("base_rate"),
+            "at_base_rates": at_base_rates(valued, "trench_class"),
+        }
     )
 
 

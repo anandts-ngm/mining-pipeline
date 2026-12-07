@@ -1007,8 +1007,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const holeAreaOn = {}, proposedAreaOn = {};
     holes.forEach(o => { (o.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o.h)] = true; });
     function holeAreaShown(i) { const o = holes[i]; return (o?.kind === 'proposed' ? proposedAreaOn : holeAreaOn)[layerArea(o?.h)] !== false; }
-    const PROPOSED_CLASSES = { resource: 'Resource hole', exploration: 'Exploration hole', unclassed: 'Not classed' };
-    const proposedKey = (p) => p?.hole_class || 'unclassed';
     const proposedSwatch = () => `<span class="sw" style="background:rgb(${drillStyle.planned_color.map(v => Math.round(v * 255)).join(',')})"></span>`;
     // Whether any recorded hole is drawn: whether one has a trace.
     const tracedHoles = holes.some(o => o.kind !== 'proposed' && (o.path?.length ?? 0) > 1);
@@ -1870,7 +1868,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return '';
             const key = area ?? layerArea(own[0].o.h);
             return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key] !== false ? 'checked' : ''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
+                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
         };
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
@@ -2319,8 +2317,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (!shownHoles.length)
             return '';
         const counts = new Map();
-        shownHoles.forEach(o => { const key = proposedKey(o.h.proposal); counts.set(key, (counts.get(key) || 0) + 1); });
-        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(PROPOSED_CLASSES).filter(k => counts.has(k)).map(k => `<div><small>${escapeHTML(say(PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;
+        shownHoles.forEach(o => { const key = SceneInspection.proposedClass(o.h.proposal); counts.set(key, (counts.get(key) || 0) + 1); });
+        return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(SceneInspection.PROPOSED_CLASSES).filter(k => counts.has(k)).map(k => `<div><small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;
     }
     // The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
     function tierLegend(shown) {
@@ -3351,7 +3349,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (kind === 'hole') {
             const o = holes[index], h = o.h, p = h.proposal, rows = [[say('Depth'), h.collar_only ? say('Never recorded') : metres(h.depth_m)]];
             if (p)
-                rows.push([say('Class'), `${say(PROPOSED_CLASSES[proposedKey(p)])}${p.tier && p.tier !== 'target' ? ` · ${say(SceneInspection.TIER_TAGS[p.tier])}` : ''} · #${p.rank}`]);
+                rows.push([say('Class'), `${say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)])}${p.tier && p.tier !== 'target' ? ` · ${say(SceneInspection.TIER_TAGS[p.tier])}` : ''} · #${p.rank}`]);
             else if (layerArea(h))
                 rows.push([say('Area'), say(layerArea(h))]);
             return { title: h.id, kind: say(HOLE_KINDS[o.kind] || 'Drill hole'), rows };

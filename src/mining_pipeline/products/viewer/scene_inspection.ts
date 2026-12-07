@@ -130,7 +130,11 @@ const SceneInspection = (() => {
 
     // A hole a drill calculation designed: how it ranks, what its hole-value run makes of it and
     // what the calculation predicts along it, each interval along the hole and below its collar.
-    const PROPOSED_CLASSES: Record<string, string> = {resource: "Resource hole", exploration: "Exploration hole"};
+    // Its class is its hole-value run's at the run's base rate of record; a hole no run values is
+    // not classed. The layer tree, the legend and the hover card name it the same way.
+    const PROPOSED_CLASSES: Record<string, string> = {resource: "Resource hole", exploration: "Exploration hole",
+        "not worth drilling": "Not worth drilling", unclassed: "Not classed"};
+    const proposedClass = (p: SceneProposal | undefined) => p?.hole_class || "unclassed";
     // Every proposed hole names how the run chose it, so a near-miss, deposit-body or best
     // exploration hole is never read as a target hole; TIER_TAGS are the sidebar's short forms and
     // TIER_KEYS the legend's lines, each led by the code the tier's ids carry.
@@ -164,9 +168,12 @@ const SceneInspection = (() => {
         const p = hole.proposal!, tier = p.tier || "target";
         const rows: DetailRow[] = [["Area", hole.area ? say(hole.area) : say("Licence-wide")], ["Tier", say(TIER_NAMES[tier] || TIER_NAMES.target)],
             ["Rank", format(p.rank_basis === "value" ? "{0} of {1}, by the value of its information less its cost" : "{0} of {1}, in its drill programme's order", p.rank, p.drawn)],
-            ["Class", p.hole_class ? say(PROPOSED_CLASSES[p.hole_class]) : say("Not classed: no hole-value run")]];
-        if (p.value_run) rows.push(["Value of information", format("{0} ± {1} (standard error)", usd(p.value_of_information_usd), usd(p.value_of_information_se_usd))],
-            ["Cost", usd(p.hole_cost_usd)], ["Net value", usd(p.net_value_of_information_usd)]);
+            ["Class", p.hole_class ? say(PROPOSED_CLASSES[p.hole_class]) : say(p.value_run ? "Not valued by its hole-value run" : "Not classed: no hole-value run")]];
+        if (p.hole_class) {
+            rows.push(["Value of information", format("{0} ± {1} (standard error)", usd(p.value_of_information_usd), usd(p.value_of_information_se_usd))],
+                ["Cost", usd(p.hole_cost_usd)], ["Net value", usd(p.net_value_of_information_usd)]);
+            if (p.base_rate) rows.push(["Valued at", say(BASE_RATES[p.base_rate] ?? p.base_rate)]);
+        }
         rows.push(["Hit fraction", finite(p.deviated_hit_fraction) ? format("{0} on the planned path; {1} over its deviated paths", fraction(p.hit_fraction), fraction(p.deviated_hit_fraction)) : fraction(p.hit_fraction)]);
         if (p.information_target) rows.push(["Target tested", say(p.information_target)]);
         rows.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")], ["Planned length", number(hole.depth_m, 1, "m")]);
@@ -176,10 +183,19 @@ const SceneInspection = (() => {
                 vertical: `${number(row.vertical_from_m)}–${number(row.vertical_to_m)} m`, expected: expected(row), named: row.rock ?? row.region_id ?? row.element ?? ""}))}};
         const runs: DetailRow[] = [["Drill run", p.drill_run], ["Design", p.design_id], [tier === "target" ? "Target volume" : "Ground tested", p.region_id],
             ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
-        if (p.value_run) runs.push(["Hole-value run", p.value_run], ["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
+        if (p.value_run) runs.push(["Hole-value run", p.value_run]);
+        if (finite(p.hole_value_rank)) runs.push(["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
         return {title: hole.id, id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
-            sections: [...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+            sections: [...baseRateSections(p.at_base_rates, PROPOSED_CLASSES), ...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
+    }
+    // A hole's or trench's class and values at each published base rate its hole-value run valued
+    // it at, as the drill and trench packages give both; its class of record is at one of them.
+    function baseRateSections(rated: SceneBaseRateValue[] | undefined, classes: Record<string, string>): DetailSection[] {
+        if (!rated?.length) return [];
+        return [{title: "At each base rate", open: true, table: {columns: [["rate", "Base rate"], ["kind", "Class"], ["value", "Value of information"], ["net", "Net value"]],
+            records: rated.map(r => ({rate: say(BASE_RATES[r.rate] ?? r.rate), kind: say(classes[r.class] ?? r.class), value: usd(r.value_of_information_usd),
+                net: finite(r.net_value_of_information_usd) ? usd(r.net_value_of_information_usd) : say("No cost declared")}))}}];
     }
     // The deposit-hypothesis body a deposit-body hole is aimed through: which body, how its run
     // ranks it, how strongly its evidence favours its leading model, and where the hole runs
@@ -260,7 +276,8 @@ const SceneInspection = (() => {
             if (t.source) drawn.push(["Dimensions from", say(t.source)]);
         }
         const subtitle = kind === "target" ? "Proposed trench" : body ? "Proposed trench: deposit body, not a target" : "Proposed trench: not a target";
-        return {title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows], sections: [...trenchBodySections(t), {title: "Runs", rows: runs}]};
+        return {title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows],
+            sections: [...(body ? baseRateSections(t.at_base_rates, TRENCH_CLASSES) : []), ...trenchBodySections(t), {title: "Runs", rows: runs}]};
     }
     // The deposit-hypothesis body a deposit-body trench is laid across, named as a deposit-body
     // hole's details name the body it is aimed through.
@@ -870,5 +887,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install};
 })();

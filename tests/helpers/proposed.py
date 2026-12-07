@@ -334,9 +334,17 @@ def with_surveys(drill: Path, e: float, n: float) -> Path:
     return drill
 
 
-def hole_value_run(folder: Path, drill: Path, classes: dict[str, tuple[str, int]]) -> Path:
+def hole_value_run(
+    folder: Path,
+    drill: Path,
+    classes: dict[str, tuple[str, int]],
+    *,
+    high: dict[str, tuple[str, float]] | None = None,
+) -> Path:
     """A finished hole-value run of ``drill`` (a drill run's scientific folder): each design id
-    of ``classes`` with its class and rank, its value of information and cost."""
+    of ``classes`` with its class and rank, its value of information and cost. With ``high``,
+    the run is of record at the low base rate and gives each design at both: at the low its
+    class and value of record, at the high those of ``high`` (by design id, else the same)."""
 
     run_id = Path(drill).parents[2].name
     folder = Path(folder) / "runs" / Path(folder).name / "phases" / "11" / "scientific"
@@ -344,23 +352,35 @@ def hole_value_run(folder: Path, drill: Path, classes: dict[str, tuple[str, int]
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
     )
-    (folder / "Hole_Value_Facts.json").write_text(
-        json.dumps({"runs": {"drill_run": run_id}}), encoding="utf-8"
-    )
-    pd.DataFrame(
-        [
-            {
-                "hole_id": design,
-                "design_id": design,
-                "hole_class": hole_class,
-                "rank": rank,
-                "information_target": "Test area",
-                "value_of_information_usd": 1_000_000.0 / rank,
-                "value_of_information_se_usd": 20_000.0,
-                "hole_cost_usd": 55_000.0,
-                "net_value_of_information_usd": 1_000_000.0 / rank - 55_000.0,
-            }
-            for design, (hole_class, rank) in classes.items()
-        ]
-    ).to_csv(folder / "Hole_Values.csv", index=False)
+    facts: dict = {"runs": {"drill_run": run_id}}
+    if high is not None:
+        facts["base_rate"] = "low"
+    (folder / "Hole_Value_Facts.json").write_text(json.dumps(facts), encoding="utf-8")
+    rows = []
+    for design, (hole_class, rank) in classes.items():
+        worth = 1_000_000.0 / rank
+        row = {
+            "hole_id": design,
+            "design_id": design,
+            "hole_class": hole_class,
+            "rank": rank,
+            "information_target": "Test area",
+            "value_of_information_usd": worth,
+            "value_of_information_se_usd": 20_000.0,
+            "hole_cost_usd": 55_000.0,
+            "net_value_of_information_usd": worth - 55_000.0,
+        }
+        if high is not None:
+            high_class, high_worth = high.get(design, (hole_class, worth))
+            for rate, (named, value) in {
+                "low": (hole_class, worth),
+                "high": (high_class, high_worth),
+            }.items():
+                row |= {
+                    f"value_of_information_usd_{rate}": value,
+                    f"net_value_of_information_usd_{rate}": value - 55_000.0,
+                    f"hole_class_{rate}": named,
+                }
+        rows.append(row)
+    pd.DataFrame(rows).to_csv(folder / "Hole_Values.csv", index=False)
     return folder

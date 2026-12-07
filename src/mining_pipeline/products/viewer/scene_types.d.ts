@@ -637,12 +637,14 @@ type SceneProposedTrench = {
     body_m?: number | null;
     body_hole?: string | null;
     /** How a hole-value run classes a deposit-body trench by what it would tell about its body
-        against its cost; null where none valued it. */
+        against its cost, at its base rate of record (``base_rate``); null where none valued it. */
     trench_class?: "exploration trench" | "not worth digging" | "not costed" | null;
     value_of_information_usd?: number | null;
     net_value_of_information_usd?: number | null;
     value_run?: string | null;
     base_rate?: "low" | "high" | null;
+    /** Its class and values at each base rate (hole_value.at_base_rates). */
+    at_base_rates?: SceneBaseRateValue[];
     /** The channel as its design states it (proposed_trenches.dimensions): dug to ``depth_m``,
         its floor ``floor_width_m`` wide and its walls sloped ``wall_slope_h_per_v``, so
         ``top_width_m`` at the ground; each pit ``pit_width_m`` square and ``pit_depth_m`` deep.
@@ -874,7 +876,9 @@ type SceneProposal = {
     drawn: number;
     rank_basis: "value" | "programme";
     best: boolean;
-    hole_class: "resource" | "exploration" | null;
+    /** Its class by its hole-value run at the run's base rate of record (``base_rate``); null
+        where no hole-value run values it. */
+    hole_class: "resource" | "exploration" | "not worth drilling" | null;
     hit_fraction: number | null;
     deviated_hit_fraction: number | null;
     expected_target_m: number | null;
@@ -886,6 +890,18 @@ type SceneProposal = {
     value_of_information_se_usd?: number | null;
     hole_cost_usd?: number | null;
     net_value_of_information_usd?: number | null;
+    base_rate?: "low" | "high" | null;
+    /** Its class and values at each base rate (hole_value.at_base_rates). */
+    at_base_rates?: SceneBaseRateValue[];
+};
+
+/** A proposed hole's or trench's class and values at one published base rate, as its
+    hole-value run gives them. */
+type SceneBaseRateValue = {
+    rate: "low" | "high";
+    class: string;
+    value_of_information_usd: number | null;
+    net_value_of_information_usd: number | null;
 };
 
 /** One recorded interval or point reading under a drill log channel. */

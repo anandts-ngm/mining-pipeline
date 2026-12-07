@@ -689,8 +689,6 @@ function pointMesh(point: Vec3,colour: Colour): DrillMesh{return {colour,point};
 const holeAreaOn: Record<string, boolean>={},proposedAreaOn: Record<string, boolean>={};
 holes.forEach(o=>{(o.kind==='proposed'?proposedAreaOn:holeAreaOn)[layerArea(o.h)]=true;});
 function holeAreaShown(i: number){const o=holes[i];return (o?.kind==='proposed'?proposedAreaOn:holeAreaOn)[layerArea(o?.h)]!==false;}
-const PROPOSED_CLASSES: Record<string, string>={resource:'Resource hole',exploration:'Exploration hole',unclassed:'Not classed'};
-const proposedKey=(p: SceneProposal | undefined)=>p?.hole_class||'unclassed';
 const proposedSwatch=()=>`<span class="sw" style="background:rgb(${drillStyle.planned_color.map(v=>Math.round(v*255)).join(',')})"></span>`;
 // Whether any recorded hole is drawn: whether one has a trace.
 const tracedHoles=holes.some(o=>o.kind!=='proposed'&&(o.path?.length??0)>1);let showHoles=true;
@@ -1173,7 +1171,7 @@ function treeHtml(){
  const proposedRows=(area: string | null)=>{const own=holes.map((o,i)=>({o,i})).filter(({o})=>o.kind==='proposed'&&(area===null||layerArea(o.h)===area));if(!own.length)return '';
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-   +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(PROPOSED_CLASSES[proposedKey(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
+   +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch()}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank??''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
  if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
  // first, then by area, each area's in their rank order (the owner's decision of 4 December
@@ -1380,8 +1378,8 @@ function updateSurfaceLegend(index=surfaceIndex){
 // What a proposed hole's colour and drawing mean, and the classes of the holes shown with their
 // counts, in words.
 function proposedLegend(){if(!showHoles)return '';const shownHoles=holes.filter((o,i)=>o.kind==='proposed'&&o.path&&holeAreaShown(i));if(!shownHoles.length)return '';
- const counts=new Map<string, number>();shownHoles.forEach(o=>{const key=proposedKey(o.h.proposal);counts.set(key,(counts.get(key)||0)+1);});
- return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(PROPOSED_CLASSES).filter(k=>counts.has(k)).map(k=>`<div><small>${escapeHTML(say(PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;}
+ const counts=new Map<string, number>();shownHoles.forEach(o=>{const key=SceneInspection.proposedClass(o.h.proposal);counts.set(key,(counts.get(key)||0)+1);});
+ return `<div class="entry"><b>${escapeHTML(say('Proposed drill holes'))}</b><div>${proposedSwatch()}${escapeHTML(say('Proposed drill hole: planned, not drilled'))}</div>${Object.keys(SceneInspection.PROPOSED_CLASSES).filter(k=>counts.has(k)).map(k=>`<div><small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[k]))} (${counts.get(k)})</small></div>`).join('')}${tierLegend(shownHoles)}<div><small>${escapeHTML(say("Line: the planned path. Sleeve: the predicted target interval, or a deposit-body hole's stretch through its body. Wider: the best-ranked hole of each drill calculation."))}</small></div></div>`;}
 // The tiers of the proposed holes shown other than target holes, each by the code its ids carry.
 function tierLegend(shown: typeof holes){const tiers=new Set<string>(shown.map(o=>o.h.proposal?.tier||'target'));
  return Object.keys(SceneInspection.TIER_KEYS).filter(t=>tiers.has(t)).map(t=>`<div><small>${escapeHTML(say(SceneInspection.TIER_KEYS[t]))}</small></div>`).join('');}
@@ -1875,7 +1873,7 @@ const toaster=SceneToast.install({host:document.getElementById('toasts')!,closeL
 // A feature's card: its id or name, its kind and one or two key values, in the page's language.
 function hoverCard(key: string): {title: string; kind: string; rows: [string, string][]} | null{const [kind,first,second]=key.split(':'),index=+first;
  if(kind==='hole'){const o=holes[index],h=o.h,p=h.proposal,rows: [string, string][]=[[say('Depth'),h.collar_only?say('Never recorded'):metres(h.depth_m)]];
-  if(p)rows.push([say('Class'),`${say(PROPOSED_CLASSES[proposedKey(p)])}${p.tier&&p.tier!=='target'?` · ${say(SceneInspection.TIER_TAGS[p.tier])}`:''} · #${p.rank}`]);
+  if(p)rows.push([say('Class'),`${say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)])}${p.tier&&p.tier!=='target'?` · ${say(SceneInspection.TIER_TAGS[p.tier])}`:''} · #${p.rank}`]);
   else if(layerArea(h))rows.push([say('Area'),say(layerArea(h))]);
   return {title:h.id,kind:say(HOLE_KINDS[o.kind]||'Drill hole'),rows};}
  if(kind==='body'){const bd=S.bodies[index],d=bd.deposit;
