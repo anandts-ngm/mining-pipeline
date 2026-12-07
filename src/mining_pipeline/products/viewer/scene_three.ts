@@ -48,11 +48,15 @@ const SceneThree = (() => {
     // marks and the solids' feature outlines. Then the see-through bodies, drawn apart, are laid
     // over them. ``last``: the holes, the ground, the halos, the lines on the ground, the
     // see-through ground and the outline of the feature whose details are open. ``solids``: the
-    // solids again, for their depth alone (the ambient occlusion's and the see-through pass's);
-    // ``see``: the see-through bodies, and the ground over the solids while any is shown;
-    // ``walls``: the geological surfaces again, which hide a see-through body behind them as the
-    // solids do but cast no ambient occlusion, as on the page.
-    const LAYER = {first: 0, last: 1, solids: 2, see: 3, walls: 4};
+    // solids again, for their depth alone and without their ranks' steps (the ambient
+    // occlusion's); ``ranked``: the solids again, for their depth and marks alone, with their
+    // ranks' steps as the frame draws them (the see-through pass's); ``see``: the see-through
+    // bodies, and the ground over the solids while any is shown; ``walls``: the geological
+    // surfaces again, which hide a see-through body behind them as the solids do but cast no
+    // ambient occlusion, as on the page; ``front``: the trenches' channels again, which hide a
+    // see-through surface behind them too, drawn from the side they are seen from alone and
+    // marking nothing.
+    const LAYER = {first: 0, last: 1, solids: 2, see: 3, walls: 4, front: 5, ranked: 6};
     // The order things are drawn in within a rendering. three.js draws every opaque object
     // before any blended one, each by this order. The halos' stencil is set after the solids and
     // before the ground, so only a solid hides a halo; the ground over the solids, the halos and
@@ -486,10 +490,14 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
         // A see-through body leaves its mark in the frame's stencil, untested by nothing but the
         // solids' depth, so the ground over it is laid as over a solid.
         const markMaterial = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false, depthWrite: false}), MARKED, MARKED);
-        // The solids drawn again for their depth alone, without the ranks' steps, and in the
-        // see-through pass marking the stencil as they mark the frame's.
+        // The solids drawn again for their depth alone: without the ranks' steps for the
+        // occlusion, and with them in the see-through pass, marking the stencil as they mark the
+        // frame's (each solid's own copy, ``drawn``); the geological surfaces, which take no
+        // steps, likewise.
         const depthOnly = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false});
         const depthMarked = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false}), MARKED, MARKED);
+        // A trench's channel drawn again for its depth alone, as it is drawn: from inside.
+        const depthFront = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false, side: THREE.FrontSide});
         // A surface drawn three ways, one shown at a time: solid, see-through, and its mark.
         type Drawn = {mesh: Mesh3; see: Mesh3; mark: Mesh3};
         // ``faces`` are the whole drawn surface's triangles, as its record holds them, whatever the
@@ -504,16 +512,6 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
         // page's small-pieces switch changes what it draws (reshape), without loading its file
         // again.
         const records = new Map<number, SceneBody & SceneMeshRecord>();
-        // Which way a closed surface's faces turn: 1 where the normals its faces give point out of
-        // it, by the sign of the volume they enclose (the page's outwardSign).
-        function outward(v: ArrayLike<number>, f: ArrayLike<number>) {
-            let volume = 0;
-            for (let k = 0; k < f.length; k += 3) {
-                const a = f[k] * 3, b = f[k + 1] * 3, c = f[k + 2] * 3;
-                volume += v[a] * (v[b + 1] * v[c + 2] - v[b + 2] * v[c + 1]) - v[a + 1] * (v[b] * v[c + 2] - v[b + 2] * v[c]) + v[a + 2] * (v[b] * v[c + 1] - v[b + 1] * v[c]);
-            }
-            return volume < 0 ? -1 : 1;
-        }
         // A glowing body's halo: the body pushed out by the halo's pixels, its faces turned to the
         // eye only, in white at up to the halo's alpha of its glow, soft at its outer edge by the
         // page's own fade (the page's GLOW_GLSL with glow.y 1, haloFadeGlsl).
@@ -525,14 +523,20 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             return {v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn)};
         }
         // A surface solid, see-through and as its mark, in the colours and dots of ``look``, a
-        // number of ``steps`` behind the others; the solid is drawn again for the solids' depth.
+        // number of ``steps`` behind the others; the solid is drawn again for the solids' depth,
+        // without the steps for the occlusion and with them for the see-through pass (its child,
+        // so shown and hidden with it). The see-through pass needs the steps: where a shell's face
+        // lies on the ground, as an inversion's shell cut at the terrain does, the steps leave the
+        // ground in front, and without them the ground over the solids fought the face.
         function drawn(key: string, shape: Mesh3["geometry"], look: Omit<Look, "see">, steps: number, solidStencil: [number, number], own: Built["own"]): Drawn {
             const solid = behind(stencil(bodyMaterial({...look, see: false}), solidStencil[0], solidStencil[1]), steps);
             const clear = behind(stencil(bodyMaterial({...look, glow: [0, 0, 1], see: true}), MARKED, MARKED), steps);
             const made = {mesh: keyed(new THREE.Mesh(shape, solid), key, ORDER.solid, LAYER.first, LAYER.solids),
                 see: keyed(new THREE.Mesh(shape, clear), key, ORDER.solid, LAYER.see),
                 mark: keyed(new THREE.Mesh(shape, behind(markMaterial.clone(), steps)), "", ORDER.mark)};
-            for (const item of [solid, clear, made.mark.material as Material3]) own.add(item);
+            const depth = behind(depthMarked.clone(), steps), ranked = new THREE.Mesh(shape, depth);
+            ranked.layers.set(LAYER.ranked); made.mesh.add(ranked);
+            for (const item of [solid, clear, depth, made.mark.material as Material3]) own.add(item);
             own.add(shape);
             return made;
         }
@@ -545,7 +549,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             // read it.
             const box = SceneInspection.vertexBounds(o.vertices(r));
             if (!made) { bodies.set(i, "empty"); o.installed(i, box, source); return; }
-            const glow = o.glow(i), out = bd.deposit ? outward(made.v, made.all) : 1, own: Built["own"] = new Set();
+            const glow = o.glow(i), out = bd.deposit ? SceneShading.outwardSign(made.v, made.all) : 1, own: Built["own"] = new Set();
             const body = drawn(`body:${i}`, made.shape, {colour: bodyColour.get(i) ?? bd.colour, glow: [glow, 0, out], stripes: bd.pattern === "stripes", dotted: false},
                 o.rank.body(i), glow > 0 ? [MARKED | GLOWING, MARKED | GLOWING] : [MARKED, MARKED | GLOWING], own);
             const halos: Mesh3[] = [];
@@ -761,7 +765,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (proposed) shape.computeVertexNormals();
             const own = {map: {value: null as unknown}, alpha: {value: record.alpha ?? 1}, lit: {value: proposed ? 1 : 0}, marker: {value: [marker, TX.markerPx]}};
             const meshes = trench
-                ? [keyed(new THREE.Mesh(shape, material(TEXTURED_VERTEX, TEXTURED_FRAGMENT, {...own, transparencyPass: {value: 0}}, {side: THREE.FrontSide})), `trench:${i}`, TRENCH_ORDER)]
+                ? [keyed(new THREE.Mesh(shape, material(TEXTURED_VERTEX, TEXTURED_FRAGMENT, {...own, transparencyPass: {value: 0}}, {side: THREE.FrontSide})), `trench:${i}`, TRENCH_ORDER, LAYER.first, LAYER.front)]
                 // A section or a sample marker is laid over what lies behind it in the see-through
                 // pass, as the page lays it, and marks its pixels for the ground over the solids:
                 // in that pass, and in the frame, which the opaque ground then leaves to it.
@@ -1121,7 +1125,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         function outlineBy(shown: () => boolean, shape: Mesh3["geometry"], own: boolean) {
             const index = shape.index;
             // Pushed out of a closed surface, whichever way its faces turn.
-            const out = index ? outward(shape.attributes.position.array, index.array) : 1;
+            const out = index ? SceneShading.outwardSign(shape.attributes.position.array, index.array) : 1;
             lineInflate.value = (OUTLINE_RIM_PX + OUTLINE_PX) * out; rimInflate.value = OUTLINE_RIM_PX * out;
             outlineMeshes.push({shown, own: own ? shape : null,
                 twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask, LAYER.last), keyed(new THREE.Mesh(shape, selectedLine), "", ORDER.selectedLine, LAYER.last),
@@ -1232,7 +1236,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
         // The see-through pass: weighted blended order-independent transparency (McGuire and
         // Bavoil, JCGT 2(2), 2013), as the page composes it (SceneTransparency), so nested and
-        // crossing shells need no sorting. The solids' depth and marks first, then each
+        // crossing shells need no sorting. The solids' depth and marks first, with their ranks'
+        // steps, and the trenches' depth (a trench nearer the eye hides a section behind it, as
+        // on the page), then each
         // see-through surface's colour times its opacity added up (accumulation) and the share of
         // the light behind it that each lets through multiplied (revealage), into two targets that
         // share one depth and stencil; ``compose`` lays the result over the solids.
@@ -1251,7 +1257,11 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (t.accumulation.width !== width || t.accumulation.height !== height) { t.accumulation.setSize(width, height); t.revealage.setSize(width, height); }
             const blend = (source: number, destination: number) => { for (const made of seeMaterials) Object.assign(made, {blendSrc: source, blendDst: destination}); };
             renderer.setRenderTarget(t.accumulation); renderer.setClearColor(0x000000, 0); renderer.clear(true, true, true);
-            camera.layers.set(LAYER.solids); camera.layers.enable(LAYER.walls); scene.overrideMaterial = depthMarked;
+            camera.layers.set(LAYER.ranked);
+            renderer.render(scene, camera);
+            camera.layers.set(LAYER.walls); scene.overrideMaterial = depthMarked;
+            renderer.render(scene, camera);
+            camera.layers.set(LAYER.front); scene.overrideMaterial = depthFront;
             renderer.render(scene, camera);
             scene.overrideMaterial = null;
             camera.layers.set(LAYER.see);

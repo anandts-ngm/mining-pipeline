@@ -8,6 +8,8 @@ their models' colours."""
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
@@ -17,7 +19,13 @@ from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import ground_image
 from mining_pipeline.products.scene_deposits import body_fill, model_colour
-from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.helpers.browser import (
+    before_first_draw,
+    browser_result,
+    require_browser,
+    require_node,
+    run_product_script,
+)
 
 #: Each body's leading deposit model, its Bayes factor against barren ground, whether its run
 #: ranks barren ground first and the kind of body, one beside the other under flat ground: magnetic
@@ -300,3 +308,34 @@ def test_the_bodies_their_legend_and_details_read_in_mongolian(tmp_path):
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], result["leftovers"]
+
+
+def test_a_bodys_faces_turn_out_by_its_own_centre_however_far_from_the_origin(tmp_path):
+    """Which way a body's faces turn, which a glowing body's halo is pushed out by, is found from
+    the volume they enclose about the body's own centre (SceneShading.outwardSign, under either
+    engine): a sphere with a cap of faces missing, as a deposit body cut open at the terrain may
+    be, at coordinates as recorded (metres from the projection's origin, millions away) turns the
+    way the closed sphere turns, and the other way when its faces are wound the other way. Measured
+    about the origin, the missing cap's cone outweighed the sphere and turned it inside out."""
+
+    node = require_node("which way a body's faces turn")
+    points, faces = _sphere((0.0, 0.0, 0.0), 100.0)
+    centres = points[faces].mean(axis=1)
+    open_ = faces[centres[:, 1] < 85.0]
+    far = points + (684_991.7, 5_452_024.8, 894.3)
+    shapes = {
+        "closed": (points, faces),
+        "open far": (far, open_),
+        "open far turned": (far, open_[:, ::-1]),
+    }
+    encoded = {name: [p.ravel().tolist(), f.ravel().tolist()] for name, (p, f) in shapes.items()}
+    checks = f"""
+const shapes={json.dumps(encoded)};
+console.log(JSON.stringify(Object.fromEntries(Object.entries(shapes).map(([name,[p,f]])=>[name,SceneShading.outwardSign(p,f)]))));
+"""
+    result = run_product_script(node, tmp_path, "viewer/scene_shading.js", checks)
+    signs = json.loads(result.stdout.strip().splitlines()[-1])
+    assert len(open_) < len(faces), "the cap is missing"
+    assert signs["closed"] in (1, -1), signs
+    assert signs["open far"] == signs["closed"], signs
+    assert signs["open far turned"] == -signs["closed"], signs

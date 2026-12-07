@@ -279,10 +279,6 @@ function surfaceMesh(r: SceneMeshRecord,v: Float64Array=surfaceVertices(r)){cons
  // A shell is shaded smooth over its contouring's stair of faces (SceneShading.smoothNormals);
  // its vertices are drawn where they are.
  return {vb:positionBuffer(v),nb:buf(SceneShading.smoothNormals(v,f)),ib:buf(wide?f:new Uint16Array(f),gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,cullBox:SceneInspection.vertexBounds(v)};}
-// Which way a closed surface's faces turn: 1 where the normals its faces give (normals) point
-// out of it, by the sign of the volume they enclose, -1 where they point in.
-function outwardSign(v: ArrayLike<number>,f: ArrayLike<number>){let volume=0;for(let k=0;k<f.length;k+=3){const a=f[k]*3,b=f[k+1]*3,c=f[k+2]*3;
- volume+=v[a]*(v[b+1]*v[c+2]-v[b+2]*v[c+1])-v[a+1]*(v[b]*v[c+2]-v[b+2]*v[c])+v[a+2]*(v[b]*v[c+1]-v[b+1]*v[c]);}return volume<0?-1:1;}
 // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
 // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
 // shell beyond the depth of investigation is drawn as a body, since the data do not constrain
@@ -292,7 +288,7 @@ function installBody(m: BodyMesh,record: SceneMeshRecord & Pick<SceneBody,'doi_s
  Object.assign(m,shell,{bounds:SceneInspection.vertexBounds(v),uint:shell.type===gl.UNSIGNED_INT,full:shell,geometry:'ready',outlineSource:record.doi_solid??record,outline:null});
  if(record.doi_solid){m.solid=surfaceMesh(record.doi_solid);m.judged=true;Object.assign(m,m.solid);}
  if(record.beyond_doi&&meshFaces(record.beyond_doi).length){m.beyondSource=record.beyond_doi;m.beyondFull=surfaceMesh(record.beyond_doi);delete m.beyondLarge;Object.assign(m.beyond,m.beyondFull);}
- if(m.deposit){const drawn=record.doi_solid??record;m.outward=outwardSign(localPositions(surfaceVertices(drawn)),meshFaces(drawn));}}
+ if(m.deposit){const drawn=record.doi_solid??record;m.outward=SceneShading.outwardSign(surfaceVertices(drawn),meshFaces(drawn));}}
 // A shell that opens hidden may keep its geometry in a file beside the page (its record's
 // geometry) until it is first shown (ensureBody); until then it has no buffers and draws nothing.
 S.bodies.forEach((bd,i)=>{const m={name:bd.name,colour:bd.colour,deposit:!!bd.deposit,bounds:null,vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,visible:true,uint:false,full:{vb:null,count:0},beyond:{vb:null,nb:null,ib:null,count:0,type:gl.UNSIGNED_SHORT,cullBox:null},geometry:'idle',stripes:bd.pattern==='stripes',...(bd.display_cell_m!=null&&bd.display_cell_m>0?{cell:bd.display_cell_m}:{})} as BodyMesh;

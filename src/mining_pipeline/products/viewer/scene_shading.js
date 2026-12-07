@@ -105,6 +105,27 @@ vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0
     // refined samples (25 m at a 25 m model cell). Only the shading changes: no vertex moves, the
     // silhouette is the contoured surface's own and every volume and depth is as computed.
     const NORMAL_PASSES = 2;
+    /** Which way a closed surface's faces turn (``positions`` three per vertex, ``faces`` three per
+        triangle, wound alike): 1 where the normals its faces give point out of it, -1 where they
+        point in, by the sign of the volume they enclose. */
+    function outwardSign(positions, faces) {
+        // The volume is measured about the surface's own centre. A surface left with a few
+        // unmatched edges, as a deposit body cut at the terrain may be, encloses no exact volume:
+        // each gap adds the cone from the point the volume is measured about to the gap, which
+        // grows with that point's distance. Measured about the recorded coordinates' origin,
+        // millions of metres away, six of Nergui Undur's deposit bodies of 7 December 2026 came
+        // out turned inward, and their halos were drawn inside them.
+        const n = positions.length / 3, centre = [0, 0, 0];
+        for (let k = 0; k < positions.length; k++)
+            centre[k % 3] += positions[k] / n;
+        const at = (k) => [positions[k] - centre[0], positions[k + 1] - centre[1], positions[k + 2] - centre[2]];
+        let volume = 0;
+        for (let k = 0; k < faces.length; k += 3) {
+            const [ax, ay, az] = at(faces[k] * 3), [bx, by, bz] = at(faces[k + 1] * 3), [cx, cy, cz] = at(faces[k + 2] * 3);
+            volume += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+        }
+        return volume < 0 ? -1 : 1;
+    }
     /** Unit shading normals for a surface (``positions`` three per vertex, ``faces`` three per
         triangle, wound alike), smoothed over ``passes`` rings of neighbours. */
     function smoothNormals(positions, faces, passes = NORMAL_PASSES) {
@@ -274,5 +295,5 @@ void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
         return { build, draw };
     }
     return { GLSL, KEY, SKY, GROUND, EXPOSURE, CREASE_DEGREES, NORMAL_PASSES, BACKDROP_TOP, BACKDROP_BOTTOM, OUTLINE_COLOUR, OUTLINE_PULL: PULL, OUTLINE_STRIDE: STRIDE,
-        backdrop, smoothNormals, featureEdges, outlines };
+        backdrop, outwardSign, smoothNormals, featureEdges, outlines };
 })();

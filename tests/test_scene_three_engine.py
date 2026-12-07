@@ -453,6 +453,81 @@ def test_three_draws_see_through_shells_and_ground_as_the_pages_own_webgl_does(t
     assert np.abs(three["ground"]["ground"] - three["solid"]["ground"]).max() > 10, three
 
 
+FACE_ON_THE_GROUND = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={engine:engineName};
+ const done=()=>{const out=document.createElement('pre');out.id='face-on-ground';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const context=engineName==='three'?canvas.getContext('webgl2'):gl;
+ const ready=()=>engineName==='three'?!!three&&three.pending()===0:surfaces[surfaceIndex]?.status==='ready';
+ const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
+  showGround=showFloor=false;layerAlpha[1]=0.5;camera.orient(0,1);camera.frame([-60-O[0],0-O[1],(0-O[2])*vexag],500);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   const p=project(-60,0,__TOP__),x=Math.round(p.x),y=Math.round(p.y),near=[];
+   for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const i=4*((canvas.height-1-y-dy)*canvas.width+x+dx);near.push([data[i],data[i+1],data[i+2]]);}
+   return [0,1,2].map(c=>near.reduce((s,q)=>s+q[c],0)/near.length);};
+  result.over=read();groundOpacity=0;result.bare=read();
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ done();};
+ wait();
+},300));
+"""
+#: How far the top of the shell in the face-on-the-ground test lies above the flat ground, in
+#: metres: within the step its rank sets it behind the ground at that test's slant, and many of
+#: the depth buffer's steps there.
+FACE_ABOVE_GROUND_M = 0.3
+
+
+def test_three_lays_the_ground_over_a_shell_face_lying_on_it_as_the_pages_own_webgl_does(
+    tmp_path,
+) -> None:
+    """A shell's face lying on the ground, as an inversion's shell cut at the terrain has, is
+    drawn behind the ground by its rank's step, so the ground over the solids is laid over it, as
+    the page's own WebGL lays it; while a see-through shell is shown too, three.js composes the
+    ground over the solids in its see-through pass, which takes the solids' depth with their
+    ranks' steps as the frame draws them. Without the steps the face, a few centimetres above
+    the ground, came out in front of it there and showed bare in patches."""
+
+    browser = require_browser("the ground over a shell's face lying on it under three.js")
+    scene = _licence()
+    _terrain(scene)
+    rgba = np.zeros((10, 20, 4), np.uint8)
+    rgba[...] = (110, 110, 110, 255)
+    extent = (-1000, -500, 1000, 500)
+    picture = ground_image(rgba, extent, kind=ImageKind.PICTURE)
+    scene["surfaces"] = [{"name": "Ground", "extent": list(extent), **picture}]
+    base = scene["bodies"][0]
+    top = FACE_ABOVE_GROUND_M
+    scene["bodies"] = [
+        {**base, "name": "On the ground", "level": 12.5, "colour": [0.85, 0.13, 0.13],
+         **encode_display_surface(*_cube((-60.0, 0.0, top - 60.0), 60.0))},
+        {**base, "name": "See-through", "level": 25.0, "colour": [0.13, 0.25, 0.85],
+         **encode_display_surface(*_cube((400.0, 0.0, -200.0), 40.0))},
+    ]  # fmt: skip
+    drawn = {}
+    for engine in ("webgl", "three"):
+        page = before_first_draw(
+            render_scene_html(scene), FACE_ON_THE_GROUND.replace("__TOP__", str(top))
+        )
+        path = tmp_path / f"face_{engine}.html"
+        result = browser_result(
+            browser,
+            tmp_path,
+            page,
+            "face-on-ground",
+            window="1200,800",
+            budget_ms=8000,
+            path=path,
+            url=f"{path.as_uri()}?engine={engine}",
+        )
+        assert "error" not in result and result["glError"] == 0, result
+        assert result["engine"] == engine, result
+        drawn[engine] = {key: np.array(result[key]) for key in ("over", "bare")}
+    for engine, read in drawn.items():
+        assert np.abs(read["over"] - read["bare"]).max() > 20, (engine, read)
+    assert np.abs(drawn["three"]["over"] - drawn["webgl"]["over"]).max() <= 16, drawn
+
+
 SECTIONS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={engine:engineName};

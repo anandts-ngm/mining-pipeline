@@ -346,16 +346,6 @@ void main(){if(clipped(wp)||(ground!=0&&inCut(wp.xy)))discard;vec3 L=normalize(v
         // its vertices are drawn where they are.
         return { vb: positionBuffer(v), nb: buf(SceneShading.smoothNormals(v, f)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, cullBox: SceneInspection.vertexBounds(v) };
     }
-    // Which way a closed surface's faces turn: 1 where the normals its faces give (normals) point
-    // out of it, by the sign of the volume they enclose, -1 where they point in.
-    function outwardSign(v, f) {
-        let volume = 0;
-        for (let k = 0; k < f.length; k += 3) {
-            const a = f[k] * 3, b = f[k + 1] * 3, c = f[k + 2] * 3;
-            volume += v[a] * (v[b + 1] * v[c + 2] - v[b + 2] * v[c + 1]) - v[a + 1] * (v[b] * v[c + 2] - v[b + 2] * v[c]) + v[a + 2] * (v[b] * v[c + 1] - v[b + 1] * v[c]);
-        }
-        return volume < 0 ? -1 : 1;
-    }
     // A shell's buffers from its geometry: its surface and, where its model's depth of investigation
     // judged it, the solid inside it, drawn and picked in the shell's place. No part of a judged
     // shell beyond the depth of investigation is drawn as a body, since the data do not constrain
@@ -377,7 +367,7 @@ void main(){if(clipped(wp)||(ground!=0&&inCut(wp.xy)))discard;vec3 L=normalize(v
         }
         if (m.deposit) {
             const drawn = record.doi_solid ?? record;
-            m.outward = outwardSign(localPositions(surfaceVertices(drawn)), meshFaces(drawn));
+            m.outward = SceneShading.outwardSign(surfaceVertices(drawn), meshFaces(drawn));
         }
     }
     // A shell that opens hidden may keep its geometry in a file beside the page (its record's
