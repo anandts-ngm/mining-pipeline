@@ -2,7 +2,6 @@
 
 import json
 import re
-from pathlib import Path
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
@@ -11,12 +10,12 @@ from tests.helpers.browser import (
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 
 
 def test_smooth_drill_symbols_preserve_centreline_and_have_valid_normals(tmp_path):
     node = require_node("smooth drill symbols preserve centreline and have valid normals")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_drill_logs.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const close=(actual,expected,tolerance=1e-8)=>assert.ok(Math.abs(actual-expected)<=tolerance,`${actual} != ${expected}`);
@@ -56,7 +55,7 @@ assert.ok(sphere.indices.every(index=>index<sphere.positions.length/3&&index>=0)
 const row={from_m:2,to_m:5,value:7,source:'Literal.xlsx',source_sha256:'a'.repeat(64),source_locator:'Log!G3',notes:'Native value; position unavailable'};
 const unsupported={channels:[{key:'cu',label:'Copper',unit:'ppm',type:'numeric',minimum:7,maximum:7}],tracks:[{hole_index:0,channel:'cu',spans:[{...row,points:null,status:'value',records:[row]},{...row,points:[],status:'value',records:[row]}]}],point_tracks:[]};
 const before=JSON.stringify(unsupported);
-const sourceOnly=SceneDrillLogs.create(unsupported,{drillholes:[{id:'UNLOCATED'}]},()=>null,{deleteBuffer:()=>{}},null,{actual_color:[.2,.4,.8],numeric_palette:[[0,0,0],[1,1,1]],interval_radius_m:1,tube_sides:24});
+const sourceOnly=SceneDrillLogs.create(unsupported,{drillholes:[{id:'UNLOCATED'}]},()=>null,null,{actual_color:[.2,.4,.8],numeric_palette:[[0,0,0],[1,1,1]],interval_radius_m:1,tube_sides:24});
 assert.equal(sourceOnly.meshes.length,0,'unsupported interval geometry is never fabricated');
 assert.equal(sourceOnly.picks.length,2,'every source interval remains inspectable');
 for(const pick of sourceOnly.picks){
@@ -70,7 +69,7 @@ assert.equal(JSON.stringify(unsupported),before,'missing positions do not modify
     run_node(
         node,
         tmp_path,
-        source.read_text(encoding="utf8") + checks,
+        viewer_scripts("scene_inspection.js", "scene_drill_logs.js") + checks,
         name="drill_geometry.cjs",
         timeout=20,
     )
@@ -154,8 +153,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try {
   showGround=showFloor=showDepths=false;draw();
-  check(histMeshes.length&&histMeshes.every(m=>m.mode===gl.TRIANGLES)&&propMeshes.length&&propMeshes.every(m=>m.mode===gl.TRIANGLES),'actual and planned drillholes are smooth capped tubes');
-  check(propMeshes.every(m=>histMeshes.every(h=>JSON.stringify(h.colour)!==JSON.stringify(m.colour))),'planned and actual holes retain distinct status colours');
+  const traces=three.holeSymbols().map(s=>({proposed:holes[s.hole].kind==='proposed',...s.tubes[0]}));
+  const drilled=traces.filter(t=>!t.proposed),planned=traces.filter(t=>t.proposed);
+  check(drilled.length&&planned.length&&traces.every(t=>t.indices>0&&t.indices%3===0),'actual and planned drillholes are smooth capped tubes');
+  check(planned.every(p=>drilled.every(d=>JSON.stringify(d.colour)!==JSON.stringify(p.colour))),'planned and actual holes retain distinct status colours');
   const constant={type:'numeric',support:'interval',unit:'ppm',minimum:7,maximum:7};
   check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))===JSON.stringify(drillStyle.numeric_palette[drillStyle.numeric_palette.length>>1])&&JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))!==JSON.stringify(drillStyle.actual_color),'constant values have no fabricated expanded colour range and never take the trace colour');
   const percentage={type:'numeric',support:'interval',unit:'%',minimum:20,maximum:80};
@@ -177,19 +178,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(sourceButton&&drillLogs.meshes.length===0&&drillLogs.picks[0].mesh===null,'metadata-only interval remains inspectable and has no fabricated geometry');
   sourceButton.click();
   check(document.querySelector('#feature-inspector').textContent.includes('Unlocated')&&document.querySelector('#feature-inspector').textContent.includes('Literal.xlsx')&&document.querySelector('#feature-inspector').textContent.includes('10 ppm'),'metadata-only interval inspector preserves source values and location qualification');
-  const getExtension=gl.getExtension.bind(gl);
-  gl.getExtension=name=>name==='OES_element_index_uint'?null:getExtension(name);
-  const densePath=Array.from({length:2800},(_,i)=>[24,0,-60*i/2799]),wide=holeMesh([{path:densePath}],drillStyle.actual_color);
-  gl.getExtension=getExtension;
-  check(wide.ib===null&&wide.mode===gl.TRIANGLES,'large trajectories fall back to unindexed triangles when WebGL1 has no 32-bit indices');
-  drillLogs.meshes.push(wide);inspector.setIntervals([{key:'interval:wide',mesh:wide,details:()=>({title:'Dense display path',rows:[]})}]);draw();
-  const densePosition=project(24,0,-30);
-  check(inspector.pick(densePosition.x,densePosition.y)?.key==='interval:wide','large unindexed tube geometry remains GPU pickable');
-  drillLogs.meshes.pop();inspector.setIntervals(drillLogs.picks);
-  for(const key of ['vb','nb'])gl.deleteBuffer(wide[key]);
   const position=project(holes[0].h.e,0,-30);showHoles=false;draw();
   check(!inspector.pick(position.x,position.y)?.key.startsWith('hole:'),'hidden holes are not pickable');
-  check(gl.getError()===0,'tube render and GPU picking preserve WebGL state');result.passed=true;
+  check(canvas.getContext('webgl2').getError()===0,'tube render and GPU picking preserve WebGL state');result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='drill-style-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },60));
@@ -209,6 +200,5 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        engine="webgl",
     )
     assert report == {"passed": True}, report

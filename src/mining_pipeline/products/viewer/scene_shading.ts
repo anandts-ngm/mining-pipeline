@@ -1,86 +1,29 @@
 // scene_shading.js is generated from scene_shading.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* How the page lights the meshes it shades: the bodies, their shells and the geological surfaces.
-   Draped images, sections, sample markers and drill symbols are drawn unlit in their own colours,
-   so they equal their legends; none of this touches them. Everything here is presentation: it
-   changes how a surface looks, never where it is or what value it carries. */
+/* What the view's light and shading share (scene_three lights the solids with three.js's own
+   lights from KEY_LIGHT): the conversion of the solids' light to sRGB, the plainer light of its
+   lines and point markers, the bodies' shading normals, which way a closed surface faces, and the
+   solids' feature outlines. Draped images, sections, sample markers and drill symbols are drawn
+   unlit in their own colours, so they equal their legends; none of this touches them. Everything
+   here is presentation: it changes how a surface looks, never where it is or what value it
+   carries. */
 const SceneShading = (() => {
-    // Three lights, as a body is lit on an overcast day with the sun behind the reader: a key
-    // light from the viewer's upper right (it turns with the camera, so the side the reader looks
-    // at is always lit), and a sky above and the ground below (a hemisphere light), so a face
-    // turned up reads lighter than one turned down from any side. Sky and ground are neutral grey:
-    // a tinted sky would shift every legend colour's hue on the faces it lights.
-    // The light is soft and even, as Leapfrog Geo, GOCAD and ParaView light geological solids:
-    // the key gives about 60 % of the light of a face lit head-on and the sky and ground the rest,
-    // so a face turned from the key keeps at least a quarter of its colour's light (it kept 6 %
-    // under a key of 1.0 and a ground of 0.08, nearly black), and the shape is read from the
-    // ambient occlusion (SceneOcclusion) instead of a hard shadow side. The sky's lead over the
-    // ground sets how far a face lit head-on drifts from its legend colour between a level and a
-    // plan view, so as a share of the light under EXPOSURE it is kept below the 0.21 it had under
-    // the harder light (0.20 here).
-    const KEY = 0.6, SKY = 0.45, GROUND = 0.25;
-    // A face square to the key light gets the key's full strength and the sky's share by how far
-    // it faces up, which turns with the camera: 0.65 in a level view, 0.93 in a plan view and at
-    // most 0.96 looking steeply down. The exposure makes such a face exactly as bright as its
-    // colour where that share is 0.8, between them, so a face lit head-on shows its legend colour
-    // in any view from level to plan.
-    const REFERENCE_SKY_SHARE = 0.8;
-    const EXPOSURE = 1 / (KEY + GROUND + (SKY - GROUND) * REFERENCE_SKY_SHARE);
-    // The light adds in linear colour and is converted to sRGB once, at the end. Above SHOULDER a
-    // colour rolls off smoothly toward white instead of clipping: the shoulder of the Khronos PBR
-    // Neutral tone mapper (Khronos Group 2024, github.com/KhronosGroup/ToneMapping), its rational
-    // compression and its desaturation of 0.15. Its toe is left out, since it offsets the 4 %
-    // specular reflection physically based materials add, which these do not, and the shoulder
-    // starts at 0.9 instead of 0.76, so the brightest legend colours are hardly compressed. An
-    // S-shaped film curve cannot keep the legends: the ACES fits of Narkowicz (2015) and Hill
-    // leave the shell colours up to 9.4 and 10.5 CIEDE2000 from their swatches at their best
-    // exposure. Lit head-on, every shell, certainty and coincidence colour is drawn within 1.4
-    // CIEDE2000 of its swatch and a categorical one within 1.7, 0.7 on average, from level to
-    // plan view (tests/test_scene_lighting.py).
-    const SHOULDER = 0.9, DESATURATION = 0.15;
-    // Every surface is matte (Lambertian): no highlight. A specular spot, however faint, makes a
-    // body read as glazed plastic, and on a surface contoured from a block model it picks out
-    // every facet the contouring left.
-    // The page's background, behind everything drawn: a vertical gradient from a slate grey at
-    // the top of the view to a dark one at its foot (``backdrop``), so the scene stands out from
-    // it without sitting in a black void.
-    const BACKDROP_TOP = [0.29, 0.345, 0.408], BACKDROP_BOTTOM = [0.106, 0.133, 0.165];
+    // A number as GLSL writes a float.
     const number = (value: number) => value.toFixed(6);
-    // ``shaded`` takes an sRGB colour, a unit normal turned toward the viewer and the world's up,
-    // both in view space, and returns the sRGB colour drawn.
-    const GLSL = `const vec3 KEY_LIGHT=vec3(${[0.4, 0.3, 0.85].map(v => number(v / Math.hypot(0.4, 0.3, 0.85))).join(',')});
-vec3 toLinear(vec3 c){return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));}
-vec3 toSrgb(vec3 c){c=clamp(c,0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-0.055,step(vec3(0.0031308),c));}
-vec3 shoulder(vec3 c){float peak=max(c.r,max(c.g,c.b));if(peak<=${number(SHOULDER)})return c;float d=${number(1 - SHOULDER)};float top=1.-d*d/(peak+d-${number(SHOULDER)});c*=top/peak;return mix(c,vec3(top),1.-1./(${number(DESATURATION)}*(peak-top)+1.));}
-vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0.5+0.5*dot(n,up);
- vec3 light=toLinear(colour)*(${number(KEY)}*key+mix(${number(GROUND)},${number(SKY)},sky))*${number(EXPOSURE)};
- return toSrgb(shoulder(light));}`;
+    // The key light's direction in view space, a unit vector to the viewer's upper right: it
+    // turns with the camera, so the side the reader looks at is always lit (scene_three's key
+    // light shines from it).
+    const KEY_LIGHT = [0.4, 0.3, 0.85].map(v => v / Math.hypot(0.4, 0.3, 0.85));
+    const key = `vec3(${KEY_LIGHT.map(number).join(',')})`;
+    // The solids are lit in linear light and write their colour as sRGB (``toSrgb``), as the
+    // legends hold their colours.
+    const GLSL = `vec3 toSrgb(vec3 c){c=clamp(c,0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-0.055,step(vec3(0.0031308),c));}`;
 
-    // The backdrop drawn over the whole view before anything else, the gradient's top at the top
-    // of the view; it writes no depth.
-    function backdrop(gl: WebGLRenderingContext) {
-        const shader = (type: number, source: string) => {
-            const item = gl.createShader(type)!; gl.shaderSource(item, source); gl.compileShader(item);
-            if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(item)!);
-            return item;
-        };
-        const program = gl.createProgram()!;
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec2 p;varying float t;void main(){t=p.y*.5+.5;gl_Position=vec4(p,0.,1.);}'));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `precision mediump float;varying float t;void main(){gl_FragColor=vec4(mix(vec3(${BACKDROP_BOTTOM.map(number).join(',')}),vec3(${BACKDROP_TOP.map(number).join(',')}),t),1.);}`));
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program)!);
-        const quad = gl.createBuffer(), attribute = gl.getAttribLocation(program, 'p');
-        gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-        function draw() {
-            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
-            gl.useProgram(program); gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND);
-            for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
-            gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(attribute); gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.disableVertexAttribArray(attribute); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.useProgram(previous);
-        }
-        return {draw};
-    }
+    // The plainer light of what is not a solid: a line of the frame, a point log's marker, and the
+    // ground and its image while the reader shades them by the light. ``plainLight`` gives the
+    // share of its colour a surface facing ``n`` (in view space) is drawn at: 45 %, and the rest
+    // by how squarely it faces the key light from either side, so it reads its slope.
+    const PLAIN_GLSL = `float plainLight(vec3 n){return 0.45+0.55*abs(dot(normalize(n),${key}));}`;
 
     // A body's shading normals. A shell is contoured on its model's block of cells (on a grid two
     // times finer, isosurfaces.refine_grid), so a fixed level of the model as inverted, which takes no
@@ -162,7 +105,7 @@ vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0
     // edge is always drawn.
     const STRIDE = 10;
     /** The edges of a surface (``positions`` scene-relative, three per vertex; ``faces`` three
-        per triangle) as line vertices for ``draw``, two per edge. */
+        per triangle) as line vertices, two per edge, STRIDE numbers each. */
     function featureEdges(positions: ArrayLike<number>, faces: ArrayLike<number>, creaseDegrees = CREASE_DEGREES) {
         const triangles = faces.length / 3, normals = new Float64Array(faces.length), vertices = positions.length / 3;
         for (let t = 0; t < triangles; t++) {
@@ -197,47 +140,6 @@ vec3 shaded(vec3 colour,vec3 n,vec3 up){float key=max(dot(n,KEY_LIGHT),0.),sky=0
         }
         return out;
     }
-    function outlines(gl: WebGLRenderingContext) {
-        function shader(type: number, source: string) {
-            const item = gl.createShader(type)!; gl.shaderSource(item, source); gl.compileShader(item);
-            if (!gl.getShaderParameter(item, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(item)!);
-            return item;
-        }
-        const program = gl.createProgram()!;
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, `attribute vec3 p;attribute vec3 na;attribute vec3 nb;attribute float always;uniform mat4 proj;uniform mat4 mv;uniform float vex;varying vec3 wp;varying float keep;
-void main(){wp=p;vec4 e=mv*vec4(p.x,p.y,p.z*vex,1.);vec3 a=(mv*vec4(na.xy,na.z/vex,0.)).xyz,b=(mv*vec4(nb.xy,nb.z/vex,0.)).xyz;
- keep=always>0.5||dot(a,e.xyz)*dot(b,e.xyz)<=0.?1.:0.;gl_Position=proj*vec4(e.xyz*${number(1 - PULL)},1.);}`));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `precision mediump float;uniform vec3 colour;varying vec3 wp;varying float keep;${SceneTools.CLIP_GLSL}
-void main(){if(keep<0.5||clipped(wp))discard;gl_FragColor=vec4(colour,1.);}`));
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program)!);
-        const attributes = ['p', 'na', 'nb', 'always'].map(name => gl.getAttribLocation(program, name));
-        const at = {proj: gl.getUniformLocation(program, 'proj'), mv: gl.getUniformLocation(program, 'mv'), vex: gl.getUniformLocation(program, 'vex'), colour: gl.getUniformLocation(program, 'colour')};
-        const clip = SceneTools.clipLocations(gl, program);
-        function build(positions: ArrayLike<number>, faces: ArrayLike<number>): OutlineMesh {
-            const lines = featureEdges(positions, faces), vb = gl.createBuffer();
-            gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, lines, gl.STATIC_DRAW);
-            return {vb, count: lines.length / STRIDE};
-        }
-        // Thin dark lines over what is drawn already, tested against its depth and writing none.
-        function draw(items: OutlineMesh[], view: {proj: Float32Array; mv: ArrayLike<number>; vexag: number; clip: Clip}) {
-            if (!items.length) return;
-            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
-            gl.useProgram(program); gl.depthMask(false); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
-            for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
-            gl.uniformMatrix4fv(at.proj, false, view.proj); gl.uniformMatrix4fv(at.mv, false, new Float32Array(view.mv)); gl.uniform1f(at.vex, view.vexag);
-            gl.uniform3f(at.colour, OUTLINE_COLOUR[0], OUTLINE_COLOUR[1], OUTLINE_COLOUR[2]); SceneTools.applyClip(gl, clip, view.clip);
-            for (const item of items) {
-                if (!item.count) continue;
-                gl.bindBuffer(gl.ARRAY_BUFFER, item.vb);
-                [3, 3, 3, 1].forEach((size, k) => { gl.enableVertexAttribArray(attributes[k]); gl.vertexAttribPointer(attributes[k], size, gl.FLOAT, false, STRIDE * 4, [0, 3, 6, 9][k] * 4); });
-                gl.drawArrays(gl.LINES, 0, item.count);
-            }
-            attributes.forEach(location => gl.disableVertexAttribArray(location));
-            gl.depthMask(true); gl.useProgram(previous);
-        }
-        return {build, draw};
-    }
-    return {GLSL, KEY, SKY, GROUND, EXPOSURE, CREASE_DEGREES, NORMAL_PASSES, BACKDROP_TOP, BACKDROP_BOTTOM, OUTLINE_COLOUR, OUTLINE_PULL: PULL, OUTLINE_STRIDE: STRIDE,
-        backdrop, outwardSign, smoothNormals, featureEdges, outlines};
+    return {GLSL, PLAIN_GLSL, KEY_LIGHT, CREASE_DEGREES, NORMAL_PASSES, OUTLINE_COLOUR, OUTLINE_PULL: PULL, OUTLINE_STRIDE: STRIDE,
+        number, outwardSign, smoothNormals, featureEdges};
 })();

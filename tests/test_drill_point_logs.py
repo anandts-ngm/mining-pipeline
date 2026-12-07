@@ -4,7 +4,6 @@ import copy
 import json
 import math
 import re
-from pathlib import Path
 
 import pytest
 
@@ -16,6 +15,7 @@ from tests.helpers.browser import (
     require_browser,
     require_node,
     run_node,
+    viewer_scripts,
 )
 
 
@@ -187,11 +187,10 @@ def test_local_browser_payload_preserves_point_data_and_explicit_unlocated_geome
 
 def test_point_details_show_raw_lod_error_unknown_units_and_all_repeats(tmp_path):
     node = require_node("point-log detail contract")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_drill_logs.js"
     run_node(
         node,
         tmp_path,
-        source.read_text(encoding="utf8")
+        viewer_scripts("scene_inspection.js", "scene_drill_logs.js")
         + r"""
 const assert=require('node:assert/strict');
 const hole={id:'ZHDH2601',path_basis:'Illustrative225/60 local path',elevation_basis:'Origin0, RL unknown'};
@@ -256,8 +255,7 @@ def test_open_geological_boundary_is_not_extended_to_end_of_hole():
     assert "to_m" not in data["point_tracks"][0]["points"][0]
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(tmp_path, engine):
+def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(tmp_path):
     browser = require_browser("actual point picking")
     document = scene(
         [
@@ -297,8 +295,8 @@ def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(t
 window.addEventListener('load',()=>setTimeout(()=>{
 const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
 try {
-const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
-draw();check(drillLogs.meshes.length===2&&drillLogs.meshes.every(m=>own?m.mode===gl.TRIANGLES:!!m.point&&!m.paths),'point observations have isolated marker meshes, never intervals');
+const context=canvas.getContext('webgl2');
+draw();check(drillLogs.meshes.length===2&&drillLogs.meshes.every(m=>!!m.point&&!m.paths),'point observations have isolated marker meshes, never intervals');
 const selector=document.querySelector('#drill-log-channel'),legend=document.querySelector('#drill-log-legend');
 check(legend.textContent.includes('Point observations only')&&legend.textContent.includes('Repeated point'),'point support legend');
 const point=drillLogData.point_tracks[0].points[0].point,screen=project(...point);
@@ -313,7 +311,7 @@ inspector.inspect('hole:0');check(details.textContent.includes('Logged display e
 selector.value='vanta_Cu_ppm';selector.dispatchEvent(new Event('change'));draw();
 check(inspector.pick(screen.x,screen.y)?.key==='point:0','point picking restored after channel change');
 showHoles=false;draw();check(!inspector.pick(screen.x,screen.y)?.key.startsWith('point:'),'hidden point layer cannot be picked');
-check(context.getError()===0,'point rendering/picking restores GL state');result.passed=engineName;
+check(context.getError()===0,'point rendering/picking restores GL state');result.passed=true;
 }catch(error){result.error=String(error);}
 const out=document.createElement('pre');out.id='point-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },60));
@@ -333,6 +331,6 @@ const out=document.createElement('pre');out.id='point-result';out.textContent=JS
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        url=path.as_uri() + f"?engine={engine}",
+        url=path.as_uri(),
     )
-    assert report == {"passed": engine}, report
+    assert report == {"passed": True}, report

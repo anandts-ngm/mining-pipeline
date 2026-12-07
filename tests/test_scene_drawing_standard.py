@@ -5,6 +5,7 @@ the 3-D view; the mark comes off with the change that settles it."""
 
 from __future__ import annotations
 
+import json
 import re
 from itertools import combinations
 from pathlib import Path
@@ -13,10 +14,12 @@ import numpy as np
 import pytest
 
 from mining_pipeline.products import color_ramps, drill_style, dug_trenches, licence_scene
+from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour
 from tests.helpers.colour_vision import ciede2000, simulated
 
 VIEWER = Path(color_ramps.__file__).parent / "viewer"
+
 #: The least CIEDE2000 between two meanings drawn beside each other, for normal vision.
 APART = 15.0
 #: The least CIEDE2000 between two meanings told apart by colour alone, for readers with a
@@ -42,24 +45,6 @@ LABEL_ORDER = (
 )
 
 hex_rgb = color_ramps.hex_to_rgb
-
-
-def page_constant(script: str, name: str) -> tuple[float, ...]:
-    """The numbers of the array ``name`` is set to in the viewer's ``script``, as the page reads
-    them (a hex byte over 255 included)."""
-
-    text = (VIEWER / script).read_text(encoding="utf-8")
-    match = re.search(rf"\b{name}\b(?:\s*:\s*\w+)?\s*=\s*\[([^\]]*)\]", text)
-    assert match, (script, name)
-
-    def number(term: str) -> float:
-        parts = [part.strip() for part in term.split("/")]
-        value = float(int(parts[0], 16)) if parts[0].lower().startswith("0x") else float(parts[0])
-        for divisor in parts[1:]:
-            value /= float(divisor)
-        return value
-
-    return tuple(number(term) for term in match.group(1).split(","))
 
 
 def shell_colours() -> dict[str, tuple[float, float, float]]:
@@ -106,7 +91,7 @@ def hole_colours() -> dict[str, tuple[float, float, float]]:
     }
 
 
-def fills() -> dict[str, tuple[float, ...]]:
+def fills() -> dict[str, tuple[float, float, float]]:
     """Every colour a picked feature, or the view behind it, can be drawn in: the solids, the
     holes, the trenches (the dug trench's rim, floor and uncoded walls, its walls' geological
     units and a proposed trench), the relief, the licence boundary, the Areas outlines and both
@@ -122,10 +107,10 @@ def fills() -> dict[str, tuple[float, ...]]:
     walls = {f"trench wall {code}": hex_rgb(colour) for code, colour in units.items()}
     context = {
         "relief": hex_rgb(color_ramps.RELIEF_COLOUR),
-        "licence boundary": page_constant("scene_three.ts", "BOUNDARY_RGB"),
+        "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
         "Areas outlines": hex_rgb(licence_scene.AREA_OUTLINE_COLOUR),
-        "backdrop top": page_constant("scene_shading.ts", "BACKDROP_TOP"),
-        "backdrop bottom": page_constant("scene_shading.ts", "BACKDROP_BOTTOM"),
+        "backdrop top": hex_rgb(color_ramps.BACKDROP_TOP_COLOUR),
+        "backdrop bottom": hex_rgb(color_ramps.BACKDROP_BOTTOM_COLOUR),
     }
     return body_colours() | hole_colours() | trenches | walls | context
 
@@ -138,21 +123,29 @@ def seen(first, second, kind: str | None = None) -> float:
 
 def test_each_reserved_colour_is_one_meaning_of_its_own():
     """The meaning table in code names each reserved colour once, for one meaning, and the page
-    draws the glow, the relief, the selection mark's rim and line and the holes in exactly those
-    colours."""
+    draws the glow, the relief, the selection mark's rim and line, the licence boundary, the
+    backdrop and the holes in exactly those colours: each page carries the fixed colours it
+    draws in (``color_ramps.scene_style``), and its scripts write none of their own."""
 
     reserved = color_ramps.RESERVED_SCENE_COLOURS
     assert len(set(reserved.values())) == len(reserved)
     assert reserved["strength of evidence (glow)"] == color_ramps.DEPOSIT_GLOW_COLOUR
     assert reserved["barren ground"] == color_ramps.deposit_colour(None, barren=True)
 
-    def drawn(script: str, name: str, colour: str) -> None:
-        assert page_constant(script, name) == pytest.approx(hex_rgb(colour), abs=0.51 / 255)
-
-    drawn("scene_page.ts", "GLOW_RGB", color_ramps.DEPOSIT_GLOW_COLOUR)
-    drawn("scene_page.ts", "GROUND_RELIEF", color_ramps.RELIEF_COLOUR)
-    drawn("scene_three.ts", "OUTLINE_RGB", color_ramps.SELECTION_ACCENT_COLOUR)
-    drawn("scene_three.ts", "OUTLINE_RIM_RGB", color_ramps.SELECTION_RIM_COLOUR)
+    page = render_scene_html({})
+    found = re.search(r'<script id="scene-style" type="application/json">(.*?)</script>', page)
+    assert found and json.loads(found.group(1)) == color_ramps.scene_style()
+    style = color_ramps.scene_style()
+    for key, colour in (
+        ("glow", color_ramps.DEPOSIT_GLOW_COLOUR),
+        ("relief", color_ramps.RELIEF_COLOUR),
+        ("selection_line", color_ramps.SELECTION_ACCENT_COLOUR),
+        ("selection_rim", color_ramps.SELECTION_RIM_COLOUR),
+        ("boundary", color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
+        ("backdrop_top", color_ramps.BACKDROP_TOP_COLOUR),
+        ("backdrop_bottom", color_ramps.BACKDROP_BOTTOM_COLOUR),
+    ):
+        assert style[key] == pytest.approx(hex_rgb(colour), abs=1e-6), key
     style = drill_style.drillhole_style({})
     for key, colour in (
         ("actual_color", color_ramps.DRILL_TRACE_COLOUR),
@@ -183,7 +176,8 @@ def test_the_mark_the_page_draws_reads_on_every_body():
     or more from every body's colour: blue 4 alone lies 3.6 from the pyritic silicified
     replacement's blue (#6099fd) and 7 to 13 from some shell colours."""
 
-    tones = [page_constant("scene_three.ts", name) for name in ("OUTLINE_RIM_RGB", "OUTLINE_RGB")]
+    style = color_ramps.scene_style()
+    tones = [style["selection_rim"], style["selection_line"]]
     near = {
         name: max(seen(tone, colour) for tone in tones) for name, colour in body_colours().items()
     }
@@ -220,9 +214,9 @@ def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
         **{name: hex_rgb(colour) for name, colour in color_ramps.RESERVED_SCENE_COLOURS.items()},
         "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
         "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
-        "licence boundary": page_constant("scene_three.ts", "BOUNDARY_RGB"),
-        "backdrop top": page_constant("scene_shading.ts", "BACKDROP_TOP"),
-        "backdrop bottom": page_constant("scene_shading.ts", "BACKDROP_BOTTOM"),
+        "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
+        "backdrop top": hex_rgb(color_ramps.BACKDROP_TOP_COLOUR),
+        "backdrop bottom": hex_rgb(color_ramps.BACKDROP_BOTTOM_COLOUR),
     }
     for fill, colour in fills.items():
         for name, other in kept.items():

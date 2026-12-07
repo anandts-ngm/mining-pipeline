@@ -355,7 +355,7 @@ type SceneSurface = EvidenceRecord & {
     image_kind?: 'data' | 'surface' | 'picture';
     /** How the image is drawn close up, as its ``image_kind`` says: ``nearest`` or ``linear``. */
     interpolation?: 'nearest' | 'linear';
-    /** A class image, whose levels for far views are made by majority so classes never blend. */
+    /** A class image, read by its nearest pixel at every distance so its classes never blend. */
     classes?: boolean;
     /** The image's pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
@@ -414,6 +414,12 @@ type SceneValueGrid = {
         surface), each value 10 to the power of its step's; linear without it. */
     space?: 'linear' | 'log10';
 };
+
+/** A ground image's cell values as the page holds them once inflated (SceneProbe.inflate):
+    ``width`` by ``height`` steps, north row first, SceneValueDrape.NO_VALUE where a cell has none,
+    each ``offset`` plus that many ``step``s in ``unit``, or ten to the power of that where
+    ``space`` is ``log10``. */
+type SceneValueCells = {width: number; height: number; offset: number; step: number; unit: string; steps: Uint16Array; space: string};
 
 type TexturedLegend = {
     colours?: string[];
@@ -1019,33 +1025,6 @@ type DrillholeStyle = {
     ``uvs`` tell the vertex shader how to place it (SceneDrillLogs.GLSL). */
 type MeshGeometry = {positions: number[]; normals: number[]; indices: number[]; uvs?: number[]};
 
-/** Geometry on the GPU. Without an index buffer it draws as triangles when ``tri`` is set,
-    otherwise as a line strip. */
-type DrawableMesh = {
-    vb: WebGLBuffer | null;
-    count: number;
-    /** The box a shell's drawn surface lies in (west, south, low, east, north, high; metres),
-        which the page leaves a surface out by while the box lies wholly outside the view. */
-    cullBox?: number[] | null;
-    nb?: WebGLBuffer | null;
-    ib?: WebGLBuffer | null;
-    type?: number;
-    mode?: number;
-    tri?: boolean;
-    /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, or a dotted outline's ribbon
-        widened alike, 2 a core pXRF track, 3 an outline on the ground widened and lifted by
-        pixels (a trench's rim). */
-    drill?: number;
-    uvb?: WebGLBuffer | null;
-    /** A tube's radius and the fewest pixels it is drawn across. */
-    radius?: number;
-    minimum_px?: number;
-    /** How many pixels' worth of metres an outline on the ground is lifted by (drill 3). */
-    lift_px?: number;
-    /** A track interval read only by an unconverted instrument, drawn hatched. */
-    hatch?: boolean;
-};
-
 /** A drill hole as the page holds it: its record and its display trajectory, if it has one. */
 type SceneHole = {
     h: SceneDrillhole;
@@ -1062,21 +1041,12 @@ type SceneHole = {
 /** A stretch of drill path to draw, with the hole it belongs to. */
 type HoleSegment = {h?: SceneDrillhole; path: Vec3[] | null};
 
-/** A drill tube or point marker; without an index buffer its vertices are listed triangle by
-    triangle. Under three.js the page makes no buffers (``vb`` null, ``count`` 0) and the mesh says
-    what three.js draws: the ``paths`` a tube follows, the ``shape`` of a core pXRF track, or the
-    ``point`` a point log's marker stands on. */
+/** A drill symbol as scene_three draws it, in its colour: a tube along the ``paths`` (its
+    ``radius``, and the fewest pixels it is drawn across), a core pXRF track's ``shape`` (hatched
+    where only an unconverted instrument read it), or the ``point`` a point log's marker stands
+    on. */
 type DrillMesh = {
-    vb: WebGLBuffer | null;
-    nb: WebGLBuffer | null;
-    ib: WebGLBuffer | null;
-    count: number;
-    type: number;
-    mode: number;
-    tri: true;
     colour: Colour;
-    drill?: number;
-    uvb?: WebGLBuffer | null;
     radius?: number;
     minimum_px?: number;
     hatch?: boolean;
@@ -1100,8 +1070,9 @@ type ScenePart = {
     arrowOk?: boolean;
 };
 
-/** A ribbon drawn along one overlay feature. */
-type OverlayMesh = DrawableMesh & {col: Colour; ov: number; ri: number; feature: OverlayRing};
+/** One ring of an outline layer, by the layer's place (``ov``) and its own among the layer's
+    rings (``ri``): the details name it ``overlay:<ov>:<ri>``. */
+type OverlayFeature = {ov: number; ri: number; feature: OverlayRing};
 
 /** Keep the vertical slab of width ``w`` about the line through ``c`` square to ``n``. */
 type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
@@ -1115,18 +1086,6 @@ type MinimapLine = {points: number[][]; colour: string; width: number; dotted?: 
 /** The camera on the overview map, in world eastings and northings: where it stands, the point
     it looks at and the ground its view takes in. */
 type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};
-
-/** A body's outline on the graphics card: its feature edges' line vertices
-    (SceneShading.featureEdges), two per edge. */
-type OutlineMesh = {vb: WebGLBuffer | null; count: number};
-
-type PickView = {
-    mvp: Float32Array;
-    vexag: number;
-    revision: number;
-    clip: Clip;
-    meshes: () => (DrawableMesh | null)[];
-};
 
 /** A row of a feature's details: its label, its value and, for some, a word shown before the
     value as a tag (a deposit body's band of evidence). */
@@ -1154,24 +1113,16 @@ type Details = {
 };
 
 /** A drill log interval or point the inspector can pick. */
-type DrillPick = {key: string; mesh: DrawableMesh | null; hole?: number; unlocated_label?: string; details: () => Details};
+type DrillPick = {key: string; mesh: DrillMesh | null; hole?: number; unlocated_label?: string; details: () => Details};
 
 /** What the page shows now, read by the inspector each time it picks. */
 type InspectionState = {
-    mvp: Float32Array | null;
-    vexag: number;
-    revision: number;
-    gpuLocal: boolean;
     visible: Record<number, boolean>;
     geoVisible: boolean[];
     showHoles: boolean;
     /** Whether the hole at an index is shown where the drill holes are (its area's switch). */
     holeShown?: (index: number) => boolean;
     overlayVisible: boolean[];
-    clip: Clip;
-    /** The camera as the drill symbols were last drawn, so they are picked where they are drawn. */
-    drill?: DrillView | null;
-    drillStyle?: DrillholeStyle | null;
     /** Whether a feature is drawn as a ghost while another layer is isolated; ghosts are not picked. */
     ghost?: (key: string) => boolean;
 };
@@ -1181,28 +1132,25 @@ type DetailAction = {label: string; run: () => void};
 
 type InspectionOptions = {
     canvas: HTMLCanvasElement;
-    /** The page's own WebGL, which the features' ids are drawn with where the engine does not
-        pick for itself (``pick``); null under an engine that does. */
-    gl: WebGLRenderingContext | null;
     scene: SceneDocument;
-    meshes: (DrawableMesh & {bounds: number[] | null})[];
-    geoMeshes: (DrawableMesh & {name: string})[];
+    /** The shells and deposit bodies, by their index among the scene's bodies, with the box each
+        lies in once its geometry is loaded. */
+    meshes: {bounds: number[] | null}[];
+    geoMeshes: {name: string}[];
     holes: SceneHole[];
-    holeMesh: HoleMeshBuilder;
-    overlayBufs: OverlayMesh[];
+    overlays: OverlayFeature[];
     parts: ScenePart[];
     intervals?: DrillPick[];
     /** The dug trenches' channels, by their index among the scene's textured meshes, with
         whether each is shown. */
-    trenches?: {index: number; mesh: DrawableMesh; shown: () => boolean}[];
+    trenches?: {index: number; shown: () => boolean}[];
     /** Each magnetic shell's part beyond its depth of investigation, by the shell's index among
         the scene's bodies, with whether it is drawn. */
-    beyond?: {body: number; mesh: DrawableMesh; shown: () => boolean}[];
+    beyond?: {body: number; shown: () => boolean}[];
     state: () => InspectionState;
-    /** The key of the feature the drawing engine finds at a point on the screen, where the engine
-        picks for itself (SceneEngineApi.pick); without it the details pick from ids drawn with
-        ``gl``. */
-    pick?: (x: number, y: number, accept?: (key: string) => boolean) => string | null;
+    /** The key of the feature scene_three finds drawn at a point on the screen among those
+        ``accept`` takes (SceneEngineApi.pick). */
+    pick: (x: number, y: number, accept?: (key: string) => boolean) => string | null;
     sidebar?: HTMLElement;
     active?: () => boolean;
     onOpen?: () => void;
@@ -1229,7 +1177,7 @@ declare var SceneAssets: {
     name it (``body:<i>``, ``beyond:<i>``, ``hole:<i>``, ``overlay:<i>:<ring>``, ``ground``), the
     triangle of the layer's drawn surface it struck (-1 for an outline or a hole's trace, which
     are found by their distance on the screen) and the point, east, north and RL in true metres
-    from the scene's origin, as the page's own picking gives it. */
+    from the scene's origin. */
 type ScenePick = {key: string; triangle: number; point: Vec3};
 
 /** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
@@ -1239,7 +1187,7 @@ type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
 /** An image of bytes, four to a pixel, row by row. */
 type ByteImage = {width: number; height: number; data: Uint8Array};
 
-/** The ground left out over the trenches shown, and their rims (scene_page trenchCut): the
+/** The ground left out over the trenches shown, and their rims (scene_page trenchCutOf): the
     textures TRENCH_CUT_GLSL reads the trenches' legs from and its numbers (``grid``, ``size``
     and ``rows``, its cutGrid, cutSize and cutRows), ``textures`` null where no trench opens the
     ground; and each rim and dashed line on the ground as drill mode 3 lays it (SceneDrillLogs),
@@ -1271,8 +1219,8 @@ type SceneCameraFrame = {
     height: number;
 };
 
-/** How the page talks to the engine that draws it (scene_engine.ts): which layers are shown, what
-    lies under a point, the camera, and drawing a frame. A layer's key is its details' key, or
+/** How the page talks to scene_three, which draws it: which layers are shown, what lies under a
+    point, the camera, and drawing a frame. A layer's key is its details' key, or
     ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries), ``shade``
     (the ground shaded by the light, image and all, in place of its relief alone),
     ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``edges:<i>`` (a
@@ -1283,7 +1231,6 @@ type SceneCameraFrame = {
     upright edges), ``arrows`` (the MVI directions) and ``dropper:<i>`` (a part's depth-to-top
     dropper). */
 type SceneEngineApi = {
-    readonly name: "webgl" | "three";
     show(key: string, on: boolean): void;
     /** The surface a layer draws changed at the page (a shell's small pieces left out or put
         back): the engine reads it again. */
@@ -1315,9 +1262,20 @@ type SceneEngineApi = {
     the scene's coordinates), and their colour and opacity. */
 type SceneLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 
-/** What the page gives the three.js engine (scene_three.ts): the scene, and the page's own
-    readers of its encodings, its ground and how it styles each layer, so both engines draw from
-    one reading of the document. */
+/** The fixed colours the view draws in (color_ramps.scene_style, which every page carries in
+    its ``scene-style`` element), each red, green and blue from 0 to 1: the glow of a
+    deposit-hypothesis body and its halo, the terrain's relief where the ground has no image, the
+    mark round the feature whose details are open (a dark rim and a light line outside it), the
+    licence boundary, the measured line, an outline whose class has no colour, and the backdrop's
+    gradient from its top to its foot. */
+type SceneStyle = {
+    glow: Colour; relief: Colour; selection_rim: Colour; selection_line: Colour; boundary: Colour;
+    measure: Colour; outline_fallback: Colour; backdrop_top: Colour; backdrop_bottom: Colour;
+};
+
+/** What the page gives the three.js engine (scene_three.ts): the scene, and the page's readers
+    of its encodings, its ground and how it styles each layer, so the layer tree, the legend and
+    the drawing follow one reading of the document. */
 type ThreeEngineOptions = {
     canvas: HTMLCanvasElement;
     /** The canvas's WebGL 2 context (SceneThree.context), which three.js draws with. */
@@ -1343,9 +1301,11 @@ type ThreeEngineOptions = {
     /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
         upright edges, the MVI arrows, and the depth-to-top droppers, one pair of points each. */
     lines: {grid: SceneLines | null; floor: SceneLines | null; arrows: SceneLines | null; droppers: SceneLines | null};
-    /** The ground's colour where it carries no image, its share of light on a slope turned
-        away, and its sun (the page's GROUND_RELIEF, GROUND_SHADOW and GROUND_SUN). */
-    relief: {colour: number[]; shadow: number; sun: Vec3};
+    /** The relief's share of light on a slope turned away, and its sun (the page's
+        GROUND_SHADOW and GROUND_SUN); its colour is the scene style's ``relief``. */
+    relief: {shadow: number; sun: Vec3};
+    /** The fixed colours the view draws in. */
+    style: SceneStyle;
     /** The ground's height at an easting and northing, as outlines are laid on it. */
     groundZ: (east: number, north: number) => number;
     /** The step an outline on the ground is densified to (a terrain cell), its lift above the
@@ -1355,10 +1315,10 @@ type ThreeEngineOptions = {
     ribbon: number;
     /** A deposit body's glow, 0 for none. */
     glow: (body: number) => number;
-    /** The page's own GLSL for what both engines draw alike: a shell's part beyond its depth of
-        investigation dotted (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines
-        (DOTTED_GLSL, DOT_PX, DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and
-        ``haloFade``, haloFadeGlsl with screen-space derivatives). */
+    /** The page's GLSL for a shell's part beyond its depth of investigation dotted
+        (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines (DOTTED_GLSL, DOT_PX,
+        DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and HALO_FADE_GLSL's
+        ``haloFade``). */
     stipple: {glsl: string; px: number};
     dotted: {glsl: string; px: number; spacing: number};
     halo: {px: number; alpha: number; glsl: string};

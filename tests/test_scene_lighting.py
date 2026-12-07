@@ -1,6 +1,6 @@
 """The 3-D view's light keeps the legends: a body's face lit head-on is drawn in its swatch's
-colour, within a stated CIEDE2000, in a plan and a level view, by the page's own WebGL and by
-three.js (?engine=three), whose matte light was chosen for it (scene_three.ts)."""
+colour, within a stated CIEDE2000, in a plan and a level view, by a matte light chosen for it
+(scene_three.ts)."""
 
 from __future__ import annotations
 
@@ -24,18 +24,12 @@ from tests.helpers.browser import (
 from tests.helpers.scenes import _scene
 
 #: The largest CIEDE2000 between a shell's swatch and its face lit head-on, and for a categorical
-#: colour (a quantity without a palette position), and the most on average, as each engine draws
-#: them from level to plan. The page's own WebGL (scene_shading.ts), measured: shells 1.01 in plan
-#: and 1.32 level, categorical 1.54, 0.57 on average in plan and 0.76 level. three.js
-#: (scene_three.ts), measured: 1.16 at most in plan and 1.08 level, shells and categorical colours
-#: alike, 0.75 on average in plan and 0.85 level.
-DELTA_E00 = {
-    "webgl": {"shell": 1.4, "categorical": 1.7, "mean": 0.8},
-    "three": {"shell": 1.3, "categorical": 1.3, "mean": 0.9},
-}
-#: The context each engine draws with, which the checks read the canvas through: the page's own
-#: WebGL (``gl``) or three.js's WebGL 2 on the page's canvas.
-CONTEXT = "const context=engineName==='three'?canvas.getContext('webgl2'):gl;"
+#: colour (a quantity without a palette position), and the most on average, from level to plan.
+#: Measured: 1.16 at most in plan and 1.08 level, shells and categorical colours alike, 0.75 on
+#: average in plan and 0.85 level.
+DELTA_E00 = {"shell": 1.3, "categorical": 1.3, "mean": 0.9}
+#: The canvas's WebGL 2 context, which the checks read the canvas through.
+CONTEXT = "const context=canvas.getContext('webgl2');"
 #: The key light's direction in view space (scene_shading.ts), from the viewer's upper right.
 KEY_LIGHT = np.array([0.4, 0.3, 0.85]) / math.hypot(0.4, 0.3, 0.85)
 
@@ -74,13 +68,8 @@ def _quad(centre, normal, half=15.0):
     return np.array(corners), np.array([[0, 1, 2], [0, 2, 3]])
 
 
-def _url(path, engine: str) -> str:
-    return path.as_uri() + f"?engine={engine}"
-
-
-@pytest.mark.parametrize("engine", ["webgl", "three"])
 @pytest.mark.parametrize("view", ["plan", "level"])
-def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view, engine):
+def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view):
     skimage_color = pytest.importorskip("skimage.color")
     browser = require_browser("the light keeps the legends")
     colours = legend_colours()
@@ -109,7 +98,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   showGround=showFloor=false;camera.orient(0,__PITCH__);draw();__CONTEXT__
   const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
   result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];});
-  result.engine=engineName;result.glError=context.getError();
+  result.glError=context.getError();
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='light-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -118,10 +107,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
     path = tmp_path / "light.html"
     result = browser_result(
-        browser, tmp_path, page, "light-result", window="900,700", path=path, url=_url(path, engine)
+        browser, tmp_path, page, "light-result", window="900,700", path=path, url=path.as_uri()
     )
     assert "error" not in result and result["glError"] == 0, result
-    assert result["engine"] == engine, result
     swatches = np.array([[round(v * 255) for v in colour] for colour in colours.values()]) / 255
     drawn = np.array(result["pixels"]) / 255
     errors = skimage_color.deltaE_ciede2000(
@@ -129,7 +117,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )
     report = {name: round(float(error), 2) for name, error in zip(colours, errors, strict=True)}
     shells = [error for name, error in report.items() if not name.startswith("categorical")]
-    limits = DELTA_E00[engine]
+    limits = DELTA_E00
     assert max(shells) <= limits["shell"], report
     assert max(report.values()) <= limits["categorical"], report
     assert np.mean(list(report.values())) < limits["mean"], report
@@ -167,18 +155,20 @@ def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
             )
         )
     checks = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try {
-  showGround=showFloor=false;camera.orient(0,0);draw();
-  const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  showGround=showFloor=false;camera.orient(0,0);__CONTEXT__
+  // scene_three reads the sections' pictures itself: drawn once nothing is in flight.
+  for(let k=0;k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
+  const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
   result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];});
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='unlit-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
-""".replace("__CENTRES__", json.dumps(centres))
+""".replace("__CENTRES__", json.dumps(centres)).replace("__CONTEXT__", CONTEXT)
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
-    result = browser_result(browser, tmp_path, page, "unlit-result", engine="webgl")
+    result = browser_result(browser, tmp_path, page, "unlit-result")
     assert "error" not in result, result
     assert result["pixels"] == [[200, 60, 30], [200, 60, 30]], result
 
@@ -228,8 +218,7 @@ def _linear(value: float) -> float:
     return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_light_is_matte_and_soft(tmp_path, engine):
+def test_the_light_is_matte_and_soft(tmp_path):
     """A face turned halfway between the key light and the eye, where a highlight would lie, is no
     brighter than one lit head-on, and a face turned from the key keeps a good share of its light
     instead of falling nearly black."""
@@ -260,22 +249,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
   showGround=showFloor=false;camera.orient(0,0);draw();__CONTEXT__
   const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
   result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return data[i+1];});
-  result.engine=engineName;
+
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='matte-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
 """.replace("__CENTRES__", json.dumps(centres)).replace("__CONTEXT__", CONTEXT)
     page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
     path = tmp_path / "matte.html"
-    result = browser_result(
-        browser, tmp_path, page, "matte-result", path=path, url=_url(path, engine)
-    )
-    assert "error" not in result and result["engine"] == engine, result
+    result = browser_result(browser, tmp_path, page, "matte-result", path=path, url=path.as_uri())
+    assert "error" not in result, result
     head_on, highlight, turned_away = (_linear(value) for value in result["pixels"])
     # A highlight of any strength would lift the face between the key and the eye above the face
     # square to the key; without one it gets a little less of the key's light.
     assert highlight <= head_on, result
-    # The face turned from the key is lit by the sky and ground alone: 0.38 of the head-on face's
-    # light on the page's own WebGL (it was 0.2 under the harder light), 0.46 under three.js's
-    # hemisphere light (0.47 against the head-on face's 1.03).
+    # The face turned from the key is lit by the sky and ground alone: 0.46 of the head-on face's
+    # light under the hemisphere light (0.47 against the head-on face's 1.03).
     assert turned_away >= 0.3 * head_on, result

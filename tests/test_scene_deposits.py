@@ -672,7 +672,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   document.querySelector(`#layers-deposits input[data-i="${other}"]`).click();
   result.after=[visible[other],visible[top]];
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='deposit-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -707,7 +707,6 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         window="1200,900",
         budget_ms=6000,
         timeout=90,
-        engine="webgl",
     )
     assert "error" not in result, result
     assert result["glError"] == 0
@@ -875,9 +874,9 @@ def test_a_hole_through_a_body_is_drawn_in_its_colour_where_the_check_finds_it(t
 #: shown, then hidden, the legend line and the hole's details.
 CROSSING_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  try{
-  const gl_=engineName==='three'?canvas.getContext('webgl2'):gl;
+  const gl_=canvas.getContext('webgl2');
   const hi=S.drillholes.findIndex(h=>h.id==='DH-3694-3'),hole=S.drillholes[hi],c=hole.deposit_crossings[0];
   const bi=S.bodies.findIndex(b=>b.node_id===c.node_id);
   const middle=(c.from_m+c.to_m)/2,z=hole.z-middle;
@@ -902,13 +901,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path, engine):
+def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(tmp_path):
     """In the page the hole's stretch inside the body is drawn in the body's colour, through the
     body's surface, while the body is shown, with a legend line saying so and the stretch in the
     hole's details, and in the body's leading model's colour while Colour bodies by deposit model
-    is on; hidden, the body leaves the hole its ordinary trace there. three.js draws it as the
-    page's own WebGL does."""
+    is on; hidden, the body leaves the hole its ordinary trace there."""
 
     from mining_pipeline.products import color_ramps
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -916,13 +913,12 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     browser = require_browser("a hole through a deposit body in the page")
     facts, out = _view(tmp_path, drill_specs=[_drilled(tmp_path)])
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), CROSSING_CHECKS)
-    path = out / f"crossing_{engine}.html"
+    path = out / "crossing.html"
     result = browser_result(
         browser, tmp_path, page, "crossing-result", window="1000,800", budget_ms=6000,
-        timeout=90, path=path, url=path.as_uri() + f"?engine={engine}",
+        timeout=90, path=path, url=path.as_uri(),
     )  # fmt: skip
     assert "error" not in result, result
-    assert result["engine"] == engine
     assert result["glError"] == 0
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)

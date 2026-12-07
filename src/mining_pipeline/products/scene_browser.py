@@ -28,14 +28,13 @@ EARLY_SCRIPTS = (
 #: The order the page runs the scripts after its data in. Each defines a global (THREE,
 #: SceneTools, SceneInspection, ...) that the later ones use, and scene_page.js, last, starts the
 #: page. vendor_three.js is three.js and three-mesh-bvh, built from the pinned packages by
-#: ``npm run vendor``, which the page draws with where its address asks for three.js
-#: (scene_engine.js); every page carries it, since a page is one file that fetches nothing.
+#: ``npm run vendor``, which the page draws with (scene_three.js); every page carries it, since a
+#: page is one file that fetches nothing.
 VIEWER_SCRIPTS = (
     "vendor_three.js",
     "scene_tools.js",
     "scene_inspection.js",
     "scene_camera.js",
-    "scene_transparency.js",
     "scene_shading.js",
     "scene_occlusion.js",
     "scene_labels.js",
@@ -52,7 +51,6 @@ VIEWER_SCRIPTS = (
     "scene_hover.js",
     "scene_legend.js",
     "scene_toast.js",
-    "scene_engine.js",
     "scene_three.js",
     "scene_page.js",
 )
@@ -76,7 +74,6 @@ PROVENANCE_ASSETS = (
     "viewer/scene_tools.js",
     "viewer/scene_inspection.js",
     "viewer/scene_camera.js",
-    "viewer/scene_transparency.js",
     "viewer/scene_shading.js",
     "viewer/scene_occlusion.js",
     "viewer/scene_labels.js",
@@ -93,7 +90,6 @@ PROVENANCE_ASSETS = (
     "viewer/scene_hover.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
-    "viewer/scene_engine.js",
     "viewer/scene_three.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
@@ -230,6 +226,7 @@ def _assemble(before: str, after: list[str | None]) -> str:
 def render_scene_html(scene: dict) -> str:
     """Render existing models with shared drill symbols and source-preserving logs."""
     from mining_pipeline.core.drilling.interval_logs import build_scene_logs
+    from mining_pipeline.products.color_ramps import scene_style
     from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 
     if scene.get("coordinate_mode") == "local_hole":
@@ -267,6 +264,7 @@ def render_scene_html(scene: dict) -> str:
     ]
     log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
     style_data = json.dumps(style, allow_nan=False).replace("<", "\\u003c")
+    scene_style_data = json.dumps(scene_style(), allow_nan=False)
     names = html.escape(json.dumps(licence_names(scene), ensure_ascii=False), quote=True)
     filled = {
         "PAGE_NAMES": names,
@@ -285,6 +283,7 @@ def render_scene_html(scene: dict) -> str:
         *_data("scene", payload),
         *_data("drill-log-data", log_data),
         f'<script id="drillhole-style" type="application/json">{style_data}</script>\n',
+        f'<script id="scene-style" type="application/json">{scene_style_data}</script>\n',
         _PREPARE,
     ]
     return _assemble(before, [fill(head), *data, fill(tail)])

@@ -2,14 +2,16 @@
 the oblique angle, turning about its middle, Reset returning there; on a ground that is the
 terrain wherever it is drawn, opaque where nothing lies beneath it and see-through over what does,
 its image and grey relief faded alike by the ground opacity; over a slate backdrop rather than a
-black one; with sections filtered far off as the ground images are; and with a shell's small
-pieces hidden, one switch away from shown."""
+black one; with sections filtered far off as the ground images are; with a shell's small
+pieces hidden, one switch away from shown; and, in a browser without WebGL 2, not at all, saying
+why."""
 
 from __future__ import annotations
 
 import base64
 
 import numpy as np
+import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
@@ -18,17 +20,16 @@ from tests.helpers.browser import before_first_draw, browser_result, require_bro
 from tests.helpers.scenes import _scene
 
 
-def _result(tmp_path, scene, script, name, window="1200,800", engine="webgl", head=""):
-    """Run ``script`` in the page once it has loaded, drawn by ``engine`` (the page's own WebGL,
-    or three.js); it calls ``done()`` when it has written what it found into ``result``,
-    possibly after waiting for a texture. ``context`` is the canvas's context under either.
-    ``head`` opens the page's head, ahead of every script of its own."""
+def _result(tmp_path, scene, script, name, window="1200,800", head=""):
+    """Run ``script`` in the page once it has loaded; it calls ``done()`` when it has written
+    what it found into ``result``, possibly after waiting for a texture. ``context`` is the
+    canvas's WebGL 2 context. ``head`` opens the page's head, ahead of every script of its own."""
 
     browser = require_browser("the view's opening")
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
- const context=engineName==='three'?canvas.getContext('webgl2'):gl;
+ const context=canvas.getContext('webgl2');
  const done=()=>{result.glError=context.getError();const out=document.createElement('pre');out.id='__NAME__';out.textContent=JSON.stringify(result);document.body.append(out);};
  const guard=step=>()=>{try{step();}catch(e){result.error=String(e&&e.stack||e);done();}};
  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
@@ -41,11 +42,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     if head:
         assert page.count("<head>") == 1
         page = page.replace("<head>", "<head>" + head)
-    path = tmp_path / f"{name}_{engine}.html"
-    url = path.as_uri() + f"?engine={engine}"
-    result = browser_result(
-        browser, tmp_path, page, name, window=window, budget_ms=5000, path=path, url=url
-    )
+    result = browser_result(browser, tmp_path, page, name, window=window, budget_ms=5000)
     assert "error" not in result and result["glError"] == 0, result
     return result
 
@@ -119,15 +116,16 @@ GROUND = r"""
    Object.assign(result,read());
    const data=pixels();result.backdrop=[rgb(data,canvas.width/2,2),rgb(data,canvas.width/2,canvas.height-3)];
    const slider=document.getElementById('alp');result.opacity=[groundOpacity,groundOverSolids,slider.value];
-   result.label=slider.closest('label').textContent.trim();result.picked=[pickMeshes().length];
+   const grounded=()=>{const p=project(-500,300,0);return threePick(p.x,p.y)?.key==='ground';};
+   result.label=slider.closest('label').textContent.trim();result.picked=[grounded()];
    // The ground opacity control, as the reader moves it: half way, then to nothing.
    const slide=value=>{slider.value=String(value);slider.dispatchEvent(new Event('input'));};
-   slide(0.5);result.half=read();result.picked.push(pickMeshes().length);
-   slide(0);result.none=read();result.picked.push(pickMeshes().length);
+   slide(0.5);result.half=read();result.picked.push(grounded());
+   slide(0);result.none=read();result.picked.push(grounded());
    // None in the image list: the grey relief alone, faded by the same control.
    slide(1);const list=document.getElementById('drape');list.value='-1';list.dispatchEvent(new Event('change'));
-   result.relief=read();result.picked.push(pickMeshes().length);slide(0.5);result.reliefHalf=read();slide(0);result.reliefNone=read();
-   result.picked.push(pickMeshes().length);done();});
+   result.relief=read();result.picked.push(grounded());slide(0.5);result.reliefHalf=read();slide(0);result.reliefNone=read();
+   result.picked.push(grounded());done();});
   wait();
 """
 
@@ -183,7 +181,7 @@ def test_the_ground_has_no_holes_and_its_opacity_fades_all_of_it(tmp_path):
     assert blueness[0] < blueness[1] < blueness[2], result
     assert none["body"][2] > 150 and none["body"][0] < 60, result
     # The cursor, the measure and the camera pick the ground where it is drawn, not at nothing.
-    assert result["picked"] == [2, 2, 1, 2, 1], result
+    assert result["picked"] == [True, True, False, True, False], result
     # None: the grey relief alone over the whole terrain, faded by the same control.
     relief = np.array(result["beyond"])
     for point in ("image", "slit", "beyond"):
@@ -194,21 +192,37 @@ def test_the_ground_has_no_holes_and_its_opacity_fades_all_of_it(tmp_path):
 
 
 SECTIONS = r"""
-  const wait=guard(()=>{if(!textured.every(m=>m.status==='ready')){draw();setTimeout(wait,20);return;}
-   result.filters=textured.map(m=>{gl.bindTexture(gl.TEXTURE_2D,m.tex);return [m.name,gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER)===gl.LINEAR_MIPMAP_LINEAR,gl.getTexParameter(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER)===gl.NEAREST,m.pad];});
+  S.bodies.forEach((_,i)=>{visible[i]=false;});groundOpacity=0;showGround=showFloor=false;
+  const wait=guard(()=>{if(three?.pending()!==0||!textured.every(m=>m.geometry==='ready')){draw();setTimeout(wait,20);return;}
+   camera.orient(0,1.5);
+   const read=points=>{const data=pixels();return points.map(point=>at(data,point));};
+   camera.frame([0-O[0],0-O[1],(-20-O[2])*vexag],100);result.close=read(__CLOSE__);
+   camera.frame([50-O[0],0-O[1],(-20-O[2])*vexag],6000);result.far=read(__FAR__);
    done();});
   wait();
 """
+#: Where the section test reads the view (east, north, RL): close up, the middles of two
+#: neighbouring pixels of the section's checker, a black one and a white one.
+SECTION_CLOSE = [(-0.625, 0.0, -19.6875), (0.625, 0.0, -19.6875)]
+#: Far off, the middles of the section and of the strip.
+SECTION_FAR = [(0.0, 0.0, -20.0), (100.0, 0.0, -20.0)]
 
 
 def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_not(tmp_path):
+    """A section of a black and white checker, 64 pixels by 64 over 80 m by 40 m: close up each
+    of its pixels is drawn whole, by nearest pixel; far off, many of its pixels to each of the
+    screen's, it is filtered between its mipmap levels to grey. A colour strip a sample marker
+    takes one swatch of, its swatches alternating, is read pixel by pixel alone: far off it is
+    its swatch's colour exactly, blended with no neighbour."""
+
     scene = _licence()
     square = np.array([[-40, 0, -40], [40, 0, -40], [40, 0, 0], [-40, 0, 0]], float)
     uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], float)
-    section = np.zeros((6, 10, 4), np.uint8)
-    section[...] = (240, 200, 30, 255)
+    checker = (np.add.outer(np.arange(64), np.arange(64)) % 2).astype(np.uint8) * 255
+    section = np.dstack([checker, checker, checker, np.full_like(checker, 255)])
     strip = np.zeros((1, 5, 4), np.uint8)
     strip[...] = (30, 90, 200, 255)
+    strip[0, 1::2] = (240, 200, 30, 255)
     scene["textured"] = [
         textured_mesh(
             "Section",
@@ -224,7 +238,7 @@ def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_n
         textured_mesh(
             "Samples",
             "Surface samples: Cu",
-            square + [0, 50, 0],
+            square + [100, 0, 0],
             [[0, 1, 2], [0, 2, 3]],
             np.full((4, 2), 0.5),
             strip,
@@ -233,13 +247,14 @@ def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_n
             nearest=True,
         ),  # fmt: skip
     ]
-    page_result = _result(tmp_path, scene, SECTIONS, "section-result")
-    filters = {name: rest for name, *rest in page_result["filters"]}
-    # A section: averaged levels far off, each pixel whole close up, in the corner of a texture
-    # whose sides are powers of two.
-    assert filters["Section"][:2] == [True, True] and filters["Section"][2] == [10 / 16, 6 / 8]
-    # The strip a sample marker takes one swatch of keeps its pixels alone.
-    assert filters["Samples"][:2] == [False, True] and filters["Samples"][2] == [0, 0]
+    checks = SECTIONS.replace("__CLOSE__", str([list(p) for p in SECTION_CLOSE]))
+    checks = checks.replace("__FAR__", str([list(p) for p in SECTION_FAR]))
+    result = _result(tmp_path, scene, checks, "section-result")
+    black, white = (np.array(pixel) for pixel in result["close"])
+    assert black.max() < 30 and white.min() > 225, result["close"]
+    far_section, far_strip = (np.array(pixel) for pixel in result["far"])
+    assert np.all((far_section > 60) & (far_section < 196)), result["far"]
+    assert np.abs(far_strip - [30, 90, 200]).max() <= 2, result["far"]
 
 
 def _cube(centre, half):
@@ -257,14 +272,14 @@ def _sheet(centre, half):
 
 
 PIECES = r"""
-  draw();const m=meshes[0];result.opened=[hideSmallPieces,m.count];
+  draw();result.opened=hideSmallPieces;
   const tick=document.getElementById('pieces');result.label=tick.parentElement.textContent.trim();
   const small=project(300,0,-30);
   result.pickedBefore=inspector.pick(small.x,small.y)?.key||null;
-  tick.click();draw();result.shown=[hideSmallPieces,m.count];
+  tick.click();draw();result.shown=hideSmallPieces;
   result.pickedAfter=inspector.pick(small.x,small.y)?.key||null;
   result.notes=document.getElementById('scene-qualifications').textContent.includes('Hide pieces smaller than 8 model cells');
-  tick.click();draw();result.hidden=m.count;
+  tick.click();draw();result.hidden=hideSmallPieces;
   done();
 """
 
@@ -273,9 +288,9 @@ def test_a_shells_small_pieces_open_hidden_one_switch_away_from_shown(tmp_path):
     """A shell of four pieces on a 25 m model: closed blocks of 100 m and 20 m and open sheets
     of 100 m and 20 m square, a shell cut by the ground. The 20 m pieces are under the eight cells
     (125,000 m3) the switch leaves out, the open sheet by its bounding box with each side at least
-    one cell, as it bounds no volume. It opens without the small pieces, the small block neither
-    drawn nor picked (the owner's decision of 3 December 2026); switched off, all four are drawn
-    and the small block picked, and About says what the switch does."""
+    one cell, as it bounds no volume. It opens without the small pieces, the small block not
+    picked (the owner's decision of 3 December 2026); switched off, the small block is picked,
+    and About says what the switch does. What is drawn either way is test_scene_three_engine's."""
 
     scene = _licence()
     big, big_faces = _cube((-300, 0, -40), 50.0)
@@ -291,8 +306,47 @@ def test_a_shells_small_pieces_open_hidden_one_switch_away_from_shown(tmp_path):
     scene["bodies"][0].update(encode_display_surface(points, faces))
     scene["bodies"][0]["display_cell_m"] = 25.0
     result = _result(tmp_path, scene, PIECES, "pieces-result")
-    assert result["opened"] == [True, 42], result
+    assert result["opened"] is True, result
     assert result["label"] == "Hide pieces smaller than 8 model cells"
     assert result["pickedBefore"] != "body:0", result
-    assert result["shown"] == [False, 84] and result["pickedAfter"] == "body:0", result
-    assert result["notes"] is True and result["hidden"] == 42
+    assert result["shown"] is False and result["pickedAfter"] == "body:0", result
+    assert result["notes"] is True and result["hidden"] is True
+
+
+#: Put at the top of the page's head: the browser gives no WebGL 2, and the reader last chose
+#: ``__LANGUAGE__``; once the page has loaded, what it says and any error it raised.
+NO_WEBGL2 = r"""<script>
+HTMLCanvasElement.prototype.getContext=(get=>function(kind,...rest){return kind==='webgl2'?null:get.call(this,kind,...rest);})(HTMLCanvasElement.prototype.getContext);
+localStorage.setItem('mining-pipeline.scene.language','__LANGUAGE__');
+const raised=[];addEventListener('error',e=>raised.push(String(e.message)));addEventListener('unhandledrejection',e=>raised.push(String(e.reason)));
+addEventListener('load',()=>setTimeout(()=>{const warning=document.getElementById('warn'),out=document.createElement('pre');
+ out.id='no-webgl2';out.textContent=JSON.stringify({shown:!warning.hidden,text:warning.textContent,raised});document.body.append(out);},300));
+</script>"""
+
+
+@pytest.mark.parametrize(
+    ("language", "words"),
+    [
+        (
+            "en",
+            "This view needs WebGL 2, which this browser does not offer. Open it in a current "
+            "Chrome, Edge, Firefox or Safari.",
+        ),
+        (
+            "mn",
+            "Энэ харагдацад WebGL 2 шаардлагатай боловч энэ хөтөч үүнийг дэмждэггүй. Chrome, "
+            "Edge, Firefox эсвэл Safari-ийн шинэ хувилбараар нээнэ үү.",
+        ),
+    ],
+)
+def test_a_browser_without_webgl2_is_told_the_view_needs_it(tmp_path, language, words):
+    """three.js draws the view with WebGL 2. A browser that gives none (Safari before 15, or one
+    with WebGL switched off) draws no view: the page says so in the reader's language, names the
+    browsers that draw it, and raises no error."""
+
+    browser = require_browser("a browser without WebGL 2")
+    page = render_scene_html(_licence())
+    assert page.count("<head>") == 1
+    page = page.replace("<head>", "<head>" + NO_WEBGL2.replace("__LANGUAGE__", language))
+    result = browser_result(browser, tmp_path, page, "no-webgl2", budget_ms=3000)
+    assert result == {"shown": True, "text": words, "raised": []}, result

@@ -1,11 +1,7 @@
 // scene_probe.js is generated from scene_probe.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* What is drawn under the pointer, for the status bar: which layer is nearest the eye at the
-   pointer's pixel, and what a ground image holds in the cell under it.
-
-   The layer is found as the depth pass finds the point (SceneTools.depthPicker): the same meshes
-   in the same order, drawn with the same depth test and slice, each in a colour of its own, so
-   the layer read is the one whose surface the point lies on. A ground image of a quantity carries
+/* What a ground image holds under the pointer, for the status bar (the layer drawn there is
+   scene_three's pick). A ground image of a quantity carries
    its cells' values (scene_values.value_grid): the cell holding the point gives its own value. A
    surface drawn from its values (scene_value_drape.ts) is read as it is drawn, the value
    interpolated between the cell centres around the point by the shader's rule, and with it the
@@ -14,116 +10,16 @@
    class of its legend. A picture, a colour composite, a section and a sample layer hold only
    colours on the page, so they are named for what they are. */
 const SceneProbe = (() => {
-    const VS = `attribute vec3 p;uniform mat4 mvp;uniform float vex;varying vec3 wp;void main(){wp=p;gl_Position=mvp*vec4(p.x,p.y,p.z*vex,1.0);}`;
-    const FS = `#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-uniform vec3 id;varying vec3 wp;${SceneTools.CLIP_GLSL}
-void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
-    // The step that marks a cell without a value (scene_values.NO_VALUE).
-    const NO_VALUE = 65535;
-    /** Which of the meshes ``view.meshes()`` lists is drawn nearest the eye at a pixel. */
-    function layerPicker(gl) {
-        function shader(type, source) { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; }
-        const program = gl.createProgram();
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, VS));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FS));
-        gl.linkProgram(program);
-        const at = { p: gl.getAttribLocation(program, "p"), mvp: gl.getUniformLocation(program, "mvp"), vex: gl.getUniformLocation(program, "vex"), id: gl.getUniformLocation(program, "id"), clip: SceneTools.clipLocations(gl, program) };
-        const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
-        let size = "", revision = -1;
-        function render(view) {
-            const { width, height } = gl.canvas, requested = `${width}:${height}`;
-            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-            if (size !== requested) {
-                gl.bindTexture(gl.TEXTURE_2D, texture);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-                gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-                gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, height);
-                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-                size = requested;
-                revision = -1;
-            }
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
-                return false;
-            if (revision === view.revision)
-                return true;
-            gl.viewport(0, 0, width, height);
-            gl.useProgram(program);
-            gl.disable(gl.BLEND);
-            gl.disable(gl.DITHER);
-            gl.enable(gl.DEPTH_TEST);
-            gl.depthMask(true);
-            gl.depthFunc(gl.LESS);
-            gl.clearColor(0, 0, 0, 0);
-            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-            for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++)
-                gl.disableVertexAttribArray(i);
-            gl.uniformMatrix4fv(at.mvp, false, view.mvp);
-            gl.uniform1f(at.vex, view.vexag);
-            SceneTools.applyClip(gl, at.clip, view.clip);
-            view.meshes().forEach((mesh, index) => {
-                if (!mesh || !mesh.count)
-                    return;
-                const id = index + 1;
-                gl.uniform3f(at.id, (id & 255) / 255, ((id >> 8) & 255) / 255, ((id >> 16) & 255) / 255);
-                gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb);
-                gl.enableVertexAttribArray(at.p);
-                gl.vertexAttribPointer(at.p, 3, gl.FLOAT, false, 0, 0);
-                if (mesh.ib) {
-                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib);
-                    gl.drawElements(mesh.mode ?? gl.TRIANGLES, mesh.count, mesh.type ?? gl.UNSIGNED_SHORT, 0);
-                }
-                else if (mesh.tri)
-                    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
-            });
-            revision = view.revision;
-            return true;
-        }
-        /** The index in ``view.meshes()`` of the mesh drawn at a client pixel, or -1 where none is. */
-        function pick(view, clientX, clientY) {
-            const rect = gl.canvas.getBoundingClientRect();
-            if (clientX < rect.left || clientY < rect.top || clientX >= rect.right || clientY >= rect.bottom)
-                return -1;
-            const previous = gl.getParameter(gl.CURRENT_PROGRAM);
-            try {
-                if (!render(view))
-                    return -1;
-                const x = Math.floor((clientX - rect.left) * gl.canvas.width / rect.width), y = gl.canvas.height - 1 - Math.floor((clientY - rect.top) * gl.canvas.height / rect.height);
-                const pixel = new Uint8Array(4);
-                gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-                return pixel[0] + pixel[1] * 256 + pixel[2] * 65536 - 1;
-            }
-            finally {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-                gl.useProgram(previous);
-                gl.enable(gl.DITHER);
-            }
-        }
-        return { pick };
-    }
-    function bytes(text) { const raw = atob(text), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++)
-        out[i] = raw.charCodeAt(i); return out; }
     /** A value grid's steps, inflated by the browser's own zlib (DecompressionStream). */
     async function inflate(grid) {
         if (typeof DecompressionStream === "undefined")
             throw new Error("This browser cannot inflate the values");
-        const stream = new Blob([bytes(grid.data)]).stream().pipeThrough(new DecompressionStream("deflate"));
+        const stream = new Blob([SceneValueDrape.bytes(grid.data)]).stream().pipeThrough(new DecompressionStream("deflate"));
         const buffer = await new Response(stream).arrayBuffer();
         if (buffer.byteLength !== grid.width * grid.height * 2)
             throw new Error("A value grid holds one value for each of its cells");
         // The steps are little-endian, as every browser's typed arrays are.
         return { width: grid.width, height: grid.height, offset: grid.offset, step: grid.step, unit: grid.unit, steps: new Uint16Array(buffer), space: grid.space ?? "linear" };
-    }
-    /** The value a step stands for: on a grid cut in log10, ten to the power of the step's. */
-    function stepValue(cells, step) {
-        const value = cells.offset + step * cells.step;
-        return cells.space === "log10" ? 10 ** value : value;
     }
     /** How finely the grid resolves ``value``: its step, or on a grid cut in log10 the change one
         step makes at that value. */
@@ -144,7 +40,7 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         if (!cell)
             return null;
         const step = cells.steps[cell[1] * cells.width + cell[0]];
-        return step === NO_VALUE ? null : stepValue(cells, step);
+        return step === SceneValueDrape.NO_VALUE ? null : SceneValueDrape.valueOf(cells, step);
     }
     /** A value to the decimals its step resolves, at most three, with its thousands grouped. */
     function formatValue(value, step) {
@@ -243,5 +139,5 @@ void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}`;
         function release() { held = null; }
         return { read, release };
     }
-    return { layerPicker, drapeReader, cellOf, cellValue, formatValue, classOf, inflate, stepValue };
+    return { drapeReader, cellOf, cellValue, formatValue, classOf, inflate };
 })();

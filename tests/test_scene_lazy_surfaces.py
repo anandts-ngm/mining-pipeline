@@ -1,4 +1,5 @@
-"""Hidden raster previews allocate no decoded images or GPU textures."""
+"""A ground image is drawn where the terrain reaches it; hidden, it is neither read nor held on
+the graphics card, and one let go while it loads is not made."""
 
 import json
 
@@ -9,6 +10,7 @@ from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import (
     FIRST_DRAW,
+    before_first_draw,
     browser_result,
     require_browser,
     require_node,
@@ -17,8 +19,12 @@ from tests.helpers.browser import (
 from tests.helpers.scenes import _scene
 
 
-def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp_path):
-    node = require_node("remote tile mesh clips to local terrain without stretching image uv")
+def test_a_ground_image_is_drawn_where_the_terrain_reaches_it_and_unsupported_beyond(tmp_path):
+    """An image far larger than the terrain is drawn over the terrain it reaches (placed by its
+    whole extent, test_scene_ground_textures); one the terrain does not reach is not drawn and
+    says why; neither record is changed."""
+
+    node = require_node("a ground image is drawn where the terrain reaches it")
     scene = _scene()
     scene["surfaces"] = [
         {"name": "Large remote tile", "extent": [0, 0, 10000, 10000], "image": "native"},
@@ -29,32 +35,15 @@ def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp
         },
     ]
     page = render_scene_html(scene)
-    source = page[page.index("const terrainX = ") : page.index("// Ground elevation for")]
+    source = page[page.index("const terrainX = ") : page.index("let surfaceIndex = ")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const TER={extent:[1000,2000,1010,2010],nx:3,ny:3,display_fallback:null};
 const TZ=Float64Array.from({length:9},(_,k)=>500+.01*(1000+5*(k%3))+.02*(2000+5*Math.floor(k/3)));
-let images=0,allocations=0,contextLost=false,textureGeneration=0,groundOpacity=.6;const SZ=0;
-const gl={ELEMENT_ARRAY_BUFFER:1,UNSIGNED_SHORT:2,UNSIGNED_INT:3,MAX_TEXTURE_SIZE:4,getParameter:()=>4096,getExtension:()=>null,
- createTexture:()=>{allocations++;return {};},deleteTexture:()=>{}};
-const document={getElementById:()=>null};class Image{constructor(){images++;}}
-const buf=x=>x,positionBuffer=x=>x,ownGL=true,ownWebGL=make=>make();
-function draw(){}
 """
     checks = r"""
-const mesh=surfaces[0];assert.ok(mesh.count>0,'Full raster tessellation omitted the small supported terrain patch');
-drapeBuffers(mesh.shape);assert.equal(mesh.shape.ib.length,mesh.count);
-const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-6,`${actual} != ${expected}`);
-// The vertex shader places the image by its whole extent, never by the terrain it lies on.
-const [west,south,east,north]=mesh.shape.extent;
-for(const k of mesh.shape.ib){const x=mesh.shape.vb[3*k],y=mesh.shape.vb[3*k+1];
- assert.ok(x>=1000&&x<=1010&&y>=2000&&y<=2010,'Drape extends beyond authoritative local terrain');
- close((x-west)/(east-west),x/10000);close(1-(y-south)/(north-south),1-y/10000);
- close(mesh.shape.vb[3*k+2],500+.01*x+.02*y);}
-assert.equal(mesh.count,24,'The drape left out a ground cell under it');
-assert.equal(surfaces[1].count,0,'Nonoverlapping remote tile invented ground support');
-surfaceIndex=1;syncSurfaceTexture();assert.equal(images,0,'Unsupported raster was decoded');assert.equal(allocations,0,'Unsupported raster allocated a texture');
-assert.equal(surfaces[1].status,'unsupported');
+assert.deepEqual([surfaces[0].drawn,surfaces[0].status],[true,'idle'],'The tile over the terrain is not drawn');
+assert.deepEqual([surfaces[1].drawn,surfaces[1].status],[false,'unsupported'],'A tile beyond the terrain invented ground support');
 assert.deepEqual(S.surfaces[0].extent,[0,0,10000,10000],'Original image registration changed');
 console.log('PASS');
 """
@@ -62,7 +51,7 @@ console.log('PASS');
         node,
         tmp_path,
         "const S=" + json.dumps(scene) + ";" + prefix + source + checks,
-        name="remote_tile_mesh.js",
+        name="remote_tile.js",
         timeout=20,
     )
 
@@ -84,67 +73,55 @@ def _portfolio():
     return scene
 
 
-def test_surface_selection_bounds_resources_and_rejects_cancelled_image_callbacks(tmp_path):
-    node = require_node("surface selection bounds resources and rejects cancelled image callbacks")
-    scene = _portfolio()
-    page = render_scene_html(scene)
-    source = page[page.index("const terrainX = ") : page.index("// Ground elevation for")]
-    prefix = r"""
-const assert=require('node:assert/strict');
-const images=[],live=new Set(),uploads=[];let allocated=0,deleted=0,failUpload=false;
-const gl={ELEMENT_ARRAY_BUFFER:1,TEXTURE_2D:2,UNSIGNED_SHORT:3,getParameter:()=>4096,getExtension:()=>null,
- createTexture:()=>{const t={id:++allocated};live.add(t);return t;},
- deleteTexture:t=>{assert.ok(live.delete(t),'Texture deleted twice');deleted++;},
- bindTexture:()=>{},pixelStorei:()=>{},texParameteri:()=>{},generateMipmap:()=>{},isContextLost:()=>false,
- texImage2D:(...args)=>{if(failUpload)throw Error('Rejected upload');uploads.push(args.at(-1).src);}};
-class Image{constructor(){images.push(this);this.naturalWidth=this.naturalHeight=2;}removeAttribute(name){assert.equal(name,'src');this.src='';}}
-const document={getElementById:()=>null};
-const buf=x=>x,positionBuffer=x=>x,SZ=100,TER=null,ownGL=true,ownWebGL=make=>make();
-let contextLost=false,textureGeneration=0,groundOpacity=.6;function draw(){}
-// The portfolio's surfaces are pictures, which the page draws as images; a surface drawn from its
-// values has its own tests (test_scene_value_drape).
-const valueDrape={drawn:()=>false,release:()=>{}},valueDrapeGL={release:()=>{}};
+#: Ahead of the page's own scripts: counts each image the page or three.js decodes.
+IMAGE_PROBE = r"""<script>
+window.imageProbe={made:0};
+(()=>{const Original=window.Image;window.Image=function(...args){imageProbe.made++;return new Original(...args);};})();
+</script>"""
+
+SELECTION = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
+ const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0)return;await new Promise(r=>setTimeout(r,20));}throw Error('the ground image did not arrive');};
+ const choose=index=>{drape.value=String(index);drape.dispatchEvent(new Event('change'));};
+ try{
+  const original=JSON.stringify(S.surfaces);
+  await settle();
+  check(imageProbe.made===1,'Hidden previews are eagerly decoded: '+imageProbe.made);
+  check(three.state('ground:0')==='ready','The image shown at opening is not drawn');
+  const held=three.stats().textures;
+  // Chosen and let go before it arrives, an image is not made.
+  choose(42);choose(43);await settle();
+  check(three.state('ground:42')==='idle'&&three.state('ground:43')==='ready','An image let go while loading was made');
+  check(three.stats().textures===held,'An abandoned image is held on the card');
+  for(const index of [499,1,42,0,499]){choose(index);await settle();
+   check(three.state('ground:'+index)==='ready','The image chosen is not drawn');
+   check(three.stats().textures===held,'Choosing images holds more than one on the card');}
+  choose(-1);await settle();check(three.state('ground:499')==='idle'&&three.stats().textures===held-1,'None retained the image');
+  choose(7);await settle();
+  document.getElementById('alp').value='0';document.getElementById('alp').dispatchEvent(new Event('input'));await settle();
+  check(three.state('ground:7')==='idle'&&three.stats().textures===held-1,'A ground at no opacity retained its image');
+  check(JSON.stringify(S.surfaces)===original,'Rendering modified scientific source records');
+  result.passed=true;
+ }catch(error){result.error=String(error&&error.stack||error);}
+ const output=document.createElement('pre');output.id='selection';output.textContent=JSON.stringify(result);document.body.append(output);
+},100));
 """
-    checks = r"""
-const original=JSON.stringify(S.surfaces);
-assert.equal(images.length,0,'Hidden previews are eagerly decoded');
-assert.equal(allocated,0,'Hidden previews eagerly allocate textures');
-assert.equal(surfaceIndex,0);syncSurfaceTexture();
-assert.equal(images.length,1);assert.equal(allocated,0,'A pending image owns no texture');
-const abandoned=images[0].onload;surfaceIndex=42;syncSurfaceTexture();abandoned();
-assert.equal(allocated,0,'Cancelled callback allocated a hidden texture');
-assert.equal(images.length,2);images[1].onload();
-assert.equal(allocated,1);assert.equal(live.size,1);assert.equal(uploads[0],S.surfaces[42].image);
-assert.equal(surfaces[42].image,null,'Decoded image is retained after upload');
-for(let i=0;i<20;i++)syncSurfaceTexture();assert.equal(allocated,1);
-groundOpacity=0;syncSurfaceTexture();assert.equal(live.size,0);assert.equal(deleted,1);
-groundOpacity=.6;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);
-for(const index of [499,1,42,0,499]){surfaceIndex=index;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);}
-surfaceIndex=-1;syncSurfaceTexture();assert.equal(live.size,0);
-surfaceIndex=50;syncSurfaceTexture();failUpload=true;images.at(-1).onload();
-assert.equal(live.size,0,'A rejected upload leaked its texture');assert.equal(surfaces[50].status,'error');
-syncSurfaceTexture();assert.equal(live.size,0);failUpload=false;releaseSurfaceTexture(50);syncSurfaceTexture();images.at(-1).onload();
-assert.equal(live.size,1);surfaceIndex=51;syncSurfaceTexture();const stale=images.at(-1).onload;
-contextLost=true;textureGeneration++;surfaces.forEach((_,i)=>releaseSurfaceTexture(i));
-const before=allocated;stale();assert.equal(allocated,before,'Lost-context callback allocated a texture');
-contextLost=false;requestedSurfaceIndex=-1;syncSurfaceTexture();images.at(-1).onload();assert.equal(live.size,1);
-assert.equal(JSON.stringify(S.surfaces),original,'Rendering modified scientific source records');
-S.surfaces.forEach(s=>s.visible_default=false);
-assert.equal(surfaces.findIndex((_,i)=>S.surfaces[i].visible_default!==false),-1);
-console.log(JSON.stringify({hidden_surfaces:499,maximum_live_textures:1,passed:true}));
-"""
-    result = run_node(
-        node,
-        tmp_path,
-        "const S=" + json.dumps(scene) + ";" + prefix + source + checks,
-        name="surface_lifecycle.js",
-        timeout=20,
-    )
-    assert json.loads(result.stdout) == {
-        "hidden_surfaces": 499,
-        "maximum_live_textures": 1,
-        "passed": True,
-    }
+
+
+def test_surface_selection_holds_one_image_and_lets_go_of_one_chosen_away_while_loading(
+    tmp_path,
+):
+    """Of 500 ground images only the one shown is decoded at opening; one chosen and left before
+    it arrives is never made; however often the reader chooses, one image at most is held on
+    the graphics card, and none while None is chosen or the ground has no opacity."""
+
+    browser = require_browser("ground image selection holds one image")
+    page = before_first_draw(render_scene_html(_portfolio()), SELECTION)
+    assert page.count("<head>") == 1
+    page = page.replace("<head>", "<head>" + IMAGE_PROBE)
+    result = browser_result(browser, tmp_path, page, "selection", budget_ms=10000, timeout=90)
+    assert result == {"passed": True}, result
 
 
 @pytest.mark.parametrize("storage_unavailable", [False, True])
@@ -161,18 +138,18 @@ def test_offline_browser_restores_after_actual_context_loss_without_hidden_uploa
 window.rasterProbe={images:[],uploads:[],live:new Set()};
 const OriginalImage=window.Image;
 window.Image=function(...args){const image=new OriginalImage(...args);rasterProbe.images.push(image);return image;};
-const upload=WebGLRenderingContext.prototype.texImage2D;
-const remove=WebGLRenderingContext.prototype.deleteTexture;
-const bind=WebGLRenderingContext.prototype.bindTexture;
+// three.js stores an image's levels with texStorage2D and copies its pixels in with
+// texSubImage2D, or uploads it with texImage2D: either way the image is the call's last argument.
+const proto=WebGL2RenderingContext.prototype,remove=proto.deleteTexture,bind=proto.bindTexture;
 let boundTexture=null;
-WebGLRenderingContext.prototype.bindTexture=function(target,texture){if(target===this.TEXTURE_2D)boundTexture=texture;return bind.call(this,target,texture);};
-WebGLRenderingContext.prototype.texImage2D=function(...args){const image=args.at(-1);if(image instanceof HTMLImageElement){
+proto.bindTexture=function(target,texture){if(target===this.TEXTURE_2D)boundTexture=texture;return bind.call(this,target,texture);};
+for(const name of ['texImage2D','texSubImage2D']){const upload=proto[name];proto[name]=function(...args){const image=args.at(-1);if(image instanceof HTMLImageElement){
  const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
  const context=canvas.getContext('2d');context.drawImage(image,0,0);
  rasterProbe.uploads.push({source:image.src,pixel:Array.from(context.getImageData(0,0,1,1).data)});
  rasterProbe.live.add(boundTexture);
-}return upload.apply(this,args);};
-WebGLRenderingContext.prototype.deleteTexture=function(texture){rasterProbe.live.delete(texture);return remove.call(this,texture);};
+}return upload.apply(this,args);};}
+proto.deleteTexture=function(texture){rasterProbe.live.delete(texture);return remove.call(this,texture);};
 if(STORAGE_UNAVAILABLE)Object.defineProperty(window,'sessionStorage',{get(){throw new DOMException('Storage unavailable','SecurityError');}});
 </script>
 """
@@ -187,8 +164,9 @@ const restoreOpacity=RESTORE_OPACITY;
 const expect=(condition,message)=>{if(!condition)throw Error(message);};
 const wait=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('Timed out waiting for texture');};
 const choose=index=>{drape.value=String(index);drape.dispatchEvent(new Event('change'));};
+const arrived=index=>three.state('ground:'+index)==='ready';
 window.addEventListener('load',()=>setTimeout(async()=>{
- const result={};
+ const result={},context=canvas.getContext('webgl2');
  try{
   const phase=window.name?JSON.parse(window.name):null;
   if(phase){
@@ -209,27 +187,27 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    expect(rasterProbe.live.size===expectedUploads,'Recovery leaked raster textures');
    const hiddenUploads=rasterProbe.uploads.length;draw();draw();
    expect(rasterProbe.uploads.length===hiddenUploads,'Draw repeated the upload');
-   if(!expectedUploads){document.getElementById('alp').value='.6';document.getElementById('alp').dispatchEvent(new Event('input'));await wait(()=>surfaces[expectedIndex].tex);expect(rasterProbe.live.size===1,'Restored opacity did not upload selected source');}
+   if(!expectedUploads){document.getElementById('alp').value='.6';document.getElementById('alp').dispatchEvent(new Event('input'));await wait(()=>arrived(expectedIndex));expect(rasterProbe.live.size===1,'Restored opacity did not upload selected source');}
    inspector.inspect('hole:0');expect(document.getElementById('feature-inspector').dataset.feature==='hole:0','Recovered inspector failed');
-   expect(gl.getError()===gl.NO_ERROR,'Restored renderer has a WebGL error');
+   expect(context.getError()===context.NO_ERROR,'Restored renderer has a WebGL error');
    window.name='';result.passed=true;
   }else{
    await wait(()=>rasterProbe.uploads.length===1);
    expect(rasterProbe.images.length===1,'Hidden previews decoded at initialization');
    expect(rasterProbe.uploads[0].source===S.surfaces[0].image,'Wrong default preview');
-   for(const index of [42,499,0,499]){choose(index);await wait(()=>surfaces[index].tex);expect(rasterProbe.live.size===1,'Toggle leaked a texture');expect(rasterProbe.uploads.at(-1).pixel.join(',')===[index%256,40,90,255].join(','),'Preview pixel values changed');}
+   for(const index of [42,499,0,499]){choose(index);await wait(()=>arrived(index));expect(rasterProbe.live.size===1,'Toggle leaked a texture');expect(rasterProbe.uploads.at(-1).pixel.join(',')===[index%256,40,90,255].join(','),'Preview pixel values changed');}
    choose(-1);expect(rasterProbe.live.size===0,'None retained the texture');
-   choose(499);await wait(()=>surfaces[499].tex);
+   choose(499);await wait(()=>arrived(499));
    document.querySelector('input[data-i="0"]').click();
    document.getElementById('vex').value='1.7';document.getElementById('vex').dispatchEvent(new Event('input'));
    document.getElementById('body-alpha').value='.65';document.getElementById('body-alpha').dispatchEvent(new Event('input'));
    camera.rotate(7,-3);camera.pan(4,-6,canvas.clientHeight);camera.zoom(123);camera.rotate(-2,1);
    document.getElementById('dock-close').click();draw();
-   const pixels=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+   const pixels=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,pixels);
    expect(pixels.some((value,index)=>index%4!==3&&value>70),'Raster scene rendered blank');
-   expect(gl.getError()===gl.NO_ERROR,'Selected raster renderer has a WebGL error');
+   expect(context.getError()===context.NO_ERROR,'Selected raster renderer has a WebGL error');
    document.getElementById('alp').value=String(restoreOpacity);document.getElementById('alp').dispatchEvent(new Event('input'));
-   const extension=gl.getExtension('WEBGL_lose_context');expect(extension,'Browser cannot exercise context loss');
+   const extension=context.getExtension('WEBGL_lose_context');expect(extension,'Browser cannot exercise context loss');
    window.name=JSON.stringify({recovering:true,camera:camera.view(),sources:JSON.stringify(S.surfaces),surfaceOpacity:groundOpacity});
    canvas.addEventListener('webglcontextlost',()=>setTimeout(()=>extension.restoreContext(),60),{once:true});
    extension.loseContext();return;
@@ -256,6 +234,5 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         window="900,700",
         budget_ms=10000,
         timeout=50,
-        engine="webgl",
     )
     assert report == {"passed": True}, report

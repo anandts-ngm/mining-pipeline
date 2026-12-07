@@ -39,8 +39,9 @@ __all__ = ["CHECK_PAGE", "check_view"]
 
 #: The page the view's copy is opened in, beside the licence's folder.
 CHECK_PAGE = "view-check.html"
-#: What the page says when the browser gives it no WebGL (``scene_page.ts``).
-_NO_WEBGL = "WebGL is not available"
+#: What the page says when the browser gives it no WebGL 2 (``scene_page.ts``), in English, the
+#: language a fresh browser profile opens it in.
+_NO_WEBGL = "This view needs WebGL 2"
 #: The size of the window the view is opened in.
 WINDOW = (1600, 1000)
 

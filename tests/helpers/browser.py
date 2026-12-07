@@ -98,12 +98,25 @@ def run_node(
     return result
 
 
+def viewer_scripts(*names: str) -> str:
+    """The viewer scripts ``names`` (in ``products/viewer``) as one script, after the dictionary
+    every page runs first (scene_i18n.js), which the others read the page's words from."""
+
+    viewer = SRC_PRODUCTS / "viewer"
+    ordered = ["scene_i18n.js", *(name for name in names if name != "scene_i18n.js")]
+    return "".join((viewer / name).read_text(encoding="utf8") for name in ordered)
+
+
 def run_product_script(
     node: str, tmp_path: Path, source: str, checks: str, *, name: str = "checks.cjs"
 ) -> subprocess.CompletedProcess[str]:
-    """Run the shipped product script ``source`` (relative to ``products/``) followed by ``checks``."""
+    """Run the shipped product script ``source`` (relative to ``products/``) followed by
+    ``checks``; a viewer script after the dictionary every page runs first (:func:`viewer_scripts`)."""
 
-    text = (SRC_PRODUCTS / source).read_text(encoding="utf8")
+    if source.startswith("viewer/"):
+        text = viewer_scripts(source.removeprefix("viewer/"))
+    else:
+        text = (SRC_PRODUCTS / source).read_text(encoding="utf8")
     return run_node(node, tmp_path, text + checks, name=name)
 
 
@@ -124,16 +137,13 @@ def browser_result(
     path: Path | None = None,
     url: str | None = None,
     flags: tuple[str, ...] = (),
-    engine: str | None = None,
 ) -> Any:
     """Load ``page`` in headless Chromium and return the JSON it writes to ``<pre id=result_id>``.
 
     The page is written to ``path`` and opened from disk, or from ``url`` where a test serves it,
     by the pipeline's own harness (``engine/publication/headless``). SwiftShader gives every
     machine the same software WebGL, so rendered pixels and picking do not depend on the local
-    graphics driver. ``flags`` are further command-line switches. ``engine`` asks the page opened
-    from disk for that engine (``?engine=webgl``: the page's own WebGL, which the tests of its
-    own drawing ask for until it is removed).
+    graphics driver. ``flags`` are further command-line switches.
     """
 
     from mining_pipeline.engine.publication.headless import dumped, launch
@@ -141,7 +151,7 @@ def browser_result(
     path = path or tmp_path / f"{result_id}.html"
     path.write_text(page, encoding="utf8")
     width, height = (int(side) for side in window.split(","))
-    address = url or path.as_uri() + (f"?engine={engine}" if engine else "")
+    address = url or path.as_uri()
 
     def load(profile: str) -> subprocess.CompletedProcess[bytes]:
         return launch(

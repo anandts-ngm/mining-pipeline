@@ -111,18 +111,17 @@ def test_browser_legend_and_texture_preserve_signed_zero_and_missing_alpha(tmp_p
 window.addEventListener('load',()=>setTimeout(async()=>{
 const result={};try{
  const image=new Image();image.src=S.surfaces[0].image;await image.decode();
- const canvas=document.createElement('canvas');canvas.width=4;canvas.height=1;
- const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+ const scratch=document.createElement('canvas');scratch.width=4;scratch.height=1;
+ const ctx=scratch.getContext('2d');ctx.drawImage(image,0,0);
  result.pixels=Array.from(ctx.getImageData(0,0,4,1).data);
  result.legend=document.getElementById('surface-legend').textContent;
- result.textureLoaded=Boolean(surfaces[0].tex);
- result.glError=gl.getError();
+ for(let tries=0;tries<200&&three.state('ground:0')!=='ready';tries++){draw();await new Promise(resolve=>setTimeout(resolve,20));}
+ result.textureLoaded=three.state('ground:0')==='ready';
+ result.glError=canvas.getContext('webgl2').getError();
 }catch(error){result.error=String(error);}
 const out=document.createElement('pre');out.id='colour-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },200));"""
-    result = browser_result(
-        browser, tmp_path, before_first_draw(page, checks), "colour-result", engine="webgl"
-    )
+    result = browser_result(browser, tmp_path, before_first_draw(page, checks), "colour-result")
     assert "error" not in result
     assert result["textureLoaded"] and result["glError"] == 0
     pixels = np.array(result["pixels"], dtype="uint8").reshape(1, 4, 4)

@@ -23,7 +23,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   window.dispatchEvent(new PointerEvent('pointerup',{pointerId:7}));
   document.getElementById('view-reset').click();draw();
   const top=project(-300,0,10);result.picked=inspector.pick(top.x,top.y)?.key||null;
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='density-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
@@ -42,7 +42,6 @@ def test_the_view_is_drawn_at_the_screens_own_pixels_moving_or_still(tmp_path):
         "density-result",
         window="1000,700",
         flags=("--force-device-scale-factor=2",),
-        engine="webgl",
     )
     assert "error" not in result and result["glError"] == 0, result
     assert result["density"] == 2

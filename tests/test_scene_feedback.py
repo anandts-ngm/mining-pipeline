@@ -42,16 +42,18 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   panels.show('layers');for(const details of document.querySelectorAll('#hud details'))details.open=true;
   const row=document.querySelector('#hud input[data-i="9"]').closest('.layer-row'),label=row.querySelector('label');
   const mark=()=>[row.dataset.load??null,row.getAttribute('aria-busy'),getComputedStyle(label,'::after').animationName,getComputedStyle(label).color];
-  const was=meshes[9].geometry;
-  meshes[9].geometry='loading';layerLoadStatus();result.loading=[...mark(),document.getElementById('layer-status').textContent];
-  meshes[9].geometry='error';layerLoadStatus();result.failed=mark();
-  meshes[9].geometry=was;layerLoadStatus();result.loaded=mark();
+  // The engine says the layer is loading, could not be loaded, or is loaded.
+  const state=three.state;let faked=null;three.state=key=>key==='body:9'&&faked?faked:state(key);
+  const fake=held=>{faked=held;draw();};
+  fake('loading');result.loading=[...mark(),document.getElementById('layer-status').textContent];
+  fake('error');result.failed=mark();
+  fake(null);result.loaded=mark();
   // The mark follows the tree when it is built again, as a change of language builds it.
-  meshes[9].geometry='loading';layerLoadStatus();
+  fake('loading');
   // In Mongolian.
   SceneI18n.set('mn');await sleep(50);
   result.mongolianRow=document.querySelector('#hud input[data-i="9"]').closest('.layer-row').dataset.load??null;
-  meshes[9].geometry=was;layerLoadStatus();
+  fake(null);three.state=state;
   document.getElementById('tool-snapshot').click();for(let k=0;k<100&&saved<2;k++)await sleep(20);
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'?',bubbles:true}));
   result.mongolian=[toasts()[0],read().slice(1,4)];
@@ -72,7 +74,6 @@ def test_the_view_says_what_it_did_lists_its_keys_and_marks_the_layers_loading(t
         window="1400,900",
         budget_ms=10000,
         timeout=120,
-        engine="webgl",
     )
     assert "error" not in result, (result.get("error"), result)
     # A snapshot saved, then a link copied: a toast each in Blueprint's dark gray 3, the newest

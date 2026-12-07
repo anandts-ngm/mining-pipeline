@@ -345,7 +345,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  try {
   showGround=showFloor=false;draw();
-  check(histMeshes.length===1&&same(histMeshes[0].colour,[1,0,1])&&same(drillStyle.actual_color,[1,0,1]),'every current hole is neon magenta');
+  const current=three.holeSymbols().filter(s=>holes[s.hole].kind==='current');
+  check(current.length===2&&current.every(s=>same(s.tubes[0].colour,[1,0,1]))&&same(drillStyle.actual_color,[1,0,1]),'every current hole is neon magenta');
   check(same(drillLogs.ticked,['Cu'])&&drillLogs.active==='','the view opens on Cu beside bare traces');
   const classes=drillLogData.element_scales.classes.map(c=>c.colour);
   const strong=drillLogs.trackMeshes.filter(m=>same(m.colour,classes[3]));
@@ -384,19 +385,18 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const offText=document.getElementById('feature-inspector').textContent;
   check(offText.includes('Bruker')&&offText.includes('3,000 ppm')&&offText.includes('5 depth(s)')&&offText.includes('None: not on the reference scale'),'an unconverted reading is shown as read, with why: '+offText);
   check(document.querySelector('#pxrf-tracks details').textContent.includes('pXRF Mo is unusable'),'the elements not offered say why');
-  check((engineName==='three'?canvas.getContext('webgl2'):gl).getError()===0,'tracks and their picking leave WebGL clean');result.passed=engineName;
+  check(canvas.getContext('webgl2').getError()===0,'tracks and their picking leave WebGL clean');result.passed=true;
  }catch(error){result.error=String(error&&error.stack||error);}
  const output=document.createElement('pre');output.id='track-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },60));
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_path, engine):
+def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_path):
     """Neon traces, the opening element's track beside each hole, up to four tracks in the
     scale's order, one colour per class across holes, unconverted readings hatched, and each
     track interval picked beside the trace with its depth, value, class, instrument and
-    conversion, under three.js as under the page's own WebGL."""
+    conversion."""
 
     from mining_pipeline.products.scene_browser import render_scene_html
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -438,7 +438,7 @@ def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_p
         REFERENCE,
     )
     page = before_first_draw(render_scene_html(scene), TRACK_CHECKS)
-    path = tmp_path / f"tracks_{engine}.html"
+    path = tmp_path / "tracks.html"
     report = browser_result(
         browser,
         tmp_path,
@@ -448,6 +448,6 @@ def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_p
         budget_ms=4000,
         timeout=60,
         path=path,
-        url=path.as_uri() + f"?engine={engine}",
+        url=path.as_uri(),
     )
-    assert report == {"passed": engine}, report
+    assert report == {"passed": True}, report

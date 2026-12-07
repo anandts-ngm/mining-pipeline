@@ -1,4 +1,5 @@
-"""Dynamic mapped evidence keeps compact picking IDs and original source records."""
+"""Mapped evidence loads when it is first shown, is picked by its key while it is shown and keeps
+its original source records."""
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
@@ -94,17 +95,6 @@ def _overlay_scene():
 def _run_browser(tmp_path, checks):
     browser = require_browser(" run browser")
     page = render_scene_html(_overlay_scene())
-    instrumentation = r"""
-<script>
-window.overlayProbe={uploads:0,deleted:0,live:new Set()};
-const upload=WebGLRenderingContext.prototype.bufferData,remove=WebGLRenderingContext.prototype.deleteBuffer;
-const create=WebGLRenderingContext.prototype.createBuffer;
-WebGLRenderingContext.prototype.createBuffer=function(){const buffer=create.call(this);overlayProbe.live.add(buffer);return buffer;};
-WebGLRenderingContext.prototype.bufferData=function(...args){overlayProbe.uploads++;return upload.apply(this,args);};
-WebGLRenderingContext.prototype.deleteBuffer=function(buffer){overlayProbe.live.delete(buffer);overlayProbe.deleted++;return remove.call(this,buffer);};
-</script>
-"""
-    page = page.replace('<script id="scene"', instrumentation + '<script id="scene"', 1)
     script = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
@@ -127,7 +117,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
         window="1200,900",
         budget_ms=4000,
         timeout=50,
-        engine="webgl",
     )
     assert report == {"passed": True}, report
 
@@ -135,19 +124,17 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_dynamic_picking_refresh_preserves_static_keys_and_interval_update_orders(tmp_path):
     checks = r"""
 check(typeof inspector.setOverlays==='function','Dynamic overlay refresh API is missing');
-const evidence=overlayBufs.find(mesh=>mesh.ov===1);
-// This API check supplies a borrowed mesh independent of the browser's lazy loader.
-const borrowed=evidence||(()=>{const mesh=ribbon(S.overlays[1].rings[0].pts,LIFT);return Object.assign(mesh,{ov:1,ri:0,feature:S.overlays[1].rings[0],col:[.2,.8,.4]});})();
-overlayVisible[1]=true;const meshList=[...overlayBufs.filter(mesh=>mesh.ov!==1),borrowed];
+// This API check supplies the hidden layer's feature itself, independent of the page's loader.
+overlayVisible[1]=true;const meshList=[...overlayFeatures.filter(item=>item.ov!==1),{ov:1,ri:0,feature:S.overlays[1].rings[0]}];
 const location=project(-55,-50,GZ(-55,-50)+LIFT),intervalLocation=project(-60,0,70);
 inspector.setOverlays(meshList);draw();
 let entry=inspector.pick(location.x,location.y);check(entry?.key==='overlay:1:0','New overlay cannot be picked');
-const stableId=entry.id,baselineBuffers=overlayProbe.live.size;
+const baselineGeometries=three.stats().geometries;
 inspector.inspect(entry.key);const details=document.getElementById('feature-inspector');
 check(details.textContent.includes('HU-original-42')&&details.textContent.includes('23.5'),'Original attributes were lost');
 check(details.textContent.includes('EPSG:'+S.epsg)&&details.textContent.includes('immutable-source-id')&&details.textContent.includes('soil_samples:42')&&details.textContent.includes('original-source-sha256'),'Source identity or CRS was lost');
 check(details.textContent.includes('FIELD_SCREENING_ONLY')&&details.textContent.includes('Original provider uncertainty pending'),'Qualification or provider notes were lost');
-for(let i=0;i<20;i++){inspector.setOverlays(meshList);draw();entry=inspector.pick(location.x,location.y);check(entry?.id===stableId,'Repeated overlay refresh leaked numeric IDs');check(overlayProbe.live.size===baselineBuffers,'Inspector refresh allocated or leaked mesh buffers');}
+for(let i=0;i<20;i++){inspector.setOverlays(meshList);draw();entry=inspector.pick(location.x,location.y);check(entry?.key==='overlay:1:0','Repeated overlay refresh lost the overlay');check(three.stats().geometries===baselineGeometries,'Inspector refresh made or leaked geometry');}
 inspector.setIntervals([]);check(!details.hidden&&details.dataset.feature==='overlay:1:0','Interval update cleared unrelated pinned overlay');
 inspector.setOverlays(meshList);inspector.setIntervals(drillLogs.picks);draw();
 check(inspector.pick(intervalLocation.x,intervalLocation.y)?.key==='interval:0','Overlay then interval update lost intervals');
@@ -164,34 +151,33 @@ check(details.hidden,'Removed pinned overlay stayed visible');
 check(inspector.pick(location.x,location.y)?.key!=='overlay:1:0','Removed overlay retained a picking entry');
 check(inspector.pick(intervalLocation.x,intervalLocation.y)?.key==='interval:0','Removing an overlay discarded the independent interval collection');
 const visibleDetails=details.textContent;inspector.inspect('overlay:1:0');check(details.hidden&&details.textContent===visibleDetails,'Stale overlay key remained registered');
-check(gl.getError()===0,'Dynamic picker changed WebGL state');
+check(canvas.getContext('webgl2').getError()===0,'Dynamic picker changed WebGL state');
 """
     _run_browser(tmp_path, checks)
 
 
-def test_browser_hidden_overlays_allocate_only_when_visible_and_release_on_hide(tmp_path):
+def test_browser_hidden_overlays_are_drawn_once_shown_and_unpicked_once_hidden(tmp_path):
+    """A hidden outline layer is neither read nor drawn at opening; shown, it is drawn and
+    picked; hidden, the page lets its features go and nothing of it is picked; shown again, the
+    geometry three.js made the first time is drawn again, not made anew."""
+
     checks = r"""
-check(overlayBufs.filter(mesh=>mesh.ov===1).length===0,'Hidden overlay allocated geometry at startup');
-check(overlayBufs.filter(mesh=>mesh.ov===0).length===1,'Default visible overlay missing');
+check(overlayFeatures.filter(item=>item.ov===1).length===0,'Hidden overlay was read at startup');
+check(overlayFeatures.filter(item=>item.ov===0).length===1,'Default visible overlay missing');
 const control=document.querySelector('input[data-ov="1"]'),details=document.getElementById('feature-inspector');
-const baselineLive=overlayProbe.live.size,baselineUploads=overlayProbe.uploads;
+const baselineGeometries=three.stats().geometries;
 const location=project(-55,-50,GZ(-55,-50)+LIFT);
-let stableId=null;
 for(let i=0;i<12;i++){
  control.checked=true;control.dispatchEvent(new Event('change'));
- check(overlayBufs.filter(mesh=>mesh.ov===1).length===1,'Visible overlay missing or duplicated');
- check(overlayProbe.uploads===baselineUploads+i+1,'Hidden geometry reuploaded or duplicate buffers created');
- check(overlayProbe.live.size===baselineLive+1,'Visible overlay buffer count changed');
+ check(overlayFeatures.filter(item=>item.ov===1).length===1,'Visible overlay missing or duplicated');
+ check(three.stats().geometries===baselineGeometries+1,'Showing the overlay again made its geometry again');
  const entry=inspector.pick(location.x,location.y);check(entry?.key==='overlay:1:0','Lazy overlay not registered for picking');
- if(stableId==null)stableId=entry.id;check(entry.id===stableId,'Overlay toggles accumulated stale picking IDs');
  inspector.inspect(entry.key);check(details.textContent.includes('HU-original-42')&&details.textContent.includes('soil_samples:42'),'Lazy inspection lost original source records');
  control.checked=false;control.dispatchEvent(new Event('change'));
- check(overlayBufs.filter(mesh=>mesh.ov===1).length===0,'Hidden overlay retained geometry');
- check(overlayProbe.live.size===baselineLive,'Hidden overlay leaked GPU buffers');
+ check(overlayFeatures.filter(item=>item.ov===1).length===0,'Hidden overlay retained its features');
  check(details.hidden&&inspector.pick(location.x,location.y)?.key!=='overlay:1:0','Hidden overlay retained a picking registration');
 }
-check(overlayProbe.deleted>=12,'Hide did not release buffer ownership');
 check(inspector.pick(project(0,0,50).x,project(0,0,50).y)?.key==='hole:0','Overlay lifecycle damaged static hole picking');
-check(gl.getError()===0,'Lazy overlay lifecycle left a WebGL error');
+check(canvas.getContext('webgl2').getError()===0,'Lazy overlay lifecycle left a WebGL error');
 """
     _run_browser(tmp_path, checks)

@@ -83,7 +83,7 @@ const SceneI18n = (() => {
             'Дүрс тэмдэг ба интерфейсийн өнгө: Palantir Technologies-ийн Blueprint, Apache 2.0 лицензээр.',
         'Run': 'Ажиллагаа', 'Illustrative local hole log': 'Цооногийн бүртгэлийн жишээ (дотоод координат)',
         'DC/IP inversion 3-D scene': 'ӨТ урвуу бодлогын 3D харагдац', 'Magnetic inversion 3-D scene': 'Соронзон урвуу бодлогын 3D харагдац',
-        'WebGL is not available in this viewer.': 'Энэ хөтөч WebGL дэмждэггүй.',
+        'This view needs WebGL 2, which this browser does not offer. Open it in a current Chrome, Edge, Firefox or Safari.': 'Энэ харагдацад WebGL 2 шаардлагатай боловч энэ хөтөч үүнийг дэмждэггүй. Chrome, Edge, Firefox эсвэл Safari-ийн шинэ хувилбараар нээнэ үү.',
         'The graphics context was lost. The view will recover when the device is available.': 'Графикийн холболт тасарлаа. Төхөөрөмж бэлэн болмогц харагдац сэргэнэ.',
         'Opaque surfaces: this device does not support blended transparency.': 'Тунгалаг бус гадарга: энэ төхөөрөмж хольсон тунгалаг байдлыг дэмждэггүй.',
         // Layer tree
@@ -812,6 +812,11 @@ const SceneI18n = (() => {
         return text.replace(/\{(\d)\}/g, (_, slot: string) => String(values[+slot] ?? ''));
     }
     function letter(code: string) { return (language === 'mn' && LETTERS[code]) || code; }
+    /** ``value`` as text that HTML shows as it is: every word the page writes into its markup,
+        translated or recorded, goes through it. */
+    function escapeHTML(value: unknown) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'} as Record<string, string>)[c]!);
+    }
     /** What ``make`` gives with the page in the language ``code``, the reader's choice and the
         listeners left as they are: the layer tree's filter finds a layer by its name in either
         language. */
@@ -826,5 +831,5 @@ const SceneI18n = (() => {
         try { localStorage.setItem(KEY, code); } catch {}
         for (const listener of listeners) listener(code);
     }
-    return {configure, t, format, letter, set, during, onChange: (listener: (code: string) => void) => listeners.push(listener), get language() { return language; }};
+    return {configure, t, format, letter, escapeHTML, set, during, onChange: (listener: (code: string) => void) => listeners.push(listener), get language() { return language; }};
 })();

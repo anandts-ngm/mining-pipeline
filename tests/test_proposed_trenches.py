@@ -324,11 +324,11 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
 #: blue rim far off.
 CHANNEL_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
- const result={engine:engineName};
+ const result={};
  try {
-  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
-  // Under three.js the engine reads the trenches' pictures itself: drawn once nothing is in flight.
-  for(let k=0;!own&&k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
+  const context=canvas.getContext('webgl2');
+  // scene_three reads the trenches' pictures itself: drawn once nothing is in flight.
+  for(let k=0;k<100;k++){draw();if(three.pending()===0)break;await new Promise(r=>setTimeout(r,50));}
   const index=(S.textured||[]).findIndex(t=>t.trench&&t.trench.proposed),t=S.textured[index].trench,m=textured.find(x=>x.index===index);
   result.headings=[...document.querySelectorAll('#layers-drilling .grp')].map(g=>g.textContent);
   result.buttons=[...document.querySelectorAll('#layers-drilling button[data-inspect]')].map(b=>b.textContent);
@@ -338,9 +338,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.title=panel.querySelector('h2').textContent;result.details=panel.textContent;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   // Two trenches, each opened at two dug stretches and two pits, with three dashed stretches.
-  // The page's own WebGL draws the rims it made; three.js draws those the same cut gives it.
-  if(own){trenchCut();result.rims=rims.length;}
-  else result.rims=trenchCutOf(textured.filter(x=>isTrench(x)&&texturedVisible[x.toggle]).map(x=>x.index),4096).rims.length;
+  result.rims=trenchCutOf(textured.filter(x=>isTrench(x)&&texturedVisible[x.toggle]).map(x=>x.index),4096).rims.length;
   const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   // Close up, looking straight down into its first dug stretch with the ground opaque: its floor
@@ -364,15 +362,12 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_hidden(
-    tmp_path, engine
-):
+def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_hidden(tmp_path):
     """In the page a proposed trench is a row under Drilling, Proposed trenches, labelled with its
     id, one legend entry for every trench, planned and not dug; its details say so and give its
     dimensions. Looking down into it with the ground opaque its floor shows in its blue, the
     ground beside its lip; hiding it gives the ground back; far off its blue rim keeps a few
-    pixels' width. three.js cuts, lights and rims it as the page's own WebGL does."""
+    pixels' width."""
 
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps
@@ -390,14 +385,13 @@ def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_
     )
     facts = execute(spec, tmp_path / "out", drill_runs=[trenched])
     page = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
-    path = tmp_path / "out" / f"channel_{engine}.html"
+    path = tmp_path / "out" / "channel.html"
     result = browser_result(
         browser, tmp_path, before_first_draw(page, CHANNEL_CHECKS), "channel-result",
         window="900,700", budget_ms=6000, timeout=90, path=path,
-        url=path.as_uri() + f"?engine={engine}",
+        url=path.as_uri(),
     )  # fmt: skip
     assert "error" not in result, result
-    assert result["engine"] == engine
     assert result["glError"] == 0
     assert "Proposed trenches" in result["headings"]
     assert result["buttons"][:2] == ["TR-01", "TR-02"]

@@ -28,11 +28,11 @@ DOTS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='dots';out.textContent=JSON.stringify(result);document.body.append(out);};
- const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'||!overlayBufs.length){draw();setTimeout(wait,20);return;}
+ const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'||!overlayFeatures.length){draw();setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(GZ(0,0)-O[2])*vexag],700);
   // The dark runs along the area's southern edge, a horizontal line on the screen in plan, and
   // how many pixels across the line is at the middle of its first dot.
-  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);
    const dark=(x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return (data[i]+data[i+1]+data[i+2])/3<100;};
    const a=project(-500,0,GZ(-500,0)),b=project(500,0,GZ(500,0)),y=Math.round(a.y),x0=Math.max(2,Math.ceil(a.x)),x1=Math.min(canvas.width-3,Math.floor(b.x));
    const runs=[];let start=-1;for(let x=x0;x<=x1;x++){if(dark(x,y)){if(start<0)start=x;}else if(start>=0){runs.push([start,x-start]);start=-1;}}
@@ -41,7 +41,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    return {lengths:runs.map(r=>r[1]),starts:runs.map(r=>r[0]),across,darkest,span:x1-x0};};
   result.far=read();camera.zoom(-1000);result.near=read();
   result.swatches=[...document.querySelectorAll('#legend .sw.dotted')].map(s=>s.style.getPropertyValue('--dot'));
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();
@@ -69,9 +69,7 @@ def test_the_dots_keep_their_size_on_the_screen_as_the_camera_zooms(tmp_path):
     assert overlay is not None
     scene["overlays"] = [{**overlay, "category": "context"}]
     page = before_first_draw(render_scene_html(scene), DOTS)
-    result = browser_result(
-        browser, tmp_path, page, "dots", window="1200,800", budget_ms=6000, engine="webgl"
-    )
+    result = browser_result(browser, tmp_path, page, "dots", window="1200,800", budget_ms=6000)
     assert "error" not in result and result["glError"] == 0, result
     far, near = result["far"], result["near"]
     # The camera came in close: the same ground spans far more of the screen.

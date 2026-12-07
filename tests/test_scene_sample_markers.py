@@ -5,7 +5,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.laboratory import passing_gate
@@ -64,12 +63,10 @@ def _view(tmp_path: Path) -> tuple[dict, Path]:
     return facts, tmp_path / "out" / facts["html"]
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_a_ticked_sample_layer_shows_every_sample_far_off_and_close_up(tmp_path, engine):
+def test_a_ticked_sample_layer_shows_every_sample_far_off_and_close_up(tmp_path):
     """Ticking a sample layer changes the picture at every sample: in the licence-wide view,
     where a marker at its own size would be a fraction of a pixel, each grows to several pixels
-    across; close up a marker covers the ground around its sample. three.js draws them as the
-    page's own WebGL does."""
+    across; close up a marker covers the ground around its sample."""
 
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.products.licence_scene import POINT_RADIUS_M
@@ -91,8 +88,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try {
   const samples=SAMPLES,box=document.querySelector('#layers-geochemistry input[data-tx]');
-  const own=engineName!=='three',context=own?gl:canvas.getContext('webgl2');
-  const arrived=()=>own?textured[0].tex&&textured[0].count:three.state('textured:0')==='ready'&&three.pending()===0;
+  const context=canvas.getContext('webgl2');
+  const arrived=()=>three.state('textured:0')==='ready'&&three.pending()===0;
   const grab=()=>{draw();const w=canvas.width,h=canvas.height,px=new Uint8Array(w*h*4);context.readPixels(0,0,w,h,context.RGBA,context.UNSIGNED_BYTE,px);return px;};
   // The pixels within ``half`` of each point ``lift`` metres above a sample's ground point (the
   // terrain raster's cell it stands on) that ticking the layer changes.
@@ -110,7 +107,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   [before,after]=await look(()=>{camera.orient(0,1.4);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],80);});
   result.centre=changed(before,after,[samples[1]],RADIUS/3,10)[0];
   result.above=changed(before,after,[samples[1]],2*RADIUS,3)[0];
-  buildAbout();result.note=document.getElementById('about').textContent.includes('the sample markers grow');result.glError=context.getError();result.engine=engineName;
+  buildAbout();result.note=document.getElementById('about').textContent.includes('the sample markers grow');result.glError=context.getError();
  } catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='markers';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
@@ -123,11 +120,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
         before_first_draw(page.read_text(encoding="utf-8"), checks),
         "markers",
         budget_ms=8000,
-        path=tmp_path / f"markers_{engine}.html",
-        url=(tmp_path / f"markers_{engine}.html").as_uri() + f"?engine={engine}",
     )
     assert "error" not in result, result
-    assert result["engine"] == engine
     assert result["glError"] == 0 and result["note"]
     # Far off every sample is several pixels; at its own size each changed one pixel or none.
     assert min(result["licence"]) >= 12, result

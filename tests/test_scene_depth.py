@@ -70,13 +70,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try{
   showGround=showFloor=false;__SETUP__
-  const frame=turn=>{camera.rotate(turn,0);draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  const frame=turn=>{camera.rotate(turn,0);draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);
    const p=project(0,0,0),counts={red:0,blue:0,other:0};
    for(let dy=-40;dy<=40;dy+=2)for(let dx=-40;dx<=40;dx+=2){const x=Math.round(p.x+dx),y=canvas.height-1-Math.round(p.y+dy),i=4*(y*canvas.width+x);
     const [r,g,b]=[data[i],data[i+1],data[i+2]];counts[r>3*b?'red':b>3*r?'blue':'other']++;}
    return counts;};
   result.frames=[frame(0),frame(0.02),frame(0.02)];
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='depth-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
@@ -86,9 +86,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def _frames(tmp_path, scene, setup: str = ""):
     browser = require_browser("surfaces that share faces")
     page = before_first_draw(render_scene_html(scene), FRAMES.replace("__SETUP__", setup))
-    result = browser_result(
-        browser, tmp_path, page, "depth-result", window="900,700", engine="webgl"
-    )
+    result = browser_result(browser, tmp_path, page, "depth-result", window="900,700")
     assert "error" not in result and result["glError"] == 0, result
     return result["frames"]
 

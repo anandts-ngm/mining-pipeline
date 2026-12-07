@@ -6,8 +6,6 @@ from the tree is an ordinary entry once more; in English and in Mongolian."""
 
 from __future__ import annotations
 
-import pytest
-
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -107,7 +105,7 @@ def test_the_legend_switches_the_layers_it_explains(tmp_path):
 
 CARDS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
- const result={engine:engineName};
+ const result={};
  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  try{
   document.querySelector('[data-panel=legend]').click();await sleep(50);
@@ -133,8 +131,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path, engine):
+def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path):
     from tests.test_scene_colour_bars import colour_bar_view
 
     browser = require_browser("the legend's cards")
@@ -149,10 +146,9 @@ def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path, engine):
         budget_ms=10000,
         timeout=120,
         path=path,
-        url=path.as_uri() + f"?engine={engine}",
+        url=path.as_uri(),
     )
     assert "error" not in result, (result.get("error"), result)
-    assert result["engine"] == ("three" if engine == "three" else "webgl")
     # Each entry is a card on Blueprint's dark gray 3 within its edge, its title a header over a
     # rule, a scale's card holding its colour bar.
     assert result["card"] == [
@@ -188,7 +184,7 @@ def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path, engine):
 
 OPENED_CLOSE = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={engine:engineName};
+ const result={};
  try{
   result.keys=[...document.querySelectorAll('#legend-layers>[data-legend]')].map(e=>e.dataset.legend);
   const note=document.getElementById('legend-away');result.away=note&&!note.hidden?note.textContent:null;
@@ -198,11 +194,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_a_link_that_opens_close_lists_only_the_layers_on_the_screen(tmp_path, engine):
+def test_a_link_that_opens_close_lists_only_the_layers_on_the_screen(tmp_path):
     """A link that opens the view close over the western shell lists only what is on the screen
-    from the start, under three.js too, where a body's box comes from the engine once it has read
-    the body."""
+    from the start, though a body's box comes from scene_three only once it has read the body."""
 
     from tests.test_scene_colour_bars import colour_bar_view
 
@@ -218,9 +212,8 @@ def test_a_link_that_opens_close_lists_only_the_layers_on_the_screen(tmp_path, e
         budget_ms=10000,
         timeout=120,
         path=path,
-        url=path.as_uri() + f"?engine={engine}" + "#v=1&c=-500,250,-150,0,0,400,0,0&p=legend",
+        url=path.as_uri() + "#v=1&c=-500,250,-150,0,0,400,0,0&p=legend",
     )
     assert "error" not in result, (result.get("error"), result)
-    assert result["engine"] == engine
     assert result["keys"] == ["holes", "scale:susceptibility", "ground"]
     assert result["away"] and result["away"].endswith("lie outside the view and are not listed.")

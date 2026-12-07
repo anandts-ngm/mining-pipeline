@@ -190,7 +190,7 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     delivered = canonical["overlays"][0]
     assert {key: delivered[key] for key in overlays[0]} == overlays[0]
     assert delivered["node_id"] in {node["id"] for node in canonical["nodes"]}
-    assert "overlayBufs" in html and "overlayVisible" in html
+    assert "overlayFeatures" in html and "overlayVisible" in html
 
 
 def test_two_packages_with_the_same_layer_name_are_kept_apart(tmp_path):

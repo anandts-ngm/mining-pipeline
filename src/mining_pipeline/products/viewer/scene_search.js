@@ -11,7 +11,7 @@
    the list and, pressed again, empties the box. Ids stay as recorded; the kinds of feature are
    in the page's language. */
 const SceneSearch = (() => {
-    const say = (text) => typeof SceneI18n !== "undefined" ? SceneI18n.t(text) : text;
+    const say = SceneI18n.t;
     /** The most matches the list shows. */
     const SHOWN = 12;
     // Matching ignores case and accents, so "zhdh" finds ZHDH2601.

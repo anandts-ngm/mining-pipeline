@@ -104,7 +104,7 @@ note.open=false;
 check(table.querySelectorAll('tbody tr').length===2&&table.textContent.includes('68')&&table.textContent.includes('70')&&table.textContent.includes('a'.repeat(64))&&table.textContent.includes('csv record21:Cu Concentration;Cu Error1s'),'all repeated raw source evidence remains available');
 container.scrollLeft=container.scrollWidth;
 check(container.scrollLeft>0,'operator can reach the last source fields');
-check(gl.getError()===0,'table inspection preserves actual rendered viewer');result.passed=true;
+check(canvas.getContext('webgl2').getError()===0,'table inspection preserves actual rendered viewer');result.passed=true;
 }catch(error){result.error=String(error);}
 const output=document.createElement('pre');output.id='layout-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },60));
@@ -124,7 +124,6 @@ const output=document.createElement('pre');output.id='layout-result';output.text
         window="1200,900",
         budget_ms=3000,
         timeout=50,
-        engine="webgl",
     )
     (tmp_path / "layout-metrics.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf8"

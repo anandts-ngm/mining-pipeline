@@ -12,7 +12,7 @@
    takes the keyboard's focus and after a short rest under the pointer, stays while the pointer
    moves onto it, and Esc, a press or leaving the control hides it. */
 const SceneToolbar = (() => {
-    const say = (text) => typeof SceneI18n !== "undefined" ? SceneI18n.t(text) : text;
+    const say = SceneI18n.t;
     // How long the pointer rests on a control before its tooltip shows, and how long the tooltip
     // waits after the pointer leaves, so that the pointer can cross the gap onto it.
     const SHOW_MS = 400, HIDE_MS = 120;

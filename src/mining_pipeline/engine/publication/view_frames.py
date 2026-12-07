@@ -64,16 +64,15 @@ _GENERATED = re.compile(r"// ((?:scene|vendor)_[a-z0-9_]+\.js) is generated from
 _GIVE_UP = (
     "addEventListener('load',()=>setTimeout(()=>{if(document.getElementById('view-frames'))return;"
     "const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify("
-    f"{{frames:{{}},cameras:{{}},notes:{{}},errors:['the view did not finish drawing',...{ERRORS}]}});"
+    f"{{frames:{{}},cameras:{{}},errors:['the view did not finish drawing',...{ERRORS}]}});"
     "document.body.append(pre);},__GIVE_UP__));"
 )
 
 _CAPTURE = r"""
 window.addEventListener('load',()=>{
- const out={frames:{},cameras:{},notes:{},errors:window[__ERRORS__]},AREA=__AREA__,pending=[...__VIEWS__];
- try{const c=canvas.getContext('webgl2')||gl,x=c.getExtension('WEBGL_debug_renderer_info');out.renderer=x?c.getParameter(x.UNMASKED_RENDERER_WEBGL):c.getParameter(c.RENDERER);}catch(e){out.renderer=null;}
- const loading=()=>meshes.some((m,i)=>visible[i]&&m.geometry==='loading')||textured.some(m=>texturedVisible[m.toggle]&&(m.geometry==='loading'||m.status==='loading'))
-  ||surfaces.some(s=>s.status==='loading')||overlayStatus.includes('loading');
+ const out={frames:{},cameras:{},errors:window[__ERRORS__]},AREA=__AREA__,pending=[...__VIEWS__];
+ try{const c=canvas.getContext('webgl2'),x=c.getExtension('WEBGL_debug_renderer_info');out.renderer=x?c.getParameter(x.UNMASKED_RENDERER_WEBGL):c.getParameter(c.RENDERER);}catch(e){out.renderer=null;}
+ const loading=()=>(three?.pending()??0)>0||overlayStatus.includes('loading');
  const inArea=record=>AREA===null||layerArea(record)===AREA;
  function opening(){document.getElementById('view-reset').click();}
  function area(){opening();if(AREA===null)return;const k=(S.focus_areas||[]).findIndex(a=>a.name===AREA);
@@ -97,8 +96,7 @@ window.addEventListener('load',()=>{
   const name=pending.shift();
   if(name===undefined){const pre=document.createElement('pre');pre.id='view-frames';pre.textContent=JSON.stringify(out);document.body.append(pre);return;}
   try{if(VIEW[name]()===false){out.frames[name]=null;}else{draw();out.frames[name]=seen();
-   out.cameras[name]={yaw:camera.yaw,pitch:camera.pitch,target:camera.target,distance:camera.distance,canvas:[canvas.width,canvas.height]};
-   out.notes[name]=window.__viewFrameNotes?JSON.parse(JSON.stringify(window.__viewFrameNotes)):null;}}
+   out.cameras[name]={yaw:camera.yaw,pitch:camera.pitch,target:camera.target,distance:camera.distance,canvas:[canvas.width,canvas.height]};}}
   catch(e){out.errors.push(name+': '+String(e&&e.stack||e));}
   calm=0;setTimeout(next,0);}
  setTimeout(next,0);
@@ -145,7 +143,6 @@ def capture(
     window: tuple[int, int] = (1280, 800),
     viewer: Path | None = None,
     splice: str = "",
-    early: str = "",
     budget_ms: int = 120_000,
     timeout: float = 600,
 ) -> dict[str, Any]:
@@ -158,10 +155,7 @@ def capture(
 
     ``area`` names the area the positions are framed in, as the page's Go to lists it. ``viewer``
     draws the view with another checkout's viewer scripts (:func:`with_viewer`). ``splice`` is
-    further script run before the page's first draw, inside the page, to set it up; what it
-    leaves in ``window.__viewFrameNotes`` is copied under ``notes`` once each position is drawn.
-    ``early`` is script run before any of the page's own, to change what the browser offers it
-    (an extension of WebGL hidden, say).
+    further script run before the page's first draw, inside the page, to set it up.
     """
 
     unknown = sorted(set(views) - set(VIEWS))
@@ -178,7 +172,7 @@ def capture(
         .replace("__ERRORS__", json.dumps(ERRORS))
     )
     text = text.replace(FIRST_DRAW, splice + script + FIRST_DRAW)
-    text = collecting(text, _GIVE_UP.replace("__GIVE_UP__", str(int(budget_ms * 0.9))), early)
+    text = collecting(text, _GIVE_UP.replace("__GIVE_UP__", str(int(budget_ms * 0.9))))
     with tempfile.TemporaryDirectory(prefix="view-frames-") as temporary:
         root = Path(temporary)
         folder = root / "view"

@@ -96,7 +96,7 @@ CHECKS = r"""
   // The details of every shell, its part below the depth of investigation, part, hole, log
   // reading, outline and dug trench.
   const keys=[...S.bodies.map((_,i)=>'body:'+i),...S.bodies.flatMap((b,i)=>b.beyond_doi_basis?['beyond:'+i]:[]),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
-   ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`),
+   ...drillLogs.picks.map(p=>p.key),...overlayFeatures.map(m=>`overlay:${m.ov}:${m.ri}`),
    ...(S.textured||[]).flatMap((t,i)=>t.trench?['trench:'+i]:[])];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
    for(const details of panel.querySelectorAll('details'))details.open=true;sweep('details '+key,panel);}

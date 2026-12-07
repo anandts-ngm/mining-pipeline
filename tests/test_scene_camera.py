@@ -163,7 +163,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   drag(0,0,200);result.level=state();
   drag(0,0,-400);result.plan=state();
   drag(2,100,-60);result.panned=state();
-  result.glError=gl.getError();
+  result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
  wait();
@@ -187,7 +187,7 @@ def test_close_in_the_view_turns_about_the_place_looked_at_and_stays_above_the_g
     scene["ground_opacity_over_solids"] = 0.3
     page = before_first_draw(render_scene_html(scene), LOOK_AROUND)
     result = browser_result(
-        browser, tmp_path, page, "look-around", window="1200,800", budget_ms=8000, engine="webgl"
+        browser, tmp_path, page, "look-around", window="1200,800", budget_ms=8000
     )
     assert "error" not in result and result["glError"] == 0, result
     zoomed = np.array(result["zoomed"]["spot"])

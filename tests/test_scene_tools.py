@@ -49,7 +49,8 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(row.textContent.startsWith('3-D IP'),'a shell under its level named by its survey: '+row.textContent);
   // A judged shell is drawn as its solid inside the DOI alone, and no switch draws more of it.
   check(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
-  check(meshes[0].judged&&meshes[0].count===3,'the solid inside the DOI alone is drawn');
+  const struck=(e,n)=>{draw();const p=project(e,n,0);return threePick(p.x,p.y,key=>key==='body:0')?.key??null;};
+  check(struck(50,-50)==='body:0'&&struck(-50,50)===null,'the solid inside the DOI alone is drawn');
   document.querySelector('[data-view="plan"]').click();
   check(camera.yaw===0&&camera.pitch===0,'plan view looks straight down, north up');
   check(near(compassAngle,0,0.01),'the north arrow points up in plan');
@@ -58,7 +59,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   const inside=project(50,-50,0),outside=project(-50,50,0);
   check(inspector.pick(inside.x,inside.y)?.key==='body:0','the solid part of a shell is picked');
   check(inspector.pick(outside.x,outside.y)?.key!=='body:0','the part beyond the DOI is never picked');
-  const at=depthPicker.pick(pickView(),inside.x,inside.y);
+  const drawn=pointAt(inside.x,inside.y),at=drawn&&drawn.map((v,k)=>v+O[k]);
   check(at&&near(at[0],50,2)&&near(at[1],-50,2)&&near(at[2],0,2),'the depth pick finds the drawn point: '+JSON.stringify(at));
   // Measuring: two clicks on the shell; the inspector stays closed while measuring.
   document.getElementById('tool-measure').click();
@@ -75,7 +76,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   const mode=document.getElementById('slice-mode');mode.value='horizontal';mode.dispatchEvent(new Event('change'));
   const z=document.getElementById('slice-z');z.value='-10';z.dispatchEvent(new Event('input'));
   check(clip.mode===2&&near(clip.z,-10,0.01),'horizontal cut set');draw();
-  check(inspector.pick(inside.x,inside.y)?.key!=='body:0'&&!depthPicker.pick(pickView(),inside.x,inside.y),'a cut-away shell is neither picked nor measured');
+  check(inspector.pick(inside.x,inside.y)?.key!=='body:0'&&threePick(inside.x,inside.y)?.key!=='body:0','a cut-away shell is neither picked nor measured');
   // A north-south slab 20 m thick through the view centre keeps only the ground near x = 0.
   mode.value='vertical';mode.dispatchEvent(new Event('change'));
   const width=document.getElementById('slice-width');width.value='20';width.dispatchEvent(new Event('input'));
@@ -105,7 +106,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(!document.querySelector('input[data-i="0"]').checked,'state survives the language change');
   document.querySelector('[data-language="en"]').click();
   check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Geophysics','and back to English');
-  check(JSON.stringify(Object.keys(S)).length>0&&gl.getError()===gl.NO_ERROR,'no WebGL error');
+  check(JSON.stringify(Object.keys(S)).length>0&&canvas.getContext('webgl2').getError()===0,'no WebGL error');
   // The snapshot saves the view with its title band as a PNG.
   HTMLAnchorElement.prototype.click=function(){result.snapshot=[this.download,this.href.slice(0,22)];finish();};
   document.getElementById('tool-snapshot').click();
@@ -126,7 +127,6 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
         window="1200,900",
         budget_ms=5000,
         timeout=60,
-        engine="webgl",
     )
     assert result.get("passed"), result
     name, data = result["snapshot"]
@@ -174,7 +174,7 @@ def test_the_cursor_reading_follows_the_pointer_while_it_moves(tmp_path):
     )
     page = before_first_draw(render_scene_html(scene), CURSOR)
     result = browser_result(
-        browser, tmp_path, page, "cursor-result", window="1400,900", budget_ms=4000, engine="webgl"
+        browser, tmp_path, page, "cursor-result", window="1400,900", budget_ms=4000
     )
     assert "error" not in result, result["error"]
     moving = [reading for reading in result["readings"] if reading]

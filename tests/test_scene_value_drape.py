@@ -2,8 +2,7 @@
 after its value is interpolated between the cell centres, so a centre takes its cell's colour and
 every colour drawn is the palette's; contoured at its sheets' levels with lines of a constant
 width on the screen, dashed where its sheets dash them, which a switch turns off; edged half way
-between a mapped and an unmapped centre; and read by the status bar as it is drawn, under the
-page's own WebGL and under three.js alike."""
+between a mapped and an unmapped centre; and read by the status bar as it is drawn."""
 
 from __future__ import annotations
 
@@ -24,7 +23,7 @@ from mining_pipeline.products.scene_value_drape import (
     quantisation_share,
     surface_drape,
 )
-from mining_pipeline.products.scene_values import read_value_grid
+from mining_pipeline.products.scene_values import NO_VALUE, read_value_grid
 from tests.helpers.value_drapes import colours_at
 from tests.test_scene_opening import _licence, _result, _terrain
 
@@ -141,7 +140,7 @@ def test_the_palettes_table_keeps_the_legends_colours():
 
 
 DRAWN = r"""
-  const wait=guard(()=>{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'||!overlayBufs.length){draw();setTimeout(wait,20);return;}
+  const wait=guard(()=>{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'||!overlayFeatures.length){draw();setTimeout(wait,20);return;}
    showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(GZ(0,0)-O[2])*vexag],900);
    const POINTS=__POINTS__;
    const sample=data=>Object.fromEntries(POINTS.map(([key,e,n])=>[key,at(data,[e,n,GZ(e,n)])]));
@@ -154,11 +153,8 @@ DRAWN = r"""
    const across=data=>{const p=project(0,150,GZ(0,150)),out=[];for(let dy=-4;dy<=4;dy++)out.push(rgb(data,p.x,p.y+dy));return out;};
    const read=()=>{const data=pixels();return {points:sample(data),dashed:column(data,-50,-150,150),solid:column(data,150,-150,150),
     covered:valueDrape.covers(S.overlays[0],surfaceIndex),words:words(),ribbon:across(data),shown:overlayVisible[0]};};
-   result.on=read();result.supported=valueDrape.supported;
-   // The uniform vectors the page's own ground shader holds, each matrix a vector a row.
-   if(engineName!=='three'){const rows={[gl.FLOAT_MAT2]:2,[gl.FLOAT_MAT3]:3,[gl.FLOAT_MAT4]:4};let vectors=0;
-    for(let k=0;k<gl.getProgramParameter(prog,gl.ACTIVE_UNIFORMS);k++){const u=gl.getActiveUniform(prog,k);vectors+=u.size*(rows[u.type]||1);}
-    result.uniformVectors=vectors;}
+   result.on=read();
+   result.constants=[SceneValueDrape.MOST_LEVELS,SceneValueDrape.RAMP_SIZE,SceneValueDrape.NO_VALUE];
    result.metresPerPixel=800/(project(400,0,0).x-project(-400,0,0).x);
    const shown=[...document.querySelectorAll('input[data-contours]')].find(box=>!box.closest('[data-contours-row]').hidden);
    result.switch=shown?shown.closest('label').textContent.trim():null;
@@ -172,8 +168,7 @@ DRAWN = r"""
 """
 
 
-@pytest.mark.parametrize("engine", ["webgl", "three"])
-def test_the_page_draws_a_surface_from_its_values(tmp_path, engine):
+def test_the_page_draws_a_surface_from_its_values(tmp_path):
     scale, drape = _drape()
     scene = _licence()
     _terrain(scene)
@@ -194,13 +189,11 @@ def test_the_page_draws_a_surface_from_its_values(tmp_path, engine):
     points = [[key, east, north] for key, (east, north, _value) in centres.items()]
     points += [["between", 0, 200], ["outside", -230, -200], ["inside", -170, -200]]
     script = DRAWN.replace("__POINTS__", json.dumps(points))
-    result = _result(tmp_path, scene, script, "drape-result", engine=engine)
-    assert result["supported"], result
-    # The page's own ground shader with the levels stays within the uniform vectors a device
-    # must offer before the page draws from values (scene_value_drape.ts,
-    # LEAST_UNIFORM_VECTORS); three.js draws from values on every WebGL 2 device.
-    if engine == "webgl":
-        assert result["uniformVectors"] < 128, result["uniformVectors"]
+    result = _result(tmp_path, scene, script, "drape-result")
+    # The shader's array of levels, the palette's table and the step of a cell without a value
+    # are written in the TypeScript, since GLSL needs the array's length before any grid is
+    # read: they are those the Python writes the grids with.
+    assert result["constants"] == [MOST_LEVELS, RAMP_SIZE, NO_VALUE]
     on, off = result["on"], result["off"]
     # Each cell centre is drawn in its own cell's colour.
     for key, (_east, _north, value) in centres.items():

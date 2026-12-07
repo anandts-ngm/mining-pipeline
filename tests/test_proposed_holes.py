@@ -245,18 +245,20 @@ setTimeout(()=>{
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  try{
   SceneI18n.set('en');showGround=showFloor=false;draw();
-  check(histMeshes.length===1&&same(histMeshes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
-  const proposed=holes.filter(o=>o.kind==='proposed'&&o.path);
+  const symbols=three.holeSymbols(),of=kind=>symbols.filter(s=>holes[s.hole].kind===kind);
+  const drilled=of('current').concat(of('historical'));
+  check(drilled.length===1&&same(drilled[0].tubes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
+  const proposed=holes.filter(o=>o.kind==='proposed'&&o.path),planned=of('proposed'),tubes=planned.flatMap(s=>s.tubes);
   check(new Set(proposed.map(o=>o.h.proposal.hole_class)).size===2,'the holes drawn are of both classes');
-  check(propMeshes.length===3&&propMeshes.every(m=>same(m.colour,drillStyle.planned_color)),'every proposed hole, resource or exploration, takes the one proposed colour');
+  check(planned.length===3&&tubes.every(t=>same(t.colour,drillStyle.planned_color)),'every proposed hole, resource or exploration, takes the one proposed colour');
   check(same(drillStyle.planned_color.map(v=>Math.round(v*255)),[0,255,234]),'the proposed colour is aquamarine');
   // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
-  const tube=(list,radius)=>SceneDrillLogs.tubeGeometry(list.map(o=>o.path),radius,drillStyle.tube_sides).indices.length;
-  const line=propMeshes.find(m=>m.radius===drillStyle.radius_m),wider=propMeshes.find(m=>m.radius===drillStyle.proposed_best_radius_m);
-  check(line&&line.count===tube(proposed.filter(o=>!o.h.proposal.best),drillStyle.radius_m),'each proposed hole is a continuous line along its planned path');
-  check(wider&&wider.count===tube(proposed.filter(o=>o.h.proposal.best),drillStyle.proposed_best_radius_m),'the best hole of its drill calculation is drawn wider, as a continuous line');
-  check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
-  check(propMeshes.every(m=>!same(m.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
+  const tube=(o,radius)=>SceneDrillLogs.tubeGeometry([o.path],radius,drillStyle.tube_sides).indices.length;
+  const trace=o=>symbols.find(s=>holes[s.hole]===o).tubes[0];
+  check(proposed.filter(o=>!o.h.proposal.best).every(o=>trace(o).radius===drillStyle.radius_m&&trace(o).indices===tube(o,drillStyle.radius_m)),'each proposed hole is a continuous line along its planned path');
+  check(proposed.filter(o=>o.h.proposal.best).every(o=>trace(o).radius===drillStyle.proposed_best_radius_m&&trace(o).indices===tube(o,drillStyle.proposed_best_radius_m)),'the best hole of its drill calculation is drawn wider, as a continuous line');
+  check(tubes.some(t=>t.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
+  check(tubes.every(t=>!same(t.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
   const first=document.querySelector('#hud details.layer-group');
   check(first&&first.id==='layers-proposed'&&!first.open,'the proposed holes head the layer tree, closed as every group opens');
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
@@ -285,7 +287,7 @@ setTimeout(()=>{
   check(!document.querySelector('#labels .hole.proposed.best'),'the West holes hide');
   check(holes.every((h,i)=>h.kind!=='proposed'||(layerArea(h.h)==='West')!==holeAreaShown(i)),'only the West holes hide');
   west.click();check(document.querySelector('#labels .hole.proposed.best'),'and show again');
-  check(gl.getError()===0,'proposed holes leave WebGL clean');result.passed=true;
+  check(canvas.getContext('webgl2').getError()===0,'proposed holes leave WebGL clean');result.passed=true;
  }catch(error){result.error=String(error&&error.stack||error);}
  const output=document.createElement('pre');output.id='proposed-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },80);
@@ -359,7 +361,6 @@ def test_the_view_draws_proposed_holes_apart_from_drilled_ones_and_explains_them
         window="1300,900",
         budget_ms=4000,
         timeout=90,
-        engine="webgl",
     )
     assert report == {"passed": True}, report
 
@@ -471,7 +472,7 @@ setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try{
   SceneI18n.set('en');showGround=showFloor=false;draw();
-  check(propMeshes.some(m=>m.radius===drillStyle.proposed_target_radius_m),'the stretch through the body is a wider sleeve');
+  check(three.holeSymbols().some(s=>holes[s.hole].kind==='proposed'&&s.tubes.some(t=>t.radius===drillStyle.proposed_target_radius_m)),'the stretch through the body is a wider sleeve');
   const group=document.getElementById('layers-proposed').textContent;
   check(group.includes('TH-DB01')&&group.includes('deposit body, not a target'),'the hole is listed with its tier: '+group);
   const legend=document.getElementById('legend-layers').textContent;
@@ -482,7 +483,7 @@ setTimeout(()=>{
   const text=document.getElementById('feature-inspector').textContent;
   for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a Bayes factor of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, Bayes factor 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
   check(document.getElementById('about').textContent.includes('a deposit-body hole (DB) through a deposit-hypothesis body that glows'),'About says what the tier is');
-  check(gl.getError()===0,'leaves WebGL clean');result.passed=true;
+  check(canvas.getContext('webgl2').getError()===0,'leaves WebGL clean');result.passed=true;
  }catch(error){result.error=String(error&&error.stack||error);}
  const output=document.createElement('pre');output.id='body-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },80);
@@ -534,6 +535,5 @@ def test_the_view_shows_a_deposit_body_hole_distinctly_with_its_body(tmp_path):
         window="1300,900",
         budget_ms=4000,
         timeout=90,
-        engine="webgl",
     )
     assert report == {"passed": True}, report

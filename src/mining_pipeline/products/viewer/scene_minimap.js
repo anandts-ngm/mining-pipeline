@@ -5,7 +5,7 @@
    it stands, the ground it sees and the point it looks at. A click moves that point there. It is
    presentation only: it draws the outlines the view already holds and changes no value. */
 const SceneMinimap = (() => {
-    const say = (text) => typeof SceneI18n !== "undefined" ? SceneI18n.t(text) : text;
+    const say = SceneI18n.t;
     const letter = (code) => typeof SceneI18n !== "undefined" ? SceneI18n.letter(code) : code;
     // The largest the map is drawn, in CSS pixels, and the margin kept inside it.
     const WIDTH = 200, MAX_HEIGHT = 160, MIN_HEIGHT = 80, MARGIN = 6;
