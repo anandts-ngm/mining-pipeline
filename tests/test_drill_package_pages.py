@@ -86,13 +86,21 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     assert not (cuts["T2"] & sec.fair).any()
     assert sec.fzs[np.nonzero(cuts["T2"])[0]].max() == 990.0
     from matplotlib.collections import LineCollection
+    from matplotlib.colors import to_rgba
 
     ax = _axes()
     drawn = marks.draw_bodies(ax, D, sec)  # ty: ignore[invalid-argument-type]
     assert drawn == frozenset({"T1", "T2"})
+    # Nothing fills a body: each is one line in its colour over a wider white casing, as the
+    # DOI line is drawn, so the model's colours beneath are left as they are.
+    assert not ax.images
+    casing, outline = [c for c in ax.collections if isinstance(c, LineCollection)][:2]
+    assert tuple(casing.get_edgecolor()[0]) == to_rgba("white")
+    assert casing.get_linewidth()[0] > outline.get_linewidth()[0]
+    assert casing.get_zorder() < outline.get_zorder()
     # T1's outline runs along its 7 by 7 pixels' outer edges, each segment one pixel's side.
-    outline = next(c for c in ax.collections if isinstance(c, LineCollection))
     segments = np.asarray(outline.get_segments())
+    assert np.array_equal(segments, np.asarray(casing.get_segments()))
     assert len(segments) == 28
     assert segments[..., 0].min() == 32.5 and segments[..., 0].max() == 67.5
     assert segments[..., 1].min() == 942.5 and segments[..., 1].max() == 977.5
@@ -106,6 +114,11 @@ def test_a_section_outlines_and_names_each_deposit_body_it_cuts_below_the_ground
     assert [handle.get_label() for handle in key] == [
         "deposit-hypothesis body IP3D-05 (Porphyry Cu-Au), the cells the section cuts"
     ]
+    # The key's swatch is the same cased line.
+    (swatch,) = key
+    assert to_rgba(swatch.get_color()) == tuple(outline.get_edgecolor()[0])
+    assert swatch.get_linewidth() == outline.get_linewidth()[0]
+    assert swatch.get_path_effects()
     assert marks.body_key(scene, sections.PanelDrawn()) == []  # ty: ignore[invalid-argument-type]
 
 

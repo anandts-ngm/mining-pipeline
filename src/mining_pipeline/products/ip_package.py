@@ -82,7 +82,8 @@ from mining_pipeline.products.ip_section_display import (
     doi_window,
     flush,
     line_section,
-    line_views,
+    run_on_views,
+    run_terrain,
     scale_denominator,
     threshold_bar_words,
     threshold_marks,
@@ -383,7 +384,7 @@ KEY_IN = section_frame.key_height_in(2)
 QUANTITIES = {"chargeability": "Chargeability (mV/V)", "resistivity": "Resistivity (ohm m)"}
 
 
-def _layout(slots, sections: Sequence[Section]):
+def _layout(slots, sections: Sequence[Section], *, epsg: int | None = None):
     """The panels of one line's page, at one true scale, the same along the line and in depth:
     sections are never exaggerated vertically, so a body's shape and dip read as they are in
     the ground.
@@ -394,7 +395,8 @@ def _layout(slots, sections: Sequence[Section]):
     fit their slots (``ip_section_display.line_views``), and every panel takes its slot's whole
     width, so every line's page has panels of one size (the owner's decision of 7 December
     2026): the line fills the width, or, where its depth sets the scale, the panel runs on past
-    both its ends, the ground there hatched as holding no model (:func:`_fit`). Where a slot
+    both its ends, the ground there hatched as holding no model (:func:`_fit`), its top raised
+    to clear the ground there (``ip_section_display.run_on_views``, in ``epsg``). Where a slot
     holds more depth at that scale, the panel shows more ground below the section, under its
     DOI line, down to its foot, the ground below its model's last cells hatched. Returns each
     panel's rectangle and its (x0, x1, z0, z1) in metres.
@@ -407,25 +409,27 @@ def _layout(slots, sections: Sequence[Section]):
     for s in sections:
         x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
         windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
-    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
+    views = run_on_views(windows, rects, map_sheets.SHEET_SIZE_IN, sections, epsg=epsg)
     return list(zip(rects, views, strict=True))
 
 
-def _fit(slots, fulls: Sequence[Section], *, joint: bool = False):
+def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, epsg: int | None = None):
     """Each whole section of ``fulls`` placed in its slot (:func:`_layout`): the scale is set by
     the sections cut to their depth of investigation and margin (each its own, or with
     ``joint`` the deepest of them all), and each is drawn as far along and as deep as its panel
-    then reaches, past its line's ends (``ip_section_display.widen``) and below its model's
-    last cells the ground left in no colour and hatched as holding no model
-    (``ip_section_display.flush``), so every panel of a page keeps its whole slot. Returns
-    (rectangle, section to draw, limits) per panel."""
+    then reaches, past its line's ends (``ip_section_display.widen``, under the terrain its
+    run took its ground from, read in ``epsg``) and below its model's last cells the ground
+    left in no colour and hatched as holding no model (``ip_section_display.flush``), so every
+    panel of a page keeps its whole slot. Returns (rectangle, section to draw, limits) per
+    panel."""
 
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
     placed = []
-    for (rect, view), full, window in zip(_layout(slots, shown), fulls, windows, strict=True):
+    laid = _layout(slots, shown, epsg=epsg)
+    for (rect, view), full, window in zip(laid, fulls, windows, strict=True):
         x0, x1, low, _ = view
-        drawn = widen(crop(full, min(low, window[0]), window[1]), x0, x1)
+        drawn = widen(crop(full, min(low, window[0]), window[1]), x0, x1, epsg=epsg)
         placed.append((rect, flush(drawn, low), view))
     return placed
 
@@ -497,14 +501,29 @@ def _bar_words(s: Section, name: str, *, own: bool = True) -> str:
     return words
 
 
-def _key(figure, drawn: Sequence[section_panel.Drawn]) -> None:
+def _ground_words(line, placed) -> str:
+    """The key's words for the ground line of a line's page placed as ``placed`` (:func:`_fit`):
+    past the line's ends, where its panels run on, the terrain its run read
+    (``ip_section_display.widen``)."""
+
+    runs_on = any(
+        s.x[0] < line.electrode_from - DISPLAY_STEP_M / 2
+        or s.x[-1] > line.electrode_to + DISPLAY_STEP_M / 2
+        for _, s, _ in placed
+    )
+    if runs_on and run_terrain(line) is not None:
+        return "ground: the model's surface, past the line's ends the terrain its run read"
+    return "ground: the model's surface"
+
+
+def _key(figure, drawn: Sequence[section_panel.Drawn], ground: str) -> None:
     """The key row under a line page's panels: the symbols its panels draw (``drawn``,
-    :func:`_draw_section`)."""
+    :func:`_draw_section`), the ground line in the words ``ground`` (:func:`_ground_words`)."""
 
     from matplotlib.lines import Line2D
 
     handles = [
-        Line2D([], [], color="black", lw=0.9, label="ground: the model's surface"),
+        Line2D([], [], color="black", lw=0.9, label=ground),
         Line2D([], [], ls="none", marker="|", markersize=4, color="black", label="electrodes"),
         Line2D([], [], **DOI_LINE, label="depth of investigation, by each run's rule"),
     ]
@@ -532,7 +551,7 @@ def _line_sheet(c: _Context, line):
         figure, c.project,
         f"{line_title(line.line_id)}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
     )  # fmt: skip
-    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), (full, full))
+    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), (full, full), epsg=c.epsg)
     axis = _axis(c, line, placed)
     drawn = [
         _draw_section(
@@ -547,7 +566,7 @@ def _line_sheet(c: _Context, line):
         )  # fmt: skip
         for index, ((rect, s, limits), name) in enumerate(zip(placed, QUANTITIES, strict=True))
     ]
-    _key(figure, drawn)
+    _key(figure, drawn, _ground_words(line, placed))
     _locator(figure, c, line.line_id)
     return figure
 
@@ -668,7 +687,7 @@ def _volume_line_sheet(c: _Context, line, volume, name: str):
         f"{line_title(line.line_id)}{f' ({area})' if area else ''}: {name}, 2.5-D model above the joint 3-D model",
     )  # fmt: skip
     alone = name == "chargeability" and line.line_id in volume.resistivity_only
-    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), [s, v], joint=True)
+    placed = _fit(section_frame.panel_slots(2, key_in=KEY_IN), [s, v], joint=True, epsg=c.epsg)
     axis = _axis(c, line, placed)
     (rect, drawn, limits), (low_rect, low_drawn, low_limits) = placed
     panels = [
@@ -691,7 +710,7 @@ def _volume_line_sheet(c: _Context, line, volume, name: str):
                 bar_label=_bar_words(v, name, own=False),
             )
         )  # fmt: skip
-    _key(figure, panels)
+    _key(figure, panels, _ground_words(line, placed))
     return figure
 
 
@@ -1313,7 +1332,11 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
 
 
 def _terrain_inputs(c: _Context) -> list[Path]:
-    return [Path(c.terrain)] if c.terrain is not None else []
+    """The package's hillshade terrain and the terrain each line's run took its ground from,
+    which its panels draw past the line's ends (``ip_section_display.run_terrain``)."""
+
+    own = [Path(c.terrain)] if c.terrain is not None else []
+    return own + [path for line in c.lines if (path := run_terrain(line)) is not None]
 
 
 def _runs(c: _Context) -> dict[str, tuple[Path, list[str]]]:

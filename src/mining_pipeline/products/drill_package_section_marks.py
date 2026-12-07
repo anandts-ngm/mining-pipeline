@@ -51,11 +51,13 @@ def metres_per_point(ax) -> float:
     return abs(x1 - x0) / (width_in * 72.0)
 
 
-#: A deposit-hypothesis body on a section: the cells the plane cuts, cell-true, tinted at this
-#: opacity in its leading deposit model's colour and outlined along the cells' edges by one thin
-#: line of that colour (the owner's decision of 7 December 2026). The heavy outline edged in
-#: black it replaced hid the model beneath and cut each cell's corners where it was contoured.
-BODY_TINT, BODY_LINE_WIDTH = 0.22, 0.9
+#: A deposit-hypothesis body on a section: the cells the plane cuts, cell-true, outlined along
+#: the cells' edges by one thin line in its leading deposit model's colour over a thin white
+#: casing, as the depth of investigation is drawn (black over white), so the line reads on any
+#: colour of the model beneath (the owner's decision of 7 December 2026). Nothing fills a body:
+#: a tint laid over the model would change the colours that carry its values. The heavy outline
+#: edged in black it replaced hid the model beneath and cut each cell's corners.
+BODY_LINE_WIDTH, BODY_CASING_WIDTH = 0.9, 2.0
 
 
 def body_style(S: PackageScene, target: str) -> tuple[str, str, str]:
@@ -129,33 +131,29 @@ def pixel_edges(x, z, mask) -> list[np.ndarray]:
 
 
 def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
-    """The deposit-hypothesis bodies the section cuts (:func:`body_cuts`), each as its cells:
-    tinted in its leading deposit model's colour and outlined along their edges in it
-    (:data:`BODY_TINT`), its id among the section's labels (``Section.labels``) at the middle of
-    its top, so the page places it with the holes' names: in a long section's rows with a
-    leader down to the body, in a hole's section clear of every word already written; returns
-    their keys."""
+    """The deposit-hypothesis bodies the section cuts (:func:`body_cuts`), each as its cells
+    outlined along their edges in its leading deposit model's colour over a white casing
+    (:data:`BODY_LINE_WIDTH`, :data:`BODY_CASING_WIDTH`), its id among the section's labels
+    (``Section.labels``) at the middle of its top, so the page places it with the holes' names:
+    in a long section's rows with a leader down to the body, in a hole's section clear of every
+    word already written; returns their keys."""
 
     from matplotlib.collections import LineCollection
-    from matplotlib.colors import to_rgba
-
-    from mining_pipeline.products import map_sheets
 
     cuts = body_cuts(D, sec)
-    half = (sec.fxs[1] - sec.fxs[0]) / 2 if len(sec.fxs) > 1 else 1.0
-    extent = (sec.fxs[0] - half, sec.fxs[-1] + half, sec.fzs[0] - half, sec.fzs[-1] + half)
     for target, inside in cuts.items():
         name, _, colour = body_style(D.scene, target)
-        tint = np.zeros((*inside.shape, 4), np.uint8)
-        tint[inside] = np.round(np.array(to_rgba(colour, BODY_TINT)) * 255).astype(np.uint8)
-        fill = map_sheets.draw_cells(ax, tint, extent, origin="lower", zorder=6.4)
-        outline = LineCollection(
-            pixel_edges(sec.fxs, sec.fzs, inside), colors=colour, linewidths=BODY_LINE_WIDTH,
-            capstyle="projecting", zorder=6.5,
-        )  # fmt: skip
-        ax.add_collection(outline)
+        edges = pixel_edges(sec.fxs, sec.fzs, inside)
+        # The casing is a collection of its own under the line rather than a stroke around each
+        # edge, which would lay each edge's white over its neighbour's colour at every corner.
+        lines = [
+            LineCollection(edges, colors=c, linewidths=width, capstyle="projecting", zorder=z)
+            for c, width, z in (("white", BODY_CASING_WIDTH, 6.4), (colour, BODY_LINE_WIDTH, 6.5))
+        ]
+        for line in lines:
+            ax.add_collection(line)
         # A cell can stand partly above the ground; the body stops at the ground line.
-        clip_to_ground(ax, sec.fxs, sec.fground, fill, outline)
+        clip_to_ground(ax, sec.fxs, sec.fground, *lines)
         zi, xi = np.nonzero(inside)
         top = sec.fxs[xi[zi == zi.max()]]
         sec.labels.append(
@@ -169,17 +167,19 @@ def draw_bodies(ax, D: PackageDrawing, sec: Section) -> frozenset[str]:
 
 def body_key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
     """The key's entry of each deposit-hypothesis body a page's panels draw
-    (:func:`draw_bodies`): its tint and outline in its leading deposit model's colour."""
+    (:func:`draw_bodies`): its outline, a line in its leading deposit model's colour over a white
+    casing."""
 
-    from matplotlib.colors import to_rgba
-    from matplotlib.patches import Patch
+    import matplotlib.patheffects as pe
+    from matplotlib.lines import Line2D
 
     handles: list[Any] = []
     for target in sorted(drawn.bodies):
         name, model, colour = body_style(S, target)
         handles.append(
-            Patch(
-                facecolor=to_rgba(colour, BODY_TINT), edgecolor=colour, lw=BODY_LINE_WIDTH,
+            Line2D(
+                [], [], color=colour, lw=BODY_LINE_WIDTH,
+                path_effects=[pe.withStroke(linewidth=BODY_CASING_WIDTH, foreground="white")],
                 label=f"deposit-hypothesis body {name}" + (f" ({model})" if model else "")
                 + ", the cells the section cuts",
             )

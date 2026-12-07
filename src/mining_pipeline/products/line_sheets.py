@@ -63,7 +63,8 @@ from mining_pipeline.products.ip_section_display import (
     doi_window,
     flush,
     line_section,
-    line_views,
+    run_on_views,
+    run_terrain,
     scale_denominator,
     threshold_words,
     unmodelled_key,
@@ -308,13 +309,14 @@ def write_package(
 # ---- what each sheet draws ------------------------------------------------------------------------
 def drawing(
     sheet: LineSheet, depth_m: float | None, *, reach: float | None = None,
-    span: tuple[float, float] | None = None,
+    span: tuple[float, float] | None = None, epsg: int | None = None,
 ) -> _Drawing:  # fmt: skip
     """The panels of one line's sheet on its 2.5-D display grid, cut to the sheet's window, or
     down to ``reach`` where its panels show more below the window, and carried on past the
     line's ends to ``span`` (chainages) where its panels run on past them
-    (``ip_section_display.widen``): every section hatched where no model reaches, past the
-    line's ends and below its model's last cells (``ip_section_display.flush``)."""
+    (``ip_section_display.widen``, under the terrain the line's run took its ground from, read
+    in ``epsg``): every section hatched where no model reaches, past the line's ends and below
+    its model's last cells (``ip_section_display.flush``)."""
 
     full = line_section(sheet.line)
     low, high, basis = _window(full, depth_m)
@@ -322,7 +324,7 @@ def drawing(
     s = crop(full, foot, high)
     along = (float(s.x[0]), float(s.x[-1]))
     if span is not None:
-        s = widen(s, *span)
+        s = widen(s, *span, epsg=epsg)
     s = flush(s, foot)
     line = sheet.line
     panels = []
@@ -506,7 +508,8 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     """``d`` at its sheet's true scale in the package's layout (``ip_section_display.line_views``):
     the panels take the slots' whole width, less the room the line's plan needs beside them,
     so every sheet's panels have one size; ``d`` is drawn again as far along and as deep as
-    they then reach, past the line's ends and below its window hatched where no model is."""
+    they then reach, past the line's ends and below its window hatched where no model is, its
+    top raised to clear the ground past the line's ends (``ip_section_display.run_on_views``)."""
 
     assert c.layout is not None
     s = d.section
@@ -514,10 +517,10 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     left, bottom, across, up = c.layout.sections[0]
     need = line_sheet_panels.plan_room_in(_plan_path(d), d.sheet.corridor)
     slot = (left, bottom, across - need / c.layout.size[0], up)
-    ((x0, x1, low, high),) = line_views(
-        [(start, start + s.x_span, *d.window)], [slot], c.layout.size
+    ((x0, x1, low, high),) = run_on_views(
+        [(start, start + s.x_span, *d.window)], [slot], c.layout.size, [s], epsg=c.epsg
     )
-    d = drawing(d.sheet, c.depth_m, reach=low, span=(x0, x1))
+    d = drawing(d.sheet, c.depth_m, reach=low, span=(x0, x1), epsg=c.epsg)
     d.scale_denominator = scale_denominator((x0, x1), slot, c.layout.size)
     d.x_limits, d.shown, d.width = (x0, x1), (low, high), slot[2]
     return d
@@ -961,6 +964,7 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
         d = c.drawings[sheet.line.line_id]
         line = sheet.line
         inputs |= set(line.files)
+        inputs |= {path for path in [run_terrain(line)] if path is not None}
         inputs |= {Path(model.path) for model in sheet.magnetic_models}
         inputs |= set(sheet.magnetic_grids.values())
         lines.append(

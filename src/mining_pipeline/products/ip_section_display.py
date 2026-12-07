@@ -18,8 +18,11 @@ model page draws its cells whole (:func:`cells_to_grid`). Nothing here changes a
 
 from __future__ import annotations
 
+import functools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -56,6 +59,11 @@ __all__ = [
     "flush",
     "hatch_unmodelled",
     "line_views",
+    "carried_terrain",
+    "run_on_ground",
+    "run_on_views",
+    "run_terrain",
+    "widen",
     "resolved_base",
     "running_median",
     "scale_denominator",
@@ -431,18 +439,108 @@ def line_views(windows, rects, size) -> list[Box]:
     return views
 
 
-def widen(s: Section, start: float, end: float) -> Section:
-    """``s`` on a display grid carried on past its line's ends to ``start`` and ``end``
-    (positions along the line), where its panel runs on past them (:func:`line_views`): the
-    columns added hold no model and no depth of investigation, under the model's surface held
-    level from the line's end, so :func:`flush` hatches the ground there as holding no model."""
+def run_terrain(line) -> Path | None:
+    """The elevation raster a line's run took its ground from (``terrain_source`` in the line's
+    record), where the run recorded one and the file is there."""
+
+    source = (getattr(line, "metadata", None) or {}).get("terrain_source")
+    path = Path(str(source)) if source else None
+    return path if path is not None and path.is_file() else None
+
+
+@functools.cache
+def _terrain(path: str, epsg: int):
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+
+    return SceneRasterTerrain(path, epsg=epsg, fallback=np.nan, bilinear=True)
+
+
+def carried_terrain(stations: pd.DataFrame, terrain: Path, epsg: int, along) -> np.ndarray:
+    """The elevation of ``terrain`` at the positions ``along`` a line whose located stations are
+    ``stations`` (``station_m``, ``easting``, ``northing`` in ``epsg``), the line carried on
+    straight past its ends (``StationLine.reaching``), read bilinearly between the raster's
+    cells as the drill package's long sections read their ground past a line's ends
+    (``SceneRasterTerrain``); NaN where the raster holds no value."""
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+
+    along = np.atleast_1d(np.asarray(along, float))
+    if not along.size:
+        return np.zeros(0)
+    line = StationLine(stations).reaching(float(along.min()), float(along.max()))
+    return np.asarray(_terrain(str(terrain), int(epsg))(*line.xy(along)), float)
+
+
+def _past_ends(s: Section, start: float, end: float) -> tuple[np.ndarray, np.ndarray]:
+    """The display columns :func:`widen` adds to ``s`` before its first and after its last to
+    reach ``start`` and ``end``."""
 
     step = DISPLAY_STEP_M
     x = np.asarray(s.x, float)
     before = np.arange(x[0] - step, start - step / 2.0, -step)[::-1]
-    after = np.arange(x[-1] + step, end + step / 2.0, step)
+    return before, np.arange(x[-1] + step, end + step / 2.0, step)
+
+
+def run_on_ground(s: Section, along, epsg: int | None) -> np.ndarray:
+    """The ground at the positions ``along`` past the ends of ``s``'s line: the terrain the
+    line's run took its ground from (:func:`run_terrain`) along the line carried on past its
+    ends (:func:`carried_terrain`, in ``epsg``, the coordinate system of the line's stations);
+    NaN where no such terrain is given or it holds no value."""
+
+    along = np.atleast_1d(np.asarray(along, float))
+    terrain = run_terrain(s.line) if epsg is not None else None
+    if terrain is None or epsg is None or not along.size:
+        return np.full(along.shape, np.nan)
+    return carried_terrain(s.line.stations, terrain, epsg, along)
+
+
+def run_on_views(windows, rects, size, sections: Sequence[Section], *, epsg=None) -> list[Box]:
+    """:func:`line_views`, each window's top raised where its panel runs on past its line's ends
+    over ground higher than the line's own (:func:`run_on_ground`), so the panel's top clears
+    that ground by as much as the window clears the line's own highest ground, rounded up to
+    10 m as the drill package's long sections round theirs. A higher top can make the scale
+    smaller and the run on longer, so this is repeated until the tops stand (at most four
+    times, after which a top over ground rising steeply away can stand short of its far end)."""
+
+    views = line_views(windows, rects, size)
+    if epsg is None:
+        return views
+    clears = [z1 - float(np.max(s.ground)) for (*_, z1), s in zip(windows, sections, strict=True)]
+    for _ in range(4):
+        raised = []
+        for (x0, x1, z0, z1), view, s, clear in zip(windows, views, sections, clears, strict=True):
+            past = run_on_ground(s, np.r_[_past_ends(s, view[0], view[1])], epsg)
+            if np.isfinite(past).any() and np.nanmax(past) + clear > z1:
+                z1 = 10.0 * math.ceil((float(np.nanmax(past)) + clear) / 10.0)
+            raised.append((x0, x1, z0, z1))
+        if raised == list(windows):
+            break
+        windows = raised
+        views = line_views(windows, rects, size)
+    return views
+
+
+def widen(s: Section, start: float, end: float, *, epsg: int | None = None) -> Section:
+    """``s`` on a display grid carried on past its line's ends to ``start`` and ``end``
+    (positions along the line), where its panel runs on past them (:func:`line_views`): the
+    columns added hold no model and no depth of investigation, so :func:`flush` hatches the
+    ground there as holding no model. Their ground is the terrain the line's run took its ground
+    from, carried on past the line's ends (:func:`run_on_ground`), where it stands higher than
+    the grid's top with rows added above to reach it; where no such terrain is given or it holds
+    no value, the model's surface held level from the line's end. Its rows are left in the
+    order :func:`flush` sorts them in."""
+
+    step = DISPLAY_STEP_M
+    x = np.asarray(s.x, float)
+    before, after = _past_ends(s, start, end)
     if not len(before) and not len(after):
         return s
+    ground = np.r_[np.full(len(before), s.ground[0]), s.ground, np.full(len(after), s.ground[-1])]
+    added = np.r_[np.arange(len(before)), len(before) + len(x) + np.arange(len(after))]
+    sampled = run_on_ground(s, np.r_[before, after], epsg)
+    ground[added] = np.where(np.isfinite(sampled), sampled, ground[added])
+    z = np.asarray(s.z, float)
+    above = np.arange(z.max() + step, ground.max() + step, step)
 
     def padded(values) -> np.ndarray:
         values = np.asarray(values, float)
@@ -452,13 +550,17 @@ def widen(s: Section, start: float, end: float) -> Section:
             axis=-1,
         )
 
-    ground = np.r_[np.full(len(before), s.ground[0]), s.ground, np.full(len(after), s.ground[-1])]
+    def grown(values) -> np.ndarray:
+        values = padded(values)
+        return np.vstack([values, np.full((len(above), values.shape[1]), np.nan)])
+
     return replace(
         s,
         x=np.r_[before, x, after],
+        z=np.r_[z, above],
         ground=ground,
-        fields={name: padded(values) for name, values in s.fields.items()},
-        cell_fields={name: padded(values) for name, values in s.cell_fields.items()},
+        fields={name: grown(values) for name, values in s.fields.items()},
+        cell_fields={name: grown(values) for name, values in s.cell_fields.items()},
         doi={name: padded(values) for name, values in s.doi.items()},
         base=None,
         unmodelled=None,

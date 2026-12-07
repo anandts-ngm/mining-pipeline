@@ -877,6 +877,92 @@ def test_a_susceptibility_page_draws_the_readings_its_model_fitted_or_says_none_
     plt.close(figure)
 
 
+@pytest.mark.parametrize("levelled", [True, False])
+def test_a_susceptibility_page_draws_its_runs_grid_under_the_readings_on_their_reference(
+    tmp_path, levelled
+):
+    """Under the readings the page draws the magnetics run's gridded field along the section as
+    a grey line, each cell less the level the inversion took as its reference, over the ground
+    the model's readings cover only. Where the inversion's record does not say it fitted the
+    levelled field the grid is made from, the grid is on another reference and no line is drawn."""
+
+    import matplotlib.pyplot as plt
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.core.drilling.package_models import StraightPlane
+    from mining_pipeline.core.drilling.package_scene import _read_magnetics
+    from mining_pipeline.core.magnetics.body_response import MagneticReadings
+    from mining_pipeline.products import package_frame as frame
+    from mining_pipeline.products.drill_package_long import (
+        GRIDDED_FIELD_COLOUR,
+        field_profile,
+        long_views,
+    )
+
+    run = tmp_path / "run"
+    scope = run / "inversion" / "block_MAG"
+    scope.mkdir(parents=True)
+    (scope / "block_MAG_Scalar_Susceptibility_Model_v01.vtu").write_bytes(b"")
+    pd.DataFrame(
+        {
+            "easting_m": 600_000.0 + np.array([10.0, 50.0, 90.0, 50.0]),
+            "northing_m": 5_400_000.0 + np.array([5.0, -20.0, 0.0, 200.0]),
+            "observed_nt": [1.0, 2.0, 3.0, 4.0],
+            "predicted_nt": [1.5, 2.5, 3.5, 4.5],
+        }
+    ).to_parquet(scope / "block_MAG_Scalar_Data_Residuals_v01.parquet")
+    record: dict[str, Any] = {"base_cell_m": 25.0, "data_reference": {"level_nt": 56.0}}
+    if levelled:
+        record["observed_field"] = "levelled_nt with the level of data_reference removed"
+    (scope / "block_MAG_Inversion_Metadata_v01.json").write_text(
+        json.dumps(record), encoding="utf-8"
+    )
+    grid = run / "Test_Ground_Magnetic_residual_tmi_v01.tif"
+    columns = np.tile(np.arange(30, dtype="float32"), (30, 1))
+    with rasterio.open(
+        grid, "w", driver="GTiff", width=30, height=30, count=1, dtype="float32",
+        crs="EPSG:32648", transform=from_origin(599_900.0, 5_400_150.0, 10.0, 10.0),
+    ) as target:  # fmt: skip
+        target.write(100.0 + 10.0 * columns, 1)
+    pattern = str(run / "inversion" / "*" / "*_Scalar_Susceptibility_Model_v01.vtu")
+    scene: Any = SimpleNamespace(
+        spec={"geophysics": {"magnetics": {"models": [{"pattern": pattern}]}}},
+        resolve=Path,
+        inputs=[],
+    )
+    _read_magnetics(scene)
+    assert scene.mag_readings["MAG"] == MagneticReadings(
+        scope / "block_MAG_Scalar_Data_Residuals_v01.parquet",
+        scope / "block_MAG_Inversion_Metadata_v01.json",
+        grid,
+    )
+    view = long_views((0.0, 100.0, 900.0, 1000.0), 2, chi=True)["chi"][0]
+    drawing: Any = SimpleNamespace(scene=scene)
+    section: Any = SimpleNamespace(
+        sec=SimpleNamespace(plane=StraightPlane(600_000.0, 5_400_000.0, 90.0)), line=None
+    )
+    figure = plt.figure(figsize=frame.PAGE)
+    assert field_profile(figure, drawing, section, view, 10.0)
+    (axes,) = figure.axes
+    grey = [line for line in axes.lines if line.get_color() == GRIDDED_FIELD_COLOUR]
+    observed = next(line for line in axes.lines if line.get_marker() == "o")
+    assert sorted(np.asarray(observed.get_ydata(), float)) == [1.0, 2.0, 3.0]
+    if not levelled:
+        assert not grey
+        plt.close(figure)
+        return
+    (line,) = grey
+    assert line.get_zorder() < observed.get_zorder()
+    x, values = (np.asarray(v, float) for v in line.get_data())
+    # The readings' hull meets the section from 18 m to 90 m east of its origin.
+    inside, outside = (x > 18.5) & (x < 89.5), (x < 17.5) | (x > 90.5)
+    assert inside.any() and outside.any() and np.isnan(values[outside]).all()
+    expected = 100.0 + 10.0 * np.floor((x[inside] + 100.0) / 10.0) - 56.0
+    assert values[inside] == pytest.approx(expected)
+    plt.close(figure)
+
+
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     out = tmp_path / "package"

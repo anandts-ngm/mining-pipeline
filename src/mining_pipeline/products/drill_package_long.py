@@ -12,6 +12,7 @@ import copy
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import matplotlib.patheffects as pe
@@ -43,6 +44,7 @@ from mining_pipeline.products.drill_package_sections import (
 )
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
+    DISPLAY_STEP_M,
     DOI_LINE,
     line_views,
     scale_denominator,
@@ -65,6 +67,9 @@ LONG_PAGE_WORDS = {
 #: The height of the measured field's profile on a susceptibility page whose section's other
 #: pages draw one panel (:func:`chi_slots`).
 PROFILE_IN = 1.3
+#: The run's gridded field drawn under the readings: grey, so it reads as a guide between the
+#: readings and never as data of the same weight as them.
+GRIDDED_FIELD_COLOUR = "#9e9e9e"
 
 #: A panel's rectangle and what it shows: (left, bottom, width, height) as fractions of the
 #: page and (x0, x1, z0, z1) in metres.
@@ -410,19 +415,15 @@ def profile_readings(D: PackageDrawing, ls: LongSection, x_limits) -> tuple[Any,
     ``predicted_nt``); and the half-width they were read within. A reading farther off the
     section than a cell of the model informs other cells than those the section cuts."""
 
-    import json
-
     import pandas as pd
 
     S = D.scene
     frames, half = [], 0.0
-    for name, (path, record) in S.mag_readings.items():
-        cell = 25.0
-        if record.is_file():
-            cell = float(json.loads(record.read_text(encoding="utf-8")).get("base_cell_m", cell))
+    for name, fitted in S.mag_readings.items():
+        cell = float(_record(fitted.record).get("base_cell_m", 25.0))
         half = max(half, cell)
         readings = pd.read_parquet(
-            path, columns=["easting_m", "northing_m", "observed_nt", "predicted_nt"]
+            fitted.readings, columns=["easting_m", "northing_m", "observed_nt", "predicted_nt"]
         )
         x, offset = ls.sec.plane.project(readings.easting_m, readings.northing_m)
         near = (np.abs(offset) <= cell) & (x >= x_limits[0]) & (x <= x_limits[1])
@@ -440,24 +441,70 @@ def profile_readings(D: PackageDrawing, ls: LongSection, x_limits) -> tuple[Any,
     return found, half
 
 
+def _record(path: Path) -> dict[str, Any]:
+    import json
+
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def gridded_field(D: PackageDrawing, ls: LongSection, x_limits) -> list[tuple[Any, Any]]:
+    """Each magnetic model's run's gridded measured field (``MagneticReadings.grid``) along the
+    long section ``ls`` between ``x_limits``, every display step, each value its grid cell's
+    (``line_profiles.grid_profile``) less the level the inversion took as its reference, as
+    (positions, values): the readings' own reference, so the line lies under the readings it was
+    gridded from. Drawn only where the inversion records that it fitted the levelled field the
+    grid is made from (``observed_field``) and the level it removed
+    (``data_reference.level_nt``), and only over the ground the model's readings cover (their
+    convex hull), since elsewhere the run's grid holds readings the model was not fitted to."""
+
+    import pandas as pd
+    import shapely
+
+    from mining_pipeline.core.interpretation.line_profiles import grid_profile
+
+    x = np.arange(x_limits[0], x_limits[1] + DISPLAY_STEP_M / 2, DISPLAY_STEP_M)
+    e, n = (np.asarray(v, float) for v in ls.sec.plane.reaching(x[0], x[-1]).xy(x))
+    out = []
+    for fitted in D.scene.mag_readings.values():
+        record = _record(fitted.record)
+        level = (record.get("data_reference") or {}).get("level_nt")
+        levelled = str(record.get("observed_field", "")).startswith("levelled_nt")
+        if fitted.grid is None or level is None or not levelled:
+            continue
+        points = pd.read_parquet(fitted.readings, columns=["easting_m", "northing_m"])
+        hull = shapely.MultiPoint(points.to_numpy(float)).convex_hull
+        inside = shapely.contains_xy(hull, e, n)
+        values = np.where(inside, grid_profile(fitted.grid, e, n) - float(level), np.nan)
+        if np.isfinite(values).any():
+            out.append((x, values))
+    return out
+
+
 def field_profile(fig, D: PackageDrawing, ls: LongSection, view: View, titled: float) -> bool:
     """Above a long section's susceptibility panel, on its station axis, the field its magnetic
     model was fitted to (:func:`profile_readings`): each reading as a black dot and the field
-    the model predicts there as a red cross, so the panel below reads against the data it came
-    from. Where no reading lies within a cell of the section, one line says so in place of an
-    empty frame. Returns whether it draws the profile."""
+    the model predicts there as a red cross, over the run's gridded field along the section as a
+    thin grey line where it is on the readings' reference (:func:`gridded_field`), so the panel
+    below reads against the data it came from. Where neither lies near the section, one line
+    says so in place of an empty frame. Returns whether it draws the profile."""
 
     S = D.scene
     rect, (x0, x1, _, _) = view
     found, half = profile_readings(D, ls, (x0, x1))
+    gridded = gridded_field(D, ls, (x0, x1))
+    reach = f"{half:.0f} m" if half else "a cell"
+    shown = [
+        f"the readings within {reach} of the section (black dots) and the field the model "
+        "predicts at them (red crosses)"
+        if len(found)
+        else f"no reading lies within {reach} of the section",
+        *(["the run's gridded field along the section (grey line)"] if gridded else []),
+    ]
     title = (
-        f"a. Measured magnetic field the 3-D model {', '.join(S.mag_names)} was fitted to: the "
-        f"readings within {half:.0f} m of the section (black dots) and the field the model "
-        "predicts at them (red crosses), each less the level the inversion took as its "
-        "reference"
+        f"a. Measured magnetic field the 3-D model {', '.join(S.mag_names)} was fitted to: "
+        f"{'; '.join(shown)}; each less the level the inversion took as its reference"
     )
-    if not len(found):
-        reach = f"{half:.0f} m" if half else "a cell"
+    if not len(found) and not gridded:
         frame.fit_text(
             fig,
             f"a. Measured magnetic field: no reading the 3-D model {', '.join(S.mag_names)} was "
@@ -467,9 +514,12 @@ def field_profile(fig, D: PackageDrawing, ls: LongSection, view: View, titled: f
         )
         return False
     ax = fig.add_axes(rect)
-    ax.plot(found.x, found.observed, ls="none", marker="o", ms=1.6, color="black", zorder=3)
-    ax.plot(found.x, found.predicted, ls="none", marker="x", ms=2.2, mew=0.5, color="#c62828",
-            zorder=4)  # fmt: skip
+    for x, values in gridded:
+        ax.plot(x, values, color=GRIDDED_FIELD_COLOUR, lw=0.6, zorder=2)
+    if len(found):
+        ax.plot(found.x, found.observed, ls="none", marker="o", ms=1.6, color="black", zorder=3)
+        ax.plot(found.x, found.predicted, ls="none", marker="x", ms=2.2, mew=0.5,
+                color="#c62828", zorder=4)  # fmt: skip
     ax.axhline(0.0, color="#777777", lw=0.4, zorder=1)
     ax.set_xlim(x0, x1)
     ax.set_ylabel("nT", fontsize=6.2)

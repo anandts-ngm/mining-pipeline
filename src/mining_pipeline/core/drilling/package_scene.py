@@ -69,7 +69,7 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
-from mining_pipeline.core.magnetics.body_response import block_files
+from mining_pipeline.core.magnetics.body_response import MagneticReadings, fitted_readings
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -216,12 +216,10 @@ class PackageScene:
     mag_doi_level: float
     mag_paths: list[Path]
     mag_names: list[str]
-    #: The readings each magnetic model was fitted to, with the field it predicts at them, and
-    #: its inversion's record (``<scope>_Scalar_Data_Residuals_v01.parquet`` and
-    #: ``<scope>_Inversion_Metadata_v01.json`` beside the model, ``body_response.block_files``),
-    #: where its run wrote them, by the model's name; a long section's susceptibility page draws
-    #: the readings as a profile.
-    mag_readings: dict[str, tuple[Path, Path]]
+    #: What each magnetic model was fitted to (``body_response.MagneticReadings``), where its
+    #: run wrote it, by the model's name; a long section's susceptibility page draws it as a
+    #: profile.
+    mag_readings: dict[str, MagneticReadings]
     volumes: list[dict[str, Any]]
     volume_by_rank: dict[int, dict[str, Any]]
     volume_by_id: dict[str, dict[str, Any]]
@@ -602,11 +600,16 @@ def _read_magnetics(S: PackageScene) -> None:
     S.mag_readings = {}
     for name, path in zip(S.mag_names, S.mag_paths, strict=True):
         S.inputs.append((f"magnetic model ({name}, scalar susceptibility)", path, True))
-        readings, record = block_files(path, "scalar")
-        if readings.is_file():
-            S.mag_readings[name] = (readings, record)
+        fitted = fitted_readings(path, "scalar")
+        if not fitted.readings.is_file():
+            continue
+        S.mag_readings[name] = fitted
+        S.inputs.append(
+            (f"magnetic readings fitted ({name}), observed and predicted", fitted.readings, True)
+        )
+        if fitted.grid is not None:
             S.inputs.append(
-                (f"magnetic readings fitted ({name}), observed and predicted", readings, True)
+                (f"magnetic field grid ({name}), residual total field", fitted.grid, True)
             )
 
 

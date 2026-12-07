@@ -926,6 +926,70 @@ def test_a_section_running_on_past_its_line_s_ends_holds_no_model_there_and_is_h
         assert np.array_equal(out.unmodelled[name][:, ~added], own.unmodelled[name])
 
 
+def test_a_section_running_on_past_its_line_s_ends_stands_on_its_run_s_terrain(tmp_path):
+    """Past a line's ends the section's ground is the terrain its run took its ground from,
+    read along the line carried on straight past its ends, as the drill package's long sections
+    read theirs; where the run's terrain is not there, the model's surface held level."""
+
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products.ip_package import _ground_words
+    from mining_pipeline.products.ip_section_display import (
+        flush,
+        line_section,
+        line_views,
+        run_on_ground,
+        run_on_views,
+        widen,
+    )
+
+    run_on_words = "past the line's ends the terrain its run read"
+    east, north = 600_000.0, 5_400_000.0
+    terrain = tmp_path / "terrain.tif"
+    centres = east - 100.0 + 5.0 * np.arange(60) + 2.5
+    with rasterio.open(
+        terrain, "w", driver="GTiff", width=60, height=20, count=1, dtype="float64",
+        crs="EPSG:32648", transform=from_origin(east - 100.0, north + 50.0, 5.0, 5.0),
+    ) as target:  # fmt: skip
+        target.write(np.tile(1000.0 + 0.2 * (centres - east), (20, 1)), 1)
+    line, _cells = _grid_line()
+    line.stations = pd.DataFrame(
+        {"station_m": [5.0, 40.0], "easting": [east + 5.0, east + 40.0], "northing": north}
+    )
+    line.metadata = {"terrain_source": str(terrain)}
+    s = line_section(line)
+    out = widen(s, float(s.x[0]) - 20.0, float(s.x[-1]) + 30.0, epsg=32648)
+    added = (out.x < s.x[0]) | (out.x > s.x[-1])
+    assert added.any()
+    assert out.ground[added] == pytest.approx(1000.0 + 0.2 * out.x[added])
+    assert np.array_equal(out.ground[~added], s.ground)
+    # The grid reaches up to the highest ground past the end, every pixel under it hatched.
+    assert out.z.max() >= out.ground.max() > s.z.max()
+    drawn = flush(out, float(s.z.min()))
+    assert drawn.unmodelled is not None
+    under = drawn.z[:, None] <= drawn.ground[None, :]
+    assert drawn.unmodelled["chargeability"][:, added][under[:, added]].all()
+    # A panel running on past the line's ends has its top raised to clear the ground there by
+    # as much as the window clears the line's own ground.
+    window = (float(s.x[0]), float(s.x[-1]), float(s.z.min()), GROUND + 5.0)
+    rect, size = (0.1, 0.1, 0.8, 0.8), (8.0, 4.0)
+    ((_, _, _, flat_top),) = line_views([window], [rect], size)
+    ((x0, x1, _, top),) = run_on_views([window], [rect], size, [s], epsg=32648)
+    assert top > flat_top == window[3] and x1 > float(s.x[-1])
+    ends = np.r_[np.arange(float(s.x[0]), x0, -2.5), np.arange(float(s.x[-1]), x1, 2.5)]
+    assert top >= np.nanmax(run_on_ground(s, ends, 32648)) + 5.0
+    # The page's key says what the ground line is past the line's ends only where it runs on.
+    surface = "ground: the model's surface"
+    assert _ground_words(line, [(None, out, None)]) == f"{surface}, {run_on_words}"
+    assert _ground_words(line, [(None, s, None)]) == surface
+    line.metadata = {"terrain_source": str(tmp_path / "gone.tif")}
+    held = widen(s, float(s.x[0]) - 20.0, float(s.x[-1]) + 30.0, epsg=32648)
+    assert (held.ground[held.x < s.x[0]] == s.ground[0]).all()
+    assert (held.ground[held.x > s.x[-1]] == s.ground[-1]).all()
+    assert _ground_words(line, [(None, held, None)]) == surface
+
+
 def test_the_ip_and_drill_packages_draw_one_section_alike(monkeypatch):
     """The IP package's line page and the drill package's long section hand the same section to
     the one shared renderer (``products.section_panel``), so they draw it alike: the same
@@ -1666,7 +1730,7 @@ def test_a_line_page_keys_the_model_base_and_the_hatch_only_where_a_panel_draws_
             )
             for base, unmodelled in panels
         ]  # fmt: skip
-        _key(figure, drawn)
+        _key(figure, drawn, "ground: the model's surface")
         return {text.get_text() for text in figure.findobj(Text)}
 
     base, hatch = "model base: no model below it", "no model: hatched, drawn in no colour"
