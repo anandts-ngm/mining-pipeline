@@ -53,13 +53,29 @@ const SceneInspection = (() => {
         evidence is in the number the drill, trench and line packages give, so a label never
         reads as a target's on evidence too weak to glow (the owner's decisions of 4 December
         2026; the consistency audit of 7 December 2026, F02). The models' weights and whether its
-        run ranks barren ground first are in its details and on its hover. */
-    function depositLabel(deposit) {
+        run ranks barren ground first are in its details and on its hover. ``named``: the body's
+        name follows its rank, as the layer tree and its details give it (depositName), where
+        another body's label would read the same (namedDeposits). */
+    function depositLabel(deposit, named = false) {
         const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
+        const head = named ? `#${deposit.rank} ${bodyName(deposit)} ·` : `#${deposit.rank}`;
         if (!lead)
-            return `#${deposit.rank} ${short}`;
+            return `${head} ${short}`;
         const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
-        return `#${deposit.rank} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
+        return `${head} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
+    }
+    /** The places in ``deposits`` (one for each body, undefined where it is no deposit body) of
+        the bodies whose labels would read the same as another's, which depositLabel therefore
+        names. Bodies of equal evidence share a rank (scene_deposits.OPENING_RULE), so a run's
+        magnetic bodies of one leading model and one Bayes factor carry one label otherwise:
+        Nudengiin Khar's six bodies ranked 12 with BF 0.81 among them. */
+    function namedDeposits(deposits) {
+        const places = new Map();
+        deposits.forEach((deposit, i) => { if (deposit) {
+            const label = depositLabel(deposit);
+            places.set(label, [...(places.get(label) ?? []), i]);
+        } });
+        return new Set([...places.values()].filter(list => list.length > 1).flat());
     }
     function shellName(body) {
         const key = String(body.quantity || "").toLowerCase();
@@ -1162,5 +1178,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
+    return { drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install };
 })();

@@ -306,6 +306,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A deposit body's leading deposit model's colour, null on a page written before the bodies were
     // filled by their quantity (7 December 2026), whose bodies are filled in it already.
+    // The deposit bodies whose labels would read the same as another's, which are labelled with
+    // their names too (SceneInspection.namedDeposits); the same in either language.
+    const namedDeposits = SceneInspection.namedDeposits(S.bodies.map(bd => bd.deposit));
     function modelColour(i) { return SceneInspection.hexColour(S.bodies[i].deposit?.model_colour); }
     // A deposit body's fill: its quantity's colour, or its model's while the reader asks for it.
     function depositFill(i) { return colourByModel && modelColour(i) || S.bodies[i].colour; }
@@ -1311,12 +1314,14 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
         // clear is written over the labels there, though never under a panel (SceneLabels.place,
         // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
+        // Bodies of equal evidence share a rank, so where two labels would read the same each carries
+        // its body's name too (namedDeposits).
         meshes.forEach((m, i) => {
             const deposit = S.bodies[i].deposit;
             if (!deposit || !visible[i] || ghostBody(i) || !m.bounds)
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit, namedDeposits.has(i)), top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -2553,7 +2558,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
         }
         else if (hidden.has('deposits'))
@@ -3436,7 +3441,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 items.push({ key: `section:${m.index}`, name: say(record.name), kind: 'Section', also: [record.name], ...within(m.area) });
         });
         S.bodies.forEach((bd, i) => { const d = bd.deposit; if (d)
-            items.push({ key: `body:${i}`, name: SceneInspection.bodyName(d), kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d), also: [SceneInspection.depositLabel(d), d.body, ...(d.name ? [d.name] : []), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
+            items.push({ key: `body:${i}`, name: SceneInspection.bodyName(d), kind: 'Deposit-hypothesis body', note: SceneInspection.depositLabel(d, namedDeposits.has(i)), also: [SceneInspection.depositLabel(d, namedDeposits.has(i)), d.body, ...(d.name ? [d.name] : []), d.target, ...(d.leading ? [say(d.leading.label)] : [])], ...within(layerArea(bd)) }); });
         (S.overlays || []).forEach((ov, oi) => {
             const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi];
             (rings || []).forEach((r, ri) => {

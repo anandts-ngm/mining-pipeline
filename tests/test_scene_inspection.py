@@ -407,6 +407,16 @@ const card=SceneInspection.bodyDetails({name:'b',deposit:magnetic},32647);
 assert.equal(card.title,'magnetic body 09 of the Altan Jim ground survey · Porphyry Mo');
 assert.equal(card.id,'GAltan_Jim-SCALAR-09');
 assert.equal(Object.fromEntries(card.sections.find(s=>s.title==='Drawn from').rows).Body,'GAltan_Jim-SCALAR-09');
+// Bodies of equal evidence share a rank: where two labels would read the same, each carries its
+// body's name after its rank, as the layer tree and the details name it; a label no other body's
+// repeats stays short.
+const tied=[{...magnetic,rank:12,glow:'weak'},{...magnetic,body:'GShar_Aarag-SCALAR-03',name:'magnetic body 03 of the Shar Aarag ground survey',rank:12,glow:'weak'},undefined,{...body,rank:12,glow:'positive'},{...magnetic,rank:13,glow:'weak'}];
+const named=SceneInspection.namedDeposits(tied);
+assert.deepEqual([...named].sort(),[0,1]);
+assert.equal(SceneInspection.depositLabel(tied[0],named.has(0)),'#12 magnetic body 09 of the Altan Jim ground survey · Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel(tied[1],named.has(1)),'#12 magnetic body 03 of the Shar Aarag ground survey · Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel(tied[4],named.has(4)),'#13 Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...tied[3],leading:null,top:null,models:[]},true),'#12 IP3D-04 · no deposit model ranked');
 SceneI18n.set('mn');
 assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,model:'polymetallic_vein',bayes_factor_vs_barren:2.04,factor_text:'2'},rank:20,glow:'weak'}),'#20 Олон металлын судал · BF 2 (сул)');
 SceneI18n.configure({translations:{mn:{'Altan Jim':'Алтан Жим'}}});
