@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -60,8 +59,6 @@ __all__ = [
     "hatch_unmodelled",
     "line_views",
     "carried_terrain",
-    "run_on_ground",
-    "run_on_views",
     "run_terrain",
     "widen",
     "resolved_base",
@@ -471,76 +468,37 @@ def carried_terrain(stations: pd.DataFrame, terrain: Path, epsg: int, along) -> 
     return np.asarray(_terrain(str(terrain), int(epsg))(*line.xy(along)), float)
 
 
-def _past_ends(s: Section, start: float, end: float) -> tuple[np.ndarray, np.ndarray]:
-    """The display columns :func:`widen` adds to ``s`` before its first and after its last to
-    reach ``start`` and ``end``."""
-
-    step = DISPLAY_STEP_M
-    x = np.asarray(s.x, float)
-    before = np.arange(x[0] - step, start - step / 2.0, -step)[::-1]
-    return before, np.arange(x[-1] + step, end + step / 2.0, step)
-
-
-def run_on_ground(s: Section, along, epsg: int | None) -> np.ndarray:
-    """The ground at the positions ``along`` past the ends of ``s``'s line: the terrain the
-    line's run took its ground from (:func:`run_terrain`) along the line carried on past its
-    ends (:func:`carried_terrain`, in ``epsg``, the coordinate system of the line's stations);
-    NaN where no such terrain is given or it holds no value."""
-
-    along = np.atleast_1d(np.asarray(along, float))
-    terrain = run_terrain(s.line) if epsg is not None else None
-    if terrain is None or epsg is None or not along.size:
-        return np.full(along.shape, np.nan)
-    return carried_terrain(s.line.stations, terrain, epsg, along)
-
-
-def run_on_views(windows, rects, size, sections: Sequence[Section], *, epsg=None) -> list[Box]:
-    """:func:`line_views`, each window's top raised where its panel runs on past its line's ends
-    over ground higher than the line's own (:func:`run_on_ground`), so the panel's top clears
-    that ground by as much as the window clears the line's own highest ground, rounded up to
-    10 m as the drill package's long sections round theirs. A higher top can make the scale
-    smaller and the run on longer, so this is repeated until the tops stand (at most four
-    times, after which a top over ground rising steeply away can stand short of its far end)."""
-
-    views = line_views(windows, rects, size)
-    if epsg is None:
-        return views
-    clears = [z1 - float(np.max(s.ground)) for (*_, z1), s in zip(windows, sections, strict=True)]
-    for _ in range(4):
-        raised = []
-        for (x0, x1, z0, z1), view, s, clear in zip(windows, views, sections, clears, strict=True):
-            past = run_on_ground(s, np.r_[_past_ends(s, view[0], view[1])], epsg)
-            if np.isfinite(past).any() and np.nanmax(past) + clear > z1:
-                z1 = 10.0 * math.ceil((float(np.nanmax(past)) + clear) / 10.0)
-            raised.append((x0, x1, z0, z1))
-        if raised == list(windows):
-            break
-        windows = raised
-        views = line_views(windows, rects, size)
-    return views
-
-
-def widen(s: Section, start: float, end: float, *, epsg: int | None = None) -> Section:
+def widen(
+    s: Section, start: float, end: float, *, epsg: int | None = None, top: float | None = None
+) -> Section:
     """``s`` on a display grid carried on past its line's ends to ``start`` and ``end``
     (positions along the line), where its panel runs on past them (:func:`line_views`): the
     columns added hold no model and no depth of investigation, so :func:`flush` hatches the
     ground there as holding no model. Their ground is the terrain the line's run took its ground
-    from, carried on past the line's ends (:func:`run_on_ground`), where it stands higher than
-    the grid's top with rows added above to reach it; where no such terrain is given or it holds
-    no value, the model's surface held level from the line's end. Its rows are left in the
-    order :func:`flush` sorts them in."""
+    from (:func:`run_terrain`) along the line carried on past its ends (:func:`carried_terrain`,
+    in ``epsg``, the coordinate system of the line's stations); where no such terrain is given
+    or it holds no value, the model's surface held level from the line's end.
+
+    That ground never sets the panel: the panel's scale and top are the section's own
+    (:func:`line_views`), and ground rising above the top (``top``) is cut at the frame. Where
+    it stands higher than the grid's top, rows are added above up to it or to ``top``, so the
+    hatch reaches the frame under it; they are left in the order :func:`flush` sorts them in."""
 
     step = DISPLAY_STEP_M
     x = np.asarray(s.x, float)
-    before, after = _past_ends(s, start, end)
+    before = np.arange(x[0] - step, start - step / 2.0, -step)[::-1]
+    after = np.arange(x[-1] + step, end + step / 2.0, step)
     if not len(before) and not len(after):
         return s
     ground = np.r_[np.full(len(before), s.ground[0]), s.ground, np.full(len(after), s.ground[-1])]
-    added = np.r_[np.arange(len(before)), len(before) + len(x) + np.arange(len(after))]
-    sampled = run_on_ground(s, np.r_[before, after], epsg)
-    ground[added] = np.where(np.isfinite(sampled), sampled, ground[added])
+    terrain = run_terrain(s.line) if epsg is not None else None
+    if terrain is not None and epsg is not None:
+        added = np.r_[np.arange(len(before)), len(before) + len(x) + np.arange(len(after))]
+        sampled = carried_terrain(s.line.stations, terrain, epsg, np.r_[before, after])
+        ground[added] = np.where(np.isfinite(sampled), sampled, ground[added])
     z = np.asarray(s.z, float)
-    above = np.arange(z.max() + step, ground.max() + step, step)
+    reach = float(ground.max()) if top is None else min(float(ground.max()), top)
+    above = np.arange(z.max() + step, reach + step, step)
 
     def padded(values) -> np.ndarray:
         values = np.asarray(values, float)

@@ -54,9 +54,6 @@ from mining_pipeline.products.ip_section_display import (
 LONG_TITLE_LINES = 2
 #: A long section is drawn from above its ground to at least this far below it.
 LONG_DEPTH_M = 350.0
-#: How far a long section's top stands above its ground at least where its panels run on past
-#: its ends (over the section itself 70 m, room for the projected holes' labels).
-RUN_ON_CLEAR_M = 20.0
 #: Each page's quantity as its title names it.
 LONG_PAGE_WORDS = {
     "charge": "chargeability",
@@ -162,20 +159,12 @@ def long_sections(D: PackageDrawing) -> list[LongSection]:
             if line is not None
             else 0
         )
-        # The panels run on past the section's ends, so their top must clear the ground there
-        # too, by less than over the section itself, where the projected holes' labels stand; a
-        # higher top can make the scale smaller and the run longer, so this is repeated until
-        # the top stands.
-        chi = bool(S.mag_paths)
-        for _ in range(4):
-            views = long_views((xs[0], xs[-1], z0, z1), 1 + joints, chi=chi)
-            x0, x1 = views[1 + joints][0][1][:2]
-            along = np.arange(5 * math.floor(x0 / 5), x1 + 5.0, 5.0)
-            drawn = plane.reaching(along[0], along[-1])
-            top = 10 * math.ceil((np.nanmax(S.ground(*drawn.xy(along))) + RUN_ON_CLEAR_M) / 10)
-            if top <= z1:
-                break
-            z1 = top
+        # The scale and the top are the section's own; where its panels run on past its ends
+        # (``ip_section_display.widen``), ground rising above the top there is cut at the frame.
+        views = long_views((xs[0], xs[-1], z0, z1), 1 + joints, chi=bool(S.mag_paths))
+        x0, x1 = views[1 + joints][0][1][:2]
+        along = np.arange(5 * math.floor(x0 / 5), x1 + 5.0, 5.0)
+        drawn = plane.reaching(along[0], along[-1])
         deepest = min(
             limits[2]
             for drawn_views in views.values()
@@ -546,12 +535,15 @@ def long_notes(D: PackageDrawing, longs: list[LongSection]) -> str:
         f"{LONG_DEPTH_M:.0f} m below its lowest ground, so a hole lies at the same place on "
         "each; its panels take the page's whole width, and where the page is wider than the "
         "section at that scale they run on past both its ends (a line's first and last legs "
-        "carried on straight), where the 2.5-D IP models hold no cells and are hatched. "
+        "carried on straight), where the 2.5-D IP models hold no cells and are hatched and "
+        "ground rising above a panel's top is cut at its frame. "
         + (
             "Each susceptibility page draws its 3-D model in the slot of the IP pages' lowest "
             "panel, so it reaches as deep as they do, under a profile of the magnetic readings "
             "the model was fitted to within one of its cells of the section, each reading's "
-            "measured field (black) beside the field the model predicts there (red). "
+            "measured field (black) beside the field the model predicts there (red), over the "
+            "magnetics run's gridded field along the section (grey) where it is on the "
+            "readings' reference. "
             if S.mag_paths
             else ""
         )

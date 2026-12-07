@@ -929,20 +929,14 @@ def test_a_section_running_on_past_its_line_s_ends_holds_no_model_there_and_is_h
 def test_a_section_running_on_past_its_line_s_ends_stands_on_its_run_s_terrain(tmp_path):
     """Past a line's ends the section's ground is the terrain its run took its ground from,
     read along the line carried on straight past its ends, as the drill package's long sections
-    read theirs; where the run's terrain is not there, the model's surface held level."""
+    read theirs, cut at the panel's top and never setting the panel's scale or top; where the
+    run's terrain is not there, the model's surface held level."""
 
     import rasterio
     from rasterio.transform import from_origin
 
-    from mining_pipeline.products.ip_package import _ground_words
-    from mining_pipeline.products.ip_section_display import (
-        flush,
-        line_section,
-        line_views,
-        run_on_ground,
-        run_on_views,
-        widen,
-    )
+    from mining_pipeline.products.ip_package import _fit, _ground_words
+    from mining_pipeline.products.ip_section_display import flush, line_section, widen
 
     run_on_words = "past the line's ends the terrain its run read"
     east, north = 600_000.0, 5_400_000.0
@@ -970,15 +964,16 @@ def test_a_section_running_on_past_its_line_s_ends_stands_on_its_run_s_terrain(t
     assert drawn.unmodelled is not None
     under = drawn.z[:, None] <= drawn.ground[None, :]
     assert drawn.unmodelled["chargeability"][:, added][under[:, added]].all()
-    # A panel running on past the line's ends has its top raised to clear the ground there by
-    # as much as the window clears the line's own ground.
-    window = (float(s.x[0]), float(s.x[-1]), float(s.z.min()), GROUND + 5.0)
-    rect, size = (0.1, 0.1, 0.8, 0.8), (8.0, 4.0)
-    ((_, _, _, flat_top),) = line_views([window], [rect], size)
-    ((x0, x1, _, top),) = run_on_views([window], [rect], size, [s], epsg=32648)
-    assert top > flat_top == window[3] and x1 > float(s.x[-1])
-    ends = np.r_[np.arange(float(s.x[0]), x0, -2.5), np.arange(float(s.x[-1]), x1, 2.5)]
-    assert top >= np.nanmax(run_on_ground(s, ends, 32648)) + 5.0
+    # The ground past the ends never sets the panel: its scale and top are the section's own,
+    # as with no terrain, and the ground rising above the top is cut at the frame, the grid
+    # reaching no higher than the top.
+    slot = [(0.1, 0.9, 0.8, 0.2)]
+    ((_, run_on, view),) = _fit(slot, [s], epsg=32648)
+    line.metadata = {}
+    ((_, _, held_view),) = _fit(slot, [s], epsg=32648)
+    assert view == held_view
+    assert run_on.ground.max() > view[3] > run_on.z.max() - DISPLAY
+    line.metadata = {"terrain_source": str(terrain)}
     # The page's key says what the ground line is past the line's ends only where it runs on.
     surface = "ground: the model's surface"
     assert _ground_words(line, [(None, out, None)]) == f"{surface}, {run_on_words}"

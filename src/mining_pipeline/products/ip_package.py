@@ -82,7 +82,7 @@ from mining_pipeline.products.ip_section_display import (
     doi_window,
     flush,
     line_section,
-    run_on_views,
+    line_views,
     run_terrain,
     scale_denominator,
     threshold_bar_words,
@@ -384,7 +384,7 @@ KEY_IN = section_frame.key_height_in(2)
 QUANTITIES = {"chargeability": "Chargeability (mV/V)", "resistivity": "Resistivity (ohm m)"}
 
 
-def _layout(slots, sections: Sequence[Section], *, epsg: int | None = None):
+def _layout(slots, sections: Sequence[Section]):
     """The panels of one line's page, at one true scale, the same along the line and in depth:
     sections are never exaggerated vertically, so a body's shape and dip read as they are in
     the ground.
@@ -395,8 +395,8 @@ def _layout(slots, sections: Sequence[Section], *, epsg: int | None = None):
     fit their slots (``ip_section_display.line_views``), and every panel takes its slot's whole
     width, so every line's page has panels of one size (the owner's decision of 7 December
     2026): the line fills the width, or, where its depth sets the scale, the panel runs on past
-    both its ends, the ground there hatched as holding no model (:func:`_fit`), its top raised
-    to clear the ground there (``ip_section_display.run_on_views``, in ``epsg``). Where a slot
+    both its ends, the ground there hatched as holding no model and cut at the panel's top where
+    it rises above it (:func:`_fit`): that ground never sets the scale or the top. Where a slot
     holds more depth at that scale, the panel shows more ground below the section, under its
     DOI line, down to its foot, the ground below its model's last cells hatched. Returns each
     panel's rectangle and its (x0, x1, z0, z1) in metres.
@@ -409,7 +409,7 @@ def _layout(slots, sections: Sequence[Section], *, epsg: int | None = None):
     for s in sections:
         x0, z1 = float(s.x[0]) - half, float(s.z[-1]) + half
         windows.append((x0, x0 + s.x_span, z1 - deepest, z1))
-    views = run_on_views(windows, rects, map_sheets.SHEET_SIZE_IN, sections, epsg=epsg)
+    views = line_views(windows, rects, map_sheets.SHEET_SIZE_IN)
     return list(zip(rects, views, strict=True))
 
 
@@ -418,7 +418,8 @@ def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, epsg: int | No
     the sections cut to their depth of investigation and margin (each its own, or with
     ``joint`` the deepest of them all), and each is drawn as far along and as deep as its panel
     then reaches, past its line's ends (``ip_section_display.widen``, under the terrain its
-    run took its ground from, read in ``epsg``) and below its model's last cells the ground
+    run took its ground from, read in ``epsg`` and cut at the panel's top) and below its
+    model's last cells the ground
     left in no colour and hatched as holding no model (``ip_section_display.flush``), so every
     panel of a page keeps its whole slot. Returns (rectangle, section to draw, limits) per
     panel."""
@@ -426,10 +427,9 @@ def _fit(slots, fulls: Sequence[Section], *, joint: bool = False, epsg: int | No
     windows = [doi_window(*fulls)] * len(fulls) if joint else [doi_window(f) for f in fulls]
     shown = [crop(full, *window) for full, window in zip(fulls, windows, strict=True)]
     placed = []
-    laid = _layout(slots, shown, epsg=epsg)
-    for (rect, view), full, window in zip(laid, fulls, windows, strict=True):
-        x0, x1, low, _ = view
-        drawn = widen(crop(full, min(low, window[0]), window[1]), x0, x1, epsg=epsg)
+    for (rect, view), full, window in zip(_layout(slots, shown), fulls, windows, strict=True):
+        x0, x1, low, high = view
+        drawn = widen(crop(full, min(low, window[0]), window[1]), x0, x1, epsg=epsg, top=high)
         placed.append((rect, flush(drawn, low), view))
     return placed
 

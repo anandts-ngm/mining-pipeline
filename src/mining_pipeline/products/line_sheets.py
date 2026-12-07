@@ -63,7 +63,7 @@ from mining_pipeline.products.ip_section_display import (
     doi_window,
     flush,
     line_section,
-    run_on_views,
+    line_views,
     run_terrain,
     scale_denominator,
     threshold_words,
@@ -315,8 +315,8 @@ def drawing(
     down to ``reach`` where its panels show more below the window, and carried on past the
     line's ends to ``span`` (chainages) where its panels run on past them
     (``ip_section_display.widen``, under the terrain the line's run took its ground from, read
-    in ``epsg``): every section hatched where no model reaches, past the line's ends and below
-    its model's last cells (``ip_section_display.flush``)."""
+    in ``epsg`` and cut at the window's top): every section hatched where no model reaches,
+    past the line's ends and below its model's last cells (``ip_section_display.flush``)."""
 
     full = line_section(sheet.line)
     low, high, basis = _window(full, depth_m)
@@ -324,7 +324,7 @@ def drawing(
     s = crop(full, foot, high)
     along = (float(s.x[0]), float(s.x[-1]))
     if span is not None:
-        s = widen(s, *span, epsg=epsg)
+        s = widen(s, *span, epsg=epsg, top=high)
     s = flush(s, foot)
     line = sheet.line
     panels = []
@@ -508,8 +508,7 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     """``d`` at its sheet's true scale in the package's layout (``ip_section_display.line_views``):
     the panels take the slots' whole width, less the room the line's plan needs beside them,
     so every sheet's panels have one size; ``d`` is drawn again as far along and as deep as
-    they then reach, past the line's ends and below its window hatched where no model is, its
-    top raised to clear the ground past the line's ends (``ip_section_display.run_on_views``)."""
+    they then reach, past the line's ends and below its window hatched where no model is."""
 
     assert c.layout is not None
     s = d.section
@@ -517,8 +516,8 @@ def _placed(c: _Context, d: _Drawing) -> _Drawing:
     left, bottom, across, up = c.layout.sections[0]
     need = line_sheet_panels.plan_room_in(_plan_path(d), d.sheet.corridor)
     slot = (left, bottom, across - need / c.layout.size[0], up)
-    ((x0, x1, low, high),) = run_on_views(
-        [(start, start + s.x_span, *d.window)], [slot], c.layout.size, [s], epsg=c.epsg
+    ((x0, x1, low, high),) = line_views(
+        [(start, start + s.x_span, *d.window)], [slot], c.layout.size
     )
     d = drawing(d.sheet, c.depth_m, reach=low, span=(x0, x1), epsg=c.epsg)
     d.scale_denominator = scale_denominator((x0, x1), slot, c.layout.size)
