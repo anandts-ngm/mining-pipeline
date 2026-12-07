@@ -1,8 +1,8 @@
 """The trench programme of a drill calculation (``core.drilling.trench_design``).
 
 The trenches are designed after the holes and their tiers, on the base run's realisations: the
-target volumes that reach the ground, the near misses and undecided volumes that do (a near miss
-too shallow for a hole is trenched, the owner's decision of 24 November 2026), the
+target volumes that reach the ground, the near misses and undecided volumes that do (each also
+drilled at any depth, the owner's decision of 7 December 2026), the
 deposit-hypothesis bodies the deposit-body holes aim at that come within reach
 (``core.drilling.body_trenches``, the owner's request of 1 December 2026), and the shallow
 ground the declared surface evidence shares. What a trench reads of the realisations is a plan
@@ -33,8 +33,8 @@ LAYER_FILE = "Trench_Layer.npz"
 
 METHOD = (
     "Straight surface trenches across each ground that reaches the trench's reach: the target "
-    "volumes, the near misses and undecided volumes (a near miss too shallow for a hole is "
-    "trenched instead) and the shallow ground where at least two kinds of the declared surface "
+    "volumes, the near misses and undecided volumes (each drilled too, however shallow) and "
+    "the shallow ground where at least two kinds of the declared surface "
     "evidence argue for a target (shared anomalies). A trench reads each column's cells within "
     "its reach of the ground (the uppermost ground cell, and any cell whose top lies within the "
     "reach). Lines are searched over a half-turn of azimuths with the ground's own directions "

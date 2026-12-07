@@ -745,8 +745,13 @@ def plan_figure(D: PackageDrawing):
     kind = "compared" if S.settings.declared else "programme"
 
     def keyed(d: dict) -> str:
-        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole.
-        return kind if d["tier"] == "target" else f"{d['tier']}, NOT A TARGET"
+        # A near-miss or best exploration hole is keyed with its tier, never as a programme hole;
+        # a deposit-body hole with the body it tests.
+        if d["tier"] == "target":
+            return kind
+        if d["tier"] == "deposit body":
+            return f"deposit-body hole through {d['row'].get('body_id')}"
+        return f"{d['tier']}, NOT A TARGET"
 
     handles += [
         plt.Line2D(

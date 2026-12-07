@@ -1499,7 +1499,7 @@ def test_a_deposit_body_hole_is_valued_by_the_body_it_is_aimed_at(tmp_path):
     assert facts["deposit_body_holes"]["holes"] == ["TH-DB01"]
     assert any(line.startswith("A deposit-body hole") for line in facts["method"])
     summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
-    assert "| TH-DB01 | programme | DEPOSIT BODY (NOT A TARGET) |" in summary
+    assert "| TH-DB01 | programme | DEPOSIT BODY (tests a deposit-hypothesis body) |" in summary
     assert "deposit-body holes" in summary
 
 

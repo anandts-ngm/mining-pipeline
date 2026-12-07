@@ -542,17 +542,15 @@ def _forecast_crossings(ctx: Context, designs, proposed: pd.DataFrame, hypothese
 
 def _hole_words(row: dict) -> str:
     from mining_pipeline.core.datasets.values import as_float
-    from mining_pipeline.core.interpretation.deposit_bands import factor_text
+    from mining_pipeline.core.drilling.body_holes import body_evidence
 
-    factor = as_float(row["body_bayes_factor"])
     chance = as_float(row.get("deviated_hit_fraction"))
     if not math.isfinite(chance):
         chance = as_float(row.get("hit_fraction"))
     return (
-        f"{row['drill_hole_id']} through {row['body_id']} ({row['body_model_label']}, Bayes "
-        f"factor {factor_text(factor)}, {row['body_band']} evidence; "
-        f"{as_float(row['body_from_m']):.0f}-{as_float(row['body_to_m']):.0f} m along the hole; "
-        f"chance of meeting target {chance:.2f})"
+        f"{row['drill_hole_id']} through {body_evidence(row)}, "
+        f"{as_float(row['body_from_m']):.0f}-{as_float(row['body_to_m']):.0f} m along the hole "
+        f"(chance of meeting the calculation's target {chance:.2f})"
     )
 
 
@@ -599,11 +597,11 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
         )
     holes = "; ".join(_hole_words(row) for row in proposed.to_dict("records"))
     return (
-        "DEPOSIT-BODY HOLES, NOT TARGET HOLES: through the bodies of "
+        "DEPOSIT-BODY HOLES, EACH TESTING A DEPOSIT-HYPOTHESIS BODY: through the bodies of "
         f"{run_id} in {where} glowing in the 3-D view with a deposit model ranked first (a leading "
         "deposit model "
         "ranked above barren ground with a Bayes factor of at least 3 against it), brightest "
         "first, the run proposes "
-        f"{len(proposed)} hole(s), ranked after the target and near-miss holes and before the "
-        f"best exploration holes: {holes}.{rest}"
+        f"{len(proposed)} hole(s), ranked after the target and near-miss holes, and with them no "
+        f"best exploration hole: {holes}.{rest}"
     )

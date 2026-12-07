@@ -63,6 +63,7 @@ def _numpy_combination(
     target_means = {name: np.zeros(size) for name in names}
     against_means = {name: np.zeros(size) for name in names}
     cell_largest = {name: np.zeros(size, dtype=np.float32) for name in names}
+    largest_belief = np.zeros(size)
     for r in range(len(family)):
         layers = []
         f = int(family[r])
@@ -93,6 +94,7 @@ def _numpy_combination(
         belief_sum += combined.belief
         plausibility_sum += combined.plausibility
         conflict_sum += combined.conflict
+        np.fmax(largest_belief, combined.belief, out=largest_belief)
     return CombinedRealisations(
         reached_sum,
         belief_sum,
@@ -103,6 +105,7 @@ def _numpy_combination(
         np.array([cell_largest[name] for name in names]).reshape(len(names), size),
         family_target,
         family_belief,
+        largest_belief,
     )
 
 
@@ -184,6 +187,7 @@ FIELDS = (
     "largest",
     "family_target",
     "family_belief",
+    "largest_belief",
 )
 
 

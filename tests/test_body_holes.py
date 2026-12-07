@@ -157,7 +157,8 @@ def _run(tmp_path, model, spec, name="run"):
 
 @pytest.fixture(scope="module")
 def explored(tmp_path_factory):
-    """No target and no near miss: deposit-body holes, then the best exploration holes."""
+    """No target and no near miss: deposit-body holes, and no best exploration hole beside
+    them (the owner's decision of 7 December 2026)."""
 
     tmp_path = tmp_path_factory.mktemp("bodies")
     licence, run = _hypotheses(tmp_path)
@@ -182,13 +183,13 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     assert (bodies.body_to_m > bodies.body_from_m).all()
     assert (bodies.ground_from_m == bodies.body_from_m).all()
     assert bodies.body_crossing_share.between(0.0, 1.0).all()
-    # Every deposit-body hole is ranked before the best exploration holes, which follow it.
-    tiers = programme.tier.tolist()
-    assert tiers == [DEPOSIT_BODY, DEPOSIT_BODY, EXPLORATION, EXPLORATION, EXPLORATION]
-    assert programme.programme_rank.tolist() == [1, 2, 3, 4, 5]
-    assert programme.drill_hole_id.tolist()[2:] == ["TT-EX01", "TT-EX02", "TT-EX03"]
-    assert record["tiers"] == [DEPOSIT_BODY, EXPLORATION]
-    assert record["holes_by_tier"][DEPOSIT_BODY] == ["TT-DB01", "TT-DB02"]
+    # The deposit-body holes are the programme: no best exploration hole is proposed beside them
+    # (the owner's decision of 7 December 2026).
+    assert programme.tier.tolist() == [DEPOSIT_BODY, DEPOSIT_BODY]
+    assert programme.programme_rank.tolist() == [1, 2]
+    assert record["tiers"] == [DEPOSIT_BODY]
+    assert record["holes_by_tier"] == {DEPOSIT_BODY: ["TT-DB01", "TT-DB02"]}
+    assert not (pd.read_csv(folder / "Hole_Tier_Grounds.csv").tier == EXPLORATION).any()
 
 
 def test_every_body_of_the_area_is_recorded_with_what_became_of_it(explored):
@@ -232,9 +233,8 @@ def test_deposit_body_holes_keep_the_rigs_rules_and_their_separation(explored):
     assert (programme.planned_depth_m <= 400.0).all()
     search = TrajectorySearch(minimum_separation_m=50.0)
     paths = {row["drill_hole_id"]: design_path(row, search) for row in programme.to_dict("records")}
-    # The best exploration holes keep clear of the deposit-body holes as programme holes do.
-    for hole in ("TT-EX01", "TT-EX02", "TT-EX03"):
-        assert all(paths_apart(paths[hole], paths[db], 50.0) for db in ("TT-DB01", "TT-DB02"))
+    # The deposit-body holes keep clear of each other as programme holes do.
+    assert paths_apart(paths["TT-DB01"], paths["TT-DB02"], 50.0)
     options = pd.read_csv(folder / "Design_Options.csv")
     body_options = options[options.tier == DEPOSIT_BODY]
     assert (body_options.body_m >= 10.0).all() and set(body_options.region_id) == {"DB01", "DB02"}
@@ -248,11 +248,14 @@ def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
     assert all(tier_of(tier) != TARGET for tier in bodies.tier)
     assert TIER_CODES[DEPOSIT_BODY] == "DB" and len(set(TIER_CODES.values())) == len(TIER_CODES)
     assert TIERS.index(DEPOSIT_BODY) < TIERS.index(EXPLORATION)
-    assert record["why"].startswith("NOT TARGET HOLES")
-    assert "DEPOSIT-BODY HOLES, NOT TARGET HOLES" in record["why"]
-    assert "TT-DB01 through IP3D-01" in record["why"]
+    # Each is named by its body's evidence (the owner's decision of 7 December 2026).
+    assert record["why"].startswith("DEPOSIT-BODY HOLES: no target hole was designed")
+    assert "no best exploration hole beside them" in record["why"]
+    assert "DEPOSIT-BODY HOLES, EACH TESTING A DEPOSIT-HYPOTHESIS BODY" in record["why"]
+    assert "TT-DB01 through IP3D-01 (" in record["why"]
+    assert ", Bayes factor 15, positive)" in record["why"]
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
-    assert summary["target_holes"] == 0 and summary["programme_holes"] == 5
+    assert summary["target_holes"] == 0 and summary["programme_holes"] == 2
     assert summary["hole_tiers"]["deposit_bodies"]["hypotheses_run"]
 
 

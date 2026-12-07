@@ -373,7 +373,7 @@ def design_rows(S: PackageScene):
         e, n, z = d["collar"]
         rank = int(num(row.get("programme_rank", 0)))
         if d["tier"] != TARGET:
-            status = tier_status(d) if d["programme"] else "design option (NOT A TARGET)"
+            status = tier_status(d)
         elif not d["programme"]:
             status = "Pareto-optimal option"
         elif S.settings.declared:

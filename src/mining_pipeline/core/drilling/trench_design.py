@@ -11,8 +11,8 @@ needs of the realisations, so it is stored with the run and a finished run can b
 again from it.
 
 Trenches are aimed at four kinds of ground (:class:`TrenchGround`): the target volumes that
-reach the ground; the near misses and undecided volumes that do (a near miss too shallow for a
-hole is tested here, the owner's decision of 24 November 2026); the glowing deposit-hypothesis
+reach the ground; the near misses and undecided volumes that do (each drilled too, at any
+depth, the owner's decision of 7 December 2026); the glowing deposit-hypothesis
 bodies that come within reach (``body_trenches``, the owner's request of 1 December 2026); and
 the shallow ground that the declared surface evidence shares (IP sections, soil anomalies and
 mapped veins by default), where at least two kinds of it argue for a target, whether or not any

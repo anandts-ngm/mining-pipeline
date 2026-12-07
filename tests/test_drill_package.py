@@ -3101,7 +3101,9 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     assert not any("collar E" in line for line in lines)
     first = scene.designs[0]
     assert first["label"] == "AR-EX01 (best exploration hole, NOT A TARGET)"
-    assert first["purpose"].startswith("No target volume and no near miss gave a hole, so it is")
+    assert first["purpose"].startswith(
+        "No target volume, near miss or deposit-hypothesis body gave a hole, so it is"
+    )
     assert first["intervals"][0]["kind"] == "aimed ground"
     assert first["intervals"][0]["statement"] == "the ground it is aimed at, EX01"
     # The design page says once that the hole is no target, in its label, and in place of an
@@ -3299,11 +3301,12 @@ def _with_body_hole(run, rank: int) -> None:
     (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
 
 
-def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
+def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     """A deposit-body hole beside the target holes (the owner's request of 30 November 2026):
-    labelled with its tier and body wherever it is named, its purpose and design page naming
-    the body, its rank in its area, its leading model's Bayes factor, band and where the hole
-    runs through it, and the summary heading the programme as both."""
+    named wherever it is named by its body's own evidence, the body, its leading deposit model,
+    that model's Bayes factor and band, never by a nought chance of meeting a target it is not
+    aimed at (the owner's decision of 7 December 2026); its purpose gives the body's rank in its
+    area and where the hole runs through it, and the summary heads the programme as both."""
 
     from mining_pipeline.products.drill_package import design_lines, design_rows, summary_lines
 
@@ -3319,11 +3322,11 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
-    assert body["label"] == ("AR-DB01 (deposit-body hole 1 through IP3D-01, NOT A TARGET)")
+    evidence = "IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47, strong)"
+    assert body["label"] == f"AR-DB01, deposit-body hole through {evidence}"
     assert body["purpose"].startswith(
-        "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim (leading deposit "
-        "model Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47 against barren ground, strong "
-        "evidence), which glows in the 3-D view"
+        "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim by its leading "
+        "deposit model's Bayes factor against barren ground, which glows in the 3-D view"
     )
     assert "runs 120 m through the body's own cells, entering at 40 m" in body["purpose"]
     assert "it also crosses IP3D-03 (Cu skarn, positive) 170-190 m" in body["purpose"]
@@ -3331,34 +3334,41 @@ def test_a_deposit_body_hole_names_the_body_it_tests_and_is_no_target(tmp_path):
     assert body["intervals"][0]["kind"] == "deposit body"
     assert body["intervals"][0]["statement"] == "the body it is aimed at, IP3D-01 (DB01)"
     assert body["intervals"][0]["values"] == "Bayes factor 47 against barren ground"
-    # Its design page describes the body once, in its purpose, and says once, in its label, that
-    # the hole is no target (the owner's decision of 3 December 2026).
+    # Its design page names the body's evidence once, in its label, and its rank once, in its
+    # purpose (the owner's decision of 3 December 2026), and never heads it as no target.
     page = " ".join(" ".join([body["label"], *design_lines(scene, body)]).split())
-    assert page.upper().count("NOT A TARGET") == 1
+    assert "NOT A TARGET" not in page.upper()
     assert page.count("rank 1 of 5") == 1 and page.count("Polymetallic") == 1
     assert "PREDICTED TARGET INTERVAL: none - no plausible model makes a target" in page
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert (
-        "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - THESE ARE NOT "
-        "TARGETS" in lines
+        "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - EACH DEPOSIT-BODY "
+        "HOLE TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
     )
-    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
-    # The summary names the body in the hole's one line; the design page describes it.
-    assert (
-        "AR-DB01 (deposit-body hole 1): aimed at body IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein); "
-        "chance of meeting target 0.00." in lines
-    )
+    assert "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
+    # The summary names the body by its evidence in the hole's one line, with how far the hole
+    # runs through it and no chance of meeting target; the design page describes it.
     text = " ".join(lines)
-    assert "rank 1 of 5" not in text and "Bayes factor 47" not in text
+    line = (
+        f"AR-DB01, deposit-body hole through {evidence}: its planned path runs 120 m through the "
+        "body's own cells."
+    )
+    assert line in text
+    assert "rank 1 of 5" not in text
     assert "IP3D-03 (tested by AR-DB01); IP3D-04 (no feasible collar" in text
     assert "WHY NO TARGET HOLE WAS DESIGNED" not in lines
     table, _, _ = design_rows(scene)
     row = table.set_index("drill_hole_id").loc["AR-DB01"]
-    assert row["status"] == "deposit-body hole 1 through IP3D-01 (NOT A TARGET)"
+    assert row["status"] == f"deposit-body hole 1 through {evidence}"
     assert row["body_id"] == "IP3D-01"
+    # Its chance of meeting target stays in the table's column.
+    assert row["hit_fraction"] == 0.0
 
 
 def test_deposit_body_holes_where_no_target_is_head_the_programme_before_exploration(tmp_path):
+    """A run made before 7 December 2026 proposed best exploration holes beside its deposit-body
+    holes; its package still names both."""
+
     from mining_pipeline.core.drilling.package_tiers import programme_heading, tier_target
     from mining_pipeline.products.drill_package import summary_lines
 
@@ -3373,10 +3383,11 @@ def test_deposit_body_holes_where_no_target_is_head_the_programme_before_explora
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     assert [d["name"] for d in scene.designs if d["programme"]][0] == "AR-DB01"
     assert programme_heading(scene) == (
-        "PROGRAMME HOLES: DEPOSIT-BODY HOLES, THEN BEST EXPLORATION HOLES - NOT TARGETS"
+        "PROGRAMME HOLES: DEPOSIT-BODY HOLES, THEN BEST EXPLORATION HOLES - EACH DEPOSIT-BODY "
+        "HOLE TESTS A DEPOSIT-HYPOTHESIS BODY; THE BEST EXPLORATION HOLES ARE NOT TARGETS"
     )
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
-    assert "DEPOSIT-BODY HOLES - NOT TARGETS" in lines
+    assert "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY" in lines
     assert "WHY NO TARGET HOLE WAS DESIGNED" in lines
     assert tier_target(
         {"tier": "deposit body", "body_id": "IP3D-01", "region_id": "DB01",
