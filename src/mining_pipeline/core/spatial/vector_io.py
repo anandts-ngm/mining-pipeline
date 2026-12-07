@@ -16,8 +16,6 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from mining_pipeline.core.datasets.files import dataset_files as dataset_files
-
 GEOMETRY_TYPES = frozenset(
     {"Polygon", "MultiPolygon", "LineString", "MultiLineString", "Point", "MultiPoint"}
 )

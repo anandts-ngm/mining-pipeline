@@ -409,6 +409,19 @@ def test_scientific_cache_identity_is_independent_of_presentation(monkeypatch):
     assert identity_of() == baseline
 
 
+@pytest.mark.parametrize(
+    "seed",
+    ["mining_pipeline.core.ip.inversion", "mining_pipeline.core.radiometrics.inversion_fit"],
+)
+def test_electrical_and_radiometric_fits_hold_no_magnetics_code(seed):
+    # The IP checkpoints are keyed on this closure: a magnetics module in it would make every
+    # magnetics-only change discard them and refit each IP line from the start.
+    modules = {record.module for record in static_dependency_records((seed,))}
+
+    assert "mining_pipeline.core.inversion_directives" in modules
+    assert not [m for m in modules if m.startswith("mining_pipeline.core.magnetics")]
+
+
 def test_magnetic_fit_dependencies_exclude_electrical_mapping():
     modules = {
         record.module

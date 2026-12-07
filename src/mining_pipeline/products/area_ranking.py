@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import html
 import io
-import json
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -1041,14 +1040,6 @@ def _stability_summary(stability: Stability | None, rows) -> list[str]:
     return lines
 
 
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    return str(value)
-
-
 def write_ranking(
     output: Path,
     *,
@@ -1081,7 +1072,7 @@ def write_ranking(
     """
 
     from mining_pipeline.products.workbooks import write_workbook
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import finite_or_none, write_json
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -1286,9 +1277,7 @@ def write_ranking(
         }
         for row in rows
     ]
-    areas = cast(
-        list[dict[str, Any]], finite_or_none(json.loads(json.dumps(areas, default=_plain)))
-    )
+    areas = cast(list[dict[str, Any]], finite_or_none(areas))
     facts = {
         "project": project,
         "epsg": epsg,
@@ -1318,10 +1307,7 @@ def write_ranking(
         "areas": areas,
         "runs": [getattr(item, "run_id", str(item)) for item in runs],
     }
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=project, package="area ranking")
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {

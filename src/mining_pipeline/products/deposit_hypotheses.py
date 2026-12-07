@@ -51,6 +51,7 @@ from mining_pipeline.core.interpretation.deposit_bands import (
     ranked_bodies,
 )
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = [
     "DIMENSION_COLUMNS",
@@ -258,7 +259,9 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "levels": _levels(item.levels),
                     "drawn_as": _levels(item.given),
                     "reason": item.reason,
-                    "measure": json.dumps(item.measure, default=_plain, ensure_ascii=False),
+                    "measure": json.dumps(
+                        finite_or_none(item.measure), ensure_ascii=False, allow_nan=False
+                    ),
                     "expected_by_model": "; ".join(f"{k}: {v}" for k, v in expected.items()),
                 }
             )
@@ -287,14 +290,6 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     }
                 )
     return tables
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    return str(value)
 
 
 def _features(compiled, results, kind: str, epsg: int):
@@ -892,7 +887,7 @@ def write_results(
     ``output/package`` and return the facts."""
 
     from mining_pipeline.products.workbooks import write_workbook
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -1028,10 +1023,7 @@ def write_results(
         "inputs": dict(record),
         "qualification": QUALIFICATION,
     }
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=project, package="deposit hypotheses")
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {

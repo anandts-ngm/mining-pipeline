@@ -123,12 +123,12 @@ def package_scene_assets(
     asset_threshold_bytes: int = DEFAULT_ASSET_THRESHOLD_BYTES,
 ) -> dict:
     """Prepare a compact manifest while publishing immutable display assets first."""
-    from mining_pipeline.products.scene_browser import _json_safe
+    from mining_pipeline.strict_json import finite_or_none
 
     if not isinstance(asset_threshold_bytes, int) or asset_threshold_bytes < 0:
         raise ValueError("scene asset threshold must be a nonnegative byte count")
     path = Path(path)
-    result = _json_safe(scene)
+    result = finite_or_none(scene)
     directory = path.parent / "Scene_Assets"
     packed = False
     for collection, field, kind in _FIELDS:

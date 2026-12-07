@@ -5,10 +5,10 @@ from __future__ import annotations
 import copy
 import hashlib
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 import numpy as np
 
+from mining_pipeline.core.datasets.scene_transport import local_reference
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene, decode_display_surface
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_style import drillhole_path, drillhole_style, hole_color
@@ -36,12 +36,7 @@ class NativeScene:
             path, expected = value, node.get("authoritative_vtu_sha256")
         if path is None:
             raise ValueError("native scientific cell analysis requires an authoritative VTU asset")
-        path = Path(path)
-        if not path.is_absolute():
-            link = urlsplit(str(path).replace("\\", "/"))
-            if link.scheme or link.netloc:
-                raise ValueError("native volume asset must be a local file reference")
-            path = self.asset_root / unquote(link.path)
+        path = local_reference(self.asset_root, path, absolute=True)
         with path.open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if expected is not None and actual != expected:

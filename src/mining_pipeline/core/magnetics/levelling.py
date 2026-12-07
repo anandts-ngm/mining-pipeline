@@ -19,6 +19,7 @@ import numpy as np
 from mining_pipeline.core import survey_lines
 from mining_pipeline.core.magnetics import anomalies, corrections
 from mining_pipeline.core.magnetics.contracts import CampaignStage
+from mining_pipeline.strict_json import finite_or_none
 
 
 def levelling_evidence(crossovers):
@@ -489,7 +490,7 @@ def accept_levelling(
             "level_network_complete": complete,
             "level_tied_lines": int(sum(block["tied_lines"] for block in blocks)),
             "level_untied_lines": ",".join(untied),
-            "level_blocks": json.dumps([_finite_json(block) for block in blocks], sort_keys=True),
+            "level_blocks": json.dumps([finite_or_none(block) for block in blocks], sort_keys=True),
             "crossover_uncertainty_rms_nt": column_rms("uncertainty_nt"),
             "crossover_noise_uncertainty_rms_nt": column_rms("noise_uncertainty_nt"),
             "crossover_height_uncertainty_rms_nt": column_rms("height_uncertainty_nt"),
@@ -694,17 +695,3 @@ def overlap_clause(join) -> str:
             f"{join.get('block_tolerance_nt', float('nan')):.2f} nT levelling tolerance"
         )
     return f"{parts} overlap but are not joined ({reason}): {measured})"
-
-
-def _finite_json(value):
-    """``value`` with non-finite floats as ``None`` and NumPy scalars as Python ones, for JSON."""
-
-    if isinstance(value, dict):
-        return {str(key): _finite_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_finite_json(item) for item in value]
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not np.isfinite(value):
-        return None
-    return value

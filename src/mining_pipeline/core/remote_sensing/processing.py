@@ -18,6 +18,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
 from mining_pipeline.core.remote_sensing import sentinel
 from mining_pipeline.core.remote_sensing.area import bounded_area
 from mining_pipeline.core.remote_sensing.satellite_common import (
+    VEGETATION_NDVI,
     NoUsableData,
     resolve_path,
     verify_product,
@@ -123,6 +124,8 @@ def _aster_options(scene: dict, base: Path) -> dict:
     if "corrected_products" in scene:
         raise ValueError("ASTER corrected_products belong in scene.processing")
     options = dict(scene.get("processing", {}))
+    if "vegetation_ndvi" in options:
+        raise ValueError("vegetation_ndvi is one cut-off for every scene, set beside the scenes")
     products = options.get("corrected_products", ())
     if not isinstance(products, list | tuple):
         raise ValueError("ASTER corrected_products must be a list of provider product declarations")
@@ -220,6 +223,7 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
     if boundary is None:
         raise ValueError("optical AOI was not resolved from the declared boundary")
     epsg = int(spec["epsg"])
+    vegetation_ndvi = float(spec.get("vegetation_ndvi", VEGETATION_NDVI))
     output.mkdir(parents=True, exist_ok=True)
     if scene["sensor"] == "SENTINEL2":
         selected = sentinel.select_products(scene.get("products"), profile=scene["product_profile"])
@@ -237,7 +241,7 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
             ),
             clip_buffer_m=int(scene.get("clip_buffer_m", 0)),
             products=selected,
-            vegetation_ndvi=float(spec.get("vegetation_ndvi", sentinel.VEGETATION_NDVI)),
+            vegetation_ndvi=vegetation_ndvi,
         )
         return {
             "products": [
@@ -260,6 +264,7 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
         source_run_id=scene.get("source_run_id", "external-acquisition"),
         processing_run_id=spec.get("run_id", "satellite-processing"),
         products=selected,
+        vegetation_ndvi=vegetation_ndvi,
         **_aster_options(scene, base),
     )
     products = []

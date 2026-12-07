@@ -24,7 +24,6 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.geology.structural_analysis import LICENCE, AnalysisSettings
 from mining_pipeline.core.geology.structures import TYPES
 from mining_pipeline.products import (
@@ -37,6 +36,7 @@ from mining_pipeline.products import (
 )
 from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["PackageSpec", "read_structures", "write_package"]
 
@@ -145,10 +145,7 @@ def write_package(
     facts = _facts(spec, analysis, measurements, lines, pages, runs, sources, created)
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        (json.dumps(facts, indent=2, ensure_ascii=False, default=_plain) + "\n").encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=spec.project, package="geology")
     return facts
 
@@ -179,12 +176,6 @@ def read_structures(folder: Path, epsg: int) -> tuple[str, Any]:
         )
         return run_id, empty
     return run_id, read_layer_in(gpkg, "traces", epsg)
-
-
-def _plain(value):
-    if isinstance(value, np.generic):
-        return value.item()
-    raise TypeError(f"{type(value).__name__} is not JSON")
 
 
 # ---- layers -----------------------------------------------------------------------------------

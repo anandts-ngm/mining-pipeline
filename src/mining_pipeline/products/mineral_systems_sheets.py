@@ -15,7 +15,6 @@ run.
 
 from __future__ import annotations
 
-import json
 import textwrap
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -26,7 +25,6 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import (
     color_ramps,
     map_sheets,
@@ -50,6 +48,7 @@ from mining_pipeline.products.mineral_systems import (
     class_rgba,
     system_classes,
 )
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["FOLDER", "write_package"]
 
@@ -194,10 +193,7 @@ def write_package(
     }
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{package_stem}_Facts.json",
-        (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-    )
+    write_json(folder / f"{package_stem}_Facts.json", facts)
     package_outputs.write_index(
         folder, package_stem, project=context.project, package="mineral systems"
     )

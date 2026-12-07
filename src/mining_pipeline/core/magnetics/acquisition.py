@@ -13,7 +13,7 @@ from pathlib import Path
 
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.datasets.paths import as_roots as as_roots
+from mining_pipeline.core.datasets.paths import as_roots
 from mining_pipeline.core.magnetics.base_readers import has_gsm19w_header
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
@@ -274,7 +274,7 @@ def _campaign_files(roots: Sequence[Path]):
 
 
 def _unique_datasets(candidates: Sequence[Path]):
-    from mining_pipeline.core.datasets.files import dataset_files
+    from mining_pipeline.core.datasets.files import dataset_components, dataset_files
     from mining_pipeline.core.datasets.fingerprints import sha256_value
     from mining_pipeline.core.magnetics.ground_normalization import base_date_parameters
 
@@ -291,10 +291,7 @@ def _unique_datasets(candidates: Sequence[Path]):
         for path in paths:
             digest = sha256_value(
                 {
-                    "components": [
-                        {"suffix": item.suffix.casefold(), "sha256": sha256_file(item)}
-                        for item in components[path]
-                    ],
+                    "components": dataset_components(path),
                     "date_interpretation": (
                         base_date_parameters(path)
                         if path.suffix.casefold() in _DATA_SUFFIXES - {".magdata"}

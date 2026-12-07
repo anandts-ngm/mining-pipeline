@@ -22,7 +22,6 @@ computes a scientific quantity.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -33,7 +32,6 @@ from typing import Any, Self
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     color_ramps,
@@ -92,6 +90,7 @@ from mining_pipeline.products.ip_section_display import (
     volume_section,
     widen,
 )
+from mining_pipeline.strict_json import write_json
 
 __all__ = ["FOLDER", "SECTIONS", "VOLUMES", "DetailArea", "PackageSpec", "write_package"]
 
@@ -369,9 +368,7 @@ def write_package(
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
     if background is not None:
         facts["background"] = background.record()
-    atomic_bytes(
-        folder / f"{package_stem}_Facts.json", (json.dumps(facts, indent=2) + "\n").encode("utf-8")
-    )
+    write_json(folder / f"{package_stem}_Facts.json", facts)
     table1.write(folder, package_stem, rows)
     ip_package_outputs.write_outputs(context, folder, package_stem, files=lineage_files, tables=[])
     return facts

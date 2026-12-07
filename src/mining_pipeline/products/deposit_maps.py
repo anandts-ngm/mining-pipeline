@@ -1287,7 +1287,7 @@ def write_maps(
     tested) and the package, into ``output``; returns the operation's result facts."""
 
     from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import finite_or_none, write_json
 
     output = Path(output)
     folder = output / package_outputs.FOLDER
@@ -1458,14 +1458,11 @@ def write_maps(
         "pages": [page["file"] for page in pages],
         "qualification": QUALIFICATION,
     }
-    document = finite_or_none(json.loads(json.dumps(facts, default=_plain)))
-    atomic_bytes(folder / f"{stem}_Facts.json", dump_json(document).encode("utf-8"))
+    document = finite_or_none(facts)
+    write_json(folder / f"{stem}_Facts.json", document)
     # The run's own record, where the 3-D view and later operations read the maps; its raster
     # paths are relative to the output folder, because the run is written to staging and moved.
-    atomic_bytes(
-        output / SUMMARY_FILE,
-        json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8"),
-    )
+    write_json(output / SUMMARY_FILE, document)
     package_outputs.write_index(folder, stem, project=spec.project, package="deposit maps")
     tested = [row for row in validation.get("results", []) if row.get("auc") is not None]
     return {
@@ -1480,13 +1477,3 @@ def write_maps(
         "notes": list(record.get("notes", [])),
         "qualification": QUALIFICATION,
     }
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    return str(value)

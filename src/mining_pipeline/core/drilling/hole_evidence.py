@@ -21,7 +21,7 @@ import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -574,7 +574,7 @@ def _correction_record(
             "the leave-one-out scatter (leave_one_out_sd_m) on "
             f"{named_axes(correction.declared_axes)} and sets prediction_sd_m there"
         )
-    return cast(dict[str, Any], finite_or_none(record))
+    return finite_or_none(record)
 
 
 def _corrected_uncertainty(correction: PlanarCorrection, declared: MapError) -> str:

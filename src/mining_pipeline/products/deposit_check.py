@@ -48,6 +48,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.deposit_check import REFERENCES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["FOLDER", "QUALIFICATION", "CheckRun", "read_results", "write_check"]
 
@@ -82,16 +83,6 @@ REFERENCE_BASIS = (
     "in Mern et al.'s sense."
 )
 VERDICTS = ("agrees", "partly", "miss")
-
-
-def _plain(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if hasattr(value, "item"):
-        return value.item()
-    if isinstance(value, set | tuple):
-        return sorted(value) if isinstance(value, set) else list(value)
-    return str(value)
 
 
 def _campaigns(collars: pd.DataFrame) -> dict[str, str]:
@@ -145,7 +136,9 @@ def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[
                     "status": "observed" if observation.observed else "not observed",
                     "levels": " or ".join(observation.levels or ()),
                     "reason": observation.reason,
-                    "measure": json.dumps(observation.measure, default=_plain, ensure_ascii=False),
+                    "measure": json.dumps(
+                        finite_or_none(observation.measure), ensure_ascii=False, allow_nan=False
+                    ),
                 }
             )
     by_hole = (
@@ -482,7 +475,7 @@ def write_check(
     ``campaign`` (``collars``' column, ``recent`` where it has none)."""
 
     from mining_pipeline.products.workbooks import write_workbook
-    from mining_pipeline.strict_json import dump_json, finite_or_none
+    from mining_pipeline.strict_json import write_json
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -573,10 +566,7 @@ def write_check(
         },
         "sources": [getattr(item, "run_id", str(item)) for item in found],
     }
-    atomic_bytes(
-        folder / f"{stem}_Facts.json",
-        dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
-    )
+    write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=project, package="deposit check")
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {
