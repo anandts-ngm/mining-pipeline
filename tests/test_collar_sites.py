@@ -170,7 +170,8 @@ def test_the_access_keeps_collars_out_of_no_go_areas_and_near_a_track_and_counts
 def test_a_declared_hole_breaking_the_access_is_scored_where_it_is_declared_and_says_how(
     tmp_path, model
 ):
-    from mining_pipeline.engine.workflows.drill_targeting import Context, declared_designs
+    from mining_pipeline.engine.workflows.drill_declared import DrillRegion, declared_designs
+    from mining_pipeline.engine.workflows.drill_targeting import Context
 
     access = _read(tmp_path, _access(tmp_path))
     region = _region(model)
@@ -189,7 +190,8 @@ def test_a_declared_hole_breaking_the_access_is_scored_where_it_is_declared_and_
     ctx = Context(spec={"seed": 7}, spec_dir=tmp_path, output=tmp_path,
                   rng=np.random.default_rng(0), terrain=_terrain)  # fmt: skip
     table, _ = declared_designs(
-        ctx, [hole], {region["region_id"]: region}, model, None, eligible=depth >= 30.0,
+        ctx, [hole], {region["region_id"]: DrillRegion.target(region, depth >= 30.0, search)},
+        model, None,
         boundary=box(0, 0, 1000, 1000), rigs=RIGS, search=search,
         channel=search.declared_channel(), sites=Sites(terrain=_terrain, access=access),
         out=tmp_path,

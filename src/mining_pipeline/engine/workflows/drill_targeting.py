@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -55,8 +55,6 @@ from mining_pipeline.engine.workflows.drill_deposit_link import (
 )
 from mining_pipeline.engine.workflows.drill_records import (
     design_grades,
-    log_rows,
-    programme_grades,
     programme_records,
     write_programme,
 )
@@ -895,129 +893,6 @@ def absence_record(sources_spec: dict[str, Any], sources, fits) -> list[dict[str
 # --------------------------------------------------------------------------- stage 6: designs
 
 
-#: What every declared hole must state (``designs.declared``), besides the target region it is
-#: aimed at (``region_id``).
-DECLARED_HOLE_KEYS = ("hole_id", "easting", "northing", "azimuth_deg", "dip_deg", "length_m")
-
-
-def check_declared(declared: object) -> None:
-    """Refuse a ``designs.declared`` list the designs stage could not score: one that is not a
-    list of objects, repeats a ``hole_id``, leaves out a :data:`DECLARED_HOLE_KEYS` key or the
-    ``region_id``, or gives a dip outside [-90, 0) (negative down) or a length that is not
-    positive. The run checks it before its first stage, so a mistyped hole (one sketched in the
-    3-D view among them) is refused before the hours of geology rather than after them."""
-
-    holes = (
-        [cast(dict[str, Any], item) for item in declared if isinstance(item, dict)]
-        if isinstance(declared, list)
-        else []
-    )
-    if not isinstance(declared, list) or len(holes) != len(declared):
-        raise ValueError("designs.declared must be a list of holes, each a JSON object")
-    ids = [str(item.get("hole_id")) for item in holes]
-    if len(set(ids)) != len(ids):
-        raise ValueError(f"designs.declared repeats a hole_id: {ids}")
-    for index, item in enumerate(holes):
-        missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
-        if missing:
-            raise ValueError(f"designs.declared[{index}] lacks {missing}")
-        # A positive dip would be scored as a hole rising from its collar, while the package
-        # draws every hole going down.
-        if not -90.0 <= float(item["dip_deg"]) < 0.0 or float(item["length_m"]) <= 0.0:
-            raise ValueError(
-                f"designs.declared[{index}] ({item['hole_id']}): dip_deg must lie in [-90, 0) "
-                "(negative down) and length_m must be positive"
-            )
-
-
-def declared_designs(
-    ctx: Context,
-    declared: list[dict[str, Any]],
-    regions: dict[str, dict[str, Any]],
-    model,
-    grade,
-    *,
-    eligible: np.ndarray,
-    boundary,
-    rigs,
-    search,
-    channel,
-    sites,
-    out: Path,
-) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Holes proposed outside the search (``designs.declared``), forecast as programme holes are.
-
-    Each declared hole names the target region it is aimed at (``region_id``) and is scored on
-    it as a searched design would be (:func:`planning.declared_design`), then over its plausible
-    deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
-    region the run did not make is recorded with that reason instead. Its collar stands where it
-    is declared, on the run's ``sites`` terrain; where an access is declared a hole that breaks
-    it is not moved but says how in its ``access_status``, a hole no vehicle can reach says so in
-    its ``reachable``, and the run's notes name both. A declared hole's
-    information gain is that of its log read through the run's ``channel``, estimated on the
-    run's one stream, which no estimate uses up, and its deviated paths and grades are drawn
-    from generators of its own, so declaring holes changes no other result of the run. Returns
-    the table and each evaluated hole's predicted log in every realisation, by its id.
-    """
-
-    from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
-
-    rows, logs, grade_bins, grade_runs, outcomes = [], [], [], [], {}
-    check_declared(declared)
-    for index, item in enumerate(declared):
-        region = regions.get(str(item["region_id"]))
-        if region is None:
-            rows.append(
-                {
-                    "design_id": str(item["hole_id"]),
-                    "region_id": str(item["region_id"]),
-                    "status": "region not among this run's drill regions",
-                    "basis": str(item.get("basis", "")),
-                }
-            )
-            continue
-        row, outcome = declared_design(
-            model,
-            region,
-            item,
-            eligible=eligible,
-            terrain=sites.terrain,
-            boundary=boundary,
-            rigs=rigs,
-            search=search,
-            seed=ctx.information_seed,
-            channel=channel,
-            access=sites.access,
-            reach=sites.reach,
-        )
-        row["drill_hole_id"] = row["design_id"]
-        row.update(
-            deviation_intervals(
-                model, row, region, search, rng=np.random.default_rng((ctx.seed, 62, index))
-            )
-        )
-        row["status"] = "evaluated"
-        rows.append(row)
-        outcomes[row["design_id"]] = outcome
-        if grade is not None and grade.models:
-            bins, runs = programme_grades(ctx, grade, row, search, index=index, stream=63)
-            grade_bins.append(bins)
-            grade_runs.append(runs)
-        logs += log_rows(model, row["drill_hole_id"], outcome, search)
-    ctx.notes += sites.declared_notes(rows)
-    table = pd.DataFrame(rows)
-    table.to_csv(out / "Declared_Designs.csv", index=False)
-    pd.DataFrame(logs).to_csv(out / "Declared_Predicted_Logs.csv", index=False)
-    if grade_bins:
-        pd.concat(grade_bins, ignore_index=True).to_csv(
-            out / "Declared_Predicted_Grades.csv", index=False
-        )
-        pd.concat(grade_runs, ignore_index=True).to_csv(
-            out / "Declared_Predicted_Grade_Intervals.csv", index=False
-        )
-    return table, outcomes
-
-
 def design_programme(
     ctx: Context,
     holes: HoleEvidence,
@@ -1046,9 +921,10 @@ def design_programme(
     on the historical ``holdout`` table (``drill_holdout.holdout_predictions``) where it has a
     withheld interval, and declared in ``designs.search`` otherwise. ``Designs_Summary.json``
     records which, with the counts behind an estimate. The searched regions, the search and the
-    channel are returned with the designs for the contingent plan (``drill_adaptive``), and the
-    declared holes with their predicted logs, which the economic layer values beside them
-    (``drill_economics``). Where the hold-out tested the target model against the null
+    channel are returned with the designs for the contingent plan (``drill_adaptive``), and each
+    target volume as a hole declared at it is scored (``drill_regions``,
+    ``drill_declared.DrillRegion``), which the declared holes are scored on after the tiers
+    (``drill_declared.declared_holes``). Where the hold-out tested the target model against the null
     (``ctx.target_test``), the summary and every programme hole say whether the drilling
     supports the targets.
     """
@@ -1069,6 +945,7 @@ def design_programme(
         cell_centres,
         ground_of_cells,
     )
+    from mining_pipeline.engine.workflows.drill_declared import DrillRegion
 
     out = ctx.stage(f"06_designs{label}")
     spec = ctx.spec["designs"]
@@ -1177,22 +1054,6 @@ def design_programme(
             model.grid,
             reach_m=float(inventory.get("reach_m", 0.0)),
         ).to_csv(out / "Target_Bodies.csv", index=False)
-    declared, declared_outcomes = pd.DataFrame(), {}
-    if spec.get("declared"):
-        declared, declared_outcomes = declared_designs(
-            ctx,
-            spec["declared"],
-            {region["region_id"]: region for region in drill_regions},
-            model,
-            targets.get("grade"),
-            eligible=eligible,
-            boundary=boundary,
-            rigs=rigs,
-            search=search,
-            channel=channel,
-            sites=sites,
-            out=out,
-        )
     if not all_designs:
         write_json(
             out / "Designs_Summary.json",
@@ -1211,6 +1072,10 @@ def design_programme(
             "programme": pd.DataFrame(),
             "designs": pd.DataFrame(),
             "coverage": coverage,
+            "drill_regions": {
+                region["region_id"]: DrillRegion.target(region, eligible, search)
+                for region in drill_regions
+            },
         }
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search).assign(tier=TARGET)
     grade = targets.get("grade")
@@ -1263,6 +1128,9 @@ def design_programme(
             "notes": ctx.notes,
         },
     )
+    proposed = dict(
+        zip(programme.design_id.astype(str), programme.drill_hole_id.astype(str), strict=True)
+    )
     return {
         **common,
         "programme": programme,
@@ -1270,8 +1138,10 @@ def design_programme(
         "outcomes": all_outcomes,
         "coverage": coverage,
         "regions": searched_regions,
-        "declared": declared,
-        "declared_outcomes": declared_outcomes,
+        "drill_regions": {
+            region_id: DrillRegion.target(region, eligible, search, pooled, proposed)
+            for region_id, region in searched_regions.items()
+        },
     }
 
 

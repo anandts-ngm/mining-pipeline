@@ -212,7 +212,7 @@ const SceneI18n = (() => {
         // The hole sketch (scene_sketch.ts), 8 December 2026; drafts.
         'Sketch': 'Ноорог', 'Sketch a proposed hole and preview what it passes through': 'Санал болгох цооногийн ноорог зурж, юуг дайрахыг нь урьдчилан харах',
         'Sketch a hole': 'Цооногийн ноорог', 'New hole': 'Шинэ цооног', 'Remove': 'Хасах', 'Hole': 'Цооног', 'Hole id': 'Цооногийн дугаар',
-        'Target region': 'Зорилтот муж', 'Azimuth (grid)': 'Азимут (торын)', 'Move the collar': 'Амсрыг зөөх', 'Aim at a point': 'Цэг рүү чиглүүлэх',
+        'Drill region': 'Өрөмдлөгийн муж', 'Azimuth (grid)': 'Азимут (торын)', 'Move the collar': 'Амсрыг зөөх', 'Aim at a point': 'Цэг рүү чиглүүлэх',
         'Click the ground to place the collar.': 'Амсрыг байрлуулах газрын гадарга дээр дарна уу.',
         'Click a point to aim the hole at it, or set the angles below.': 'Цооногийг чиглүүлэх цэг дээр дарна уу, эсвэл доор өнцгүүдийг тохируулна уу.',
         'Set the hole below, or aim it at a point.': 'Цооногийг доор тохируулна уу, эсвэл цэг рүү чиглүүлнэ үү.',
@@ -229,8 +229,8 @@ const SceneI18n = (() => {
         'Crosses none of the shells and bodies shown.': 'Харуулж буй бүрхүүл, биетүүдийн алийг нь ч дайрахгүй.',
         '{0} shells or bodies shown are still loading and are not counted yet.': 'Харуулж буй {0} бүрхүүл эсвэл биет ачаалагдаж байгаа тул хараахан тооцоогүй.',
         'Download for the drill calculation': 'Өрөмдлөгийн тооцоонд зориулж татах',
-        'Each hole needs its id and target region, and no two holes may share an id.': 'Цооног бүрд дугаар ба зорилтот муж хэрэгтэй; хоёр цооног нэг дугаартай байж болохгүй.',
-        "A preview from the geometry this view draws, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), aimed at one of its target regions. The slope is read on this view's ground across the calculation's 25 m baseline, so it is approximate: the calculation reads it again on its own terrain.": 'Энэ нь харагдацад зурсан геометрээс гаргасан урьдчилсан харагдац бөгөөд үнэлгээ биш: цооногийг өрөмдлөгийн тооцооны тодорхойлолтод түүний зорилтот мужуудын аль нэгэнд чиглүүлэн бүртгэсний дараа тооцоо түүнийг үнэлнэ. Налууг харагдацын газрын гадарга дээр тооцооны 25 m-ийн суурь зайгаар уншсан тул ойролцоо: тооцоо өөрийн газрын гадаргын загвар дээр дахин уншина.',
+        'Each hole needs its id and drill region, and no two holes may share an id.': 'Цооног бүрд дугаар ба өрөмдлөгийн муж хэрэгтэй; хоёр цооног нэг дугаартай байж болохгүй.',
+        "A preview from the geometry this view draws, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), as it scores its own designs on the region the hole names: a target volume, near miss, deposit-hypothesis body or best exploration ground. The slope is read on this view's ground across the calculation's 25 m baseline against the calculation's own limit, so it is approximate: the calculation reads it again on its own terrain.": 'Энэ нь харагдацад зурсан геометрээс гаргасан урьдчилсан харагдац бөгөөд үнэлгээ биш: цооногийг өрөмдлөгийн тооцооны тодорхойлолтод бүртгэсний дараа тооцоо түүнийг заасан муж дээрх өөрийн хувилбаруудыг үнэлдэг шигээ үнэлнэ; муж нь зорилтот эзлэхүүн, зорилтод ойртсон газар, ордын таамаглалын биет эсвэл хамгийн сайн хайгуулын газар байна. Налууг харагдацын газрын гадарга дээр тооцооны 25 m-ийн суурь зайгаар, тооцооны өөрийн хязгаартай харьцуулан уншсан тул ойролцоо: тооцоо өөрийн газрын гадаргын загвар дээр дахин уншина.',
         // Core pXRF tracks on the fixed element classes
         'Core pXRF: fixed element classes': 'Кернийн pXRF: элементийн тогтмол ангилал',
         'Core pXRF tracks: up to {0} elements, on fixed classes': 'Кернийн pXRF зурвас: тогтмол ангиллаар, {0} хүртэлх элемент',

@@ -7,16 +7,17 @@
    and how steep the ground is at its collar against the drill calculation's limit. The preview is
    read from the geometry the view draws (the engine's crossings of each shown body's surface,
    SceneEngineApi.cross); it is not a score. The sketched holes are downloaded as the list the
-   drill calculation reads under ``designs.declared`` (drill_targeting.check_declared), which
-   scores each as it scores a searched hole. Positions here are absolute: the licence's grid
-   (the page's EPSG), in metres. */
+   drill calculation reads under ``designs.declared`` (drill_declared.check_declared), which
+   scores each as it scores its own designs on the region the hole names, of any tier.
+   Positions here are absolute: the licence's grid (the page's EPSG), in metres. */
 const SceneSketch = (() => {
     const say = SceneI18n.t, format = SceneI18n.format, escapeHTML = SceneI18n.escapeHTML;
     // The drill calculation's own rules, held equal to Python's by tests/test_scene_sketch.py:
     // the baseline a collar's slope is read across (planning.SLOPE_BASELINE_M), the steepest
     // collar its search takes where the specification sets none
-    // (TrajectorySearch.maximum_terrain_slope_deg, designs.search) and the keys every
-    // declared hole states (drill_targeting.DECLARED_HOLE_KEYS), after which the export writes
+    // (TrajectorySearch.maximum_terrain_slope_deg, designs.search), which a sketched collar
+    // is read against where the view gives no drill calculation's own, and the keys every
+    // declared hole states (drill_declared.DECLARED_HOLE_KEYS), after which the export writes
     // the region the hole is aimed at and its basis.
     const SLOPE_BASELINE_M = 25, MAXIMUM_SLOPE_DEG = 15;
     const HOLE_KEYS = ["hole_id", "easting", "northing", "azimuth_deg", "dip_deg", "length_m"];
@@ -105,10 +106,20 @@ const SceneSketch = (() => {
         // Only a view drawn in a licence's grid can sketch a hole its drill calculation reads.
         const offered = S.epsg != null && S.coordinate_mode !== "local_hole";
         button.hidden = !offered;
-        // The target regions the view's proposed target holes are aimed at, each with its drill
-        // calculation: the regions a sketched hole can name, besides any other the reader types.
-        const regions = [...new Map((S.drillholes || []).flatMap(h => h.proposal && (h.proposal.tier ?? "target") === "target"
-                ? [[`${h.proposal.region_id}\n${h.proposal.drill_run}`, { region: h.proposal.region_id, run: h.proposal.drill_run }]] : [])).values()];
+        // The regions the view's proposed holes are aimed at, of every tier (a target volume, a
+        // near miss, a deposit-hypothesis body or the best exploration ground), each with its
+        // drill calculation and the steepest collar that calculation took: the regions a
+        // sketched hole can name, besides any other the reader types.
+        const regions = [...new Map((S.drillholes || []).flatMap(h => h.proposal
+                ? [[`${h.proposal.region_id}\n${h.proposal.drill_run}`, { region: h.proposal.region_id, run: h.proposal.drill_run, limit: h.proposal.slope_limit_deg ?? null }]] : [])).values()];
+        /** The slope limit a sketched collar aimed at ``region`` is read against: the strictest
+            of the drill calculations whose proposed holes name that region, else of every
+            drill calculation the view draws, else the search's default. */
+        function limitOf(region) {
+            const named = regions.filter(r => r.region === region.trim());
+            const limits = (named.length ? named : regions).flatMap(r => r.limit === null ? [] : [r.limit]);
+            return limits.length ? Math.min(...limits) : MAXIMUM_SLOPE_DEG;
+        }
         let open = false, holes = [], current = -1, mode = null, message = "", press = null;
         let previewKey = "";
         const hole = () => holes[current] ?? null;
@@ -171,13 +182,13 @@ const SceneSketch = (() => {
             if (h && !collar)
                 html = `<p>${escapeHTML(say("No ground at the collar in this view"))}</p>`;
             else if (h && collar) {
-                const toe = toeOf(h, collar), steep = options.terrain ? slope(options.ground, h.easting, h.northing) : null;
+                const toe = toeOf(h, collar), steep = options.terrain ? slope(options.ground, h.easting, h.northing) : null, limit = limitOf(h.region_id);
                 let rows = row(say("Collar RL"), format("{0} m on the view's ground", fixed(collar[2])));
                 rows += row(say("Licence boundary"), !rings.length ? say("No licence boundary in this view") : !within(rings, collar[0], collar[1]) ? say("Collar outside the licence")
                     : covers(rings, collar, toe) ? say("Collar inside; the whole trace inside in plan") : say("Collar inside; the trace leaves the licence in plan"));
                 rows += row(say("Slope at the collar"), !options.terrain ? say("This view has no terrain to read a slope on") : steep === null ? say("No ground at the collar in this view")
-                    : steep <= MAXIMUM_SLOPE_DEG ? format("{0}° across {1} m: within the {2}° limit", fixed(steep), SLOPE_BASELINE_M, MAXIMUM_SLOPE_DEG)
-                        : format("{0}° across {1} m: steeper than the {2}° limit", fixed(steep), SLOPE_BASELINE_M, MAXIMUM_SLOPE_DEG));
+                    : steep <= limit ? format("{0}° across {1} m: within the {2}° limit", fixed(steep), SLOPE_BASELINE_M, limit)
+                        : format("{0}° across {1} m: steeper than the {2}° limit", fixed(steep), SLOPE_BASELINE_M, limit));
                 html = `<dl>${rows}</dl>`;
                 if (found?.rows.length) {
                     html += `<table><thead><tr><th>${escapeHTML(say("Shell or body"))}</th><th>${escapeHTML(say("Along the hole, m"))}</th><th>${escapeHTML(say("Vertical depth, m"))}</th></tr></thead><tbody>`
@@ -222,7 +233,7 @@ const SceneSketch = (() => {
                 const slider = (id, label, value, min, max, step, unit) => `<label class="angle">${escapeHTML(label)} <input id="sketch-${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}">`
                     + `<input id="sketch-${id}-value" type="number" min="${min}" max="${max}" step="any" value="${value}"><span>${unit}</span></label>`;
                 html += field("id", say("Hole id"), h.hole_id)
-                    + field("region", say("Target region"), h.region_id, "text", `list="sketch-regions" autocomplete="off" spellcheck="false"`)
+                    + field("region", say("Drill region"), h.region_id, "text", `list="sketch-regions" autocomplete="off" spellcheck="false"`)
                     + `<datalist id="sketch-regions">${regions.map(r => `<option value="${escapeHTML(r.region)}">${escapeHTML(r.run)}</option>`).join("")}</datalist>`
                     + field("east", say("Easting"), round(h.easting, 1), "number", `step="any"`) + field("north", say("Northing"), round(h.northing, 1), "number", `step="any"`)
                     + slider("azimuth", say("Azimuth (grid)"), round(h.azimuth_deg, 1), 0, 360, 1, "°")
@@ -231,11 +242,11 @@ const SceneSketch = (() => {
                     + field("basis", say("Basis"), h.basis);
                 html += `<div class="actions"><button type="button" class="button" id="sketch-move">${escapeHTML(say("Move the collar"))}</button><button type="button" class="button" id="sketch-aim">${escapeHTML(say("Aim at a point"))}</button></div>`;
                 html += `<div id="sketch-preview"></div>`;
-                html += `<p class="note">${escapeHTML(say("A preview from the geometry this view draws, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), aimed at one of its target regions. The slope is read on this view's ground across the calculation's 25 m baseline, so it is approximate: the calculation reads it again on its own terrain."))}</p>`;
+                html += `<p class="note">${escapeHTML(say("A preview from the geometry this view draws, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), as it scores its own designs on the region the hole names: a target volume, near miss, deposit-hypothesis body or best exploration ground. The slope is read on this view's ground across the calculation's 25 m baseline against the calculation's own limit, so it is approximate: the calculation reads it again on its own terrain."))}</p>`;
                 const blocked = !holes.every(each => each.hole_id.trim() && each.region_id.trim()) || new Set(holes.map(each => each.hole_id.trim())).size !== holes.length;
                 html += `<div class="actions"><button type="button" class="button" id="sketch-download"${blocked ? " disabled" : ""}>${escapeHTML(say("Download for the drill calculation"))}</button></div>`;
                 if (blocked)
-                    html += `<p class="note">${escapeHTML(say("Each hole needs its id and target region, and no two holes may share an id."))}</p>`;
+                    html += `<p class="note">${escapeHTML(say("Each hole needs its id and drill region, and no two holes may share an id."))}</p>`;
             }
             panel.innerHTML = html;
             wire();

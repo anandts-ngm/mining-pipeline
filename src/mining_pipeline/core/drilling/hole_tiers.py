@@ -51,6 +51,7 @@ import pandas as pd
 __all__ = [
     "DEPOSIT_BODY",
     "EXPLORATION",
+    "EXPLORATION_ORDER",
     "GROUND_COLUMNS",
     "NEAR_MISS",
     "TARGET",
@@ -601,18 +602,24 @@ def rank_exploration(table: pd.DataFrame) -> pd.DataFrame:
     information gain, then shorter length, then id, with ``pareto_optimal`` over the aim,
     information gain and length as ``planning.rank_designs`` marks the target designs."""
 
-    from mining_pipeline.core.drilling.planning import pareto_front
+    from mining_pipeline.core.drilling.planning import in_order, pareto_front
 
     if table.empty:
         return table
     frame = table.assign(
         pareto_optimal=pareto_front(table, maximise=("aim_m", "information_gain_nats"))
     )
-    return frame.sort_values(
-        ["aim_m", "information_gain_nats", "planned_depth_m", "design_id"],
-        ascending=[False, False, True, True],
-        kind="stable",
-    ).reset_index(drop=True)
+    return in_order(frame, EXPLORATION_ORDER)
+
+
+#: The order :func:`rank_exploration` puts the best exploration designs in, best first: each
+#: column with whether it ascends.
+EXPLORATION_ORDER = (
+    ("aim_m", False),
+    ("information_gain_nats", False),
+    ("planned_depth_m", True),
+    ("design_id", True),
+)
 
 
 def pick_apart(ranked: pd.DataFrame, count: int, search) -> pd.DataFrame:

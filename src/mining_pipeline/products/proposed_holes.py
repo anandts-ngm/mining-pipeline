@@ -345,6 +345,9 @@ def _hole(
         "intervals": _intervals(row, logs, grades, dip, minerals),
         "site_flag": row[SITE_FLAG] if flagged(row) else None,
         "site_note": site_footnote(sites) if flagged(row) and sites else None,
+        # The steepest collar its run took, which the view's hole sketch reads a sketched collar
+        # against; None for a run that recorded no collar sites.
+        "slope_limit_deg": _number((sites or {}).get("maximum_terrain_slope_deg")),
     }
     if value is not None:
         proposal |= {

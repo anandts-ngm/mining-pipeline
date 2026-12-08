@@ -910,7 +910,12 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         "blind_tests": lambda *_: {"holes": [], "summary": {}},
         "historical_holdout": historical,
         "design_programme": designs,
-        "hole_tiers": lambda *_, **__: {"hole_tiers": {}, "near_misses": [], "deposit_bodies": []},
+        "hole_tiers": lambda *_, **__: {
+            "hole_tiers": {},
+            "near_misses": [],
+            "deposit_bodies": [],
+            "regions": {},
+        },
         "trench_programme": lambda *_, **__: {"trenches": {}, "programme": pd.DataFrame()},
     }
     for module in (drill_calculation, drill_holdout):
@@ -1026,7 +1031,7 @@ def test_a_declared_hole_the_designs_could_not_score_is_refused_before_the_first
 
 
 def test_declared_holes_must_be_a_list_of_objects_with_unique_ids():
-    from mining_pipeline.engine.workflows.drill_targeting import check_declared
+    from mining_pipeline.engine.workflows.drill_declared import check_declared
 
     with pytest.raises(ValueError, match="list of holes"):
         check_declared({"hole_id": "SK-01"})

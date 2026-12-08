@@ -13,14 +13,13 @@ ground is the one most likely to change its decision.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.engine.workflows.drill_context import Context
+from mining_pipeline.engine.workflows.drill_context import Context, record_in_summary
 from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["SURVEY_FILES", "survey_options"]
@@ -162,7 +161,7 @@ def survey_options(ctx: Context, targets: dict[str, Any], geophysics) -> dict[st
         "files": files,
     }
     record = finite_or_none(record)
-    _record(ctx, record)
+    record_in_summary(ctx, {"surveys": record})
     ctx.notes.append(_note(table, focus, refused))
     return {"surveys": record}
 
@@ -398,16 +397,6 @@ def _recommended_record(table: pd.DataFrame) -> list[dict]:
     ]  # fmt: skip
     rows = table[table.recommended.astype(bool)]
     return rows[[c for c in keep if c in rows]].to_dict("records")
-
-
-def _record(ctx: Context, record: dict[str, Any]) -> None:
-    """Add the surveys to the designs stage's summary (``Designs_Summary.json``)."""
-
-    from mining_pipeline.strict_json import write_json
-
-    path = ctx.output / "06_designs" / "Designs_Summary.json"
-    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    write_json(path, {**summary, "surveys": record})
 
 
 def _note(table: pd.DataFrame, focus, refused) -> str:

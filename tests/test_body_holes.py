@@ -124,11 +124,13 @@ def _spec(licence, run, *, linked: bool = True) -> dict[str, Any]:
 
 
 def _run(tmp_path, model, spec, name="run", *, terrain=_terrain):
-    """The designs stage and the tiers over ``model`` under ``spec`` on ``terrain``, as the
-    calculation runs them; returns the tiers' record and the designs folder."""
+    """The designs stage, the tiers and the declared holes over ``model`` under ``spec`` on
+    ``terrain``, as the calculation runs them; returns the designs, the tiers' record and the
+    designs folder."""
 
     import geopandas as gpd
 
+    from mining_pipeline.engine.workflows.drill_declared import declared_holes
     from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
     from mining_pipeline.engine.workflows.drill_tiers import hole_tiers
 
@@ -152,6 +154,7 @@ def _run(tmp_path, model, spec, name="run", *, terrain=_terrain):
     holes: Any = SimpleNamespace(records=[])
     designs = design_programme(ctx, holes, targets)
     found = hole_tiers(ctx, targets, designs)
+    designs |= declared_holes(ctx, targets, designs, found["regions"])
     return designs, found["hole_tiers"], tmp_path / name / "06_designs"
 
 

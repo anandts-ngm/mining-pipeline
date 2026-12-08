@@ -969,6 +969,10 @@ type SceneProposal = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The steepest collar its drill calculation took (designs.search.maximum_terrain_slope_deg,
+        as its collar-site record gives it), which the hole sketch reads a sketched collar
+        against; null for a run that recorded no collar sites. */
+    slope_limit_deg?: number | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its

@@ -6,7 +6,8 @@ of its deposit types where the holes falsify the leading ones (``drill_falsifica
 designs, which read the hold-out and repeat the test's verdict, the near-miss holes beside
 the target holes or in their place, the deposit-body holes through the deposit-hypothesis
 bodies that glow and the best exploration holes where none of these gives one
-(``drill_tiers``), the trenches over the target volumes, the near misses, the
+(``drill_tiers``), the holes the specification declares, each scored on the ground it names as
+the run's own designs there were (``drill_declared``), the trenches over the target volumes, the near misses, the
 glowing deposit-hypothesis bodies and the shared surface anomalies that reach the ground
 (``drill_trenches``), the contingent plans over the target holes
 and the economic layer (``drill_adaptive``, ``drill_economics``) and the surveys that would
@@ -31,6 +32,7 @@ from mining_pipeline.engine.workflows.drill_adaptive import adaptive_programme
 from mining_pipeline.engine.workflows.drill_backtest import check_backtest
 from mining_pipeline.engine.workflows.drill_body_holes import check_body_source
 from mining_pipeline.engine.workflows.drill_context import declared_sites
+from mining_pipeline.engine.workflows.drill_declared import check_declared, declared_holes
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_falsification import rejuvenate, target_model_test
 from mining_pipeline.engine.workflows.drill_holdout import (
@@ -43,7 +45,6 @@ from mining_pipeline.engine.workflows.drill_surveys import survey_options
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     build_grid,
-    check_declared,
     design_programme,
     geology_ensemble,
     geophysical_members,
@@ -189,6 +190,8 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
             # target holes only.
             tiers = hole_tiers(ctx, targets, designs)
             result["hole_tiers"] = tiers["hole_tiers"]
+            # A declared hole is scored on the ground it names, which the tiers may have made.
+            designs |= declared_holes(ctx, targets, designs, tiers["regions"])
             # The trenches follow the tiers, which hand them the near misses and the glowing
             # deposit-hypothesis bodies; on the base run alone.
             trenches = trench_programme(
