@@ -457,7 +457,10 @@ const isProposedTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench?.propose
 // Whether the sections are drawn each on its own stretch (their ``stretch_image``) rather than
 // on the fixed scale of their quantity's shells, the reader's choice in the legend; three.js
 // reads each section's picture again when it changes (ThreeEngineOptions.textured.stretched).
-let sectionStretch=false;
+// They open on their own stretch, as the IP packages draw them (the owner's requests of 27
+// October and 8 December 2026): on the shells' scale, 1 to 100 mV/V, a line whose chargeability
+// spans a few mV/V is drawn in nearly one colour and shows none of its structure.
+let sectionStretch=true;
 function setSectionStretch(on: boolean){if(on===sectionStretch)return;const focused=document.activeElement?.id==='section-stretch';sectionStretch=on;
  updateLegend();draw();if(focused)document.getElementById('section-stretch')?.focus();}
 const texturedVisible: Record<string, boolean>={};Object.keys(texturedToggles).forEach(t=>{texturedVisible[t]=texturedToggles[t].some(i=>S.textured![i].visible_default!==false);});

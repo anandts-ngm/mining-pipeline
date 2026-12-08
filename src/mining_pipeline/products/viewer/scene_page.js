@@ -593,7 +593,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // Whether the sections are drawn each on its own stretch (their ``stretch_image``) rather than
     // on the fixed scale of their quantity's shells, the reader's choice in the legend; three.js
     // reads each section's picture again when it changes (ThreeEngineOptions.textured.stretched).
-    let sectionStretch = false;
+    // They open on their own stretch, as the IP packages draw them (the owner's requests of 27
+    // October and 8 December 2026): on the shells' scale, 1 to 100 mV/V, a line whose chargeability
+    // spans a few mV/V is drawn in nearly one colour and shows none of its structure.
+    let sectionStretch = true;
     function setSectionStretch(on) {
         if (on === sectionStretch)
             return;

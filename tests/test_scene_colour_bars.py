@@ -1,8 +1,9 @@
 """The 3-D view's legend draws one colour bar for each fixed scale the shells shown are coloured
 on, from the numbers the pipeline wrote: the scale's colours, a tick at each decade, a tick at
 each level shown and a marker at the level of the shell whose details are open. The IP sections
-are drawn on the same scale as their quantity's shells unless the reader asks for each section's
-own stretch, which swaps their images and their legend; in English and in Mongolian."""
+open each on its own stretch, as the IP packages draw them, and the reader can put them on the
+same scale as their quantity's shells, which swaps their images and their legend; in English and
+in Mongolian."""
 
 from __future__ import annotations
 
@@ -94,6 +95,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    levels:[...b.querySelectorAll('.scale-levels>.level')].map(s=>[s.textContent,left(s),s.classList.contains('marked')]),
    marker:b.querySelector('.scale-marker')?left(b.querySelector('.scale-marker')):null,colours:getComputedStyle(b.querySelector('.ramp')).backgroundImage.match(/rgb\([^)]*\)/g).length,
    words:b.querySelector('.range').textContent,label:b.getAttribute('aria-label')};
+  // The sections open each on its own stretch: the switch on, the stretched picture read and
+  // not the one on the shells' scale, and the sections' own bar; then on the shells' scale for
+  // the bars' checks below.
+  const section=S.textured.findIndex(t=>t.group==='IP sections: chargeability');const stretchUri=S.textured[section].stretch_image;
+  for(let k=0;k<100&&!seenImages.includes(stretchUri);k++){draw();await sleep(30);}
+  result.opening=[sectionStretch,document.getElementById('section-stretch')?.checked,seenImages.includes(stretchUri),seenImages.includes(S.textured[section].image),
+   item('group:IP sections: chargeability')?.querySelector('.range')?.textContent];
+  document.getElementById('section-stretch').click();await sleep(300);draw();await sleep(300);
   result.keys=[...document.querySelectorAll('#legend-layers [data-legend]')].map(e=>e.dataset.legend);
   result.charge=read(bar(item('scale:chargeability'),'chargeability'));
   result.magnetic=read(bar(item('scale:susceptibility'),'susceptibility'));
@@ -113,7 +122,6 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const rho=document.querySelector('#hud input[data-i="10"]');rho.checked=true;rho.dispatchEvent(new Event('change'));
   result.resistivity=read(bar(item('scale:resistivity'),'resistivity'));
   // Each section on its own stretch: the switch swaps the image drawn and the legend.
-  const section=S.textured.findIndex(t=>t.group==='IP sections: chargeability');const stretchUri=S.textured[section].stretch_image;
   result.before=[seenImages.includes(S.textured[section].image),seenImages.includes(stretchUri)];
   const flip=document.getElementById('section-stretch');flip.focus();flip.click();await sleep(300);draw();await sleep(300);
   result.after=[sectionStretch,seenImages.includes(stretchUri),document.getElementById('section-stretch').checked,document.activeElement?.id,
@@ -153,6 +161,9 @@ def test_the_legend_draws_a_colour_bar_for_each_scale_shown(tmp_path):
         "group:IP sections: chargeability",
         "ground",
     ]
+    opening = result["opening"]
+    assert opening[:4] == [True, True, True, False], opening
+    assert opening[4].endswith("mV/V · linear · plasma"), opening
     assert result["titles"] == ["Chargeability (2)", "Magnetic susceptibility (1)"]
     assert result["rows"] == 2
     place = {level: shell_scale_place(q, level, unit) for q, level, unit, *_ in SHELLS}
@@ -183,7 +194,7 @@ def test_the_legend_draws_a_colour_bar_for_each_scale_shown(tmp_path):
     assert result["resistivity"]["levels"] == [
         ["3000", _left(place[3000.0]["scale_position"]), False]
     ]
-    assert result["before"] == [True, False]
+    assert result["before"] == [True, True]
     assert result["after"][:5] == [True, True, True, "section-stretch", False]
     assert result["after"][5].endswith("mV/V · linear · plasma")
     assert result["back"] == [False, True]
