@@ -897,6 +897,9 @@ type SceneDocument = {
 type SceneModelCellsRecord = {
     encoding: "octree_cells"; origin: Vec3; finest_m: number; roots: [number, number, number]; depth: number; count: number;
     tree: string; values: string; flags: string; reach: string; cuts: string;
+    /** Each cell's depth-of-investigation index (float32), absent on a page written before the
+        cells carried it. */
+    doi?: string;
 };
 /** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
     scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
@@ -907,6 +910,10 @@ type SceneModelCellsRecord = {
 type SceneModel = {
     key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
     doi_basis: string; beyond_doi: boolean; inside: number;
+    /** The level its depth-of-investigation index is judged at, and how many stations the
+        packages' running median of a section's DOI depth spans (ip_section_display
+        DOI_MEDIAN_STATIONS); absent on a page written before the models carried them. */
+    doi_level?: number; doi_median?: number;
     /** The core depth its run drew its bodies to, below the ground; null for none, absent on a
         page written before the models carried it. */
     core_depth_m?: number | null;
@@ -927,7 +934,7 @@ type Colouring = {key: "stretch" | "shells"; band: Uint8Array; log: boolean; low
 
 /** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
     ``width`` texels wide. */
-type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; width: number};
+type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; doi: Int32Array; width: number};
 
 /** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
 type SceneCollarRules = {

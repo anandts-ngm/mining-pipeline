@@ -149,7 +149,8 @@ class Octree:
 @dataclass(frozen=True)
 class ModelCells:
     """A model's cells as the page reads them back (:func:`read_model_cells`), in the octree's
-    order: each cell's lowest corner and side, its value, its flags, its tent's reach below and
+    order: each cell's lowest corner and side, its value, its flags, its depth-of-investigation
+    index (NaN where it has none), its tent's reach below and
     above its centre along each axis in metres, and the pairs (cell, cutting cell) of the cells
     whose tents cut another's."""
 
@@ -157,6 +158,7 @@ class ModelCells:
     side: np.ndarray
     values: np.ndarray
     flags: np.ndarray
+    doi: np.ndarray
     below: np.ndarray
     above: np.ndarray
     cuts: np.ndarray
@@ -289,6 +291,7 @@ def read_model_cells(record: dict[str, Any]) -> ModelCells:
         side=side,
         values=_unpacked(record["values"], "<f4").astype(float),
         flags=_unpacked(record["flags"], np.uint8),
+        doi=_unpacked(record["doi"], "<f4").astype(float),
         below=reach[:, :3],
         above=reach[:, 3:],
         cuts=_unpacked(record["cuts"], "<u4").astype(np.int64).reshape(-1, 2),
@@ -296,9 +299,15 @@ def read_model_cells(record: dict[str, Any]) -> ModelCells:
 
 
 def _cells_record(
-    tree: Octree, side: np.ndarray, tents, values: np.ndarray, flags: np.ndarray
+    tree: Octree,
+    side: np.ndarray,
+    tents,
+    values: np.ndarray,
+    flags: np.ndarray,
+    doi: np.ndarray,
 ) -> dict[str, Any]:
-    """A model's cells as the page reads them: its octree with each cell's value and flags and
+    """A model's cells as the page reads them: its octree with each cell's value, flags and
+    depth-of-investigation index (``doi``), and
     its tent (``tents``: ``section_interpolation.Tents`` over every cell of the model, whose
     sides are ``side``), in the octree's order."""
 
@@ -327,6 +336,7 @@ def _cells_record(
         "tree": _packed(tree.codes),
         "values": _packed(np.asarray(values, dtype="<f4")[order]),
         "flags": _packed(np.asarray(flags, dtype=np.uint8)[order]),
+        "doi": _packed(np.asarray(doi, dtype="<f4")[order]),
         "reach": _packed(codes.astype(np.uint8)),
         "cuts": _packed(pairs.astype("<u4")),
     }
@@ -384,6 +394,7 @@ def model_cells(
     from mining_pipeline.core.magnetics.bodies import column_limits
     from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
     from mining_pipeline.products.licence_scene import MAGNETIC_QUANTITIES
     from mining_pipeline.products.scene_models import shell_model, shell_reading, shell_values
     from mining_pipeline.products.section_interpolation import tents
@@ -459,11 +470,13 @@ def model_cells(
                 "scale": color_ramps.SHELL_SCALE_OF[quantity],
                 "log": quantity in LOG_QUANTITIES,
                 "doi_basis": f"{reading.doi_field} at most {reading.doi_level:g}",
+                "doi_level": float(reading.doi_level),
+                "doi_median": DOI_MEDIAN_STATIONS,
                 "beyond_doi": quantity in MAGNETIC_QUANTITIES,
                 "inside": int(inside.sum()),
                 "core_depth_m": optional_finite(shell.get("core_depth_m")),
                 "stretch": model_stretch(quantity, unit, raw[inside & weighed]),
-                "cells": _cells_record(tree, side, shape, raw, flags),
+                "cells": _cells_record(tree, side, shape, raw, flags, index),
             }
             size = sum(len(str(value)) for value in record["cells"].values())
             if size > MAX_SCENE_ASSET_PAYLOAD_BYTES - 4096:

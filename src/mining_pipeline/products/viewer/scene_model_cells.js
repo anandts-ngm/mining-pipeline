@@ -64,9 +64,9 @@ const SceneModelCells = (() => {
     }
     async function decode(model, O) {
         const record = "scene_asset" in model.cells ? await SceneAssets.load(model.cells) : model.cells;
-        const [tree, valueBytes, flags, reach, cutBytes] = await Promise.all([record.tree, record.values, record.flags, record.reach, record.cuts].map(text => SceneValueDrape.inflate(text)));
+        const [tree, valueBytes, flags, reach, cutBytes, doiBytes] = await Promise.all([record.tree, record.values, record.flags, record.reach, record.cuts].map(text => SceneValueDrape.inflate(text)).concat(record.doi ? SceneValueDrape.inflate(record.doi) : Promise.resolve(new Uint8Array(0))));
         const count = record.count, [nx, ny, nz] = record.roots, depth = record.depth;
-        if (valueBytes.byteLength !== 4 * count || flags.length !== count || reach.length !== 6 * count || cutBytes.byteLength % 8) {
+        if (valueBytes.byteLength !== 4 * count || flags.length !== count || reach.length !== 6 * count || cutBytes.byteLength % 8 || record.doi && doiBytes.byteLength !== 4 * count) {
             throw new Error("A model's cells do not hold one value, flag and tent each");
         }
         // The arrays are little-endian, as every browser's typed arrays are.
@@ -124,6 +124,8 @@ const SceneModelCells = (() => {
             const v = values[c];
             weighed[c] = !(flags[c] & FLAG.value) ? NaN : model.log ? Math.log10(v) : v;
         }
+        const doi = record.doi ? new Float32Array(doiBytes.buffer, doiBytes.byteOffset, count) : Float32Array.from(flags, f => f & FLAG.resolved ? 0 : 1);
+        const doiLevel = record.doi && model.doi_level !== undefined ? model.doi_level : 0.5;
         const cutStart = new Int32Array(count + 1), cuts = new Int32Array(pairs.length / 2);
         for (let p = 0; p < pairs.length; p += 2)
             cutStart[pairs[p] + 1]++;
@@ -133,7 +135,7 @@ const SceneModelCells = (() => {
         for (let p = 0; p < pairs.length; p += 2)
             cuts[p / 2] = pairs[p + 1];
         return { model, count, finest: record.finest_m, roots: [nx, ny, nz], depth, origin, low, level, centre, values, weighed,
-            flags, reach, cutStart, cuts, nodes: nodes.subarray(0, used), touching: new Map(), gpu: null };
+            flags, reach, doi, doiLevel, cutStart, cuts, nodes: nodes.subarray(0, used), touching: new Map(), gpu: null };
     }
     /** The cell holding a point (scene-relative, in true metres), or -1 where no cell does: the
         point lies in a cell from its lowest corner up to, not on, its highest. */
@@ -245,6 +247,69 @@ const SceneModelCells = (() => {
         }
         return null;
     }
+    /** How far along the unit direction ``dir`` a ray from ``p`` (inside cell ``c``) leaves it. */
+    function exitAlong(m, c, p, dir) {
+        const side = m.finest * 2 ** m.level[c];
+        let t = Infinity;
+        for (let a = 0; a < 3; a++) {
+            if (Math.abs(dir[a]) < 1e-12)
+                continue;
+            const low = m.centre[3 * c + a] - side / 2;
+            t = Math.min(t, ((dir[a] > 0 ? low + side : low) - p[a]) / dir[a]);
+        }
+        return Math.max(t, 0);
+    }
+    /** How far down a section's column, along ``down`` from the ground at ``top``, its depth
+        of investigation lies by the packages' rule (ip_section_display.resolved_base): the base
+        of the run of resolved cells reached from the ground down, the first resolved cell met
+        starting it; nought where no resolved cell is met within ``reach``. The base is the face
+        the column leaves the run's last cell through, where the packages' display grid puts it
+        within half its step. */
+    function resolvedDepth(m, top, down, reach) {
+        const nudge = m.finest * 1e-4;
+        let v = 0, base = 0, found = false;
+        while (v < reach) {
+            const q = [0, 1, 2].map(a => top[a] + (v + nudge) * down[a]), c = locate(m, q);
+            const step = c < 0 ? m.finest / 2 : nudge + exitAlong(m, c, q, down);
+            const resolved = c >= 0 && Number.isFinite(m.doi[c]) && m.doi[c] <= m.doiLevel;
+            if (resolved) {
+                found = true;
+                base = v + step;
+            }
+            else if (found)
+                break;
+            v += step;
+        }
+        return found ? base : 0;
+    }
+    /** A running median over ``window`` values about each, the twin of
+        ip_section_display.running_median: NaN where its window holds no number. */
+    function runningMedian(values, window) {
+        const half = Math.floor(window / 2), out = [];
+        for (let i = 0; i < values.length; i++) {
+            const part = Array.from(values).slice(Math.max(0, i - half), i + half + 1).filter(Number.isFinite).sort((a, b) => a - b), n = part.length;
+            out.push(!n ? NaN : n % 2 ? part[(n - 1) / 2] : (part[n / 2 - 1] + part[n / 2]) / 2);
+        }
+        return out;
+    }
+    /** The model's DOI index on a depth or elevation slice as the IP 3-D package contours it
+        (ip_package._draw_doi_edge): sampled at the nodes of the lattice of the finest cells'
+        centres around (x, y), each at the height ``zOf`` gives the slice there, and linear
+        between them as a contour of a grid is; null where a node lies in no cell a section
+        draws or one without an index, where the package's contour is masked. */
+    function doiIndexAt(m, x, y, zOf) {
+        const f = m.finest, fx = (x - m.origin[0]) / f - 0.5, fy = (y - m.origin[1]) / f - 0.5, i = Math.floor(fx), j = Math.floor(fy);
+        const at = [];
+        for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+            const nx = m.origin[0] + (i + di + 0.5) * f, ny = m.origin[1] + (j + dj + 0.5) * f, nz = zOf(nx, ny);
+            const c = nz === null ? -1 : locate(m, [nx, ny, nz]);
+            if (c < 0 || !(m.flags[c] & FLAG.section) || !Number.isFinite(m.doi[c]))
+                return null;
+            at.push(m.doi[c]);
+        }
+        const tx = fx - i, ty = fy - j;
+        return (at[0] * (1 - tx) + at[1] * tx) * (1 - ty) + (at[2] * (1 - tx) + at[3] * tx) * ty;
+    }
     /** What the graphics card reads a model's cells from (MODEL_GLSL), each array a texture
         TEXTURE_WIDTH wide: each cell's centre (scene-relative) and the value it is weighed by;
         its level and tent's reaches (four bits each, the level first), its flags with the
@@ -273,7 +338,8 @@ const SceneModelCells = (() => {
             for (let k = m.cutStart[c]; k < m.cutStart[c + 1]; k++)
                 lists.push(m.cuts[k]);
         }
-        m.gpu = { cellF, cellI, nodes: m.nodes, lists: Int32Array.from(lists), width: TEXTURE_WIDTH };
+        // The DOI index as the bits of its float32, which the graphics card reads back as they are.
+        m.gpu = { cellF, cellI, nodes: m.nodes, lists: Int32Array.from(lists), doi: new Int32Array(Float32Array.from(m.doi).buffer), width: TEXTURE_WIDTH };
         return m.gpu;
     }
     /* The GLSL twin of locate and valueAt. ``cellF``, ``cellI``, ``cellNodes`` and ``cellLists``
@@ -337,5 +403,5 @@ vec2 modelValue(int own,vec3 p){ivec4 o=texelFetch(cellI,texel(own),0);if((o.g&$
         const at = 3 * Math.round(position(c, value) * (c.band.length / 3 - 1));
         return [c.band[at] / 255, c.band[at + 1] / 255, c.band[at + 2] / 255];
     }
-    return { load, locate, touching, valueAt, sectionAt, gpu, title, colouring, position, colourOf, FLAG, MODEL_GLSL, TEXTURE_WIDTH, CARRY_STEPS, BELOW_TOP };
+    return { load, locate, touching, valueAt, sectionAt, exitAlong, resolvedDepth, runningMedian, doiIndexAt, gpu, title, colouring, position, colourOf, FLAG, MODEL_GLSL, TEXTURE_WIDTH, CARRY_STEPS, BELOW_TOP };
 })();

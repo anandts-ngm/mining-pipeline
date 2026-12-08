@@ -43,9 +43,11 @@ def _octree_boxes() -> tuple[np.ndarray, np.ndarray]:
     return low, low + side[:, None]
 
 
-def _joint_model(path: Path) -> None:
+def _joint_model(path: Path, *, stepped: bool = False) -> None:
     """A joint 3-D model whose chargeability, from 2 to 10 mV/V, and resistivity vary along,
-    across and down the line, written over the volume run's own model."""
+    across and down the line, written over the volume run's own model, resolved above 850 m;
+    ``stepped``, 50 m deeper between 300 and 500 m east of E0, and with the cells at the ground
+    between 600 and 650 m east unresolved over resolved ones."""
 
     import pyvista as pv
 
@@ -62,8 +64,10 @@ def _joint_model(path: Path) -> None:
         + 0.002 * (north + 100.0)
     )
     grid.cell_data["resistivity_ohm_m"] = 10.0 ** (1.6 + east / 400.0 + (z - 700.0) / 600.0)
+    face = np.where(stepped & (east >= 300.0) & (east < 500.0), 800.0, 850.0)
+    resolved = (centres[:, 2] > face) & ~(stepped & (east >= 600.0) & (east < 650.0) & (z > 950.0))
     for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index"):
-        grid.cell_data[name] = np.where(centres[:, 2] > 850.0, 0.1, 0.9)
+        grid.cell_data[name] = np.where(resolved, 0.1, 0.9)
     grid.save(path)
 
 
@@ -148,6 +152,49 @@ def test_a_section_along_an_ip_line_is_the_ip_package_s_own_section_of_the_joint
     assert len(np.unique(np.round(view, 6))) > 10 * len(
         np.unique(package.cell_fields["resistivity"][held & compared])
     )
+
+
+def test_a_section_s_depth_of_investigation_is_the_ip_package_s_line(tmp_path):
+    """Along an IP line, the view's line of the depth of investigation lies where the package's
+    section draws its own (``ip_section_display.volume_doi``): the base of the resolved cells
+    reached from the ground down each column, a running median over the line's stations, laid
+    between them, within half the package's display step, through a model whose depth of
+    investigation steps 50 m deeper for 200 m and is unresolved at the ground for 50 m."""
+
+    from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M
+
+    node = require_node("the view's sections of a 3-D model")
+    line = read_runs([_ip_run(tmp_path, "L1", northing=LINE_N)], EPSG)[0]
+    volume = read_volumes(_volume_run(tmp_path))[0]
+    _joint_model(volume.model, stepped=True)
+    s = line_section(line)
+    expected = volume_section(line, s, volume).doi["chargeability"] - GROUND
+    along, easting = line.stations.station_m.to_numpy(float), line.stations.easting.to_numpy(float)
+    stations = np.interp(s.stations, along, easting) - E0
+    columns = np.interp(s.x, along, easting) - E0
+    model = next(m for m in _models(volume.model) if m["quantity"] == "chargeability")
+    checks = f"""
+const model={json.dumps(model)},stations={json.dumps(stations.tolist())};
+(async()=>{{const cells=await SceneModelCells.load(model,[{E0},{N0},{GROUND}]);
+ const depths=stations.map(u=>SceneModelCells.resolvedDepth(cells,[u,{LINE_N - N0},0],[0,0,-1],400));
+ require('node:fs').writeFileSync({json.dumps(str(tmp_path / "doi.json"))},JSON.stringify({{depths,smoothed:SceneModelCells.runningMedian(depths,model.doi_median)}}));}})()
+ .catch(error=>{{console.error(error);process.exitCode=1;}});
+"""
+    run_node(
+        node,
+        tmp_path,
+        viewer_scripts("scene_inspection.js", "scene_value_drape.js", "scene_model_cells.js")
+        + checks,
+        timeout=60,
+    )
+    drawn = json.loads((tmp_path / "doi.json").read_text(encoding="utf8"))
+    view = -np.interp(columns, stations, drawn["smoothed"])
+    assert np.isfinite(expected).all() and len(stations) > 10
+    assert view == pytest.approx(expected, abs=DISPLAY_STEP_M / 2 + 0.01)
+    # The line steps down by the deeper cells and rides over the unresolved ones at the ground,
+    # each column's base before the median at a cell's face.
+    assert expected.min() < 800.7 - GROUND + 2 and expected.max() > 850.7 - GROUND - 2
+    assert set(np.round(drawn["depths"], 3)) <= {149.3, 199.3}
 
 
 CHARGEABILITY = "ip-3d: IP_3D|chargeability"

@@ -265,6 +265,8 @@ const SceneI18n = (() => {
         'the level its run drew the shell at': 'ажиллагаа нь бүрхүүлийг зурсан түвшин',
         "The cells and cubic metres are the model's cells at or above the cutoff, each at its own size: not a tonnage, a grade or a resource.":
             'Нүд ба шоо метр нь хязгаарын утгад хүрсэн буюу түүнээс дээш загварын нүднүүд бөгөөд тус бүр өөрийн хэмжээтэй: тонн, агуулга эсвэл нөөц биш.',
+        "Cells above the model's 98th percentile take its stretch's top colour, as its sections draw them: they are its extreme cells, told apart by switching Stretch each section off in the legend.":
+            'Загварын 98-р перцентилээс дээш нүднүүд сунгалтын дээд өнгийг огтлолууд дээрх шигээ авна: эдгээр нь загварын хамгийн өндөр утгатай нүднүүд бөгөөд тайлбар дахь «Зүсэлт бүрийг өөрийн сунгалтаар»-ыг унтрааж ялгана.',
         'Below the depth of investigation (dotted)': 'Судалгааны гүнээс доош (цэгтэй)', 'Values drawn': 'Зурсан утгууд', '{0} cells, {1} m³': '{0} нүд, {1} m³',
         // The hole sketch (scene_sketch.ts), 8 December 2026; drafts.
         'Sketch': 'Ноорог', 'Sketch a proposed hole and preview what it passes through': 'Санал болгох цооногийн ноорог зурж, юуг дайрахыг нь урьдчилан харах',

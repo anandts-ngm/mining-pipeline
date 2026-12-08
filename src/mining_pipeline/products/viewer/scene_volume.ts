@@ -216,6 +216,8 @@ const SceneVolume = (() => {
                 const picked = levels.find(level => level.value === at);
                 html += `<div id="volume-basis">${escape(picked ? `${picked.name}: ${picked.basis}` : say("A cutoff of the reader's own."))}</div><dl id="volume-summary"></dl>`;
                 html += `<div class="note">${escape(say("The cells and cubic metres are the model's cells at or above the cutoff, each at its own size: not a tonnage, a grade or a resource."))}</div>`;
+                // One stretch a model, so a section and a volume of it give one value one colour.
+                html += `<div class="note">${escape(say("Cells above the model's 98th percentile take its stretch's top colour, as its sections draw them: they are its extreme cells, told apart by switching Stretch each section off in the legend."))}</div>`;
             } else if (status) html += `<div class="note">${escape(status)}</div>`;
             box.innerHTML = html;
             box.querySelector<HTMLSelectElement>("#volume-model")!.addEventListener("change", event => chosen({model: (event.target as HTMLSelectElement).value, cutoff: null}, true));

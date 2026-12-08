@@ -32,9 +32,9 @@ _FIELDS = (
 MODEL_CELLS_ENCODING = "octree_cells"
 MODEL_CELL_FIELDS = (
     "encoding", "origin", "finest_m", "roots", "depth", "count",
-    "tree", "values", "flags", "reach", "cuts",
+    "tree", "values", "flags", "doi", "reach", "cuts",
 )  # fmt: skip
-_MODEL_CELL_ARRAYS = ("tree", "values", "flags", "reach", "cuts")
+_MODEL_CELL_ARRAYS = ("tree", "values", "flags", "doi", "reach", "cuts")
 #: The fields of a ground image's value grid (``products.scene_values.value_grid``): its encoding,
 #: cells across and up, least value, step and unit, and the deflated steps as base64 text; and,
 #: for a grid cut into steps of its log10, its ``space`` (``VALUE_GRID_SPACES``).
