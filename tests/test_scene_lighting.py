@@ -123,6 +123,53 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert np.mean(list(report.values())) < limits["mean"], report
 
 
+#: The most a channel of a body's face lit head-on may change, out of 255, when the haze and the
+#: sky are switched on while the body lies at the point the camera turns about (well within
+#: HAZE_FROM times its distance): none, but for rounding.
+HAZE_NEAR_MOST = 1
+
+
+def test_the_haze_leaves_a_near_body_s_colour_and_fades_only_a_far_one(tmp_path):
+    """With Haze and sky on (as the page opens), a body's face lit head-on at the point the camera
+    turns about keeps its colour to the pixel, flat-lit, in plan; seen from far beyond, from a
+    camera turning about a point high above it, the same face fades toward the horizon."""
+
+    browser = require_browser("the haze keeps near colours")
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    base, bodies, centres = scene["bodies"][0], [], []
+    for k, colour in enumerate(list(legend_colours().values())[:9]):
+        centre = (-168.0 + 42.0 * k, 0.0, 0.0)
+        centres.append(centre)
+        bodies.append({**base, "name": f"face {k}", "quantity": None, "level": None, "colour": list(colour),
+                       **encode_display_surface(*_quad(centre, KEY_LIGHT, half=8.0))})  # fmt: skip
+    scene["bodies"] = bodies
+    checks = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ try {
+  showGround=showFloor=false;camera.orient(0,0);__CONTEXT__
+  const read=haze=>{appearance.haze=haze;draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   return __CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];});};
+  camera.frame([0-O[0],0-O[1],(0-O[2])*vexag],500);result.near=[read(true),read(false)];
+  camera.frame([0-O[0],0-O[1],(4000-O[2])*vexag],400);result.far=[read(true),read(false)];
+  result.glError=context.getError();
+ }catch(e){result.error=String(e);}
+ const out=document.createElement('pre');out.id='haze-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+""".replace("__CENTRES__", json.dumps(centres)).replace("__CONTEXT__", CONTEXT)
+    page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
+    path = tmp_path / "haze.html"
+    result = browser_result(
+        browser, tmp_path, page, "haze-result", window="900,700", path=path, url=path.as_uri()
+    )
+    assert "error" not in result and result["glError"] == 0, result
+    hazed, clear = (np.array(pixels, float) for pixels in result["near"])
+    assert np.abs(hazed - clear).max() <= HAZE_NEAR_MOST, result
+    hazed, clear = (np.array(pixels, float) for pixels in result["far"])
+    assert np.abs(hazed - clear).mean() >= 8, result
+
+
 def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
     """A textured mesh (a section, sample markers) takes none of the shaded light: tilted any way,
     each pixel is its image's colour."""

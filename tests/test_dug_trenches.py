@@ -487,12 +487,13 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.opacity=groundOpacity;result.floor=pixel(e,n,z-1);result.beside=pixel(e,n+2,terrainZ(e,n+2));
   // Hidden, the trench gives the ground back.
   texturedVisible[m.toggle]=false;draw();result.hidden=pixel(e,n,z-1);texturedVisible[m.toggle]=true;
-  // Far off, where the trench is far under a pixel, its rim still shows around it, and not once
-  // the trench is hidden.
+  // Far off, where the trench is far under a pixel, its rim and line still show around it, and
+  // not once the trench is hidden: the pixels' worth of its orange, each pixel's share of it read
+  // from how much redder than blue it is, as the ground and the lines' casing are grey.
   camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
   const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.footprint.outline_rgb.map(v=>Math.round(v*255));let found=0;
-   for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);if(Math.abs(data[i]-rim[0])+Math.abs(data[i+1]-rim[1])+Math.abs(data[i+2]-rim[2])<40)found++;}return found;};
+   for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);found+=Math.max(0,Math.min(1,(data[i]-data[i+2])/(rim[0]-rim[2])));}return Math.round(found*100)/100;};
   result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='cut-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -503,7 +504,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path):
     """With the ground opaque, looking down into a dug trench shows its floor, not the ground,
     while the ground 2 m beside it is drawn; hiding the trench gives the ground back; and far
-    off, where the trench is far under a pixel, its rim keeps a few pixels' width."""
+    off, where the trench is far under a pixel, its rim and line keep a few pixels' worth."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.dug_trenches import FLOOR_COLOUR

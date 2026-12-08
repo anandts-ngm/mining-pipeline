@@ -111,5 +111,5 @@ def test_an_isolated_shell_stays_as_drawn_and_the_others_become_ghosts(tmp_path)
     assert result["ghostEntries"] == 1, result
     assert result["restored"] is True, result
     assert result["details"] == ["Isolate", 1, "Show all", None], result
-    assert result["menu"] == [False, ["Isolate"], 0, ["Show all"], None], result
-    assert result["longPress"] == [False, ["Isolate"], 1], result
+    assert result["menu"] == [False, ["Isolate", "Focus"], 0, ["Show all"], None], result
+    assert result["longPress"] == [False, ["Isolate", "Focus"], 1], result

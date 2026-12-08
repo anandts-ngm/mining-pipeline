@@ -29,6 +29,7 @@ width far off.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from pathlib import Path
@@ -67,8 +68,9 @@ DUG_TRENCH_NOTE = (
     "the floor, and any stretch whose lithology is not coded, are dark earth. Veins and "
     "structures are small planes at their measured attitudes. The ground is not drawn over a "
     "trench, so close up its channel shows open from any side; far off, where a trench a few "
-    "metres across is smaller than a pixel, its outline on the ground keeps a few pixels' width "
-    "and its label marks its start. A drawing whose georeference is unverified may lie metres "
+    "metres across is smaller than a pixel, its outline on the ground and a line along it keep a "
+    "few pixels' width and its label marks its start. A drawing whose georeference is unverified "
+    "may lie metres "
     "from where the trench was dug: its details give the position uncertainty its own check "
     "points show."
 )
@@ -129,18 +131,18 @@ def _dimension(stretches: pd.DataFrame, chainage: float, column: str) -> float:
 
 
 def _quad(points, faces, swatches, corners, inward, swatch: int, both: bool = False) -> None:
-    """Add a quad of four ``corners`` painted ``swatch``, wound so that its front faces
-    ``inward`` (both ways where ``both``)."""
+    """Add a quad of four ``corners`` (or a triangle of three) painted ``swatch``, wound so that
+    its front faces ``inward`` (both ways where ``both``)."""
 
     base = len(points)
     normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
-    order = [(0, 1, 2), (0, 2, 3)]
+    order = [(0, 1, 2), (0, 2, 3)][: len(corners) - 2]
     if float(np.dot(normal, inward)) < 0:
-        order = [(0, 2, 1), (0, 3, 2)]
+        order = [(a, c, b) for a, b, c in order]
     if both:
         order += [(a, c, b) for a, b, c in order]
     points.extend(corners)
-    swatches.extend([swatch] * 4)
+    swatches.extend([swatch] * len(corners))
     faces.extend((base + a, base + b, base + c) for a, b, c in order)
 
 
@@ -220,7 +222,10 @@ def _frame(line):
     return at
 
 
-def cut_channel(name, line, terrain, *, span, marks, dimensions, wall, floor, batter=0.0):
+def cut_channel(
+    name, line, terrain, *, span, marks, dimensions, wall, floor, batter=0.0,
+    vertical_m=None, level=False, bench_m=None,
+):  # fmt: skip
     """The walls, floor and end walls of a channel along ``line`` over the chainage ``span``
     (first, last), as points, triangles and each vertex's class index, with its segments
     (from, to, middle, depth, width), its stations and its frame (:func:`_frame`).
@@ -228,11 +233,29 @@ def cut_channel(name, line, terrain, *, span, marks, dimensions, wall, floor, ba
     Stations lie at every chainage of ``marks``, every bend of the line and at most
     ``STATION_STEP_M`` apart, so the walls follow the ground the page draws between its nodes.
     ``dimensions(middle)`` gives a segment's depth and its width at the ground, ``wall(middle,
-    side)`` the class of its ``left`` or ``right`` wall, and ``floor`` the class of the floor and
-    the end walls. A wall's top is the ground at the wall, its foot the depth below it and
-    ``batter`` metres in toward the centre-line for each metre of depth (a sloped wall; the
-    floor is then the width less twice that), the end walls upright; every face winds so that
-    its front faces into the channel, which the page draws alone."""
+    side)`` the class of its ``left`` or ``right`` wall, and ``floor`` the class of the floor,
+    the end walls and the risers. A wall's top is the ground at the wall, so the channel opens
+    the ground its width wide wherever the ground lies.
+
+    By default a wall's foot lies the depth below its own top and ``batter`` metres in toward the
+    centre-line for each metre of depth (a sloped wall; the floor is then the width less twice
+    that), so the floor tilts across with the ground, and the end walls are upright. A proposed
+    trench (``proposed_trenches``) changes the section three ways:
+
+    - ``level``: the floor is level across the channel, the depth below the ground on its
+      centre-line;
+    - ``vertical_m``: the walls rise upright from the floor for their lowest ``vertical_m`` (to
+      the ground where it is nearer) and are battered only above that, so the floor is the width
+      less twice ``batter`` times the depth beyond ``vertical_m``. The inset is the one the depth
+      gives, so the floor keeps its width and the opening its width where the ground slopes
+      across the channel, the battered stretch of the higher wall being that much steeper;
+    - ``bench_m``: the span is dug in benches ``bench_m`` long from its first chainage, the last
+      what remains, each floor level both ways at the depth below the mean of the highest and
+      lowest ground on the bench's centre-line (so no floor point lies further from the depth
+      below the ground than half the ground's fall along its bench), and an upright riser where
+      two floors meet.
+
+    Every face winds so that its front faces into the channel, which the page draws alone."""
 
     from shapely.geometry import Point
 
@@ -240,8 +263,13 @@ def cut_channel(name, line, terrain, *, span, marks, dimensions, wall, floor, ba
     frame = _frame(line)
     bends = [line.project(Point(xy)) for xy in list(line.coords)[1:-1]]
     steps = np.arange(first, last, STATION_STEP_M)
+    edges = [m for m in np.arange(first, last, bench_m)[1:] if m < last - 1e-6] if bench_m else []
     stations = np.unique(
-        np.clip([m for m in [first, last, *marks, *bends, *steps] if np.isfinite(m)], first, last)
+        np.clip(
+            [m for m in [first, last, *marks, *bends, *steps, *edges] if np.isfinite(m)],
+            first,
+            last,
+        )
     )
     segments = []
     for a, b in zip(stations[:-1], stations[1:], strict=True):
@@ -261,47 +289,87 @@ def cut_channel(name, line, terrain, *, span, marks, dimensions, wall, floor, ba
         raise ValueError(f"{name} runs off the view's terrain")
     ground = ground.reshape(len(segments), 2, 2)
     corners_3d = np.concatenate([tops.reshape(len(segments), 2, 2, 2), ground[..., None]], axis=-1)
+    levels = None
+    if level or bench_m:
+        bounds = np.r_[first, edges, last] if bench_m else None
+        levels = _floor_levels(name, terrain, stations, framed, bounds)
     points: list[np.ndarray] = []
     faces: list[tuple[int, int, int]] = []
     swatches: list[int] = []
     up = np.array([0.0, 0.0, 1.0])
+
+    def quad(corners, inward, swatch: int) -> None:
+        _quad(points, faces, swatches, np.array(corners), inward, swatch)
+
+    before = None
     for index, (a, b, middle, depth, _) in enumerate(segments):
         # Every bend is a station, so a segment lies on one leg and its middle gives its side.
         left = frame(middle)[1]
         feet = corners_3d[index] - np.array([0.0, 0.0, depth])
+        if levels is not None:
+            feet[..., 2] = levels[index] - depth
+        battered = depth if vertical_m is None else max(depth - vertical_m, 0.0)
         if batter:
-            inset = batter * depth * np.r_[left, 0.0]
+            inset = batter * battered * np.r_[left, 0.0]
             feet[0] -= inset
             feet[1] += inset
-        for side_index, side, name_ in ((0, 1.0, "left"), (1, -1.0, "right")):
-            top_a, top_b = corners_3d[index, side_index]
-            _quad(
-                points,
-                faces,
-                swatches,
-                np.array([top_a, top_b, feet[side_index, 1], feet[side_index, 0]]),
-                np.r_[-side * left, 0.0],
-                wall(middle, name_),
-            )
-        _quad(
-            points,
-            faces,
-            swatches,
-            np.array([feet[0, 0], feet[0, 1], feet[1, 1], feet[1, 0]]),
-            up,
-            floor,
-        )
+        # The section's corners from the ground down, each by side and end: the wall's top, the
+        # knee where an upright stretch meets the battered one above it, and the foot.
+        rows = [corners_3d[index], feet]
+        if vertical_m is not None and batter and battered > 0:
+            knees = feet.copy()
+            knees[..., 2] = np.minimum(feet[..., 2] + vertical_m, corners_3d[index][..., 2])
+            rows.insert(1, knees)
+        for s, side, name_ in ((0, 1.0, "left"), (1, -1.0, "right")):
+            inward, swatch = np.r_[-side * left, 0.0], wall(middle, name_)
+            for k, (upper, lower) in enumerate(itertools.pairwise(rows)):
+                # A battered stretch above a knee faces up as well as in: it lies flat at the
+                # ground where the ground at the wall is nearer the floor than the knee is high.
+                facing = inward + up if k == 0 and len(rows) == 3 else inward
+                quad([upper[s, 0], upper[s, 1], lower[s, 1], lower[s, 0]], facing, swatch)
+        quad([feet[0, 0], feet[0, 1], feet[1, 1], feet[1, 0]], up, floor)
+        rise = 0.0 if before is None else float(feet[0, 0, 2] - before[-1][0, 1, 2])
+        if before is not None and levels is not None and abs(rise) > 1e-6:
+            # This floor starts higher or lower than the last one ended (a bench's step): an
+            # upright riser closes the section between the two, facing the lower floor, across
+            # the floors and on each side in the wedge between the two walls under their top.
+            (low, low_end), (high, high_end) = ((before, 1), (rows, 0))[:: 1 if rise > 0 else -1]
+            facing = np.r_[-np.sign(rise) * framed[float(a)][2], 0.0]
+            low_feet, high_feet = low[-1][:, low_end], high[-1][:, high_end]
+            quad([low_feet[0], low_feet[1], high_feet[1], high_feet[0]], facing, floor)
+            for s in (0, 1):
+                wedge = np.array([rows[0][s, 0], high[1][s, high_end], low[1][s, low_end]])
+                if np.linalg.norm(np.cross(wedge[1] - wedge[0], wedge[2] - wedge[0])) > 1e-9:
+                    quad(wedge, facing, floor)
+        before = rows
         ends = [(0, framed[float(a)][2])] if index == 0 else []
         ends += [(1, -framed[float(b)][2])] if index == len(segments) - 1 else []
         for end, inward in ends:
-            corners = [
-                corners_3d[index, 0, end],
-                corners_3d[index, 1, end],
-                feet[1, end],
-                feet[0, end],
-            ]
-            _quad(points, faces, swatches, np.array(corners), np.r_[inward, 0.0], floor)
+            for upper, lower in itertools.pairwise(rows):
+                corners = [upper[0, end], upper[1, end], lower[1, end], lower[0, end]]
+                quad(corners, np.r_[inward, 0.0], floor)
     return points, faces, swatches, segments, stations, frame
+
+
+def _floor_levels(name, terrain, stations, framed, bounds):
+    """The ground a level floor is hung from at each end of each segment between ``stations``
+    (one row per segment): the ground on the centre-line at the station, or within a bench
+    (``bounds``, the chainages its benches run between) the mean of the highest and lowest
+    ground on its centre-line, the same at both ends."""
+
+    centres = np.array([framed[float(c)][0] for c in stations])
+    ground = np.asarray(terrain(centres[:, 0], centres[:, 1]), float)
+    if not np.isfinite(ground).all():
+        raise ValueError(f"{name} runs off the view's terrain")
+    if bounds is None:
+        return np.c_[ground[:-1], ground[1:]]
+    heights = []
+    for start, end in zip(bounds[:-1], bounds[1:], strict=True):
+        on = ground[(stations >= start) & (stations <= end)]
+        heights.append(0.5 * (on.max() + on.min()))
+    middles = 0.5 * (stations[:-1] + stations[1:])
+    bench = np.clip(np.searchsorted(bounds, middles, side="right") - 1, 0, len(heights) - 1)
+    return np.repeat(np.asarray(heights)[bench][:, None], 2, axis=1)
 
 
 def footprint(line, span, half_width_m: float) -> dict[str, Any]:

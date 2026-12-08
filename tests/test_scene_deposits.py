@@ -974,3 +974,56 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     assert "Hole interval inside a deposit body" not in result["legendHidden"]
     for words in ("Inside deposit bodies", "IP3D-01", "1 of 2 in its area", "Porphyry"):
         assert words in result["details"], words
+
+
+def test_a_trench_over_a_body_records_the_stretch_its_cut_opens(monkeypatch):
+    """A programme trench opens a deposit body where its cut, from the ground down to its floor,
+    passes through one of the body's cells: the stretch along its line, in the body's colour,
+    once however many of its samples find it; a body deeper than the floor is not opened."""
+
+    from types import SimpleNamespace
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.products import scene_deposits
+
+    def cells(target: str, xs: list[float], top: float) -> pd.DataFrame:
+        # A row of 25 m cells along x, from y = -12.5 to 12.5, their tops at ``top`` m RL.
+        return pd.DataFrame({"easting": xs}).assign(
+            target=target, northing=0.0, elevation_m=top - 12.5, cell_m=25.0
+        )
+
+    near, deep = cells("near", [112.5, 137.5, 162.5], 101.0), cells("deep", [212.5], 80.0)
+    run = SimpleNamespace(
+        bodies=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"target": ["near", "deep"], "depth_from_m": [0.0, 20.0], "depth_to_m": [24.0, 45.0]},
+            geometry=[box(100, -12.5, 175, 12.5), box(200, -12.5, 225, 12.5)],
+        ),
+        body_cells=pd.concat([near, deep], ignore_index=True),
+    )
+    monkeypatch.setattr(
+        "mining_pipeline.products.deposit_hypotheses.read_results", lambda folder: run
+    )
+
+    def record(target, colour):
+        leading = {"label": "Porphyry"}
+        deposit = {"target": target, "body": target.upper(), "rank": 1, "ranked": 2,
+                   "area": "Block", "leading": leading}  # fmt: skip
+        return {"deposit": deposit, "display_colour": colour, "node_id": f"node-{target}"}
+
+    trench = {"id": "TR-DB01", "line": [[0.0, 0.0], [300.0, 0.0]], "proposed": {"depth_m": 3.0}}
+    records = [record("near", (1.0, 0.0, 0.0)), record("deep", (0.0, 0.0, 1.0))]
+    # The ground at 100 m RL: the near body's top cells hold the ground; the deep body lies
+    # 20 m down, below the trench's 3 m floor.
+    found = scene_deposits.trench_crossings(
+        [trench], Path("hypotheses"), records, lambda x, y: np.full(np.shape(x), 100.0)
+    )
+    (stretch,) = found["TR-DB01"]
+    assert (stretch["target"], stretch["colour"], stretch["node_id"]) == (
+        "near",
+        "#ff0000",
+        "node-near",
+    )
+    assert stretch["from_m"] == pytest.approx(100.0, abs=1.0)
+    assert stretch["to_m"] == pytest.approx(175.0, abs=1.0)
