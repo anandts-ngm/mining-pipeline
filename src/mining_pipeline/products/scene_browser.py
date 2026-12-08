@@ -46,6 +46,8 @@ VIEWER_SCRIPTS = (
     "scene_site.js",
     "scene_probe.js",
     "scene_value_drape.js",
+    "scene_model_cells.js",
+    "scene_section.js",
     "scene_search.js",
     "scene_link.js",
     "scene_hover.js",
@@ -86,6 +88,8 @@ PROVENANCE_ASSETS = (
     "viewer/scene_site.js",
     "viewer/scene_probe.js",
     "viewer/scene_value_drape.js",
+    "viewer/scene_model_cells.js",
+    "viewer/scene_section.js",
     "viewer/scene_search.js",
     "viewer/scene_link.js",
     "viewer/scene_hover.js",
@@ -544,12 +548,15 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #minimap{padding:12px}
 #minimap canvas{display:block;border-radius:var(--radius);background:rgba(17,20,24,.3);cursor:crosshair}
 #minimap .note{max-width:200px;margin-top:6px;color:var(--muted);font-size:var(--fs-note)}
-#slice-panel,#measure-panel{position:fixed;left:calc((var(--free-left,0px) + 100vw) / 2);transform:translateX(-50%);top:calc(var(--toolbar-h) + 8px);z-index:4;min-width:340px;padding:8px 12px}
-#slice-panel label,#measure-panel label{display:grid;grid-template-columns:96px minmax(140px,1fr) 64px;align-items:center;gap:8px;margin:4px 0}
+#tool-panels{position:fixed;left:calc((var(--free-left,0px) + 100vw) / 2);transform:translateX(-50%);top:calc(var(--toolbar-h) + 8px);z-index:4;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+#tool-panels>*{pointer-events:auto}
+#slice-panel,#measure-panel{min-width:340px;padding:8px 12px}
+#slice-panel label,#measure-panel label{display:grid;grid-template-columns:96px minmax(140px,1fr) minmax(64px,max-content);align-items:center;gap:8px;margin:4px 0}
 #slice-panel label>span,#measure-panel label>span{text-align:right;color:var(--text-2)}
 #slice-panel button,#measure-panel button{margin:4px 4px 0 0}
 #measure-panel>b{font-size:var(--fs-group)}#measure-panel #measure-prompt{margin:6px 0;color:var(--muted)}
 #measure-panel dl{display:grid;grid-template-columns:140px 1fr;gap:3px 12px;margin:8px 0 0}#measure-panel dt{color:var(--muted)}#measure-panel dd{margin:0}
+#slice-panel .note{margin:6px 0;max-width:440px;color:var(--muted)}
 #about{max-width:720px;max-height:80vh;padding:16px 20px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
 #about::backdrop{background:rgba(17,20,24,.7)}#about h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}#about .grpnote{margin:0 0 8px;color:var(--text-2)}#about .grpnote b{color:var(--text)}
 #about .credits{color:var(--muted)}
@@ -652,7 +659,7 @@ __EARLY_JS__</script>
 <canvas id="c"></canvas>
 <div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label><span class="search"><scene-icon name="search"></scene-icon><input id="search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" autocomplete="off" spellcheck="false" data-label="Search the view" data-placeholder="Find a hole, trench, body or line"></span></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><scene-icon name="map"></scene-icon></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><scene-icon name="cube"></scene-icon></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><scene-icon name="home"></scene-icon></button></span>
-<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button></span>
+<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="A section at any angle, a horizontal cut, or a 3-D model drawn on either or a depth below the ground"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
 <span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
@@ -667,7 +674,7 @@ __EARLY_JS__</script>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>
-<div id="slice-panel" hidden></div><div id="measure-panel" hidden></div>
+<div id="tool-panels"><div id="slice-panel" hidden></div><div id="measure-panel" hidden></div></div>
 <div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
 <dialog id="about"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><div id="warn" hidden></div>
 __DATA__<script>

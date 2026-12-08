@@ -232,7 +232,7 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
             root.add(object);
             return object;
         }
-        const pickable = (key) => !!key && /^(body|beyond|geology|ground|textured|trench)(:|$)/.test(key);
+        const pickable = (key) => !!key && /^(body|beyond|geology|ground|textured|trench|section)(:|$)/.test(key);
         // The backdrop: the scene style's gradient from slate at the top of the view to a dark
         // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
@@ -1227,19 +1227,22 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             measured.frustumCulled = false;
         }
         // The slice as three.js's clipping planes, in the scene's coordinates with heights
-        // exaggerated: a vertical slab between two planes, or one plane above which everything is
-        // cut away and a second that cuts nothing, so both take the same shader programs.
+        // exaggerated: a slab between two planes, or one plane above which everything is
+        // cut away and a second that cuts nothing, so both take the same shader programs. A
+        // dipping slab's normal tilts with the exaggeration, and three.js takes a plane's normal
+        // to be of unit length, so the planes are scaled to make it so.
         let slice = { mode: 0 };
         const planes = [new THREE.Plane(), new THREE.Plane()];
         function clip(next) { slice = next; }
         function syncSlice() {
             const c = slice;
             if (c.mode === 1) {
-                const at = c.n[0] * c.c[0] + c.n[1] * c.c[1];
-                planes[0].normal.set(c.n[0], c.n[1], 0);
-                planes[0].constant = c.w / 2 - at;
-                planes[1].normal.set(-c.n[0], -c.n[1], 0);
-                planes[1].constant = c.w / 2 + at;
+                const up = (c.nz ?? 0) / (frame?.vexag ?? 1), length = Math.hypot(c.n[0], c.n[1], up);
+                const at = (c.n[0] * c.c[0] + c.n[1] * c.c[1] + (c.nz ?? 0) * (c.cz ?? 0)) / length, half = c.w / 2 / length;
+                planes[0].normal.set(c.n[0] / length, c.n[1] / length, up / length);
+                planes[0].constant = half - at;
+                planes[1].normal.set(-c.n[0] / length, -c.n[1] / length, -up / length);
+                planes[1].constant = half + at;
             }
             else if (c.mode === 2) {
                 planes[0].normal.set(0, 0, -1);
@@ -1819,6 +1822,16 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) }),
             outlined: () => outlined,
+            /** What a layer the page draws of its own (scene_section) is made with:
+                the engine's materials (``material``, the solids' ``bodyMaterial``), its stencil
+                and depth steps, a place in the scene (``add`` as ``keyed`` places a layer,
+                scene-relative in true metres, its heights exaggerated with everything else's;
+                ``remove``), the renderings and order things are drawn in, the stencil bit the
+                ground over the solids is laid over (``MARKED``), a colour as the solids take it
+                (``toLinear``), the scene style, the dots of a part beyond the depth of
+                investigation and the largest texture the device takes. */
+            layers: { material, bodyMaterial, stencil, behind, add: keyed, remove: (object) => { root.remove(object); },
+                LAYER, ORDER, MARKED, toLinear, style: o.style, stipple: o.stipple.glsl, maxTexture: renderer.capabilities.maxTextureSize },
             /** The tubes each hole is drawn with, for measuring: its trace, then its sleeves, each
                 followed by its casing where it has one, each with its colour, its radius in metres,
                 its casing's pixels on each side (0 for the tube itself) and its count of triangle

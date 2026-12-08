@@ -886,6 +886,10 @@ type SceneModel = {
     cells: SceneModelCellsRecord | SceneAssetReference;
 };
 
+/** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
+    ``width`` texels wide. */
+type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; width: number};
+
 /** A declared level of a modelled quantity an inversion draws no shell at. */
 type SceneAbsentShell = {
     scope: string;
@@ -1199,8 +1203,10 @@ type ScenePart = {
     rings (``ri``): the details name it ``overlay:<ov>:<ri>``. */
 type OverlayFeature = {ov: number; ri: number; feature: OverlayRing};
 
-/** Keep the vertical slab of width ``w`` about the line through ``c`` square to ``n``. */
-type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
+/** Keep the slab of width ``w`` about the plane through ``c`` square to ``n``: vertical where
+    ``nz`` is absent or nought, else the plane dips, ``n`` and ``nz`` its unit normal and ``cz``
+    the elevation of ``c`` (scene-relative). */
+type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number; nz?: number; cz?: number};
 /** Cut away everything above ``z``. */
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
@@ -1287,13 +1293,15 @@ type InspectionOptions = {
     narrow?: (key: string, clientX: number, clientY: number) => string | null;
 };
 
-/** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid;
+/** An embedded image as a data URI, vector rings, a layer's geometry, a ground image's values or
+    a 3-D model's cells. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid | SceneModelCellsRecord;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
         rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
-        values for ``value_grid``. An inline value resolves as it is. */
+        values for ``value_grid``, a model's cells for ``model_cells``. An inline value resolves
+        as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };
@@ -1396,6 +1404,8 @@ type SceneLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 type SceneStyle = {
     glow: Colour; relief: Colour; selection_rim: Colour; selection_line: Colour; boundary: Colour;
     measure: Colour; outline_fallback: Colour; backdrop_top: Colour; backdrop_bottom: Colour;
+    /** A section's line of the depth of investigation (color_ramps.DOI_LINE_COLOUR). */
+    doi_line: Colour;
 };
 
 /** What the page gives the three.js engine (scene_three.ts): the scene, and the page's readers

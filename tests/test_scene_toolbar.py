@@ -176,7 +176,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "true",
         "Самбарыг хаах",
         "Анхны харагдац руу буцах",
-        "Босоо огтлол эсвэл хэвтээ огтлол",
+        "Дурын өнцгийн огтлол, хэвтээ огтлол, эсвэл 3D загварыг тэдгээрийн аль нэг дээр эсвэл газраас доош тодорхой гүнд зурах",
     ]
     assert result["statusShown"] is True and result["statusMoves"] is False
 

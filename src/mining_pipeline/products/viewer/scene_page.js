@@ -1168,6 +1168,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         parts.forEach((p, i) => engine.show(`dropper:${i}`, !!(showDepths && shown(p, i))));
         engine.clip(clip);
         engine.measure(measurePoints.length === 2 ? measurePoints : null);
+        syncModels();
         engine.outline(openFeature());
         engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, distance: camera.distance, width: canvas.clientWidth, height: canvas.clientHeight });
         engine.redraw();
@@ -1198,7 +1199,12 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // What three.js finds drawn under a point on the screen, among the layers ``accept`` takes; for
     // the cursor, the measure and the camera, everything but the outlines on the ground and ghosts.
     const onSurface = (key) => !key.startsWith('overlay:') && !ghostKey(key);
-    function threePick(x, y, accept = onSurface) { return three?.pick(x, y, accept) ?? null; }
+    // A section cut through a model spans the model's box but is drawn only in the cells it holds;
+    // elsewhere a pick looks past it.
+    function threePick(x, y, accept = onSurface) {
+        const hit = three?.pick(x, y, accept) ?? null;
+        return hit?.key === 'section' && !sections?.covers(hit.point) ? three.pick(x, y, key => key !== 'section' && accept(key)) : hit;
+    }
     // The point drawn under the pointer, in true metres from the scene's origin.
     function pointAt(x, y) { return threePick(x, y)?.point ?? null; }
     // Each label's size on the screen by its class and text, measured once in the page's own styles.
@@ -2800,7 +2806,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     // What is drawn under the pointer, nearest the eye: a ground image's value in the cell holding the
     // point (or its class, or what it is where the page holds only its colours), a shell's quantity
-    // and level, a surface's, section's or trench's name.
+    // and level, a surface's, section's or trench's name, a model's value on a section cut through it.
     function cursorReading(point) {
         const east = point[0] + O[0], north = point[1] + O[1];
         if (cursorLayer === 'ground') {
@@ -2826,6 +2832,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         }
         if (cursorLayer.startsWith('geology:'))
             return geoMeshes[+cursorLayer.slice(8)].name;
+        if (cursorLayer === 'section')
+            return sections?.reading(point) ?? '';
         // A trench is named by its details' key (trench:<i>), a section or a marker set by its layer's.
         const layer = cursorLayer.startsWith('trench:') ? `textured:${cursorLayer.slice(7)}` : cursorLayer;
         if (layer.startsWith('textured:')) {
@@ -2942,46 +2950,65 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         });
         return { eye: [eye[0] + O[0], eye[1] + O[1]], target: [t[0] + O[0], t[1] + O[1]], footprint };
     }
-    // Slice: a vertical slab of chosen strike, position and thickness, or everything above an
-    // elevation cut away. Every drawn, picked and measured fragment obeys it.
-    let slicing = false, sliceMode = 'off', sliceAz = 0, sliceOffset = 0, sliceWidth = 100, sliceZ = Math.round(SZ), sliceCentre = null;
+    // Slice: a slab of chosen strike, dip, position and thickness, everything above an elevation cut
+    // away, or neither with a 3-D model drawn a depth below the ground. Every drawn, picked and
+    // measured fragment obeys it. A model chosen (``sliceModel``) is drawn on the slab's middle, on
+    // the cut or at the depth, from its own cells (SceneSection).
+    let slicing = false, sliceMode = 'off', sliceAz = 0, sliceDip = 90, sliceOffset = 0, sliceWidth = 100, sliceZ = Math.round(SZ), sliceDepth = 100, sliceCentre = null, sliceModel = '';
+    const viewCentre = () => [camera.target[0], camera.target[1], camera.target[2] / vexag];
     function updateClip() { if (sliceMode === 'vertical') {
         if (!sliceCentre)
-            sliceCentre = camera.target.slice(0, 2);
-        clip = SceneTools.slab(sliceAz, sliceCentre, sliceOffset, sliceWidth);
+            sliceCentre = viewCentre();
+        clip = SceneTools.slab(sliceAz, sliceCentre, sliceOffset, sliceWidth, sliceDip);
     }
     else if (sliceMode === 'horizontal')
         clip = { mode: 2, z: sliceZ - O[2] };
     else
         clip = { mode: 0 }; }
+    function dipText(dip) { if (dip === 90)
+        return say('vertical'); const d = SceneTools.dipOf(sliceAz, dip); return format('{0}° towards {1}', d.dip, `${Math.round(d.toward)}°`); }
     function renderSlice() {
         const box = document.getElementById('slice-panel');
         box.hidden = !slicing;
         document.getElementById('tool-slice').setAttribute('aria-pressed', String(slicing));
         if (!slicing)
             return;
-        const reach = Math.max(100, Math.round(span)), top = Math.ceil(TER ? Math.max(TER.max, B.zmax) : B.zmax), bottom = Math.floor(B.zmin);
+        const reach = Math.max(100, Math.round(span)), top = Math.ceil(TER ? Math.max(TER.max, B.zmax) : B.zmax), bottom = Math.floor(B.zmin), deepest = Math.max(100, Math.round(B.zmax - B.zmin));
         const option = (value, label) => `<option value="${value}"${sliceMode === value ? ' selected' : ''}>${escapeHTML(say(label))}</option>`;
-        box.innerHTML = `<label>${escapeHTML(say('Slice'))} <select id="slice-mode">${option('off', 'Off')}${option('vertical', 'Vertical section')}${option('horizontal', 'Horizontal cut')}</select></label>`
+        box.innerHTML = `<label>${escapeHTML(say('Slice'))} <select id="slice-mode">${option('off', 'Off')}${option('vertical', 'Section')}${option('horizontal', 'Horizontal cut')}${MODELS.length ? option('depth', 'Depth below ground') : ''}</select></label>`
             + `<div ${sliceMode === 'vertical' ? '' : 'hidden'}><label>${escapeHTML(say('Azimuth'))} <input id="slice-az" type="range" min="0" max="179" step="1" value="${sliceAz}"><span>${sliceAz}°</span></label>`
+            + `<label>${escapeHTML(say('Dip'))} <input id="slice-dip" type="range" min="0" max="180" step="1" value="${sliceDip}"><span>${escapeHTML(dipText(sliceDip))}</span></label>`
             + `<label>${escapeHTML(say('Position'))} <input id="slice-pos" type="range" min="${-reach}" max="${reach}" step="${Math.max(1, Math.round(reach / 400))}" value="${sliceOffset}"><span>${sliceOffset} m</span></label>`
             + `<label>${escapeHTML(say('Thickness'))} <input id="slice-width" type="range" min="5" max="${Math.max(50, Math.round(reach / 2))}" step="5" value="${sliceWidth}"><span>${sliceWidth} m</span></label>`
             + `<button type="button" id="slice-centre">${escapeHTML(say('Through the view centre'))}</button> <button type="button" id="slice-face">${escapeHTML(say('Face the section'))}</button></div>`
-            + `<div ${sliceMode === 'horizontal' ? '' : 'hidden'}><label>${escapeHTML(say('Elevation'))} <input id="slice-z" type="range" min="${bottom}" max="${top}" step="1" value="${sliceZ}"><span>${escapeHTML(say('RL'))} ${sliceZ} m</span></label></div>`;
+            + `<div ${sliceMode === 'horizontal' ? '' : 'hidden'}><label>${escapeHTML(say('Elevation'))} <input id="slice-z" type="range" min="${bottom}" max="${top}" step="1" value="${sliceZ}"><span>${escapeHTML(say('RL'))} ${sliceZ} m</span></label></div>`
+            + `<div ${sliceMode === 'depth' ? '' : 'hidden'}><label>${escapeHTML(say('Depth'))} <input id="slice-depth" type="range" min="0" max="${deepest}" step="5" value="${sliceDepth}"><span>${sliceDepth} m</span></label></div>`
+            + (MODELS.length ? `<label>${escapeHTML(say('Model'))} <select id="slice-model">${SceneSection.options(MODELS, S.bodies, sliceModel, 'None')}</select><span></span></label>`
+                + `<div class="note" ${sliceModel ? '' : 'hidden'}>${escapeHTML(say("Drawn between the centres of the model's cells: at each centre its own value, and nowhere beyond the values of the cells around. The black line is the depth of investigation."))}</div><div class="note" id="slice-model-status"></div>` : '');
         const live = (id, set, text) => { const input = document.getElementById(id); input.addEventListener('input', () => { set(+input.value); input.nextElementSibling.textContent = text(+input.value); updateClip(); draw(); }); };
         document.getElementById('slice-mode').addEventListener('change', e => { sliceMode = e.target.value; updateClip(); renderSlice(); draw(); });
+        document.getElementById('slice-model')?.addEventListener('change', e => { sliceModel = e.target.value; renderSlice(); draw(); });
         if (sliceMode === 'vertical') {
             live('slice-az', v => { sliceAz = v; }, v => `${v}°`);
+            live('slice-dip', v => { sliceDip = v; }, dipText);
             live('slice-pos', v => { sliceOffset = v; }, v => `${v} m`);
             live('slice-width', v => { sliceWidth = v; }, v => `${v} m`);
-            document.getElementById('slice-centre').addEventListener('click', () => { sliceCentre = camera.target.slice(0, 2); sliceOffset = 0; updateClip(); renderSlice(); draw(); });
-            document.getElementById('slice-face').addEventListener('click', () => { if (clip.mode === 1) {
-                camera.orient(Math.atan2(clip.n[0], clip.n[1]), 1.5707);
+            document.getElementById('slice-az').addEventListener('input', () => { document.getElementById('slice-dip').nextElementSibling.textContent = dipText(sliceDip); });
+            document.getElementById('slice-centre').addEventListener('click', () => { sliceCentre = viewCentre(); sliceOffset = 0; updateClip(); renderSlice(); draw(); });
+            // Faces the section square on: a dipping one from above it, a vertical one level.
+            document.getElementById('slice-face').addEventListener('click', () => {
+                if (clip.mode !== 1)
+                    return;
+                const nz = clip.nz ?? 0, toward = nz < 0 ? 1 : -1;
+                camera.orient(nz ? Math.atan2(toward * clip.n[0], toward * clip.n[1]) : Math.atan2(clip.n[0], clip.n[1]), nz ? Math.atan2(Math.hypot(clip.n[0], clip.n[1]), Math.abs(nz) / vexag) : 1.5707);
                 draw();
-            } });
+            });
         }
         if (sliceMode === 'horizontal')
             live('slice-z', v => { sliceZ = v; }, v => `${say('RL')} ${v} m`);
+        if (sliceMode === 'depth')
+            live('slice-depth', v => { sliceDepth = v; }, v => `${v} m`);
+        sectionStatus();
         fillRanges(box);
         menuLists(box);
     }
@@ -2989,6 +3016,19 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         sliceMode = 'off';
         updateClip();
     } renderSlice(); draw(); });
+    // The 3-D models' own cells, drawn as a section on the slice (SceneSection), made when first
+    // asked for.
+    const MODELS = S.models || [];
+    let sections = null;
+    function sectionLayer() { return sections ??= SceneSection.create(threeEngine().layers, MODELS, S.bodies, SHELL_SCALES, O, { at: drawnZ, columns: GRID && { x: GRID.x, y: GRID.y } }, () => draw()); }
+    function sectionStatus() { const note = document.getElementById('slice-model-status'); if (note)
+        note.textContent = sections?.status() ?? ''; }
+    // Draws the section the reader has asked for, before the frame is drawn.
+    function syncModels() {
+        if (sections || slicing && sliceModel)
+            sectionLayer().sync({ model: slicing ? sliceModel : '', clip, depth: slicing && sliceMode === 'depth' ? sliceDepth : null, beyond: showBeyond });
+        sectionStatus();
+    }
     // Measure: two clicks on anything drawn give the distance between them, its horizontal and
     // vertical parts, and its bearing and plunge.
     let measuring = false, measurePoints = [], measureMessage = '', press = null;

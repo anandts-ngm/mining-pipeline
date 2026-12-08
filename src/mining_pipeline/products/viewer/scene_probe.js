@@ -10,12 +10,9 @@
    class of its legend. A picture, a colour composite, a section and a sample layer hold only
    colours on the page, so they are named for what they are. */
 const SceneProbe = (() => {
-    /** A value grid's steps, inflated by the browser's own zlib (DecompressionStream). */
+    /** A value grid's steps, inflated by the browser's own zlib (SceneValueDrape.inflate). */
     async function inflate(grid) {
-        if (typeof DecompressionStream === "undefined")
-            throw new Error("This browser cannot inflate the values");
-        const stream = new Blob([SceneValueDrape.bytes(grid.data)]).stream().pipeThrough(new DecompressionStream("deflate"));
-        const buffer = await new Response(stream).arrayBuffer();
+        const buffer = (await SceneValueDrape.inflate(grid.data)).buffer;
         if (buffer.byteLength !== grid.width * grid.height * 2)
             throw new Error("A value grid holds one value for each of its cells");
         // The steps are little-endian, as every browser's typed arrays are.

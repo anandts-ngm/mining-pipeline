@@ -15,9 +15,11 @@ What the view's solids judge is read as they read it (``scene_models.shell_readi
 (not held at a bound of the inversion, not below the sensitivity floor its run cut the model at),
 its depth-of-investigation index is at most the level its inversion judged it at, and its centre
 lies under the ground, above the core depth and inside the footprint the run drew its bodies
-within (``bodies.column_limits``). A magnetic model's cells held by all but the depth of
-investigation are beyond it (:data:`FLAG_BEYOND`), which the view draws only on the reader's
-demand, as it draws a magnetic shell's part beyond it.
+within (``bodies.column_limits``). A cell held by all but the depth of investigation is beyond
+it (:data:`FLAG_BEYOND`): the view draws a magnetic model's only on the reader's demand, as it
+draws a magnetic shell's part beyond it, and an IP model's not at all, as it draws no part of an
+IP shell beyond it; the section's line of the depth of investigation runs between the held cells
+on either side of it.
 
 The octree is written depth first from a grid of root cells, a byte a node (:data:`LEAF`,
 :data:`SPLIT`, :data:`EMPTY`), the root cells easting fastest, then northing, then elevation, and
@@ -75,9 +77,8 @@ LOG_QUANTITIES = frozenset({"resistivity"})
 LEAF, SPLIT, EMPTY = 0, 1, 2
 #: A cell's flags: it holds a value it is weighed by between centres (a resistivity above zero);
 #: it is inside what the view's solids hold; it is beyond the depth of investigation but held by
-#: every other limit (a magnetic model's only); its depth-of-investigation index is at most the
-#: level its inversion judged it at, which the section's line of the depth of investigation
-#: follows.
+#: every other limit; its depth-of-investigation index is at most the level its inversion judged
+#: it at, which the section's line of the depth of investigation follows.
 FLAG_VALUE, FLAG_INSIDE, FLAG_BEYOND, FLAG_RESOLVED = 1, 2, 4, 8
 #: A tent's reach along an axis on one side, in eighths of its cell's side: where cells across a
 #: face differ in size by at most a factor of two, as an inversion's octree's do, each reach is
@@ -90,8 +91,8 @@ MODEL_CELLS_NOTE = (
     "Sections through the 3-D models (Slice) and their volumes (Volume) are drawn from the "
     "models' own cells. A section is drawn linearly between the centres of its model's cells, "
     "as the packages draw their model sections: at each centre it is that cell's value, and "
-    "between centres it never leaves the values of the cells around; its white line is the "
-    "depth of investigation. A volume draws each cell at or above its cut-off whole, at its own "
+    "between centres it never leaves the values of the cells around; its black line is the "
+    "depth of investigation. A volume draws each cell at or above its cutoff whole, at its own "
     "size, in its value's colour on the shells' fixed scale. Both leave out what the shells "
     "leave out: cells beyond the depth of investigation (a magnetic model's are drawn dotted on "
     "demand, as its shells' are), above the ground, below the core depth, outside the "
@@ -312,9 +313,10 @@ def model_cells(
     """The cells of each model the view's ``shells`` were contoured from, one record per model
     and quantity of :data:`MODEL_QUANTITIES` (a joint 3-D IP model's chargeability fits apart, as
     their shells' scopes part them): its ``key`` (scope and quantity, as its shells record them),
-    unit, shell scale, whether it is drawn between centres in log10, the index and level its
-    depth of investigation is judged by, whether it has a part beyond it, the count of its cells
-    inside and its ``cells`` (``scene_transport.MODEL_CELL_FIELDS``).
+    the unit of its values (its shell scale's: the models hold them in the scales' units), shell
+    scale, whether it is drawn between centres in log10, the index and level its depth of
+    investigation is judged by, whether the view draws its part beyond it (a magnetic model's),
+    the count of its cells inside and its ``cells`` (``scene_transport.MODEL_CELL_FIELDS``).
 
     Each model is read as its first shell's solid reads it (``scene_models.shell_reading``;
     ``magnetic`` and ``ip`` stand for a level its model does not record, as for the solids),
@@ -385,7 +387,7 @@ def model_cells(
             resolved = np.isfinite(index) & (index <= reading.doi_level)
             with np.errstate(invalid="ignore"):
                 weighed = raw > 0 if quantity in LOG_QUANTITIES else np.isfinite(raw)
-            beyond = held & ~resolved & (quantity in MAGNETIC_QUANTITIES)
+            beyond = held & ~resolved
             flags = (
                 np.where(weighed, FLAG_VALUE, 0)
                 | np.where(held & resolved, FLAG_INSIDE, 0)
@@ -396,7 +398,7 @@ def model_cells(
                 "key": f"{scope}|{quantity}",
                 "scope": scope,
                 "quantity": quantity,
-                "unit": str(shell.get("unit") or ""),
+                "unit": color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[quantity]].unit,
                 "scale": color_ramps.SHELL_SCALE_OF[quantity],
                 "log": quantity in LOG_QUANTITIES,
                 "doi_basis": f"{reading.doi_field} at most {reading.doi_level:g}",

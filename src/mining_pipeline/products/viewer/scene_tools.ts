@@ -4,17 +4,31 @@
    scene-relative (world minus the scene origin), in true metres; the GPU draws elevations
    multiplied by the vertical exaggeration. */
 const SceneTools = (() => {
-    // Whether the slice keeps a point: mode 1 keeps a vertical slab, mode 2 cuts away everything
+    // A point this far beyond the slice, in metres, is still kept: a section drawn on the
+    // slice's own plane lies on its edge, where rounding may put a point a hair beyond it.
+    const KEPT_TOLERANCE_M = 1e-3;
+    // Whether the slice keeps a point: mode 1 keeps a slab, mode 2 cuts away everything
     // above an elevation, so a sliced-away part is neither drawn, picked nor measured.
     function kept(clip: Clip | null | undefined, x: number, y: number, z: number) {
         if (!clip || !clip.mode) return true;
-        if (clip.mode === 1) return Math.abs((x - clip.c[0]) * clip.n[0] + (y - clip.c[1]) * clip.n[1]) <= clip.w / 2;
-        return z <= clip.z;
+        if (clip.mode === 1) return Math.abs((x - clip.c[0]) * clip.n[0] + (y - clip.c[1]) * clip.n[1] + (z - (clip.cz ?? 0)) * (clip.nz ?? 0)) <= clip.w / 2 + KEPT_TOLERANCE_M;
+        return z <= clip.z + KEPT_TOLERANCE_M;
     }
-    // A section striking ``azimuth`` (degrees from grid north) through ``centre``: its normal.
-    function slab(azimuth: number, centre: number[], offset: number, width: number): ClipSlab {
-        const a = azimuth * Math.PI / 180, n: Vec2 = [Math.cos(a), -Math.sin(a)];
-        return {mode: 1, n, c: [centre[0] + n[0] * offset, centre[1] + n[1] * offset], w: width};
+    // A section striking ``azimuth`` (degrees from grid north) through ``centre`` (scene-relative;
+    // its elevation is read only where the section dips), dipping ``dip`` degrees: at 90 it is
+    // vertical, below 90 it dips toward the azimuth plus 90 and above 90 toward the azimuth less
+    // 90, at 180 less the dip. ``offset`` moves it along its normal.
+    function slab(azimuth: number, centre: number[], offset: number, width: number, dip = 90): ClipSlab {
+        const a = azimuth * Math.PI / 180, d = dip * Math.PI / 180, across = dip === 90 ? 1 : Math.sin(d);
+        const n: Vec2 = [Math.cos(a) * across, -Math.sin(a) * across], c: Vec2 = [centre[0] + n[0] * offset, centre[1] + n[1] * offset];
+        if (dip === 90) return {mode: 1, n, c, w: width};
+        const nz = Math.cos(d);
+        return {mode: 1, n, c, w: width, nz, cz: (centre[2] ?? 0) + nz * offset};
+    }
+    // Where a section dips toward and how steeply, as a geologist states it: the dip (0 to 90)
+    // and its direction (degrees from grid north).
+    function dipOf(azimuth: number, dip: number) {
+        return dip <= 90 ? {dip, toward: (azimuth + 90) % 360} : {dip: 180 - dip, toward: (azimuth + 270) % 360};
     }
     // From A to B: slope and horizontal distance, rise, grid azimuth and plunge (down positive).
     function measure(a: ArrayLike<number>, b: ArrayLike<number>) {
@@ -33,5 +47,5 @@ const SceneTools = (() => {
         const match = /^(?:PROJCRS|PROJCS)\["([^"]+)"/.exec(scene.frame?.horizontal_crs || '');
         return match ? `${match[1]} (EPSG:${scene.epsg})` : `EPSG:${scene.epsg}`;
     }
-    return {kept, slab, measure, niceLength, crsName};
+    return {kept, slab, dipOf, measure, niceLength, crsName};
 })();

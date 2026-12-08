@@ -167,8 +167,8 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
 
 def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10(tmp_path):
     """A joint 3-D IP model gives a model for each quantity its shells were drawn on, judged by
-    its own index; nothing of it lies beyond the depth of investigation, and a resistivity of
-    zero or less is no value the section weighs."""
+    its own index, whose part beyond the depth of investigation the view does not draw, and a
+    resistivity of zero or less is no value the section weighs."""
 
     centres = _centres()
     resistivity = np.full(len(centres), 300.0)
@@ -193,8 +193,14 @@ def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10
     assert records["resistivity"]["key"] == "ip-run: IP_3D_Resistors|resistivity"
     chargeability = read_model_cells(records["chargeability"]["cells"])
     resistive = read_model_cells(records["resistivity"]["cells"])
+    assert not any(record["beyond_doi"] for record in records.values())
+    assert records["chargeability"]["unit"] == "mV/V"
+    assert records["resistivity"]["unit"] == "ohm m"
     for read in (chargeability, resistive):
-        assert not (read.flags & FLAG_BEYOND).any()
+        held = read.flags & (FLAG_INSIDE | FLAG_BEYOND) > 0
+        assert np.array_equal(
+            read.flags & FLAG_BEYOND > 0, held & (read.flags & FLAG_RESOLVED == 0)
+        )
     assert int((resistive.flags & FLAG_VALUE == 0).sum()) == 5
     assert (chargeability.flags & FLAG_VALUE > 0).all()
     # Each quantity is judged by its own index: the resistivity's resolves 40 m deeper.
