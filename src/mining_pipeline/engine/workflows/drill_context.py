@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, site_flag
+from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, limit_flags, site_flag
 from mining_pipeline.core.drilling.grade_cache import GradeFitCache
 from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -110,7 +110,8 @@ def declared_sites(ctx: Context):
 
 
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
-                  screen=None, *, tier: str, eligible=None, usable=None):  # fmt: skip
+                  screen=None, *, tier: str, eligible=None, usable=None, every_limit=False,
+                  named=()):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
     (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
     reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
@@ -124,13 +125,23 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
     owner's decision of 8 December 2026: "keep the drillhole regardless"). Where that search gives
     a usable design its designs are returned, each with what its collar breaks in
     ``collar_sites.SITE_FLAG``; otherwise the first search's, whose flag is empty. ``Collar_Sites.csv``
-    keeps the first search's counts with ``fallback`` and the second's design count beside them."""
+    keeps the first search's counts with ``fallback`` and the second's design count beside them.
+
+    A tier that keeps a hole whatever limit it breaks (``every_limit``: the deposit-body tier,
+    the owner's decision of 8 December 2026) searches a ground that neither search gave a usable
+    design once more, with every limit but the licence boundary set aside: the hole's maximum
+    length, the rigs and the separation from ``existing`` too. Its designs, where one is usable,
+    carry in the flag each limit they break (``collar_sites.limit_flags``; a hole within the
+    separation of one of ``named``, the holes proposed before, is named). ``Collar_Sites.csv``
+    gives ``limits_fallback`` and that search's design count; where it gives none usable, the
+    ground keeps that search's counts and designs as ``limits_search`` for the reason its tier
+    records."""
 
     from mining_pipeline.core.drilling.planning import search_region
 
     sites = designs["sites"]
 
-    def search(relaxed: bool):
+    def search(relaxed: bool, limits: bool = False):
         found, scored = search_region(
             model,
             ground,
@@ -146,9 +157,14 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
             access=sites.access,
             reach=sites.reach,
             relax_sites=relaxed,
+            relax_limits=limits,
         )
         if len(found):
-            found[SITE_FLAG] = _site_flags(found, designs["search"]) if relaxed else None
+            found[SITE_FLAG] = (
+                _site_flags(found, designs, limits=limits, existing=existing, named=named)
+                if relaxed or limits
+                else None
+            )
         return found, scored
 
     def taken(table) -> bool:
@@ -158,22 +174,35 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
     counts = ground["collar_sites"]
     if not taken(found) and counts.get("too_steep", 0) + counts.get("unreachable", 0):
         relaxed, relaxed_scored = search(True)
-        ground["collar_sites"] = {**counts, "fallback": True, "fallback_designs": len(relaxed)}
+        counts = {**counts, "fallback": True, "fallback_designs": len(relaxed)}
         if taken(relaxed):
             found, scored = relaxed, relaxed_scored
+    if every_limit and not taken(found):
+        beyond, beyond_scored = search(True, limits=True)
+        ground["limits_search"] = {**ground["collar_sites"], "designs": len(beyond)}
+        counts = {**counts, "limits_fallback": True, "limits_fallback_designs": len(beyond)}
+        if taken(beyond):
+            found, scored = beyond, beyond_scored
+    ground["collar_sites"] = counts
     sites.count(tier, ground)
     return found, scored
 
 
-def _site_flags(found, search) -> list[str | None]:
-    """What each design's collar breaks of the slope limit and the vehicle reach
-    (``collar_sites.site_flag``), None where it breaks neither."""
+def _site_flags(found, designs, *, limits=False, existing=None, named=()) -> list[str | None]:
+    """What each design breaks: of the slope limit and the vehicle reach, what its collar breaks
+    (``collar_sites.site_flag``), and where the hole's limits were set aside too (``limits``),
+    each of them the hole breaks (``collar_sites.limit_flags``, against ``existing`` and
+    ``named``); None where it breaks none."""
 
+    search = designs["search"]
     reachable = found["reachable"] if "reachable" in found else [None] * len(found)
-    return [
-        site_flag(float(slope), ok, search.maximum_terrain_slope_deg) or None
-        for slope, ok in zip(found["terrain_slope_deg"], reachable, strict=True)
-    ]
+    flags = []
+    for row, ok in zip(found.to_dict("records"), reachable, strict=True):
+        broken = [site_flag(float(row["terrain_slope_deg"]), ok, search.maximum_terrain_slope_deg)]
+        if limits:
+            broken += limit_flags(row, search, designs["rigs"], existing, named)
+        flags.append("; ".join(word for word in broken if word) or None)
+    return flags
 
 
 def kept_apart(existing, chosen, search):

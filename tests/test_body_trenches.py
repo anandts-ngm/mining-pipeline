@@ -36,11 +36,11 @@ BODIES = {
 }
 
 
-def _hypotheses(tmp_path):
-    licence = deposit_runs.licence(tmp_path, PRIORS)
+def _hypotheses(tmp_path, bodies=BODIES, priors=PRIORS):
+    licence = deposit_runs.licence(tmp_path, priors)
     targets = [("area", "North", "North", box(0, 0, 1200, 1000), 0.0, 200.0, FAINT)]
     cells = {}
-    for body, (levels, (x0, x1, y0, y1, z0, z1)) in BODIES.items():
+    for body, (levels, (x0, x1, y0, y1, z0, z1)) in bodies.items():
         name = f"run1 {body}"
         targets.append(("body", name, "North", box(x0, y0, x1, y1), 500.0 - z1, 500.0 - z0, levels))
         cells[name] = (_cells(x0, x1, y0, y1, z0, z1), 25.0)
@@ -173,3 +173,50 @@ def test_a_stored_layer_keeps_its_body_grounds_and_trenches_them_again(trenched)
     bodies = [g for g in grounds if g.kind == DEPOSIT_BODY_GROUND]
     assert [g.ground_id for g in bodies] == ["DB01", "DB03"]
     assert bodies[1].record["body_id"] == "IP3D-02"
+
+
+#: Bodies whose run, under BARREN_PRIORS, ranks Cu skarn first in the bright ones and barren ground
+#: first in the faint ones: a bright body reaching the surface deep enough for a hole, a bright
+#: one too shallow for a hole, a faint deep one and a faint one too shallow for a hole.
+GROUPED = {
+    "IP3D-01": (BRIGHT, (400, 500, 400, 500, 350, 500)),
+    "IP3D-02": (BRIGHT, (700, 775, 150, 225, 475, 500)),
+    "IP3D-03": (FAINT, (150, 225, 700, 775, 350, 425)),
+    "IP3D-04": (FAINT, (850, 925, 450, 525, 475, 500)),
+}
+
+
+def test_a_glowing_body_barren_ground_leads_is_trenched_after_the_others_and_flagged(tmp_path):
+    """The owner's decision of 8 December 2026: a body that glows though its run ranks barren
+    ground first is drilled and trenched as the others are, after them, its hole and trench
+    flagged; its codes follow every code of the others, so the bright bodies' hole and trench
+    codes are those a run drilling only them gives (the bright shallow body's trench keeps DB02,
+    and the faint deep body's hole takes DB03)."""
+
+    from mining_pipeline.core.drilling.body_holes import BARREN_FIRST_HOLE, BARREN_FIRST_TRENCH
+    from tests.test_body_holes import BARREN_PRIORS
+
+    licence, run = _hypotheses(tmp_path, GROUPED, BARREN_PRIORS)
+    spec = _spec(licence, run)
+    spec["designs"]["trenches"] = {"trench_id_prefix": "TR", "basis": "test"}
+    found, folder = _trenched(tmp_path, spec)
+    holes = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    assert holes.loc[["IP3D-03", "IP3D-04"], "band"].tolist() == ["barren", "barren"]
+    assert holes.loc["IP3D-01", "region_id"] == "DB01" and holes.loc["IP3D-01", "hole"] == "TT-DB01"
+    assert holes.loc["IP3D-02", "status"] == TOO_SHALLOW
+    assert holes.loc["IP3D-03", "region_id"] == "DB03" and holes.loc["IP3D-03", "hole"] == "TT-DB03"
+    assert holes.loc["IP3D-03", "body_flag"] == BARREN_FIRST_HOLE
+    grounds = pd.read_csv(folder / "Trench_Grounds.csv")
+    bodies = grounds[grounds.ground_kind == DEPOSIT_BODY_GROUND].set_index("body_id")
+    codes = bodies.ground_id.to_dict()
+    assert codes == {"IP3D-01": "DB01", "IP3D-02": "DB02", "IP3D-04": "DB04"}
+    assert bodies.loc[["IP3D-01", "IP3D-02"], "body_flag"].isna().all()
+    assert bodies.loc["IP3D-04", "body_flag"] == BARREN_FIRST_TRENCH
+    record = found["trenches"]["deposit_bodies"]
+    assert record["barren_first"] == ["run1 IP3D-03", "run1 IP3D-04"]
+    trenches = pd.read_csv(folder / "Trench_Designs.csv")
+    flagged = trenches[trenches.region_id == "DB04"]
+    assert len(flagged) and (flagged.body_flag == BARREN_FIRST_TRENCH).all()
+    assert flagged.purpose.str.contains(BARREN_FIRST_TRENCH, regex=False).all()
+    programme = found["programme"]
+    assert (programme[programme.region_id == "DB04"].body_flag == BARREN_FIRST_TRENCH).all()
