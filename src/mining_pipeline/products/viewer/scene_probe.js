@@ -116,10 +116,10 @@ const SceneProbe = (() => {
                     const drawn = SceneValueDrape.between(cells, surface.extent, east, north);
                     if (drawn === null)
                         return { kind: "none" };
-                    return { kind: "value", value: formatValue(drawn, resolution(cells, drawn)), unit: cells.unit,
+                    return { kind: "value", value: formatValue(drawn, resolution(cells, drawn)), number: drawn, unit: cells.unit,
                         ...(value === null ? {} : { cell: formatValue(value, resolution(cells, value)) }) };
                 }
-                return value === null ? { kind: "none" } : { kind: "value", value: formatValue(value, resolution(cells, value)), unit: cells.unit };
+                return value === null ? { kind: "none" } : { kind: "value", value: formatValue(value, resolution(cells, value)), number: value, unit: cells.unit };
             }
             if (own.picture) {
                 const { image, context } = own.picture, cell = cellOf(surface.extent, image.naturalWidth, image.naturalHeight, east, north);

@@ -3,14 +3,15 @@
 /* The icons of the page's controls: each a filled path on a grid of 16 by 16 pixels, drawn in the
    colour of the text around it, so the page fetches nothing.
 
-   All but two are Blueprint's icons. Their path data is copied unchanged from the npm package
+   All but three are Blueprint's icons. Their path data is copied unchanged from the npm package
    @blueprintjs/icons 6.17.0 (src/generated/16px/paths/<name>.ts), Copyright Palantir
    Technologies, Inc., licensed under the Apache License, Version 2.0; the licence is
    viewer/LICENSE-blueprint.txt and the notice of what the view takes from Blueprint is
    viewer/NOTICE-blueprint.txt, and every page carries both in a comment in its head. Blueprint
-   has no icon for a section through a volume, for a model's cells at a cutoff or for a ruler, so
-   the slice, volume and measure icons are drawn here on the same grid in the same manner: lines
-   2 pixels wide, corners rounded by 1 pixel, the path filled even-odd as Blueprint fills its own.
+   has no icon for a section through a volume, for a model's cells at a cutoff, a ruler or a
+   drill hole, so the slice, volume, measure and hole icons are drawn here on the same grid in
+   the same manner: lines 2 pixels wide, corners rounded by 1 pixel, the path filled even-odd as
+   Blueprint fills its own.
 
    A control names its icon with a <scene-icon name="..."> element. This script is one of the few
    that run at the top of the page, before its data, so the element is defined before the parser
@@ -58,6 +59,9 @@ const SceneIcons = (() => {
         "volume": "M2 1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm8 0h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zM2 9h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zm8 0h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zm1 2v2h2v-2z",
         // A ruler with a long tick in the middle and a short one either side, for the Measure tool.
         "measure": "M1 4h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v4h12V6h-2v2h-1V6H9v3H7V6H5v2H4V6z",
+        // The ground, and a hole running down from it at about the rig's 60 degrees, for the hole
+        // sketch.
+        "hole": "M1 2h14a1 1 0 0 1 0 2H1a1 1 0 0 1 0-2zm4.36 2.69 5.4 9a1 1 0 0 1-1.72 1.02l-5.4-9a1 1 0 0 1 1.72-1.02z",
     };
     const PATHS = { ...BLUEPRINT, ...DRAWN };
     function pathOf(name) {

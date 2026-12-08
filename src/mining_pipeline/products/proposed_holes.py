@@ -345,6 +345,10 @@ def _hole(
         "intervals": _intervals(row, logs, grades, dip, minerals),
         "site_flag": row[SITE_FLAG] if flagged(row) else None,
         "site_note": site_footnote(sites) if flagged(row) and sites else None,
+        # Where its collar stands: the slope the search read there and, where a vehicle reaches
+        # it, the route's length over the ground (site_reach), which its details give.
+        "terrain_slope_deg": _number(row.get("terrain_slope_deg")),
+        "route_length_m": _number(row.get("route_length_m")),
     }
     if value is not None:
         proposal |= {

@@ -183,7 +183,13 @@ def execute(
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
-    from mining_pipeline.products import color_ramps, licence_scene, scene_compose, scene_omf
+    from mining_pipeline.products import (
+        color_ramps,
+        licence_scene,
+        scene_compose,
+        scene_omf,
+        scene_sites,
+    )
     from mining_pipeline.products import proposed_trenches as planned_trenches
     from mining_pipeline.products.historical_holes import drilled_history
     from mining_pipeline.products.proposed_holes import proposed_holes
@@ -220,6 +226,10 @@ def execute(
     runs: dict[str, list[str]] = {"ip_lines": [], **models["runs"]}
     drapes += _tagged(models["grids"], "magnetics")
     licence_scene.open_drape(drapes)
+    # Each drill programme's collar ground (scene_sites), hidden when the page opens.
+    sites, site_facts = scene_sites.site_drapes(drill_runs, epsg=spec.epsg)
+    drapes += _tagged(sites, "drilling")
+    collar_rules = scene_sites.collar_rules(drill_runs)
     shells, absent = models["shells"], models["absent"]
 
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
@@ -282,6 +292,8 @@ def execute(
     notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
     notes += dug["notes"]
+    if sites:
+        notes.append(scene_sites.SITES_NOTE)
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": run_id or _run_id(output),
@@ -291,6 +303,7 @@ def execute(
         "surface_rgb": None,
         "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
+        "collar_rules": collar_rules,
         "absent_shells": absent,
         "surface_extent": None,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
@@ -379,6 +392,8 @@ def execute(
         "proposed_holes": proposals,
         "proposed_trenches": planned_runs,
         "proposed_trench_channels": planned_facts,
+        "collar_ground": site_facts,
+        "collar_rules": collar_rules,
         "dug_trenches": dug["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),

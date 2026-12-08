@@ -24,7 +24,7 @@ from shapely.ops import substring
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, SITE_FLAG, flagged
 from mining_pipeline.core.drilling.hole_tiers import TARGET
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_models import num, text, vertical
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
     composite_words,
@@ -424,7 +424,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
             **{k: r.get(k) for k in SITE_FIELDS if k in r},
             **{k: r.get(k) for k in VALUE_FIELDS if k in r},
             "expected_minerals": d["minerals_short"],
-            "rig": str(d["row"].get("rig", "")),
+            "rig": text(d["row"].get("rig")),
             "pareto_optimal": bool(d["pareto"]),
         }
         record["longitude"], record["latitude"] = (

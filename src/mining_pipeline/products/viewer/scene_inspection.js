@@ -193,12 +193,17 @@ const SceneInspection = (() => {
     // carries an asterisk after its id, which the footnote its run wrote explains.
     const SITE_FLAGS = { "too steep": "Too steep for a rig", unreachable: "No vehicle reaches it" };
     const marked = (id, flag) => flag ? `${id}*` : id;
-    function siteRows(flag, note) {
-        if (!flag)
-            return [];
-        const rows = [["Site", flag.split("; ").map(word => say(SITE_FLAGS[word] ?? word)).join("; ")]];
-        if (note)
-            rows.push(["Note", say(note)]);
+    function siteRows(site) {
+        const rows = [];
+        if (finite(site.terrain_slope_deg))
+            rows.push(["Collar slope", number(site.terrain_slope_deg, 1, "°")]);
+        if (finite(site.route_length_m))
+            rows.push(["Vehicle route", format("{0} m over the ground from outside the licence or a declared track", number(site.route_length_m, 0))]);
+        if (!site.site_flag)
+            return rows;
+        rows.push(["Site", site.site_flag.split("; ").map(word => say(SITE_FLAGS[word] ?? word)).join("; ")]);
+        if (site.site_note)
+            rows.push(["Note", say(site.site_note)]);
         return rows;
     }
     const INTERVAL_KINDS = { "deposit body": "Deposit body", "target zone": "Target zone", "target ground": "Target ground", rock: "Predicted rock", grade: "Grade" };
@@ -236,7 +241,7 @@ const SceneInspection = (() => {
         if (p.information_target)
             rows.push(["Target tested", say(p.information_target)]);
         rows.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")], ["Planned length", number(hole.depth_m, 1, "m")]);
-        rows.push(...siteRows(p.site_flag, p.site_note));
+        rows.push(...siteRows(p));
         const intervals = { title: "Predicted intervals", open: true, table: {
                 columns: [["kind", "Interval"], ["along", "Along the hole"], ["vertical", "Vertical depth"], ["expected", "Expected"], ["named", "Model class"]],
                 records: p.intervals.map(row => ({ kind: say(INTERVAL_KINDS[row.kind]), along: `${number(row.from_m)}–${number(row.to_m)} m`,
@@ -339,7 +344,7 @@ const SceneInspection = (() => {
         if (finite(t.trench_m)) {
             rows.push(["Dug as", trenchDug(t)], ["Volume to dig", number(t.volume_m3, 0, "m³")], ["Channel samples", value(t.samples)], ["Cost", finite(t.cost_usd) ? usd(t.cost_usd) : say("No cost declared")], ["Information", format("{0} ± {1} nats about the competing interpretations", number(t.information_gain_nats, 3), number(t.information_gain_se_nats, 3))]);
         }
-        rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))], ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")], ...siteRows(t.site_flag, t.site_note));
+        rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))], ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")], ...siteRows(t));
         const runs = [["Drill run", t.run], ["Design", t.design_id]];
         if (body && t.value_run)
             runs.push(["Hole-value run", t.value_run]);

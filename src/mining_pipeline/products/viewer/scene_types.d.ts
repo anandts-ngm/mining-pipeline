@@ -430,6 +430,8 @@ type SceneSurface = EvidenceRecord & {
     values?: SceneValueGrid | SceneAssetReference;
     /** How the page draws a surface from its ``values`` (scene_value_drape.surface_drape). */
     value_drape?: SceneValueDrape;
+    /** The drill calculation a programme's collar ground is of (scene_sites). */
+    run_id?: string;
 };
 
 /** A surface the page draws from its values (scene_value_drape.ts): its palette as 256 red,
@@ -726,6 +728,10 @@ type SceneProposedTrench = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The length over the ground of the shortest vehicle route to its nearest point from
+        outside the licence or a declared track (site_reach); null where none reaches it or the
+        run did not apply the vehicle reach. */
+    route_length_m?: number | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -848,6 +854,9 @@ type SceneDocument = {
     overlays?: SceneOverlay[];
     boundary?: number[][][];
     drillholes?: SceneDrillhole[];
+    /** What each drill programme drawn asks of a collar and a hole, which the hole sketch
+        reads a sketched hole by. */
+    collar_rules?: SceneCollarRules[];
     drill_log_channel?: string;
     drill_documents?: {url: string; label: string}[];
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
@@ -889,6 +898,26 @@ type SceneModel = {
 /** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
     ``width`` texels wide. */
 type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; width: number};
+
+/** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
+type SceneCollarRules = {
+    run_id: string;
+    /** The names of its collar slope and vehicle reach layers among the view's surfaces of
+        its ``run_id``; null where it has none. */
+    slope_layer: string | null;
+    reach_layer: string | null;
+    /** The steepest collar it took, in degrees. */
+    maximum_terrain_slope_deg: number;
+    /** The reach layer's label of a cell a vehicle reaches. */
+    reached: string;
+    core_size: string;
+    /** The rigs it declared; null where its equipment file is not the one it read. */
+    rigs: SceneRig[] | null;
+};
+
+/** A declared rig: the inclinations below horizontal it drills between and the length it
+    drills at its run's core size (contracts.Rig.limit). */
+type SceneRig = {name: string; minimum_inclination_deg: number; maximum_inclination_deg: number; depth_limit_m: number};
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */
 type SceneAbsentShell = {
@@ -1001,6 +1030,12 @@ type SceneProposal = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The terrain's slope at its collar across the slope baseline, as the search read it
+        (planning.collar_slopes), and the length over the ground of the shortest vehicle route to
+        its collar from outside the licence or a declared track (site_reach), null where none
+        reaches it; a page written before 8 December 2026 has neither. */
+    terrain_slope_deg?: number | null;
+    route_length_m?: number | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its
@@ -1352,6 +1387,19 @@ type SceneCameraFrame = {
     height: number;
 };
 
+/** What a snapshot's band, north arrow, scale bar and legend say (SceneSnapshot): the title and
+    the facts line in the page's language, the north arrow's letter and its turn in radians, the
+    scale bar's length in CSS pixels and its words, each shell shown (its colour, 0 to 255,
+    whether it is striped, and its name) and the row of the parts drawn dotted below the depth of
+    investigation, null where none is. */
+type SceneSnapshotState = {
+    title: string;
+    facts: string;
+    north: string;
+    compass: number;
+    scale: {px: number; label: string} | null;
+};
+
 /** How the page talks to scene_three, which draws it: which layers are shown, what lies under a
     point, the camera, and drawing a frame. A layer's key is its details' key, or
     ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries), ``shade``
@@ -1378,6 +1426,10 @@ type SceneEngineApi = {
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
+    /** Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
+        canvas in turn and ``copy(column)`` called while it is there: the frame ``k`` times as
+        large, a canvas at a time (SceneSnapshot). */
+    tileRow(row: number, k: number, copy: (column: number) => void): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
     /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``, ``ground:<i>``): a
@@ -1389,7 +1441,20 @@ type SceneEngineApi = {
     /** The measured line between its two points (scene-relative, in true metres), drawn through
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
+    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
+        the surface of each shell, deposit body and part beyond the depth of investigation shown:
+        each one's key and the distance from ``start`` of every crossing of the whole line beyond
+        it, nearest first; and the keys of those shown whose surface is still loading. */
+    cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
+    /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
+    sketch(drawings: SketchDrawing[]): void;
 };
+
+/** A hole sketched in the view as the engine draws it (SceneSketch): its straight path from collar
+    to toe, the pieces of it its dashes are drawn over and its stretches inside the shells and
+    bodies shown, each a pair of points (absolute, in true metres), and whether it is the hole
+    being edited. */
+type SketchDrawing = {path: Vec3[]; dashes: Vec3[][]; sleeves: Vec3[][]; current: boolean};
 
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
     the scene's coordinates), and their colour and opacity. */

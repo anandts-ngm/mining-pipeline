@@ -78,6 +78,15 @@ def _extra_inputs(operation: OperationPhase):
 
         for source in historical_sources(register_of_record(historical), historical.parent):
             yield "historical_spec source", source
+    # Each drill run's collar slope is read from the terrain its collars stand on, and the rigs
+    # the hole sketch reads a sketched hole against from the equipment file it read.
+    from mining_pipeline.products.scene_sites import rule_paths, surface_paths
+
+    for run in operation.paths("drill_runs"):
+        for source in surface_paths(run):
+            yield "drill_runs terrain", source
+        for source in rule_paths(run):
+            yield "drill_runs equipment", source
     # A database's core pXRF is drawn on the methodology's element scales, whose upper anchors
     # are read from the grade-tonnage models.
     if operation.path("database_run", optional=True) is not None:

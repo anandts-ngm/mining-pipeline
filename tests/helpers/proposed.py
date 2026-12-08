@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -174,12 +175,18 @@ def with_body_hole(
 #: accessible site.
 REACH = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
 SITE_RECORD = {"maximum_terrain_slope_deg": 15.0, "reachability": REACH}
+#: The route length a reached hole or trench of ``without_access`` records, and every hole's
+#: collar slope.
+ROUTE_M = 1240.0
+COLLAR_SLOPE_DEG = 8.25
 
 
 def without_access(drill: Path) -> Path:
     """``drill`` (a drill run's scientific folder) as a run whose first programme hole, and
     first programme trench where it designed trenches, no vehicle reaches: each kept and flagged
-    as the owner decided on 8 December 2026, with the limits the run recorded."""
+    as the owner decided on 8 December 2026, with the limits the run recorded. Each other hole
+    and trench a vehicle reaches records its route's length, ``ROUTE_M`` metres, and every hole
+    the slope at its collar, ``COLLAR_SLOPE_DEG``."""
 
     designs = Path(drill) / "06_designs"
     for name in ("Drill_Programme.csv", "Trench_Designs.csv"):
@@ -188,6 +195,9 @@ def without_access(drill: Path) -> Path:
             continue
         table = pd.read_csv(path)
         table["site_flag"] = [*["unreachable"][: len(table)], *[None] * (len(table) - 1)]
+        table["route_length_m"] = [float("nan"), *[ROUTE_M] * (len(table) - 1)][: len(table)]
+        if name == "Drill_Programme.csv":
+            table["terrain_slope_deg"] = COLLAR_SLOPE_DEG
         table.to_csv(path, index=False)
     summary_path = designs / "Designs_Summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
@@ -196,6 +206,85 @@ def without_access(drill: Path) -> Path:
         summary.setdefault("trenches", {})["reachability"] = REACH
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     return Path(drill)
+
+
+def with_collar_ground(drill: Path, terrain: Path, reach, *, west: float, north: float,
+                       bounds, cell: float = 25.0) -> Path:  # fmt: skip
+    """``drill`` (a drill run's scientific folder) as a run that read ``terrain`` and searched
+    its collars over the analysis extent ``bounds`` (west, south, east, north), recording the
+    limits of ``SITE_RECORD``, and wrote its vehicle reach: ``reach``, the classes of
+    ``site_reach.REACH_CLASSES`` over ``cell`` m cells from ``west`` and ``north``."""
+
+    from rasterio.transform import from_origin
+
+    from tests.helpers.rasters import write_raster
+
+    drill = Path(drill)
+    spec_path = drill / "Operation_Native_Spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["terrain"] = str(terrain)
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    (drill / "00_extent").mkdir(exist_ok=True)
+    (drill / "00_extent" / "Analysis_Extent.json").write_text(
+        json.dumps({"bounds": [float(value) for value in bounds]}), encoding="utf-8"
+    )
+    write_raster(
+        drill / "06_designs" / "Reachable_Ground.tif",
+        reach,
+        crs=f"EPSG:{spec['epsg']}",
+        transform=from_origin(west, north, cell, cell),
+        dtype="uint8",
+    )
+    summary_path = drill / "06_designs" / "Designs_Summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    summary["collar_sites"] = SITE_RECORD
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    return drill
+
+
+#: Two rigs as a company's equipment file declares them, drilling no flatter than 60 degrees
+#: (the processing standard's flattest hole): the first drills 800 m of HQ, held by its HQ
+#: capacity below its rope, the second 1300 m.
+RIGS: list[dict[str, Any]] = [
+    {"name": "C1300", "capacities_m": {"NQ": 1300, "HQ": 800}, "wireline_rope_m": 1200},
+    {"name": "C1800G", "capacities_m": {"NQ": 1800, "HQ": 1300}, "wireline_rope_m": 1800},
+]
+
+
+def with_rigs(drill: Path, rigs=RIGS, *, core_size: str = "HQ") -> Path:
+    """``drill`` (a drill run's scientific folder) as a sealed run that read ``rigs`` from an
+    equipment file named beside its specification and searched for ``core_size`` core: its
+    manifest records the file's bytes as it read them, as ``run_file`` asks."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_bytes
+
+    drill = Path(drill)
+    config = drill.parents[4] / "config"
+    equipment = config / "equipment" / "rigs.json"
+    equipment.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps({"rigs": rigs}).encode("utf-8")
+    equipment.write_bytes(content)
+    spec_path = drill / "Operation_Native_Spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["equipment"] = "../equipment/rigs.json"
+    spec.setdefault("designs", {}).setdefault("search", {})["core_size"] = core_size
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    base = config / "drilling"
+    (drill / "Operation_Spec.json").write_text(
+        json.dumps({"native_source": {"path": str(base / "drill.json"), "resolved_input_base": str(base)}}),
+        encoding="utf-8",
+    )  # fmt: skip
+    entry = {
+        "source_keys": ["native_source"],
+        "configured_path": str(equipment),
+        "status": "consumed",
+        "sha256": sha256_bytes(content),
+        "size_bytes": len(content),
+    }
+    (drill.parents[2] / "run_manifest.json").write_text(
+        json.dumps({"input_snapshots": [{"phase_id": "11", "entries": [entry]}]}), encoding="utf-8"
+    )
+    return drill
 
 
 def empty_drill_run(folder: Path, *, epsg: int) -> Path:

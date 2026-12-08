@@ -29,6 +29,7 @@ from mining_pipeline.core.drilling.source_skill import (
 from mining_pipeline.core.drilling.target_test import HeldOutHole
 from mining_pipeline.core.interpretation.target_model import SourceReading
 from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
+from mining_pipeline.engine.workflows.drill_declared import declared_holes
 from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     check_link_overrides,
@@ -740,11 +741,13 @@ def sensitivity_runs(
         )
         variant_blind = blind_tests(variant_ctx, holes, shared)
         tested = variant_test(variant_ctx, holes, variant_blind, holdout)
-        programme = (
-            design_programme(variant_ctx, holes, targets, holdout=holdout["table"])["programme"]
-            if designs
-            else pd.DataFrame({"region_id": []})
-        )
+        programme = pd.DataFrame({"region_id": []})
+        if designs:
+            found = design_programme(variant_ctx, holes, targets, holdout=holdout["table"])
+            # A variant proposes target holes alone, so its declared holes are scored on its
+            # target volumes.
+            declared_holes(variant_ctx, targets, found)
+            programme = found["programme"]
         paired = {}
         table = holdout["table"]
         if len(table) and len(base_table):

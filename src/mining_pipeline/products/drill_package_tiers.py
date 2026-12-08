@@ -103,8 +103,12 @@ def body_summary_lines(S: PackageScene) -> list[str]:
 
 def tier_summary_lines(S: PackageScene) -> list[str]:
     """The summary's opening where some drawn holes are near-miss, deposit-body or best
-    exploration holes: what they are, and where the run designed no target hole, why."""
+    exploration holes: what they are, and where the run designed no target hole, why. A package
+    of declared holes has none: its holes are compared with the run's, not proposed by it, and
+    each one's line says what it is scored against."""
 
+    if S.settings.declared:
+        return []
     tiers = {d["tier"] for d in S.designs if d["programme"]}
     tier = next((t for t in (NEAR_MISS, EXPLORATION) if t in tiers), None)
     bodies = body_summary_lines(S)
@@ -142,7 +146,8 @@ def programme_hole_line(S: PackageScene, d: dict) -> str:
     """A programme hole as the summary lists it, in one line, its collar, path, value and body
     being its design page's. A target hole gives its label, the target volume it is aimed at (a
     declared hole is scored against it) and where it enters and leaves the target at the median;
-    a near-miss or best exploration hole what it is and what it is aimed at, the heading it is
+    a near-miss or best exploration hole what it is and what it is aimed at (scored against, when
+    declared), the heading it is
     listed under saying that it is no target; each of these ends with its chance of meeting
     target. A deposit-body hole gives its label, which names the body by its evidence, and how
     far its planned path runs through the body."""
@@ -155,10 +160,11 @@ def programme_hole_line(S: PackageScene, d: dict) -> str:
             else ""
         )
         return f"{d['label']}{through}."
+    aimed = "scored against" if S.settings.declared else "aimed at"
     if d["tier"] != TARGET:
         return (
-            f"{d['shown']} ({tier_kind(d, d['tier_rank'])}): aimed at {tier_aim(d)}; chance of meeting "
-            f"target {chance(d['row']):.2f}."
+            f"{d['shown']} ({tier_kind(d, d['tier_rank'])}): {aimed} {tier_aim(d)}; chance of "
+            f"meeting target {chance(d['row']):.2f}."
         )
     volume = d["volume"]
     target = f"target volume {volume['name']} ({d['region_id']})" if volume else d["region_id"]
@@ -168,5 +174,4 @@ def programme_hole_line(S: PackageScene, d: dict) -> str:
         if np.isfinite(entry) and np.isfinite(exit_)
         else ""
     )
-    aimed = "scored against" if S.settings.declared else "aimed at"
     return f"{d['label']}: {aimed} {target}{met}; chance of meeting target {chance(d['row']):.2f}."
