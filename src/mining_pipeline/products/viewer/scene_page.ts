@@ -560,8 +560,7 @@ const RIM_PX=3,RIM_LIFT_PX=2,RIM_HALF_M=0.05;
 // A proposed trench's stretch dug neither as trench nor by a pit is a dashed line on the ground,
 // DASH_M metres on and DASH_GAP_M off, UNDUG_HALF_M either side of its line.
 const DASH_M=2,DASH_GAP_M=2,UNDUG_HALF_M=0.1;
-function groundDashes(line: number[][]){const out: number[][][]=[];if(line.length<2)return out;const [a,b]=[line[0],line[line.length-1]],L=Math.hypot(b[0]-a[0],b[1]-a[1]);
- for(let s=0;s<L;s+=DASH_M+DASH_GAP_M){const e=Math.min(L,s+DASH_M),at=(d: number)=>[a[0]+(b[0]-a[0])*d/L,a[1]+(b[1]-a[1])*d/L];out.push([at(s),at(e)]);}return out;}
+function groundDashes(line: number[][]){return line.length<2?[]:SceneTools.dashes(line[0].slice(0,2),line[line.length-1].slice(0,2),DASH_M,DASH_GAP_M);}
 // A whole number in a texel's red, green and blue, as cutNumber reads it.
 function put24(data: Uint8Array,at: number,value: number){const v=Math.max(0,Math.min(16777215,Math.round(value)));data[at]=(v>>16)&255;data[at+1]=(v>>8)&255;data[at+2]=v&255;}
 // The ring around a footprint's opening: its left edge out, its right edge back, closed.

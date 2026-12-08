@@ -23,6 +23,14 @@ const SceneTools = (() => {
             azimuth: horizontal ? (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 : null,
             plunge: Math.atan2(-dz, horizontal) * 180 / Math.PI};
     }
+    // The dashes of the straight line from ``a`` to ``b`` (points of one dimension, two or
+    // three), each ``on`` long with a gap ``off`` long after it, from ``a``: each its two ends.
+    function dashes(a: ArrayLike<number>, b: ArrayLike<number>, on: number, off: number) {
+        const length = Math.hypot(...Array.from(a, (value, k) => b[k] - value)), out: number[][][] = [];
+        const at = (d: number) => Array.from(a, (value, k) => value + (b[k] - value) * d / length);
+        for (let from = 0; from < length; from += on + off) out.push([at(from), at(Math.min(length, from + on))]);
+        return out;
+    }
     // A round length (1, 2 or 5 times a power of ten) near ``metres``.
     function niceLength(metres: number) {
         if (!(metres > 0)) return 0;
@@ -33,5 +41,5 @@ const SceneTools = (() => {
         const match = /^(?:PROJCRS|PROJCS)\["([^"]+)"/.exec(scene.frame?.horizontal_crs || '');
         return match ? `${match[1]} (EPSG:${scene.epsg})` : `EPSG:${scene.epsg}`;
     }
-    return {kept, slab, measure, niceLength, crsName};
+    return {kept, slab, measure, dashes, niceLength, crsName};
 })();

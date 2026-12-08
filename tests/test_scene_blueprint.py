@@ -208,6 +208,7 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
             "home",
             "slice",
             "measure",
+            "hole",
             "camera",
             "link",
             "document",

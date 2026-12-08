@@ -47,7 +47,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // middle of the part of the page the action bar and its panel leave free.
   const middle=element=>{const box=element.getBoundingClientRect();return Math.round((box.left+box.right)/2);};
   const tool=(id,panelId)=>{const b=document.getElementById(id),p=document.getElementById(panelId);b.click();const on=[b.getAttribute('aria-pressed'),p.checkVisibility()];result[id+'Middle']=middle(p);b.click();return [on,[b.getAttribute('aria-pressed'),p.checkVisibility()]];};
-  result.slice=tool('tool-slice','slice-panel');result.measure=tool('tool-measure','measure-panel');
+  result.slice=tool('tool-slice','slice-panel');result.measure=tool('tool-measure','measure-panel');result.sketch=tool('tool-sketch','sketch-panel');
   result.freeMiddle=Math.round((document.getElementById('dock').getBoundingClientRect().right+innerWidth)/2);
   // The snapshot: its title band in the toolbar's Blueprint dark gray 1.
   HTMLAnchorElement.prototype.click=function(){result.snapshot=this.download;const shot=new Image();
@@ -117,7 +117,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     }
     assert result["groups"] == [
         ["plan", "n", "s", "e", "w", "oblique", "view-reset"],
-        ["tool-slice", "tool-measure", "tool-snapshot"],
+        ["tool-slice", "tool-measure", "tool-sketch", "tool-snapshot"],
         ["en", "mn"],
         ["copy-link", "documents-open", "about-open"],
     ]
@@ -132,6 +132,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "Back to the opening view",
         "Slice",
         "Measure",
+        "Sketch",
         "Snapshot",
         "EN",
         "MN",
@@ -157,6 +158,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     assert result["goto"] == ["0", ["West", "East"]] and result["gotoEast"] is True
     assert result["slice"] == [["true", True], ["false", False]]
     assert result["measure"] == [["true", True], ["false", False]]
+    assert result["sketch"] == [["true", True], ["false", False]]
     free = result["freeMiddle"]
     for tool in ("tool-slice", "tool-measure"):
         assert abs(result[f"{tool}Middle"] - free) <= 1, (tool, result[f"{tool}Middle"], free)

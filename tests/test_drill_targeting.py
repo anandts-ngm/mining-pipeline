@@ -985,3 +985,53 @@ def test_the_operation_result_records_the_ip_models_the_reader_left_out(tmp_path
     result = drill_calculation.execute(spec, tmp_path / "run", stages=("targets",))
     assert result["geophysics"]["ip_lines"] == [{"line_id": "L1"}]
     assert result["geophysics"]["ip_left_out"] == left_out
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ({"dip_deg": 60.0}, "negative down"),
+        ({"length_m": 0.0}, "length_m must be positive"),
+        ({"region_id": None}, r"lacks \['region_id'\]"),
+    ],
+)
+def test_a_declared_hole_the_designs_could_not_score_is_refused_before_the_first_stage(
+    tmp_path, monkeypatch, change, refusal
+):
+    """A declared hole (one sketched in the 3-D view among them) with a rising dip, no length or
+    no target region is refused before the grid is built, not after the hours of geology."""
+
+    from mining_pipeline.engine.workflows import drill_calculation
+
+    def reached(ctx):
+        raise AssertionError("the run reached its grid")
+
+    monkeypatch.setattr(drill_calculation, "build_grid", reached)
+    hole = {
+        "hole_id": "SK-01",
+        "easting": 500.0,
+        "northing": 500.0,
+        "azimuth_deg": 90.0,
+        "dip_deg": -60.0,
+        "length_m": 200.0,
+        "region_id": "TV01",
+    }
+    hole = {key: value for key, value in {**hole, **change}.items() if value is not None}
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps({"seed": 1, "targets": {}, "designs": {"declared": [hole]}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=refusal):
+        drill_calculation.execute(spec, tmp_path / "run", stages=("targets", "designs"))
+
+
+def test_declared_holes_must_be_a_list_of_objects_with_unique_ids():
+    from mining_pipeline.engine.workflows.drill_targeting import check_declared
+
+    with pytest.raises(ValueError, match="list of holes"):
+        check_declared({"hole_id": "SK-01"})
+    with pytest.raises(ValueError, match="list of holes"):
+        check_declared(["SK-01"])
+    with pytest.raises(ValueError, match="repeats a hole_id"):
+        check_declared([{"hole_id": "SK-01"}, {"hole_id": "SK-01"}])
+    check_declared([])

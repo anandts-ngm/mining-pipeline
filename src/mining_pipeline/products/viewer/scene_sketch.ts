@@ -13,8 +13,9 @@
 const SceneSketch = (() => {
     const say = SceneI18n.t, format = SceneI18n.format, escapeHTML = SceneI18n.escapeHTML;
     // The drill calculation's own rules, held equal to Python's by tests/test_scene_sketch.py:
-    // the baseline a collar's slope is read across (planning.SLOPE_BASELINE_M), the processing
-    // standard's steepest collar (designs.search.maximum_terrain_slope_deg) and the keys every
+    // the baseline a collar's slope is read across (planning.SLOPE_BASELINE_M), the steepest
+    // collar its search takes where the specification sets none
+    // (TrajectorySearch.maximum_terrain_slope_deg, designs.search) and the keys every
     // declared hole states (drill_targeting.DECLARED_HOLE_KEYS), after which the export writes
     // the region the hole is aimed at and its basis.
     const SLOPE_BASELINE_M = 25, MAXIMUM_SLOPE_DEG = 15;
@@ -111,12 +112,6 @@ const SceneSketch = (() => {
             azimuth_deg: round(hole.azimuth_deg, 2), dip_deg: round(hole.dip_deg, 2), length_m: round(hole.length_m, 2),
             region_id: hole.region_id.trim(), basis: hole.basis.trim()}));
     }
-    /** The pieces of [0, length] a sketched hole's dashes are drawn over. */
-    function dashes(length: number) {
-        const out: [number, number][] = [];
-        for (let from = 0; from < length; from += 2 * DASH_M) out.push([from, Math.min(length, from + DASH_M)]);
-        return out;
-    }
 
     function install(options: Options) {
         const S = options.scene, O = S.origin, {canvas, button, panel} = options;
@@ -148,9 +143,10 @@ const SceneSketch = (() => {
             return {rows: rows.sort((a, b) => a.from_m - b.from_m), pending: pending.length};
         }
         /** What the engine draws of every sketched hole, its stretches inside the shown bodies
-            included; the panel's preview follows. */
+            included; the panel's preview follows. The holes are drawn only while the sketch is
+            open, where the panel says what they are, and are kept for when it opens again. */
         function drawings(): SketchDrawing[] {
-            if (!holes.length) { preview(null); return []; }
+            if (!open || !holes.length) { preview(null); return []; }
             const out: SketchDrawing[] = [];
             let shown: ReturnType<typeof crossings> | null = null;
             holes.forEach((h, i) => {
@@ -158,7 +154,8 @@ const SceneSketch = (() => {
                 if (!collar) return;
                 const found = crossings(h, collar);
                 if (i === current) shown = found;
-                out.push({path: [collar, toeOf(h, collar)], dashes: dashes(h.length_m).map(([a, b]) => [along(h, collar, a), along(h, collar, b)]),
+                const toe = toeOf(h, collar);
+                out.push({path: [collar, toe], dashes: SceneTools.dashes(collar, toe, DASH_M, DASH_M) as Vec3[][],
                     sleeves: found.rows.map(row => [along(h, collar, row.from_m), along(h, collar, row.to_m)]), current: i === current});
             });
             preview(shown);
@@ -166,7 +163,7 @@ const SceneSketch = (() => {
         }
         /** The label of each sketched hole: its id above its collar. */
         function labels() {
-            return holes.flatMap(h => { const collar = collarOf(h); return collar ? [{text: h.hole_id, at: [collar[0], collar[1], collar[2] + 6] as Vec3}] : []; });
+            return !open ? [] : holes.flatMap(h => { const collar = collarOf(h); return collar ? [{text: h.hole_id, at: [collar[0], collar[1], collar[2] + 6] as Vec3}] : []; });
         }
 
         const fixed = (value: number, places = 1) => value.toLocaleString("en-US", {minimumFractionDigits: places, maximumFractionDigits: places});
@@ -294,14 +291,18 @@ const SceneSketch = (() => {
         // otherwise it does what it does without the sketch. A click the sketch takes goes no
         // further, so it opens no details (SceneInspection reads its clicks on the document).
         function place(x: number, y: number) {
-            const at = options.pick(x, y, key => key === "ground");
+            // A view draws its ground only under a map draped on it; where none is drawn, the
+            // collar stands on the view's ground under whatever is clicked.
+            const at = options.pick(x, y, key => key === "ground") ?? options.pick(x, y);
             if (!at) { message = say("Click the ground to place the collar."); render(); return; }
             const east = at.point[0] + O[0], north = at.point[1] + O[1], before = hole();
             if (mode === "move" && before) { before.easting = east; before.northing = north; mode = null; }
             else {
-                const like = before ?? NEW_HOLE;
+                // A new hole is set as the last one was, so a fan of holes is sketched by placing
+                // their collars.
+                const last = holes.at(-1), like = last ?? NEW_HOLE;
                 holes.push({hole_id: nextId(), easting: east, northing: north, azimuth_deg: like.azimuth_deg, dip_deg: like.dip_deg, length_m: like.length_m,
-                    region_id: before?.region_id ?? (regions.length === 1 ? regions[0].region : ""), basis: basis()});
+                    region_id: last?.region_id ?? (regions.length === 1 ? regions[0].region : ""), basis: basis()});
                 current = holes.length - 1; mode = "aim";
             }
             message = ""; render();
@@ -321,7 +322,10 @@ const SceneSketch = (() => {
             event.stopPropagation();
             if (mode === "aim") aim(event.clientX, event.clientY); else place(event.clientX, event.clientY);
         });
-        window.addEventListener("keydown", event => { if (event.key === "Escape" && open && mode && holes.length) { mode = null; message = ""; render(); } });
+        window.addEventListener("keydown", event => {
+            if (event.key !== "Escape" || !open || !mode || !holes.length) return;
+            mode = null; message = ""; if (current < 0) current = holes.length - 1; render();
+        });
         function toggle(on = !open) {
             open = on && offered;
             if (open) { if (!holes.length) mode = "collar"; options.opened(); }
@@ -332,11 +336,9 @@ const SceneSketch = (() => {
         SceneI18n.onChange(() => { if (open) render(); });
         return {
             drawings, labels, close: () => { if (open) toggle(false); },
-            /** Whether the sketch is open, which the page's label placer keeps clear of. */
-            active: () => open,
             /** The holes as the download writes them. */
             declared: () => declared(holes),
         };
     }
-    return {SLOPE_BASELINE_M, MAXIMUM_SLOPE_DEG, HOLE_KEYS, DASH_M, direction, inside, slope, within, covers, declared, dashes, install};
+    return {SLOPE_BASELINE_M, MAXIMUM_SLOPE_DEG, HOLE_KEYS, DASH_M, direction, inside, slope, within, covers, declared, install};
 })();

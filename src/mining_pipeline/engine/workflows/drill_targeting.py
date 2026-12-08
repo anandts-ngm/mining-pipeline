@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -907,12 +907,17 @@ def check_declared(declared: object) -> None:
     positive. The run checks it before its first stage, so a mistyped hole (one sketched in the
     3-D view among them) is refused before the hours of geology rather than after them."""
 
-    if not isinstance(declared, list) or not all(isinstance(item, dict) for item in declared):
+    holes = (
+        [cast(dict[str, Any], item) for item in declared if isinstance(item, dict)]
+        if isinstance(declared, list)
+        else []
+    )
+    if not isinstance(declared, list) or len(holes) != len(declared):
         raise ValueError("designs.declared must be a list of holes, each a JSON object")
-    ids = [str(item.get("hole_id")) for item in declared]
+    ids = [str(item.get("hole_id")) for item in holes]
     if len(set(ids)) != len(ids):
         raise ValueError(f"designs.declared repeats a hole_id: {ids}")
-    for index, item in enumerate(declared):
+    for index, item in enumerate(holes):
         missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
         if missing:
             raise ValueError(f"designs.declared[{index}] lacks {missing}")
