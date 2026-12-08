@@ -109,8 +109,8 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
   document.querySelector('[data-language="en"]').click();
   check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Geophysics','and back to English');
   check(JSON.stringify(Object.keys(S)).length>0&&canvas.getContext('webgl2').getError()===0,'no WebGL error');
-  // The snapshot saves the view with its title band as a PNG.
-  HTMLAnchorElement.prototype.click=function(){result.snapshot=[this.download,this.href.slice(0,22)];finish();};
+  // The snapshot saves the view with its title band as a PNG, the file made in the page.
+  HTMLAnchorElement.prototype.click=function(){result.snapshot=[this.download,this.href.slice(0,5)];finish();};
   document.getElementById('tool-snapshot').click();
  }catch(error){result.error=String(error);finish();}
  function finish(){if(document.getElementById('tools-result'))return;if(!result.error&&result.snapshot)result.passed=true;const output=document.createElement('pre');output.id='tools-result';output.textContent=JSON.stringify(result);document.body.append(output);}
@@ -133,7 +133,7 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
     assert result.get("passed"), result
     name, data = result["snapshot"]
     assert name.startswith("Inspection_test_3D_View_") and name.endswith(".png")
-    assert data == "data:image/png;base64,"
+    assert data == "blob:"
 
 
 #: Run in the page before its first draw: the pointer moved across the shell's solid in steps

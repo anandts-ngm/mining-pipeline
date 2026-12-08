@@ -117,7 +117,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     }
     assert result["groups"] == [
         ["plan", "n", "s", "e", "w", "oblique", "view-reset"],
-        ["tool-slice", "tool-measure", "tool-snapshot"],
+        ["tool-slice", "tool-measure", "tool-snapshot", "tool-snapshot-size"],
         ["en", "mn"],
         ["copy-link", "documents-open", "about-open"],
     ]
@@ -133,6 +133,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "Slice",
         "Measure",
         "Snapshot",
+        "Save a larger snapshot, for print",
         "EN",
         "MN",
         "Copy a link to this view",

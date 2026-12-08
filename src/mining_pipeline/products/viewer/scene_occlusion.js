@@ -91,8 +91,12 @@ void main(){vec2 uv=gl_FragCoord.xy/size;vec4 c=texture2D(source,uv);if(c.a<.5){
  gl_FragColor=vec4(sum/total,c.gba);}`;
     // A pixel's occlusion brought up from the half-resolution ``occlusion`` (``low`` pixels): the
     // four nearest values, each weighed by how near its depth key lies to the pixel's ``key``
-    // (over the depth ``span`` of the frame), which the solids read (scene_three).
-    const UPSAMPLE = `float occlusionAt(sampler2D occlusion,vec2 low,float key,float span){vec2 h=gl_FragCoord.xy*.5-.5,i=floor(h),f=h-i;float sum=0.,total=0.;
+    // (over the depth ``span`` of the frame), which the solids read (scene_three). ``tile`` places
+    // the pixel in the frame the occlusion was worked out for: a tile of a picture drawn ``1 /
+    // tile.z`` times the frame's size starts ``tile.xy`` pixels of that picture from its corner
+    // (the snapshot's tiles, SceneThree's tileRow), so each tile reads its own part of the whole
+    // frame's occlusion and none is darkened differently at its edges; (0, 0, 1) on the screen.
+    const UPSAMPLE = `float occlusionAt(sampler2D occlusion,vec2 low,float key,float span,vec3 tile){vec2 h=(gl_FragCoord.xy+tile.xy)*tile.z*.5-.5,i=floor(h),f=h-i;float sum=0.,total=0.;
  for(int k=0;k<4;k++){vec2 o=vec2(mod(float(k),2.),floor(float(k)/2.));vec4 s=texture2D(occlusion,(i+o+.5)/low);
   float w=(o.x>.5?f.x:1.-f.x)*(o.y>.5?f.y:1.-f.y)*(s.a<.5?0.:max(max(0.,1.-abs(s.g*(256./257.)+s.b*(1./257.)-key)*span*${number(DEPTH_SHARPNESS)}),.001));sum+=s.r*w;total+=w;}
  return total>0.?sum/total:1.;}

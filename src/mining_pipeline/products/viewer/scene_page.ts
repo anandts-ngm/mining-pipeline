@@ -1787,44 +1787,15 @@ window.addEventListener('pointermove',e=>{if(longPress&&Math.hypot(e.clientX-lon
 window.addEventListener('pointerup',e=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}
  if(e.button===2&&secondaryPress&&Math.hypot(e.clientX-secondaryPress[0],e.clientY-secondaryPress[1])<=4)openMenu(e.clientX,e.clientY);if(e.button===2)secondaryPress=null;});
 window.addEventListener('pointercancel',()=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}secondaryPress=null;});
-// Snapshot: the view as drawn, with its labels, title, coordinate system, north arrow, scale bar
-// and the shells shown.
-document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();const shot=canvas.toDataURL('image/png'),image=new Image();
- image.onload=()=>{const W=canvas.width,H=canvas.height,band=54,out=document.createElement('canvas');out.width=W;out.height=H+band;const ctx=out.getContext('2d')!;
-  // The title band in the toolbar's colours: Blueprint's dark gray 1 under its rule, the title in
-  // the text's light gray and the facts beneath it in the secondary text's gray.
-  const token=(name: string,fallback: string)=>getComputedStyle(document.documentElement).getPropertyValue(name).trim()||fallback;
-  const text=token('--text','#f6f7f9'),facts=token('--text-2','#c5cbd3');
-  ctx.fillStyle=token('--bp-dark-gray-1','#1c2127');ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(image,0,band);
-  ctx.fillStyle=token('--edge','rgba(255,255,255,.2)');ctx.fillRect(0,band-1,W,1);
-  const host=canvas.getBoundingClientRect();
-  // The lines leading moved names back to their bodies, under the labels, each stroke as the
-  // page draws it.
-  const layer=document.getElementById('labels')!.getBoundingClientRect(),lx=(v: number)=>(layer.left+v-host.left)*W/host.width,ly=(v: number)=>band+(layer.top+v-host.top)*H/host.height;
-  document.querySelectorAll<SVGElement>('#labels svg.leaders path,#labels svg.leaders circle').forEach(el=>{const style=getComputedStyle(el),at=(name: string)=>+(el.getAttribute(name)??0);
-   ctx.save();ctx.strokeStyle=style.stroke;ctx.lineWidth=(parseFloat(style.strokeWidth)||1)*W/host.width;ctx.globalAlpha=parseFloat(style.strokeOpacity)||1;ctx.beginPath();
-   if(el.tagName==='circle'){ctx.arc(lx(at('cx')),ly(at('cy')),at('r')*W/host.width,0,2*Math.PI);ctx.fillStyle=style.fill;ctx.fill();}
-   else{const [x0,y0,x1,y1]=(el.getAttribute('d')!.match(/-?[\d.]+/g)||[]).map(Number);ctx.moveTo(lx(x0),ly(y0));ctx.lineTo(lx(x1),ly(y1));}
-   ctx.stroke();ctx.restore();});
-  // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
-  // deposit body's swatch before it.
-  document.querySelectorAll<HTMLElement>('#labels div').forEach(el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el),sx=W/host.width,sy=H/host.height;
-   const swatch=el.classList.contains('deposit')?style.getPropertyValue('--swatch').trim():'',inset=swatch?12:0,x=(r.left+inset+(r.width-inset)/2-host.left)*sx,y=band+(r.top+r.height/2-host.top)*sy;
-   ctx.save();ctx.globalAlpha=parseFloat(style.opacity)||1;ctx.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;ctx.textAlign='center';ctx.textBaseline='middle';
-   if(swatch){ctx.fillStyle=swatch;ctx.beginPath();ctx.arc((r.left+4-host.left)*sx,y,3.5,0,2*Math.PI);ctx.fill();}
-   ctx.lineJoin='round';ctx.lineWidth=3;ctx.strokeStyle='rgba(9,12,16,0.85)';ctx.strokeText(el.textContent!,x,y);ctx.fillStyle=style.color;ctx.fillText(el.textContent!,x,y);ctx.restore();});
-  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle=text;const family=getComputedStyle(document.body).fontFamily;ctx.font=`600 16px ${family}`;ctx.fillText(say(S.title||S.project||''),12,22);
-  ctx.font=`12px ${family}`;ctx.fillStyle=facts;ctx.fillText(`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);ctx.fillStyle=text;
-  const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
-  if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
-  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle=text;ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
-  // The parts beyond the depth of investigation drawn, in one row: the first one's colour, dotted.
-  const dotted=meshes.findIndex((_,i)=>beyondShown(i));
-  if(dotted>=0){const c=meshes[dotted].colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);ctx.fillStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;
-   for(const [dx,dy] of [[2.5,2.5],[7.5,2.5],[2.5,7.5],[7.5,7.5]]){ctx.beginPath();ctx.arc(12+dx,y-9+dy,1.3,0,2*Math.PI);ctx.fill();}
-   ctx.fillStyle=text;ctx.fillText(say("Dotted, in its shell's colour: below the depth of investigation, not a body"),28,y);y+=16;}
-  const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();toaster.show(say('Snapshot saved'),'camera');};
- image.src=shot;});
+// Snapshot (SceneSnapshot): the view as drawn, at the screen's size or larger for a print, with
+// its labels, title, coordinate system, north arrow, scale bar and the shells shown.
+SceneSnapshot.install({canvas,engine:()=>three,draw,toast:(message,icon)=>toaster.show(message,icon),
+ button:document.getElementById('tool-snapshot')!,more:document.getElementById('tool-snapshot-size')!,menu:document.getElementById('snapshot-menu')!,
+ name:()=>`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}`,
+ state:()=>{const rgb=(m: {colour: number[]})=>m.colour.map(v=>Math.round(v*255)),dotted=meshes.findIndex((_,i)=>beyondShown(i));
+  return {title:say(S.title||S.project||''),facts:`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,north:letter('N'),compass:compassAngle,scale:scaleState,
+   rows:meshes.flatMap((m,i)=>visible[i]?[{colour:rgb(m),stripes:!!m.stripes,label:`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area!):''}`}]:[]),
+   dotted:dotted>=0?{colour:rgb(meshes[dotted]),label:say("Dotted, in its shell's colour: below the depth of investigation, not a body")}:null};}});
 // The shells' parts, listed on request for the shells shown.
 function renderPartsTable(){const overview=document.getElementById('scene-overview');if(!overview)return;
  const shown=parts.map((p,i): [ScenePart, number]=>[p,i]).filter(([p])=>visible[p.body]);

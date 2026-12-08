@@ -165,7 +165,7 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // The solids' ambient occlusion this frame, which their material reads at each pixel
         // (occlusionPasses): its half-resolution texture and size, and the near plane and the
         // logarithmic depth span its depth keys are taken over; ``occlusionOn`` 0 for none.
-        const occlusion = {occlusion: {value: null as unknown}, occlusionLow: {value: [1, 1]}, occlusionNear: {value: 1}, occlusionSpan: {value: 1}, occlusionOn: {value: 0}};
+        const occlusion = {occlusion: {value: null as unknown}, occlusionLow: {value: [1, 1]}, occlusionNear: {value: 1}, occlusionSpan: {value: 1}, occlusionOn: {value: 0}, occlusionTile: {value: [0, 0, 1]}};
         // The see-through pass in progress (seeThroughPasses): 1 accumulates, 2 reveals, 0 draws.
         const seePass = {value: 0};
         // The slice cuts away what lies beyond its planes (``clip``: three.js's clipping planes,
@@ -235,11 +235,14 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
 
         // The backdrop: the scene style's gradient from slate at the top of the view to a dark
         // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
+        // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
+        // tile's middle and the tile's share of the frame's height; (0, 1) on the screen.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
+        const backdropRows = {value: [0, 1]};
         const backdrop = new THREE.Mesh(fullScreen(),
-            material("varying float t;void main(){t=position.y*.5+.5;gl_Position=vec4(position.xy,1.,1.);}",
+            material("uniform vec2 rows;varying float t;void main(){t=(rows.x+position.y*rows.y)*.5+.5;gl_Position=vec4(position.xy,1.,1.);}",
                 "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}",
-                {top: {value: o.style.backdrop_top}, foot: {value: o.style.backdrop_bottom}}, {depthTest: false, depthWrite: false, clipping: false}));
+                {top: {value: o.style.backdrop_top}, foot: {value: o.style.backdrop_bottom}, rows: backdropRows}, {depthTest: false, depthWrite: false, clipping: false}));
         backdrop.frustumCulled = false; backdrop.renderOrder = ORDER.backdrop; scene.add(backdrop);
 
         // The lights. The key light's direction is set from the camera each frame (setCamera); the
@@ -495,14 +498,14 @@ void main(){if(inCut(wp.xy))discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(
                 shader.fragmentShader = shader.fragmentShader
                     .replace("#include <common>", `#include <common>
 uniform vec3 glow;uniform int stripes;uniform float alpha;uniform int transparencyPass;uniform vec3 up;
-uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;
+uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;uniform vec3 occlusionTile;
 varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
 ${SceneShading.GLSL}
 ${look.dotted ? o.stipple.glsl : ""}
 ${SceneOcclusion.UPSAMPLE}
 float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
  float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
- return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan),${OCCLUSION_SHARE.toFixed(6)});}`)
+ return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),${OCCLUSION_SHARE.toFixed(6)});}`)
                     .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight*occluded());float a=alpha;
  if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,${GLOW},glow.x*pow(1.-abs(toward),2.));}
  if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;${look.dotted ? "rgb*=mix(1.,.55,stippled(normalize(vn)));" : ""}
@@ -1321,15 +1324,17 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             seePass.value = 0;
             compose.uniforms.accumulation.value = t.accumulation.texture; compose.uniforms.revealage.value = t.revealage.texture; compose.uniforms.size.value = [width, height];
         }
-        function redraw() {
-            if (!frame) return;
+        // What is drawn brought up to date with what the page shows; ``scale`` the times a CSS
+        // pixel's device pixels are drawn larger (a snapshot's tiles), which the ground's contours
+        // are drawn as wide as. Whether the see-through pass is drawn.
+        function prepare(scale: number) {
             renderer.getSize(size);
-            if (size.x !== frame.width || size.y !== frame.height) renderer.setSize(frame.width, frame.height, false);
+            if (size.x !== frame!.width || size.y !== frame!.height) renderer.setSize(frame!.width, frame!.height, false);
             syncBodies(); syncTextured(); syncGeology();
             // The see-through pass also lays the sections and sample markers shown; without
             // ``blended`` they are drawn opaque, after the solids.
             const see = blended && (seeing || texturedSeeing || geologySeeing);
-            syncGround(see, renderer.getPixelRatio()); syncOverlays(); syncCut(); syncLogs(); syncCrossings(); syncFraming(); syncSlice();
+            syncGround(see, renderer.getPixelRatio() * scale); syncOverlays(); syncCut(); syncLogs(); syncCrossings(); syncFraming(); syncSlice();
             holeParts.forEach((part, i) => { for (const mesh of part.meshes) mesh.visible = holeShown.has(i); });
             for (const line of boundary) line.visible = boundaryShown;
             for (const {shown, twins} of outlineMeshes) { const on = shown(); for (const twin of twins) twin.visible = on; }
@@ -1337,13 +1342,53 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             bodies.forEach(built => { if (typeof built === "object" && built.halos[1]) built.halos[1].renderOrder = groundAlpha < 1 ? ORDER.haloSee : ORDER.haloGlow; });
             renderer.info.reset();
             renderer.getDrawingBufferSize(buffer);
-            occlusionPasses(buffer.x, buffer.y);
+            return see;
+        }
+        function paint(see: boolean) {
             if (see) seeThroughPasses(buffer.x, buffer.y);
             renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1); renderer.clear(true, true, true);
             camera.layers.set(LAYER.first); renderer.render(scene, camera);
             if (see) pass(compose, null);
             else if (!blended) { camera.layers.set(LAYER.see); renderer.render(scene, camera); }
             camera.layers.set(LAYER.last); renderer.render(scene, camera);
+        }
+        function redraw() {
+            if (!frame) return;
+            const see = prepare(1);
+            occlusionPasses(buffer.x, buffer.y);
+            paint(see);
+        }
+        // Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
+        // canvas at its own size and ``copy(column)`` called while it is there: a picture ``k``
+        // times the frame's size, drawn a canvas at a time, so the graphics card never holds more
+        // than the screen does (the snapshot, SceneSnapshot). Each tile is the frame's camera with
+        // its projection narrowed to the tile, so whatever keeps a size on the screen (a hole's
+        // least width, a marker, a dot) is drawn k times as large, as is the picture; the ground's
+        // contours are drawn k times as wide; and the solids' occlusion is the whole frame's,
+        // worked out once before the row and read by each tile at its place in it, so the tiles
+        // meet without a seam. A line three.js draws as a line (the licence boundary, the frame's
+        // grid) stays one device pixel wide.
+        function tileRow(row: number, k: number, copy: (column: number) => void) {
+            if (!frame) return;
+            const whole = frame, P = whole.projection;
+            redraw();
+            const see = prepare(k);
+            for (let column = 0; column < k; column++) {
+                // The tile's middle in the frame's normalised device coordinates, which the
+                // narrowed projection moves to the middle of the canvas, k times as large.
+                const cx = (2 * column + 1) / k - 1, cy = 1 - (2 * row + 1) / k, tile = Array.from(P);
+                for (let c = 0; c < 4; c++) { tile[4 * c] = k * (P[4 * c] - cx * P[4 * c + 3]); tile[4 * c + 1] = k * (P[4 * c + 1] - cy * P[4 * c + 3]); }
+                setCamera({...whole, projection: tile});
+                occlusion.occlusionTile.value = [column * buffer.x, (k - 1 - row) * buffer.y, 1 / k];
+                backdropRows.value = [cy, 1 / k];
+                paint(see);
+                copy(column);
+            }
+            occlusion.occlusionTile.value = [0, 0, 1];
+            backdropRows.value = [0, 1];
+            // The screen's frame back on the canvas, so the last tile is never shown.
+            setCamera(whole);
+            redraw();
         }
 
         // ------------------------------------------------------------------ picking
@@ -1524,7 +1569,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
 
         return {
-            show, opacity, colour, reshape, pick, setCamera, redraw, outline, prepareBounds, state, clip, measure,
+            show, opacity, colour, reshape, pick, setCamera, redraw, tileRow, outline, prepareBounds, state, clip, measure,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */
             pending: () => loading + (decoding ? 0 : 1),
