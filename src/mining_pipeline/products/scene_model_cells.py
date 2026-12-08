@@ -150,9 +150,8 @@ class Octree:
 class ModelCells:
     """A model's cells as the page reads them back (:func:`read_model_cells`), in the octree's
     order: each cell's lowest corner and side, its value, its flags, its depth-of-investigation
-    index (NaN where it has none), its tent's reach below and
-    above its centre along each axis in metres, and the pairs (cell, cutting cell) of the cells
-    whose tents cut another's."""
+    index (NaN where it has none), its tent's reach below and above its centre along each axis
+    in metres, and the pairs (cell, cutting cell) of the cells whose tents cut another's."""
 
     low: np.ndarray
     side: np.ndarray
@@ -306,10 +305,11 @@ def _cells_record(
     flags: np.ndarray,
     doi: np.ndarray,
 ) -> dict[str, Any]:
-    """A model's cells as the page reads them: its octree with each cell's value, flags and
-    depth-of-investigation index (``doi``), and
-    its tent (``tents``: ``section_interpolation.Tents`` over every cell of the model, whose
-    sides are ``side``), in the octree's order."""
+    """A model's cells as the page reads them: its octree with each cell's value, flags,
+    depth-of-investigation index (``doi``) and tent (``tents``: ``section_interpolation.Tents``
+    over every cell of the model, whose sides are ``side``), in the octree's order. The page
+    draws a section's line of the depth of investigation from the index as the packages draw
+    theirs (``scene_section.ts``)."""
 
     order = tree.order
     reach = np.concatenate([tents.below[order], tents.above[order]], axis=1)

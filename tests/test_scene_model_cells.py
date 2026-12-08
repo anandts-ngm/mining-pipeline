@@ -112,13 +112,15 @@ def _rank_of(read, low: np.ndarray) -> np.ndarray:
 
 
 def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp_path):
-    """Every cell comes back at its own corner and size, with its value, its tent's reach on
-    each side and the cells cutting its tent as ``section_interpolation.tents`` works them out,
-    and its flags as the view's solids judge it."""
+    """Every cell comes back at its own corner and size, with its value, its DOI index and the
+    level and running median a section's line of it is drawn by, its tent's reach on each side
+    and the cells cutting its tent as ``section_interpolation.tents`` works them out, and its
+    flags as the view's solids judge it."""
 
     import pyvista as pv
 
     from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
+    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
     from mining_pipeline.products.section_interpolation import tents
 
     path = _magnetic_model(tmp_path)
@@ -142,6 +144,9 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     assert read.side[rank] == pytest.approx((high - low)[:, 0])
     raw = np.asarray(mesh.cell_data["susceptibility_si"])
     assert np.array_equal(read.values[rank], raw.astype(np.float32).astype(float), equal_nan=True)
+    index = np.asarray(mesh.cell_data["sensitivity_doi_index"], dtype=np.float32)
+    assert np.array_equal(read.doi[rank], index.astype(float), equal_nan=True)
+    assert record["doi_level"] == DOI_LEVEL and record["doi_median"] == DOI_MEDIAN_STATIONS
     shape = tents(CellsAround(np.arange(len(low)), low, high, {}))
     assert read.below[rank] == pytest.approx(shape.below)
     assert read.above[rank] == pytest.approx(shape.above)
