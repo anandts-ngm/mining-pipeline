@@ -23,6 +23,14 @@ so a run's grids over the whole licence and the plain around it do not widen the
   the slope, over 15° neither; the owner's request of 8 December 2026, since a continuous
   surface with contours was too busy to read over a licence), each cell carrying its slope,
   which the page reads under the pointer.
+
+Beside the layers, each run's collar rules (:func:`collar_rules`) give the view's hole sketch
+what the run asks of a collar and a hole, so the sketch reads a sketched hole by the run's rules
+rather than its own: the names of the run's two layers, which the sketch reads in the cell
+holding a sketched collar; the steepest collar the run took; the reach class of a reached cell;
+and the rigs the run declared (its ``equipment`` file as the run read it, ``run_file``), each
+with the inclinations it drills between and the length it drills at the run's core size
+(``contracts.Rig.limit``), the bounds ``Rig.accepts`` holds a hole to.
 """
 
 from __future__ import annotations
@@ -41,6 +49,8 @@ __all__ = [
     "SITES_NOTE",
     "SLOPE_COLOURS",
     "SLOPE_NAME",
+    "collar_rules",
+    "rule_paths",
     "site_drapes",
     "slope_classes",
     "surface_paths",
@@ -175,6 +185,102 @@ def surface_paths(drill_run: Path) -> list[Path]:
     return found
 
 
+def collar_rules(drill_runs: Sequence[Path]) -> list[dict]:
+    """What each run asks of a collar and a hole, for the view's hole sketch: its id; the names
+    of its collar slope and vehicle reach layers (None where it has none, a run that names no
+    terrain or wrote no reach); its slope limit; the label of a reached cell in its reach layer;
+    its core size; and its rigs, each with the inclinations below horizontal it drills between
+    and the length it drills at that core size. ``rigs`` is None where the equipment file is not
+    the one the run read, and ``rigs_note`` says why."""
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.site_reach import REACH_CLASSES, REACH_FILES, REACHED
+    from mining_pipeline.products.sheet_package import run_folder
+
+    found = []
+    for path in drill_runs:
+        folder, run_id = run_folder(Path(path), "drilling.calculate", "Operation_Native_Spec.json")
+        spec = json.loads((folder / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+        search = TrajectorySearch.declared(((spec.get("designs") or {}).get("search")) or {})
+        ground = "terrain" in spec
+        reach = ground and (folder / "06_designs" / REACH_FILES[0]).is_file()
+        rigs, note = _rigs(folder, spec, search.core_size)
+        found.append(
+            {
+                "run_id": run_id,
+                "slope_layer": SLOPE_NAME if ground else None,
+                "reach_layer": REACH_NAME if reach else None,
+                "maximum_terrain_slope_deg": _slope_limit(_site_record(folder), spec),
+                "reached": _sentence(REACH_CLASSES[REACHED]),
+                "core_size": search.core_size,
+                "rigs": rigs,
+                **({"rigs_note": note} if note else {}),
+            }
+        )
+    return found
+
+
+def rule_paths(drill_run: Path) -> list[Path]:
+    """The equipment file the rigs of :func:`collar_rules` are read from, where it is the one
+    the run read, which the view's run binds."""
+
+    from mining_pipeline.core.datasets.run_specification import run_file
+    from mining_pipeline.products.sheet_package import run_folder
+
+    folder, _ = run_folder(Path(drill_run), "drilling.calculate", "Operation_Native_Spec.json")
+    spec = json.loads((folder / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+    try:
+        return [run_file(folder, spec["equipment"])] if spec.get("equipment") else []
+    except ValueError:
+        return []
+
+
+def _rigs(folder: Path, spec: dict[str, Any], core_size: str) -> tuple[list[dict] | None, str]:
+    """The rigs the run declared, read as ``contracts.Rig`` reads them, each with the bounds
+    ``Rig.accepts`` holds a hole to at ``core_size``; None and why where they cannot be read as
+    the run read them."""
+
+    from mining_pipeline.core.datasets.run_specification import run_file
+    from mining_pipeline.core.drilling.contracts import Rig
+
+    if not spec.get("equipment"):
+        return None, "the run names no equipment file"
+    try:
+        path = run_file(folder, spec["equipment"])
+    except ValueError:
+        # The refusal names the run's paths, which a published page does not carry.
+        return None, f"{Path(spec['equipment']).name} on this machine is not the file the run read"
+    rigs = [Rig(**item) for item in json.loads(path.read_text(encoding="utf-8"))["rigs"]]
+    return [
+        {
+            "name": rig.name,
+            "minimum_inclination_deg": float(rig.minimum_inclination_deg),
+            "maximum_inclination_deg": float(rig.maximum_inclination_deg),
+            "depth_limit_m": float(rig.limit(core_size)),
+        }
+        for rig in rigs
+    ], ""
+
+
+def _slope_limit(sites: dict[str, Any], spec: dict[str, Any]) -> float:
+    """The steepest collar the run took: as its collar-site record gives it, else as its
+    search declares it."""
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+
+    recorded = sites.get("maximum_terrain_slope_deg")
+    if recorded is not None:
+        return float(recorded)
+    search = ((spec.get("designs") or {}).get("search")) or {}
+    return float(TrajectorySearch.declared(search).maximum_terrain_slope_deg)
+
+
+def _sentence(words: str) -> str:
+    """A class's words as its legend writes them, opening with a capital."""
+
+    return words[0].upper() + words[1:]
+
+
 def _resolver(folder: Path):
     from mining_pipeline.core.datasets.paths import beside
 
@@ -253,7 +359,7 @@ def _reach(folder: Path, window, sites: dict[str, Any]) -> dict[str, Any] | None
         codes = dataset.read(1, window=Window.from_slices((row0, row0 + rows), (col0, col0 + cols)))
     found = {int(code) for code in np.unique(codes)}
     classes = {
-        code: (REACH_COLOURS[code][0], REACH_COLOURS[code][1], words[0].upper() + words[1:])
+        code: (REACH_COLOURS[code][0], REACH_COLOURS[code][1], _sentence(words))
         for code, words in REACH_CLASSES.items()
         if code in found
     }
@@ -330,11 +436,7 @@ def _slope(folder: Path, spec: dict[str, Any], grid, window, sites: dict[str, An
     northings = north - (row0 + np.arange(rows) + 0.5) * cell
     x, y = np.meshgrid(eastings, northings)
     slopes = np.asarray(collar_slopes(surface, x.ravel(), y.ravel()), float).reshape(rows, cols)
-    limit = float(
-        sites.get("maximum_terrain_slope_deg")
-        or ((spec.get("designs") or {}).get("search") or {}).get("maximum_terrain_slope_deg")
-        or 15.0
-    )
+    limit = _slope_limit(sites, spec)
     reach = sites.get("reachability") or {}
     travel, side = reach.get("travel_grade_deg"), reach.get("side_slope_deg")
     bands = slope_classes(limit, travel, side)

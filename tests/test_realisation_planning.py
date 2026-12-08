@@ -794,7 +794,8 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
     import pandas as pd
 
     from mining_pipeline.core.drilling.planning import declared_design
-    from mining_pipeline.engine.workflows.drill_targeting import Context, declared_designs
+    from mining_pipeline.engine.workflows.drill_declared import DrillRegion, declared_designs
+    from mining_pipeline.engine.workflows.drill_targeting import Context
 
     model = _model()
     regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
@@ -867,10 +868,9 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             dict(declared, region_id=regions[0]["region_id"]),
             dict(declared, hole_id="ELSEWHERE", region_id="TV99"),
         ],
-        {regions[0]["region_id"]: regions[0]},
+        {regions[0]["region_id"]: DrillRegion.target(regions[0], model.below_ground, search)},
         model,
         None,
-        eligible=model.below_ground,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
@@ -891,7 +891,6 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             {},
             model,
             None,
-            eligible=model.below_ground,
             boundary=box(0, 0, 1000, 1000),
             rigs=RIGS,
             search=search,
@@ -906,7 +905,6 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
             {},
             model,
             None,
-            eligible=model.below_ground,
             boundary=box(0, 0, 1000, 1000),
             rigs=RIGS,
             search=search,
@@ -1014,71 +1012,135 @@ def test_a_design_meets_the_target_of_the_type_it_reaches_and_never_that_of_the_
     )
 
 
-def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside_them(
-    tmp_path, monkeypatch
-):
+#: The specification the contingent plans are drawn under.
+PLAN_SPEC = {
+    "seed": 7,
+    "epsg": 32649,
+    "equipment": "rigs.json",
+    "boundary": "boundary.gpkg",
+    "geophysics": {},
+    "targets": {"minimum_cells": 4},
+    "designs": {
+        "minimum_target_depth_m": 0.0,
+        "designs_per_region": 6,
+        "adaptive": {"scenarios": 256, "result_classes": 4},
+        "search": {
+            "collar_spacing_m": 50.0,
+            "azimuth_step_deg": 30.0,
+            "inclinations_deg": [60, 70, 80, 90],
+            "screen_paths": 12,
+            "information_samples": 128,
+            "initial_holes": 2,
+            "reserve_holes": 0,
+            "deviation_draws": 4,
+        },
+    },
+}
+#: The skarn's chance of holding a deposit where it holds the target, at the base rate of record
+#: and at the other.
+SURE = {"low": 1.0, "high": 0.5}
+
+
+def _planned(tmp_path, monkeypatch, model, name, link, **designs):
+    """The designs stage, the declared holes and the contingent plans over ``model`` as the
+    calculation runs them, under :data:`PLAN_SPEC` with ``designs`` set in its designs block and
+    ``link`` as the run's deposit-type link, into ``tmp_path / name``; returns the context, the
+    designs, the geological plan's summary and the plans."""
+
     import json
     from types import SimpleNamespace
     from typing import Any
 
     import geopandas as gpd
+
+    from mining_pipeline.engine.workflows import drill_adaptive
+    from mining_pipeline.engine.workflows.drill_declared import declared_holes
+    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
+
+    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
+    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
+    if not (tmp_path / "boundary.gpkg").exists():
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
+        ).to_file(tmp_path / "boundary.gpkg")
+    monkeypatch.setattr(drill_adaptive, "deposit_type_link", lambda ctx: link)
+    spec = json.loads(json.dumps(PLAN_SPEC))
+    spec["designs"].update(designs)
+    ctx = Context(
+        spec=spec,
+        spec_dir=tmp_path,
+        output=tmp_path / name,
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+        extent=box(0, 0, 1000, 1000),
+        ground=np.full(GRID.shape[:2], GROUND),
+    )
+    regions, _ = target_regions(model, persistence_threshold=0.4, minimum_cells=4)
+    targets = {"model": model, "regions": [dict(region) for region in regions]}
+    holes: Any = SimpleNamespace(records=[])
+    found = design_programme(ctx, holes, targets)
+    found |= declared_holes(ctx, targets, found)
+    plans = drill_adaptive.adaptive_programme(ctx, targets, found)
+    return ctx, found, plans.get("adaptive_programme"), plans
+
+
+def _valued(monkeypatch):
+    """A deposit-type link with its economics on and the value run it reads, which costs a hole
+    USD 275 a metre: each realisation is worth its type's mean draw times its chance of holding
+    a deposit where it holds the target (:data:`SURE` for the skarn); the vein is not valued.
+    Returns the link and the value run."""
+
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation.deposit_type_link import TypeValuation
+    from mining_pipeline.products import deposit_value
+
+    draws = pd.DataFrame({"value_usd": [0.0, 300e6, 500e6, 0.0]})
+    link = SimpleNamespace(
+        block=SimpleNamespace(value_run="value", economics="on"),
+        valuations={
+            "skarn": TypeValuation("valued", "open_pit", draws, SURE),
+            "vein": TypeValuation("not valued", existence=SURE),
+        },
+    )
+    inputs = pd.DataFrame(
+        {
+            "input": ["prices.Cu", "drilling.cost_per_m", "drilling.mobilisation_per_hole"],
+            "value": ["9947", "275", "0"],
+        }
+    )
+    rule = {
+        "resource_floor": 0.2,
+        "margin": 0.05,
+        "exploration_floor": 0.1,
+        "minimum_value_usd": 50e6,
+    }
+    value_run = SimpleNamespace(
+        run_id="value-run",
+        economic_inputs=inputs,
+        decision_rule=lambda: rule,
+        base_rate=lambda: "low",
+        facts={"economics": {"unconfirmed": ["prices.Cu"]}},
+    )
+    monkeypatch.setattr(deposit_value, "read_results", lambda folder: value_run)
+    return link, value_run
+
+
+def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside_them(
+    tmp_path, monkeypatch
+):
+    import json
+
     import pandas as pd
 
     from mining_pipeline.core.drilling.planning import realisation_widths
-    from mining_pipeline.core.interpretation.deposit_type_link import TypeValuation
-    from mining_pipeline.engine.workflows import drill_adaptive
-    from mining_pipeline.engine.workflows.drill_targeting import Context, design_programme
-    from mining_pipeline.products import deposit_value
 
     model = _typed_model()
-    regions, _ = target_regions(model, persistence_threshold=0.4, minimum_cells=4)
-    rigs = {"rigs": [{"name": "C1300", "capacities_m": {"HQ": 800}, "wireline_rope_m": 1200}]}
-    (tmp_path / "rigs.json").write_text(json.dumps(rigs), encoding="utf-8")
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        geometry=[box(0, 0, 1000, 1000)], crs="EPSG:32649"
-    ).to_file(tmp_path / "boundary.gpkg")
-    holes: Any = SimpleNamespace(records=[])
-    spec = {
-        "seed": 7,
-        "epsg": 32649,
-        "equipment": "rigs.json",
-        "boundary": "boundary.gpkg",
-        "geophysics": {},
-        "targets": {"minimum_cells": 4},
-        "designs": {
-            "minimum_target_depth_m": 0.0,
-            "designs_per_region": 6,
-            "adaptive": {"scenarios": 256, "result_classes": 4},
-            "search": {
-                "collar_spacing_m": 50.0,
-                "azimuth_step_deg": 30.0,
-                "inclinations_deg": [60, 70, 80, 90],
-                "screen_paths": 12,
-                "information_samples": 128,
-                "initial_holes": 2,
-                "reserve_holes": 0,
-                "deviation_draws": 4,
-            },
-        },
-    }
 
     def planned(name, link, **adaptive):
-        monkeypatch.setattr(drill_adaptive, "deposit_type_link", lambda ctx: link)
-        changed = json.loads(json.dumps(spec))
-        changed["designs"].update(adaptive)
-        ctx = Context(
-            spec=changed,
-            spec_dir=tmp_path,
-            output=tmp_path / name,
-            rng=np.random.default_rng(0),
-            terrain=_terrain,
-            extent=box(0, 0, 1000, 1000),
-            ground=np.full(GRID.shape[:2], GROUND),
-        )
-        targets = {"model": model, "regions": [dict(region) for region in regions]}
-        designs = design_programme(ctx, holes, targets)
-        found = drill_adaptive.adaptive_programme(ctx, targets, designs)
-        return ctx, designs, found.get("adaptive_programme"), found
+        return _planned(tmp_path, monkeypatch, model, name, link, **adaptive)
 
     # Without the deposit-type link the plan is scored by the designs' own utility.
     ctx, designs, summary, plain = planned("plain", None)
@@ -1105,35 +1167,8 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     # With the link, each realisation is worth its type's mean draw times its chance of holding
     # a deposit where it holds the target: the skarn holds one surely at the base rate of record
     # and half the time at the other.
-    draws = pd.DataFrame({"value_usd": [0.0, 300e6, 500e6, 0.0]})
-    sure = {"low": 1.0, "high": 0.5}
-    link = SimpleNamespace(
-        block=SimpleNamespace(value_run="value", economics="on"),
-        valuations={
-            "skarn": TypeValuation("valued", "open_pit", draws, sure),
-            "vein": TypeValuation("not valued", existence=sure),
-        },
-    )
-    inputs = pd.DataFrame(
-        {
-            "input": ["prices.Cu", "drilling.cost_per_m", "drilling.mobilisation_per_hole"],
-            "value": ["9947", "275", "0"],
-        }
-    )
-    rule = {
-        "resource_floor": 0.2,
-        "margin": 0.05,
-        "exploration_floor": 0.1,
-        "minimum_value_usd": 50e6,
-    }
-    value_run = SimpleNamespace(
-        run_id="value-run",
-        economic_inputs=inputs,
-        decision_rule=lambda: rule,
-        base_rate=lambda: "low",
-        facts={"economics": {"unconfirmed": ["prices.Cu"]}},
-    )
-    monkeypatch.setattr(deposit_value, "read_results", lambda folder: value_run)
+    link, value_run = _valued(monkeypatch)
+    inputs = value_run.economic_inputs
     _, designs, summary, valued = planned("valued", link)
     folder = tmp_path / "valued" / "06_designs"
     # With the link's economics on the run draws two plans with one machinery: the geological
@@ -1185,7 +1220,7 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     assert by_rate["high"]["value_mean_usd"] == pytest.approx(50e6)
     assert (values["value_of_information_usd_low"] == values["value_of_information_usd"]).all()
     assert {"value_of_information_usd_high", "net_value_usd_high"} <= set(values.columns)
-    assert economics["existence_given_type"]["skarn"] == sure
+    assert economics["existence_given_type"]["skarn"] == SURE
 
     # With the link's economics off the run is what it is without the link: one plan on the
     # search's score, and no value read or written.

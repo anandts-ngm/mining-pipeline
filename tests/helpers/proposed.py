@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -238,6 +239,51 @@ def with_collar_ground(drill: Path, terrain: Path, reach, *, west: float, north:
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
     summary["collar_sites"] = SITE_RECORD
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    return drill
+
+
+#: Two rigs as a company's equipment file declares them, drilling no flatter than 60 degrees
+#: (the processing standard's flattest hole): the first drills 800 m of HQ, held by its HQ
+#: capacity below its rope, the second 1300 m.
+RIGS: list[dict[str, Any]] = [
+    {"name": "C1300", "capacities_m": {"NQ": 1300, "HQ": 800}, "wireline_rope_m": 1200},
+    {"name": "C1800G", "capacities_m": {"NQ": 1800, "HQ": 1300}, "wireline_rope_m": 1800},
+]
+
+
+def with_rigs(drill: Path, rigs=RIGS, *, core_size: str = "HQ") -> Path:
+    """``drill`` (a drill run's scientific folder) as a sealed run that read ``rigs`` from an
+    equipment file named beside its specification and searched for ``core_size`` core: its
+    manifest records the file's bytes as it read them, as ``run_file`` asks."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_bytes
+
+    drill = Path(drill)
+    config = drill.parents[4] / "config"
+    equipment = config / "equipment" / "rigs.json"
+    equipment.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps({"rigs": rigs}).encode("utf-8")
+    equipment.write_bytes(content)
+    spec_path = drill / "Operation_Native_Spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["equipment"] = "../equipment/rigs.json"
+    spec.setdefault("designs", {}).setdefault("search", {})["core_size"] = core_size
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    base = config / "drilling"
+    (drill / "Operation_Spec.json").write_text(
+        json.dumps({"native_source": {"path": str(base / "drill.json"), "resolved_input_base": str(base)}}),
+        encoding="utf-8",
+    )  # fmt: skip
+    entry = {
+        "source_keys": ["native_source"],
+        "configured_path": str(equipment),
+        "status": "consumed",
+        "sha256": sha256_bytes(content),
+        "size_bytes": len(content),
+    }
+    (drill.parents[2] / "run_manifest.json").write_text(
+        json.dumps({"input_snapshots": [{"phase_id": "11", "entries": [entry]}]}), encoding="utf-8"
+    )
     return drill
 
 
