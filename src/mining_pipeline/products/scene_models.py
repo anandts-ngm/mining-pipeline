@@ -1,9 +1,11 @@
 """Which model a shell of a licence's 3-D view was contoured from, and the fields it is read
 and judged by: shared by the view's solids inside the depth of investigation
-(``scene_solids.doi_solids``) and the certainty of its bodies (``scene_certainty``)."""
+(``scene_solids.doi_solids``), the certainty of its bodies (``scene_certainty``) and the model
+cells its sections and volumes are drawn from (``scene_model_cells``)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,10 +20,13 @@ __all__ = [
     "MODEL_VOLUMES",
     "QUANTITY_FIELDS",
     "SENSITIVITY_FIELDS",
+    "ShellReading",
     "above_sensitivity_floor",
     "doi_fields",
     "recorded_doi_level",
     "shell_model",
+    "shell_reading",
+    "shell_values",
 ]
 
 #: The sealed volume of each magnetic quantity a scope may hold, and the field contoured.
@@ -116,6 +121,84 @@ def doi_fields(quantity: str) -> tuple[str, ...]:
     if quantity == "chargeability" or quantity in CLASS_QUANTITIES:
         return IP_DOI_FIELDS
     return DC_DOI_FIELDS if quantity in DC_QUANTITIES else MAGNETIC_DOI_FIELDS
+
+
+@dataclass(frozen=True)
+class ShellReading:
+    """What a shell's model is read by for its solid (:func:`shell_reading`): the field holding
+    the shell's quantity (``values_field``), the depth-of-investigation index it is judged
+    against (``doi_field``) at the level its inversion judged it (``doi_level``), the scale its
+    run contoured it on (``scale``), the field marking the cells its inversion held at a bound
+    (``held_field``, ``None`` for none) and the shell's level on that scale (``contour``)."""
+
+    values_field: str
+    doi_field: str
+    doi_level: float
+    scale: str
+    held_field: str | None
+    contour: float
+
+
+def shell_reading(
+    shell: dict, cells, model: Path, *, magnetic: float | None = None, ip: float | None = None
+) -> ShellReading | None:
+    """How a shell's solid is read from its model (``cells``: the model's cell fields, as read
+    from ``model``): its values, its depth-of-investigation index and the level its inversion
+    judged it at (``recorded_doi_level``; where a model records none, ``ip`` or ``magnetic``
+    stands for it where given), its contour scale and its held cells. ``None`` where the model
+    lacks a field the shell names, records no level and none is given, or the shell's level has
+    no place on its scale."""
+
+    from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
+    from mining_pipeline.core.magnetics import contour_levels
+
+    quantity = str(shell.get("quantity") or "").casefold()
+    values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
+    fields = doi_fields(quantity)
+    recorded = recorded_doi_level(Path(model), quantity)
+    level = recorded if recorded is not None else magnetic if fields is MAGNETIC_DOI_FIELDS else ip
+    field = next((name for name in fields if name in cells), None)
+    # The run's own contouring, as the shell records it: bodies recorded before a record existed
+    # were contoured on the linear scale.
+    scale = shell.get("contour_scale") or "linear"
+    held_field = shell.get("held_at_bound_field") or None
+    threshold = finite_float(shell.get("level"))
+    contour = (
+        float(contour_levels.to_contour_scale(threshold, scale))
+        if scale in contour_levels.CONTOUR_SCALES
+        else float("nan")
+    )
+    if (
+        level is None
+        or field is None
+        or values_field is None
+        or values_field not in cells
+        or (held_field is not None and held_field not in cells)
+        or not np.isfinite(contour)
+    ):
+        return None
+    return ShellReading(values_field, field, float(level), scale, held_field, contour)
+
+
+def shell_values(
+    shell: dict, cells, reading: ShellReading, *, field: str | None = None
+) -> np.ndarray:
+    """A shell's model values as its run contoured them (``contour_levels.contour_values``): on
+    the shell's contour scale, blank in the cells its inversion held at a bound and in those
+    below the sensitivity floor its run cut the model at (:func:`above_sensitivity_floor`).
+    ``field`` reads another field of the model so (an ensemble's least values), in place of the
+    shell's own."""
+
+    from mining_pipeline.core.magnetics import contour_levels
+
+    held = reading.held_field
+    values = contour_levels.contour_values(
+        cells[field or reading.values_field],
+        scale=reading.scale,
+        held=None if held is None else np.asarray(cells[held], float) > 0.5,
+    )
+    seen = above_sensitivity_floor(shell, cells)
+    return values if seen is None else np.where(seen, values, np.nan)
 
 
 def shell_model(shell: dict) -> Path | None:

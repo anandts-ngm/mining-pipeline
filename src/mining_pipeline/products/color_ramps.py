@@ -19,6 +19,7 @@ chronostratigraphic ages) keep them; lithological classes without one take
 
 from __future__ import annotations
 
+import base64
 import importlib.metadata
 import math
 from dataclasses import dataclass
@@ -377,6 +378,10 @@ LICENCE_BOUNDARY_SCENE_COLOUR = "#f23333"
 MEASURE_COLOUR = "#d6ff59"
 #: An outline on the ground whose class has no colour in its layer's legend.
 OUTLINE_FALLBACK_COLOUR = "#e6801a"
+#: The depth of investigation drawn across a section in the 3-D view, a hung IP section's and a
+#: section cut through a 3-D model's alike: black, which lies apart from every colour of the
+#: shells' band the sections are coloured in.
+DOI_LINE_COLOUR = "#000000"
 #: The 3-D view's backdrop, a gradient from slate at the top of the view to a dark foot.
 BACKDROP_TOP_COLOUR = "#4a5868"
 BACKDROP_BOTTOM_COLOUR = "#1b222a"
@@ -410,6 +415,7 @@ def scene_style() -> dict[str, list[float]]:
         "boundary": LICENCE_BOUNDARY_SCENE_COLOUR,
         "measure": MEASURE_COLOUR,
         "outline_fallback": OUTLINE_FALLBACK_COLOUR,
+        "doi_line": DOI_LINE_COLOUR,
         "backdrop_top": BACKDROP_TOP_COLOUR,
         "backdrop_bottom": BACKDROP_BOTTOM_COLOUR,
     }
@@ -734,7 +740,9 @@ def shell_scale_legend(name: str) -> dict:
     """What a view's legend draws of the shell scale ``name``: its bar's colours as the solids
     draw them, evenly from its minimum to its maximum, its unit, limits, palette and basis, and a
     tick at each whole decade between them, with its value, its place along the bar (0 to 1) and
-    its text."""
+    its text. ``band`` is the whole band the view colours a value on the scale from
+    (:func:`shell_scale_band`), its red, green and blue bytes as base64 text, which a section and
+    a volume read as :func:`shell_scale_rgba` does."""
 
     scale = SHELL_SCALES[name]
     band = shell_scale_band(name)
@@ -750,6 +758,7 @@ def shell_scale_legend(name: str) -> dict:
         "normalization": "log",
         "basis": scale.basis,
         "colours": ["#{:02x}{:02x}{:02x}".format(*band[index]) for index in picked],
+        "band": base64.b64encode(band.tobytes()).decode("ascii"),
         "decades": [
             {
                 "value": 10.0**power,

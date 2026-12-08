@@ -117,7 +117,14 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     }
     assert result["groups"] == [
         ["plan", "n", "s", "e", "w", "oblique", "view-reset"],
-        ["tool-slice", "tool-measure", "tool-sketch", "tool-snapshot", "tool-snapshot-size"],
+        [
+            "tool-slice",
+            "tool-volume",
+            "tool-measure",
+            "tool-sketch",
+            "tool-snapshot",
+            "tool-snapshot-size",
+        ],
         ["en", "mn"],
         ["copy-link", "link-views", "documents-open", "about-open"],
     ]
@@ -180,7 +187,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "true",
         "Самбарыг хаах",
         "Анхны харагдац руу буцах",
-        "Босоо огтлол эсвэл хэвтээ огтлол",
+        "Дурын өнцгийн огтлол, хэвтээ огтлол, эсвэл 3D загварыг тэдгээрийн аль нэг дээр эсвэл газраас доош тодорхой гүнд зурах",
     ]
     assert result["statusShown"] is True and result["statusMoves"] is False
 

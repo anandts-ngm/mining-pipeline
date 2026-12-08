@@ -232,7 +232,7 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
             root.add(object);
             return object;
         }
-        const pickable = (key: string | undefined) => !!key && /^(body|beyond|geology|ground|textured|trench)(:|$)/.test(key);
+        const pickable = (key: string | undefined) => !!key && /^(body|beyond|geology|ground|textured|trench|section)(:|$)/.test(key);
 
         // The backdrop: the scene style's gradient from slate at the top of the view to a dark
         // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
@@ -484,8 +484,11 @@ void main(){if(inCut(wp.xy))discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(
         // solids' ambient occlusion and written as sRGB by its own shader, then whitened toward
         // its silhouette by its glow (in the scene style's glow colour), striped, and dotted
         // beyond the depth of investigation (the page's STIPPLE_GLSL). A see-through body takes no
-        // occlusion and no glow, and writes the see-through pass's colours (SEE_OUTPUT).
-        type Look = {colour: Colour; glow: number[]; stripes: boolean; dotted: boolean; see: boolean};
+        // occlusion and no glow, and writes the see-through pass's colours (SEE_OUTPUT). A solid
+        // the occlusion is not worked out for (a volume's cells, ``occlusion`` false) takes none.
+        // Drawn as instances (a volume's cells), each instance is placed by its own matrix and
+        // coloured by its own colour, times ``colour``.
+        type Look = {colour: Colour; glow: number[]; stripes: boolean; dotted: boolean; see: boolean; occlusion?: boolean};
         function bodyMaterial(look: Look) {
             const made = new THREE.MeshLambertMaterial({side: THREE.DoubleSide});
             made.color.setRGB(toLinear(look.colour[0]), toLinear(look.colour[1]), toLinear(look.colour[2]));
@@ -495,7 +498,7 @@ void main(){if(inCut(wp.xy))discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(
                 Object.assign(shader.uniforms, {vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple}, occlusion, own);
                 shader.vertexShader = shader.vertexShader
                     .replace("#include <common>", "#include <common>\nuniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;")
-                    .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=modelMatrix*vec4(transformed,1.);wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
+                    .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nplaced=instanceMatrix*placed;\n#endif\nplaced=modelMatrix*placed;wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
                 shader.fragmentShader = shader.fragmentShader
                     .replace("#include <common>", `#include <common>
 uniform vec3 glow;uniform int stripes;uniform float alpha;uniform int transparencyPass;uniform vec3 up;
@@ -504,7 +507,7 @@ varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
 ${SceneShading.GLSL}
 ${look.dotted ? o.stipple.glsl : ""}
 ${SceneOcclusion.UPSAMPLE}
-float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
+float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusionOn<.5"})return 1.;
  float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
  return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),${OCCLUSION_SHARE.toFixed(6)});}`)
                     .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight*occluded());float a=alpha;
@@ -513,7 +516,7 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
  ${SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
-            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}`;
+            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}:${look.occlusion === false ? 0 : 1}`;
             return look.see ? seeThrough(made) : made;
         }
         // A see-through body leaves its mark in the frame's stencil, untested by nothing but the
@@ -1146,17 +1149,20 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             measured.userData.points = key; measured.frustumCulled = false;
         }
         // The slice as three.js's clipping planes, in the scene's coordinates with heights
-        // exaggerated: a vertical slab between two planes, or one plane above which everything is
-        // cut away and a second that cuts nothing, so both take the same shader programs.
+        // exaggerated: a slab between two planes, or one plane above which everything is
+        // cut away and a second that cuts nothing, so both take the same shader programs. A
+        // dipping slab's normal tilts with the exaggeration, and three.js takes a plane's normal
+        // to be of unit length, so the planes are scaled to make it so.
         let slice: Clip = {mode: 0};
         const planes = [new THREE.Plane(), new THREE.Plane()];
         function clip(next: Clip) { slice = next; }
         function syncSlice() {
             const c = slice;
             if (c.mode === 1) {
-                const at = c.n[0] * c.c[0] + c.n[1] * c.c[1];
-                planes[0].normal.set(c.n[0], c.n[1], 0); planes[0].constant = c.w / 2 - at;
-                planes[1].normal.set(-c.n[0], -c.n[1], 0); planes[1].constant = c.w / 2 + at;
+                const up = (c.nz ?? 0) / (frame?.vexag ?? 1), length = Math.hypot(c.n[0], c.n[1], up);
+                const at = (c.n[0] * c.c[0] + c.n[1] * c.c[1] + (c.nz ?? 0) * (c.cz ?? 0)) / length, half = c.w / 2 / length;
+                planes[0].normal.set(c.n[0] / length, c.n[1] / length, up / length); planes[0].constant = half - at;
+                planes[1].normal.set(-c.n[0] / length, -c.n[1] / length, -up / length); planes[1].constant = half + at;
             } else if (c.mode === 2) {
                 planes[0].normal.set(0, 0, -1); planes[0].constant = c.z * (frame?.vexag ?? 1);
                 planes[1].normal.set(0, 0, 1); planes[1].constant = 1e30;
@@ -1645,6 +1651,16 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             stats: () => ({calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number}),
             outlined: () => outlined,
+            /** What a layer the page draws of its own (scene_section, scene_volume) is made with:
+                the engine's materials (``material``, the solids' ``bodyMaterial``), its stencil
+                and depth steps, a place in the scene (``add`` as ``keyed`` places a layer,
+                scene-relative in true metres, its heights exaggerated with everything else's;
+                ``remove``), the renderings and order things are drawn in, the stencil bit the
+                ground over the solids is laid over (``MARKED``), a colour as the solids take it
+                (``toLinear``), the scene style, the dots of a part beyond the depth of
+                investigation and the largest texture the device takes. */
+            layers: {material, bodyMaterial, stencil, behind, add: keyed, remove: (object: Object3) => { root.remove(object); },
+                LAYER, ORDER, MARKED, toLinear, style: o.style, stipple: o.stipple.glsl, maxTexture: renderer.capabilities.maxTextureSize},
             /** The tubes each hole is drawn with, for measuring: its trace, then its sleeves, each
                 followed by its casing where it has one, each with its colour, its radius in metres,
                 its casing's pixels on each side (0 for the tube itself) and its count of triangle

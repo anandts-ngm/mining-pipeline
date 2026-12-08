@@ -61,6 +61,7 @@ def write_scene_html(
     ground_opacity_over_solids: float | None = None,
     absent_shells: Sequence[dict] = (),
     ground: dict | None = None,
+    models: Sequence[dict] = (),
     collar_rules: Sequence[dict] = (),
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
@@ -78,6 +79,8 @@ def write_scene_html(
     page's own default where none is given). ``absent_shells`` name the declared levels an inversion has no
     shell at, which the page lists under the inversion in place of a shell. ``ground`` is the
     ground grid already made (:func:`scene_terrain`), for a caller that hung something from it.
+    ``models`` are the cells of the 3-D models the shells are drawn from
+    (``scene_model_cells.model_cells``), which the page draws its sections and volumes from.
     ``collar_rules`` are what each drill programme drawn asks of a collar and a hole
     (``scene_sites.collar_rules``), which the page's hole sketch reads a sketched hole by.
     """
@@ -209,6 +212,9 @@ def write_scene_html(
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
         # detail text carrying depth, register facts and the position basis.
         "drillholes": list(drillholes),
+        # The cells of each 3-D model the shells are drawn from, for the page's sections at any
+        # angle and its volumes (``scene_model_cells``); kept beside the page until asked for.
+        **({"models": [dict(model) for model in models]} if models else {}),
         **({"collar_rules": [dict(rules) for rules in collar_rules]} if collar_rules else {}),
         # What each inverted block is, so the reader knows which survey a surface came from.
         "blocks": [

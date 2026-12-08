@@ -17,14 +17,13 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.datasets.values import finite_float, optional_finite
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.products.scene_compose import surface_smoothing
 from mining_pipeline.products.scene_models import (
-    QUANTITY_FIELDS,
-    above_sensitivity_floor,
-    doi_fields,
-    recorded_doi_level,
+    ShellReading,
     shell_model,
+    shell_reading,
+    shell_values,
 )
 
 #: The Gaussian, in cells, a solid's model is smoothed by where its shell's level is of the
@@ -123,7 +122,6 @@ def doi_solids(
     import pyvista as pv
     from shapely import wkt
 
-    from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
     from mining_pipeline.core.magnetics import bodies, contour_levels, isosurfaces
 
     by_model: dict[str, list[dict]] = {}
@@ -145,50 +143,21 @@ def doi_solids(
         made: dict[tuple, list[tuple[dict, list[np.ndarray]]]] = {}
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
-            values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
-            fields = doi_fields(quantity)
-            fallback = magnetic if fields is MAGNETIC_DOI_FIELDS else ip
-            recorded = recorded_doi_level(Path(model), quantity)
-            level = recorded if recorded is not None else fallback
-            if level is None:
+            reading = shell_reading(shell, mesh.cell_data, Path(model), magnetic=magnetic, ip=ip)
+            if reading is None:
                 continue
-            field = next((name for name in fields if name in mesh.cell_data), None)
-            # The run's own contouring, as the shell records it: bodies recorded before a record
-            # existed were contoured on the linear scale, with no cell left out, on the smoothed
-            # model, and are contoured again that way.
-            scale = shell.get("contour_scale") or "linear"
-            held_field = shell.get("held_at_bound_field") or None
+            values_field, field, level = reading.values_field, reading.doi_field, reading.doi_level
+            scale, held_field, contour = reading.scale, reading.held_field, reading.contour
+            # Bodies recorded before a record existed were contoured with no cell left out, on
+            # the smoothed model, and are contoured again that way.
             as_inverted = shell.get("level_model") == contour_levels.UNSMOOTHED_MODEL
-            threshold = finite_float(shell.get("level"))
-            contour = (
-                float(contour_levels.to_contour_scale(threshold, scale))
-                if scale in contour_levels.CONTOUR_SCALES
-                else float("nan")
-            )
-            if (
-                field is None
-                or values_field is None
-                or values_field not in mesh.cell_data
-                or (held_field is not None and held_field not in mesh.cell_data)
-                or not np.isfinite(contour)
-            ):
-                continue
             cell = optional_finite(shell.get("display_cell_m"))
             depth = optional_finite(shell.get("core_depth_m"))
             outline = shell.get("drawn_within_wkt") or shell.get("footprint_wkt") or None
             floor = optional_finite(shell.get("sensitivity_floor"))
             key = (values_field, field, cell, depth, outline, scale, held_field, floor)
             if key not in painted:
-                values = contour_levels.contour_values(
-                    mesh.cell_data[values_field],
-                    scale=scale,
-                    held=None
-                    if held_field is None
-                    else np.asarray(mesh.cell_data[held_field], float) > 0.5,
-                )
-                seen = above_sensitivity_floor(shell, mesh.cell_data)
-                if seen is not None:
-                    values = np.where(seen, values, np.nan)
+                values = shell_values(shell, mesh.cell_data, reading)
                 active = np.isfinite(values)
                 spacing = cell if cell is not None and cell > 0 else float(np.median(sizes[active]))
                 widths = np.repeat(sizes[active][:, None], 3, axis=1)
@@ -201,7 +170,7 @@ def doi_solids(
                 )[0]
                 footprint = None if outline is None else wkt.loads(outline)
                 unmasked = grid
-                least = _ensemble_least(mesh, values_field, scale, held_field, seen)
+                least = _ensemble_least(shell, mesh, reading)
                 others = (doi, unmasked)
                 if least is not None:
                     others += (
@@ -338,24 +307,17 @@ PIECE_DIMENSIONS = (
 PIECE_TEST_FACES = 8_192
 
 
-def _ensemble_least(mesh, field: str, scale: str, held_field: str | None, seen):
+def _ensemble_least(shell: dict, mesh, reading: ShellReading):
     """The least value the members of a model's sensitivity ensemble give each of its cells
     (``<field>_ensemble_min``, which the certain core is contoured from, ``scene_certainty``),
-    prepared as the shell's own values are: on its scale, blank where its fit held a cell at a
-    bound and below the sensitivity floor its run cut the model at; ``None`` where the model
-    keeps none."""
+    prepared as the shell's own values are (``scene_models.shell_values``): on its scale, blank
+    where its fit held a cell at a bound and below the sensitivity floor its run cut the model
+    at; ``None`` where the model keeps none."""
 
-    from mining_pipeline.core.magnetics import contour_levels
-
-    name = f"{field}_ensemble_min"
+    name = f"{reading.values_field}_ensemble_min"
     if name not in mesh.cell_data:
         return None
-    values = contour_levels.contour_values(
-        mesh.cell_data[name],
-        scale=scale,
-        held=None if held_field is None else np.asarray(mesh.cell_data[held_field], float) > 0.5,
-    )
-    return values if seen is None else np.where(seen, values, np.nan)
+    return shell_values(shell, mesh.cell_data, reading, field=name)
 
 
 def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:

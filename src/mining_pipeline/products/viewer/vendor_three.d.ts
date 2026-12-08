@@ -4,11 +4,12 @@
    global's names equal, so a name used here is one the page has. */
 type VendorThreeNames =
     | "AdditiveBlending" | "BufferAttribute" | "BufferGeometry" | "CustomBlending" | "DataTexture" | "DepthStencilFormat"
-    | "DepthTexture" | "DirectionalLight" | "DoubleSide" | "EqualStencilFunc" | "FrontSide" | "Group" | "HalfFloatType"
-    | "HemisphereLight" | "Line" | "LineSegments" | "LinearFilter" | "LinearMipmapLinearFilter"
+    | "DepthTexture" | "DirectionalLight" | "DoubleSide" | "EqualStencilFunc" | "FloatType" | "FrontSide" | "Group" | "HalfFloatType"
+    | "HemisphereLight" | "InstancedBufferAttribute" | "InstancedMesh" | "IntType" | "Line" | "LineSegments" | "LinearFilter" | "LinearMipmapLinearFilter"
     | "LinearSRGBColorSpace" | "Matrix4" | "Mesh" | "MeshLambertMaterial" | "NearestFilter" | "NoBlending" | "NotEqualStencilFunc"
-    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "RGFormat" | "RawShaderMaterial" | "Raycaster"
-    | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "Texture" | "UnsignedInt248Type" | "Vector2"
+    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "RGBAFormat" | "RGBAIntegerFormat" | "RGFormat"
+    | "RawShaderMaterial" | "Raycaster" | "RedIntegerFormat"
+    | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "Texture" | "UnsignedByteType" | "UnsignedInt248Type" | "Vector2"
     | "WebGLRenderTarget" | "WebGLRenderer" | "ZeroFactor";
 type VendorBvhNames = "acceleratedRaycast" | "computeBoundsTree" | "disposeBoundsTree";
 type VendorMeshoptNames = "MeshoptDecoder";
