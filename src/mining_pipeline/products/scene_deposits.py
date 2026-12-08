@@ -322,6 +322,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
     from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_coincidence import cell_record
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
     from mining_pipeline.products.sheet_package import safe_name
 
@@ -405,6 +406,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "depth_to_top_m": float(row.depth_from_m),
         "volume_m3": record["volume_m3"],
         "drawn_surface": surface_smoothing(0.0, smoothed_surface=False, refine=refine),
+        "cell_mask": cell_record(body.points, body.cell),
         "description": f"Body {lattice.body_id} of {model.label}, ranked {rank['rank']} of "
         f"{rank['ranked']} in {area or 'no area'} by {hypotheses.run_id}: {named}.",
         "deposit": record,

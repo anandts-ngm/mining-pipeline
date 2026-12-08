@@ -291,6 +291,18 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         **({"pattern": pattern} if pattern else {}),
         **encode_display_surface(points, faces),
         **_doi_solid(body, elevation_shift),
+        # A body drawn from its cells keeps them, shifted with its surface, so the view can draw
+        # it on their faces (Display > Bodies).
+        **(
+            {
+                "cell_mask": {
+                    **mask,
+                    "origin": [*mask["origin"][:2], mask["origin"][2] + elevation_shift],
+                }
+            }
+            if (mask := body.get("cell_mask"))
+            else {}
+        ),
         **{
             key: body[key]
             for key in (
