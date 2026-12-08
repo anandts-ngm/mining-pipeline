@@ -722,6 +722,10 @@ type SceneProposedTrench = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The length over the ground of the shortest vehicle route to its nearest point from
+        outside the licence or a declared track (site_reach); null where none reaches it or the
+        run did not apply the vehicle reach. */
+    route_length_m?: number | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -969,6 +973,12 @@ type SceneProposal = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The terrain's slope at its collar across the slope baseline, as the search read it
+        (planning.collar_slopes), and the length over the ground of the shortest vehicle route to
+        its collar from outside the licence or a declared track (site_reach), null where none
+        reaches it; a page written before 8 December 2026 has neither. */
+    terrain_slope_deg?: number | null;
+    route_length_m?: number | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its
@@ -1316,6 +1326,19 @@ type SceneCameraFrame = {
     height: number;
 };
 
+/** What a snapshot's band, north arrow, scale bar and legend say (SceneSnapshot): the title and
+    the facts line in the page's language, the north arrow's letter and its turn in radians, the
+    scale bar's length in CSS pixels and its words, each shell shown (its colour, 0 to 255,
+    whether it is striped, and its name) and the row of the parts drawn dotted below the depth of
+    investigation, null where none is. */
+type SceneSnapshotState = {
+    title: string;
+    facts: string;
+    north: string;
+    compass: number;
+    scale: {px: number; label: string} | null;
+};
+
 /** How the page talks to scene_three, which draws it: which layers are shown, what lies under a
     point, the camera, and drawing a frame. A layer's key is its details' key, or
     ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries), ``shade``
@@ -1342,6 +1365,10 @@ type SceneEngineApi = {
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
     redraw(): void;
+    /** Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
+        canvas in turn and ``copy(column)`` called while it is there: the frame ``k`` times as
+        large, a canvas at a time (SceneSnapshot). */
+    tileRow(row: number, k: number, copy: (column: number) => void): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
     /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``, ``ground:<i>``): a

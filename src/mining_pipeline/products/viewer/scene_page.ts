@@ -416,9 +416,10 @@ function groundReaches(ex: Extent){if(!(ex[2]>ex[0]&&ex[3]>ex[1]))return false;i
  const lastX=GRID.nx-1,lastY=GRID.ny-1;return GROUND_CELLS>0&&ex[2]>GRID.x[0]&&ex[0]<GRID.x[lastX]&&ex[3]>GRID.y[0]&&ex[1]<GRID.y[lastY];}
 const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const drawn=groundReaches(sd.extent);return {name:sd.name,drawn,status:drawn?'idle':'unsupported'};});
 let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces![i].visible_default!==false);
-// The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, every
-// other under Maps and remote sensing (the list ''). Each list's controls take its suffix.
-const DRAPE_LISTS=['','magnetics','ip'];
+// The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, a
+// drill programme's collar ground (scene_sites) under Proposed drill holes, every other under Maps
+// and remote sensing (the list ''). Each list's controls take its suffix.
+const DRAPE_LISTS=['','magnetics','ip','drilling'];
 // The outlines listed with the maps and remote sensing: the mineral-systems run's candidate areas
 // and trend axes, and the contours and areas the zonation and deposit maps draw between their
 // cell centres.
@@ -1177,7 +1178,9 @@ function treeHtml(){
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
    +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(SceneInspection.marked(o.h.id,p?.site_flag))}</button> #${p?.rank??''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
- if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
+ // The programmes' collar ground, the vehicle reach and the collar slope, heads the group.
+ const collarGround=groundImages('drilling');
+ if(collarGround||holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',collarGround+areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
  // first, then by area, each area's in their rank order (the owner's decision of 4 December
  // 2026), every one a tick of its own, every one shown when the page opens
@@ -1371,16 +1374,20 @@ function applyFilter(){const query=layerFilter.trim().toLocaleLowerCase(),empty=
  visit(hud,false);if(empty)empty.hidden=found>0;}
 function updateSurfaceLegend(index=surfaceIndex){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
- // The heights the ground spans, which a label floating over the scene used to state.
- if(TER){const range=document.createElement('div');range.className='terrain-range';range.textContent=format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0));panel.append(range);}
+ surfaceLegendRows(panel,index);
+ // The heights of the terrain an image is laid on, which a label floating over the scene used
+ // to state. They describe the ground under the image, not the image, so they follow its own
+ // rows, and only an image the terrain reaches has them.
+ if(TER&&surfaces[index]?.drawn){const range=document.createElement('div');range.className='terrain-range';range.textContent=format('Laid on the terrain, which spans {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0));panel.insertBefore(range,panel.querySelector(':scope>details'));}}
+function surfaceLegendRows(panel: HTMLElement,index: number){
  const legend=S.surfaces?.[index]?.legend;if(!legend)return;
  if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(say(c.label||'')));panel.append(row);});
-  if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
-  if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);panel.append(note);}return;}
+  if(legend.version){const policy=document.createElement('div');policy.className='aside';policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
+  if(legend.note){const note=document.createElement('div');note.className='aside';note.textContent=say(legend.note);panel.append(note);}return;}
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.className='ramp';bar.style.background='linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} · ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` · ${say('centre 0')}`:''}`;values.className='range';panel.append(values);
- if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
+ if(legend.palette){const policy=document.createElement('div');policy.className='aside';policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
  valueDrape.legend(panel,index);
  const surface=S.surfaces![index];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
@@ -1436,7 +1443,7 @@ let legendView='',legendViewTimer=0;
 function followLegendView(){if(!legend||legendViewKey()===legendView)return;clearTimeout(legendViewTimer);
  legendViewTimer=setTimeout(()=>{if(legendViewKey()!==legendView)updateLegend();},300);}
 // The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
-const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip','':'maps'};
+const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip',drilling:'proposed','':'maps'};
 // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
 function updateLegend(){if(!switchingArea)syncGroups();const body=document.getElementById('legend-body');if(!body)return;let prefix='';
  if(!document.getElementById('legend-layers'))body.innerHTML='<div id="legend-actions" hidden></div><div class="note" id="legend-hint"></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';
@@ -1784,44 +1791,13 @@ window.addEventListener('pointermove',e=>{if(longPress&&Math.hypot(e.clientX-lon
 window.addEventListener('pointerup',e=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}
  if(e.button===2&&secondaryPress&&Math.hypot(e.clientX-secondaryPress[0],e.clientY-secondaryPress[1])<=4)openMenu(e.clientX,e.clientY);if(e.button===2)secondaryPress=null;});
 window.addEventListener('pointercancel',()=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}secondaryPress=null;});
-// Snapshot: the view as drawn, with its labels, title, coordinate system, north arrow, scale bar
-// and the shells shown.
-document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();const shot=canvas.toDataURL('image/png'),image=new Image();
- image.onload=()=>{const W=canvas.width,H=canvas.height,band=54,out=document.createElement('canvas');out.width=W;out.height=H+band;const ctx=out.getContext('2d')!;
-  // The title band in the toolbar's colours: Blueprint's dark gray 1 under its rule, the title in
-  // the text's light gray and the facts beneath it in the secondary text's gray.
-  const token=(name: string,fallback: string)=>getComputedStyle(document.documentElement).getPropertyValue(name).trim()||fallback;
-  const text=token('--text','#f6f7f9'),facts=token('--text-2','#c5cbd3');
-  ctx.fillStyle=token('--bp-dark-gray-1','#1c2127');ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(image,0,band);
-  ctx.fillStyle=token('--edge','rgba(255,255,255,.2)');ctx.fillRect(0,band-1,W,1);
-  const host=canvas.getBoundingClientRect();
-  // The lines leading moved names back to their bodies, under the labels, each stroke as the
-  // page draws it.
-  const layer=document.getElementById('labels')!.getBoundingClientRect(),lx=(v: number)=>(layer.left+v-host.left)*W/host.width,ly=(v: number)=>band+(layer.top+v-host.top)*H/host.height;
-  document.querySelectorAll<SVGElement>('#labels svg.leaders path,#labels svg.leaders circle').forEach(el=>{const style=getComputedStyle(el),at=(name: string)=>+(el.getAttribute(name)??0);
-   ctx.save();ctx.strokeStyle=style.stroke;ctx.lineWidth=(parseFloat(style.strokeWidth)||1)*W/host.width;ctx.globalAlpha=parseFloat(style.strokeOpacity)||1;ctx.beginPath();
-   if(el.tagName==='circle'){ctx.arc(lx(at('cx')),ly(at('cy')),at('r')*W/host.width,0,2*Math.PI);ctx.fillStyle=style.fill;ctx.fill();}
-   else{const [x0,y0,x1,y1]=(el.getAttribute('d')!.match(/-?[\d.]+/g)||[]).map(Number);ctx.moveTo(lx(x0),ly(y0));ctx.lineTo(lx(x1),ly(y1));}
-   ctx.stroke();ctx.restore();});
-  // Each label as the page writes it: its font and colour over a dark halo, at its opacity, a
-  // deposit body's swatch before it.
-  document.querySelectorAll<HTMLElement>('#labels div').forEach(el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el),sx=W/host.width,sy=H/host.height;
-   const swatch=el.classList.contains('deposit')?style.getPropertyValue('--swatch').trim():'',inset=swatch?12:0,x=(r.left+inset+(r.width-inset)/2-host.left)*sx,y=band+(r.top+r.height/2-host.top)*sy;
-   ctx.save();ctx.globalAlpha=parseFloat(style.opacity)||1;ctx.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;ctx.textAlign='center';ctx.textBaseline='middle';
-   if(swatch){ctx.fillStyle=swatch;ctx.beginPath();ctx.arc((r.left+4-host.left)*sx,y,3.5,0,2*Math.PI);ctx.fill();}
-   ctx.lineJoin='round';ctx.lineWidth=3;ctx.strokeStyle='rgba(9,12,16,0.85)';ctx.strokeText(el.textContent!,x,y);ctx.fillStyle=style.color;ctx.fillText(el.textContent!,x,y);ctx.restore();});
-  ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle=text;const family=getComputedStyle(document.body).fontFamily;ctx.font=`600 16px ${family}`;ctx.fillText(say(S.title||S.project||''),12,22);
-  ctx.font=`12px ${family}`;ctx.fillStyle=facts;ctx.fillText(`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);ctx.fillStyle=text;
-  const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
-  if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
-  let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);if(m.stripes){ctx.save();ctx.beginPath();ctx.rect(12,y-9,10,10);ctx.clip();ctx.strokeStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;for(let k=-8;k<12;k+=4){ctx.beginPath();ctx.moveTo(12+k,y+1);ctx.lineTo(22+k,y-9);ctx.stroke();}ctx.restore();}ctx.fillStyle=text;ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
-  // The parts beyond the depth of investigation drawn, in one row: the first one's colour, dotted.
-  const dotted=meshes.findIndex((_,i)=>beyondShown(i));
-  if(dotted>=0){const c=meshes[dotted].colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);ctx.fillStyle=`rgb(${Math.round(c[0]*0.55)},${Math.round(c[1]*0.55)},${Math.round(c[2]*0.55)})`;
-   for(const [dx,dy] of [[2.5,2.5],[7.5,2.5],[2.5,7.5],[7.5,7.5]]){ctx.beginPath();ctx.arc(12+dx,y-9+dy,1.3,0,2*Math.PI);ctx.fill();}
-   ctx.fillStyle=text;ctx.fillText(say("Dotted, in its shell's colour: below the depth of investigation, not a body"),28,y);y+=16;}
-  const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();toaster.show(say('Snapshot saved'),'camera');};
- image.src=shot;});
+// Snapshot (SceneSnapshot): the view as drawn, at the screen's size or larger for a print, with
+// its labels, title, coordinate system, north arrow, scale bar and the legend's entries.
+SceneSnapshot.install({canvas,engine:()=>three,draw,toast:(message,icon)=>toaster.show(message,icon),
+ button:document.getElementById('tool-snapshot')!,more:document.getElementById('tool-snapshot-size')!,menu:document.getElementById('snapshot-menu')!,
+ name:()=>`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}`,
+ state:()=>({title:say(S.title||S.project||''),facts:`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,north:letter('N'),compass:compassAngle,scale:scaleState}),
+ legend:()=>{updateLegend();return document.getElementById('legend-layers');}});
 // The shells' parts, listed on request for the shells shown.
 function renderPartsTable(){const overview=document.getElementById('scene-overview');if(!overview)return;
  const shown=parts.map((p,i): [ScenePart, number]=>[p,i]).filter(([p])=>visible[p.body]);
@@ -1993,8 +1969,10 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  add('boundary','#bnd',showBoundary);return out;}
 const drapeTag=(i: number)=>{const sd=S.surfaces![i];return SceneLink.tag(`d|${sd.name}|${sd.group||''}|${layerArea(sd)}`);};
 const openedLayers=new Map(linkLayers().map(layer=>[layer.tag,layer.shown])),openedDrape=surfaceIndex;
-function linkState(): LinkState{const t=camera.target,on=new Set<string>(),off=new Set<string>();
- const state: LinkState={pose:{pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift},language:SceneI18n.language,panel:panels.open,on:[],off:[]};
+// Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.
+function linkPose(): LinkPose{const t=camera.target;return {pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift};}
+function linkState(): LinkState{const on=new Set<string>(),off=new Set<string>();
+ const state: LinkState={pose:linkPose(),language:SceneI18n.language,panel:panels.open,on:[],off:[]};
  if(vexag!==1)state.vexag=vexag;if(groundOpacity!==1)state.opacity=groundOpacity;
  if(surfaceIndex!==openedDrape)state.drape=surfaceIndex<0?'none':drapeTag(surfaceIndex);
  for(const layer of linkLayers()){const opened=openedLayers.get(layer.tag);if(layer.shown&&opened===false)on.add(layer.tag);else if(!layer.shown&&opened===true)off.add(layer.tag);}
@@ -2021,7 +1999,9 @@ const link=SceneLink.install({read:linkState,apply:state=>{applyLink(state);draw
 // the camera as it last was.
 const linked=link.read();
 if(linked&&restoredState){if(linked.pose)placeCamera(linked.pose);}else if(linked)applyLink(linked);
-linkChanged=link.changed;
+// Views open in this browser with Link views pressed follow one another's camera.
+const linkedViews=SceneLinkedViews.install({button:document.getElementById('link-views'),crs:S.epsg,read:linkPose,apply:pose=>{placeCamera(pose);draw();},toast:(message,icon)=>toaster.show(message,icon)});
+linkChanged=()=>{link.changed();linkedViews.changed();};
 started=true;
 // A lost context stops the drawing; once restored, the page is opened again with its controls,
 // camera and panel as they were.

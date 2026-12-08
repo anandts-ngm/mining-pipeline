@@ -1181,6 +1181,97 @@ def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path
     assert (alone["holes"], alone["proposed_holes"]) == (0, 4)
 
 
+#: Run in the page once it has loaded: where the programme's ground images are listed, which
+#: ground image the page opens on, the legend of the collar slope once it is chosen, and what
+#: the pointer reads of it at the middle of its extent.
+COLLAR_GROUND_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const out=document.createElement('pre');out.id='collar-ground';
+ const done=result=>{out.textContent=JSON.stringify(result);document.body.append(out);};
+ try{
+  const select=document.getElementById('drape-drilling');
+  const opening=S.surfaces[surfaceIndex].name;
+  const slope=[...select.options].find(o=>o.textContent==='Collar slope');
+  select.value=slope.value;select.dispatchEvent(new Event('change'));
+  const result={opening,
+   group:select.closest('details.layer-group').id,
+   lists:[...select.querySelectorAll('optgroup')].map(g=>[g.label,[...g.querySelectorAll('option')].map(o=>o.textContent)]),
+   legend:document.getElementById('legend').textContent,
+   terrain:[...document.querySelectorAll('#surface-legend>div')].map(row=>row.textContent)};
+  const [w,s,e,n]=S.surfaces[surfaceIndex].extent,reader=SceneProbe.drapeReader(S.surfaces,()=>{});
+  const probe=()=>{const reading=reader.read(surfaceIndex,(w+e)/2,(s+n)/2);if(reading.kind==='loading'){setTimeout(probe,20);return;}
+   result.probe=reading;done(result);};
+  probe();
+ }catch(error){done({error:String(error.stack||error)});}
+},50));
+"""
+
+
+def test_each_drill_programme_lists_its_collar_ground_hidden_without_widening_the_ground(
+    tmp_path,
+):
+    """The owner's request of 8 December 2026: the view shows why a hole is kept with an
+    asterisk, each programme listing its vehicle reach and collar slope under the proposed
+    holes, hidden when the page opens and over the ground its collars were searched in."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products.scene_sites import REACH_NAME, SITES_NOTE, SLOPE_NAME
+    from tests.helpers.proposed import drill_run, with_collar_ground
+
+    spec = _spec(tmp_path)
+    plain = drill_run(tmp_path / "plain", WEST + 500.0, SOUTH + 500.0, epsg=EPSG)
+    without = read_scene_payload(
+        tmp_path / "without" / execute(spec, tmp_path / "without", drill_runs=[plain])["html"]
+    )
+    # The run's reach spreads a kilometre beyond the licence on every side, as a run's 2 km
+    # margin does.
+    designed = with_collar_ground(
+        drill_run(tmp_path / "designed", WEST + 500.0, SOUTH + 500.0, epsg=EPSG),
+        tmp_path / "dem.tif",
+        np.full((120, 120), 5, dtype="uint8"),
+        west=WEST - 1000.0,
+        north=SOUTH + 2000.0,
+        bounds=(WEST + 310.0, SOUTH + 290.0, WEST + 690.0, SOUTH + 710.0),
+    )
+    facts = execute(spec, tmp_path / "out", drill_runs=[designed])
+    page = tmp_path / "out" / facts["html"]
+    scene = read_scene_payload(page)
+    sites = [surface for surface in scene["surfaces"] if surface.get("category") == "drilling"]
+    extent = [WEST + 300.0, SOUTH + 275.0, WEST + 700.0, SOUTH + 725.0]
+    assert [
+        (surface["name"], surface["group"], surface["area"], surface["extent"]) for surface in sites
+    ] == [
+        (name, "Drill programme (designed)", "Block", extent) for name in (REACH_NAME, SLOPE_NAME)
+    ]
+    assert not any(surface["visible_default"] for surface in sites)
+    # Its images keep to the extent, so the view's ground is the one drawn without them.
+    assert scene["terrain"]["extent"] == without["terrain"]["extent"]
+    assert SITES_NOTE in scene["scene_notes"]
+    assert [record["drawn"] for record in facts["collar_ground"]] == [[REACH_NAME, SLOPE_NAME]]
+    browser = require_browser("the collar ground in the licence view")
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page.read_text(encoding="utf-8"), COLLAR_GROUND_CHECKS),
+        "collar-ground",
+    )
+    assert "error" not in result, result
+    # Listed with the proposed holes, under the programme's area and run; the page still opens
+    # on the hillshade.
+    assert result["opening"] == "Terrain hillshade (sun 315/45)"
+    assert result["group"] == "layers-proposed"
+    assert result["lists"] == [["Block · Drill programme (designed)", [REACH_NAME, SLOPE_NAME]]]
+    assert "Collar slope" in result["legend"] and "no steeper than 15°" in result["legend"]
+    # Drawn in classes, the pointer still reads a cell's own slope: the test terrain rises one
+    # in twenty eastwards and one in fifty northwards, 3.1 degrees.
+    assert result["probe"]["kind"] == "value" and result["probe"]["unit"] == "degrees"
+    assert 2.9 < float(result["probe"]["value"]) < 3.3, result["probe"]
+    # The terrain's heights close the legend of an image laid on it, said as the terrain's.
+    assert result["terrain"][0] == "Up to 10° · any vehicle way; a collar may stand"
+    assert result["terrain"][-1].startswith("Laid on the terrain, which spans ")
+
+
 #: Run in the page once it has drawn: the drilled holes by kind, the colour each kind's traces
 #: are drawn in, and the legend.
 HOLE_COLOUR_CHECKS = r"""

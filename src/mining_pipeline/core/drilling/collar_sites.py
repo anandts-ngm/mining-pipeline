@@ -56,7 +56,9 @@ __all__ = [
     "SiteAccess",
     "Sites",
     "access_words",
+    "collar_surface",
     "declared_sites",
+    "extent_terrain",
     "flagged",
     "licence_area",
     "marked",
@@ -475,6 +477,33 @@ def read_site_terrain(block, *, epsg: int, resolve, base, extent_datum: str | No
     return InsetTerrain(inset, base), record
 
 
+def extent_terrain(spec: dict[str, Any], resolve):
+    """The extent's terrain of a drilling specification (its ``terrain``), as the drill
+    calculation reads it: each point from the raster cell holding it, NaN beyond the raster."""
+
+    from mining_pipeline.core.magnetics.bodies import terrain_sampler
+
+    return terrain_sampler(
+        resolve(spec["terrain"]), epsg=int(spec["epsg"]), fallback_elevation=float("nan")
+    )
+
+
+def collar_surface(spec: dict[str, Any], *, resolve, base):
+    """The surface a drill calculation's collars and trenches stand on, and the record of its
+    declared site terrain: ``base`` (the extent's terrain) where ``designs.search.site_terrain``
+    is not declared (record None), else that finer terrain laid over ``base``
+    (:func:`read_site_terrain`). The hole search reads each collar's elevation and slope on it,
+    and the 3-D view draws the collar slope from it (``scene_sites``)."""
+
+    block = ((spec.get("designs") or {}).get("search") or {}).get("site_terrain")
+    if block is None:
+        return base, None
+    return read_site_terrain(
+        block, epsg=int(spec["epsg"]), resolve=resolve, base=base,
+        extent_datum=extent_vertical_datum(spec, resolve),
+    )  # fmt: skip
+
+
 def licence_area(spec: dict[str, Any], resolve):
     """The licence the specification's ``boundary`` outlines, in its EPSG, as one geometry."""
 
@@ -801,14 +830,9 @@ def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=Non
         return Sites(terrain=base)
     epsg = int(spec["epsg"])
     access = read_access(search.get("access"), epsg=epsg, resolve=resolve)
-    terrain, record = base, None
-    if search.get("site_terrain") is not None:
-        terrain, record = read_site_terrain(
-            search["site_terrain"], epsg=epsg, resolve=resolve, base=base,
-            extent_datum=extent_vertical_datum(spec, resolve),
-        )  # fmt: skip
-        if extent is not None and grid is not None:
-            record["coverage"] = _coverage(terrain, extent, grid)
+    terrain, record = collar_surface(spec, resolve=resolve, base=base)
+    if record is not None and extent is not None and grid is not None:
+        record["coverage"] = _coverage(terrain, extent, grid)
     reach = None
     if rule is not None and extent is not None:
         reach = build_reach(

@@ -72,7 +72,7 @@ RECORD_COLUMNS = (
     "strike_deg", "strike_source", "angle_to_strike_deg", "trench_m", "stepped_m", "pits",
     "undug_m", "shortened_m", "volume_m3", "samples", "cost_usd", "information_gain_nats",
     "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
-    "crossing_fraction", "slope_max_deg", "site_flag",
+    "crossing_fraction", "slope_max_deg", "site_flag", "route_length_m",
 )  # fmt: skip
 #: What a deposit-body trench's details show beside them: its body, from its run, and where a
 #: hole-value run valued it, its value, class and the base rate they are taken at.
