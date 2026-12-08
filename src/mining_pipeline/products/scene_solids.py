@@ -45,6 +45,7 @@ def doi_solids(
     ip: float | None = None,
     cut: str = "cells",
     beyond: Collection[str] = (),
+    cells: list[tuple[dict, np.ndarray]] | None = None,
 ) -> None:
     """Give each shell the closed solid its model makes inside its depth of investigation.
 
@@ -105,6 +106,15 @@ def doi_solids(
     unresolved. The two meet where the solid is cut and together make the run's shell within
     those limits. A certainty shell (``certainty``, ``scene_certainty``) gains none, since its
     extents are of the ground inside the depth of investigation.
+
+    Each piece of a solid is measured and characterised where it is made (:func:`solid_pieces`):
+    its shape and attitude, the share of it inside the depth of investigation and open at depth,
+    the share every member of the model's sensitivity ensemble holds where the model keeps their
+    least value, and where its run drew the same quantity of the same model at other levels, the
+    pieces of those levels' solids it shares cells with (``levels``), so a reader sees how its
+    depth and extent move with the level. Where ``cells`` is given, each characterised piece is
+    added to it with the centres of its cells, for what the view's models read there
+    (``scene_characteristics.read_properties``).
     """
 
     if cut not in SOLID_CUTS:
@@ -129,6 +139,10 @@ def doi_solids(
         painted: dict[tuple, tuple] = {}
         contoured: dict[tuple, tuple] = {}
         limits: dict[tuple, tuple] = {}
+        ensembles: dict[tuple, np.ndarray | None] = {}
+        # Each shell's pieces' cells on its painted grid, by the grid, for the pieces of the
+        # other levels each piece shares cells with.
+        made: dict[tuple, list[tuple[dict, list[np.ndarray]]]] = {}
         for shell in group:
             quantity = str(shell.get("quantity") or "").casefold()
             values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
@@ -187,6 +201,18 @@ def doi_solids(
                 )[0]
                 footprint = None if outline is None else wkt.loads(outline)
                 unmasked = grid
+                least = _ensemble_least(mesh, values_field, scale, held_field, seen)
+                others = (doi, unmasked)
+                if least is not None:
+                    others += (
+                        bodies.build_regular_grid(
+                            centres[active],
+                            widths,
+                            least[active],
+                            cell=spacing,
+                            lattice=(origin, grid.shape),
+                        )[0],
+                    )
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
                 grid = bodies.mask_outside_core(grid, origin, spacing, terrain, depth, footprint)
                 # Painted whole, a model spans its padding, and the grid was too large to be
@@ -194,11 +220,13 @@ def doi_solids(
                 # contoured on the cells and the surface pass shrank thin bodies to a fraction of
                 # the cells above their level. Only the cells inside the masks can be wrapped, and
                 # the run cuts its shells' grid the same way (bodies.write_scope_bodies).
-                grid, origin, (doi, unmasked) = isosurfaces.crop_to_finite(
-                    grid, origin, spacing, doi, unmasked, margin=isosurfaces.CROP_MARGIN_CELLS
+                grid, origin, others = isosurfaces.crop_to_finite(
+                    grid, origin, spacing, *others, margin=isosurfaces.CROP_MARGIN_CELLS
                 )
+                doi, unmasked = others[:2]
                 painted[key] = (grid, np.isfinite(doi) & (doi <= level), origin, spacing)
                 limits[key] = (unmasked, doi, footprint, depth, level)
+                ensembles[key] = others[2] if len(others) > 2 else None
             grid, resolved, origin, spacing = painted[key]
             smoothing = 0.0 if as_inverted else SOLID_SMOOTHING_CELLS
             refine = isosurfaces.contour_refine(grid)
@@ -245,9 +273,33 @@ def doi_solids(
                 surfaces[outside] = isosurfaces.extract_isosurface(
                     samples, start, step, contour, smooth=not as_inverted
                 )
-            shell["doi_solid"], shell["solid_pieces"] = solid_pieces(
-                _triangles(surfaces[False]), (origin, spacing, grid.shape), terrain
+            least = ensembles.get(key)
+            shell["doi_solid"], shell["solid_pieces"], flats = _solid_pieces(
+                _triangles(surfaces[False]),
+                (origin, spacing, grid.shape),
+                terrain,
+                grid=grid,
+                resolved=resolved,
+                doi_basis=f"{field} at most {level:g}",
+                ensemble=None
+                if least is None or "certainty" in shell
+                else isosurfaces.smooth_grid(least, smoothing) >= contour,
             )
+            if "certainty" not in shell:
+                made.setdefault(key, []).append((shell, flats))
+            if cells is not None:
+                lattice_origin = np.asarray(origin, dtype=float)
+                for character, flat in zip(
+                    shell["solid_pieces"]["characteristics"], flats, strict=True
+                ):
+                    if character is not None:
+                        k, j, i = np.unravel_index(flat, grid.shape)
+                        cells.append(
+                            (
+                                character,
+                                lattice_origin + (np.column_stack((i, j, k)) + 0.5) * spacing,
+                            )
+                        )
             shell["doi_solid_surface"] = surface_smoothing(
                 smoothing, smoothed_surface=not as_inverted, refine=refine
             ) | ({"cut": cut} if cut != "cells" else {})
@@ -258,6 +310,8 @@ def doi_solids(
             if surfaces.get(True) is not None:
                 shell["beyond_doi"] = _triangles(surfaces[True])
                 shell["beyond_doi_basis"] = f"{field} > {level:g}"
+        for levels in made.values():
+            _other_levels(levels)
         del mesh
 
 
@@ -284,6 +338,76 @@ PIECE_DIMENSIONS = (
 PIECE_TEST_FACES = 8_192
 
 
+def _ensemble_least(mesh, field: str, scale: str, held_field: str | None, seen):
+    """The least value the members of a model's sensitivity ensemble give each of its cells
+    (``<field>_ensemble_min``, which the certain core is contoured from, ``scene_certainty``),
+    prepared as the shell's own values are: on its scale, blank where its fit held a cell at a
+    bound and below the sensitivity floor its run cut the model at; ``None`` where the model
+    keeps none."""
+
+    from mining_pipeline.core.magnetics import contour_levels
+
+    name = f"{field}_ensemble_min"
+    if name not in mesh.cell_data:
+        return None
+    values = contour_levels.contour_values(
+        mesh.cell_data[name],
+        scale=scale,
+        held=None if held_field is None else np.asarray(mesh.cell_data[held_field], float) > 0.5,
+    )
+    return values if seen is None else np.where(seen, values, np.nan)
+
+
+def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:
+    """Give each characterised piece of each of ``shells`` (the shells of one quantity of one
+    model, painted on one grid, each with its pieces' cells there) the pieces of each other
+    level's solid it shares cells with (``levels``): how many, the shallowest top and deepest
+    base of them and their volume, or none, so a reader sees how its depth and extent move with
+    the level its run drew it at."""
+
+    if len(shells) < 2:
+        return
+    owners = []
+    for _, flats in shells:
+        if not flats:
+            owners.append((np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)))
+            continue
+        ids = np.concatenate(
+            [np.full(len(flat), k, dtype=np.int64) for k, flat in enumerate(flats)]
+        )
+        joined = np.concatenate(flats)
+        order = np.argsort(joined, kind="stable")
+        owners.append((joined[order], ids[order]))
+    for at, (shell, flats) in enumerate(shells):
+        for k, character in enumerate(shell["solid_pieces"]["characteristics"]):
+            if character is None:
+                continue
+            levels = []
+            for other, ((other_shell, _), (joined, ids)) in enumerate(
+                zip(shells, owners, strict=True)
+            ):
+                if other == at:
+                    continue
+                spot = np.searchsorted(joined, flats[k])
+                inside = spot < len(joined)
+                inside[inside] = joined[spot[inside]] == flats[k][inside]
+                shared = sorted(set(ids[spot[inside]].tolist()))
+                record = other_shell["solid_pieces"]
+                tops = [record["depth_to_top_m"][m] for m in shared]
+                bases = [record["depth_to_base_m"][m] for m in shared]
+                levels.append(
+                    {
+                        "level": other_shell.get("level"),
+                        "pieces": len(shared),
+                        "depth_to_top_m": min((v for v in tops if v is not None), default=None),
+                        "depth_to_base_m": max((v for v in bases if v is not None), default=None),
+                        "volume_m3": sum(record["cells"][m] for m in shared)
+                        * record["cell_m"] ** 3,
+                    }
+                )
+            character["levels"] = sorted(levels, key=lambda item: float(item["level"]))
+
+
 def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarray], dict]:
     """A solid's surface with its pieces in order, and each piece's size and depth below ground.
 
@@ -304,8 +428,32 @@ def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarra
     them (any point no triangle uses comes last); the record (``faces`` and ``vertices``, each
     piece's triangle and point counts in that order, ``cells``, the cell size ``cell_m`` and
     each of :data:`PIECE_DIMENSIONS`) lists the pieces as columns, which keeps a shell of many
-    small pieces small on the page.
+    small pieces small on the page. Each piece is characterised too (``characteristics``, one
+    record per piece, ``None`` for one enclosing no cell's centre:
+    ``body_characteristics.of_cells``).
     """
+
+    surface, record, _ = _solid_pieces(surface, lattice, terrain)
+    return surface, record
+
+
+def _solid_pieces(
+    surface,
+    lattice,
+    terrain,
+    *,
+    grid: np.ndarray | None = None,
+    resolved: np.ndarray | None = None,
+    doi_basis: str | None = None,
+    ensemble: np.ndarray | None = None,
+) -> tuple[tuple[np.ndarray, np.ndarray], dict, list[np.ndarray]]:
+    """:func:`solid_pieces`, with the flat (z, y, x) indices of each piece's cells on
+    ``lattice`` in the record's order. Each piece's characteristics also give, where the painted
+    ``grid`` (blank where a mask blanks it) and the cells inside the depth of investigation
+    (``resolved``, judged by ``doi_basis``) are given, the share of its columns that end on
+    ground the solid could not hold and the share of its cells inside the depth of
+    investigation; and where ``ensemble`` marks the cells every member of the model's ensemble
+    puts at or above the level, the share of its cells they hold."""
 
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -318,8 +466,10 @@ def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarra
     record: dict = {"cell_m": cell, "faces": [], "vertices": [], "cells": []} | {
         name: [] for name in PIECE_DIMENSIONS
     }
+    record["characteristics"] = []
+    flats: list[np.ndarray] = []
     if not len(faces):
-        return (points, faces), record
+        return (points, faces), record, flats
     faces = faces.astype(np.int64)
     corners = faces.ravel()
     following = faces[:, [1, 2, 0]].ravel()
@@ -361,9 +511,11 @@ def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarra
         record["faces"].append(int(face_counts[piece]))
         record["vertices"].append(int(vertex_counts[rank[piece]]))
         record["cells"].append(int(counts[piece]))
+        flats.append(np.asarray(enclosed[piece], dtype=np.int64))
         if not counts[piece]:
             for name in PIECE_DIMENSIONS:
                 record[name].append(None)
+            record["characteristics"].append(None)
             continue
         k, j, i = np.unravel_index(enclosed[piece], (nz, ny, nx))
         centres = origin + (np.column_stack((i, j, k)) + 0.5) * cell
@@ -371,7 +523,42 @@ def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarra
         for name in PIECE_DIMENSIONS:
             value = measured[name]
             record[name].append(None if value is None else round(float(value), 1))
-    return (points[point_order], renumbered[faces[face_order]]), record
+        record["characteristics"].append(
+            _piece_characteristics(centres, cell, (k, j, i), grid, resolved, doi_basis, ensemble)
+        )
+    return (points[point_order], renumbered[faces[face_order]]), record, flats
+
+
+def _piece_characteristics(centres, cell, index, grid, resolved, doi_basis, ensemble) -> dict:
+    """One piece's characteristics (``body_characteristics.of_cells``): a geophysical anomaly
+    body, with the share of its columns open at depth, of its cells inside the depth of
+    investigation and of its cells every ensemble member holds, each where it can be read."""
+
+    from mining_pipeline.core.interpretation.body_characteristics import ANOMALY_BODY
+    from mining_pipeline.core.interpretation.body_characteristics import of_cells as characterise
+    from mining_pipeline.core.interpretation.body_inventory import open_base_fraction
+
+    k, j, i = index
+    open_share = None
+    if grid is not None:
+        # The piece's box and the layer under it: open_base_fraction reads the cell below each
+        # column's lowest cell, and a column on the grid's floor is open.
+        box = (
+            slice(max(int(k.min()) - 1, 0), int(k.max()) + 1),
+            slice(int(j.min()), int(j.max()) + 1),
+            slice(int(i.min()), int(i.max()) + 1),
+        )
+        ground = grid[box] if resolved is None else np.where(resolved[box], grid[box], np.nan)
+        mask = np.zeros(ground.shape, dtype=bool)
+        mask[k - box[0].start, j - box[1].start, i - box[2].start] = True
+        open_share = open_base_fraction(mask, ground)
+    found = {"kind": ANOMALY_BODY, **characterise(centres, cell, open_fraction=open_share)}
+    if resolved is not None:
+        found["inside_doi_share"] = round(float(np.mean(resolved[k, j, i])), 3)
+        found["doi_basis"] = doi_basis
+    if ensemble is not None:
+        found["ensemble_share"] = round(float(np.mean(ensemble[k, j, i])), 3)
+    return found
 
 
 def _enclosed_cells(

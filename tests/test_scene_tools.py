@@ -104,7 +104,7 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
   const listed=document.querySelector('input[data-i="0"]').closest('label'),place=listed.closest('details.area-group').querySelector(':scope>summary').textContent;
   check(place==='Зүүн'&&listed.textContent.startsWith('3D ӨТ'),'area and survey in Mongolian: '+place+' / '+listed.textContent);
   check(document.getElementById('toolbar-title').textContent==='Шалгалт'&&[...go.options].some(o=>o.textContent==='Зүүн'),'project names from the scene translations');
-  check(document.querySelector('input[data-i="0"]').closest('label').textContent.includes('Цэнэглэгдэх чадвар ≥ 12.5 mV/V'),'shell names in Mongolian keep their numbers and units');
+  check(document.querySelector('input[data-i="0"]').closest('label').textContent.includes('Цэнэгжих чадвар ≥ 12.5 mV/V'),'shell names in Mongolian keep their numbers and units');
   check(!document.querySelector('input[data-i="0"]').checked,'state survives the language change');
   document.querySelector('[data-language="en"]').click();
   check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Geophysics','and back to English');

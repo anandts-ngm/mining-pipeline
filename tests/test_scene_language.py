@@ -35,12 +35,13 @@ ELEMENTS = [
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
 #: shared anomaly), the Bayes factor's abbreviation a deposit body's label gives before its number
 #: (BF), as the drill, trench and line packages print it, and the JORC Code's term the
-#: exploration note gives in English beside its Mongolian, so it reads as the Code's.
+#: exploration note gives in English beside its Mongolian, so it reads as the Code's; the Code's
+#: own name (JORC), and the axes a body's centroid is given along (X, Y, Z).
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA", "BF",
     "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
-    "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource",
+    "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource", "JORC", "X", "Y", "Z",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
 ]  # fmt: skip

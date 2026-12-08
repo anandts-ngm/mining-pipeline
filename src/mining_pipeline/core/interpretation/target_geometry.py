@@ -45,6 +45,7 @@ __all__ = [
     "SectionTarget",
     "TargetOverlap",
     "VolumeTarget",
+    "cell_spans",
     "connected_bodies",
     "depth_record",
     "ip_line_relation",
@@ -422,6 +423,16 @@ def principal_frame(
     return axes, extents, centroid
 
 
+def cell_spans(extents, directions, cell: float) -> np.ndarray:
+    """The span of a body of cubic cells of side ``cell`` along each of ``directions`` (unit
+    vectors, one per row), whose cell centres extend ``extents`` along them: a direction that is
+    not along a cell edge sees the projection of all three of a cell's edges, not one edge's
+    length, so each extent is widened by that projection."""
+
+    rows = np.atleast_2d(np.asarray(directions, dtype=float))
+    return np.asarray(extents, dtype=float) + float(cell) * np.abs(rows).sum(axis=1)
+
+
 def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
     """Strike, dip and plunge from a body's principal axes.
 
@@ -451,8 +462,7 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     horizontal = math.hypot(float(long_axis[0]), float(long_axis[1]))
     plunge = math.degrees(math.atan2(float(long_axis[2]), horizontal))
     long_azimuth = math.degrees(math.atan2(float(long_axis[0]), float(long_axis[1]))) % 360.0
-    # A rotated axis sees the projection of all three cube edges, not one edge length.
-    spans = np.asarray(extents, dtype=float) + float(cell) * np.abs(axes).sum(axis=1)
+    spans = cell_spans(extents, axes, cell)
     return Orientation(
         strike_deg=strike,
         dip_deg=dip,
@@ -649,7 +659,7 @@ def measure_body(
     volumes = np.full(len(points), cell**3)
     axes, extents, centroid = principal_frame(points, weights=volumes)
     orientation = orientation_of(axes, extents, cell=cell)
-    spans = extents + cell * np.abs(axes).sum(axis=1)
+    spans = cell_spans(extents, axes, cell)
     projected = (points - centroid) @ axes.T
     rms = np.sqrt(np.average(projected**2, axis=0, weights=volumes))
     planar = orientation.shape_class.startswith("tabular") and rms[1] > 0 and rms[1] >= 3 * rms[2]
