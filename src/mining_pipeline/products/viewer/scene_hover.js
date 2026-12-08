@@ -18,7 +18,7 @@ const SceneHover = (() => {
     function install(options) {
         const { canvas, card } = options;
         let resting = 0, shownAt = null;
-        function hide() { card.hidden = true; card.replaceChildren(); shownAt = null; }
+        function hide() { card.hidden = true; card.replaceChildren(); shownAt = null; options.hidden?.(); }
         function show(content, x, y) {
             const title = document.createElement("b"), kind = document.createElement("small");
             title.textContent = content.title;

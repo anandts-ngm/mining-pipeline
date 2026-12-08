@@ -2,10 +2,11 @@
 
 The workflow only orchestrates. It reads the presentation settings and the sealed runs, has
 ``products.licence_scene`` turn each run into layers the way the 2-D packages draw it
-(``products.historical_holes`` the historical holes), and writes them through the shared scene
-writer (``products.scene_compose``) with the drill logs drawn by ``engine.workflows.drill_logs``,
-then writes what the view draws as an Open Mining Format file (``products.scene_omf``) for
-Leapfrog and other OMF readers. Nothing of any run is recalculated.
+(``products.historical_holes`` the historical holes, ``engine.workflows.scene_trenches`` the
+trenches cut into the ground), and writes them through the shared scene writer
+(``products.scene_compose``) with the drill logs drawn by ``engine.workflows.drill_logs``, then
+writes what the view draws as an Open Mining Format file (``products.scene_omf``) for Leapfrog
+and other OMF readers. Nothing of any run is recalculated.
 """
 
 from __future__ import annotations
@@ -182,7 +183,7 @@ def execute(
     from mining_pipeline.core.terrain import scene_grid
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
-    from mining_pipeline.engine.workflows import drill_logs
+    from mining_pipeline.engine.workflows import drill_logs, scene_trenches
     from mining_pipeline.products import (
         color_ramps,
         licence_scene,
@@ -190,7 +191,6 @@ def execute(
         scene_omf,
         scene_sites,
     )
-    from mining_pipeline.products import proposed_trenches as planned_trenches
     from mining_pipeline.products.historical_holes import drilled_history
     from mining_pipeline.products.proposed_holes import proposed_holes
     from mining_pipeline.products.scene_deposits import CROSSING_NOTE
@@ -249,8 +249,6 @@ def execute(
         else None
     )
     drawn_ground = scene_grid.drawn_ground(ground_grid) if ground_grid else ground_mesh
-    dug = _dug_trenches(spec, base, drawn_ground, areas)
-    textured += dug["layers"]
     history = drilled_history(
         historical_spec, drill_specs, epsg=spec.epsg, terrain=terrain, extent=extent
     )
@@ -259,13 +257,13 @@ def execute(
     proposed, proposals = proposed_holes(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
-    planned, planned_runs = planned_trenches.proposed_trenches(drill_runs, hole_value_runs)
-    planned_channels, planned_facts = planned_trenches.trench_channels(planned, drawn_ground, areas)
-    textured += planned_channels
-    trench_channels, channel_facts = _historical_trenches(
-        spec, history["supports"], trenches, trench_tables, drawn_ground, areas, extent
+    past = scene_trenches.past_trenches(
+        spec, base, drawn_ground, areas, extent, history["supports"], trenches, trench_tables
     )
-    textured += trench_channels
+    planned = scene_trenches.programme_trenches(
+        drill_runs, hole_value_runs, drawn_ground, areas, deposit_hypotheses_run, models["deposits"]
+    )
+    textured += [*past["dug"], *planned["layers"], *past["historical"]]
     overlays = _overlays(
         areas, lines, [*images["overlays"], *_tagged(models["contours"], "magnetics")]
     )
@@ -283,15 +281,14 @@ def execute(
         ),
         register=register["register"] if register and register["origin"] else None,
         collars_only=bool(collars_only),
-        trenches=bool(trench_channels),
         remote=satellite_run is not None or mineral_systems_run is not None,
         zonation=zonation_run is not None,
         deposit_maps=deposit_maps_run is not None,
         hillshade=hillshade,
     )
     notes += _not_drawn_notes(register)
-    notes += _proposal_notes(proposed, proposals, planned_runs) + models["notes"]
-    notes += dug["notes"]
+    notes += _proposal_notes(proposed, proposals, planned["runs"]) + models["notes"]
+    notes += past["notes"]
     if sites:
         notes.append(scene_sites.SITES_NOTE)
     layers: dict[str, Any] = {
@@ -390,16 +387,15 @@ def execute(
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
         "proposed_holes": proposals,
-        "proposed_trenches": planned_runs,
-        "proposed_trench_channels": planned_facts,
+        **planned["facts"],
         "collar_ground": site_facts,
         "collar_rules": collar_rules,
-        "dug_trenches": dug["facts"],
+        **past["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),
         "natural_colour": natural["selection"] if natural is not None else None,
         **models["facts"],
-        "historical": _historical_facts(drill_specs, history, channel_facts, trenches),
+        "historical": _historical_facts(drill_specs, history, past["records"], trenches),
         "layers": {
             "shells": len(shells),
             "magnetic_levels_absent": absent,
@@ -420,10 +416,8 @@ def execute(
             "historical_holes": len(historical) - len(collars_only),
             "historical_collars_without_depth": len(collars_only),
             "proposed_holes": len(proposed),
-            "proposed_trenches": len(planned_channels),
-            "trenches": len(trench_channels),
-            "dug_trenches": len(dug["layers"]) - len((dug["facts"] or {}).get("one_chainage", [])),
-            "dug_trenches_one_chainage": len((dug["facts"] or {}).get("one_chainage", [])),
+            **planned["counts"],
+            **past["counts"],
             "deposit_crossings": sum(len(items) for items in crossings.values()),
             "remote_sensing_drapes": sum(
                 str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
@@ -527,25 +521,6 @@ def _sample_layers(
             licence_scene.layer_area(areas, within=_samples(population)),
         )
     return populations, layers
-
-
-def _historical_trenches(
-    spec: SceneSpec, supports, table: Path | None, tables: Sequence[Path], ground, areas, extent
-) -> tuple[list[dict], list[dict]]:
-    """The historical trenches inside ``extent`` (:func:`_trenches`) as channels cut into
-    ``ground`` at the declared ``trench_dimensions``, their logged zones read from ``tables``,
-    with each one's record (``dug_trenches.historical_layers``)."""
-
-    from mining_pipeline.products import dug_trenches
-
-    return dug_trenches.historical_layers(
-        _trenches(supports, table, extent),
-        tables,
-        ground,
-        areas=areas,
-        depth_m=spec.trench_dimensions.depth_m,
-        width_m=spec.trench_dimensions.width_m,
-    )
 
 
 def _overlays(areas, lines, extra: Sequence[dict]) -> list[dict]:
@@ -654,7 +629,6 @@ def _notes(
     terrain: Path,
     *,
     historical: bool,
-    trenches: bool,
     register: str | None = None,
     collars_only: bool = False,
     remote: bool,
@@ -752,13 +726,6 @@ def _notes(
             "A historical hole located on its map whose depth was never recorded is drawn as its "
             "collar only: a short post standing on the ground at the collar, named as any hole, "
             "with nothing drawn below the ground."
-        )
-    if trenches:
-        notes.append(
-            "Historical trenches are cut into the ground along the centre-lines or end points "
-            "that place them, as wide and deep as their drawings state, else at the view's "
-            "default, their walls in the colours of the zones their logs place along them by "
-            "chainage from the first point."
         )
     if remote:
         notes.append(
@@ -1241,41 +1208,6 @@ def _proposal_notes(
     return notes
 
 
-def _trenches(supports, table: Path | None, extent) -> list[dict]:
-    """The trenches to draw inside the view's ``extent``: each specification's centre-lines,
-    then the end-point table's, a trench two of them name drawn from the first."""
-
-    from shapely.geometry import box
-
-    from mining_pipeline.core.drilling.trench_tables import endpoint_trenches
-
-    ground = box(*extent)
-    drawn: dict[str, dict] = {}
-    for support in supports:
-        lines = support.trenches
-        if lines is None:
-            continue
-        for row in lines.itertuples():
-            drawn.setdefault(
-                str(row.trench_id),
-                {
-                    "id": str(row.trench_id),
-                    "geometry": row.geometry,
-                    "status": str(row.status),
-                    "source": Path(support.specification).name,
-                    "sd_m": float(row.sd_m) if np.isfinite(row.sd_m) else None,
-                },
-            )
-    if table is not None:
-        for trench in endpoint_trenches(table):
-            drawn.setdefault(trench["id"], {**trench, "source": Path(table).name})
-    return [
-        trench
-        for trench in drawn.values()
-        if trench["geometry"] is not None and trench["geometry"].intersects(ground)
-    ]
-
-
 def _tagged(records: Sequence[dict | None], category: str, area: str | None = None) -> list:
     """The records with the part of the page's layer list each belongs in: its category and,
     where one area holds them (``licence_scene.layer_area``), that area."""
@@ -1311,63 +1243,6 @@ def _samples(population):
     points = population.values[["easting", "northing"]].to_numpy(float)
     points = np.unique(points[np.isfinite(points).all(axis=1)], axis=0)
     return MultiPoint(points) if len(points) else None
-
-
-def _dug_trenches(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]:
-    """The declared trench logs' trenches as channels in the ground (``products.dug_trenches``),
-    hung from ``terrain``, the ground the page draws, and painted in the geological maps' unit
-    colours where their codes match; with what the facts record and the notes behind About."""
-
-    if not spec.trench_logs:
-        return {"layers": [], "facts": None, "notes": []}
-    from mining_pipeline.core.geology.trench_logs import read_trench_logs
-    from mining_pipeline.core.processing_standard import processing_standard
-    from mining_pipeline.products import dug_trenches, geology_map
-
-    read = read_trench_logs(spec.trench_logs, base, spec.epsg)
-    maps = geology_map.read_all(spec.geology, base, spec.epsg)
-    mapped = {unit: colour for layer in maps for unit, colour in layer.colours.items()}
-    dimensions = spec.trench_dimensions
-    layers, drawn = dug_trenches.trench_layers(
-        read.trenches,
-        terrain,
-        areas=areas,
-        mapped_colours=mapped,
-        depth_m=dimensions.depth_m,
-        width_m=dimensions.width_m,
-        marked=read.marked,
-    )
-    basis = processing_standard()["operations"]["interpretation.scene"]["basis"]
-    notes = [dug_trenches.DUG_TRENCH_NOTE] if layers else []
-    if any(item.get("one_chainage") and item["drawn"] for item in drawn):
-        notes.append(dug_trenches.ONE_CHAINAGE_NOTE)
-    notes += [
-        f"Trench log {item['file']} could not be read and is not drawn; Scene_Facts.json gives "
-        "the reason."
-        for item in read.refused
-    ]
-    unplaced = [item["trench_id"] for source in read.sources for item in source["not_placed"]]
-    unplaced += [item["id"] for item in drawn if not item["drawn"]]
-    notes += [
-        f"Trench {name} could not be placed on the view's ground and is not drawn; "
-        "Scene_Facts.json gives the reason."
-        for name in unplaced
-    ]
-    facts = {
-        "sources": read.sources,
-        "refused": read.refused,
-        "trenches": drawn,
-        "one_chainage": [
-            item["id"] for item in drawn if item.get("one_chainage") and item["drawn"]
-        ],
-        "default_dimensions": dimensions.model_dump(),
-        "default_basis": {
-            key: spec.standard_exceptions.get(f"trench_dimensions.{key}")
-            or basis["trench_dimensions"]
-            for key in ("depth_m", "width_m")
-        },
-    }
-    return {"layers": layers, "facts": facts, "notes": notes}
 
 
 def _ground(terrain, bounds) -> float:

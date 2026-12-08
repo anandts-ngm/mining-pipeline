@@ -284,7 +284,7 @@ def test_a_click_on_a_shell_opens_the_piece_under_it(tmp_path):
     assert dict(small["rows"])["Volume"] == "48,000 m³"
     # A shell whose record has no pieces opens whole, as it did.
     assert result["ip"]["key"] == "body:1" and "Length" not in dict(result["ip"]["rows"])
-    # A piece offers to isolate its shell.
-    assert result["actions"] == ["Isolate"]
+    # A piece offers to isolate its shell and to focus on it.
+    assert result["actions"] == ["Isolate", "Focus"]
     assert result["mn"]["title"].endswith("Тусдаа хэсэг 1 (2-ээс)")
     assert "Урт" in result["mn"]["rows"] and "Зузаан" in result["mn"]["rows"]

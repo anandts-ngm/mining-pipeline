@@ -34,7 +34,11 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const decode=async buffer=>{const bitmap=await createImageBitmap(new Blob([buffer],{type:'image/png'}));const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
    const x=c.getContext('2d');x.drawImage(bitmap,0,0);return {width:c.width,height:c.height,data:x.getImageData(0,0,c.width,c.height).data};};
   result.names=shots.map(s=>s.name);result.chunks=shots.map(s=>chunks(s.buffer));
-  const [one,two]=await Promise.all(shots.map(s=>decode(s.buffer)));
+  // Waited for in message ticks, not idly: the browser's virtual time runs on to its budget
+  // while the page waits idle for the pictures to be decoded.
+  const tick=()=>new Promise(r=>{const channel=new MessageChannel();channel.port1.onmessage=()=>r();channel.port2.postMessage(0);});
+  const held=async promise=>{let settled=false;promise.finally(()=>{settled=true;});while(!settled)await tick();return promise;};
+  const [one,two]=await held(Promise.all(shots.map(s=>decode(s.buffer))));
   result.sizes=[[one.width,one.height],[two.width,two.height]];
   // The view below the band: each pixel of the screen's picture against the four of the larger
   // one it covers, averaged; by row and by column, the largest and the mean difference.

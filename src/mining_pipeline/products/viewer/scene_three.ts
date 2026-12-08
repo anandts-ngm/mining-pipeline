@@ -14,11 +14,14 @@
    labels and the details, and reads no layer's geometry for itself.
 
    It draws from the page's reading of the scene document and with the GLSL the rest of the view
-   holds: a hole's trace, its logs and tracks and a trench's rim (SceneDrillLogs.GLSL), the dots
-   of a part beyond the depth of investigation and of the areas' outlines, the sample markers'
-   growth far off and the trenches' cut in the ground (ThreeEngineOptions), the ambient
-   occlusion's taps and blur (SceneOcclusion), the plain light of lines and markers and the
-   solids' feature edges (SceneShading); its fixed colours are the scene style's
+   holds: every line, a hole's trace far off, the outlines, the boundary, the trenches' lines and
+   rims, the frame and the measured line (SceneLines), a hole's logs and tracks
+   (SceneDrillLogs.GLSL), the dots of a part beyond the depth of investigation, the sample
+   markers' growth far off and the trenches' cut in the ground (ThreeEngineOptions), the soft
+   light, rims and order of see-through shells, haze, sky and the ground's light from several
+   sides (SceneLook, each a switch under Display), the ambient occlusion's taps and blur
+   (SceneOcclusion), the plain light of markers and the solids' feature edges (SceneShading); its
+   fixed colours are the scene style's
    (color_ramps.scene_style). Positions are scene-relative and in true metres; one group
    stretches every height by the vertical exaggeration, so the camera's matrices are those the
    page works out (SceneCamera). The solids are lit in linear light and write sRGB themselves;
@@ -68,20 +71,19 @@ const SceneThree = (() => {
     // The light of the solids (the colour study of 4 December 2026): matte, as three.js's Lambert
     // material is (no highlight), lit in linear light by a key light of KEY carried with the camera
     // from the viewer's upper right (SceneShading.KEY_LIGHT) and a neutral hemisphere light of
-    // SKY above and GROUND below. A face square to the key light whose sky share is 0.8 takes
-    // exactly its colour (0.5 + 0.3 + 0.25 x 0.8 = 1), and a face lit head-on takes its swatch's
-    // colour from a level to a plan view within 1.2 CIEDE2000. The light is written as sRGB with
+    // SKY above and GROUND below, their strengths SceneLook.LIGHT's, hard or soft as the reader
+    // asks. A face square to the key light whose sky share is 0.8 takes exactly its colour
+    // (0.5 + 0.3 + 0.25 x 0.8 = 1 hard, 0.3 + 0.5 + 0.25 x 0.8 soft), and a face lit head-on
+    // takes its swatch's colour from a level to a plan view within 1.2 CIEDE2000. The light is written as sRGB with
     // no tone mapping: three.js's NeutralToneMapping moves a swatch lit head-on by up to 7.6
     // CIEDE2000 and an unlit colour by up to 7.0, and the shoulder of the Khronos PBR Neutral
     // tone mapper from 0.9 moves the brightest swatches by up to 1.3 even under exactly that
     // light. three.js's lights are
     // physical: a Lambert surface reflects its colour over pi of what falls on it, so each
     // strength is given times pi.
-    const KEY = 0.5, SKY = 0.55, GROUND = 0.3;
     // The solids' ambient occlusion (SceneOcclusion) is mixed into their light at
-    // SceneOcclusion.SHARE. Their silhouettes are not darkened: their feature outlines (``edges``)
-    // draw them where the reader asks for them.
-    const OCCLUSION_SHARE = SceneOcclusion.SHARE;
+    // SceneLook.OCCLUSION, or SceneLook.SOFT_OCCLUSION under the soft light. Their silhouettes
+    // are not darkened: their feature outlines (``edges``) draw them where the reader asks.
     // The pixels a pick reaches beyond a hole's trace or an outline: a disc of 4 pixels about the
     // pointer.
     const PICK_PX = 4;
@@ -95,10 +97,6 @@ const SceneThree = (() => {
     // are drawn opaque: an outline added to the picture (three.js's OutlinePass) whitens wherever
     // it crosses a bright body, and white says glow.
     const OUTLINE_PX = 3, OUTLINE_RIM_PX = 1.5;
-    // A line of the frame, an outline or the licence boundary is lit plainly by how far the view
-    // looks down on it (SceneShading.PLAIN_GLSL): its normal is the world's up.
-    const LINE_FRAGMENT = `uniform vec3 colour;uniform float alpha;uniform vec3 up;${SceneShading.PLAIN_GLSL}
-void main(){gl_FragColor=vec4(colour*plainLight(up),alpha);}`;
     const PLAIN_VERTEX = "void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
     // A surface pushed out along its normals by ``inflate`` pixels: a glowing body's halo and the
     // outline round the feature whose details are open.
@@ -160,13 +158,20 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         const shared = {
             vexag: {value: 1}, pxm: {value: 0}, eye: {value: [0, 0, 1]}, right: {value: [1, 0, 0]},
             up: {value: [0, 0, 1]}, east: {value: [1, 0, 0]}, north: {value: [0, 1, 0]},
-            stipple: {value: [1, 0, 1, o.stipple.px]}, dots: {value: [o.dotted.px, o.dotted.spacing, 0]},
+            stipple: {value: [1, 0, 1, o.stipple.px]},
             unprojection: {value: camera.projectionMatrixInverse},
+            // How the view looks (SceneLook.GLSL), set from ``appearance`` each frame, and where
+            // the ground is cut open over the body in focus (east, north, radius, 1 while it is).
+            look: {value: [0, 0, 0, 0]}, lookHaze: {value: [1, 2, 0]}, lookHorizon: {value: [0, 0, 0]}, lookPivot: {value: 1},
+            focusCut: {value: [0, 0, 0, 0]},
         };
+        // The reader's switches under Display (SceneLook), which the page sets (``look``).
+        const appearance: typeof SceneLook.DEFAULTS = {...SceneLook.DEFAULTS};
         // The solids' ambient occlusion this frame, which their material reads at each pixel
         // (occlusionPasses): its half-resolution texture and size, and the near plane and the
         // logarithmic depth span its depth keys are taken over; ``occlusionOn`` 0 for none.
-        const occlusion = {occlusion: {value: null as unknown}, occlusionLow: {value: [1, 1]}, occlusionNear: {value: 1}, occlusionSpan: {value: 1}, occlusionOn: {value: 0}, occlusionTile: {value: [0, 0, 1]}};
+        const occlusion = {occlusion: {value: null as unknown}, occlusionLow: {value: [1, 1]}, occlusionNear: {value: 1}, occlusionSpan: {value: 1}, occlusionOn: {value: 0}, occlusionTile: {value: [0, 0, 1]},
+            occlusionShare: {value: SceneLook.SOFT_OCCLUSION}};
         // The see-through pass in progress (seeThroughPasses): 1 accumulates, 2 reveals, 0 draws.
         const seePass = {value: 0};
         // The slice cuts away what lies beyond its planes (``clip``: three.js's clipping planes,
@@ -212,7 +217,11 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // The colour a see-through pass writes (``transparencyPass``): its colour times its
         // opacity and its opacity to accumulate (1), its opacity to reveal by (2), or the colour
         // itself (0).
-        const SEE_OUTPUT = "gl_FragColor=transparencyPass==1?vec4(rgb*a,a):transparencyPass==2?vec4(a):vec4(rgb,a);";
+        // A shell's or a geological surface's is weighted, accumulated, by how near it lies
+        // (SceneLook's order, orderWeight, read at the fragment's depth in front of the eye; its
+        // shader holds SceneLook.GLSL); the ground's and a section's weigh one.
+        const seeOutput = (weight: string) => `gl_FragColor=transparencyPass==1?vec4(rgb*a,a)*${weight}:transparencyPass==2?vec4(a):vec4(rgb,a);`;
+        const SEE_OUTPUT = seeOutput("1."), SHELL_SEE_OUTPUT = seeOutput("orderWeight(1./gl_FragCoord.w,a)");
         const local = (v: ArrayLike<number>) => { const out = new Float32Array(v.length); for (let i = 0; i < v.length; i++) out[i] = v[i] - O[i % 3]; return out; };
         function geometry(positions: Float32Array, normals?: ArrayLike<number> | null, index?: ArrayLike<number> | null, uvs?: ArrayLike<number> | null) {
             const made = new THREE.BufferGeometry();
@@ -239,19 +248,29 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
         // tile's middle and the tile's share of the frame's height; (0, 1) on the screen.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
+        // With the sky (SceneLook.SKY_GLSL) the gradient lightens toward the horizon where the
+        // eye's ray through the pixel runs near level (``rise``, its upward share).
         const backdropRows = {value: [0, 1]};
         const backdrop = new THREE.Mesh(fullScreen(),
-            material("uniform vec2 rows;varying float t;void main(){t=(rows.x+position.y*rows.y)*.5+.5;gl_Position=vec4(position.xy,1.,1.);}",
-                "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}",
+            material("uniform vec2 rows;uniform mat4 unprojection;varying float t;varying vec3 ray;void main(){t=(rows.x+position.y*rows.y)*.5+.5;vec4 r=unprojection*vec4(position.xy,1.,1.);ray=(vec4(r.xyz/r.w,0.)*viewMatrix).xyz;gl_Position=vec4(position.xy,1.,1.);}",
+                `uniform vec3 top;uniform vec3 foot;varying float t;varying vec3 ray;${SceneLook.GLSL}${SceneLook.SKY_GLSL}void main(){gl_FragColor=vec4(skyAt(mix(foot,top,t),normalize(ray).z),1.);}`,
                 {top: {value: o.style.backdrop_top}, foot: {value: o.style.backdrop_bottom}, rows: backdropRows}, {depthTest: false, depthWrite: false, clipping: false}));
         backdrop.frustumCulled = false; backdrop.renderOrder = ORDER.backdrop; scene.add(backdrop);
 
         // The lights. The key light's direction is set from the camera each frame (setCamera); the
         // hemisphere's sky is the world's up. Both light every rendering's Lambert materials.
-        const keyLight = new THREE.DirectionalLight(0xffffff, KEY * Math.PI), skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, SKY * Math.PI);
-        skyLight.groundColor.setRGB(GROUND / SKY, GROUND / SKY, GROUND / SKY);
+        const keyLight = new THREE.DirectionalLight(0xffffff, 1), skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
         skyLight.position.set(0, 0, 1);
         for (const light of [keyLight, skyLight]) { light.layers.enableAll(); scene.add(light); }
+        // The lights' strengths and the shared look as ``appearance`` asks, set each frame.
+        function syncLook() {
+            const L = appearance.soft ? SceneLook.LIGHT.soft : SceneLook.LIGHT.hard;
+            keyLight.intensity = L.key * Math.PI; skyLight.intensity = L.sky * Math.PI;
+            skyLight.groundColor.setRGB(L.ground / L.sky, L.ground / L.sky, L.ground / L.sky);
+            occlusion.occlusionShare.value = appearance.soft ? SceneLook.SOFT_OCCLUSION : SceneLook.OCCLUSION;
+            const u = SceneLook.uniforms(appearance, frame?.distance ?? 1, o.style.backdrop_top);
+            shared.look.value = u.look; shared.lookHaze.value = u.lookHaze; shared.lookHorizon.value = u.lookHorizon; shared.lookPivot.value = u.lookPivot;
+        }
 
         // ------------------------------------------------------------------ the ground
         const G = o.ground, drapes = o.valueDrape;
@@ -302,13 +321,15 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         const GROUND_FRAGMENT = `${T.glsl}
 ${SceneValueDrape.SHADER}
 ${SceneShading.PLAIN_GLSL}
-uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform int edge;uniform int shade;uniform int onTerrain;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;varying vec3 wp;varying vec3 gn;varying vec3 vn;
-void main(){if(inCut(wp.xy))discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));vec4 c=vec4(0.);
+${SceneLook.GLSL}
+${SceneLook.GROUND_GLSL}
+uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform int edge;uniform int shade;uniform int onTerrain;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;varying vec3 vn;
+void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy)<focusCut.z)discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));vec4 c=vec4(0.);
  if(hasMap==1){c=texture2D(map,uv);if(c.a>0.)c.rgb/=c.a;if(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.)c=vec4(0.);}
  if(vdOn==1)c=valueDrape(c,uv,wp);
  if(edge==1)c.a=c.a<.5?0.:1.;
- vec3 ground=relief;if(shade==0)ground*=${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.);
- vec3 rgb=onTerrain==1?mix(ground,c.rgb,c.a):c.rgb;if(shade==1)rgb*=plainLight(vn);
+ vec3 ground=relief;if(shade==0)ground*=${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*(look.w>.5?groundSuns(gn):max(dot(normalize(gn),sun),0.));
+ vec3 rgb=onTerrain==1?mix(ground,c.rgb,c.a):c.rgb;if(shade==1)rgb*=plainLight(vn);rgb=hazed(rgb,1./gl_FragCoord.w);
  float a=onTerrain==1?alpha:alpha*c.a;if(a<=0.)discard;${SEE_OUTPUT}}`;
         // The ground's shape: the page's ground mesh over the terrain (its nodes, normals and the
         // cells the terrain covers), each image drawn over its extent and the relief beyond it;
@@ -484,36 +505,37 @@ void main(){if(inCut(wp.xy))discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(
         // solids' ambient occlusion and written as sRGB by its own shader, then whitened toward
         // its silhouette by its glow (in the scene style's glow colour), striped, and dotted
         // beyond the depth of investigation (the page's STIPPLE_GLSL). A see-through body takes no
-        // occlusion and no glow, and writes the see-through pass's colours (SEE_OUTPUT). A solid
-        // the occlusion is not worked out for (a volume's cells, ``occlusion`` false) takes none.
-        // Drawn as instances (a volume's cells), each instance is placed by its own matrix and
-        // coloured by its own colour, times ``colour``.
+        // occlusion and no glow, and writes the see-through pass's colours (SHELL_SEE_OUTPUT). A
+        // solid the occlusion is not worked out for (a volume's cells, ``occlusion`` false) takes
+        // none. Drawn as instances (a volume's cells), each instance is placed by its own matrix
+        // and coloured by its own colour, times ``colour``.
         type Look = {colour: Colour; glow: number[]; stripes: boolean; dotted: boolean; see: boolean; occlusion?: boolean};
         function bodyMaterial(look: Look) {
             const made = new THREE.MeshLambertMaterial({side: THREE.DoubleSide});
             made.color.setRGB(toLinear(look.colour[0]), toLinear(look.colour[1]), toLinear(look.colour[2]));
-            const own = {glow: {value: look.glow}, stripes: {value: look.stripes ? 1 : 0}, alpha: {value: 1}, transparencyPass: look.see ? seePass : {value: 0}};
+            const own = {glow: {value: look.glow}, stripes: {value: look.stripes ? 1 : 0}, alpha: {value: 1}, firm: {value: 1}, transparencyPass: look.see ? seePass : {value: 0}};
             made.userData.own = own;
             made.onBeforeCompile = shader => {
-                Object.assign(shader.uniforms, {vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple}, occlusion, own);
+                Object.assign(shader.uniforms, {vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple, look: shared.look, lookHaze: shared.lookHaze, lookHorizon: shared.lookHorizon, lookPivot: shared.lookPivot}, occlusion, own);
                 shader.vertexShader = shader.vertexShader
                     .replace("#include <common>", "#include <common>\nuniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;")
                     .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nplaced=instanceMatrix*placed;\n#endif\nplaced=modelMatrix*placed;wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
                 shader.fragmentShader = shader.fragmentShader
                     .replace("#include <common>", `#include <common>
-uniform vec3 glow;uniform int stripes;uniform float alpha;uniform int transparencyPass;uniform vec3 up;
-uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;uniform vec3 occlusionTile;
+uniform vec3 glow;uniform int stripes;uniform float alpha;uniform float firm;uniform int transparencyPass;uniform vec3 up;
+uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;uniform vec3 occlusionTile;uniform float occlusionShare;
+${SceneLook.GLSL}
 varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
 ${SceneShading.GLSL}
 ${look.dotted ? o.stipple.glsl : ""}
 ${SceneOcclusion.UPSAMPLE}
 float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusionOn<.5"})return 1.;
  float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
- return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),${OCCLUSION_SHARE.toFixed(6)});}`)
-                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight*occluded());float a=alpha;
+ return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),occlusionShare);}`)
+                    .replace("#include <opaque_fragment>", `vec3 rgb=hazed(toSrgb(outgoingLight*occluded()),1./gl_FragCoord.w);float a=${look.see ? "firm>.5?rimAlpha(alpha,vn,-vpos):alpha" : "alpha"};
  if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,${GLOW},glow.x*pow(1.-abs(toward),2.));}
  if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;${look.dotted ? "rgb*=mix(1.,.55,stippled(normalize(vn)));" : ""}
- ${SEE_OUTPUT}`)
+ ${SHELL_SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
             made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}:${look.occlusion === false ? 0 : 1}`;
@@ -536,7 +558,7 @@ float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusion
         // small-pieces switch leaves drawn: a piece of it is a run of them (solid_pieces).
         type Built = {body: Drawn; beyond: Drawn | null; halos: Mesh3[]; faces: ArrayLike<number>; edges: Lines3 | null | undefined; own: Set<{dispose: () => void}>};
         const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>(), edgesShown = new Set<number>();
-        const bodyAlpha = new Map<number, number>();
+        const bodyAlpha = new Map<number, number>(), bodyFaint = new Set<number>();
         // A body's fill where the page has changed it from the one its record gives (a deposit
         // body while the reader colours the bodies by deposit model).
         const bodyColour = new Map<number, Colour>();
@@ -553,6 +575,12 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             const v = o.vertices(r), all = o.faces(r), drawn = o.drawnFaces(v, all, cell);
             if (!drawn.length) return null;
             return {v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn)};
+        }
+        // A body drawn on its cells' faces as the reader's Bodies switch asks (SceneLook.cellBody).
+        function cellSurface(mask: NonNullable<SceneBody["cell_mask"]>, variant: Exclude<typeof appearance.bodies, "contour">, cell: number | undefined) {
+            const made = SceneLook.cellBody(mask, variant), drawn = o.drawnFaces(made.positions, made.faces, cell);
+            if (!drawn.length) return null;
+            return {v: made.positions, all: made.faces, shape: geometry(local(made.positions), made.normals, drawn)};
         }
         // A surface solid, see-through and as its mark, in the colours and dots of ``look``, a
         // number of ``steps`` behind the others; the solid is drawn again for the solids' depth,
@@ -574,7 +602,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         }
         function installBody(i: number, r: SceneBody & SceneMeshRecord) {
             records.set(i, r);
-            const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r, made = surface(source, cell);
+            const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r;
+            const made = bd.cell_mask && appearance.bodies !== "contour" ? cellSurface(bd.cell_mask, appearance.bodies, cell) : surface(source, cell);
             // The shell's box is its whole surface's, whatever of
             // it the solid within the depth of investigation and the small-pieces switch leave
             // drawn: the details, the legend's list of what is on the screen and a row's zoom
@@ -638,7 +667,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 const place = (made: Drawn | null, shown: boolean) => {
                     if (!made) return;
                     made.mesh.visible = shown && solid; made.see.visible = made.mark.visible = shown && !solid;
-                    ((made.see.material as Lambert3).userData.own as {alpha: Uniform}).alpha.value = alpha;
+                    const own = (made.see.material as Lambert3).userData.own as {alpha: Uniform; firm: Uniform};
+                    own.alpha.value = alpha; own.firm.value = bodyFaint.has(i) ? 0 : 1;
                     if (shown && !solid) seeing = true;
                 };
                 place(built.body, on); place(built.beyond, on && beyondShown.has(i));
@@ -663,53 +693,111 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             if (outlined && new RegExp(`^(body|beyond|piece):${i}(:|$)`).test(outlined)) { const open = outlined; outline(null); outline(open); }
         }
 
+        // ------------------------------------------------------------------ lines (SceneLines)
+        // Every line the view draws is a set of SceneLines: its casing, its core and, where asked,
+        // its hidden stretches dashed, one mesh each over one geometry, drawn in that order.
+        type LineSet = {meshes: Mesh3[]; shape: Mesh3["geometry"]; own: Material3[]};
+        const scenePoint = (p: ArrayLike<number>) => [p[0] - O[0], p[1] - O[1], p[2] - O[2]];
+        const lineMaterial = (vertex: string, fragment: string, own: Record<string, Uniform>, settings: Record<string, unknown>) => material(vertex, fragment, own, settings as Partial<Material3>);
+        // A set of lines along ``paths`` (absolute coordinates, true metres) with ``marks`` on them,
+        // drawn as ``look`` asks at ``order`` in the last rendering, opening the details of ``key``;
+        // ``settings`` overrides its materials' (a hole's stretch inside a body is drawn untested
+        // for depth), and ``clipped`` false leaves it whole where the slice cuts.
+        function lineSet(paths: ArrayLike<number>[][], look: Parameters<typeof SceneLines.materials>[0], key: string, order: number, marks: Parameters<typeof SceneLines.geometry>[1] = [], clipped = true, settings: Partial<Material3> = {}): LineSet | null {
+            const shape = SceneLines.geometry(paths.map(path => path.map(scenePoint)), (marks || []).map(m => ({...m, at: scenePoint(m.at), toward: scenePoint(m.toward)})));
+            if (!shape.index?.count) { shape.dispose(); return null; }
+            const own = SceneLines.materials(look, (vertex, fragment, uniforms, made) => lineMaterial(vertex, fragment, uniforms, {...made, ...settings, ...(clipped ? {} : {clipping: false})}));
+            const meshes = own.map((made, k) => {
+                const mesh = keyed(new THREE.Mesh(shape, made), key, order + k * 0.001, LAYER.last);
+                mesh.frustumCulled = false; mesh.userData.hiddenPass = made.uniforms.linePass.value === 2;
+                return mesh;
+            });
+            return {meshes, shape, own};
+        }
+        function dropLines(set: LineSet | null) {
+            if (!set) return;
+            for (const mesh of set.meshes) root.remove(mesh);
+            set.shape.dispose();
+            for (const made of set.own) made.dispose();
+        }
+        // A set of lines drawn at another weight (an IP line's curtain while its line is under
+        // the pointer).
+        const weigh = (set: LineSet, weight: {width: number; casing: number}) => {
+            for (const made of set.own) (made.uniforms.lineSize as Uniform).value = [weight.width / 2, weight.casing];
+        };
+        const showLines = (set: LineSet | null, on: boolean) => { if (set) for (const mesh of set.meshes) mesh.visible = on && (!mesh.userData.hiddenPass || appearance.hiddenLines); };
+        // A line on the ground lies on the ground's own triangles (the page's drape), LINE_LIFT_M
+        // above them, as the frame's lines and labels stand on the ground the page draws.
+        const LINE_LIFT_M = 0.5;
+        const draped = (points: number[][], lift = LINE_LIFT_M) => o.drape(points, lift);
+
         // ------------------------------------------------------------------ drill holes
         const ds = o.drillStyle;
-        const HOLE_VERTEX = `uniform float vexag;${SceneDrillLogs.GLSL}void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 q=drillPlace(world.xyz,normal,uv,vexag);gl_Position=projectionMatrix*viewMatrix*vec4(q,1.);}`;
-        const HOLE_FRAGMENT = "uniform vec3 colour;uniform vec3 halo;varying float vf;varying float vh;void main(){gl_FragColor=vec4(mix(halo,colour,smoothstep(0.18,0.45,vf)),1.);}";
+        const TRACK_VERTEX = `uniform float vexag;${SceneDrillLogs.GLSL}void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 q=drillPlace(world.xyz,normal,uv,vexag);gl_Position=projectionMatrix*viewMatrix*vec4(q,1.);}`;
         // A core pXRF track, flat in its class's colour beside the trace, hatched where only an
         // unconverted instrument read it; a point log's marker lit plainly (SceneShading.PLAIN_GLSL).
         const TRACK_FRAGMENT = "uniform vec3 colour;uniform vec3 hatchColour;uniform int hatch;varying float vh;void main(){gl_FragColor=vec4(hatch==1&&fract(vh*1.5)<0.45?hatchColour:colour,1.);}";
         const POINT_VERTEX = "varying vec3 vn;void main(){vn=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
         const POINT_FRAGMENT = `uniform vec3 colour;varying vec3 vn;${SceneShading.PLAIN_GLSL}void main(){gl_FragColor=vec4(colour*plainLight(vn),1.);}`;
-        // A drill symbol as the page's builders describe it (DrillMesh): a tube along its paths
-        // with the trace's dark rim, a track's ribbon, or a point log's marker; null where it has
-        // no triangle. Every tube's material holds its own casing (0, none, unless the tube
-        // helper below makes it a casing): materials of one shader share a program, which would
-        // otherwise keep the last casing drawn.
-        function drillSymbol(m: DrillMesh, settings: Partial<Material3> = {}) {
+        // A hole's trace, a log's sleeve along it and each sleeve over a proposed hole's target is
+        // drawn two ways at once: a line of one width on the screen (SceneLines), ``minimumPx``
+        // wide with its casing, and a tube of its true radius, lit from the eye as a round tube
+        // reads (its whole colour along its middle, the one place a reader takes its colour from,
+        // so it matches the legend, darkening to TUBE_AMBIENT of it at its sides), drawn only
+        // where it is wider on the screen than the line. Far off, and along a long
+        // trace, the line shows; close up the tube covers it. With the reader's Lit tubes off
+        // (``tubes``) the line alone is drawn at every distance. A proposed hole's line and
+        // sleeves are cased ``casingPx`` wide on each side in the trace's dark rim colour; every
+        // other line carries a rim of RIM_PX in that colour inside its least width, as its tube's
+        // darkened edge did before.
+        const TUBE_AMBIENT = 0.55, RIM_PX = 0.75;
+        const TUBE_VERTEX = `uniform float vexag;uniform float pxm;uniform float tubeRadius;varying vec3 tubeNormal;varying float tubePx;
+void main(){vec4 world=modelMatrix*vec4(position,1.);vec4 seen=viewMatrix*world;tubeNormal=mat3(viewMatrix)*normalize(vec3(normal.xy,normal.z/vexag));tubePx=tubeRadius/max(length(seen.xyz)*pxm,1e-9);gl_Position=projectionMatrix*seen;}`;
+        const TUBE_FRAGMENT = `uniform vec3 colour;uniform float tubeLeast;varying vec3 tubeNormal;varying float tubePx;
+void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z);gl_FragColor=vec4(colour*(${TUBE_AMBIENT.toFixed(2)}+${(1 - TUBE_AMBIENT).toFixed(2)}*facing),1.);}`;
+        /** A drill symbol drawn: its meshes, in the order drawn, and how to let them go. Each
+            mesh is ordered as a hole's (ORDER.holes, its line's casing and hidden parts a step
+            after), so a layer drawn elsewhere moves every one of them by the same step. */
+        type DrillDrawn = {meshes: Mesh3[]; tubes: Mesh3[]; colour: Colour; radius: number; casing: number; drop: () => void};
+        function drillLine(paths: Vec3[][], colour: Colour, radius: number, minimumPx: number, casingPx: number, settings: Partial<Material3>, mark: (made: Material3) => void): DrillDrawn {
+            const weight = casingPx > 0 ? {width: minimumPx, casing: casingPx} : {width: Math.max(1, minimumPx - 2 * RIM_PX), casing: RIM_PX};
+            const line = lineSet(paths.map(path => path.map(p => [p[0], p[1], p[2]])), {colour, weight, casing: ds.trace_halo_color, pull: 0}, "", ORDER.holes, [], true, settings);
+            for (const made of line?.own ?? []) mark(made);
+            const made = SceneDrillLogs.tubeGeometry(paths, radius, ds.tube_sides), tubes: Mesh3[] = [];
+            if (made.indices.length) {
+                const lit = material(TUBE_VERTEX, TUBE_FRAGMENT, {colour: {value: colour}, tubeRadius: {value: radius}, tubeLeast: {value: weight.width / 2 + weight.casing}}, settings);
+                mark(lit);
+                const tube = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices), lit);
+                tube.frustumCulled = false; tube.userData.tube = true; tube.renderOrder = ORDER.holes;
+                tubes.push(tube);
+            }
+            const meshes = [...(line?.meshes ?? []), ...tubes];
+            return {meshes, tubes, colour, radius, casing: casingPx, drop: () => { dropLines(line); for (const tube of tubes) { root.remove(tube); tube.geometry.dispose(); (tube.material as Material3).dispose(); } }};
+        }
+        // A drill symbol as the page's builders describe it (DrillMesh): a trace or a log's
+        // sleeve along its paths, a track's ribbon, or a point log's marker; null where it has no
+        // triangle.
+        function drillSymbol(m: DrillMesh, settings: Partial<Material3> = {}, mark: (made: Material3) => void = () => {}): DrillDrawn | null {
+            if (m.paths) {
+                const drawn = drillLine(m.paths, m.colour, m.radius ?? ds.radius_m, m.minimum_px ?? ds.trace_minimum_px, 0, settings, mark);
+                return drawn.meshes.length ? drawn : null;
+            }
             const colour = {value: m.colour};
             let made: MeshGeometry | null = null, look: Material3 | null = null;
-            if (m.paths) {
-                const radius = m.radius ?? ds.radius_m;
-                made = SceneDrillLogs.tubeGeometry(m.paths, radius, ds.tube_sides);
-                look = material(HOLE_VERTEX, HOLE_FRAGMENT, {colour, halo: {value: ds.trace_halo_color}, drill: {value: 1}, casing: {value: 0}, drillSize: {value: [radius, m.minimum_px ?? ds.trace_minimum_px, ds.track_width_m, ds.track_minimum_px]}}, settings);
-            } else if (m.shape) {
+            if (m.shape) {
                 made = m.shape;
-                look = material(HOLE_VERTEX, TRACK_FRAGMENT, {colour, hatchColour: {value: ds.hatch_color}, hatch: {value: m.hatch ? 1 : 0}, drill: {value: 2},
+                look = material(TRACK_VERTEX, TRACK_FRAGMENT, {colour, hatchColour: {value: ds.hatch_color}, hatch: {value: m.hatch ? 1 : 0}, drill: {value: 2},
                     drillSize: {value: [ds.radius_m, ds.trace_minimum_px, ds.track_width_m, ds.track_minimum_px]}}, settings);
             } else if (m.point) {
                 made = SceneDrillLogs.pointGeometry(m.point, ds.point_radius_m, ds.sphere_theta_resolution, ds.sphere_phi_resolution);
                 look = material(POINT_VERTEX, POINT_FRAGMENT, {colour}, settings);
             }
             if (!made?.indices.length || !look) { look?.dispose(); return null; }
+            mark(look);
             const mesh = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices, made.uvs ?? null), look);
-            mesh.frustumCulled = false;
-            return mesh;
+            mesh.frustumCulled = false; mesh.renderOrder = ORDER.holes;
+            return {meshes: [mesh], tubes: [], colour: m.colour, radius: 0, casing: 0, drop: () => { root.remove(mesh); mesh.geometry.dispose(); look!.dispose(); }};
         }
-        // A tube along ``path``, and where ``casingPx`` is above 0 its casing after it, that many
-        // pixels wider on each side in the trace's dark rim colour (SceneDrillLogs.GLSL).
-        const tube = (path: Vec3[], colour: Colour, radius: number, minimumPx: number, casingPx = 0) => {
-            const meshes: Mesh3[] = [];
-            for (const [tone, casing] of casingPx > 0 ? [[colour, 0], [ds.trace_halo_color, casingPx]] as const : [[colour, 0]] as const) {
-                const mesh = drillSymbol({colour: tone, radius, minimum_px: minimumPx, paths: [path]});
-                if (!mesh) continue;
-                mesh.material.uniforms.casing!.value = casing;
-                stencil(mesh.material, HOLE, HOLE);
-                meshes.push(mesh);
-            }
-            return meshes;
-        };
         // Every proposed hole is drawn in the colour its drill package draws it in, whatever its
         // class (SceneInspection.proposedColour), as a continuous line along its planned path,
         // wider where it is the best-ranked hole of its drill calculation, with a sleeve wider
@@ -724,21 +812,22 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // after the see-through bodies, over them, and before the ground, which leaves its pixels
         // to it. A trace is picked by its distance on the screen from the traced path and its
         // drawn half-width.
-        const holeParts = new Map<number, {meshes: Mesh3[]; path: Vec3[]; half: (metre: number) => number}>(), holeShown = new Set<number>();
+        const holeMark = (made: Material3) => { stencil(made, HOLE, HOLE); };
+        const holeParts = new Map<number, {pieces: DrillDrawn[]; path: Vec3[]; half: (metre: number) => number}>(), holeShown = new Set<number>();
         o.holes.forEach((hole, i) => {
             if (!hole.path) return;
-            const p = hole.h.proposal, proposed = hole.kind === "proposed", meshes: Mesh3[] = [];
+            const p = hole.h.proposal, proposed = hole.kind === "proposed", pieces: DrillDrawn[] = [];
             const colour = proposed ? SceneInspection.proposedColour(p, ds.planned_color) : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
             const radius = proposed && p?.best ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (radius > ds.radius_m ? 2 : 0);
             const casing = proposed ? ds.proposed_casing_px : 0;
-            meshes.push(...tube(hole.path, colour, radius, minimum, casing));
+            pieces.push(drillLine([hole.path], colour, radius, minimum, casing, {}, holeMark));
             if (proposed) for (const zone of p?.intervals || []) {
                 if (zone.kind !== "target zone" && zone.kind !== "deposit body") continue;
                 const piece = SceneDrillLogs.along(hole.path, zone.from_m, zone.to_m);
-                if (piece) meshes.push(...tube(piece, colour, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, casing));
+                if (piece) pieces.push(drillLine([piece], colour, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, casing, {}, holeMark));
             }
-            for (const mesh of meshes) keyed(mesh, `hole:${i}`, ORDER.holes, LAYER.last);
-            holeParts.set(i, {meshes, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2) + casing});
+            for (const piece of pieces) for (const mesh of piece.meshes) keyed(mesh, `hole:${i}`, mesh.renderOrder || ORDER.holes, LAYER.last);
+            holeParts.set(i, {pieces, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2) + casing});
         });
 
         // ------------------------------------------------------------------ drill logs
@@ -747,21 +836,21 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // each built the first time it is drawn and let go once the page no longer holds it
         // (another channel or other elements chosen, or the holes of an area switched off).
         const LOG_ORDER = ORDER.holes + 0.5;
-        const logMeshes = new Map<DrillMesh, Mesh3 | null>();
+        const logMeshes = new Map<DrillMesh, DrillDrawn | null>();
         let logsShown = true;
         function syncLogs() {
             const held = new Set(o.logs().meshes.filter((m): m is DrillMesh => !!m));
-            logMeshes.forEach((mesh, m) => {
+            logMeshes.forEach((drawn, m) => {
                 if (held.has(m)) return;
-                if (mesh) { root.remove(mesh); mesh.geometry.dispose(); (mesh.material as Material3).dispose(); }
+                drawn?.drop();
                 logMeshes.delete(m);
             });
             if (logsShown) for (const m of held) if (!logMeshes.has(m)) {
-                const mesh = drillSymbol(m);
-                if (mesh) { keyed(mesh, "", LOG_ORDER, LAYER.last); stencil(mesh.material as Material3, HOLE, HOLE); }
-                logMeshes.set(m, mesh);
+                const drawn = drillSymbol(m, {}, holeMark);
+                for (const mesh of drawn?.meshes ?? []) keyed(mesh, "", LOG_ORDER + (mesh.renderOrder - ORDER.holes), LAYER.last);
+                logMeshes.set(m, drawn);
             }
-            logMeshes.forEach(mesh => { if (mesh) mesh.visible = logsShown; });
+            logMeshes.forEach(drawn => { for (const mesh of drawn?.meshes ?? []) mesh.visible = logsShown && (!mesh.userData.tube || appearance.tubes); });
         }
         // A hole's stretch inside a deposit body shown is drawn through the body's surface, since
         // the body is opaque and the stretch lies inside it: untested for depth, only where a solid
@@ -769,17 +858,16 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // see-through ground as the body does) and not where the opaque ground covers it. It is
         // drawn after everything but the mark round the open feature, and its dark rim sets it apart from its body's glow.
         const CROSSING_ORDER = ORDER.haloSee + 0.5;
-        const crossingMeshes = new Map<number, Mesh3 | null>(), crossingShown = new Set<number>();
+        const crossingMeshes = new Map<number, DrillDrawn | null>(), crossingShown = new Set<number>();
         function syncCrossings() {
             o.crossings.forEach((m, k) => {
                 const on = crossingShown.has(k);
                 if (on && !crossingMeshes.has(k)) {
-                    const mesh = m ? drillSymbol(m, {depthTest: false, depthWrite: false, transparent: true}) : null;
-                    if (mesh) { keyed(mesh, "", CROSSING_ORDER, LAYER.last); stencil(mesh.material as Material3, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE); }
-                    crossingMeshes.set(k, mesh);
+                    const drawn = m ? drillSymbol(m, {depthTest: false, depthWrite: false, transparent: true}, made => { stencil(made, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE); }) : null;
+                    for (const mesh of drawn?.meshes ?? []) keyed(mesh, "", CROSSING_ORDER + (mesh.renderOrder - ORDER.holes), LAYER.last);
+                    crossingMeshes.set(k, drawn);
                 }
-                const mesh = crossingMeshes.get(k);
-                if (mesh) mesh.visible = on;
+                for (const mesh of crossingMeshes.get(k)?.meshes ?? []) mesh.visible = on && (!mesh.userData.tube || appearance.tubes);
             });
         }
 
@@ -797,7 +885,7 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 q=markerPlace(world.xy
         // The image's colours are stored times their opacity, so a clear pixel adds no colour to
         // those filtered with it, and the opacity is divided out again. A proposed trench is lit
         // plainly (SceneShading.PLAIN_GLSL), so its walls and floor read apart.
-        const TEXTURED_FRAGMENT = `uniform sampler2D map;uniform float alpha;uniform int lit;uniform int transparencyPass;varying vec2 vuv;varying vec3 vn;${SceneShading.PLAIN_GLSL}
+        const TEXTURED_FRAGMENT = `uniform sampler2D map;uniform float alpha;uniform int lit;uniform int transparencyPass;varying vec2 vuv;varying vec3 vn;${SceneShading.PLAIN_GLSL}${SceneLook.GLSL}
 void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=c.rgb;
  if(lit==1)rgb*=plainLight(vn);${SEE_OUTPUT}}`;
         // A trench's channel is opaque and drawn from inside alone, its faces wound to face into
@@ -805,8 +893,21 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // cut it bounds. It marks nothing, since the ground is cut open over it, and is drawn after
         // the halos' marks, so only a solid hides a halo.
         const TRENCH_ORDER = ORDER.haloMask + 0.5;
-        type Textured = {meshes: Mesh3[]; shape: Mesh3["geometry"]; own: {map: Uniform}; texture: InstanceType<typeof THREE.Texture> | null; kind: string; wanted: string | null; failed: string | null; trench: boolean; marker: number};
+        type Textured = {meshes: Mesh3[]; shape: Mesh3["geometry"]; own: {map: Uniform}; texture: InstanceType<typeof THREE.Texture> | null; kind: string; wanted: string | null; failed: string | null; trench: boolean; marker: number; frame: LineSet | null};
         const texturedLayers = new Map<number, Textured | "loading" | "error">(), texturedShown = new Set<number>();
+        // An IP section's frame: its top along the ground, its foot as deep as it is hung and
+        // both its ends, ticked every ``tick_m`` metres down each end (ticks DEPTH_TICK_PX long
+        // across the end), light with a dark casing; heavier while its line is under the pointer.
+        const CURTAIN_FRAME = {width: 1, casing: 0.75}, CURTAIN_FRAME_LIT = {width: 2.5, casing: 1}, CURTAIN_COLOUR: Colour = [0.9, 0.92, 0.94], DEPTH_TICK_PX = 8;
+        function curtainFrame(frame: NonNullable<SceneTextured["frame"]>) {
+            const top = frame.top, foot = top.map(p => [p[0], p[1], p[2] - frame.depth_m]);
+            if (top.length < 2) return null;
+            const ends = [[top[0], foot[0]], [top[top.length - 1], foot[foot.length - 1]]];
+            const marks: NonNullable<Parameters<typeof SceneLines.geometry>[1]> = [];
+            for (const [high] of ends) for (let d = frame.tick_m; d < frame.depth_m - 1e-6; d += frame.tick_m)
+                marks.push({at: [high[0], high[1], high[2] - d], toward: [high[0], high[1], high[2] - d - 1], kind: "tick", length: DEPTH_TICK_PX});
+            return lineSet([top, foot, ...ends], {colour: CURTAIN_COLOUR, weight: CURTAIN_FRAME, pull: 1}, "", ORDER.lines, marks);
+        }
         function installTextured(i: number, record: SceneTextured & SceneMeshRecord) {
             const v = o.vertices(record), marker = (record.marker_radius_m ?? 0) > 0 ? record.marker_radius_m! : 0, trench = !!record.trench, proposed = !!record.trench?.proposed;
             const shape = geometry(local(v), marker ? TX.markerOffsets(v) : null, o.faces(record), TX.uvs(record));
@@ -821,7 +922,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     keyed(new THREE.Mesh(shape, stencil(material(TEXTURED_VERTEX, TEXTURED_FRAGMENT, {...own, transparencyPass: {value: 0}}, {colorWrite: false, depthWrite: false}), MARKED, MARKED)), "", ORDER.mark)];
             // A marker grows on the screen beyond the box its vertices give.
             for (const mesh of meshes) mesh.frustumCulled = !marker;
-            texturedLayers.set(i, {meshes, shape, own, texture: null, kind: "", wanted: null, failed: null, trench, marker});
+            texturedLayers.set(i, {meshes, shape, own, texture: null, kind: "", wanted: null, failed: null, trench, marker, frame: record.frame ? curtainFrame(record.frame) : null});
         }
         // A section's picture is filtered as a ground image is (imageTexture): close up as its
         // record says, far off between mipmap levels each the average of the level above (a class
@@ -883,17 +984,23 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 if (on) texturedImage(i, built);
                 else { built.wanted = built.failed = null; if (built.texture) { built.texture.dispose(); built.texture = null; built.own.map.value = null; } }
                 const drawn = on && !!built.texture;
-                for (const mesh of built.meshes) mesh.visible = drawn;
+                // A trench left uncut (``cut`` false) is outlined on the ground by its lines alone.
+                for (const mesh of built.meshes) mesh.visible = drawn && record.trench?.cut !== false;
+                showLines(built.frame, drawn);
+                if (built.frame) weigh(built.frame, record.line_id !== undefined && record.line_id === highlightedLine ? CURTAIN_FRAME_LIT : CURTAIN_FRAME);
                 if (drawn && !built.trench) texturedSeeing = true;
             });
         }
-        // The cut in the ground and the rims of the trenches shown whose geometry is read
-        // (ThreeEngineOptions.trenches), made again when they change. A trench
-        // switched on again cuts the ground and shows its rim at once, while its picture, let go
-        // when it was switched off, is read again. A rim is widened and lifted on the screen
-        // (drill mode 3) and drawn unlit in its outline colour.
-        const RIM_FRAGMENT = "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}";
-        let cutKey = "", rims: Mesh3[] = [];
+        // The cut in the ground and the lines of the trenches shown whose geometry is read
+        // (ThreeEngineOptions.trenches), made again when they change. A trench switched on
+        // again cuts the ground and shows its lines at once, while its picture, let go when it
+        // was switched off, is read again. Its rims, its line and the stretches where it opens a
+        // deposit body are lines on the ground (SceneLines), so far off even a trench a few
+        // metres across shows; a stretch over a body is drawn under the trench's line: before
+        // it, and pulled toward the eye by SLEEVE_PULL of its half width, less than the line's
+        // PULL of its own, so the line lies nearer the eye and over it.
+        const SLEEVE_PULL = 2;
+        let cutKey = "", rims: LineSet[] = [];
         const trenchShown = (built: Textured | "loading" | "error" | undefined, i: number): built is Textured => typeof built === "object" && built.trench && texturedShown.has(i);
         function syncCut() {
             const drawn: number[] = [];
@@ -901,73 +1008,58 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const key = drawn.sort((a, b) => a - b).join(",");
             if (key === cutKey) return;
             cutKey = key;
-            for (const rim of rims) { root.remove(rim); rim.geometry.dispose(); (rim.material as Material3).dispose(); }
+            for (const rim of rims) dropLines(rim);
             const made = T.cut(drawn, renderer.capabilities.maxTextureSize), t = made.textures;
-            rims = made.rims.map(r => {
-                const mesh = keyed(new THREE.Mesh(geometry(local(r.positions), r.normals, null, r.uvs),
-                    material(HOLE_VERTEX, RIM_FRAGMENT, {colour: {value: r.colour}, drill: {value: 3}, drillSize: {value: [r.radius, r.minimum_px, r.lift_px, 0]}})), "", ORDER.lines, LAYER.last);
-                mesh.frustumCulled = false;
-                return mesh;
-            });
+            rims = made.lines.map(r => lineSet(r.paths, {colour: r.colour, weight: SceneLines.WEIGHTS[r.weight], dashed: !!r.dashed, ...(r.far ? {far: r.far} : {}), ...(r.weight === "sleeve" ? {pull: SLEEVE_PULL} : {})}, r.key ?? "", ORDER.lines - (r.weight === "sleeve" ? 0.01 : 0), r.marks)).filter((set): set is LineSet => !!set);
             for (const name of ["cutCells", "cutList", "cutSegs"] as const) cut[name].value.dispose();
             cut.cutCells.value = t ? byteTexture(t.cells) : noCut(); cut.cutList.value = t ? byteTexture(t.list) : noCut(); cut.cutSegs.value = t ? byteTexture(t.segs) : noCut();
             cut.cutGrid.value = made.grid; cut.cutSize.value = made.size; cut.cutRows.value = made.rows;
         }
 
         // ------------------------------------------------------------------ outlines on the ground
-        // A line on the ground follows the relief, densified to about one terrain cell (the
-        // page's densify).
-        function densify(points: number[][]) {
-            const out: number[][] = [];
-            points.forEach((p, i) => {
-                if (i > 0 && o.groundStep > 0) {
-                    const q = points[i - 1], n = Math.min(300, Math.floor(Math.hypot(p[0] - q[0], p[1] - q[1]) / o.groundStep));
-                    for (let k = 1; k <= n; k++) { const t = k / (n + 1); out.push([q[0] + (p[0] - q[0]) * t, q[1] + (p[1] - q[1]) * t]); }
-                }
-                out.push([p[0], p[1]]);
-            });
-            return out;
-        }
-        // A ribbon laid on the ground at its lift; a dotted one carries its across direction and
-        // its distance along, which widen it on the screen as a hole's trace is widened and lay
-        // its dots.
-        function ribbon(points: number[][], lift: number, half: number, dotted: boolean) {
-            const d = densify(points), v: number[] = [], n: number[] = [], uv: number[] = [];
-            let along = 0;
-            for (let i = 1; i < d.length; i++) {
-                const a = d[i - 1], b = d[i], ux = b[0] - a[0], uy = b[1] - a[1], L = Math.hypot(ux, uy);
-                if (L < 1e-6) continue;
-                const cx = -uy / L, cy = ux / L, nx = cx * half, ny = cy * half, az = o.groundZ(a[0], a[1]) + lift, bz = o.groundZ(b[0], b[1]) + lift, s0 = along, s1 = along + L;
-                along = s1;
-                v.push(a[0] - nx, a[1] - ny, az, a[0] + nx, a[1] + ny, az, b[0] + nx, b[1] + ny, bz, a[0] - nx, a[1] - ny, az, b[0] + nx, b[1] + ny, bz, b[0] - nx, b[1] - ny, bz);
-                for (const side of [-1, 1, 1, -1, 1, -1]) n.push(cx * side, cy * side, 0);
-                uv.push(1, s0, 1, s0, 1, s1, 1, s0, 1, s1, 1, s1);
+        // Each outline layer is drawn by its classes, one set of lines a class in its colour, at
+        // its weight (SceneLines.weightOf), its hidden stretches dashed; the areas' outlines
+        // dotted. An IP line also carries a tick at each of its stations and an arrow at its end
+        // pointing the way its chainage runs (``stations``). Each ring's path is kept, which
+        // picking measures the pointer's distance from, and the ring under the pointer can be
+        // drawn again wider (``highlight``).
+        type BuiltOverlay = {sets: LineSet[]; weight: ReturnType<typeof SceneLines.weightOf>};
+        const overlays = new Map<number, BuiltOverlay | "loading" | "error">(), overlayShown = new Set<number>(), ringPaths = new Map<string, Vec3[]>();
+        const overlayRings = new Map<number, OverlayRing[]>();
+        const TICK_PX = 7, ARROW_PX = 11;
+        function stationMarks(ring: OverlayRing, path: number[][]) {
+            const marks: NonNullable<Parameters<typeof SceneLines.geometry>[1]> = [], pts = ring.pts;
+            if (!ring.stations || pts.length < 2) return marks;
+            for (let i = 0; i < pts.length; i++) {
+                const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], z = o.drape([pts[i]], LINE_LIFT_M)[0][2];
+                marks.push({at: [pts[i][0], pts[i][1], z], toward: [pts[i][0] + (b[0] - a[0]), pts[i][1] + (b[1] - a[1]), z], kind: "tick", length: TICK_PX});
             }
-            if (!v.length) return null;
-            return {shape: geometry(local(v), dotted ? n : null, null, dotted ? uv : null), path: d.map(p => [p[0], p[1], o.groundZ(p[0], p[1]) + lift] as Vec3)};
+            const end = path[path.length - 1], before = pts[pts.length - 2], last = pts[pts.length - 1];
+            marks.push({at: end, toward: [end[0] + (last[0] - before[0]), end[1] + (last[1] - before[1]), end[2]], kind: "arrow", length: ARROW_PX});
+            return marks;
         }
-        const DOTTED_VERTEX = `uniform float vexag;varying vec2 vuv;varying float vd;${SceneDrillLogs.GLSL}void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 q=drillPlace(world.xyz,normal,uv,vexag);vuv=uv;vec4 seen=viewMatrix*vec4(q,1.);vd=length(seen.xyz);gl_Position=projectionMatrix*seen;}`;
-        const DOTTED_FRAGMENT = `uniform vec3 colour;uniform vec3 dots;varying vec2 vuv;varying float vd;${o.dotted.glsl}void main(){float a=0.95*dotted(vuv.y);if(a<=0.)discard;gl_FragColor=vec4(colour,a);}`;
-        const overlays = new Map<number, Mesh3[] | "loading" | "error">(), overlayShown = new Set<number>(), ringPaths = new Map<string, Vec3[]>();
-        const overlayHalf = (ov: SceneOverlay) => o.ribbon / 2 * (ov.line_style === "dotted" ? 1 : ov.line_width ?? 1);
         function installOverlay(oi: number, rings: OverlayRing[]) {
-            const ov = S.overlays![oi], colours = new Map(ov.classes.map(c => [c.key, c.colour] as const)), meshes: Mesh3[] = [], dotted = ov.line_style === "dotted", half = overlayHalf(ov);
+            const ov = S.overlays![oi], colours = new Map(ov.classes.map(c => [c.key, c.colour] as const)), dotted = ov.line_style === "dotted", weight = SceneLines.weightOf(ov);
+            const byClass = new Map<string, {paths: number[][][]; marks: NonNullable<Parameters<typeof SceneLines.geometry>[1]>}>();
             rings.forEach((ring, ri) => {
-                const made = ribbon(ring.pts, o.lift * (ring.lift || 1), half, dotted);
-                if (!made) return;
-                const colour = colours.get(ring.cls!) || o.style.outline_fallback;
-                // A ribbon writes its depth, so the see-through ground, laid a
-                // little behind its own depth, leaves it in front.
-                const drawn = dotted
-                    ? material(DOTTED_VERTEX, DOTTED_FRAGMENT, {colour: {value: colour}, drill: {value: 1}, drillSize: {value: [half, o.dotted.px, 0, 0]}}, {transparent: true})
-                    : material(PLAIN_VERTEX, LINE_FRAGMENT, {colour: {value: colour}, alpha: {value: 0.95}}, {transparent: true});
-                const mesh = keyed(new THREE.Mesh(made.shape, drawn), `overlay:${oi}:${ri}`, ORDER.lines, LAYER.last);
-                mesh.frustumCulled = false;
-                meshes.push(mesh);
-                ringPaths.set(`overlay:${oi}:${ri}`, made.path);
+                if (ring.pts.length < 2) return;
+                const path = draped(ring.pts, LINE_LIFT_M * (ring.lift || 1));
+                ringPaths.set(`overlay:${oi}:${ri}`, path as Vec3[]);
+                const group = byClass.get(ring.cls ?? "") ?? {paths: [], marks: []};
+                group.paths.push(path); group.marks.push(...stationMarks(ring, path));
+                byClass.set(ring.cls ?? "", group);
             });
-            overlays.set(oi, meshes);
+            const sets: LineSet[] = [];
+            byClass.forEach((group, cls) => {
+                const set = lineSet(group.paths, {colour: colours.get(cls) || o.style.outline_fallback, weight, dotted, hidden: true}, `overlay:${oi}`, ORDER.lines, group.marks);
+                if (set) sets.push(set);
+            });
+            overlayRings.set(oi, rings);
+            overlays.set(oi, {sets, weight});
         }
+        // The outline under the pointer (``overlay:<layer>:<ring>``), drawn again over itself two
+        // pixels wider in its colour, and the curtains it names (``highlight``).
+        let highlighted: string | null = null, highlightSet: LineSet | null = null, highlightedLine: string | null = null;
         function syncOverlays() {
             (S.overlays || []).forEach((ov, oi) => {
                 const on = overlayShown.has(oi);
@@ -979,17 +1071,23 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     }
                 }
                 const built = overlays.get(oi);
-                if (Array.isArray(built)) for (const mesh of built) mesh.visible = on;
+                if (typeof built === "object") for (const set of built.sets) showLines(set, on);
             });
+            const match = highlighted ? /^overlay:(\d+):(\d+)$/.exec(highlighted) : null;
+            if (highlightSet) showLines(highlightSet, !!match && overlayShown.has(+match[1]));
         }
-        // The licence boundary, a line one pixel wide, half a lift above the ground.
-        const boundary = (S.boundary || []).map(ring => {
-            const v: number[] = [];
-            for (const p of densify(ring)) v.push(p[0], p[1], o.groundZ(p[0], p[1]) + o.lift * 0.5);
-            const line = new THREE.Line(geometry(local(v)), material(PLAIN_VERTEX, LINE_FRAGMENT, {colour: {value: o.style.boundary}, alpha: {value: 1}}, {transparent: true}));
-            line.frustumCulled = false;
-            return keyed(line, "boundary", ORDER.lines, LAYER.last);
-        });
+        function highlight(key: string | null) {
+            if (key === highlighted) return;
+            highlighted = key; dropLines(highlightSet); highlightSet = null; highlightedLine = null;
+            const match = key ? /^overlay:(\d+):(\d+)$/.exec(key) : null, built = match ? overlays.get(+match[1]) : undefined, path = key ? ringPaths.get(key) : undefined;
+            if (!match || typeof built !== "object" || !path) return;
+            const ov = S.overlays![+match[1]], ring = overlayRings.get(+match[1])?.[+match[2]], colours = new Map(ov.classes.map(c => [c.key, c.colour] as const));
+            if (ring?.stations && ring.label) highlightedLine = ring.label;
+            const weight = {width: built.weight.width + 2, casing: built.weight.casing + 0.5};
+            highlightSet = lineSet([path], {colour: (ring && colours.get(ring.cls!)) || o.style.outline_fallback, weight}, "", ORDER.lines + 0.5, ring ? stationMarks(ring, path) : []);
+        }
+        // The licence boundary, the heaviest line on the ground.
+        const boundary = lineSet((S.boundary || []).map(ring => draped(ring)), {colour: o.style.boundary, weight: SceneLines.WEIGHTS.boundary, hidden: true}, "boundary", ORDER.lines);
         let boundaryShown = true;
 
         // ------------------------------------------------------------------ geological surfaces
@@ -1003,10 +1101,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const own = {alpha: {value: 1}, transparencyPass: see ? seePass : {value: 0}};
             made.userData.own = own;
             made.onBeforeCompile = shader => {
-                Object.assign(shader.uniforms, own);
+                Object.assign(shader.uniforms, {look: shared.look, lookHaze: shared.lookHaze, lookHorizon: shared.lookHorizon, lookPivot: shared.lookPivot}, own);
                 shader.fragmentShader = shader.fragmentShader
-                    .replace("#include <common>", `#include <common>\nuniform float alpha;uniform int transparencyPass;\n${SceneShading.GLSL}`)
-                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight);float a=alpha;${SEE_OUTPUT}`)
+                    .replace("#include <common>", `#include <common>\nuniform float alpha;uniform int transparencyPass;\n${SceneShading.GLSL}\n${SceneLook.GLSL}`)
+                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight);float a=alpha;${SHELL_SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
             made.customProgramCacheKey = () => `scene-geology:${see ? 1 : 0}`;
@@ -1046,25 +1144,25 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // ------------------------------------------------------------------ the view's frame
         // The ground grid with its RL post, the floor with the box's upright edges, the MVI arrows
         // and the parts' depth-to-top droppers, in the page's colours and opacities (scene_page
-        // FRAME_LINES), lit as an outline is, after the ground and before the see-through ground.
-        function frameLines(points: ArrayLike<number>, lines: SceneLines) {
-            const made = keyed(new THREE.LineSegments(geometry(local(points)), material(PLAIN_VERTEX, LINE_FRAGMENT, {colour: {value: lines.colour}, alpha: {value: lines.alpha}}, {transparent: true})),
-                "", ORDER.lines, LAYER.last);
-            made.frustumCulled = false;
-            return made;
+        // FRAME_LINES), as hairlines (SceneLines.WEIGHTS.frame) after the ground and before the
+        // see-through ground. Each is given as pairs of points.
+        function frameLines(points: ArrayLike<number>, lines: FrameLines) {
+            const pairs: number[][][] = [];
+            for (let k = 0; k + 5 < points.length; k += 6) pairs.push([[points[k], points[k + 1], points[k + 2]], [points[k + 3], points[k + 4], points[k + 5]]]);
+            return lineSet(pairs, {colour: lines.colour, alpha: lines.alpha, weight: SceneLines.WEIGHTS.frame}, "", ORDER.lines);
         }
         const F = o.lines;
         const framing = {grid: F.grid && frameLines(F.grid.points, F.grid), floor: F.floor && frameLines(F.floor.points, F.floor), arrows: F.arrows && frameLines(F.arrows.points, F.arrows)};
         const framingShown = new Set<string>(), droppersShown = new Set<number>();
         // The droppers shown, made again when they change (a part picked in the table shows its
         // own alone).
-        let dropperKey = "", droppers: Lines3 | null = null;
+        let dropperKey = "", droppers: LineSet | null = null;
         function syncFraming() {
-            for (const [name, lines] of Object.entries(framing)) if (lines) lines.visible = framingShown.has(name);
+            for (const [name, lines] of Object.entries(framing)) showLines(lines, framingShown.has(name));
             const D = F.droppers, shown = [...droppersShown].sort((a, b) => a - b), key = shown.join(",");
             if (!D || key === dropperKey) return;
             dropperKey = key;
-            if (droppers) { root.remove(droppers); droppers.geometry.dispose(); (droppers.material as Material3).dispose(); droppers = null; }
+            dropLines(droppers); droppers = null;
             if (!shown.length) return;
             const points: number[] = [];
             for (const i of shown) for (let k = 0; k < 6; k++) points.push(D.points[6 * i + k]);
@@ -1110,27 +1208,24 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // hole being edited is as wide as a best-ranked hole. Its stretches inside the shells and
         // bodies shown are aquamarine sleeves drawn through the bodies' surfaces, as a proposed
         // hole's stretch inside a deposit body is (syncCrossings).
-        let sketched: Mesh3[] = [], sketchedKey = "";
+        let sketched: DrillDrawn[] = [], sketchedKey = "";
         function sketch(drawings: SketchDrawing[]) {
             const key = JSON.stringify(drawings);
             if (key === sketchedKey) return;
             sketchedKey = key;
-            for (const mesh of sketched) { root.remove(mesh); mesh.geometry.dispose(); (mesh.material as Material3).dispose(); }
+            for (const drawn of sketched) drawn.drop();
             sketched = [];
-            const add = (m: DrillMesh, order: number, settings: Partial<Material3> = {}) => {
-                const mesh = drillSymbol(m, settings);
-                if (mesh) sketched.push(keyed(mesh, "", order, LAYER.last));
-                return mesh?.material as Material3 | undefined;
+            const add = (drawn: DrillDrawn, order: number) => {
+                for (const mesh of drawn.meshes) keyed(mesh, "", order + (mesh.renderOrder - ORDER.holes), LAYER.last);
+                sketched.push(drawn);
             };
+            const crossing = (made: Material3) => { stencil(made, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE); };
             for (const d of drawings) {
-                const radius = d.current ? ds.proposed_best_radius_m : ds.radius_m, minimum_px = ds.trace_minimum_px + (d.current ? 2 : 0);
-                for (const dash of d.dashes) { const look = add({colour: ds.planned_color, radius, minimum_px, paths: [dash]}, ORDER.holes); if (look) stencil(look, HOLE, HOLE); }
-                const rim = add({colour: ds.trace_halo_color, radius, minimum_px, paths: [d.path]}, ORDER.holes);
-                if (rim) { rim.uniforms.casing!.value = ds.proposed_casing_px; stencil(rim, HOLE, HOLE); }
-                for (const sleeve of d.sleeves) {
-                    const look = add({colour: ds.planned_color, radius: ds.proposed_target_radius_m, minimum_px: ds.trace_minimum_px + 4, paths: [sleeve]}, CROSSING_ORDER, {depthTest: false, depthWrite: false, transparent: true});
-                    if (look) stencil(look, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE);
-                }
+                const radius = d.current ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (d.current ? 2 : 0);
+                add(drillLine([d.path], ds.trace_halo_color, radius, minimum, ds.proposed_casing_px, {}, holeMark), ORDER.holes);
+                if (d.dashes.length) add(drillLine(d.dashes, ds.planned_color, radius, minimum, 0, {}, holeMark), ORDER.holes + 0.1);
+                if (d.sleeves.length) add(drillLine(d.sleeves, ds.planned_color, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, ds.proposed_casing_px,
+                    {depthTest: false, depthWrite: false, transparent: true}, crossing), CROSSING_ORDER);
             }
         }
 
@@ -1138,15 +1233,13 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // The measured line, in the scene style's yellow green (measure), drawn through whatever
         // lies in front of it and after everything but the mark round the open feature.
         const MEASURE_ORDER = CROSSING_ORDER + 0.25;
-        let measured: InstanceType<typeof THREE.Line> | null = null;
+        let measured: LineSet | null = null, measuredKey = "";
         function measure(points: Vec3[] | null) {
             const key = points && points.length === 2 ? points.flat().join(",") : "";
-            if (key === (measured?.userData.points ?? "")) return;
-            if (measured) { root.remove(measured); measured.geometry.dispose(); (measured.material as Material3).dispose(); measured = null; }
+            if (key === measuredKey) return;
+            dropLines(measured); measured = null; measuredKey = key;
             if (!key) return;
-            measured = keyed(new THREE.Line(geometry(new Float32Array(points!.flat())), material(PLAIN_VERTEX, LINE_FRAGMENT, {colour: {value: o.style.measure}, alpha: {value: 1}},
-                {depthTest: false, depthWrite: false, transparent: true})), "", MEASURE_ORDER, LAYER.last);
-            measured.userData.points = key; measured.frustumCulled = false;
+            measured = lineSet([points!.map(p => [p[0] + O[0], p[1] + O[1], p[2] + O[2]])], {colour: o.style.measure, weight: SceneLines.WEIGHTS.track, always: true}, "", MEASURE_ORDER);
         }
         // The slice as three.js's clipping planes, in the scene's coordinates with heights
         // exaggerated: a slab between two planes, or one plane above which everything is
@@ -1210,12 +1303,15 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             return built === undefined ? (waiting ? "loading" : "idle") : built === "loading" || built === "error" ? built : "ready";
         }
         // A body or a geological surface below full opacity is drawn see-through (an isolation's
-        // ghost among them); the ground below full opacity is laid see-through over what lies
-        // beneath it.
-        function opacity(key: string, alpha: number) {
+        // ghost among them, ``firm`` false: as faint at its rims as across its faces); the ground
+        // below full opacity is laid see-through over what lies beneath it.
+        function opacity(key: string, alpha: number, firm = true) {
             const match = /^(body|geology):(\d+)$/.exec(key);
-            if (match) (match[1] === "body" ? bodyAlpha : geologyAlpha).set(+match[2], alpha);
-            else if (key === "ground") groundAlpha = alpha;
+            if (key === "ground") groundAlpha = alpha;
+            if (!match) return;
+            (match[1] === "body" ? bodyAlpha : geologyAlpha).set(+match[2], alpha);
+            if (match[1] === "body" && firm) bodyFaint.delete(+match[2]);
+            else if (match[1] === "body") bodyFaint.add(+match[2]);
         }
         // A body's fill: its solid and see-through materials take it at once; one not yet
         // installed takes it when it is.
@@ -1301,11 +1397,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             shared.vexag.value = next.vexag; shared.pxm.value = next.pxm; shared.eye.value = next.eye; shared.right.value = next.right;
             // The world's east, north and up in view space: the view's first three columns.
             shared.east.value = [v[0], v[1], v[2]]; shared.north.value = [v[4], v[5], v[6]]; shared.up.value = [v[8], v[9], v[10]];
-            shared.stipple.value = [1, next.pxm, next.vexag, o.stipple.px]; shared.dots.value = [o.dotted.px, o.dotted.spacing, next.pxm];
+            shared.stipple.value = [1, next.pxm, next.vexag, o.stipple.px];
             // The key light turns with the camera: its direction in view space is
             // SceneShading.KEY_LIGHT, so in the world it is that direction turned back by the view's rotation.
             const k = SceneShading.KEY_LIGHT, d = [0, 4, 8].map(c => v[c] * k[0] + v[c + 1] * k[1] + v[c + 2] * k[2]);
             keyLight.position.set(d[0], d[1], d[2]);
+            syncLook();
             root.scale.set(1, 1, next.vexag);
         }
 
@@ -1329,6 +1426,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         function occlusionPasses(width: number, height: number) {
             let solids = false;
             bodies.forEach(built => { if (typeof built === "object") for (const made of [built.body, built.beyond]) if (made?.mesh.visible) solids = true; });
+            if (!appearance.occlusion) solids = false;
             occlusion.occlusionOn.value = solids ? 1 : 0;
             if (!solids || !frame) return;
             const w = Math.max(1, Math.ceil(width / 2)), h = Math.max(1, Math.ceil(height / 2));
@@ -1405,13 +1503,14 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             // ``blended`` they are drawn opaque, after the solids.
             const see = blended && (seeing || texturedSeeing || geologySeeing);
             syncGround(see, renderer.getPixelRatio() * scale); syncOverlays(); syncCut(); syncLogs(); syncCrossings(); syncFraming(); syncSlice();
-            holeParts.forEach((part, i) => { for (const mesh of part.meshes) mesh.visible = holeShown.has(i); });
-            for (const line of boundary) line.visible = boundaryShown;
+            holeParts.forEach((part, i) => { for (const piece of part.pieces) for (const mesh of piece.meshes) mesh.visible = holeShown.has(i) && (!mesh.userData.tube || appearance.tubes); });
+            showLines(boundary, boundaryShown);
             for (const {shown, twins} of outlineMeshes) { const on = shown(); for (const twin of twins) twin.visible = on; }
             // Below full ground opacity the halos are laid over the see-through ground.
             bodies.forEach(built => { if (typeof built === "object" && built.halos[1]) built.halos[1].renderOrder = groundAlpha < 1 ? ORDER.haloSee : ORDER.haloGlow; });
             renderer.info.reset();
             renderer.getDrawingBufferSize(buffer);
+            SceneLines.frame(buffer.x, buffer.y, renderer.getPixelRatio() * scale, frame!.pxm);
             return see;
         }
         function paint(see: boolean) {
@@ -1433,11 +1532,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // times the frame's size, drawn a canvas at a time, so the graphics card never holds more
         // than the screen does (the snapshot, SceneSnapshot). Each tile is the frame's camera with
         // its projection narrowed to the tile, so whatever keeps a size on the screen (a hole's
-        // least width, a marker, a dot) is drawn k times as large, as is the picture; the ground's
-        // contours are drawn k times as wide; and the solids' occlusion is the whole frame's,
-        // worked out once before the row and read by each tile at its place in it, so the tiles
-        // meet without a seam. A line three.js draws as a line (the licence boundary, the frame's
-        // grid) stays one device pixel wide.
+        // least width, a marker, a dot) is drawn k times as large, as is the picture; every line
+        // (SceneLines) and the ground's contours are drawn k times as wide; and the solids'
+        // occlusion is the whole frame's, worked out once before the row and read by each tile at
+        // its place in it, so the tiles meet without a seam.
         function tileRow(row: number, k: number, copy: (column: number) => void) {
             if (!frame) return;
             const whole = frame, P = whole.projection;
@@ -1549,17 +1647,19 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 }
             }
             // A trench is reached as far as its rim: its openings' centre-lines on the ground,
-            // each half its width wide and the rim's least half width more.
+            // each half its width wide and the rim's drawn half width more.
+            const rimReach = SceneLines.reach(SceneLines.WEIGHTS.track);
             texturedLayers.forEach((built, i) => {
                 if (!trenchShown(built, i)) return;
                 const trench = S.textured![i].trench!;
                 for (const opening of trench.openings ?? (trench.footprint ? [trench.footprint] : []))
-                    consider(`trench:${i}`, opening.line.map(p => [p[0], p[1], o.groundZ(p[0], p[1])] as Vec3), metre => opening.half_width_m / Math.max(metre, 1e-9) + T.rimPx / 2);
+                    consider(`trench:${i}`, opening.line.map(p => [p[0], p[1], o.groundZ(p[0], p[1])] as Vec3), metre => opening.half_width_m / Math.max(metre, 1e-9) + rimReach);
             });
+            // An outline is reached as far as it is drawn, its core and casing.
             overlays.forEach((built, oi) => {
-                if (!overlayShown.has(oi) || !Array.isArray(built)) return;
-                const ov = S.overlays![oi], half = overlayHalf(ov), least = ov.line_style === "dotted" ? o.dotted.px / 2 : 0;
-                ringPaths.forEach((path, key) => { if (key.startsWith(`overlay:${oi}:`)) consider(key, path, metre => Math.max(half / Math.max(metre, 1e-9), least)); });
+                if (!overlayShown.has(oi) || typeof built !== "object") return;
+                const reach = SceneLines.reach(built.weight);
+                ringPaths.forEach((path, key) => { if (key.startsWith(`overlay:${oi}:`)) consider(key, path, () => reach); });
             });
             return best as ScenePick | null;
         }
@@ -1651,6 +1751,19 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             stats: () => ({calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number}),
             outlined: () => outlined,
+            /** The reader's switches under Display (SceneLook): a body drawn from its cells is
+                drawn again when how it is drawn changes. */
+            look: (next: typeof SceneLook.DEFAULTS) => {
+                const before = appearance.bodies;
+                Object.assign(appearance, next);
+                if (appearance.bodies !== before) records.forEach((_, i) => { if (S.bodies[i].cell_mask) reshape(`body:${i}`); });
+            },
+            /** The ground cut open over the body in focus: a disc of ``radius`` metres about
+                ``centre`` (east, north), or none. */
+            focus: (cut: {centre: number[]; radius: number} | null) => {
+                shared.focusCut.value = cut ? [cut.centre[0] - O[0], cut.centre[1] - O[1], cut.radius, 1] : [0, 0, 0, 0];
+            },
+            highlight,
             /** What a layer the page draws of its own (scene_section, scene_volume) is made with:
                 the engine's materials (``material``, the solids' ``bodyMaterial``), its stencil
                 and depth steps, a place in the scene (``add`` as ``keyed`` places a layer,
@@ -1661,14 +1774,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 investigation and the largest texture the device takes. */
             layers: {material, bodyMaterial, stencil, behind, add: keyed, remove: (object: Object3) => { root.remove(object); },
                 LAYER, ORDER, MARKED, toLinear, style: o.style, stipple: o.stipple.glsl, maxTexture: renderer.capabilities.maxTextureSize},
-            /** The tubes each hole is drawn with, for measuring: its trace, then its sleeves, each
-                followed by its casing where it has one, each with its colour, its radius in metres,
-                its casing's pixels on each side (0 for the tube itself) and its count of triangle
-                indices. */
-            holeSymbols: () => [...holeParts].map(([hole, part]) => ({hole, tubes: part.meshes.map(mesh => {
-                const uniforms = (mesh.material as Material3).uniforms;
-                return {colour: uniforms.colour!.value as Colour, radius: (uniforms.drillSize!.value as number[])[0], casing: (uniforms.casing?.value as number | undefined) ?? 0, indices: mesh.geometry.index?.count ?? 0};
-            })})),
+            /** The pieces each hole is drawn with, for measuring: its trace, then its sleeves, each
+                with its colour, its radius in metres, its casing's pixels on each side (0 for
+                none) and its tube's count of triangle indices. */
+            holeSymbols: () => [...holeParts].map(([hole, part]) => ({hole, tubes: part.pieces.map(piece => ({colour: piece.colour, radius: piece.radius, casing: piece.casing,
+                casingColour: (piece.meshes.find(mesh => !mesh.userData.tube)?.material as Material3 | undefined)?.uniforms.lineCasing?.value ?? null,
+                indices: piece.tubes.reduce((sum, tube) => sum + (tube.geometry.index?.count ?? 0), 0)}))})),
         } satisfies SceneEngineApi & Record<string, unknown>;
     }
     return {context, create};

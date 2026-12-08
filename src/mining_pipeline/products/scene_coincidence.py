@@ -176,6 +176,29 @@ def cell_surface(grid: np.ndarray, origin, cell: float):
     return isosurfaces.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False), refine
 
 
+def cell_record(centres, cell: float) -> dict[str, Any]:
+    """A body's cells as the 3-D view draws it on their faces (its Display > Bodies switch,
+    ``SceneLook.cellBody``): the lower corner of the box of whole cells round them, the cell, the
+    cells along x, y and z, and which of them the body holds, one bit each in x fastest, then y,
+    then z (``numpy.packbits`` little-endian), in base64. ``centres`` are the cells' centres."""
+
+    import base64
+
+    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
+    low = centres.min(axis=0) - cell / 2
+    index = np.rint((centres - low) / cell - 0.5).astype(np.int64)
+    shape = index.max(axis=0) + 1
+    held = np.zeros((int(shape[2]), int(shape[1]), int(shape[0])), dtype=bool)
+    held[index[:, 2], index[:, 1], index[:, 0]] = True
+    packed = np.packbits(held.ravel(), bitorder="little")
+    return {
+        "origin": [float(v) for v in low],
+        "cell": float(cell),
+        "shape": [int(v) for v in shape],
+        "held": base64.b64encode(packed.tobytes()).decode("ascii"),
+    }
+
+
 def _body(body, heading: Mapping[str, Any], unit: str) -> dict[str, Any]:
     return {
         "id": body.body_id,

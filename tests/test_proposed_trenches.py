@@ -33,14 +33,15 @@ def terrain(eastings, northings):
 def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_path):
     """Every programme trench is one colour, the shared standard's proposed-trench colour, and a
     channel in the drilling list of its drill programme's area, or of the area holding its first
-    point where its run names none: each stretch dug as a
-    trench or a stepped trench to the design's reach, its floor the design's width and its walls
-    sloped as the volume takes them (1 to 1 below 1.52 m), each pit a square pit of the design's
-    size, and the stretches dug neither way a dashed line; its record carries its details and its
-    dimensions."""
+    point where its run names none: each stretch dug as a trench or a stepped trench to the
+    design's reach, its floor level and the design's width, its walls upright for the lowest
+    1.52 m and sloped 1 to 1 above, each pit a square pit of the design's size, and the stretches
+    dug neither way left as ground; its record carries its dug stretches and pits by chainage,
+    its details and its dimensions."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.proposed_trenches import (
+        BENCH_M,
         TRENCH_LAYER,
         proposed_trenches,
         trench_channels,
@@ -62,7 +63,8 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
     # The run recorded no trench settings: the standard's dimensions, and it says so.
     size = first["dimensions"]
     assert (size["depth_m"], size["floor_width_m"], size["wall_slope_h_per_v"]) == (3.0, 1.0, 1.0)
-    assert (size["top_width_m"], size["pit_width_m"], size["pit_depth_m"]) == (7.0, 1.0, 1.5)
+    assert (size["pit_width_m"], size["pit_depth_m"]) == (1.0, 1.5)
+    assert size["top_width_m"] == pytest.approx(3.96)
     assert size["source"].startswith("the standard's trench defaults")
 
     layers, facts = trench_channels(trenches, terrain, AREAS)
@@ -90,11 +92,13 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
         [E0 - 20.0, N0],
     ]
     # The ground is opened over each dug stretch at its width at the ground, and over each pit.
-    openings = [(o["line"][0][0] - (E0 - 100.0), o["line"][-1][0] - (E0 - 100.0), o["half_width_m"]) for o in trench["openings"]]  # fmt: skip
-    assert openings == [(0.0, 40.0, 3.5), (50.0, 80.0, 3.5), (41.5, 42.5, 0.5), (46.5, 47.5, 0.5)]
-    # Between them, the stretches dug neither way lie dashed on the ground.
-    undug = [(u[0][0] - (E0 - 100.0), u[-1][0] - (E0 - 100.0)) for u in trench["undug"]]
-    assert undug == [(40.0, 41.5), (42.5, 46.5), (47.5, 50.0)]
+    openings = [(o["line"][0][0] - (E0 - 100.0), o["line"][-1][0] - (E0 - 100.0), round(o["half_width_m"], 6)) for o in trench["openings"]]  # fmt: skip
+    assert openings == [(0.0, 40.0, 1.98), (50.0, 80.0, 1.98), (41.5, 42.5, 0.5), (46.5, 47.5, 0.5)]
+    # The page draws its dug stretches and pits on its line by chainage, a stepped stretch's
+    # benches ticked; the stretches dug neither way are gaps, of which nothing is recorded.
+    assert trench["pieces"] == [[0.0, 40.0, "trench"], [50.0, 80.0, "stepped"]]
+    assert trench["pits"] == [42.0, 47.0] and trench["bench_m"] == BENCH_M == 5.0
+    assert "undug" not in trench
     # Its details are the run's own values, with the channel's dimensions.
     record = trench["proposed"]
     assert (record["id"], record["run"], record["drawn"]) == ("TR-01", "drill", 2)
@@ -105,27 +109,40 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
     assert record["volume_m3"] == 843.0 and record["samples"] == 62
     assert record["cost_usd"] is None and record["information_gain_nats"] == 0.18
     assert record["strike_source"] == "measured attitudes" and record["families"] == []
-    assert (record["depth_m"], record["floor_width_m"], record["top_width_m"]) == (3.0, 1.0, 7.0)
-    # Every corner of the channel lies on the ground or at its depth below it: the trench's 3 m
-    # under the ground, a pit's 1.5 m; a floor corner lies half the floor's width from the
-    # centre-line, a lip half the width at the ground.
+    assert (record["depth_m"], record["floor_width_m"], record["vertical_wall_m"]) == (
+        3.0,
+        1.0,
+        1.52,
+    )
+    assert record["top_width_m"] == 3.96
+    # Every corner of a dug stretch lies on the ground at a lip, half the width at the ground from
+    # the centre-line, or half the floor's width from it, where the walls are upright: at the
+    # floor, level across and 3 m below the ground on the centre-line, or at the knee 1.52 m above
+    # it. A pit's corners lie 1.5 m below the ground.
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
 
     points, faces = decode_display_surface(layer)
-    below = terrain(points[:, 0], points[:, 1]) - points[:, 2]
+    ground = terrain(points[:, 0], points[:, 1])
+    centre = terrain(points[:, 0], np.full(len(points), N0))
     across = np.abs(points[:, 1] - N0)
     along = points[:, 0] - (E0 - 100.0)
     in_pit = ((along > 41.4) & (along < 42.6)) | ((along > 46.4) & (along < 47.6))
-    lips = np.isclose(below, 0.0, atol=0.02)
-    trench_feet = ~lips & ~in_pit
-    assert np.allclose(across[lips & ~in_pit], 3.5, atol=1e-6)
-    assert np.allclose(across[trench_feet], 0.5, atol=1e-6)
-    # A foot lies 3 m below the ground above the lip it hangs from: on the tilted ground, the
-    # foot's own ground differs from the lip's by the slope across half the wall.
-    assert np.allclose(below[trench_feet], 3.0, atol=0.08)
-    assert np.allclose(below[in_pit & ~lips], 1.5, atol=0.02) and np.allclose(across[in_pit], 0.5)
+    lips = np.isclose(ground, points[:, 2], atol=2e-3)
+    sunk = ~lips & ~in_pit
+    assert np.allclose(across[lips & ~in_pit], 1.98, atol=1e-3)
+    assert np.allclose(across[sunk], 0.5, atol=1e-3)
+    trenched = sunk & (along <= 40.0)
+    assert set(np.round(centre[trenched] - points[trenched, 2], 3)) == {3.0, 1.48}
+    # The stepped stretch is dug in 5 m benches, each floor level both ways, 3 m below the ground
+    # on the centre-line at the bench's middle, the ground rising evenly along it.
+    for k in range(6):
+        bench = sunk & (along > 50.0 + 5 * k) & (along < 55.0 + 5 * k)
+        floor = terrain(E0 - 100.0 + 52.5 + 5 * k, N0) - 3.0
+        assert set(np.round(points[bench, 2] - floor, 3)) == {0.0, 1.52}, k
+    assert np.allclose((ground - points[:, 2])[in_pit & ~lips], 1.5, atol=0.02)
+    assert np.allclose(across[in_pit], 0.5, atol=1e-3)
     assert len(faces) and facts[0]["drawn"] and facts[0]["pits"] == 2 and facts[0]["pieces"] == 2
-    assert facts[0]["undug_drawn_dashed_m"] == 8.0
+    assert "undug_drawn_dashed_m" not in facts[0]
 
 
 def test_a_run_s_own_trench_settings_set_the_channel(tmp_path):
@@ -148,6 +165,115 @@ def test_a_run_s_own_trench_settings_set_the_channel(tmp_path):
     (layer,), _ = trench_channels([trench], terrain, AREAS)
     halves = {opening["half_width_m"] for opening in layer["trench"]["openings"]}
     assert halves == {1.0, 0.6}
+
+
+def _section(layer, along_m: float, *, start: float = E0 - 100.0):
+    """The corners of a channel's cross-section ``along_m`` metres along a trench laid east from
+    ``start`` on level ground at 1000 m: each one's distance from the centre-line and depth."""
+
+    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+
+    points, _ = decode_display_surface(layer)
+    at = points[np.isclose(points[:, 0] - start, along_m, atol=1e-3)]
+    return {(round(abs(y - N0), 3), round(1000.0 - z, 3)) for _, y, z in at}
+
+
+def test_a_trench_deeper_than_1_52_m_is_upright_below_and_sloped_above_it(tmp_path):
+    """The owner's request of 8 December 2026: a proposed trench is drawn as a channel with a
+    wall on each side and a flat floor, at true scale. At the 3 m reach its floor is 1 m wide,
+    3 m down and level across, its walls upright for the lowest 1.52 m and sloped 1 to 1 above to
+    the ground, 3.96 m apart there: 5.19 m2 of section, less than the 12 m2 the design's volume is
+    taken at. A 1.5 m reach needs no slope: the section is a rectangle."""
+
+    import json
+
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
+    from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_channels
+
+    def level(eastings, northings):
+        return np.full(np.shape(eastings), 1000.0)
+
+    drill = with_trenches(empty_drill_run(tmp_path / "drill", epsg=EPSG), E0 - 100.0, N0)
+    (trench,), _ = proposed_trenches([drill])
+    size = trench["dimensions"]
+    assert (size["vertical_wall_m"], size["wall_slope_h_per_v"]) == (1.52, 1.0)
+    assert size["top_width_m"] == pytest.approx(3.96)
+    (layer,), _ = trench_channels([trench], level, AREAS)
+    section = _section(layer, 20.0)
+    assert section == {(1.98, 0.0), (0.5, 1.48), (0.5, 3.0)}
+    # Left lip, knee, foot, then the right's in turn: the section's area by the shoelace rule.
+    corners = np.array([(1.98, 0.0), (0.5, -1.48), (0.5, -3.0), (-0.5, -3.0), (-0.5, -1.48), (-1.98, 0.0)])  # fmt: skip
+    x, z = corners.T
+    area = 0.5 * abs(np.dot(x, np.roll(z, -1)) - np.dot(z, np.roll(x, -1)))
+    assert area == pytest.approx(5.19, abs=0.01) and TrenchSearch().section_m2() == 12.0
+
+    settings = {"reach_m": 1.5, "width_m": 1.0, "wall_slope_h_per_v": 1.0, "pit_width_m": 1.0, "pit_depth_m": 1.5}  # fmt: skip
+    (drill / "06_designs" / "Designs_Summary.json").write_text(
+        json.dumps({"trenches": {"settings": settings}}), encoding="utf-8"
+    )
+    (shallow,), _ = proposed_trenches([drill])
+    size = shallow["dimensions"]
+    assert (size["vertical_wall_m"], size["wall_slope_h_per_v"], size["top_width_m"]) == (1.5, 0.0, 1.0)  # fmt: skip
+    (layer,), _ = trench_channels([shallow], level, AREAS)
+    assert _section(layer, 20.0) == {(0.5, 0.0), (0.5, 1.5)}
+    assert _section(layer, 60.0) == {(0.5, 0.0), (0.5, 1.5)}
+
+
+def test_a_stepped_stretch_is_dug_in_level_benches_with_upright_risers_between(tmp_path):
+    """On ground rising 2 m in 5 m along the trench, its stepped stretch (50 to 80 m) is dug in
+    5 m benches: each floor level both ways, 3 m below the ground on the centre-line at the
+    bench's middle, and between two benches an upright riser across the channel from the lower
+    floor up to the ground, facing the lower bench. Every face of the trench winds to face into
+    the channel, which the page draws alone."""
+
+    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+    from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_channels
+
+    start = E0 - 100.0
+
+    def rising(eastings, northings):
+        return 1000.0 + 0.4 * (np.asarray(eastings, float) - start) + 0.0 * np.asarray(northings)
+
+    drill = with_trenches(empty_drill_run(tmp_path / "drill", epsg=EPSG), start, N0)
+    trenches, _ = proposed_trenches([drill])
+    (layer,), _ = trench_channels(trenches, rising, AREAS)
+    points, faces = decode_display_surface(layer)
+    corners = points[faces]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    middles = corners.mean(axis=1)
+    along = middles[:, 0] - start
+    stepped = (along > 49.99) & (along < 80.01)
+
+    def bench_floor(k):
+        return 1000.0 + 0.4 * (52.5 + 5.0 * k) - 3.0
+
+    # A bench's floor is level both ways: every horizontal face of the stepped stretch lies at
+    # its bench's floor, and the six benches have one each.
+    level = stepped & (np.abs(normals[:, 2]) > 0.999)
+    benches = np.clip((along[level] - 50.0) // 5.0, 0, 5).astype(int)
+    assert set(benches) == set(range(6))
+    assert np.allclose(corners[level][:, :, 2], bench_floor(benches)[:, None], atol=2e-3)
+    assert (normals[level, 2] > 0).all()
+    # The faces across the channel: an upright end wall at each end of each dug stretch facing
+    # into it, and at each bench's end a riser facing back down to the lower bench, from its
+    # floor to the ground.
+    across = np.abs(normals[:, 0]) > 0.999
+    for edge, facing in ((0, 1), (40, -1), (50, 1), (55, -1), (60, -1), (65, -1), (70, -1), (75, -1), (80, -1)):  # fmt: skip
+        at = across & np.isclose(along, edge, atol=1e-3)
+        assert at.any() and (np.sign(normals[at, 0]) == facing).all(), edge
+        assert np.allclose(corners[at][:, :, 0] - start, edge, atol=1e-3), edge
+        if 50 < edge < 80:
+            z = corners[at][:, :, 2]
+            k = (edge - 55) // 5
+            assert z.min() == pytest.approx(bench_floor(k), abs=2e-3), edge
+            assert z.max() == pytest.approx(1000.0 + 0.4 * edge, abs=2e-3), edge
+    # Every other face of the trench and its benches faces in toward its centre-line and up
+    # toward the ground over it.
+    dug = (along < 40.01) | stepped
+    other = dug & ~across
+    inward = np.c_[np.zeros(len(middles)), N0 - middles[:, 1], rising(middles[:, 0], N0) - middles[:, 2]]  # fmt: skip
+    assert (np.einsum("ij,ij->i", normals[other], inward[other]) > 0).all()
 
 
 def test_a_trench_off_the_view_s_terrain_is_recorded_not_drawn(tmp_path):
@@ -409,8 +535,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   inspector.inspect('trench:'+index);const panel=document.getElementById('feature-inspector');
   result.title=panel.querySelector('h2').textContent;result.details=panel.textContent;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
-  // Two trenches, each opened at two dug stretches and two pits, with three dashed stretches.
-  result.rims=trenchCutOf(textured.filter(x=>isTrench(x)&&texturedVisible[x.toggle]).map(x=>x.index),4096).rims.length;
+  // Two trenches, each opened at two dug stretches and two pits, each rimmed, and each trench's
+  // line along its dug stretches, its stepped one ticked at its benches and its pits squared.
+  result.lines=trenchCutOf(textured.filter(x=>isTrench(x)&&texturedVisible[x.toggle]).map(x=>x.index),4096).lines.map(l=>({weight:l.weight,paths:l.paths.length,marks:(l.marks||[]).map(m=>m.kind),far:l.far||null,dashed:!!l.dashed}));
+  // A trench recorded as outlined dashed and not cut: its rims dashed, the ground left whole and
+  // its line kept at every distance, as no channel shows in its place.
+  const plan=S.textured[index].trench;plan.outline_style='dashed';plan.cut=false;
+  const uncut=trenchCutOf([index],4096);delete plan.outline_style;delete plan.cut;
+  result.uncut={ground:uncut.textures===null,dashed:uncut.lines.filter(l=>l.weight==='track').map(l=>!!l.dashed),far:uncut.lines.filter(l=>l.far).length};
   const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   // Close up, looking straight down into its first dug stretch with the ground opaque: its floor
@@ -468,17 +600,30 @@ def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_
     assert "Proposed trenches" in result["headings"]
     assert result["buttons"][:2] == ["TR-01", "TR-02"]
     assert result["label"] == ["TR-01"]
-    for words in ("Proposed trenches (2)", "Proposed trench: planned, not dug", "dashed line"):
+    for words in (
+        "Proposed trenches (2)",
+        "Proposed trench: planned, not dug",
+        "ticked at each bench",
+    ):
         assert words in result["legend"], (words, result["legend"])
     assert result["title"] == "TR-01"
     for words in (
         "Planned, not dug",
-        "3 m deep, 1 m wide at the floor and 7 m at the ground",
+        "3 m deep, 1 m wide at the floor and 3.96 m at the ground",
         "1 m square, 1.5 m deep",
         "the standard's trench defaults",
     ):
         assert words in result["details"], (words, result["details"])
-    assert result["rims"] == 2 * (4 + 3)
+    rim = {"weight": "track", "paths": 1, "marks": [], "far": None, "dashed": False}
+    line = {
+        "weight": "survey",
+        "paths": 2,
+        "marks": ["tick"] * 5 + ["square"] * 2,
+        "far": {"metres": pytest.approx(1.98), "px": pytest.approx(2.125)},
+        "dashed": False,
+    }
+    assert result["lines"] == 2 * ([rim] * 4 + [line]), result["lines"]
+    assert result["uncut"] == {"ground": True, "dashed": [True] * 4, "far": 0}
     blue = np.array(
         [round(255 * c) for c in color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)]
     )

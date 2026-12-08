@@ -97,6 +97,9 @@ function swatchBackground(c: number[],striped: boolean,dotted=false){const rgb=`
 // label placer leaves out a name that finds no room (SceneLabels.place).
 let showGround=true,showDepths=false,showBoundary=true,labelHistorical=true;
 let showOutlines=false;
+// How the view looks, apart from what it shows: the reader's switches under Display, opening at
+// SceneLook.DEFAULTS.
+const appearance={...SceneLook.DEFAULTS};
 // A deposit body is filled in the colour of the quantity it was found in (its record's colour,
 // color_ramps.BODY_FILL_COLOURS), so its hue says what was measured, as a shell's does; its
 // leading deposit model's colour is the dot on its label and in the legend and the layer tree.
@@ -113,7 +116,7 @@ let colourByModel=false;
 let showBeyond=false;
 // The dots stand on whichever of the planes of east and north, north and up or east and up a
 // face turns most towards, so a face of any slope carries them. As the dotted outlines' do
-// (DOTTED_GLSL), their centres are fixed in the world, a whole power of two metres apart that
+// (SceneLines), their centres are fixed in the world, a whole power of two metres apart that
 // keeps them between STIPPLE_PX and twice that many pixels apart on the screen, and every other
 // dot fades out as the camera draws back towards the next power of two; each dot is
 // STIPPLE_DOT_PX pixels in radius. stipple.x is 1 while a part beyond is drawn, stipple.y the
@@ -139,17 +142,6 @@ function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selec
 // image had, and the view's background showed through them as black bands across the licence.
 // The image lies over that relief in its own colours; the ground opacity fades both alike.
 const GROUND_SHADOW=0.3,GROUND_SUN: Vec3=[-0.5,0.5,Math.SQRT1_2];
-// A dotted line (an outline layer's line_style) is a ribbon whose uv.y is the distance along it in
-// metres. Its dots keep their size on the screen however near or far: each is dots.x pixels long
-// at the metres a pixel spans there (dots.z, the metres per pixel a metre from the eye, times the
-// distance). Their centres are fixed on the ground, every period metres along the line, the period
-// the power of two of metres that spaces them between dots.y and twice dots.y pixels, so the dots
-// do not crawl along the line as the camera turns or moves. As the camera draws back and the
-// spacing comes within 23 % of dots.y pixels, every other dot fades out, leaving the dots of
-// the next period up, which are those of this period with an even count; drawing in, they fade in
-// again.
-const DOTTED_GLSL=`float dotted(float s){float px=max(vd*dots.z,1e-6),level=log2(px*dots.y),top=ceil(level),period=exp2(top),k=floor(s/period+.5);
- if(abs(s-k*period)>.5*dots.x*px)return 0.;return mod(k,2.)>.5?smoothstep(0.,.3,top-level):1.;}`;
 // A deposit-hypothesis body glows (its strength, glowOf) in one white whatever its colour
 // (color_ramps.DEPOSIT_GLOW_COLOUR), so the glow says only how strong its evidence is: lit and
 // shaded as every body is, so its shape reads and it does not lie flat over the scene like a
@@ -326,11 +318,14 @@ function bodyOpacity(i: number){return isCoincidence(i)?1:isDeposit(i)?(glowOf(i
 const GHOST_ALPHA=0.12;
 type Isolation={kind: 'body' | 'geology'; index: number};
 let isolated: Isolation | null=null;
+// The body in focus and where the camera was before (focusOn).
+let focused: {key: string; pose: Pose} | null=null;
 const ownerOf=(i: number)=>certaintyOf[i]>=0?certaintyOf[i]:i;
 function ghostBody(i: number){return !!isolated&&!(isolated.kind==='body'&&ownerOf(i)===isolated.index);}
 function ghostGeology(i: number){return !!isolated&&!(isolated.kind==='geology'&&i===isolated.index);}
 function isolate(kind: Isolation['kind'],index: number){isolated={kind,index:kind==='body'?ownerOf(index):index};isolationChanged();}
-function showAll(){if(!isolated)return;isolated=null;isolationChanged();}
+// Showing all again ends a focus too, where the camera then is.
+function showAll(){if(focused){focused=null;three?.focus(null);}if(!isolated)return;isolated=null;isolationChanged();}
 function isolationChanged(){renderIsolation();updateLegend();if(inspector)inspector.refresh();draw();}
 // Switching the isolated layer off ends the isolation, so nothing stays ghosted for it.
 function syncIsolation(){if(isolated&&!(isolated.kind==='body'?isOn(isolated.index):geoVisible[isolated.index])){isolated=null;renderIsolation();updateLegend();if(inspector)inspector.refresh();}}
@@ -340,11 +335,35 @@ function renderIsolation(){const bar=document.getElementById('isolation')!;bar.h
   button.setAttribute('aria-pressed',String(!!isolated&&isolated.kind===(kind==='body'?'body':'geology')&&isolated.index===(kind==='body'?ownerOf(+index):+index)));});if(!isolated){bar.replaceChildren();return;}
  bar.innerHTML=`<span>${escapeHTML(format('Isolated: {0}',isolatedName()))}</span><button type="button" id="show-all">${escapeHTML(say('Show all'))}</button>`;
  document.getElementById('show-all')!.addEventListener('click',showAll);}
-// What a feature's details offer: to isolate a shell or surface, or, while one is, to show all.
+// What a feature's details offer: to isolate a shell or surface, or, while one is, to show all;
+// for a body, to focus on it, or, while focused, to leave.
 function isolationActions(key: string): DetailAction[]{const [kind,index]=key.split(':'),i=+index;
  const target: Isolation | null=kind==='body'||kind==='beyond'||kind==='piece'?{kind:'body',index:ownerOf(i)}:kind==='part'?{kind:'body',index:ownerOf(parts[i].body)}:kind==='geology'?{kind:'geology',index:i}:null;
- if(target&&!(isolated&&isolated.kind===target.kind&&isolated.index===target.index))return [{label:'Isolate',run:()=>isolate(target.kind,target.index)},...(isolated?[{label:'Show all',run:showAll}]:[])];
- return isolated?[{label:'Show all',run:showAll}]:[];}
+ const focus: DetailAction[]=focused?[{label:'Leave focus',run:leaveFocus}]:target?.kind==='body'?[{label:'Focus',run:()=>focusOn(`body:${target.index}`)}]:[];
+ if(target&&!(isolated&&isolated.kind===target.kind&&isolated.index===target.index))return [{label:'Isolate',run:()=>isolate(target.kind,target.index)},...(isolated?[{label:'Show all',run:showAll}]:[]),...focus];
+ return [...(isolated?[{label:'Show all',run:showAll}]:[]),...focus];}
+// Focus on a body: the camera glides over GLIDE_MS to frame it, every other shell and surface
+// fades as when it is isolated, its details open (so it is outlined), and the ground over it is
+// cut open, a disc FOCUS_MARGIN times as wide as its footprint, so it is seen from above as from
+// the side. Esc, or Leave focus, glides back to where the camera was and shows all.
+const FOCUS_MARGIN=1.3,GLIDE_MS=600;
+type Pose={target: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]};
+let gliding=0;
+const poseNow=(): Pose=>({target:camera.target,yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift});
+function glideTo(to: Pose){const from=poseNow(),start=performance.now(),run=++gliding;
+ // The yaw turns the shorter way round.
+ const turn=Math.atan2(Math.sin(to.yaw-from.yaw),Math.cos(to.yaw-from.yaw));
+ const step=()=>{if(run!==gliding)return;const t=Math.min(1,(performance.now()-start)/GLIDE_MS),s=t*t*(3-2*t),mix=(a: number,b: number)=>a+(b-a)*s;
+  camera.place({target:from.target.map((v,k)=>mix(v,to.target[k])),yaw:from.yaw+turn*s,pitch:mix(from.pitch,to.pitch),distance:Math.exp(mix(Math.log(from.distance),Math.log(to.distance))),shift:[mix(from.shift[0],to.shift[0]),mix(from.shift[1],to.shift[1])]});
+  draw();if(t<1)requestAnimationFrame(step);};
+ requestAnimationFrame(step);}
+function focusOn(key: string){const points=featurePoints(key),i=+key.split(':')[1];if(!points||!points.length)return;
+ const pose=focused?.pose??poseNow();focused={key,pose};isolate('body',i);if(inspector)inspector.inspect(key);
+ const lo=[0,1].map(k=>Math.min(...points.map(p=>p[k]))),hi=[0,1].map(k=>Math.max(...points.map(p=>p[k])));
+ threeEngine().focus({centre:[(lo[0]+hi[0])/2,(lo[1]+hi[1])/2],radius:FOCUS_MARGIN*Math.hypot(hi[0]-lo[0],hi[1]-lo[1])/2});
+ const before=poseNow();camera.fit([{points:featureCorners(points),fill:OPENING_FILL}],canvas.clientWidth/Math.max(1,canvas.clientHeight),openArea());const to=poseNow();camera.place(before);
+ glideTo(to);}
+function leaveFocus(){if(!focused)return;const back=focused.pose;focused=null;threeEngine().focus(null);showAll();if(inspector)inspector.refresh();glideTo(back);}
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
 // shown (SceneEngineApi.state); a load that failed is tried again once its layer has been switched
 // off and on. The status line under the tree says what is loading or failed.
@@ -507,22 +526,8 @@ function syncPieces(){if(three&&threePieces!==hideSmallPieces)S.bodies.forEach((
 function beyondShown(i: number){return showBeyond&&!!visible[i]&&!!S.bodies[i].beyond_doi_basis;}
 // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
 const GZ: (x: number, y: number) => number=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
+// How far above the ground a label on it stands.
 const LIFT=Math.max(4,span/700);
-// Delivered interpretation outlines (a digitised anomaly map, mapped bodies) sit just above the ground image.
-// Outlines are ribbons, not lines: WebGL caps line width at one pixel on most platforms, and a
-// one-pixel trace over a coloured drape - or under a body drawn at its true elevation - is
-// hard to see. Narrow ribbons preserve the colour without obscuring nearby measurements. A layer
-// may ask for narrower ribbons (``line_width``, a share of RIBBON_M): the contours drawn between a
-// grid's cell centres, many lines close together over their own ground image.
-const RIBBON_M=Math.max(1.5,span/1200);
-// A dotted outline (the areas' since 24 November 2026, the owner's choice) is the ribbon drawn
-// in dots that keep their size on the screen (DOTTED_GLSL), the distance along the line read at
-// each point of it. Far off a ribbon a few metres wide is under a pixel across, too thin to carry
-// dots, so the vertex shader widens it as it widens a hole's trace (SceneDrillLogs drill mode 1:
-// each edge moves out along the ribbon's across direction until the ribbon is DOT_PX pixels
-// across), and picking widens it alike. DOT_PX is also each dot's length, so a dot is square, and
-// DOT_SPACING_PX the least spacing of the dots' centres.
-const DOT_PX=3,DOT_SPACING_PX=6;
 // The height of the ground the page draws at (x, y): the ground mesh's flat triangles, each cell
 // split along its diagonal from its south-west node to its north-east one (scene_three
 // groundShape), not the grid read between its four nodes as terrainZ reads it. On a slope the two
@@ -548,23 +553,37 @@ function groundSplit(pts: number[][]){if(!GRID||pts.length<2)return pts.slice();
    if(f0*f1<0)all.push(t0+(t1-t0)*f0/(f0-f1));}
   all.sort((p,q)=>p-q).forEach(t=>{if(t>0)out.push(at(t));});}
  return out;}
-// A ring on the drawn ground half ``half`` metres wide, each segment's vertices carrying its
-// across direction and their side and end of it, which drill mode 3 widens, lengthens and lifts.
-function rimRibbon(pts: number[][],half: number){const d=groundSplit(pts),v: number[]=[],n: number[]=[],uv: number[]=[];
- for(let i=1;i<d.length;i++){const a=d[i-1],b=d[i],ux=b[0]-a[0],uy=b[1]-a[1],L=Math.hypot(ux,uy);if(L<1e-6)continue;
-  const cx=-uy/L,cy=ux/L,az=drawnZ(a[0],a[1]),bz=drawnZ(b[0],b[1]);
-  for(const [p,z,side,end] of [[a,az,-1,-1],[a,az,1,-1],[b,bz,1,1],[a,az,-1,-1],[b,bz,1,1],[b,bz,-1,1]] as [number[],number,number,number][]){
-   v.push(p[0]+cx*half*side,p[1]+cy*half*side,z);n.push(cx,cy,0);uv.push(side,end);}}
- return v.length?{positions:v,normals:n,uvs:uv,radius:half,minimum_px:RIM_PX}:null;}
+// A line through ``pts`` laid on the drawn ground, ``lift`` metres above it (every line on the
+// ground SceneLines draws: outlines, the boundary, rims, the slice's edges). Not named ``drape``,
+// which would hide the drape list's element (``window.drape``, its id) from the page's scripts.
+function onGround(pts: number[][],lift: number){return groundSplit(pts).map(p=>[p[0],p[1],drawnZ(p[0],p[1])+lift]);}
 // A trench shown is left out of the ground (TRENCH_CUT_GLSL) and outlined around its opening by a
-// rim that keeps RIM_PX pixels' width far off, lifted RIM_LIFT_PX pixels' worth of metres, so a
-// trench a few metres across shows at licence scale while its channel shows open close up. Both
-// follow the trenches shown, rebuilt when that changes (trenchCut).
-const RIM_PX=3,RIM_LIFT_PX=2,RIM_HALF_M=0.05;
-// A proposed trench's stretch dug neither as trench nor by a pit is a dashed line on the ground,
-// DASH_M metres on and DASH_GAP_M off, UNDUG_HALF_M either side of its line.
-const DASH_M=2,DASH_GAP_M=2,UNDUG_HALF_M=0.1;
-function groundDashes(line: number[][]){return line.length<2?[]:SceneTools.dashes(line[0].slice(0,2),line[line.length-1].slice(0,2),DASH_M,DASH_GAP_M);}
+// rim, a line of one width on the screen, so a trench a few metres across shows at licence scale
+// while its channel shows open close up. Both follow the trenches shown, rebuilt when that changes
+// (trenchCut). RIM_LIFT_M lifts a rim off the ground it outlines.
+const RIM_LIFT_M=0.5;
+// A trench's own line, which keeps it in sight far off where its cut spans a few pixels, at a
+// survey line's weight in its outline colour: its dug pieces along its line (a proposed trench's
+// ``pieces``, a dug trench's logged stretch, its footprint), a stepped piece ticked across at
+// each of its benches (BENCH_PX long) and each pit a square PIT_PX a side; the stretches dug
+// neither way are gaps. Under it, a sleeve's weight in the body's colour, each stretch where it
+// opens a deposit body (``deposit_crossings``), as a hole's sleeve is drawn through one. Where
+// its channel is cut, line and sleeves give way to it (``far``) once its opening, ``half``
+// metres each side of the line, is wider on the screen than the line: they would cover its floor.
+const BENCH_PX=9,PIT_PX=8;
+function trenchLines(trench: SceneTrench,colour: Colour,key: string,half: number): TrenchCut['lines']{
+ const line=trench.line??trench.footprint?.line;if(!line||line.length<2)return [];
+ const flat=line.map(p=>[p[0],p[1],0] as Vec3),total=SceneDrillLogs.chainage(flat).at(-1)!;
+ const stretch=(a: number,b: number)=>{const piece=SceneDrillLogs.along(flat,a,b);return piece?onGround(piece,RIM_LIFT_M):null;};
+ const point=(m: number)=>{const piece=SceneDrillLogs.along(flat,Math.max(0,m-0.5),Math.min(total,m+0.5));return piece?onGround([piece[0],piece[piece.length-1]],RIM_LIFT_M):null;};
+ const pieces=trench.pieces??(trench.proposed?(trench.openings??[]).map((o): [number,number,string]=>{const at=(q: number[])=>SceneDrillLogs.chainage([flat[0],[q[0],q[1],0]])[1];return [at(o.line[0]),at(o.line[o.line.length-1]),'trench'];}):[[0,total,'trench']]);
+ const paths: number[][][]=[],marks: NonNullable<TrenchCut['lines'][number]['marks']>=[];
+ for(const [a,b,kind] of pieces){const path=stretch(a,b);if(!path)continue;paths.push(path);
+  if(kind==='stepped'&&(trench.bench_m??0)>0)for(let m=a+trench.bench_m!;m<b-1e-6;m+=trench.bench_m!){const ends=point(m);if(ends)marks.push({at:ends[0],toward:ends[1],kind:'tick',length:BENCH_PX});}}
+ for(const at of trench.pits??[]){const ends=point(at);if(ends)marks.push({at:ends[0],toward:ends[1],kind:'square',length:PIT_PX});}
+ const far=half>0?{far:{metres:half,px:SceneLines.reach(SceneLines.WEIGHTS.survey)}}:{};
+ const sleeves=(trench.deposit_crossings??[]).map(c=>({paths:[stretch(c.from_m,c.to_m)].filter((p): p is number[][]=>!!p),colour:SceneInspection.hexColour(c.colour)??colour,weight:'sleeve' as const,key,...far})).filter(x=>x.paths.length);
+ return [...sleeves,{paths,colour,weight:'survey',key,marks,...far}];}
 // A whole number in a texel's red, green and blue, as cutNumber reads it.
 function put24(data: Uint8Array,at: number,value: number){const v=Math.max(0,Math.min(16777215,Math.round(value)));data[at]=(v>>16)&255;data[at+1]=(v>>8)&255;data[at+2]=v&255;}
 // The ring around a footprint's opening: its left edge out, its right edge back, closed.
@@ -575,16 +594,16 @@ function footprintRing(line: number[][],half: number){const left: number[][]=[],
 // The cut and the rims of the trenches ``shown`` (their indices among the textured layers), the
 // legs laid in textures of at most ``most`` texels a side, for the ground scene_three draws.
 function trenchCutOf(shown: number[],most: number): TrenchCut{
- const legs: number[][]=[],rims: TrenchCut['rims']=[];
- for(const index of shown){const trench=S.textured![index].trench!,colour=trench.outline_rgb||trench.footprint?.outline_rgb||drillStyle.trench_color;
+ const legs: number[][]=[],lines: TrenchCut['lines']=[];
+ for(const index of shown){const trench=S.textured![index].trench!,colour=trench.outline_rgb||trench.footprint?.outline_rgb||drillStyle.trench_color,dashed=trench.outline_style==='dashed',key=`trench:${index}`;
+  let widest=0;
   for(const f of trench.openings??(trench.footprint?[trench.footprint]:[])){if(!(f.half_width_m>0)||f.line.length<2)continue;
-   for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
-   const ring=rimRibbon(footprintRing(f.line,f.half_width_m),RIM_HALF_M);
-   if(ring)rims.push({...ring,lift_px:RIM_LIFT_PX,colour});}
-  // The stretches of a proposed trench's line dug neither way, dashed on the ground.
-  for(const line of trench.undug||[])for(const dash of groundDashes(line)){const ribbon=rimRibbon(dash,UNDUG_HALF_M);if(ribbon)rims.push({...ribbon,lift_px:RIM_LIFT_PX,colour});}}
+   if(trench.cut!==false)for(let i=1;i<f.line.length;i++)legs.push([f.line[i-1][0]-O[0],f.line[i-1][1]-O[1],f.line[i][0]-O[0],f.line[i][1]-O[1],f.half_width_m]);
+   widest=Math.max(widest,f.half_width_m);
+   lines.push({paths:[onGround(footprintRing(f.line,f.half_width_m),RIM_LIFT_M)],colour,weight:'track',dashed,key});}
+  lines.push(...trenchLines(trench,colour,key,trench.cut===false?0:widest));}
  legs.splice(most);
- if(!legs.length)return {textures:null,grid:[0,0,1,0],size:[1,1,1,1],rows:1,rims};
+ if(!legs.length)return {textures:null,grid:[0,0,1,0],size:[1,1,1,1],rows:1,lines};
  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
  for(const [ax,ay,bx,by,h] of legs){x0=Math.min(x0,ax-h,bx-h);y0=Math.min(y0,ay-h,by-h);x1=Math.max(x1,ax+h,bx+h);y1=Math.max(y1,ay+h,by+h);}
  // Cells of at least 4 m, at most 256 along either side of the legs' box.
@@ -597,7 +616,7 @@ function trenchCutOf(shown: number[],most: number): TrenchCut{
  const cells=new Uint8Array(nx*ny*4),list=new Uint8Array(width*height*4),segs=new Uint8Array(5*legs.length*4);let next=0;
  lists.forEach((own,c)=>{put24(cells,4*c,next);cells[4*c+3]=own.length;for(const k of own){put24(list,4*next,k);next++;}});
  legs.forEach(([ax,ay,bx,by,h],k)=>[ax-x0,ay-y0,bx-x0,by-y0,h].forEach((value,j)=>put24(segs,4*(5*k+j),value*100)));
- return {textures:{cells:{width:nx,height:ny,data:cells},list:{width,height,data:list},segs:{width:5,height:legs.length,data:segs}},grid:[x0,y0,cell,1],size:[nx,ny,width,height],rows:legs.length,rims};}
+ return {textures:{cells:{width:nx,height:ny,data:cells},list:{width,height,data:list},segs:{width:5,height:legs.length,data:segs}},grid:[x0,y0,cell,1],size:[nx,ny,width,height],rows:legs.length,lines};}
 // One set per source - the IP lines, the walked ground, a delivered interpretation - each with
 // its own toggle, because they answer different questions and a reader wants one of them at a
 // time.
@@ -759,24 +778,31 @@ function threeEngine(){return three??=SceneThree.create({canvas,context,scene:S,
  drawnFaces:(v,f,cell)=>hideSmallPieces&&cell?largePieceFaces(v,f,MIN_PIECE_CELLS*cell**3,cell):f,
  ground:GRID&&{nx:GRID.nx,ny:GRID.ny,supported:GRID.supported,nodes:()=>groundNodes(GRID)},flat:SZ,valueDrape,
  lines:{grid:{points:[...groundGrid,...rlPost??[]],...FRAME_LINES.grid},floor:floorGrid&&{points:floorGrid,...FRAME_LINES.floor},
-  arrows:arrows&&{points:arrows,...FRAME_LINES.arrows},droppers:droppers&&{points:droppers,...FRAME_LINES.droppers}},relief:{shadow:GROUND_SHADOW,sun:GROUND_SUN},style:sceneStyle,groundZ:GZ,groundStep:TSTEP,lift:LIFT,ribbon:RIBBON_M,glow:glowOf,
- stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},dotted:{glsl:DOTTED_GLSL,px:DOT_PX,spacing:DOT_SPACING_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA,glsl:HALO_FADE_GLSL},
+  arrows:arrows&&{points:arrows,...FRAME_LINES.arrows},droppers:droppers&&{points:droppers,...FRAME_LINES.droppers}},relief:{shadow:GROUND_SHADOW,sun:GROUND_SUN},style:sceneStyle,groundZ:GZ,drape:onGround,glow:glowOf,
+ stipple:{glsl:STIPPLE_GLSL,px:STIPPLE_PX},halo:{px:HALO_PX,alpha:HALO_ALPHA,glsl:HALO_FADE_GLSL},
  rank:{body:i=>GROUND_RANK-BODY_RANK[i],beyond:i=>2*GROUND_RANK-BODY_RANK[i]},
  installed:(i,bounds,source)=>{Object.assign(meshes[i],{bounds,geometry:'ready',outlineSource:source});},changed:()=>draw(),
  textured:{uvs:record=>b64f(record.uv!),markerOffsets,markerGlsl:MARKER_GLSL,markerPx:MARKER_PX,stretched:()=>sectionStretch},
- trenches:{glsl:TRENCH_CUT_GLSL,rimPx:RIM_PX,cut:trenchCutOf},
+ trenches:{glsl:TRENCH_CUT_GLSL,cut:trenchCutOf},
  logs:()=>({meshes:[...drillLogs.meshes,...drillLogs.trackMeshes],picks:drillLogs.picks}),crossings:crossings.map(x=>x.mesh)});}
 // The key of the feature whose details are open, which three.js outlines.
 function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
+// The IP line whose details are open, by its id: a ring of an outline layer with stations.
+function openLine(){const match=/^overlay:(\d+):(\d+)$/.exec(openFeature()??'');const ring=match?overlayRings[+match[1]]?.[+match[2]]:null;return ring?.stations&&ring.label?ring.label:null;}
+// The outline under the pointer is drawn heavier, an IP line with its curtains' frames
+// (SceneThree's highlight), until the pointer leaves it.
+let hovered: string | null=null;
+function hoverLine(key: string | null){const next=key?.startsWith('overlay:')?key:null;if(next===hovered||!three)return;hovered=next;three.highlight(next);draw();}
 function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
  const engine=threeEngine(),{view,proj,near,far,drill}=viewFrame();
  S.bodies.forEach((_,i)=>{const ghost=ghostBody(i);engine.show(`body:${i}`,!!visible[i]);engine.show(`beyond:${i}`,!!visible[i]&&showBeyond);
-  engine.opacity(`body:${i}`,ghost?GHOST_ALPHA:bodyOpacity(i));engine.show(`edges:${i}`,!!visible[i]&&showOutlines&&!ghost);
+  engine.opacity(`body:${i}`,ghost?GHOST_ALPHA:bodyOpacity(i),!ghost);engine.show(`edges:${i}`,!!visible[i]&&showOutlines&&!ghost);
   if(isDeposit(i))engine.colour(`body:${i}`,meshes[i].colour);});
  geoMeshes.forEach((_,i)=>{engine.show(`geology:${i}`,!!geoVisible[i]);engine.opacity(`geology:${i}`,ghostGeology(i)?GHOST_ALPHA:1);});
  holes.forEach((_,i)=>engine.show(`hole:${i}`,showHoles&&holeAreaShown(i)));engine.show('logs',showHoles);
  crossings.forEach((x,k)=>engine.show(`crossing:${k}`,crossingShown(x)));
- textured.forEach(m=>engine.show(`textured:${m.index}`,!!texturedVisible[m.toggle]));
+ // While an IP line's details are open its curtains alone are drawn of the IP sections shown.
+ const line=openLine();textured.forEach(m=>engine.show(`textured:${m.index}`,!!texturedVisible[m.toggle]&&(!line||S.textured![m.index].line_id===undefined||S.textured![m.index].line_id===line)));
  // An outline layer the ground image's contours draw is left undrawn while that image is shown.
  (S.overlays||[]).forEach((ov,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]&&!valueDrape.covers(ov,groundOpacity>0?surfaceIndex:-1)));
  // The ground is drawn under an image the terrain reaches (or lying flat without terrain), else
@@ -786,7 +812,7 @@ function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestored
  engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('arrows',showArrows);parts.forEach((p,i)=>engine.show(`dropper:${i}`,!!(showDepths&&shown(p,i))));
  engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);syncModels();
  engine.sketch(sketch.drawings());
- engine.outline(openFeature());
+ engine.outline(openFeature());engine.look(appearance);
  engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,distance:camera.distance,width:canvas.clientWidth,height:canvas.clientHeight});
  engine.redraw();
  // The tree's loading marks and the status line under it follow the engine's loads.
@@ -897,6 +923,15 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // is drawn, by its id as recorded.
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label||!r.pts.length)return;const role=labelRole(ov,r);
   if(role==='trench'){const [x,y]=r.pts[0],point: [number, number, number]=[x,y,GZ(x,y)+LIFT];put('line','line',r.label,point,at(...point),{key:`overlay:${oi}:${ri}`,beside:true});return;}
+  // An IP line is named at both ends, and its stations numbered by their chainage every 100,
+  // 200 or 500 metres or more, the least step that keeps the numbers apart on the screen
+  // (SceneLines.stationNumbers), once the line is drawn wide enough to carry them.
+  if(role==='line'&&r.stations&&r.stations.length===r.pts.length&&r.pts.length>1){const key=`overlay:${oi}:${ri}`,ground=(p: number[]): [number, number, number]=>[p[0],p[1],GZ(p[0],p[1])+LIFT];
+   for(const end of [r.pts[0],r.pts[r.pts.length-1]]){const point=ground(end);put('line','line',r.label,point,at(...point),{key,order:oi,beside:true});}
+   const first=at(...ground(r.pts[0])),last=at(...ground(r.pts[r.pts.length-1])),chain=Math.abs(r.stations[r.stations.length-1]-r.stations[0]);
+   if(first&&last&&chain>0){const reach=outlineReach(r.pts),{indices}=SceneLines.stationNumbers(r.stations,Math.hypot(last.x-first.x,last.y-first.y)/chain);
+    for(const i of indices){const point=ground(r.pts[i]);put('station','station',Math.round(r.stations[i]),point,at(...point),{key,opacity:reach});}}
+   return;}
   let x=0,y=0;if(role==='area'){const xs=r.pts.map(p=>p[0]),ys=r.pts.map(p=>p[1]);x=(Math.min(...xs)+Math.max(...xs))/2;y=(Math.min(...ys)+Math.max(...ys))/2;}else{[x,y]=r.pts[Math.floor(r.pts.length/2)];}
   const point: [number, number, number]=[x,y,GZ(x,y)+LIFT];
   put(role,role,say(r.label),point,at(...point),{key:`overlay:${oi}:${ri}`,order:oi,...(role==='area'?{beside:true}:{opacity:outlineReach(r.pts)})});});});
@@ -1154,6 +1189,8 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  if(parts.length)html+=note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.",LABELLED));
  if(arrows)html+=note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.",ARROW_M));
  return html+displayNotes(note);}
+// The look switches under Display (SceneLook), the lines (SceneLines) and focus, in one note.
+const LOOK_NOTE="Presentation only: the look switches under Display change how the view is drawn, never a value, a colour scale or a body's extent. Soft light gives part of the key light to the sky and the ground, so a face lit head-on keeps its legend's colour and a face turned away keeps more of its light; Shade the hollows darkens the solids where they fold in; Firmer rims makes a see-through shell more opaque where it turns away from the eye; Nearer see-through shell in front weights each see-through shell and geological surface by how near it lies, by no more than two sorted layers differ, and leaves the see-through ground and the sections unweighted; Haze and sky fades only what lies well beyond the point the camera turns about toward the horizon's colour and lightens the backdrop at the horizon; the ground's relief is lit from four directions; hidden stretches of lines are drawn dashed; a hole is drawn as a lit tube where it is wider on the screen than its line. Bodies from cells draws a deposit body contoured between its cells' centres, blocky on the cells' faces, on the faces with smoothed light (as the page opens), or fully smoothed, never more than half a cell from the faces; its details always read its cells. Every line keeps one width on the screen with a dark casing, the licence boundary widest, then the areas, the survey lines, the tracks and routes and the contours, and a snapshot draws it as many times wider as its picture is larger. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
@@ -1161,6 +1198,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; drapes, sections, holes and labels stay as they are. Show all or Esc ends it."));
  if(S.bodies.some(bd=>bd.display_cell_m))html+=note(format("Presentation only: with Hide pieces smaller than {0} model cells on, every separate piece of a shell whose volume is less than {0} of its model's display cells (an open piece, cut by the ground or the model's edge, measured by its bounding box) is left out of the view, so a licence-wide view shows the bodies rather than flecks of single cells. The shell's details, volumes and records keep every piece. It is on when the page opens.",MIN_PIECE_CELLS));
  if(S.bodies.length)html+=note(format("Presentation only: with Outline the bodies on, each body's silhouette and its edges sharper than {0}° are drawn as thin dark lines. They are off when the page opens, since on the many small shells of a licence-wide view they darken the shells' colours.",SceneShading.CREASE_DEGREES));
+ html+=note(say(LOOK_NOTE));
  html+=note(say("Presentation only: the labels give way to one another so that none covers another: the areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weight as a percentage and its band of evidence, and, where its run ranks barren ground first, barren ground first with barren ground's weight after them; the full name is on the label's hover and in the body's details."));
  if(TER&&(S.surfaces||[]).length)html+=note(format("Presentation only: the ground is the terrain over its whole extent: where the ground image has no pixel, beyond its extent or where it is clear, and all over when the image list says None, the terrain is drawn in grey, lit from the north-west as a hillshade is, and the image lies over it in its own colours. The ground opacity fades the whole ground, the image and the grey relief alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
  if(textured.some(m=>m.marker))html+=note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.",MARKER_PX));
@@ -1270,6 +1308,10 @@ function treeHtml(){
  if(S.surfaces&&S.surfaces.length)display+=`<div class="row"><label><input id="shd" type="checkbox" ${shadeDrapes?'checked':''}> ${escapeHTML(say('Shade drapes by terrain'))}</label></div>`;
  if(S.bodies.some(bd=>bd.display_cell_m))display+=`<div class="row"><label><input id="pieces" type="checkbox" ${hideSmallPieces?'checked':''}> ${escapeHTML(format('Hide pieces smaller than {0} model cells',MIN_PIECE_CELLS))}</label></div>`;
  if(S.bodies.length)display+=`<div class="row"><label><input id="outl" type="checkbox" ${showOutlines?'checked':''}> ${escapeHTML(say('Outline the bodies'))}</label></div>`;
+ // How the view looks (SceneLook), each switch with its default; how a body drawn from cells
+ // is drawn where the view has one.
+ display+=SceneLook.SWITCHES.map(s=>`<div class="row"><label><input id="${s.id}" type="checkbox" ${appearance[s.key]?'checked':''}> ${escapeHTML(say(s.label))}</label></div>`).join('');
+ if(S.bodies.some(bd=>bd.cell_mask))display+=`<div class="row"><label>${escapeHTML(say('Bodies from cells'))} <select id="look-bodies">${SceneLook.BODY_CHOICES.map(c=>`<option value="${c.value}"${appearance.bodies===c.value?' selected':''}>${escapeHTML(say(c.label))}</option>`).join('')}</select></label></div>`;
  if(S.bodies.some((_,i)=>modelColour(i)))display+=`<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel?'checked':''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -1286,6 +1328,8 @@ function wireHud(){
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
  toggleOf('beyond-doi',v=>{showBeyond=v;});
+ SceneLook.SWITCHES.forEach(s=>toggleOf(s.id,v=>{appearance[s.key]=v;}));
+ on('look-bodies','change',e=>{appearance.bodies=(e.target as HTMLSelectElement).value as typeof appearance.bodies;draw();});
  on('certainty','change',e=>{const chosen=(e.target as HTMLSelectElement).value;if(chosen in EXTENTS)shellExtent=chosen as ShellExtent;syncCertainty();updateLegend();if(tableOn)renderPartsTable();draw();});
  toggleOf('arw',v=>{showArrows=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
@@ -1554,7 +1598,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  const planned=textured.filter(m=>isProposedTrench(m)&&(texturedVisible[m.toggle]||held('proposed-trenches',toggleTick(m))));
  if(planned.length){const shownPlanned=planned.filter(m=>texturedVisible[m.toggle]),c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
   entries.push({key:'proposed-trenches',order:legendOrder('drilling',300000),ticks:[...new Set(planned.map(toggleTick))],
-   html:`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length||planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, pits as square pits; a dashed line where nothing is dug. Labelled with its id."))}</small></div></div>`});}
+   html:`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length||planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, its walls upright for their lowest 1.52 m, pits as square pits, nothing where nothing is dug; far off a line along what is dug, ticked at each bench and squared at each pit. Labelled with its id."))}</small></div></div>`});}
  // A dotted outline's swatch is a row of its dots on a chip of light ground, as it is drawn on the
  // ground image; the panel's own dark ground would hide black dots.
  const outlines=new Map<string, {classes: SceneOverlay['classes']; dotted: boolean; ticks: string[]; category: string; first: number}>();
@@ -1871,7 +1915,7 @@ window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
  if(e.key==='r'||e.key==='R'){openingView();draw();}
  if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';renderMeasure();draw();}
- if(e.key==='Escape'){closeMenu();showAll();}});
+ if(e.key==='Escape'){closeMenu();if(focused)leaveFocus();else showAll();}});
 function rebuildAll(){buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();renderPartsTable();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();search?.relabel();}
 // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
 // details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
@@ -1944,11 +1988,11 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
  if(kind==='geology')return {title:geoMeshes[index].name,kind:say('Geological surface'),rows:[]};
  return null;}
 SceneHover.install({canvas,card:document.getElementById('hover-card')!,
- describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);if(!entry)return null;
+ describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);hoverLine(entry?.key??null);if(!entry)return null;
   const own=hoverCard(entry.key);if(own)return own;
   // A logged interval, a reading or a track: its details' title and first two rows.
   const details=entry.details();return {title:SceneInspection.value(details.title),kind:say(details.subtitle||''),rows:details.rows.slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)])};},
- open:(x,y)=>{const top=document.elementFromPoint(x,y);return top===canvas||!!top?.closest('#labels');}});
+ open:(x,y)=>{const top=document.elementFromPoint(x,y);return top===canvas||!!top?.closest('#labels');},hidden:()=>hoverLine(null)});
 // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
 // inventory body it was drawn from, its run's target and its leading model), IP line and other
 // named feature of an outline layer, section and area the view holds, by id or name as recorded.
@@ -1978,10 +2022,11 @@ function featurePoints(key: string): number[][] | null{const [kind,first,second]
 // A feature too small to frame on its own (a hole, a short trench) is framed with the ground
 // FEATURE_FRAME_M across around it.
 const FEATURE_FRAME_M=120;
-function frameFeature(points: number[][]){const lo=[0,1,2].map(k=>Math.min(...points.map(p=>p[k]))),hi=[0,1,2].map(k=>Math.max(...points.map(p=>p[k])));
+function featureCorners(points: number[][]){const lo=[0,1,2].map(k=>Math.min(...points.map(p=>p[k]))),hi=[0,1,2].map(k=>Math.max(...points.map(p=>p[k])));
  for(const k of [0,1])if(hi[k]-lo[k]<FEATURE_FRAME_M){const middle=(lo[k]+hi[k])/2;lo[k]=middle-FEATURE_FRAME_M/2;hi[k]=middle+FEATURE_FRAME_M/2;}
  const corners: number[][]=[];for(const e of [lo[0],hi[0]])for(const n of [lo[1],hi[1]])for(const z of [lo[2],hi[2]])corners.push(displayed(e,n,z));
- camera.fit([{points:corners,fill:OPENING_FILL}],canvas.clientWidth/Math.max(1,canvas.clientHeight),openArea());draw();}
+ return corners;}
+function frameFeature(points: number[][]){camera.fit([{points:featureCorners(points),fill:OPENING_FILL}],canvas.clientWidth/Math.max(1,canvas.clientHeight),openArea());draw();}
 // A choice shows the feature's layer where it is off, opens its details where it has them (so
 // the view frames it beside the details), and frames it; a shell whose geometry is still in its
 // file beside the page is framed once it is in.

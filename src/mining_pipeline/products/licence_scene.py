@@ -73,6 +73,8 @@ DOI_LINE_RGBA = (
     *(round(255 * channel) for channel in color_ramps.hex_to_rgb(color_ramps.DOI_LINE_COLOUR)),
     255,
 )
+#: The depths a hung section's frame is ticked at down both its ends, in metres below the ground.
+CURTAIN_TICK_M = 50.0
 #: Display size of a sample point, and of one above its population's fence.
 POINT_RADIUS_M = 12.0
 FENCE_RADIUS_M = 22.0
@@ -929,6 +931,14 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
             visible=visible and name == "chargeability",
         )
         layer["stretch_image"] = png_data_uri(stretched)
+        # The line the curtain hangs from, and its frame: its top along the ground, as deep as
+        # it is hung, ticked every CURTAIN_TICK_M down both ends (the view's SceneLines).
+        layer["line_id"] = line.line_id
+        layer["frame"] = {
+            "top": np.round(points[0::2], 2).tolist(),
+            "depth_m": float(len(depths) * step),
+            "tick_m": CURTAIN_TICK_M,
+        }
         layer["stretch_legend"] = legend(
             scale,
             note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
@@ -957,12 +967,15 @@ def doi_trace(depths: np.ndarray, doi_depths: np.ndarray) -> np.ndarray:
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:
-    """The IP lines as labelled ground ribbons, whose labels the page ranks as lines' names
-    (``label_role``), after the areas' and the deposit bodies'."""
+    """The IP lines as labelled lines on the ground, whose labels the page ranks as lines' names
+    (``label_role``), after the areas' and the deposit bodies', each with the chainage of each of
+    its stations in metres (``stations``), which the view ticks and numbers, in the one colour an
+    IP line takes everywhere (``color_ramps.IP_LINE_COLOUR``)."""
 
     rings = [
         {
             "pts": np.c_[line.stations.easting, line.stations.northing].tolist(),
+            "stations": [round(float(m), 2) for m in line.stations.station_m],
             "cls": "line",
             "label": line.line_id,
             "title": f"{line.line_id}, run {line.run_id}",
@@ -972,7 +985,7 @@ def line_overlay(lines: Sequence[Any]) -> dict | None:
     ]
     if not rings:
         return None
-    colour = list(color_ramps.sample(color_ramps.palette_of("chargeability"), 0.75))
+    colour = list(color_ramps.hex_to_rgb(color_ramps.IP_LINE_COLOUR))
     return {
         "name": "IP lines",
         "title": "IP lines",

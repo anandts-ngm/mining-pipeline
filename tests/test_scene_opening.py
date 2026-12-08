@@ -192,7 +192,9 @@ def test_the_ground_has_no_holes_and_its_opacity_fades_all_of_it(tmp_path):
 
 
 SECTIONS = r"""
-  S.bodies.forEach((_,i)=>{visible[i]=false;});groundOpacity=0;showGround=showFloor=false;
+  // The licence boundary is left out: seen from the side far off, its line, a few pixels wide on
+  // the screen however far, lies over the section.
+  S.bodies.forEach((_,i)=>{visible[i]=false;});groundOpacity=0;showGround=showFloor=showBoundary=false;
   const wait=guard(()=>{if(three?.pending()!==0||!textured.every(m=>m.geometry==='ready')){draw();setTimeout(wait,20);return;}
    camera.orient(0,1.5);
    const read=points=>{const data=pixels();return points.map(point=>at(data,point));};

@@ -43,10 +43,9 @@ const SceneOcclusion = (() => {
     // a share of the reach), so neither the rounding of a flat face's depth nor the shallow steps
     // of a contoured surface darken it; EPSILON keeps a tap on the pixel's own point from dividing
     // by nought, and STRENGTH scales the sum. The occlusion is then mixed into the solids' light
-    // at SHARE, so the deepest fold keeps 1 - SHARE of its light and a body's colour stays
-    // readable in it. Under the solids' matte light it is 0.35, half the share the view's first
-    // light took, for the owner to confirm (BACKLOG.md, the 3-D view's light).
-    const BIAS = 0.12, EPSILON = 0.01, STRENGTH = 1.6, SHARE = 0.35;
+    // at the share the light takes (SceneLook.OCCLUSION, or SOFT_OCCLUSION under the soft light),
+    // so the deepest fold keeps the rest of its light and a body's colour stays readable in it.
+    const BIAS = 0.12, EPSILON = 0.01, STRENGTH = 1.6;
     // The blur and the upsampling weigh a neighbour by how near its depth lies to the pixel's own:
     // nought once the two differ by 1 / DEPTH_SHARPNESS of their distance from the eye (4 %).
     const DEPTH_SHARPNESS = 25;
@@ -101,5 +100,5 @@ void main(){vec2 uv=gl_FragCoord.xy/size;vec4 c=texture2D(source,uv);if(c.a<.5){
   float w=(o.x>.5?f.x:1.-f.x)*(o.y>.5?f.y:1.-f.y)*(s.a<.5?0.:max(max(0.,1.-abs(s.g*(256./257.)+s.b*(1./257.)-key)*span*${number(DEPTH_SHARPNESS)}),.001));sum+=s.r*w;total+=w;}
  return total>0.?sum/total:1.;}
 `;
-    return { OCCLUSION, BLUR, UPSAMPLE, SHARE, REACH_SHARE };
+    return { OCCLUSION, BLUR, UPSAMPLE, REACH_SHARE };
 })();
