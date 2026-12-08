@@ -1963,8 +1963,10 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  add('boundary','#bnd',showBoundary);return out;}
 const drapeTag=(i: number)=>{const sd=S.surfaces![i];return SceneLink.tag(`d|${sd.name}|${sd.group||''}|${layerArea(sd)}`);};
 const openedLayers=new Map(linkLayers().map(layer=>[layer.tag,layer.shown])),openedDrape=surfaceIndex;
-function linkState(): LinkState{const t=camera.target,on=new Set<string>(),off=new Set<string>();
- const state: LinkState={pose:{pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift},language:SceneI18n.language,panel:panels.open,on:[],off:[]};
+// Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.
+function linkPose(): LinkPose{const t=camera.target;return {pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift};}
+function linkState(): LinkState{const on=new Set<string>(),off=new Set<string>();
+ const state: LinkState={pose:linkPose(),language:SceneI18n.language,panel:panels.open,on:[],off:[]};
  if(vexag!==1)state.vexag=vexag;if(groundOpacity!==1)state.opacity=groundOpacity;
  if(surfaceIndex!==openedDrape)state.drape=surfaceIndex<0?'none':drapeTag(surfaceIndex);
  for(const layer of linkLayers()){const opened=openedLayers.get(layer.tag);if(layer.shown&&opened===false)on.add(layer.tag);else if(!layer.shown&&opened===true)off.add(layer.tag);}
@@ -1991,7 +1993,9 @@ const link=SceneLink.install({read:linkState,apply:state=>{applyLink(state);draw
 // the camera as it last was.
 const linked=link.read();
 if(linked&&restoredState){if(linked.pose)placeCamera(linked.pose);}else if(linked)applyLink(linked);
-linkChanged=link.changed;
+// Views open in this browser with Link views pressed follow one another's camera.
+const linkedViews=SceneLinkedViews.install({button:document.getElementById('link-views'),crs:S.epsg,read:linkPose,apply:pose=>{placeCamera(pose);draw();},toast:(message,icon)=>toaster.show(message,icon)});
+linkChanged=()=>{link.changed();linkedViews.changed();};
 started=true;
 // A lost context stops the drawing; once restored, the page is opened again with its controls,
 // camera and panel as they were.

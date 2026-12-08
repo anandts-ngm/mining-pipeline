@@ -67,6 +67,10 @@ const SceneI18n = (() => {
         'Close the list, then empty the box': 'Жагсаалтыг хааж, дараа нь нүдийг хоослох',
         'Hide or show the layers of the entry': 'Тэмдэглэгээний давхаргуудыг нуух эсвэл харуулах',
         'Space': 'Зай',
+        // Linked views (SceneLinkedViews), 8 December 2026
+        "Link views: views of this coordinate system open in this browser follow one another's camera": 'Харагдацуудыг холбох: энэ браузерт нээлттэй, ижил координатын системтэй харагдацууд бие биеийнхээ камерыг дагана',
+        "Views linked: the views of this coordinate system open in this browser with Link views pressed follow one another's camera": 'Харагдацууд холбогдсон: энэ браузерт нээлттэй, ижил координатын системтэй, холбох товч дарагдсан харагдацууд бие биеийнхээ камерыг дагана',
+        'Views unlinked': 'Харагдацуудын холбоог салгасан',
         // The snapshot at the screen's size or larger, for print (SceneSnapshot), 8 December 2026
         'Save a larger snapshot, for print': 'Хэвлэхэд зориулж том зураг хадгалах', 'Drawing the snapshot at {0}×': 'Зургийг {0}× хэмжээгээр зурж байна',
         '{0}× · {1} × {2} px': '{0}× · {1} × {2} пиксел', '{0} at {1} dpi': '{0}, {1} dpi', 'The snapshot could not be saved: {0}': 'Зургийг хадгалж чадсангүй: {0}',

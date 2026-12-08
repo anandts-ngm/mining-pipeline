@@ -47,6 +47,7 @@ VIEWER_SCRIPTS = (
     "scene_value_drape.js",
     "scene_search.js",
     "scene_link.js",
+    "scene_linked_views.js",
     "scene_hover.js",
     "scene_legend.js",
     "scene_toast.js",
@@ -87,6 +88,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_value_drape.js",
     "viewer/scene_search.js",
     "viewer/scene_link.js",
+    "viewer/scene_linked_views.js",
     "viewer/scene_hover.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
@@ -658,7 +660,7 @@ __EARLY_JS__</script>
 <span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button><button type="button" id="tool-snapshot-size" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="snapshot-menu" data-tip="Save a larger snapshot, for print"><scene-icon name="caret-down"></scene-icon></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
-<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
+<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
 <div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button></div>
 <div id="dock" hidden><div class="dock-header"><h2 id="dock-title"></h2><button type="button" id="dock-close" class="icon" data-tip="Close the panel" data-key="H"><scene-icon name="small-cross"></scene-icon></button></div>
 <div id="hud" role="region" aria-labelledby="dock-title" hidden></div>

@@ -3467,9 +3467,11 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     const drapeTag = (i) => { const sd = S.surfaces[i]; return SceneLink.tag(`d|${sd.name}|${sd.group || ''}|${layerArea(sd)}`); };
     const openedLayers = new Map(linkLayers().map(layer => [layer.tag, layer.shown])), openedDrape = surfaceIndex;
+    // Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.
+    function linkPose() { const t = camera.target; return { pivot: [t[0] + O[0], t[1] + O[1], t[2] / vexag + O[2]], yaw: camera.yaw, pitch: camera.pitch, distance: camera.distance, shift: camera.shift }; }
     function linkState() {
-        const t = camera.target, on = new Set(), off = new Set();
-        const state = { pose: { pivot: [t[0] + O[0], t[1] + O[1], t[2] / vexag + O[2]], yaw: camera.yaw, pitch: camera.pitch, distance: camera.distance, shift: camera.shift }, language: SceneI18n.language, panel: panels.open, on: [], off: [] };
+        const on = new Set(), off = new Set();
+        const state = { pose: linkPose(), language: SceneI18n.language, panel: panels.open, on: [], off: [] };
         if (vexag !== 1)
             state.vexag = vexag;
         if (groundOpacity !== 1)
@@ -3538,7 +3540,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     else if (linked)
         applyLink(linked);
-    linkChanged = link.changed;
+    // Views open in this browser with Link views pressed follow one another's camera.
+    const linkedViews = SceneLinkedViews.install({ button: document.getElementById('link-views'), crs: S.epsg, read: linkPose, apply: pose => { placeCamera(pose); draw(); }, toast: (message, icon) => toaster.show(message, icon) });
+    linkChanged = () => { link.changed(); linkedViews.changed(); };
     started = true;
     // A lost context stops the drawing; once restored, the page is opened again with its controls,
     // camera and panel as they were.
