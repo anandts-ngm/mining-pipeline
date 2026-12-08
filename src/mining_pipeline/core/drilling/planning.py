@@ -945,7 +945,14 @@ def pareto_front(
     maximise=("expected_true_width_m", "information_gain_nats"),
     minimise=("planned_depth_m",),
 ):
-    """Rows no other row beats on every objective at once."""
+    """Rows no other row beats on every objective at once, with one row of each set tied on
+    every objective: the first by design id, else by position.
+
+    Rows tied on every objective are one choice by every measure the front compares (every
+    azimuth from the one collar a small ground allows ties so), and keeping each would list the
+    same choice many times over in the packages' tables, plans and the 3-D view. The first by
+    design id is the one each tier's ranking puts first among them, so a tied programme hole
+    keeps its place on the front."""
 
     values = np.column_stack(
         [table[c].to_numpy(float) for c in maximise] + [-table[c].to_numpy(float) for c in minimise]
@@ -955,6 +962,20 @@ def pareto_front(
         better_or_equal = (values >= values[i]).all(axis=1)
         strictly = (values > values[i]).any(axis=1)
         dominated[i] = bool((better_or_equal & strictly).any())
+    order = (
+        np.argsort(table["design_id"].astype(str).to_numpy(), kind="stable")
+        if "design_id" in table
+        else np.arange(len(values))
+    )
+    seen: set[bytes] = set()
+    for i in order:
+        if dominated[i]:
+            continue
+        key = values[i].tobytes()
+        if key in seen:
+            dominated[i] = True
+        else:
+            seen.add(key)
     return ~dominated
 
 
