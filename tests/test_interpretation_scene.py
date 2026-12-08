@@ -309,7 +309,7 @@ def test_the_hillshade_is_shaded_on_the_terrain_s_own_cells_and_drawn_as_a_pictu
     assert np.array_equal(_image(drape)[..., :3], expected)
     assert "on its own cells, one pixel a cell, drawn bilinearly" in drape["legend"]["note"]
     assert drape["legend"]["note"] not in _notes(
-        terrain, historical=False, trenches=False, remote=False, zonation=False, hillshade=drape
+        terrain, historical=False, remote=False, zonation=False, hillshade=drape
     )
     # Over more cells than a texture takes, blocks of the fewest whole cells that fit.
     monkeypatch.setattr(licence_scene, "HILLSHADE_MAX_PIXELS", 10)
@@ -319,7 +319,7 @@ def test_the_hillshade_is_shaded_on_the_terrain_s_own_cells_and_drawn_as_a_pictu
     assert coarse["extent"] == [WEST + 50.0, SOUTH + 50.0, WEST + 950.0, SOUTH + 950.0]
     assert "blocks of 4 by 4 of its cells" in coarse["legend"]["note"]
     assert coarse["legend"]["note"] in _notes(
-        terrain, historical=False, trenches=False, remote=False, zonation=False, hillshade=coarse
+        terrain, historical=False, remote=False, zonation=False, hillshade=coarse
     )
 
 
@@ -1999,9 +1999,7 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     others = {shell_colour(shell["quantity"], shell["level"], None) for shell in beside}
     assert not {halo, core} & others
 
-    notes = " ".join(
-        _notes(Path("ground.tif"), historical=False, trenches=False, remote=False, zonation=False)
-    )
+    notes = " ".join(_notes(Path("ground.tif"), historical=False, remote=False, zonation=False))
     assert "its resistors, the resistivity in ohm m" in notes
     assert (
         "Conductors and resistors are context, not deposit candidates, so they are hidden when "
