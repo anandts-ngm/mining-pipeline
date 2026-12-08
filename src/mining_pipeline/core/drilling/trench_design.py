@@ -1464,13 +1464,14 @@ def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
     )
     if stop not in ("no station", "cap", "budget", "same"):
         taken += refusals
-    rule = COUNT_RULES["floor" if stop == "share" and trenches <= enough else stop]
+    rule = COUNT_RULES["floor" if floor and stop in _FLOOR_STOPS else stop]
     return f"{laid}, {tested}; the count ends {rule}: {why}{taken}"
 
 
 #: The rule that ended a ground's count of trenches along its strike, as ``count_reason`` names
-#: it, by the reason the count stopped: a ground at the continuity floor whose next trench adds
-#: under the share of its first ends at the floor, one above the floor at the share.
+#: it, by the reason the count stopped. A count the continuity floor raised, by taking a trench
+#: that adds under the share of the first, ends at the floor where the share or the stations then
+#: stopped it (:data:`_FLOOR_STOPS`); a count whose trenches each clear the share ends at the share.
 COUNT_RULES = {
     "floor": "at the continuity floor",
     "share": "at the share of the first",
@@ -1482,6 +1483,11 @@ COUNT_RULES = {
     "budget": "at the budget",
     "same": "at another trench",
 }
+
+#: The stops after which a count the continuity floor raised is said to end at the floor; a
+#: declared cap or budget, a trench already taken, or a next trench settling nothing keeps its own
+#: name.
+_FLOOR_STOPS = ("share", "every station taken", "stations refused")
 
 
 def _station_refusal(key: str) -> str:

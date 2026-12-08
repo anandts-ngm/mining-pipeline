@@ -579,6 +579,13 @@ def test_a_ground_with_a_second_station_gets_the_continuity_floor():
         f"; {second.trench_id} ({second.added_information_nats:.4f} nats) is taken for the "
         "continuity floor, though under the 0.0693 nats a trench beyond it must add"
     )
+    # A count the floor raised ends at the floor when the stations run out after it, too.
+    table, records = _along([0, [7]])
+    assert len(_programme(table)) == records["NM01"]["stations"] == 2
+    assert (
+        "; the count ends at the continuity floor: the one other station where a line crosses it "
+        "is taken; TR-NM01-2" in records["NM01"]["count_reason"]
+    )
     # A cap below the floor holds.
     table, _ = _along([0, [7], [13]], maximum_per_ground=1)
     assert len(_programme(table)) == 1
@@ -599,6 +606,11 @@ def test_beyond_the_floor_a_trench_must_add_a_share_of_what_the_first_tells():
         "must add, 0.1 of the 0.6931 nats its first tells alone" in record["count_reason"]
     )
     assert "taken for the continuity floor" not in record["count_reason"]
+    # Two trenches that each clear the share end at the share, not the floor: the floor raised
+    # nothing.
+    table, records = _along([0, 1, [7]])
+    assert len(_programme(table)) == 2
+    assert "; the count ends at the share of the first: the next" in records["NM01"]["count_reason"]
     # With no share asked, every station that adds at least the minimum is taken.
     table, records = _along([0, 1, 2, [7], [13]], minimum_share_of_first=0.0)
     assert len(_programme(table)) == 5
