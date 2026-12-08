@@ -15,9 +15,14 @@ by the rules the body inventory reads its bodies by, so the view and the invento
   but less than a sheet, and irregular otherwise; equant where neither ratio reaches 1.5
   (Zingg's spheroid). A body of fewer than ``MIN_BODY_CELLS`` cells, the least the inventory
   draws a body from, has too few cells to have a shape;
-- its plane (strike, dip and dip direction) and true thickness are given only where the
-  inventory gives a body them (``body_inventory.attitude``): a tabular body, unless it is open at
-  depth and dips under 45 degrees, where they would be the depth of investigation's;
+- its plane (strike, dip and dip direction) has its shortest principal axis as its pole, and its
+  true thickness is its mean thickness along that axis (``body_inventory.plane_of``, as the
+  inventory gives its sheets theirs). It is defined where the body is a sheet, its intermediate
+  span at least three times its shortest (the inventory's tabular class), and weakly defined
+  where it is flattened in Zingg's sense, its intermediate at least 1.5 times its shortest; a
+  less flattened body has no pole to give one. Either is withheld, as the inventory withholds a
+  sheet's, where the body is open at depth and dips under 45 degrees, its plane being the depth
+  of investigation's (``body_inventory.plane_stands``);
 - its strike length and down-dip extent are its spans along its strike and down its dip, where it
   has a plane;
 - the plunge and trend of its long axis are given where that axis is at least 1.5 times its
@@ -152,9 +157,12 @@ def of_cells(points, cell: float, *, open_fraction: float | None = None) -> dict
     not interpret (``body_inventory.open_base_fraction``; none where it is not known, read as
     closed): its centroid, principal spans, shape, plane, extents along strike and down dip, true
     thickness, plunge and trend and pieces, lengths to the decimetre and angles to a tenth of a
-    degree. A quantity a body's shape does not support is ``None`` (:func:`shape_of`)."""
+    degree. A quantity a body's shape does not support is ``None`` (:func:`shape_of`), and
+    ``plane`` says whether its plane is ``defined``, ``weakly defined`` or why it has none
+    (``not flattened``, ``open at depth``, ``too few cells``), ``shortest_to_middle`` being its
+    shortest span over its intermediate."""
 
-    from mining_pipeline.core.interpretation.body_inventory import attitude
+    from mining_pipeline.core.interpretation.body_inventory import plane_of, plane_stands
 
     centres = np.asarray(points, dtype=float).reshape(-1, 3)
     if not len(centres):
@@ -167,6 +175,7 @@ def of_cells(points, cell: float, *, open_fraction: float | None = None) -> dict
         "cell_m": cell,
         "centroid_m": [_rounded(value) for value in centroid],
         "axes_m": [_rounded(value) for value in spans],
+        "shortest_to_middle": _rounded(spans[2] / spans[1], 2) if spans[1] > 0 else None,
         "shape": None,
         "equant": False,
         "plane": "too few cells",
@@ -186,16 +195,16 @@ def of_cells(points, cell: float, *, open_fraction: float | None = None) -> dict
         return record
     record["shape"], record["equant"] = shape_of(spans)
     orientation = tg.orientation_of(axes, extents, cell=cell)
-    found = attitude(orientation, centres, cell, 0.0 if open_fraction is None else open_fraction)
-    # The inventory calls any body open at depth "open"; only a sheet has a plane to lose.
-    record["plane"] = (
-        "given"
-        if found["shape"] == "tabular"
-        else "open at depth"
-        if orientation.shape_class.startswith("tabular")
-        else "not tabular"
-    )
-    if found["shape"] == "tabular":
+    if orientation.width_to_thickness < ELONGATED:
+        record["plane"] = "not flattened"
+    elif not plane_stands(orientation, 0.0 if open_fraction is None else open_fraction):
+        record["plane"] = "open at depth"
+    else:
+        record["plane"] = (
+            "defined" if orientation.shape_class.startswith("tabular") else "weakly defined"
+        )
+    if record["plane"] in ("defined", "weakly defined"):
+        found = plane_of(orientation, centres, cell)
         strike, dip, towards = found["strike_deg"], found["dip_deg"], found["dip_azimuth_deg"]
         along = np.radians(strike)
         down = np.radians(towards)
@@ -319,7 +328,7 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
         inside_doi_share=dois.get(judged) if judged else None,
         doi_basis=judged,
         other_doi_shares={basis: share for basis, share in dois.items() if basis != judged},
-        plane_spread_deg=(spread if found["plane"] == "given" and None not in spread else None),
+        plane_spread_deg=(spread if found["plane"] == "defined" and None not in spread else None),
         variants=variants,
         members=(
             {

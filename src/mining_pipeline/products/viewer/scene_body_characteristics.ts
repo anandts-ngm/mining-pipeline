@@ -25,11 +25,10 @@ const SceneBodyCharacteristics = (() => {
         lenticular: "Its shortest span is at most two thirds of its intermediate but more than a third: flattened (Zingg, 1935), not a sheet.",
         irregular: "No span is three times the next, and it is not flattened (Zingg, 1935).",
     };
-    // Why a body has no plane, by the record's plane: the dip, its direction, the strike, the
-    // extents along them and the true thickness all go with it.
+    // Why a body has no plane, by the record's plane. The strike, the dip and its direction, the
+    // extents along them and the true thickness all go with the plane, so one row says why.
     const NO_PLANE: Record<string, string> = {
         "open at depth": "None: open at depth and dipping under 45°, its plane would be the depth of investigation's",
-        "not tabular": "None: not tabular, so it has no plane",
         "too few cells": "None: too few cells to have a shape",
     };
     const KINDS: Record<string, [name: string, meaning: string]> = {
@@ -42,8 +41,15 @@ const SceneBodyCharacteristics = (() => {
     const DOI_BASES: Record<string, string> = {reference_pair: "the reference-pair depth of investigation", sensitivity: "the sensitivity depth of investigation",
         both: "both models' depths of investigation"};
     const basis = (name: string) => say(DOI_BASES[name] ?? name);
-    const given = (c: SceneCharacteristics) => c.plane === "given";
-    const noPlane = (c: SceneCharacteristics) => say(NO_PLANE[c.plane] ?? "None");
+    const given = (c: SceneCharacteristics) => c.plane === "defined" || c.plane === "weakly defined";
+    // How well its plane is defined, by how flattened it is, or why it has none.
+    function plane(c: SceneCharacteristics): string {
+        const ratio = number(c.shortest_to_middle, 2);
+        if (c.plane === "defined") return format("Defined: shortest axis {0} of the middle", ratio);
+        if (c.plane === "weakly defined") return format("Weakly defined: shortest axis {0} of the middle", ratio);
+        if (c.plane === "not flattened") return format("None: not flattened, its shortest axis {0} of the middle, so it has no plane", ratio);
+        return say(NO_PLANE[c.plane] ?? "None");
+    }
     function plunge(c: SceneCharacteristics): string {
         if (!finite(c.plunge_deg)) return say(c.shape ? "None: no span is 1.5 times the next, so it has no long axis" : NO_PLANE["too few cells"]!);
         if (!finite(c.trend_deg)) return format("{0}°, vertical: no trend", number(c.plunge_deg));
@@ -57,7 +63,8 @@ const SceneBodyCharacteristics = (() => {
         depth its essentials already give. */
     function essentials(c: SceneCharacteristics): DetailRow[] {
         const continuity = finite(c.inside_doi_share) ? format("{0}; {1} inside the depth of investigation", pieces(c), percent(c.inside_doi_share)) : pieces(c);
-        return [["Orientation", orientation(c)], ["True thickness", given(c) ? number(c.true_thickness_m, 0, "m") : noPlane(c)], ["Continuity", continuity]];
+        return [["Orientation", given(c) ? orientation(c) : plane(c)], ...(given(c) ? [["True thickness", number(c.true_thickness_m, 0, "m")] as DetailRow] : []),
+            ["Continuity", continuity]];
     }
     /** One line for a body's hover card: its depth to top, its strike and dip or that it has no
         clear orientation, and its true thickness where it has a plane. */
@@ -67,24 +74,26 @@ const SceneBodyCharacteristics = (() => {
         if (!given(c)) return `${top} · ${say("No clear orientation")}`;
         return `${top} · ${orientation(c)} · ${format("{0} thick", number(c.true_thickness_m, 0, "m"))}`;
     }
-    const orientation = (c: SceneCharacteristics) => given(c)
-        ? format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg!), number(c.dip_deg), bearing(c.dip_direction_deg!)) : say("No clear orientation");
+    // Its strike and dip, marked where its plane is only weakly defined; none where it has none.
+    function orientation(c: SceneCharacteristics): string {
+        if (!given(c)) return say("No clear orientation");
+        const found = format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg!), number(c.dip_deg), bearing(c.dip_direction_deg!));
+        return c.plane === "weakly defined" ? `${found}, ${say("weakly defined")}` : found;
+    }
     function geometry(c: SceneCharacteristics, size: Size): DetailRow[] {
         const [x, y, z] = c.centroid_m;
-        return [["Centroid coordinates (X, Y, Z)", `${number(x, 1)}, ${number(y, 1)}, ${number(z, 1)} m`],
-            ["Depth to top", number(size.depth_to_top_m, 1, "m")], ["Depth to bottom", number(size.depth_to_base_m, 1, "m")],
-            ["Strike azimuth", given(c) ? bearing(c.strike_deg!) : noPlane(c)],
-            ["Dip angle", given(c) ? `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}` : noPlane(c)],
-            ["Dip direction", given(c) ? bearing(c.dip_direction_deg!) : noPlane(c)],
-            ["Plunge and trend", plunge(c)]];
+        const rows: DetailRow[] = [["Centroid coordinates (X, Y, Z)", `${number(x, 1)}, ${number(y, 1)}, ${number(z, 1)} m`],
+            ["Depth to top", number(size.depth_to_top_m, 1, "m")], ["Depth to bottom", number(size.depth_to_base_m, 1, "m")], ["Orientation", plane(c)]];
+        if (given(c)) rows.push(["Strike azimuth", bearing(c.strike_deg!)], ["Dip angle", `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}`],
+            ["Dip direction", bearing(c.dip_direction_deg!)]);
+        return [...rows, ["Plunge and trend", plunge(c)]];
     }
     function size(c: SceneCharacteristics, own: Size, more: DetailRow[]): DetailRow[] {
         const [a, b, s] = c.axes_m;
         const shape = c.shape ? (c.equant ? format("{0}, equant", say(SHAPES[c.shape] ?? c.shape)) : say(SHAPES[c.shape] ?? c.shape)) : say(NO_PLANE["too few cells"]!);
-        const rows: DetailRow[] = [["Strike length", given(c) ? number(c.strike_length_m, 0, "m") : noPlane(c)],
-            ["Down-dip extent", given(c) ? number(c.down_dip_extent_m, 0, "m") : noPlane(c)],
-            ["True thickness", given(c) ? number(c.true_thickness_m, 0, "m") : noPlane(c)],
-            ["Volume", number(own.volume_m3, 0, "m³")], ["Morphology", shape]];
+        const rows: DetailRow[] = given(c) ? [["Strike length", number(c.strike_length_m, 0, "m")], ["Down-dip extent", number(c.down_dip_extent_m, 0, "m")],
+            ["True thickness", number(c.true_thickness_m, 0, "m")]] : [];
+        rows.push(["Volume", number(own.volume_m3, 0, "m³")], ["Morphology", shape]);
         if (c.shape) rows.push(["Morphology basis", say(SHAPE_BASIS[c.shape] ?? "")]);
         rows.push(["Principal spans", format("{0} × {1} × {2} m, longest first", number(a), number(b), number(s))]);
         // The size rows the body's details gave before it had characteristics, but those given

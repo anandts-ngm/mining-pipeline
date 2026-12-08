@@ -39,7 +39,8 @@ def _slab(strike: float, dip: float, along: float, down: float, thick: float) ->
 
 def test_a_slab_gives_its_strike_dip_dip_direction_extents_and_true_thickness():
     found = bc.of_cells(_slab(45.0, 60.0, 400.0, 300.0, 30.0), CELL, open_fraction=0.0)
-    assert found["shape"] == "tabular" and found["plane"] == "given"
+    assert found["shape"] == "tabular" and found["plane"] == "defined"
+    assert found["shortest_to_middle"] <= 1 / 3
     assert found["strike_deg"] == pytest.approx(45.0, abs=1.0)
     assert found["dip_deg"] == pytest.approx(60.0, abs=1.0)
     assert found["dip_direction_deg"] == pytest.approx(135.0, abs=1.0)
@@ -51,6 +52,46 @@ def test_a_slab_gives_its_strike_dip_dip_direction_extents_and_true_thickness():
     assert found["pieces"] == 1
     # Square enough in its plane (400 by 300 m) to have no long axis to plunge.
     assert found["plunge_deg"] is None and found["trend_deg"] is None
+
+
+def _lens(strike: float, dip: float, semi_axes: tuple[float, float, float]) -> np.ndarray:
+    """The cells of an ellipsoid with ``semi_axes`` along its strike, down its dip and across
+    it, dipping ``dip`` degrees to the right of ``strike``."""
+
+    towards, steep = math.radians(strike + 90.0), math.radians(dip)
+    normal = np.array(
+        (math.sin(steep) * math.sin(towards), math.sin(steep) * math.cos(towards), math.cos(steep))
+    )
+    strike_unit = np.array((math.sin(math.radians(strike)), math.cos(math.radians(strike)), 0.0))
+    down_unit = np.cross(normal, strike_unit)
+    points = _lattice(max(semi_axes) + CELL)
+    along, down, across = semi_axes
+    inside = (
+        (points @ strike_unit / along) ** 2
+        + (points @ down_unit / down) ** 2
+        + (points @ normal / across) ** 2
+    ) <= 1.0
+    return points[inside]
+
+
+def test_a_flattened_lens_gives_its_plane_as_weakly_defined():
+    """A lens whose shortest span is half its intermediate (Zingg's flattened, short of the
+    inventory's sheet) still has its shortest axis as a pole: its strike, dip and dip direction
+    are given, marked weakly defined, with its true thickness, the mean through an ellipsoid
+    along that axis (four thirds of its semi-axis there)."""
+
+    found = bc.of_cells(_lens(45.0, 60.0, (130.0, 100.0, 50.0)), CELL, open_fraction=0.0)
+    assert found["shape"] == "lenticular" and found["plane"] == "weakly defined"
+    # Each span is widened by a cell, the shortest the most in proportion.
+    assert found["shortest_to_middle"] == pytest.approx(0.5, abs=0.05)
+    assert found["strike_deg"] == pytest.approx(45.0, abs=2.0)
+    assert found["dip_deg"] == pytest.approx(60.0, abs=2.0)
+    assert found["dip_direction_deg"] == pytest.approx(135.0, abs=2.0)
+    assert found["true_thickness_m"] == pytest.approx(4 / 3 * 50.0, rel=0.1)
+    assert found["strike_length_m"] > found["down_dip_extent_m"] > found["true_thickness_m"]
+    # Open at depth and dipping under 45 degrees, it loses it as a sheet would.
+    shallow = bc.of_cells(_lens(45.0, 20.0, (130.0, 100.0, 50.0)), CELL, open_fraction=0.8)
+    assert shallow["plane"] == "open at depth" and shallow["dip_deg"] is None
 
 
 def test_a_shallow_slab_open_at_depth_keeps_no_plane():
@@ -66,7 +107,7 @@ def test_a_vertical_pipe_plunges_90_with_no_trend_strike_or_dip():
     assert found["shape"] == "pipe-like"
     assert found["plunge_deg"] == pytest.approx(90.0)
     assert found["trend_deg"] is None
-    assert found["plane"] == "not tabular"
+    assert found["plane"] == "not flattened"
     assert found["strike_deg"] is None and found["dip_deg"] is None
     assert found["true_thickness_m"] is None
 
@@ -75,13 +116,13 @@ def test_an_equant_blob_has_no_orientation():
     points = _lattice(70.0)
     blob = points[np.linalg.norm(points, axis=1) <= 60.0]
     found = bc.of_cells(blob, CELL)
-    assert (found["shape"], found["equant"], found["plane"]) == ("irregular", True, "not tabular")
+    assert (found["shape"], found["equant"], found["plane"]) == ("irregular", True, "not flattened")
     for name in ("strike_deg", "dip_deg", "dip_direction_deg", "plunge_deg", "trend_deg"):
         assert found[name] is None
     assert found["centroid_m"] == pytest.approx([0.0, 0.0, 0.0], abs=0.1)
-    # Open at depth, it still has no plane to lose: only a sheet's would be the depth of
+    # Open at depth, it still has no plane to lose: only a flattened body's would be the depth of
     # investigation's.
-    assert bc.of_cells(blob, CELL, open_fraction=0.9)["plane"] == "not tabular"
+    assert bc.of_cells(blob, CELL, open_fraction=0.9)["plane"] == "not flattened"
 
 
 def test_a_body_of_two_pieces_reports_two():
@@ -170,7 +211,7 @@ def test_the_view_characterises_every_body_it_draws_and_reads_each_model_in_it(t
     }
     magnetic, chargeable = deposits["mag G01-SCALAR-01"], deposits["ip IP3D-01"]
     assert magnetic["kind"] == chargeable["kind"] == bc.INTERPRETED_BODY
-    assert (magnetic["cells"], magnetic["pieces"], magnetic["plane"]) == (100, 1, "not tabular")
+    assert (magnetic["cells"], magnetic["pieces"], magnetic["plane"]) == (100, 1, "not flattened")
     assert magnetic["shape"] == "irregular" and magnetic["equant"]
     assert magnetic["axes_m"] == pytest.approx([125.0, 125.0, 100.0], abs=0.1)
     assert magnetic["inside_doi_share"] == 1.0 and magnetic["doi_basis"]
@@ -195,9 +236,10 @@ def test_the_view_characterises_every_body_it_draws_and_reads_each_model_in_it(t
 
 def test_a_coincidence_volume_is_characterised_as_an_anomaly_body(tmp_path):
     """The ground a magnetic and a chargeable block share (2 by 5 by 4 cells: flattened, not a
-    sheet) is a geophysical anomaly body with its depth to base, read inside both models' depths
-    of investigation, the magnetic model reading 0.06 SI in it; its magnetic shell's pieces,
-    with the model's sensitivity ensemble, say how much of each every member holds."""
+    sheet, so a vertical plane weakly defined, two cells thick) is a geophysical anomaly body
+    with its depth to base, read inside both models' depths of investigation, the magnetic model
+    reading 0.06 SI in it; its magnetic shell's pieces, with the model's sensitivity ensemble,
+    say how much of each every member holds."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from tests.test_body_coincidence import _view as coincidence_view
@@ -207,7 +249,13 @@ def test_a_coincidence_volume_is_characterised_as_an_anomaly_body(tmp_path):
     (body,) = [item for item in scene["bodies"] if item["quantity"] == "coincidence"]
     volume, found = body["coincidence"], body["coincidence"]["characteristics"]
     assert found["kind"] == bc.ANOMALY_BODY and (found["cells"], found["pieces"]) == (40, 1)
-    assert (found["shape"], found["plane"]) == ("lenticular", "not tabular")
+    assert (found["shape"], found["plane"]) == ("lenticular", "weakly defined")
+    assert (found["shortest_to_middle"], found["dip_deg"], found["dip_class"]) == (
+        0.5,
+        90.0,
+        "vertical",
+    )
+    assert found["true_thickness_m"] == pytest.approx(2 * 25.0)
     assert found["doi_basis"] == "both" and found["inside_doi_share"] == 1.0
     assert volume["depth_to_base_m"] > volume["depth_to_top_m"]
     read = {item["quantity"]: item for item in found["properties"] if item["run"] == "mag"}
@@ -253,7 +301,7 @@ def test_a_shells_pieces_say_how_they_move_with_the_level_and_the_depth_of_inves
 PAGE = r"""
 const assert=require('node:assert/strict');
 const slab={kind:'interpreted geological body',cells:540,cell_m:25,centroid_m:[274082.04,5013537.7,1824.3],axes_m:[403.3,307.6,38.6],
- shape:'tabular',equant:false,plane:'given',strike_deg:45,dip_deg:60,dip_direction_deg:135,dip_class:'steeply inclined',strike_length_m:403.1,
+ shape:'tabular',equant:false,shortest_to_middle:0.13,plane:'defined',strike_deg:45,dip_deg:60,dip_direction_deg:135,dip_class:'steeply inclined',strike_length_m:403.1,
  down_dip_extent_m:307.3,true_thickness_m:29.3,plunge_deg:null,trend_deg:null,pieces:1,open_base_share:0.1,inside_doi_share:0.92,doi_basis:'reference_pair',
  other_doi_shares:{sensitivity:0.8},plane_spread_deg:[4,11],members:{count:9,present:8,kept_share:0.75},threshold_volume_ratio:4.2,threshold_extent_status:'below_large_change_criterion',
  variants:[{family:'cutoff',name:'cutoff p80',level:4.195,present:true,kept_share:1,depth_to_top_m:0,depth_to_base_m:219.5,volume_m3:8140625}],
@@ -271,7 +319,8 @@ assert.deepEqual(english.sections.map(s=>s.title),['How it is drawn','Deposit mo
 assert.deepEqual(english.rows.slice(-3),[['Orientation','Strike 045°, dip 60° towards 135°'],['True thickness','29 m'],
  ['Continuity','One connected piece; 92 % inside the depth of investigation']]);
 assert.deepEqual(within(english,'Geometry and orientation'),{'Centroid coordinates (X, Y, Z)':'274,082, 5,013,537.7, 1,824.3 m',
- 'Depth to top':'12.5 m','Depth to bottom':'376.6 m','Strike azimuth':'045°','Dip angle':'60°, steeply inclined','Dip direction':'135°',
+ 'Depth to top':'12.5 m','Depth to bottom':'376.6 m','Orientation':'Defined: shortest axis 0.13 of the middle','Strike azimuth':'045°',
+ 'Dip angle':'60°, steeply inclined','Dip direction':'135°',
  'Plunge and trend':'None: no span is 1.5 times the next, so it has no long axis'});
 const size=within(english,'Size');
 assert.equal(size['Strike length'],'403 m');assert.equal(size['Down-dip extent'],'307 m');assert.equal(size['Morphology'],'Tabular');
@@ -287,21 +336,32 @@ assert.deepEqual(english.sections.find(s=>s.title==='Continuity and uncertainty'
 assert.equal(within(english,'What this body is')['Class'],'Interpreted geological body');
 assert.equal(SceneBodyCharacteristics.hoverLine(slab,{depth_to_top_m:12.5}),'Top 13 m · Strike 045°, dip 60° towards 135° · 29 m thick');
 // A shell's piece with no plane and a vertical long axis says why it has neither.
-const pipe={...slab,kind:'geophysical anomaly body',shape:'pipe-like',plane:'not tabular',strike_deg:null,dip_deg:null,dip_direction_deg:null,dip_class:null,
+const pipe={...slab,kind:'geophysical anomaly body',shape:'pipe-like',shortest_to_middle:0.9,plane:'not flattened',strike_deg:null,dip_deg:null,dip_direction_deg:null,dip_class:null,
  strike_length_m:null,down_dip_extent_m:null,true_thickness_m:null,plunge_deg:90,trend_deg:null,pieces:2,doi_basis:'sensitivity_doi_index at most 0.2',members:undefined,variants:undefined,ensemble_share:0.4,
  levels:[{level:0.05,pieces:1,depth_to_top_m:40,depth_to_base_m:120,volume_m3:15625},{level:0.1,pieces:0,depth_to_top_m:null,depth_to_base_m:null,volume_m3:0}]};
 const pieces={cell_m:25,faces:[12],vertices:[8],cells:[540],depth_to_top_m:[0],depth_to_base_m:[300],vertical_extent_m:[300],mean_vertical_thickness_m:[300],
  plan_length_m:[60],plan_width_m:[60],long_axis_bearing_deg:[null],characteristics:[pipe]};
 const shell=SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',scope:'mag-r4: block',solid_pieces:pieces},32649,null,null,0);
-assert.deepEqual(rows(shell)['Orientation'],'No clear orientation');
+const none='None: not flattened, its shortest axis 0.9 of the middle, so it has no plane';
+assert.deepEqual(rows(shell).Orientation,none);assert.equal(rows(shell)['True thickness'],undefined);
+// One row says why it has no plane; no row of the plane's is left to say so again.
+assert.deepEqual(Object.keys(within(shell,'Geometry and orientation')),['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bottom','Orientation','Plunge and trend']);
+assert.equal(within(shell,'Geometry and orientation').Orientation,none);
+assert.deepEqual(['Strike length','Down-dip extent','True thickness'].map(label=>within(shell,'Size')[label]),[undefined,undefined,undefined]);
 assert.equal(rows(shell)['Continuity'],'2 groups of cells touching face to face; 92 % inside the depth of investigation');
-assert.equal(within(shell,'Geometry and orientation')['Dip angle'],'None: not tabular, so it has no plane');
 assert.equal(within(shell,'Geometry and orientation')['Plunge and trend'],'90°, vertical: no trend');
 assert.equal(within(shell,'Continuity and uncertainty')['Ensemble'],"Every member of its model's ensemble holds 40 % of its cells");
 assert.equal(within(shell,'Continuity and uncertainty')['Inside the depth of investigation'],'92 % of its cells, by sensitivity_doi_index at most 0.2');
 assert.deepEqual(shell.sections.find(s=>s.title==='Continuity and uncertainty').table.records,[{level:'0.05',pieces:'1',top:'40 m',base:'120 m',volume:'15,625 m³'},{level:'0.1',pieces:'None',top:'–',base:'–',volume:'–'}]);
 assert.equal(within(shell,'What this body is')['Class'],'Geophysical anomaly body');
 assert.equal(SceneBodyCharacteristics.hoverLine(pipe,{depth_to_top_m:0}),'Top 0 m · No clear orientation');
+// A flattened lens gives its plane, marked weakly defined with how flattened it is.
+const lens={...slab,shape:'lenticular',shortest_to_middle:0.48,plane:'weakly defined'};
+const weak=SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649);
+assert.equal(rows(weak).Orientation,'Strike 045°, dip 60° towards 135°, weakly defined');
+assert.equal(within(weak,'Geometry and orientation').Orientation,'Weakly defined: shortest axis 0.48 of the middle');
+assert.equal(within(weak,'Geometry and orientation')['Dip angle'],'60°, steeply inclined');assert.equal(within(weak,'Size')['True thickness'],'29 m');
+assert.equal(SceneBodyCharacteristics.hoverLine(lens,{depth_to_top_m:12.5}),'Top 13 m · Strike 045°, dip 60° towards 135°, weakly defined · 29 m thick');
 // In Mongolian: the owner's terms, and no English but the data names.
 SceneI18n.set('mn');
 const t=SceneI18n.t;
@@ -313,7 +373,7 @@ assert.deepEqual(['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bott
   'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет',
   'хэвтээ','бага уналтай','налуу','их уналтай','эгц уналтай','босоо']);
 const data=/reference_pair|sensitivity_doi_index|sensitivity|block_GROUND_B01:SCALAR|IP_3D:IP3D|ip-r1|mag-r4|mV\/V|SI|JORC|P90|P10/g;
-for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,null,0)]){
+for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,null,0)]){
  const words=[...details.rows.flatMap(([label,item])=>[t(label),String(item)])];
  for(const s of details.sections.filter(s=>['Geometry and orientation','Size','Physical properties','Continuity and uncertainty','What this body is'].includes(s.title))){
   words.push(t(s.title),...(s.rows||[]).flatMap(([label,item])=>[t(label),String(item)]));
@@ -322,6 +382,8 @@ for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspecti
  for(const text of words.filter(text=>!/^(mag|IP3D)/.test(text)))assert.ok(!/[A-Za-z]{3,}/.test(text.replace(data,'')),`left in English: ${text}`);
 }
 assert.equal(SceneBodyCharacteristics.hoverLine(slab,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60° · 29 m зузаан');
+assert.equal(SceneBodyCharacteristics.hoverLine(lens,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60°, сул тодорхойлогдсон · 29 m зузаан');
+assert.equal(t('Weakly defined: shortest axis {0} of the middle'),'Сул тодорхойлогдсон: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}');
 """
 
 

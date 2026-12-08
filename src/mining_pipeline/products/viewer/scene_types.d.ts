@@ -219,7 +219,9 @@ type SceneCharacteristics = {
     axes_m: (number | null)[];
     shape: string | null;
     equant: boolean;
-    plane: 'given' | 'open at depth' | 'not tabular' | 'too few cells';
+    /** Its shortest span over its intermediate, which sets whether it has a plane. */
+    shortest_to_middle?: number | null;
+    plane: 'defined' | 'weakly defined' | 'open at depth' | 'not flattened' | 'too few cells';
     strike_deg: number | null;
     dip_deg: number | null;
     dip_direction_deg: number | null;

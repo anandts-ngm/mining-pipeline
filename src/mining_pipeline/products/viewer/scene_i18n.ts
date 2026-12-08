@@ -705,7 +705,11 @@ const SceneI18n = (() => {
             'Аль ч тэнхлэгийн дагуух хэмжээ дараагийнхаасаа гурав дахин их биш, хавтгайрсан ч биш (Зинг, 1935).',
         "None: open at depth and dipping under 45°, its plane would be the depth of investigation's":
             'Байхгүй: гүндээ нээлттэй, 45°-аас бага уналтай тул хавтгай нь судалгааны гүнийх болно',
-        'None: not tabular, so it has no plane': 'Байхгүй: хавтан хэлбэртэй биш тул хавтгайгүй',
+        'Defined: shortest axis {0} of the middle': 'Тодорхой: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}',
+        'Weakly defined: shortest axis {0} of the middle': 'Сул тодорхойлогдсон: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}',
+        'None: not flattened, its shortest axis {0} of the middle, so it has no plane':
+            'Байхгүй: хавтгайрсан биш, хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0} тул хавтгайгүй',
+        'weakly defined': 'сул тодорхойлогдсон',
         'None: too few cells to have a shape': 'Байхгүй: хэлбэр тогтооход нүд хэт цөөн',
         'None: no span is 1.5 times the next, so it has no long axis':
             'Байхгүй: аль ч тэнхлэгийн дагуух хэмжээ дараагийнхаасаа 1.5 дахин их биш тул урт тэнхлэггүй',

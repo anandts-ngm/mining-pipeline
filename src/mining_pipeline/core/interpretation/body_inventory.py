@@ -83,7 +83,6 @@ __all__ = [
     "Lattice",
     "ModelBodies",
     "VolumeModel",
-    "attitude",
     "bodies_in_regions",
     "ip_volume_models",
     "magnetic_models",
@@ -91,6 +90,8 @@ __all__ = [
     "painted",
     "persistence",
     "plan_footprint",
+    "plane_of",
+    "plane_stands",
     "plan_trace",
     "section_inventory",
     "volume_inventory",
@@ -699,7 +700,37 @@ def open_base_fraction(mask: np.ndarray, grid: np.ndarray) -> float:
     return float(cut.mean())
 
 
-def attitude(
+def plane_stands(orientation: tg.Orientation, open_fraction: float) -> bool:
+    """Whether the plane of a body whose principal axes give ``orientation``, a share
+    ``open_fraction`` of whose columns end on ground the model does not interpret
+    (:func:`open_base_fraction`), is the body's own.
+
+    A body open at depth, whose base over at least half its columns is where the interpretable
+    ground ends, was cut there by the mask. Where its plane dips under 45 degrees that cut runs
+    across its thickness, so the plane and the thickness would describe the depth of
+    investigation rather than the body. A steeper plane is cut along its down-dip end, which
+    leaves its attitude and thickness standing.
+    """
+
+    return open_fraction < OPEN_BASE_SHARE or orientation.dip_deg >= OPEN_PLANE_MIN_DIP_DEG
+
+
+def plane_of(orientation: tg.Orientation, points: np.ndarray, cell: float) -> dict[str, Any]:
+    """The plane of a body of cubic cells of side ``cell`` centred at ``points``, its shortest
+    principal axis (``orientation``) taken as its pole: the strike, dip and dip azimuth, the
+    upward normal and the true thickness, the body's mean thickness across the plane."""
+
+    normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
+    return {
+        "strike_deg": orientation.strike_deg,
+        "dip_deg": orientation.dip_deg,
+        "dip_azimuth_deg": orientation.dip_azimuth_deg,
+        "true_thickness_m": tg.mean_thickness_across(points, normal, cell),
+        "normal": normal,
+    }
+
+
+def _attitude(
     orientation: tg.Orientation, points: np.ndarray, cell: float, open_fraction: float
 ) -> dict[str, Any]:
     """Shape, plane and true thickness of one body of cubic cells of side ``cell`` centred at
@@ -707,19 +738,15 @@ def attitude(
     columns end on ground the model does not interpret (:func:`open_base_fraction`).
 
     Tabular, rod-like and blob-like follow :meth:`Orientation.shape_class`; only a tabular body
-    has a plane, so only it gets a dip and a true thickness. A body open at depth, whose base
-    over at least half its columns is where the interpretable ground ends, was cut there by
-    the mask. Where its plane dips under 45 degrees that cut runs across its thickness, so the
-    plane and the thickness would describe the depth of investigation rather than the body;
-    such a body is ``open`` and gets neither. A steeper plane is cut along its down-dip end,
-    which leaves its attitude and thickness standing. The 3-D view reads its bodies by this
-    rule too (``body_characteristics``).
+    has a plane, so only it gets a dip and a true thickness (:func:`plane_of`), and only where
+    the plane is its own (:func:`plane_stands`); a tabular body whose plane is the depth of
+    investigation's is ``open`` and gets neither.
     """
 
     shape_class = orientation.shape_class
     tabular = shape_class.startswith("tabular")
     open_at_depth = bool(open_fraction >= OPEN_BASE_SHARE)
-    resolved = tabular and (not open_at_depth or orientation.dip_deg >= OPEN_PLANE_MIN_DIP_DEG)
+    resolved = tabular and plane_stands(orientation, open_fraction)
     record: dict[str, Any] = {
         "shape": "tabular" if resolved else "open" if open_at_depth else "volume",
         "shape_class": shape_class,
@@ -736,14 +763,7 @@ def attitude(
         "normal": None,
     }
     if resolved:
-        normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
-        record.update(
-            strike_deg=orientation.strike_deg,
-            dip_deg=orientation.dip_deg,
-            dip_azimuth_deg=orientation.dip_azimuth_deg,
-            true_thickness_m=tg.mean_thickness_across(points, normal, cell),
-            normal=normal,
-        )
+        record.update(plane_of(orientation, points, cell))
     return record
 
 
@@ -983,7 +1003,7 @@ def volume_inventory(
                 doi_threshold=model.doi_threshold,
                 depth_below_surface=depth_cube,
             )
-            shape = attitude(
+            shape = _attitude(
                 measured["orientation"],
                 lattice.centres(region_mask),
                 lattice.cell,
@@ -1024,7 +1044,7 @@ def volume_inventory(
         points = lattice.centres(mask)
         if target.orientation is None:
             raise ValueError(f"{target.target_id}: a 3-D body was measured without its axes")
-        shape = attitude(
+        shape = _attitude(
             target.orientation, points, lattice.cell, open_base_fraction(mask, base_grid)
         )
         # The volume as the deposit-hypotheses package measures the same cells, so the two agree.
