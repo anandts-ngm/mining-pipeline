@@ -260,6 +260,7 @@ def execute(
     )
     planned, planned_runs = planned_trenches.proposed_trenches(drill_runs, hole_value_runs)
     planned_channels, planned_facts = planned_trenches.trench_channels(planned, drawn_ground, areas)
+    _trench_crossings(planned_channels, deposit_hypotheses_run, models["deposits"], drawn_ground)
     textured += planned_channels
     trench_channels, channel_facts = _historical_trenches(
         spec, history["supports"], trenches, trench_tables, drawn_ground, areas, extent
@@ -1127,6 +1128,22 @@ def _crossings_of(run: Path | None, deposits: Sequence[dict]):
         return hole_crossings(holes, Path(run), deposits)
 
     return crossings_of
+
+
+def _trench_crossings(layers: Sequence[dict], run: Path | None, deposits: Sequence[dict], ground):
+    """Each programme trench's stretches over the deposit bodies the view draws of ``run``
+    (``scene_deposits.trench_crossings``), put on its record (``deposit_crossings``), which the
+    page draws in the body's colour under the trench's line."""
+
+    if run is None or not deposits or not layers:
+        return
+    from mining_pipeline.products.scene_deposits import trench_crossings
+
+    found = trench_crossings([layer["trench"] for layer in layers], Path(run), deposits, ground)
+    for layer in layers:
+        stretches = found.get(str(layer["trench"]["id"]))
+        if stretches:
+            layer["trench"]["deposit_crossings"] = stretches
 
 
 def _coincidence_notes(coincidence: dict[str, Any]) -> list[str]:

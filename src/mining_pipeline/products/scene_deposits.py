@@ -575,10 +575,6 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
     stretches the check reads. A hole the page draws no path for (a collar-only hole) crosses
     nothing."""
 
-    from matplotlib.colors import to_hex
-
-    from mining_pipeline.core.drilling.deposit_check import body_crossings
-    from mining_pipeline.products.deposit_hypotheses import read_results
     from mining_pipeline.products.drill_style import drillhole_path
 
     drawn = {str(record["deposit"]["target"]): record for record in records}
@@ -610,11 +606,23 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
         )
     if not drawn or not samples:
         return {}
+    return _crossings(pd.concat(samples, ignore_index=True), collars, run, drawn)
+
+
+def _crossings(samples: pd.DataFrame, collars: dict, run: Path, drawn: dict) -> dict[str, list]:
+    """The stretches of ``samples`` (down each line, ``deposit_check.body_crossings``'s
+    columns) inside the bodies ``drawn`` (by target) of the deposit-hypotheses run ``run``, by
+    line id, each with its body, colour and node as the page draws it, in order along the
+    line."""
+
+    from matplotlib.colors import to_hex
+
+    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
     hypotheses = read_results(Path(run))
     bodies = hypotheses.bodies[hypotheses.bodies["target"].astype(str).isin(drawn)]
-    crossings = body_crossings(
-        pd.concat(samples, ignore_index=True), collars, bodies, hypotheses.body_cells
-    )
+    crossings = body_crossings(samples, collars, bodies, hypotheses.body_cells)
     found: dict[str, list] = {}
     for row in crossings.to_dict("records"):
         record = drawn[str(row["target"])]
@@ -638,6 +646,77 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
     for stretches in found.values():
         stretches.sort(key=lambda item: (item["from_m"], item["target"]))
     return found
+
+
+def trench_crossings(
+    trenches: Sequence[dict], run: Path, records: Sequence[dict], ground
+) -> dict[str, list]:
+    """Where each of ``trenches`` (the view's trench records: ``id``, ``line`` and the
+    ``proposed`` design's ``depth_m``) opens one of the bodies the view draws of the
+    deposit-hypotheses run ``run`` (``records``), by trench id: each stretch's chainage along its
+    line, read as :func:`hole_crossings` reads a hole's, the body, its colour and node.
+
+    A trench exposes the cells its cut passes through, from the ground (``ground(x, y)``, the
+    ground the page draws) down to its floor, as its design reads the cells within its reach.
+    A cell is taller than any trench is deep, so the cut passes through a body's cell exactly
+    where the ground or the floor lies in it: the line is sampled every ``TRACE_STEP_M`` both
+    just below the ground and at the floor, and a stretch of either lies in the body."""
+
+    drawn = {str(record["deposit"]["target"]): record for record in records}
+    samples, collars = [], {}
+    for trench in trenches:
+        line = np.asarray(trench.get("line") or [], float)
+        depth = (trench.get("proposed") or {}).get("depth_m")
+        if len(line) < 2 or not depth:
+            continue
+        legs = np.hypot(*np.diff(line[:, :2], axis=0).T)
+        chainage = np.r_[0.0, np.cumsum(legs)]
+        tops = np.arange(0.0, chainage[-1], TRACE_STEP_M)
+        if not len(tops):
+            continue
+        bottoms = np.minimum(tops + TRACE_STEP_M, chainage[-1])
+        middle = (tops + bottoms) / 2
+        east, north = (
+            np.interp(middle, chainage, line[:, 0]),
+            np.interp(middle, chainage, line[:, 1]),
+        )
+        surface = np.asarray(ground(east, north), float)
+        for level, below in (("ground", 0.01), ("floor", float(depth))):
+            name = f"{trench['id']}|{level}"
+            collars[name] = float(surface[0])
+            samples.append(
+                pd.DataFrame(
+                    {
+                        "hole_id": name,
+                        "from_m": tops,
+                        "to_m": bottoms,
+                        "easting": east,
+                        "northing": north,
+                        "elevation_m": surface - below,
+                    }
+                )
+            )
+    if not drawn or not samples:
+        return {}
+    found: dict[str, list] = {}
+    for name, stretches in _crossings(
+        pd.concat(samples, ignore_index=True), collars, run, drawn
+    ).items():
+        found.setdefault(name.rsplit("|", 1)[0], []).extend(stretches)
+    return {trench: _united(stretches) for trench, stretches in found.items()}
+
+
+def _united(stretches: list[dict]) -> list[dict]:
+    """Stretches of one line, those of one body that overlap or touch made one."""
+
+    united: list[dict] = []
+    for item in sorted(stretches, key=lambda item: (item["target"], item["from_m"])):
+        last = united[-1] if united else None
+        if last is not None and last["target"] == item["target"] and item["from_m"] <= last["to_m"]:
+            last["to_m"] = max(last["to_m"], item["to_m"])
+        else:
+            united.append(dict(item))
+    return sorted(united, key=lambda item: (item["from_m"], item["target"]))
 
 
 def _class_drape(name: str, group: str, extent, image, legend: dict) -> dict:

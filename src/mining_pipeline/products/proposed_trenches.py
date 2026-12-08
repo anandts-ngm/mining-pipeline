@@ -4,10 +4,12 @@
 trench of each ground that reaches the surface (``06_designs/Trench_Designs.csv``, rows with
 ``programme`` true, written by ``engine.workflows.drill_trenches``), as channels cut into the
 ground the page draws, as a dug trench is (``dug_trenches.cut_channel``), at the dimensions its
-design states (:func:`trench_channels`): each stretch dug as a trench or a stepped trench to the
-run's reach, its floor the run's width and its walls sloped as the run's volume takes them, each
-pit a square pit of the run's pit size, and the stretches of the line dug neither way (too steep
-for a pit, or between pits) a dashed line on the ground. Walls and floor are one colour,
+design states (:func:`trench_channels`, :func:`dimensions`): each stretch dug as a trench a
+channel to the run's reach, its floor level and the run's width, its walls upright for their
+lowest 1.52 m and sloped above that at the run's wall slope; each stretch dug as a stepped trench
+the same channel in level benches (``BENCH_M``) with an upright riser between them; each pit a
+square pit of the run's pit size; and the stretches of the line dug neither way (too steep for a
+pit, or between pits) left as ground. Walls and floor are one colour,
 ``color_ramps.PROPOSED_TRENCH_COLOUR``, rimmed in it, so a planned trench never reads as a dug and
 logged one. Each carries its record (``proposed``): the ground it tests and its kind (a target
 volume, a near miss or a shared surface anomaly, the last two not targets), how it is dug, its
@@ -28,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 __all__ = [
+    "BENCH_M",
     "PROPOSED_TRENCH_NOTE",
     "TRENCH_LAYER",
     "dimensions",
@@ -37,6 +40,10 @@ __all__ = [
 
 #: The heading the view's tree and legend list the proposed trenches under.
 TRENCH_LAYER = "Proposed trenches"
+#: The length of the level benches the view draws a stepped trench in. A judgement, not the
+#: design's: the design records only which of a trench's dug stretches are stepped, not its
+#: benches; 5 m is room for an excavator to stand on one bench and dig the next.
+BENCH_M = 5.0
 #: The note behind About where the view draws proposed trenches.
 PROPOSED_TRENCH_NOTE = (
     "Proposed trenches are the programme trenches the drill calculations designed, one for each "
@@ -52,10 +59,14 @@ PROPOSED_TRENCH_NOTE = (
     "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
     "where it is too steep for a trench, nothing where it is too steep for pits. The view cuts "
     "each into the ground as its design states it, in one blue, labelled with its id: every "
-    "stretch dug as a trench or a stepped trench a channel to the design's depth, its floor the "
-    "design's width and its walls sloped where the design slopes them, every pit a square pit of "
-    "the design's size, and the stretches dug neither way a dashed blue line on the ground. "
-    "Hiding a trench gives the ground back. The calculation ranks the trenches by what they "
+    "stretch dug as a trench a channel to the design's depth, its floor level and the design's "
+    "width, its walls upright for their lowest 1.52 m and sloped above that as the design slopes "
+    f"them; every stretch dug as a stepped trench the same channel in level benches {BENCH_M:g} m "
+    "long with an upright step between them; every pit a square pit of the design's size; and "
+    "the stretches dug neither way left as ground. Far off, where a channel is too narrow to "
+    "see, a line along it in the same blue keeps its dug stretches in sight, ticked across at each "
+    "bench and squared at each pit, over a wider band in a deposit body's colour where it opens "
+    "that body. Hiding a trench gives the ground back. The calculation ranks the trenches by what they "
     "would settle, the information their channel samples would give about its competing "
     "interpretations, and its details give each one's dimensions, volume to dig, channel "
     "samples and, where prices are declared, cost. A deposit-body trench is proposed for what its "
@@ -81,9 +92,6 @@ BODY_COLUMNS = (
     "body_area_rank", "body_area_ranked", "body_m", "body_hole",
 )  # fmt: skip
 VALUE_COLUMNS = ("trench_class", "value_of_information_usd", "net_value_of_information_usd")
-#: The stretches of a trench's line dug neither as trench nor by a pit shorter than this are
-#: not drawn dashed: a gap of a few centimetres between a pit and a trench is no stretch.
-UNDUG_MINIMUM_M = 0.5
 
 
 def _programme(designs: Path) -> pd.DataFrame:
@@ -156,22 +164,34 @@ def _finite(value: Any) -> float | None:
 
 
 def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, Any]:
-    """A programme trench's channel as its design states it: dug to its ``reach_m`` (the row's,
-    else the run's), its floor the run's ``width_m`` wide and its walls sloped
-    ``wall_slope_h_per_v`` where the reach needs a protective system, as its volume is taken
-    (``TrenchSearch.section_m2``), so it is that much wider at the ground; each pit
-    ``pit_width_m`` square and ``pit_depth_m`` deep."""
+    """A programme trench's channel as the view draws it: dug to its ``reach_m`` (the row's,
+    else the run's), its floor level and the run's ``width_m`` wide (``floor_width_m``), its
+    walls upright for their lowest ``vertical_wall_m`` and sloped ``wall_slope_h_per_v`` above
+    that up to the ground, so ``top_width_m`` wide at the ground; each pit ``pit_width_m`` square
+    and ``pit_depth_m`` deep, its walls upright.
+
+    The walls are upright for the lowest 1.52 m (``PROTECTIVE_DEPTH_M``), so a trench no deeper
+    than that is a rectangle in section and a deeper one is sloped above it: 3.96 m wide at the
+    ground at the 3 m reach, 1 m floor and walls 1 to 1. That is this function's reading of the
+    owner's request of 8 December 2026, walls vertical up to 1.52 m deep and sloped where deeper:
+    a sloped excavation with a vertically sided lower portion (US OSHA 29 CFR 1926 Subpart P,
+    Appendix B). It is read here alone, so another reading changes only this function. The
+    section drawn (5.19 m2 a metre at those dimensions) is smaller than the one the design's
+    volume is taken with (``TrenchSearch.section_m2``, sloped over the whole depth: 12 m2), which
+    stays its upper bound."""
 
     from mining_pipeline.core.drilling.trench_settings import PROTECTIVE_DEPTH_M
 
     depth = _finite(row.get("reach_m")) or settings["reach_m"]
     slope = settings["wall_slope_h_per_v"] if depth > PROTECTIVE_DEPTH_M else 0.0
+    vertical = min(depth, PROTECTIVE_DEPTH_M)
     floor = settings["width_m"]
     return {
         "depth_m": depth,
         "floor_width_m": floor,
+        "vertical_wall_m": vertical,
         "wall_slope_h_per_v": slope,
-        "top_width_m": floor + 2.0 * slope * depth,
+        "top_width_m": floor + 2.0 * slope * (depth - vertical),
         "pit_width_m": settings["pit_width_m"],
         "pit_depth_m": settings["pit_depth_m"],
         "source": source,
@@ -333,20 +353,6 @@ def proposed_trenches(
     return trenches, runs
 
 
-def _undug(length: float, dug: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
-    """The stretches of a line ``length`` metres long that no ``dug`` stretch covers, each at
-    least ``UNDUG_MINIMUM_M`` long."""
-
-    stretches, at = [], 0.0
-    for a, b in sorted(dug):
-        if a - at >= UNDUG_MINIMUM_M:
-            stretches.append((at, a))
-        at = max(at, b)
-    if length - at >= UNDUG_MINIMUM_M:
-        stretches.append((at, length))
-    return stretches
-
-
 def _coords(line) -> list[list[float]]:
     return [[round(float(x), 3), round(float(y), 3)] for x, y, *_ in line.coords]
 
@@ -354,7 +360,8 @@ def _coords(line) -> list[list[float]]:
 def _channel(trench: dict[str, Any], terrain):
     """A trench's channels and pits as one mesh (points, triangles and each vertex's class,
     all of one class), its openings in the ground (each a centre-line and half its width at the
-    ground, the page's ground cut) and the stretches of its line dug neither way."""
+    ground, the page's ground cut), and its dug stretches and pits as drawn, by chainage along its
+    line (each stretch from, to and ``trench`` or ``stepped``; each pit's centre)."""
 
     from shapely.geometry import LineString
     from shapely.ops import substring
@@ -366,33 +373,39 @@ def _channel(trench: dict[str, Any], terrain):
     points: list[np.ndarray] = []
     faces: list[np.ndarray] = []
     openings: list[dict[str, Any]] = []
-    dug: list[tuple[float, float]] = []
+    pieces: list[list[Any]] = []
+    pits: list[float] = []
 
     def add(mesh) -> None:
         base = sum(len(block) for block in points)
         points.append(np.asarray(mesh[0], float))
         faces.append(np.asarray(mesh[1], np.int64) + base)
 
-    for a, b, _ in trench["pieces"]:
+    for a, b, kind in trench["pieces"]:
         a, b = max(0.0, a), min(length, b)
         if b - a <= 0:
             continue
+        # The design calls a stretch with any stepped metre in it a stepped trench.
+        stepped = "stepped" in kind
         add(
             cut_channel(
                 name, line, terrain, span=(a, b), marks=[],
                 dimensions=lambda _m: (size["depth_m"], size["top_width_m"]),
                 wall=lambda _m, _side: 0, floor=0, batter=size["wall_slope_h_per_v"],
+                vertical_m=size["vertical_wall_m"], level=True,
+                bench_m=BENCH_M if stepped else None,
             )
         )  # fmt: skip
         openings.append(
             {"line": _coords(substring(line, a, b)), "half_width_m": size["top_width_m"] / 2}
         )
-        dug.append((a, b))
+        pieces.append([round(a, 2), round(b, 2), "stepped" if stepped else "trench"])
     (x0, y0), (x1, y1) = line.coords[0][:2], line.coords[-1][:2]
     along = np.array([x1 - x0, y1 - y0]) / length
     half = size["pit_width_m"] / 2
     for at in trench["pits"]:
-        centre = np.asarray(line.interpolate(float(np.clip(at, 0.0, length))).coords[0][:2])
+        at = float(np.clip(at, 0.0, length))
+        centre = np.asarray(line.interpolate(at).coords[0][:2])
         pit = LineString([centre - along * half, centre + along * half])
         add(
             cut_channel(
@@ -402,12 +415,11 @@ def _channel(trench: dict[str, Any], terrain):
             )
         )  # fmt: skip
         openings.append({"line": _coords(pit), "half_width_m": half})
-        dug.append((at - half, at + half))
-    undug = [_coords(substring(line, a, b)) for a, b in _undug(length, dug)]
+        pits.append(round(at, 2))
     if not points:
         raise ValueError(f"{name} has no stretch dug as trench and no pit")
     mesh = np.vstack(points), np.vstack(faces)
-    return mesh, openings, undug
+    return mesh, openings, pieces, pits
 
 
 def trench_channels(
@@ -416,8 +428,10 @@ def trench_channels(
     """Every programme trench (:func:`proposed_trenches`) as a channel cut into ``terrain`` (the
     ground the page draws), a textured mesh in the drilling category under its drill programme's
     area where the view has that area, else under the area holding its first point, shown when
-    the page opens, carrying its trench record (``trench``: its id, start, openings, undug
-    stretches, colour and details, ``proposed``); and what the facts record of each. A trench off the view's terrain is recorded with the reason and not drawn."""
+    the page opens, carrying its trench record (``trench``: its id, start, end, line, openings,
+    dug stretches (``pieces``) and pits by chainage, the length of a stepped stretch's benches
+    (``bench_m``), colour and details, ``proposed``); and what the facts record of each. A trench
+    off the view's terrain is recorded with the reason and not drawn."""
 
     from shapely.geometry import Point
 
@@ -432,7 +446,7 @@ def trench_channels(
         size, line = trench["dimensions"], trench["geometry"]
         fact = {"id": trench["id"], "run": trench["run"], "dimensions": size}
         try:
-            (points, faces), openings, undug = _channel(trench, terrain)
+            (points, faces), openings, pieces, pits = _channel(trench, terrain)
         except ValueError as exc:
             facts.append({**fact, "drawn": False, "reason": str(exc)})
             continue
@@ -457,7 +471,9 @@ def trench_channels(
                     "end": [round(x1, 2), round(y1, 2)],
                     "line": _coords(line),
                     "openings": openings,
-                    "undug": undug,
+                    "pieces": pieces,
+                    "pits": pits,
+                    "bench_m": BENCH_M,
                     "outline_rgb": trench["colour"],
                     "proposed": trench["record"],
                 },
@@ -466,19 +482,6 @@ def trench_channels(
         )
         layers.append(layer)
         facts.append(
-            {
-                **fact,
-                "drawn": True,
-                "area": area,
-                "pieces": len(trench["pieces"]),
-                "pits": len(trench["pits"]),
-                "undug_drawn_dashed_m": round(sum(_length(u) for u in undug), 1),
-            }
+            {**fact, "drawn": True, "area": area, "pieces": len(pieces), "pits": len(pits)}
         )
     return layers, facts
-
-
-def _length(coords: list[list[float]]) -> float:
-    """The length of a polyline of plan points."""
-
-    return float(np.hypot(*np.diff(np.asarray(coords, float), axis=0).T).sum())
