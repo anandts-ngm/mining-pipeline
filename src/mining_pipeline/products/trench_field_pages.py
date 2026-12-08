@@ -448,7 +448,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     # Beside the map, below its key: over the map the arrow hid what lay under it.
     map_sheets.north_arrow(fig, x=0.69, y=0.15, height=0.06)
     ax.set_title(
-        f"{t['name']}: plan at 1:{scale:,} on an A4 page (true scale), chainage every "
+        f"{t['shown']}: plan at 1:{scale:,} on an A4 page (true scale), chainage every "
         f"{CHAINAGE_STEP_M:g} m from its start",
         fontsize=8,
         loc="left",
@@ -457,7 +457,7 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
     handles = [
         plt.Line2D([], [], color=colour, lw=3.8,
                    path_effects=[pe.withStroke(linewidth=5.6, foreground="black")],
-                   label=f"{t['name']}, dug as trench (dashed white where stepped)"),
+                   label=f"{t['shown']}, dug as trench (dashed white where stepped)"),
         plt.Line2D([], [], ls="none", marker="s", ms=4.6, mfc=colour, mec="black",
                    label="pit, where the ground is too steep for a trench"),
         plt.Line2D([], [], color=colour, lw=0.9, ls=":", label="ground not dug"),
@@ -485,14 +485,15 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
                 f"Coordinates EPSG:{S.epsg}; grid north up. Ground: the terrain's hillshade, a "
                 "picture drawn bilinearly, not data. Geology: the mapped units in the "
                 "calculation's rock classes. Soil stations by their strongest element over its "
-                f"fence; those within {SOIL_BUFFER_M:g} m of the trench are on its strip log.",
+                f"fence; those within {SOIL_BUFFER_M:g} m of the trench are on its strip log."
+                + (f" {t['site_note']}" if t["site_note"] else ""),
                 70,
             )
         ),
         fontsize=5.8,
         va="bottom",
     )
-    fig.suptitle(f"{S.title}: trench {t['name']}, plan", fontsize=11, fontweight="bold",
+    fig.suptitle(f"{S.title}: trench {t['shown']}, plan", fontsize=11, fontweight="bold",
                  x=0.04, ha="left", y=0.975)  # fmt: skip
     return fig
 
@@ -557,7 +558,7 @@ def sheet_lines(
     out = [
         "SETTING OUT AND DIGGING",
         *wrap.wrap(
-            f"  {t['name']}: {float(row['length_m']):.1f} m long"
+            f"  {t['shown']}: {float(row['length_m']):.1f} m long"
             + _given(" (along the ground {:.0f} m)", row.get("ground_length_m"))
             + f" at azimuth {t['azimuth_grid']:.1f} grid, {t['azimuth_true']:.1f} true, "
             f"{t['azimuth_magnetic']:.1f} magnetic (declination of "
@@ -588,6 +589,7 @@ def sheet_lines(
             + "."
         ),
         *wrap.wrap(f"  Access: {_access_words(row)}."),
+        *wrap.wrap(f"  {t['site_note']}" if t["site_note"] else ""),
         *wrap.wrap(f"  Cost: {_cost_words(row)}"),
         "",
         f"POINTS ALONG THE TRENCH (every {CHAINAGE_STEP_M:g} m and its end; EPSG:{S.epsg} and "

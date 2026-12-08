@@ -262,6 +262,40 @@ def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines
         plt.close(figure)
 
 
+def test_a_trench_no_vehicle_reaches_carries_an_asterisk_and_one_footnote(tmp_path):
+    """A trench kept at its best line though no vehicle reaches any line across its ground (the
+    owner's decision of 8 December 2026 for holes, which the trenches follow) is named with an
+    asterisk after its id in the summary and the trench table, each stating the footnote worded
+    from the run's record once; its files keep its plain id."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products import drill_package_trenches
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run)
+    _searched(run)
+    designs = run / "06_designs"
+    table = pd.read_csv(designs / "Trench_Designs.csv")
+    table["site_flag"] = ["unreachable", None]
+    table["status"] = ["proposed, no accessible site", "option"]
+    table.to_csv(designs / "Trench_Designs.csv", index=False)
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    reach = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
+    summary["trenches"]["reachability"] = reach
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    scene = load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
+    view = trench_view(scene)
+    first, option = view.trench_designs
+    footnote = site_footnote({"reachability": reach}, trench=True)
+    assert (first["name"], first["shown"], first["site_note"]) == ("TR-01", "TR-01*", footnote)
+    assert (option["shown"], option["site_note"]) == ("TV01-TR02", "")
+    words = " ".join(" ".join(summary_lines(view, None, ["AR-01", "AR-02"])).split())
+    assert "1. TR-01*, across target volume TV01" in words and words.count(footnote) == 1
+    _, _, rows, note = drill_package_trenches.trench_table(view, "Area")
+    assert [row["trench"] for row in rows] == ["TR-01*", "TV01-TR02 (option)"]
+    assert note.endswith(footnote)
+
+
 def test_a_geology_run_adds_the_structure_around_the_proposed_trenches(tmp_path):
     import geopandas as gpd
     import matplotlib.pyplot as plt

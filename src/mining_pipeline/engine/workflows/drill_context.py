@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, site_flag
 from mining_pipeline.core.drilling.grade_cache import GradeFitCache
 from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -95,34 +96,70 @@ def declared_sites(ctx: Context):
 
 
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
-                  screen=None, *, tier: str, eligible=None):  # fmt: skip
+                  screen=None, *, tier: str, eligible=None, usable=None):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
     (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
     reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
     paths where persistence cannot. ``eligible`` (flat) holds the cells whose target metres a
     design counts, the designs stage's cells at or below the minimum target depth unless given.
-    What each collar rule removed is counted under ``tier``."""
+    What each collar rule removed is counted under ``tier``.
+
+    Where the search gives no design the tier can use (``usable``, the designs it would take of
+    a table, every design unless given) and the slope limit or the vehicle reach refused a site,
+    the ground is searched again with those two rules set aside and every other rule held (the
+    owner's decision of 8 December 2026: "keep the drillhole regardless"). Where that search gives
+    a usable design its designs are returned, each with what its collar breaks in
+    ``collar_sites.SITE_FLAG``; otherwise the first search's, whose flag is empty. ``Collar_Sites.csv``
+    keeps the first search's counts with ``fallback`` and the second's design count beside them."""
 
     from mining_pipeline.core.drilling.planning import search_region
 
     sites = designs["sites"]
-    found = search_region(
-        model,
-        ground,
-        eligible=designs["eligible"] if eligible is None else eligible,
-        terrain=sites.terrain,
-        boundary=designs["boundary"],
-        rigs=designs["rigs"],
-        search=designs["search"],
-        existing=existing,
-        seed=ctx.information_seed,
-        channel=designs["channel"],
-        screen=screen,
-        access=sites.access,
-        reach=sites.reach,
-    )
+
+    def search(relaxed: bool):
+        found, scored = search_region(
+            model,
+            ground,
+            eligible=designs["eligible"] if eligible is None else eligible,
+            terrain=sites.terrain,
+            boundary=designs["boundary"],
+            rigs=designs["rigs"],
+            search=designs["search"],
+            existing=existing,
+            seed=ctx.information_seed,
+            channel=designs["channel"],
+            screen=screen,
+            access=sites.access,
+            reach=sites.reach,
+            relax_sites=relaxed,
+        )
+        if len(found):
+            found[SITE_FLAG] = _site_flags(found, designs["search"]) if relaxed else None
+        return found, scored
+
+    def taken(table) -> bool:
+        return bool(len(table)) and (usable is None or bool(len(usable(table))))
+
+    found, scored = search(False)
+    counts = ground["collar_sites"]
+    if not taken(found) and counts.get("too_steep", 0) + counts.get("unreachable", 0):
+        relaxed, relaxed_scored = search(True)
+        ground["collar_sites"] = {**counts, "fallback": True, "fallback_designs": len(relaxed)}
+        if taken(relaxed):
+            found, scored = relaxed, relaxed_scored
     sites.count(tier, ground)
-    return found
+    return found, scored
+
+
+def _site_flags(found, search) -> list[str | None]:
+    """What each design's collar breaks of the slope limit and the vehicle reach
+    (``collar_sites.site_flag``), None where it breaks neither."""
+
+    reachable = found["reachable"] if "reachable" in found else [None] * len(found)
+    return [
+        site_flag(float(slope), ok, search.maximum_terrain_slope_deg) or None
+        for slope, ok in zip(found["terrain_slope_deg"], reachable, strict=True)
+    ]
 
 
 def kept_apart(existing, chosen, search):

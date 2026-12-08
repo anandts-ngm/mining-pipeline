@@ -24,6 +24,7 @@ from mining_pipeline.core.drilling.collar_sites import (
     MEETS,
     SITE_COLUMNS,
     SITE_FIELDS,
+    SITE_FLAG,
     SITES_FILE,
     Sites,
     declared_sites,
@@ -428,7 +429,9 @@ def test_a_specification_without_access_or_site_terrain_designs_as_before(tmp_pa
         "path": "dtm.tif", "vertical_datum": "EGM2008", "basis": "test",
     }  # fmt: skip
     declared, notes = _chain(folder, spec, model)
-    new = [*SITE_FIELDS, *ACCESS_REFUSALS]
+    # Every design table carries the site flag, whatever is declared: it is empty wherever a
+    # site met the slope limit and the vehicle reach.
+    new = [key for key in (*SITE_FIELDS, *ACCESS_REFUSALS) if key != SITE_FLAG]
     tables = sorted(path.name for path in plain.glob("*.csv"))
     assert sorted(path.name for path in declared.glob("*.csv")) == tables
     assert {"Drill_Programme.csv", "Design_Options.csv", "Trench_Grounds.csv"} <= set(tables)
@@ -489,7 +492,7 @@ def test_a_design_row_says_where_its_collar_stands_in_plain_words(tmp_path):
 
     (tmp_path / "06_designs").mkdir()
     search = {"maximum_terrain_slope_deg": 12.0}
-    scene: Any = SimpleNamespace(designs=[{}], design_root=tmp_path,
+    scene: Any = SimpleNamespace(designs=[{}], design_root=tmp_path, site_record={},
                                  spec={"designs": {"search": search}})  # fmt: skip
     (statement,) = collar_methods(scene)
     assert statement.startswith("Collars: every searched collar stands inside the licence")
@@ -499,7 +502,7 @@ def test_a_design_row_says_where_its_collar_stands_in_plain_words(tmp_path):
     record = {"collar_sites": {"rules": "R", "access": access,
                                "totals": {"sites": 10, "too_steep": 2, "in_no_go": 3,
                                           "beyond_track": 0, "unreachable": 1}}}  # fmt: skip
-    (tmp_path / "06_designs" / "Designs_Summary.json").write_text(json.dumps(record), "utf-8")
+    scene.site_record = record["collar_sites"]
     (statement, rules) = collar_methods(scene)
     assert statement == (
         "Collars: every searched collar stands R, and its whole hole below the ground; of the 10 "

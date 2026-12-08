@@ -188,6 +188,7 @@ def proposed_holes(
             kept = [(row, programme, None) for row, programme in designed]
             candidates = None
         minerals = sulphides(run_elements(spec))
+        sites = _site_record(folder / "06_designs")
         for rank, (row, programme, value) in enumerate(kept, start=1):
             hole = _hole(
                 row,
@@ -202,6 +203,7 @@ def proposed_holes(
                 base_rate=values.facts.get("base_rate") if values is not None else None,
                 candidates=candidates,
                 minerals=minerals,
+                sites=sites,
             )
             hole["area"] = layer_area(areas, declared=area, start=Point(hole["e"], hole["n"]))
             holes.append(hole)
@@ -212,6 +214,16 @@ def proposed_holes(
             + ", ".join(f"{values.run_id} ({run})" for run, values in valued.items())
         )
     return holes, runs
+
+
+def _site_record(designs: Path) -> dict[str, Any] | None:
+    """The run's record of its collar sites (``Designs_Summary.json``'s ``collar_sites``), None
+    for a run that recorded none."""
+
+    path = designs / "Designs_Summary.json"
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8")).get("collar_sites") or None
 
 
 def _planned(designs: Path) -> set[str]:
@@ -272,11 +284,15 @@ def _hole(
     base_rate: str | None,
     candidates: int | None,
     minerals: list[str],
+    sites: dict[str, Any] | None = None,
 ) -> dict:
     """One drawn design as the view's proposed hole record: where ``value``, its row of its
     hole-value run, values it, its class, values and rank at the run's base rate of record
-    (``base_rate``) and its class and values at each base rate."""
+    (``base_rate``) and its class and values at each base rate; where no site met the slope
+    limit and the vehicle reach, its site flag and the footnote its asterisk refers to, worded
+    from its run's collar-site record (``sites``)."""
 
+    from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged, marked, site_footnote
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
     from mining_pipeline.core.drilling.package_models import straight_trace
     from mining_pipeline.products.hole_value import at_base_rates
@@ -327,6 +343,8 @@ def _hole(
         "deviated_hit_fraction": _number(row.get("deviated_hit_fraction")),
         "expected_target_m": _number(row.get("expected_target_m")),
         "intervals": _intervals(row, logs, grades, dip, minerals),
+        "site_flag": row[SITE_FLAG] if flagged(row) else None,
+        "site_note": site_footnote(sites) if flagged(row) and sites else None,
     }
     if value is not None:
         proposal |= {
@@ -342,7 +360,7 @@ def _hole(
         }
     return {
         "id": name,
-        "label": f"{name} · #{rank}",
+        "label": f"{marked(name, row)} · #{rank}",
         "kind": "proposed",
         "e": e,
         "n": n,

@@ -487,8 +487,8 @@ def test_a_hole_section_keys_its_thick_part_only_where_it_draws_one():
     drawing = SimpleNamespace(scene=SimpleNamespace(designs=[], holes=[], spec={}, at=""))
 
     def label(entry: float, exit_: float) -> str:
-        d = {"name": "AJDH-01", "programme": True, "index": 0, "entry": (0, entry, 0),
-             "exit": (0, exit_, 0)}  # fmt: skip
+        d = {"name": "AJDH-01", "shown": "AJDH-01", "programme": True, "index": 0,
+             "entry": (0, entry, 0), "exit": (0, exit_, 0)}  # fmt: skip
         return section_key(drawing, d, sections.PanelDrawn())[0].get_label()  # ty: ignore[invalid-argument-type]
 
     assert label(80.0, 130.0) == "AJDH-01, this section (thick = p50 target entry to exit)"

@@ -671,6 +671,7 @@ def search_region(
     screen=None,
     access=None,
     reach=None,
+    relax_sites: bool = False,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
@@ -680,7 +681,10 @@ def search_region(
     ``maximum_terrain_slope_deg`` across :data:`SLOPE_BASELINE_M`, where ``access`` (a
     ``collar_sites.SiteAccess``) is declared, outside its no-go areas and within its distance of a
     track, and, where ``reach`` (a ``site_reach.Reach``) applies, where a vehicle can drive to it.
-    How many sites each rule removed is kept on ``region`` (``collar_sites``).
+    How many sites each rule removed is kept on ``region`` (``collar_sites``). ``relax_sites``
+    sets the slope limit and the vehicle reach aside, every other rule held: the search a ground
+    is given again where no site met them (``drill_context.search_ground``, which flags what each
+    design's collar breaks).
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
@@ -734,10 +738,12 @@ def search_region(
     keep = finite & (slope <= search.maximum_terrain_slope_deg)
     counts["off_terrain"] = int((~finite).sum())
     counts["too_steep"] = int((finite & ~keep).sum())
+    if relax_sites:
+        keep = finite.copy()
     if access is not None:
         keep, refused = access.screen(gx, gy, keep)
         counts.update(refused)
-    if reach is not None:
+    if reach is not None and not relax_sites:
         keep, refused = reach.screen(gx, gy, keep)
         counts.update(refused)
     counts["kept"] = int(keep.sum())

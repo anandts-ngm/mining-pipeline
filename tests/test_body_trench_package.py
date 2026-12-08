@@ -37,7 +37,8 @@ VALUED = pd.DataFrame(
 
 
 def _trench(**row):
-    return {"name": "TR-DB01", "kind": "deposit body", "programme": True, "row": ROW | row}
+    return {"name": "TR-DB01", "shown": "TR-DB01", "kind": "deposit body", "programme": True,
+            "row": ROW | row}  # fmt: skip
 
 
 def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class():
@@ -64,6 +65,7 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
     ]
     near = {
         "name": "TR-NM01",
+        "shown": "TR-NM01",
         "kind": "near miss",
         "programme": True,
         "row": {},
@@ -83,7 +85,8 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
     assert "also drilled by BT1DH-DB01" in words
     assert words.endswith("not valued: the package was given no hole-value run that valued it")
     # Other kinds carry no body.
-    other = {"name": "TR-NM01", "kind": "near miss", "programme": True, "row": {}}
+    other = {"name": "TR-NM01", "shown": "TR-NM01", "kind": "near miss", "programme": True,
+             "row": {}}  # fmt: skip
     assert body_words(bare, other) == ""  # ty: ignore[invalid-argument-type]
 
 

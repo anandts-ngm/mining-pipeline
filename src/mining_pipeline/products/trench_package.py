@@ -31,7 +31,7 @@ import pandas as pd
 from mining_pipeline.core.drilling import trench_strip
 from mining_pipeline.core.drilling.information import INFORMATION_MEANING, information_words
 from mining_pipeline.core.drilling.package_scene import PackageScene
-from mining_pipeline.core.drilling.package_tiers import expected_target
+from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
@@ -230,7 +230,7 @@ def _trench_pages(
     lines = trench_field_pages.sheet_lines(
         S, t, log, field.models[t["name"]], field.points[t["name"]], stem
     )
-    title = f"{S.title}: trench {t['name']}, sampling and logging sheet"
+    title = f"{S.title}: trench {t['shown']}, sampling and logging sheet"
     figures = text_pages(title, lines, per_page=56, size=7.4)
     makers += [
         (
@@ -571,7 +571,7 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
         kind = drill_package_trenches.GROUND_WORDS.get(t["kind"], t["kind"])
         body = f" ({t['row'].get('body_id')})" if t["kind"] == "deposit body" else ""
         out += _wrap(
-            f"{t['rank']}. {t['name']}, across {kind} {t['region_id']}{body}: "
+            f"{t['rank']}. {t['shown']}, across {kind} {t['region_id']}{body}: "
             + trench_field_pages.facts_line(t)
         )
         log = (logs or {}).get(t["name"])
@@ -580,13 +580,16 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
         size = drill_package_bodies.body_size(S, t["row"].get("body_target"))
         if t["kind"] == "deposit body" and size is not None:
             out += _wrap(f"The body {t['row'].get('body_id')}: {dimension_words(size)}", "      ")
+    footnote = unsited_note(S.trench_designs)
+    if footnote:
+        out += _wrap(footnote)
     out += totals_lines(S)
     options = [t for t in S.trench_designs if not t["programme"]]
     if options:
         out += ["", "OTHER OPTIONS (drawn dashed in their ground's trench colour)"]
         out += _wrap(
             "; ".join(
-                f"{t['name']} across {t['region_id']} ({float(t['row']['length_m']):.0f} m at "
+                f"{t['shown']} across {t['region_id']} ({float(t['row']['length_m']):.0f} m at "
                 f"azimuth {t['azimuth_grid']:.0f}, {expected_target(t['row']['expected_target_m'])})"
                 for t in options
             )
@@ -784,7 +787,7 @@ def methods(
             "Designs_Summary.json, Target_Regions.csv, Target_Model.npz)."
         )
     statements += [
-        f"{t['name']}, as the run records why it is proposed. {why_trenched(S, t)}"
+        f"{t['shown']}, as the run records why it is proposed. {why_trenched(S, t)}"
         + (
             f" The run's statement: {t['row']['purpose']}"
             if isinstance(t["row"].get("purpose"), str)

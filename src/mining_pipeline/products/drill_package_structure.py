@@ -181,7 +181,7 @@ def structure_figure(D: PackageDrawing):
         ax.plot(d["e"][0], d["n"][0], "o", color=design_colour(d), mec="black", ms=7,
                 zorder=14 + 1.5 * lift)  # fmt: skip
         if view.contains(Point(d["e"][0], d["n"][0])):
-            named.append((d["e"][0], d["n"][0], d["name"],
+            named.append((d["e"][0], d["n"][0], d["shown"],
                           {"fontsize": 8.0, "fontweight": "bold", "zorder": 18}))  # fmt: skip
     drill_package_trenches.draw_trenches(ax, D, view, True, labels)
     ax.set_xlim(x0, x1)
@@ -350,7 +350,7 @@ def _handles(D: PackageDrawing) -> list[Any]:
             marker="o",
             mec="black",
             path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-            label=f"{d['name']} ({kind}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, "
+            label=f"{d['shown']} ({kind}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, "
             f"{d['length']:.0f} m",
         )  # fmt: skip
         for d in S.designs

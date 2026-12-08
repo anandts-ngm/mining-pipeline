@@ -72,7 +72,7 @@ RECORD_COLUMNS = (
     "strike_deg", "strike_source", "angle_to_strike_deg", "trench_m", "stepped_m", "pits",
     "undug_m", "shortened_m", "volume_m3", "samples", "cost_usd", "information_gain_nats",
     "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
-    "crossing_fraction", "slope_max_deg",
+    "crossing_fraction", "slope_max_deg", "site_flag",
 )  # fmt: skip
 #: What a deposit-body trench's details show beside them: its body, from its run, and where a
 #: hole-value run valued it, its value, class and the base rate they are taken at.
@@ -117,21 +117,26 @@ def _grounds(designs: Path) -> dict[str, dict[str, Any]]:
     }
 
 
-def _settings(designs: Path) -> tuple[dict[str, float], str]:
-    """The trench search's dimensions the run recorded (``Designs_Summary.json``, ``trenches``
-    ``settings``) and where they came from; the standard's defaults (``TrenchSearch``) where it
-    recorded none."""
+def _trench_record(designs: Path) -> dict[str, Any]:
+    """What the run's designs stage recorded of its trench search (``Designs_Summary.json``'s
+    ``trenches``); empty where it recorded none."""
 
-    from mining_pipeline.core.drilling.trench_design import TrenchSearch
+    path = designs / "Designs_Summary.json"
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("trenches") or {}
+
+
+def _settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:
+    """The trench search's dimensions the run recorded (its trench ``record``'s ``settings``)
+    and where they came from; the standard's defaults (``TrenchSearch``) where it recorded
+    none."""
+
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 
     keys = ("reach_m", "width_m", "wall_slope_h_per_v", "pit_width_m", "pit_depth_m")
     default = TrenchSearch()
-    path = designs / "Designs_Summary.json"
-    recorded: dict[str, Any] = {}
-    if path.is_file():
-        recorded = (json.loads(path.read_text(encoding="utf-8")).get("trenches") or {}).get(
-            "settings"
-        ) or {}
+    recorded = record.get("settings") or {}
     values = {key: _finite(recorded.get(key)) for key in keys}
     if all(value is not None for value in values.values()):
         return {key: float(value) for key, value in values.items() if value is not None}, (
@@ -157,7 +162,7 @@ def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, 
     (``TrenchSearch.section_m2``), so it is that much wider at the ground; each pit
     ``pit_width_m`` square and ``pit_depth_m`` deep."""
 
-    from mining_pipeline.core.drilling.trench_design import PROTECTIVE_DEPTH_M
+    from mining_pipeline.core.drilling.trench_settings import PROTECTIVE_DEPTH_M
 
     depth = _finite(row.get("reach_m")) or settings["reach_m"]
     slope = settings["wall_slope_h_per_v"] if depth > PROTECTIVE_DEPTH_M else 0.0
@@ -208,10 +213,11 @@ def _body(row: dict, valued: dict | None, values) -> dict[str, Any]:
 
 
 def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: dict,
-            body: dict | None = None) -> dict:  # fmt: skip
+            body: dict | None = None, *, footnote: str | None = None) -> dict:  # fmt: skip
     """A trench's details as the view shows them: its run's values, NaN as null, the agreeing
     evidence of a shared anomaly, the persistence of its ground within reach, its channel's
-    dimensions and, for a deposit-body trench, its body, value and class (``body``)."""
+    dimensions, for a deposit-body trench its body, value and class (``body``), and where no
+    vehicle reaches it its site flag and the footnote its asterisk refers to (``site_note``)."""
 
     record = {name: _plain(row.get(name)) for name in RECORD_COLUMNS}
     record["ground_kind"] = record["ground_kind"] or "target"
@@ -226,6 +232,7 @@ def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: di
         if isinstance(families, str)
         else [],
         "persistence_max_in_reach": _plain(ground.get("persistence_max_in_reach")),
+        "site_note": footnote,
         **{
             key: (round(value, 3) if isinstance(value, float) else value)
             for key, value in size.items()
@@ -256,6 +263,7 @@ def proposed_trenches(
 
     from shapely.geometry import LineString
 
+    from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
     from mining_pipeline.core.drilling.design_records import programme_area
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.hole_value import read_hole_values
@@ -279,7 +287,8 @@ def proposed_trenches(
         )
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
-        settings, source = _settings(folder / "06_designs")
+        record = _trench_record(folder / "06_designs")
+        settings, source = _settings(record)
         area = programme_area(folder)
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}
@@ -313,14 +322,14 @@ def proposed_trenches(
                         len(programme),
                         size,
                         _body(row, rows.get(str(row["trench_id"])), values),
+                        footnote=site_footnote(record, trench=True) if flagged(row) else None,
                     ),  # fmt: skip
                 }
             )
     ids = Counter(trench["id"] for trench in trenches)
     for trench in trenches:
-        trench["label"] = (
-            trench["id"] if ids[trench["id"]] == 1 else f"{trench['id']} · {trench['run']}"
-        )
+        shown = marked(trench["id"], trench["row"])
+        trench["label"] = shown if ids[trench["id"]] == 1 else f"{shown} · {trench['run']}"
     return trenches, runs
 
 
