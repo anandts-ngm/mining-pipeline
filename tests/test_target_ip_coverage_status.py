@@ -163,6 +163,7 @@ def test_interpretation_retains_loaded_zero_zone_lines_and_exact_local_model_cov
     ("crs", "unlocated"), [(None, False), ("EPSG:4326", False), ("EPSG:32649", True)]
 )
 def test_body_model_coverage_abstains_when_coordinate_alignment_is_unknown(crs, unlocated):
+    from mining_pipeline.core.interpretation import section_coverage
     from mining_pipeline.core.interpretation import target_geometry as geometry
 
     body = geometry.VolumeTarget("B01-MVI-01", "literal", "magnetisation", "A/m")
@@ -179,7 +180,7 @@ def test_body_model_coverage_abstains_when_coordinate_alignment_is_unknown(crs, 
     )
     if unlocated:
         cells = cells.drop(columns="easting")
-    records = geometry.section_model_coverage(
+    records = section_coverage.section_model_coverage(
         [body],
         masks={body.target_id: np.ones((1, 1, 1), dtype=bool)},
         origin=(0, 0, 0),
