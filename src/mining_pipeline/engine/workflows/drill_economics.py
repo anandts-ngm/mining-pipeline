@@ -19,7 +19,6 @@ inputs awaiting the owner's confirmation and the deposit types counted as worth 
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,7 +33,6 @@ __all__ = [
     "EconomicLayer",
     "design_values",
     "economic_layer",
-    "record_economics",
 ]
 
 DESIGN_VALUES = "Design_Values.csv"
@@ -293,13 +291,3 @@ def values_record(table: pd.DataFrame, settings, seed) -> dict[str, Any]:
         "stream": [*seed, 1],
         "basis": ONE_HOLE_BASIS,
     }
-
-
-def record_economics(ctx: Context, record: dict[str, Any]) -> None:
-    """Add the layer's record to the designs stage's summary (``Designs_Summary.json``)."""
-
-    from mining_pipeline.strict_json import write_json
-
-    path = ctx.output / "06_designs" / "Designs_Summary.json"
-    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    write_json(path, {**summary, "economics": record})

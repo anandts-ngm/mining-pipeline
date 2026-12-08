@@ -6,7 +6,8 @@
    their rims, the drill holes with their logs, core pXRF tracks and stretches inside the deposit
    bodies, the ground images drawn from their values with their contours, the geological surfaces,
    the ground grid, the floor, the MVI arrows and the depth droppers, the outlines on the ground,
-   the slice, the measured line, picking, and an outline round the feature whose details are open;
+   the slice, the measured line, the sketched holes and where a line crosses the bodies shown,
+   picking, and an outline round the feature whose details are open;
    the solids lit and shaded as the colour study of that day proposed, with their ambient
    occlusion and feature outlines, see-through shells and isolation's ghosts, and the ground at
    any opacity. The page around it (scene_page) keeps the layer tree, the legend, the camera, the
@@ -1208,6 +1209,92 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     points.push(D.points[6 * i + k]);
             droppers = frameLines(points, D);
         }
+        // ------------------------------------------------------------------ the sketched holes
+        // Where a straight line meets the surface of each shell, deposit body and part beyond the
+        // depth of investigation shown, read in true metres through each drawn surface's bounding
+        // volume hierarchy (three-mesh-bvh): the hole sketch's preview (SceneSketch). Every
+        // crossing of the whole line beyond its start is given, so the sketch can tell from their
+        // count whether the start lies inside; crossings within a millimetre of each other, where
+        // the line passes through an edge two triangles share, count once. A body shown but not
+        // yet installed is installed first, as the next frame would install it.
+        const lineCaster = new THREE.Raycaster();
+        function cross(start, along) {
+            syncBodies();
+            const ray = lineCaster.ray, hits = [], pending = [];
+            ray.origin.set(start[0] - O[0], start[1] - O[1], start[2] - O[2]);
+            ray.direction.set(along[0], along[1], along[2]).normalize();
+            const meet = (key, shape) => {
+                if (!shape.boundingBox)
+                    shape.computeBoundingBox();
+                if (!ray.intersectsBox(shape.boundingBox))
+                    return;
+                if (!shape.boundsTree)
+                    shape.computeBoundsTree();
+                // A mesh's hierarchy is three-mesh-bvh's MeshBVH (computeBoundsTree on a mesh's
+                // geometry), which casts a ray in the geometry's own true metres.
+                const bvh = shape.boundsTree, distances = [];
+                for (const hit of bvh.raycast(ray, THREE.DoubleSide, 0, Infinity).map(found => found.distance).sort((a, b) => a - b))
+                    if (!distances.length || hit - distances.at(-1) > 1e-3)
+                        distances.push(hit);
+                if (distances.length)
+                    hits.push({ key, distances });
+            };
+            bodyShown.forEach(i => {
+                const built = bodies.get(i);
+                if (typeof built !== "object") {
+                    if (built !== "empty" && built !== "error")
+                        pending.push(`body:${i}`);
+                    return;
+                }
+                meet(`body:${i}`, built.body.mesh.geometry);
+                if (built.beyond && beyondShown.has(i))
+                    meet(`beyond:${i}`, built.beyond.mesh.geometry);
+            });
+            return { hits, pending };
+        }
+        // A sketched hole is drawn in the proposed holes' planned aquamarine (planned_color) over
+        // the trace's dark rim, as a proposed hole is cased, and told apart from the designs by its
+        // line: dashes SceneSketch.DASH_M long along a rim drawn whole, so it reads as a sketch. The
+        // hole being edited is as wide as a best-ranked hole. Its stretches inside the shells and
+        // bodies shown are aquamarine sleeves drawn through the bodies' surfaces, as a proposed
+        // hole's stretch inside a deposit body is (syncCrossings).
+        let sketched = [], sketchedKey = "";
+        function sketch(drawings) {
+            const key = JSON.stringify(drawings);
+            if (key === sketchedKey)
+                return;
+            sketchedKey = key;
+            for (const mesh of sketched) {
+                root.remove(mesh);
+                mesh.geometry.dispose();
+                mesh.material.dispose();
+            }
+            sketched = [];
+            const add = (m, order, settings = {}) => {
+                const mesh = drillSymbol(m, settings);
+                if (mesh)
+                    sketched.push(keyed(mesh, "", order, LAYER.last));
+                return mesh?.material;
+            };
+            for (const d of drawings) {
+                const radius = d.current ? ds.proposed_best_radius_m : ds.radius_m, minimum_px = ds.trace_minimum_px + (d.current ? 2 : 0);
+                for (const dash of d.dashes) {
+                    const look = add({ colour: ds.planned_color, radius, minimum_px, paths: [dash] }, ORDER.holes);
+                    if (look)
+                        stencil(look, HOLE, HOLE);
+                }
+                const rim = add({ colour: ds.trace_halo_color, radius, minimum_px, paths: [d.path] }, ORDER.holes);
+                if (rim) {
+                    rim.uniforms.casing.value = ds.proposed_casing_px;
+                    stencil(rim, HOLE, HOLE);
+                }
+                for (const sleeve of d.sleeves) {
+                    const look = add({ colour: ds.planned_color, radius: ds.proposed_target_radius_m, minimum_px: ds.trace_minimum_px + 4, paths: [sleeve] }, CROSSING_ORDER, { depthTest: false, depthWrite: false, transparent: true });
+                    if (look)
+                        stencil(look, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE);
+                }
+            }
+        }
         // ------------------------------------------------------------------ the measured line and the slice
         // The measured line, in the scene style's yellow green (measure), drawn through whatever
         // lies in front of it and after everything but the mark round the open feature.
@@ -1858,6 +1945,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
         return {
             show, opacity, colour, reshape, pick, setCamera, redraw, tileRow, outline, prepareBounds, state, clip, measure,
+            cross, sketch,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */
             pending: () => loading + (decoding ? 0 : 1),

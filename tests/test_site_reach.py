@@ -200,7 +200,8 @@ def test_the_hole_search_refuses_collars_no_vehicle_can_reach_and_counts_them():
 def test_a_declared_hole_on_the_cut_off_plateau_is_scored_where_it_is_declared_and_flagged(
     tmp_path,
 ):
-    from mining_pipeline.engine.workflows.drill_targeting import Context, declared_designs
+    from mining_pipeline.engine.workflows.drill_declared import DrillRegion, declared_designs
+    from mining_pipeline.engine.workflows.drill_targeting import Context
 
     model = _model()
     reach = build_reach(_plateau, rule=RULE, licence=LICENCE, epsg=EPSG)
@@ -212,7 +213,8 @@ def test_a_declared_hole_on_the_cut_off_plateau_is_scored_where_it_is_declared_a
     ctx = Context(spec={"seed": 7}, spec_dir=tmp_path, output=tmp_path,
                   rng=np.random.default_rng(0), terrain=_plateau)  # fmt: skip
     table, _ = declared_designs(
-        ctx, [hole], {region["region_id"]: region}, model, None, eligible=depth >= 30.0,
+        ctx, [hole], {region["region_id"]: DrillRegion.target(region, depth >= 30.0, search)},
+        model, None,
         boundary=LICENCE, rigs=RIGS, search=search, channel=search.declared_channel(),
         sites=Sites(terrain=_plateau, reach=reach), out=tmp_path,
     )  # fmt: skip

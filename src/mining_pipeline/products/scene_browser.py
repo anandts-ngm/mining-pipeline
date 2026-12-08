@@ -52,6 +52,7 @@ VIEWER_SCRIPTS = (
     "scene_hover.js",
     "scene_legend.js",
     "scene_toast.js",
+    "scene_sketch.js",
     "scene_snapshot.js",
     "scene_three.js",
     "scene_page.js",
@@ -94,6 +95,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_hover.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
+    "viewer/scene_sketch.js",
     "viewer/scene_snapshot.js",
     "viewer/scene_three.js",
     "viewer/scene_page.js",
@@ -375,7 +377,7 @@ select option,select optgroup{background:var(--popover);color:var(--text)}
 @supports (appearance:base-select){
 select,::picker(select){appearance:base-select}
 select{display:inline-flex;align-items:center;min-width:0}select::picker-icon{display:none}
-:is(#toolbar,#hud,#slice-panel,#measure-panel) select>button.choice{display:flex;align-items:center;flex:1;gap:0;min-width:0;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;cursor:inherit}
+:is(#toolbar,#hud,#slice-panel,#measure-panel,#sketch-panel) select>button.choice{display:flex;align-items:center;flex:1;gap:0;min-width:0;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;cursor:inherit}
 select>button.choice>selectedcontent{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ::picker(select){box-sizing:border-box;max-width:min(440px,calc(100vw - 16px));max-height:min(440px,60vh);margin:4px 0;padding:4px;border:1px solid var(--popover-edge);border-radius:var(--radius);background:var(--popover);color:var(--text);box-shadow:var(--shadow-popover);overflow-y:auto}
 select option{position:relative;display:block;box-sizing:border-box;min-block-size:0;padding:4px 12px 4px 32px;border-radius:var(--radius);background:none;color:var(--text);font:var(--fs-body)/20px var(--font-ui);white-space:normal;overflow-wrap:anywhere;cursor:pointer}
@@ -554,6 +556,13 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #slice-panel button,#measure-panel button{margin:4px 4px 0 0}
 #measure-panel>b{font-size:var(--fs-group)}#measure-panel #measure-prompt{margin:6px 0;color:var(--muted)}
 #measure-panel dl{display:grid;grid-template-columns:140px 1fr;gap:3px 12px;margin:8px 0 0}#measure-panel dt{color:var(--muted)}#measure-panel dd{margin:0}
+#sketch-panel{position:fixed;right:12px;top:calc(var(--toolbar-h) + 8px);z-index:4;width:400px;max-width:calc(100vw - 24px);max-height:calc(100vh - var(--toolbar-h) - var(--status-h) - 100px);overflow-y:auto;padding:8px 12px;background:var(--surface);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow);box-sizing:border-box}
+#sketch-panel .head,#sketch-panel .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0}#sketch-panel .head>b{flex:1;font-size:var(--fs-group)}#sketch-panel #sketch-prompt{margin:6px 0;color:var(--muted)}
+#sketch-panel label{display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;gap:8px;margin:4px 0}#sketch-panel label.angle{grid-template-columns:112px minmax(0,1fr) 72px 14px}#sketch-panel label.angle>span{color:var(--text-2)}
+#sketch-panel input:is([type=text],[type=number]){box-sizing:border-box;width:100%;min-width:0;height:var(--control-h);padding:0 8px;border:0;border-radius:var(--radius);background:rgba(17,20,24,.3);box-shadow:inset 0 0 0 1px var(--edge);color:var(--text);font:var(--fs-body) var(--font-ui)}
+#sketch-panel dl{display:grid;grid-template-columns:112px minmax(0,1fr);gap:3px 8px;margin:8px 0 0}#sketch-panel dt{color:var(--muted)}#sketch-panel dd{margin:0}
+#sketch-panel table{width:100%;margin:8px 0 0;border-collapse:collapse;font-size:var(--fs-note)}#sketch-panel th{color:var(--muted);font-weight:400;text-align:left}#sketch-panel :is(th,td){padding:3px 8px 3px 0;border-bottom:1px solid var(--rule);vertical-align:top}#sketch-panel td+td{white-space:nowrap}
+#sketch-panel .note{margin:8px 0 0;color:var(--muted);font-size:var(--fs-note)}#sketch-panel #sketch-verdict{margin:10px 0 0}#sketch-panel #sketch-verdict:empty{display:none}#sketch-panel button:disabled{opacity:.5;cursor:not-allowed}
 #about{max-width:720px;max-height:80vh;padding:16px 20px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
 #about::backdrop{background:rgba(17,20,24,.7)}#about h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}#about .grpnote{margin:0 0 8px;color:var(--text-2)}#about .grpnote b{color:var(--text)}
 #about .credits{color:var(--muted)}
@@ -659,7 +668,7 @@ __EARLY_JS__</script>
 <canvas id="c"></canvas>
 <div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label><span class="search"><scene-icon name="search"></scene-icon><input id="search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" autocomplete="off" spellcheck="false" data-label="Search the view" data-placeholder="Find a hole, trench, body or line"></span></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><scene-icon name="map"></scene-icon></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><scene-icon name="cube"></scene-icon></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><scene-icon name="home"></scene-icon></button></span>
-<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button><button type="button" id="tool-snapshot-size" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="snapshot-menu" data-tip="Save a larger snapshot, for print"><scene-icon name="caret-down"></scene-icon></button></span>
+<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-sketch" aria-pressed="false" data-tip="Sketch a proposed hole and preview what it passes through"><scene-icon name="hole"></scene-icon><span data-say="Sketch">Sketch</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button><button type="button" id="tool-snapshot-size" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="snapshot-menu" data-tip="Save a larger snapshot, for print"><scene-icon name="caret-down"></scene-icon></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
 <span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
@@ -674,7 +683,7 @@ __EARLY_JS__</script>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>
-<div id="slice-panel" hidden></div><div id="measure-panel" hidden></div>
+<div id="slice-panel" hidden></div><div id="measure-panel" hidden></div><div id="sketch-panel" hidden></div>
 <div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
 <dialog id="about"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><div id="warn" hidden></div>
 __DATA__<script>

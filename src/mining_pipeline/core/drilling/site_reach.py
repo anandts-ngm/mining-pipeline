@@ -49,6 +49,7 @@ __all__ = [
     "REACH_CLASSES",
     "REACH_FIELDS",
     "REACH_FILES",
+    "REACHED",
     "Reach",
     "ReachRule",
     "build_reach",
@@ -69,7 +70,9 @@ REACH_CLASSES = {
     4: "drivable, not reached from the open plain",
     5: "reached from the open plain",
 }
-_WATER, _NO_GO, _STEEP, _CUT_OFF, _REACHED = 1, 2, 3, 4, 5
+_WATER, _NO_GO, _STEEP, _CUT_OFF = 1, 2, 3, 4
+#: The class of a reached cell, the only class a reachable collar stands in.
+REACHED = 5
 #: The name the Sentinel-2 processing gives its water mask (``sentinel.PRODUCT_KEYS``).
 WATER_MASK = "WaterMask"
 _LIMITS = ("travel_grade_deg", "side_slope_deg", "entry_margin_m", "wet_share")
@@ -452,7 +455,7 @@ def build_reach(terrain, *, rule: ReachRule, licence, access=None, epsg: int) ->
     classes[ground & no_go] = _NO_GO
     classes[open_ & ~reached & (degree == 0)] = _STEEP
     classes[open_ & ~reached & (degree > 0)] = _CUT_OFF
-    classes[open_ & reached] = _REACHED
+    classes[open_ & reached] = REACHED
 
     reached_margin = margin
     rim = outside & ndimage.binary_dilation(ground, structure=np.ones((3, 3), bool))
@@ -472,7 +475,7 @@ def build_reach(terrain, *, rule: ReachRule, licence, access=None, epsg: int) ->
         },
         "cells_in_licence_without_terrain": int((inside & ~ground).sum()),
         "share_of_licence_reached": round(
-            float((inside & (classes == _REACHED)).sum() / max(1, int(inside.sum()))), 4
+            float((inside & (classes == REACHED)).sum() / max(1, int(inside.sum()))), 4
         ),
         "water": masks,
     }
