@@ -15,7 +15,7 @@ const SceneLabels = (() => {
     // a body's before a line's, a line's before any other feature's, and the coordinate ticks
     // last, since the grid lines they name still show where they are. A measurement is the
     // reader's own and is always written.
-    const RANKS = { measure: 0, area: 1, deposit: 2, best: 3, proposed: 4, line: 5, hole: 6, feature: 7, track: 8, part: 9, tick: 10 };
+    const RANKS = { measure: 0, area: 1, deposit: 2, best: 3, proposed: 4, line: 5, hole: 6, feature: 7, track: 8, part: 9, station: 9.5, tick: 10 };
     // The space kept clear around each label, in pixels, so two never touch.
     const GAP = 3;
     // Where a label that may stand beside its point tries in turn when its own place is taken:

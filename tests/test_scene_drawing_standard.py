@@ -41,6 +41,7 @@ LABEL_ORDER = (
     "feature",
     "track",
     "part",
+    "station",
     "tick",
 )
 
@@ -476,7 +477,7 @@ def test_labels_take_their_places_in_the_standards_order():
     match = re.search(r"const RANKS: Record<string, number> = \{([^}]*)\}", text)
     assert match
     ranks = {
-        key.strip(): int(value)
+        key.strip(): float(value)
         for key, value in (item.split(":") for item in match.group(1).split(","))
     }
     assert tuple(sorted(ranks, key=ranks.__getitem__)) == LABEL_ORDER

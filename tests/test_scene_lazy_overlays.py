@@ -126,7 +126,7 @@ def test_dynamic_picking_refresh_preserves_static_keys_and_interval_update_order
 check(typeof inspector.setOverlays==='function','Dynamic overlay refresh API is missing');
 // This API check supplies the hidden layer's feature itself, independent of the page's loader.
 overlayVisible[1]=true;const meshList=[...overlayFeatures.filter(item=>item.ov!==1),{ov:1,ri:0,feature:S.overlays[1].rings[0]}];
-const location=project(-55,-50,GZ(-55,-50)+LIFT),intervalLocation=project(-60,0,70);
+const location=project(-55,-50,drawnZ(-55,-50)),intervalLocation=project(-60,0,70);
 inspector.setOverlays(meshList);draw();
 let entry=inspector.pick(location.x,location.y);check(entry?.key==='overlay:1:0','New overlay cannot be picked');
 const baselineGeometries=three.stats().geometries;
@@ -166,7 +166,7 @@ check(overlayFeatures.filter(item=>item.ov===1).length===0,'Hidden overlay was r
 check(overlayFeatures.filter(item=>item.ov===0).length===1,'Default visible overlay missing');
 const control=document.querySelector('input[data-ov="1"]'),details=document.getElementById('feature-inspector');
 const baselineGeometries=three.stats().geometries;
-const location=project(-55,-50,GZ(-55,-50)+LIFT);
+const location=project(-55,-50,drawnZ(-55,-50));
 for(let i=0;i<12;i++){
  control.checked=true;control.dispatchEvent(new Event('change'));
  check(overlayFeatures.filter(item=>item.ov===1).length===1,'Visible overlay missing or duplicated');

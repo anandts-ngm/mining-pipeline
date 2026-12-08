@@ -1065,8 +1065,9 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     # The drape is a mesh sampled on that terrain, not one flat quad.
     assert "function terrainZ" in html and "function groundNodes" in html
     assert "Terrain:" in html and "m elevation" in html
-    # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
-    assert "const RIBBON_M = " in html and "ribbon: RIBBON_M" in html
+    # Outlines are lines of one width on the screen with a dark casing, laid on the ground the
+    # page draws: a one-pixel line over a drape, or under a body, cannot be seen.
+    assert "const SceneLines = " in html and "groundZ: GZ, drape: onGround," in html
     assert "ZN-L5 (inverted 2.5-D + 3-D)" in html
     # Each outline set has its own toggle: the IP lines and the walked ground answer different
     # questions, and a reader wants one of them at a time.

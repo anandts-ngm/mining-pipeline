@@ -329,10 +329,10 @@ setTimeout(()=>{
   // first programme hole lime, an option deep sky blue; one whose scene records no package
   // colour in the planned aquamarine.
   const rgb=c=>c.map(v=>Math.round(v*255)),packaged=s=>SceneInspection.hexColour(holes[s.hole].h.proposal.package_colour);
-  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.filter(t=>!t.casing).every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
-  // Its line and each sleeve are cased: a tube proposed_casing_px wider on each side in the
-  // trace's dark rim colour; a drilled hole has none.
-  check(planned.every(s=>{const own=s.tubes.filter(t=>!t.casing),cased=s.tubes.filter(t=>t.casing);return own.length===cased.length&&cased.every((t,k)=>t.casing===drillStyle.proposed_casing_px&&same(t.colour,drillStyle.trace_halo_color)&&t.radius===own[k].radius);}),'each proposed line and sleeve is cased in the dark rim colour');
+  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  // Its line and each sleeve are cased: drawn over a casing proposed_casing_px wide on each side
+  // in the trace's dark rim colour; a drilled hole has none.
+  check(planned.every(s=>s.tubes.every(t=>t.casing===drillStyle.proposed_casing_px&&same(t.casingColour,drillStyle.trace_halo_color))),'each proposed line and sleeve is cased in the dark rim colour');
   check(drilled.every(s=>s.tubes.every(t=>!t.casing)),'a drilled hole has no casing');
   check(same(planned.map(s=>rgb(s.tubes[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.tubes[0].colour))));
   check(same(rgb(SceneInspection.proposedColour({},drillStyle.planned_color)),[0,255,234]),'a hole whose scene records no package colour takes the planned aquamarine');

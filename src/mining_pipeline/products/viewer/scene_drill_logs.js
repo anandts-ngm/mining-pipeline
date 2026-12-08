@@ -9,28 +9,16 @@ const SceneDrillLogs = (() => {
     const dot = (a, b) => a.reduce((value, x, i) => value + x * b[i], 0);
     const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     const unit = (a) => { const length = Math.hypot(...a); return length > 1e-12 ? a.map(value => value / length) : null; };
-    /* Where the vertex shaders put a drill symbol, in displayed metres (z exaggerated), so the
-       drawing and its picking agree. ``drill`` 1 is a tube: its side vertices (uv.x 1) move out along their
-       normals until it is at least drillSize.y pixels wide, so a trace stays visible far off, and
-       vf is how squarely it faces the eye, which the rim darkens by. A tube with a casing
-       (``casing`` pixels, 0 for none) is widened by that many pixels on each side and pushed
-       away from the eye by more than its own radius: drawn in one dark colour beside a line of
-       the same path at its own width, the line wins the depth test wherever it is drawn and the
-       casing shows only as a rim outside it, whatever the angle the line is seen at. ``drill`` 2 is a core pXRF
-       track: a ribbon square to the eye beside the trace, uv.x across it in track widths and uv.y
-       the depth along the hole; nrm holds the hole's direction. Tracks keep the same order left to
-       right on screen from any side, and a track is drillSize.z metres wide, or drillSize.w
-       pixels where that is wider. ``drill`` 3 is an outline laid on the ground (a trench's
-       rim), nrm its segment's across direction and uv (side, end) each vertex's side of it
-       (-1 or 1) and end of it (-1 at its start, 1 at its end): each segment grows across and
-       along until it is drillSize.y pixels across, so far off even a rim smaller than a pixel
-       shows as a mark of that size, and is lifted by drillSize.z pixels' worth of metres, so it
-       stays above the coarser ground drawn; close up it lies on the ground. */
-    const GLSL = `uniform int drill;uniform vec3 eye;uniform vec3 right;uniform float pxm;uniform vec4 drillSize;uniform float casing;varying float vf;varying float vh;
-vec3 drillPlace(vec3 q,vec3 n,vec2 s,float ve){vf=1.0;vh=0.0;if(drill==0)return q;
+    /* Where the vertex shader puts a core pXRF track (``drill`` 2; 0 leaves a vertex where it
+       is), in displayed metres (z exaggerated), so the drawing and its picking agree: a ribbon
+       square to the eye beside the trace, uv.x across it in track widths and uv.y the depth along
+       the hole; nrm holds the hole's direction. Tracks keep the same order left to right on screen
+       from any side, stand beside the trace as wide as it is drawn (drillSize.x metres, or
+       drillSize.y pixels where that is wider, scene_three's line of one width on the screen), and
+       a track is drillSize.z metres wide, or drillSize.w pixels where that is wider. */
+    const GLSL = `uniform int drill;uniform vec3 eye;uniform vec3 right;uniform float pxm;uniform vec4 drillSize;varying float vh;
+vec3 drillPlace(vec3 q,vec3 n,vec2 s,float ve){vh=0.0;if(drill==0)return q;
 float metre=max(length(eye-q),1e-6)*pxm;float r=max(drillSize.x,0.5*drillSize.y*metre);
-if(drill==1){vec3 m=normalize(vec3(n.x,n.y,n.z/ve));float c=casing*metre;vec3 p=q+m*(r+c-drillSize.x)*s.x;vf=abs(dot(m,normalize(eye-p)));return c>0.0?p+normalize(p-eye)*(r+2.0*c):p;}
-if(drill==3){vec3 m=normalize(vec3(n.x,n.y,0.0));vec3 p=q+(m*s.x+vec3(m.y,-m.x,0.0)*s.y)*(r-drillSize.x);p.z+=drillSize.z*metre;return p;}
 vec3 t=normalize(vec3(n.x,n.y,n.z*ve));vec3 side=cross(t,normalize(eye-q));float l=length(side);side=l>1e-6?side/l:right;if(dot(side,right)<0.0)side=-side;
 float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s.x*w);}`;
     // The CPU twin of drillPlace for a track, in displayed metres: where a track label stands.
@@ -581,5 +569,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, GLSL };
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, chainage, GLSL };
 })();

@@ -74,8 +74,8 @@ def test_occlusion_darkens_an_inside_corner_and_leaves_an_open_face(tmp_path):
     # The floor beyond the occlusion's reach is drawn as the floor nothing stands on.
     assert np.abs(open_ - lone_).max() <= 1, result
     # In the corner the wall hides much of the sky: the floor there is darker. The occlusion is
-    # mixed into the light at SceneOcclusion.SHARE, so the corner comes to about 0.94 of the
-    # open floor (measured).
+    # mixed into the light at SceneLook's share for the light the page opens with, so the corner
+    # comes to about 0.94 of the open floor (measured).
     assert corner.mean() <= 0.95 * lone_.mean(), result
 
 

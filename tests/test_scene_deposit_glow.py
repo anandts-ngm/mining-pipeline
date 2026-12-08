@@ -139,6 +139,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.behind=hidden.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
+  const soft=document.getElementById('look-soft');soft.checked=false;soft.dispatchEvent(new Event('change'));result.hard=read().map(s=>s.lit);soft.checked=true;soft.dispatchEvent(new Event('change'));
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
@@ -219,17 +220,25 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     # A glowing body is lit as every solid is, so its shape reads: halfway out toward the key
     # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
     # on the other side. The white toward its silhouette, the more the stronger its evidence,
-    # evens the two sides a little: the very strong body leads by 9, the strong one by 18.
-    lit = np.array(result["lit"], float)
+    # evens the two sides a little: under the hard light the very strong body leads by 9, the
+    # strong one by 18. The soft light the page opens with gives part of the key light to the sky
+    # and the ground, which light both points alike from straight above, so it evens them further
+    # (the very strong body leads by 2, the strong one by 9) but never turns them.
+    lit, hard = np.array(result["lit"], float), np.array(result["hard"], float)
     for k in (0, 1, 2, 6):
-        toward_key, away = lit[k]
-        assert toward_key.sum() > away.sum() + 5, (k, lit[k])
+        toward_key, away = hard[k]
+        assert toward_key.sum() > away.sum() + 5, (k, hard[k])
+        soft_toward, soft_away = lit[k]
+        lead = soft_toward.sum() - soft_away.sum()
+        assert 0 < lead < toward_key.sum() - away.sum(), (k, lit[k], hard[k])
 
     # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
-    # saturation falls; a body below 3 keeps its colour.
+    # saturation falls; a body below 3 turns no whiter. Being see-through, its firmer rim (the
+    # page opens with it) lets less of the grey behind it through there, so its colour is if
+    # anything stronger toward its silhouette.
     whiter = saturation(centre) - saturation(rim)
     assert whiter[0] > whiter[1] > whiter[2] > 0.07, (whiter, centre, rim)
-    assert abs(whiter[3]) < 0.03 and abs(whiter[5]) < 0.03, whiter
+    assert whiter[3] < 0.03 and whiter[5] < 0.03, whiter
     # The deposit model is the dot on each body's label and in the layer tree, in its colour.
     models = {"rgb(245,141,88)", "rgb(244,174,30)"}
     dots = {dot.replace(" ", "") for dot in result["labelDots"]}

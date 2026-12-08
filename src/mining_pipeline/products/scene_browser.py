@@ -37,6 +37,8 @@ VIEWER_SCRIPTS = (
     "scene_camera.js",
     "scene_shading.js",
     "scene_occlusion.js",
+    "scene_lines.js",
+    "scene_look.js",
     "scene_labels.js",
     "scene_minimap.js",
     "scene_toolbar.js",
@@ -79,6 +81,8 @@ PROVENANCE_ASSETS = (
     "viewer/scene_camera.js",
     "viewer/scene_shading.js",
     "viewer/scene_occlusion.js",
+    "viewer/scene_lines.js",
+    "viewer/scene_look.js",
     "viewer/scene_labels.js",
     "viewer/scene_minimap.js",
     "viewer/scene_toolbar.js",
@@ -580,6 +584,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #labels svg.leaders circle{fill:#fff2de;stroke:rgba(9,12,16,.85);stroke-width:1}
 #labels .deposit::before{content:'';display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;vertical-align:1px;background:var(--swatch,#e0a0c0);box-shadow:0 0 0 1px rgba(9,12,16,.85)}
 #labels .line{color:#e4d3ff;font-size:10.5px}
+#labels .station{color:#d8c3e0;font-size:9.5px;font-weight:400}
 #labels .feature{color:#d4dce5;font-size:10px;font-weight:400}
 #labels .depth{color:#ffe08a}
 #labels .strike{color:#8ef0a4}

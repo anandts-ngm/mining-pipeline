@@ -162,6 +162,11 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     /** How the surface drawn for the shell was made (``scene_compose.drawn_surface``). */
     surface_smoothing?: SceneSurfaceSmoothing | null;
     display_cell_m?: number | null;
+    /** A body drawn from model cells (a deposit body): its cells, which the view draws on their
+        faces where the reader asks (``scene_coincidence.cell_record``, SceneLook.cellBody): the
+        lower corner of their box, the cell, the cells along x, y and z, and which the body holds,
+        one bit each, x fastest, in base64. */
+    cell_mask?: {origin: number[]; cell: number; shape: number[]; held: string};
     /** The pieces of the surface the shell is drawn as (its solid, or its own surface where that
         is the solid), measured where they were made (``scene_solids.solid_pieces``). */
     solid_pieces?: SceneSolidPieces;
@@ -568,12 +573,24 @@ type SceneTrench = {
     footprint?: {line: number[][]; half_width_m: number; outline_rgb?: Colour};
     /** A proposed trench (proposed_trenches.trench_channels) opens the ground at each stretch
         dug and each pit, each a centre-line and half its width at the ground, outlined in
-        ``outline_rgb``; ``undug`` are the stretches of its line dug neither way, drawn dashed on
-        the ground; ``line`` is its line end to end; ``proposed`` its details. */
+        ``outline_rgb``; ``line`` is its line end to end; ``pieces`` its dug stretches by chainage
+        along it (from, to, ``trench`` or ``stepped``), ``pits`` its pits' chainages and
+        ``bench_m`` the length of a stepped stretch's benches; the stretches dug neither way are
+        gaps; ``proposed`` its details. ``outline_style`` ``dashed`` draws its rims dashed and
+        ``cut`` false leaves the ground whole and its channel undrawn, its rims alone outlining
+        it on the ground (the looks of a proposed trench put to the owner on 8 December 2026;
+        a scene records neither until one is chosen). */
     openings?: {line: number[][]; half_width_m: number}[];
-    undug?: number[][][];
     outline_rgb?: Colour;
+    outline_style?: 'dashed';
+    cut?: boolean;
     line?: number[][];
+    pieces?: [number, number, string][];
+    pits?: number[];
+    bench_m?: number;
+    /** The stretches of its line over the deposit bodies the view draws, by chainage, with the
+        body's colour (scene_deposits.trench_crossings), as a hole's ``deposit_crossings``. */
+    deposit_crossings?: {from_m: number; to_m: number; colour: string; target: string}[];
     proposed?: SceneProposedTrench;
     /** Logged at one chainage only: no line runs through it, so a square pit marks its one
         logged panel, and it has no length, direction or end of its own. */
@@ -601,6 +618,10 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     category?: string;
     /** The sub-area the layer tree lists it under; licence-wide without one. */
     area?: string;
+    /** An IP section's line, and its frame: its top along the ground (east, north, RL), how
+        deep it is hung and the depths its ends are ticked at (licence_scene's sections). */
+    line_id?: string;
+    frame?: {top: number[][]; depth_m: number; tick_m: number};
     /** Texture coordinates as base64 float32. */
     uv?: string;
     image: string | SceneAssetReference;
@@ -640,6 +661,9 @@ type LinkState = {pose?: LinkPose; vexag?: number; language?: string; panel?: st
 
 type OverlayRing = {
     pts: number[][];
+    /** An IP line's chainage at each of its points, in metres (licence_scene.line_overlay),
+        which the view ticks and numbers. */
+    stations?: number[];
     cls?: string;
     lift?: number;
     label?: string;
@@ -739,10 +763,10 @@ type SceneOverlay = EvidenceRecord & {
         them: the view's areas, observed lines (the IP lines), trenches (historical or proposed,
         each named at its first point whatever its size on the screen) or any other feature. */
     label_role?: 'area' | 'line' | 'trench' | 'feature';
-    /** How its outlines are drawn: a dotted line (the areas'), else a solid ribbon. */
+    /** How its outlines are drawn: a dotted line (the areas'), else a solid line. */
     line_style?: 'dotted';
-    /** The width of its ribbons as a share of the page's outline width; 1 where not given. The
-        contours drawn between a grid's cell centres are narrower. */
+    /** Below a half, its outlines are contours, drawn at the contours' weight
+        (SceneLines.weightOf): the contours drawn between a grid's cell centres. */
     line_width?: number;
     /** The ``value_drape.key`` of the surface whose contours these are: while that surface is
         the ground image and the page draws its contours on it, these are left undrawn. */
@@ -1294,17 +1318,21 @@ type GeometryState = 'ready' | 'idle' | 'loading' | 'error';
 /** An image of bytes, four to a pixel, row by row. */
 type ByteImage = {width: number; height: number; data: Uint8Array};
 
-/** The ground left out over the trenches shown, and their rims (scene_page trenchCutOf): the
+/** The ground left out over the trenches shown, and their lines (scene_page trenchCutOf): the
     textures TRENCH_CUT_GLSL reads the trenches' legs from and its numbers (``grid``, ``size``
     and ``rows``, its cutGrid, cutSize and cutRows), ``textures`` null where no trench opens the
-    ground; and each rim and dashed line on the ground as drill mode 3 lays it (SceneDrillLogs),
-    its vertices in the scene's coordinates. */
+    ground; and the lines on the drawn ground (SceneLines), their points in the scene's
+    coordinates, each at a weight of SceneLines.WEIGHTS, dashed or not, with its marks: each rim
+    round an opening, each trench's line by its dug pieces with its benches and pits marked, and
+    the stretches where it opens a deposit body; ``far`` leaves a trench's line and stretches out
+    close up, where its channel spans ``px`` pixels or more (its half width ``metres``). */
 type TrenchCut = {
     textures: {cells: ByteImage; list: ByteImage; segs: ByteImage} | null;
     grid: number[];
     size: number[];
     rows: number;
-    rims: {positions: number[]; normals: number[]; uvs: number[]; colour: Colour; radius: number; minimum_px: number; lift_px: number}[];
+    lines: {paths: number[][][]; colour: Colour; weight: 'track' | 'survey' | 'sleeve'; dashed?: boolean; key?: string;
+        marks?: {at: number[]; toward: number[]; kind: 'tick' | 'square'; length: number}[]; far?: {metres: number; px: number}}[];
 };
 
 /** The camera of one frame as the page works it out (SceneCamera): its view and projection
@@ -1357,8 +1385,10 @@ type SceneEngineApi = {
     reshape(key: string): void;
     /** A body or a geological surface drawn see-through at ``alpha`` below 1 (the shells'
         opacity, isolation's ghosts), or the ground laid over what lies beneath it at ``alpha``; 1
-        draws it solid. */
-    opacity(key: string, alpha: number): void;
+        draws it solid. A see-through body's rims are firmer where the reader asks (SceneLook's
+        rim) unless ``firm`` is false: an isolation's ghost is as faint at its rims as across its
+        faces, its GHOST_ALPHA a surface whichever way it turns. */
+    opacity(key: string, alpha: number, firm?: boolean): void;
     /** A body filled in ``colour`` (a deposit body in its quantity's colour, or in its leading
         deposit model's while the reader colours the bodies by deposit model). */
     colour(key: string, colour: Colour): void;
@@ -1384,7 +1414,7 @@ type SceneEngineApi = {
 
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
     the scene's coordinates), and their colour and opacity. */
-type SceneLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
+type FrameLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 
 /** The fixed colours the view draws in (color_ramps.scene_style, which every page carries in
     its ``scene-style`` element), each red, green and blue from 0 to 1: the glow of a
@@ -1427,27 +1457,23 @@ type ThreeEngineOptions = {
     valueDrape: ReturnType<typeof SceneValueDrape.create>;
     /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
         upright edges, the MVI arrows, and the depth-to-top droppers, one pair of points each. */
-    lines: {grid: SceneLines | null; floor: SceneLines | null; arrows: SceneLines | null; droppers: SceneLines | null};
+    lines: {grid: FrameLines | null; floor: FrameLines | null; arrows: FrameLines | null; droppers: FrameLines | null};
     /** The relief's share of light on a slope turned away, and its sun (the page's
         GROUND_SHADOW and GROUND_SUN); its colour is the scene style's ``relief``. */
     relief: {shadow: number; sun: Vec3};
     /** The fixed colours the view draws in. */
     style: SceneStyle;
-    /** The ground's height at an easting and northing, as outlines are laid on it. */
+    /** The ground's height at an easting and northing (terrainZ), which picking reads. */
     groundZ: (east: number, north: number) => number;
-    /** The step an outline on the ground is densified to (a terrain cell), its lift above the
-        ground and the width of an outline's ribbon, all in metres. */
-    groundStep: number;
-    lift: number;
-    ribbon: number;
+    /** Points of a line (easting, northing) laid on the ground the page draws, ``lift`` metres
+        above it, with a point at every crossing of an edge of its triangles (scene_page drape). */
+    drape: (points: number[][], lift: number) => number[][];
     /** A deposit body's glow, 0 for none. */
     glow: (body: number) => number;
     /** The page's GLSL for a shell's part beyond its depth of investigation dotted
-        (STIPPLE_GLSL, STIPPLE_PX) and the areas' dotted outlines (DOTTED_GLSL, DOT_PX,
-        DOT_SPACING_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and HALO_FADE_GLSL's
-        ``haloFade``). */
+        (STIPPLE_GLSL, STIPPLE_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and
+        HALO_FADE_GLSL's ``haloFade``). */
     stipple: {glsl: string; px: number};
-    dotted: {glsl: string; px: number; spacing: number};
     halo: {px: number; alpha: number; glsl: string};
     /** The steps of the depth buffer a body, and a shell's part beyond its depth of
         investigation, is drawn behind the others by its rank (scene_page behind), so coincident
@@ -1463,8 +1489,8 @@ type ThreeEngineOptions = {
     textured: {uvs: (record: SceneMeshRecord & {uv?: string}) => Float32Array; markerOffsets: (vertices: ArrayLike<number>) => Float32Array; markerGlsl: string; markerPx: number; stretched: () => boolean};
     /** The trenches' cut in the ground (TRENCH_CUT_GLSL) and their rims, for the trenches shown
         (their indices among the textured layers), laid in textures of at most ``most`` texels a
-        side; ``rimPx`` the rims' least width in pixels, which picking reaches a trench by. */
-    trenches: {glsl: string; rimPx: number; cut: (shown: number[], most: number) => TrenchCut};
+        side. */
+    trenches: {glsl: string; cut: (shown: number[], most: number) => TrenchCut};
     /** The drill logs and core pXRF tracks the page holds now (SceneDrillLogs), drawn and picked,
         and the holes' stretches inside the deposit bodies, by their place in ``crossing:<i>``. */
     logs: () => {meshes: (DrillMesh | null)[]; picks: DrillPick[]};

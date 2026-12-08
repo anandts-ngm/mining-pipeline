@@ -23,11 +23,13 @@ const SceneHover = (() => {
         describe: (x: number, y: number) => Card | null;
         /** Whether the page's own surface at (x, y) is the view (no panel or menu over it). */
         open: (x: number, y: number) => boolean;
+        /** Called whenever the card is taken away (the page lets go of what it drew heavier). */
+        hidden?: () => void;
     };
     function install(options: Options) {
         const {canvas, card} = options;
         let resting = 0, shownAt: [number, number] | null = null;
-        function hide() { card.hidden = true; card.replaceChildren(); shownAt = null; }
+        function hide() { card.hidden = true; card.replaceChildren(); shownAt = null; options.hidden?.(); }
         function show(content: Card, x: number, y: number) {
             const title = document.createElement("b"), kind = document.createElement("small");
             title.textContent = content.title; kind.textContent = content.kind;
