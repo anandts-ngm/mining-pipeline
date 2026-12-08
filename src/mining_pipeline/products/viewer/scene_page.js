@@ -593,7 +593,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // Whether the sections are drawn each on its own stretch (their ``stretch_image``) rather than
     // on the fixed scale of their quantity's shells, the reader's choice in the legend; three.js
     // reads each section's picture again when it changes (ThreeEngineOptions.textured.stretched).
-    let sectionStretch = false;
+    // They open on their own stretch, as the IP packages draw them (the owner's requests of 27
+    // October and 8 December 2026): on the shells' scale, 1 to 100 mV/V, a line whose chargeability
+    // spans a few mV/V is drawn in nearly one colour and shows none of its structure.
+    let sectionStretch = true;
     function setSectionStretch(on) {
         if (on === sectionStretch)
             return;
@@ -784,17 +787,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // A proposed trench's stretch dug neither as trench nor by a pit is a dashed line on the ground,
     // DASH_M metres on and DASH_GAP_M off, UNDUG_HALF_M either side of its line.
     const DASH_M = 2, DASH_GAP_M = 2, UNDUG_HALF_M = 0.1;
-    function groundDashes(line) {
-        const out = [];
-        if (line.length < 2)
-            return out;
-        const [a, b] = [line[0], line[line.length - 1]], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        for (let s = 0; s < L; s += DASH_M + DASH_GAP_M) {
-            const e = Math.min(L, s + DASH_M), at = (d) => [a[0] + (b[0] - a[0]) * d / L, a[1] + (b[1] - a[1]) * d / L];
-            out.push([at(s), at(e)]);
-        }
-        return out;
-    }
+    function groundDashes(line) { return line.length < 2 ? [] : SceneTools.dashes(line[0].slice(0, 2), line[line.length - 1].slice(0, 2), DASH_M, DASH_GAP_M); }
     // A whole number in a texel's red, green and blue, as cutNumber reads it.
     function put24(data, at, value) { const v = Math.max(0, Math.min(16777215, Math.round(value))); data[at] = (v >> 16) & 255; data[at + 1] = (v >> 8) & 255; data[at + 2] = v & 255; }
     // The ring around a footprint's opening: its left edge out, its right edge back, closed.
@@ -1169,6 +1162,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         parts.forEach((p, i) => engine.show(`dropper:${i}`, !!(showDepths && shown(p, i))));
         engine.clip(clip);
         engine.measure(measurePoints.length === 2 ? measurePoints : null);
+        engine.sketch(sketch.drawings());
         engine.outline(openFeature());
         engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, distance: camera.distance, width: canvas.clientWidth, height: canvas.clientHeight });
         engine.redraw();
@@ -1222,7 +1216,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     // The panels over the view, which a label under them would be hidden by: the action bar and the
     // panel open beside it among them.
-    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'measure-panel'];
+    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'measure-panel', 'sketch-panel'];
     function labelObstacles() {
         const out = [], host = canvas.getBoundingClientRect();
         for (const id of LABEL_OBSTACLES) {
@@ -1340,6 +1334,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             const a = measurePoints[0], b = measurePoints[1], r = SceneTools.measure(a, b);
             put('measure', 'measure', `${fmt(r.slope, 1)} m`, null, project((a[0] + b[0]) / 2 + O[0], (a[1] + b[1]) / 2 + O[1], (a[2] + b[2]) / 2 + O[2]));
         }
+        sketch.labels().forEach(label => put('measure', 'hole proposed', label.text, label.at, at(...label.at), { beside: true, always: true }));
         // A dug trench shown is named at its start, where its chainage begins.
         textured.forEach(m => { const trench = S.textured[m.index].trench; if (!trench || !texturedVisible[m.toggle])
             return; const point = [trench.start[0], trench.start[1], trench.start[2] + LIFT]; put('line', 'line', trench.id, point, at(...point), { key: `trench:${m.index}`, beside: true }); });
@@ -1466,6 +1461,12 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const shellName = SceneInspection.shellName;
     // Where an inversion is headed: its area, or licence-wide where it covers every area.
     function scopeWhere(record) { return record.scope_area ? say(record.scope_area) : record.licence_wide ? say('Licence-wide') : ''; }
+    // A shell's or deposit body's name with its area, by its key (body:<i>, or beyond:<i> for its
+    // part below the depth of investigation): the status bar's and the hole sketch's.
+    function solidName(key) {
+        const beyond = key.startsWith('beyond:'), bd = S.bodies[+key.slice(beyond ? 7 : 5)];
+        return shellName(bd) + (scopeWhere(bd) ? ` · ${scopeWhere(bd)}` : '') + (beyond ? ` · ${say('below the depth of investigation')}` : '');
+    }
     // An inversion as a row under its level names it: by its survey and its lines, and by its area
     // only where the row stands outside that area's group.
     function inversionTitle(record, area) {
@@ -2827,14 +2828,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return `${name}: ${say(r.label)}`;
             return r.kind === 'outside' ? say('Terrain') : `${name}: ${say(r.kind === 'none' ? 'no value here' : r.kind === 'image' ? 'image' : r.kind === 'loading' ? 'reading…' : 'its values could not be read')}`;
         }
-        if (cursorLayer.startsWith('body:')) {
-            const bd = S.bodies[+cursorLayer.slice(5)];
-            return shellName(bd) + (scopeWhere(bd) ? ` · ${scopeWhere(bd)}` : '');
-        }
-        if (cursorLayer.startsWith('beyond:')) {
-            const bd = S.bodies[+cursorLayer.slice(7)];
-            return shellName(bd) + (scopeWhere(bd) ? ` · ${scopeWhere(bd)}` : '') + ` · ${say('below the depth of investigation')}`;
-        }
+        if (/^(body|beyond):/.test(cursorLayer))
+            return solidName(cursorLayer);
         if (cursorLayer.startsWith('geology:'))
             return geoMeshes[+cursorLayer.slice(8)].name;
         // A trench is named by its details' key (trench:<i>), a section or a marker set by its layer's.
@@ -3045,6 +3040,16 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         measurePoints = [];
         measureMessage = '';
     } renderMeasure(); draw(); });
+    // The hole sketch (SceneSketch): a collar placed on the ground, a straight hole turned, tilted and
+    // lengthened, and what of the bodies shown it would pass through. It and the tape share the
+    // view's clicks, so opening either closes the other.
+    const sketch = SceneSketch.install({ scene: S, canvas, button: document.getElementById('tool-sketch'), panel: document.getElementById('sketch-panel'),
+        pick: threePick, ground: (east, north) => { if (!TER)
+            return SZ; const z = groundUnder(east - O[0], north - O[1]); return z === null ? null : z / vexag + O[2]; },
+        engine: threeEngine, name: solidName, changed: () => draw(), opened: () => { if (measuring)
+            document.getElementById('tool-measure').click(); } });
+    document.getElementById('tool-measure').addEventListener('click', () => { if (measuring)
+        sketch.close(); });
     // A right-click (a right press released where it was pressed, since a right drag pans) or a long
     // press on a shell or surface opens a small menu to isolate it, or to show all while one is.
     const LONG_PRESS_MS = 550;

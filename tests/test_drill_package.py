@@ -3372,6 +3372,57 @@ def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     assert row["hit_fraction"] == 0.0
 
 
+def test_a_hole_declared_at_a_body_or_a_near_miss_is_drawn_as_one_compared_not_proposed(tmp_path):
+    """A hole declared at a deposit-hypothesis body or a near miss, which the drill calculation
+    scores as that ground's own designs (``drill_declared``), is drawn as a hole of its kind; the
+    summary compares it and never says the run proposed it. A declared hole no rig drills (the
+    near-miss hole here, as Altan Jim's sketched AJ-SK01 at -50 degrees) says so on its page."""
+
+    from mining_pipeline.products.drill_package import design_lines, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    body = _body_hole(1) | {"design_id": "SK-DB", "drill_hole_id": "SK-DB", "status": "evaluated"}
+    best = _body_hole(1) | {
+        "status": "best searched design of its region",
+        "compared_with": "SK-DB",
+    }
+    near = _design("SK-NM", "SK-NM", 600200.0, 5400300.0, 120.0, hit=0.1, status="evaluated",
+                   tier="near miss", region_id="NM01", aim_measure="persistence", aim_m=24.0,
+                   path_aim_peak=0.42, ground_from_m=60.0, ground_to_m=84.0, rig="")  # fmt: skip
+    declared = pd.read_csv(designs / "Declared_Designs.csv").assign(tier="target")
+    pd.concat([declared, pd.DataFrame([body, best, near])]).to_csv(
+        designs / "Declared_Designs.csv", index=False
+    )
+    logs = pd.read_csv(designs / "Declared_Predicted_Logs.csv")
+    pd.concat([logs, *(_log(h).assign(target_fraction=0.0) for h in ("SK-DB", "SK-NM"))]).to_csv(
+        designs / "Declared_Predicted_Logs.csv", index=False
+    )
+    pd.DataFrame(
+        [{"region_id": "NM01", "tier": "near miss", "ground_status": "near miss", "cells": 14,
+          "deep_cells": 14, "persistence_max": 0.42, "centroid_easting": 600250.0,
+          "centroid_northing": 5400250.0, "centroid_elevation_m": 900.0, "depth_top_m": 60.0,
+          "depth_bottom_m": 140.0, "status": "searched", "holes": "AR-NM01"}]
+    ).to_csv(designs / "Hole_Tier_Grounds.csv", index=False)  # fmt: skip
+    holes = ["SK-DB", "SK-NM", "V-2"]
+    out = tmp_path / "package"
+    result = execute(
+        spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, declared=holes
+    )
+    assert result["designs"] == holes
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
+    assert list(table.tier) == ["deposit body", "near miss", "target"]
+    assert table.body_id.iloc[0] == "IP3D-01" and table.ground_from_m.iloc[1] == 60.0
+    settings = PackageSettings(area="Test", declination_date="2026-10-28", declared=holes)
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    text = " ".join(" ".join(summary_lines(scene)).split())
+    assert "proposes" not in text and "each scored on the ground it names" in text
+    assert "SK-DB, deposit-body hole through IP3D-01" in text
+    assert "SK-NM (near-miss hole 1): scored against near miss NM01" in text
+    page = " ".join(design_lines(scene, scene.designs[1]))
+    assert "rig none of the declared rigs" in page and "nan" not in page
+
+
 def test_deposit_body_holes_where_no_target_is_head_the_programme_before_exploration(tmp_path):
     """A run made before 7 December 2026 proposed best exploration holes beside its deposit-body
     holes; its package still names both."""

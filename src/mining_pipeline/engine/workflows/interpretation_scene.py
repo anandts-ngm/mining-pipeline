@@ -229,6 +229,7 @@ def execute(
     # Each drill programme's collar ground (scene_sites), hidden when the page opens.
     sites, site_facts = scene_sites.site_drapes(drill_runs, epsg=spec.epsg)
     drapes += _tagged(sites, "drilling")
+    collar_rules = scene_sites.collar_rules(drill_runs)
     shells, absent = models["shells"], models["absent"]
 
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
@@ -301,6 +302,7 @@ def execute(
         "surface_rgb": None,
         "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
+        "collar_rules": collar_rules,
         "absent_shells": absent,
         "surface_extent": None,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
@@ -390,6 +392,7 @@ def execute(
         "proposed_trenches": planned_runs,
         "proposed_trench_channels": planned_facts,
         "collar_ground": site_facts,
+        "collar_rules": collar_rules,
         "dug_trenches": dug["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),

@@ -430,6 +430,8 @@ type SceneSurface = EvidenceRecord & {
     values?: SceneValueGrid | SceneAssetReference;
     /** How the page draws a surface from its ``values`` (scene_value_drape.surface_drape). */
     value_drape?: SceneValueDrape;
+    /** The drill calculation a programme's collar ground is of (scene_sites). */
+    run_id?: string;
 };
 
 /** A surface the page draws from its values (scene_value_drape.ts): its palette as 256 red,
@@ -850,6 +852,9 @@ type SceneDocument = {
     overlays?: SceneOverlay[];
     boundary?: number[][][];
     drillholes?: SceneDrillhole[];
+    /** What each drill programme drawn asks of a collar and a hole, which the hole sketch
+        reads a sketched hole by. */
+    collar_rules?: SceneCollarRules[];
     drill_log_channel?: string;
     drill_documents?: {url: string; label: string}[];
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
@@ -863,6 +868,26 @@ type SceneDocument = {
     /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
     shell_scales?: Record<string, ShellScaleLegend>;
 };
+
+/** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
+type SceneCollarRules = {
+    run_id: string;
+    /** The names of its collar slope and vehicle reach layers among the view's surfaces of
+        its ``run_id``; null where it has none. */
+    slope_layer: string | null;
+    reach_layer: string | null;
+    /** The steepest collar it took, in degrees. */
+    maximum_terrain_slope_deg: number;
+    /** The reach layer's label of a cell a vehicle reaches. */
+    reached: string;
+    core_size: string;
+    /** The rigs it declared; null where its equipment file is not the one it read. */
+    rigs: SceneRig[] | null;
+};
+
+/** A declared rig: the inclinations below horizontal it drills between and the length it
+    drills at its run's core size (contracts.Rig.limit). */
+type SceneRig = {name: string; minimum_inclination_deg: number; maximum_inclination_deg: number; depth_limit_m: number};
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */
 type SceneAbsentShell = {
@@ -1384,7 +1409,20 @@ type SceneEngineApi = {
     /** The measured line between its two points (scene-relative, in true metres), drawn through
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
+    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
+        the surface of each shell, deposit body and part beyond the depth of investigation shown:
+        each one's key and the distance from ``start`` of every crossing of the whole line beyond
+        it, nearest first; and the keys of those shown whose surface is still loading. */
+    cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
+    /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
+    sketch(drawings: SketchDrawing[]): void;
 };
+
+/** A hole sketched in the view as the engine draws it (SceneSketch): its straight path from collar
+    to toe, the pieces of it its dashes are drawn over and its stretches inside the shells and
+    bodies shown, each a pair of points (absolute, in true metres), and whether it is the hole
+    being edited. */
+type SketchDrawing = {path: Vec3[]; dashes: Vec3[][]; sleeves: Vec3[][]; current: boolean};
 
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
     the scene's coordinates), and their colour and opacity. */

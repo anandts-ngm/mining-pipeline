@@ -629,7 +629,8 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"{S.settings.declination_date.isoformat()})",
         f"  dip {dip:.0f}   length {d['length']:.0f} m   end of hole E {d['e'][-1]:.0f} N {d['n'][-1]:.0f} RL {d['z'][-1]:.0f} "
         f"({vertical(d['length'], dip):.0f} m vertical)   core {S.spec['designs']['search'].get('core_size', '')}   "
-        f"rig {row.get('rig', '')}   terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
+        f"rig {text(row.get('rig')) or 'none of the declared rigs'}   "
+        f"terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
         *(_wrap(sited) if (sited := site_words(row)) else []),
         *(_wrap(footnote) if (footnote := unsited_note([d])) else []),
         "",
@@ -808,8 +809,8 @@ def programme_lines(S: PackageScene) -> list[str]:
     heading = programme_heading(S)
     out += [
         "",
-        "COMPARED HOLES (declared in the specification; each scored on its target volume exactly as the run's own "
-        "designs are)"
+        "COMPARED HOLES (declared in the specification; each scored on the ground it names, a target volume, near "
+        "miss, deposit-hypothesis body or best exploration ground, exactly as the run's own designs there are)"
         if declared
         else heading,
     ]

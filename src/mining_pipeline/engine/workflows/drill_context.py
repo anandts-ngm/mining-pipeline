@@ -1,12 +1,14 @@
 """What every stage of a drill calculation shares (``Context``), how a specification takes a
 sensitivity variant's overrides (``_with_overrides``), where its collars and trenches may stand
-(``declared_sites``) and how the tiers search a ground for holes and keep clear of the holes
-proposed before (``search_ground``, ``kept_apart``), apart from the stages so the modules that run
-them can import these without importing each other.
+(``declared_sites``), how the tiers search a ground for holes and keep clear of the holes
+proposed before (``search_ground``, ``kept_apart``) and how each adds what it did to the designs
+stage's summary (``record_in_summary``), apart from the stages so the modules that run them can
+import these without importing each other.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,6 +84,18 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
             raise KeyError(f"sensitivity override names an undeclared setting: {dotted}")
         node[leaf] = value
     return out
+
+
+def record_in_summary(ctx: Context, entries: dict[str, Any]) -> None:
+    """Add ``entries`` to the designs stage's summary (``Designs_Summary.json``), each in the
+    place it already holds there, else after what the summary holds."""
+
+    from mining_pipeline.strict_json import write_json
+
+    path = ctx.output / "06_designs" / "Designs_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    summary.update(entries)
+    write_json(path, summary)
 
 
 def declared_sites(ctx: Context):

@@ -114,6 +114,12 @@ CHECKS = r"""
   document.getElementById('tool-measure').click();sweep('measure',document.getElementById('measure-panel'));
   measurePoints=[[0,0,0],[30,40,-10]];renderMeasure();sweep('measured',document.getElementById('measure-panel'));
   document.getElementById('tool-measure').click();
+  // The hole sketch, asking for a collar and then with a hole placed at the view's middle.
+  const sketching=document.getElementById('tool-sketch'),sketchPanel=document.getElementById('sketch-panel');
+  sketching.click();sweep('sketch',sketchPanel);
+  const middle=canvas.getBoundingClientRect(),[x,y]=[(middle.left+middle.right)/2,(middle.top+middle.bottom)/2];
+  canvas.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:x,clientY:y}));canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:x,clientY:y}));
+  draw();result.sketched=sketch.declared().length;sweep('sketched',sketchPanel);sketching.click();
   // The snapshot's sizes, then the snapshot at the screen's size.
   document.getElementById('tool-snapshot-size').click();sweep('snapshot sizes',document.getElementById('snapshot-menu'));
   document.getElementById('tool-snapshot').click();
@@ -383,6 +389,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     result = _mongolian(tmp_path, out / facts["html"], data)
     assert "error" not in result, result
     assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
+    assert result["sketched"] == 1
     # The licence's names in the toolbar's places, the tree's area groups and the inversions'
     # names, each of two runs that read alike under one level named with its run as well.
     assert result["goto"] == ["Талбайн тусгай зөвшөөрөл", "Хойд хэсэг", "Өмнөд хэсэг"]

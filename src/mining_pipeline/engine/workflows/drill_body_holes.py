@@ -36,6 +36,7 @@ from mining_pipeline.core.drilling.collar_sites import (
     marked,
 )
 from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
+from mining_pipeline.engine.workflows.drill_declared import DrillRegion
 
 __all__ = [
     "BODIES_FILE",
@@ -235,6 +236,7 @@ def _none(why: str, **record) -> dict[str, Any]:
         "options": pd.DataFrame(),
         "outcomes": {},
         "regions": {},
+        "drill_regions": {},
         "grounds": [],
         "bodies": [],
         "read": [],
@@ -255,8 +257,9 @@ def deposit_body_holes(
     ``existing`` (the drilled and context holes and the holes proposed before it) and ranked
     from ``first_rank``; ``before`` holds the holes proposed before the tier (target and
     near-miss holes), which may already test a body. Returns the proposed holes, their options
-    and predicted outcomes, their grounds as regions (``DB01``, ...), the rows of
-    ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, each body read with its row
+    and predicted outcomes, their grounds as regions (``DB01``, ...), every body ground searched
+    as a hole declared at it is scored (``drill_regions``, ``drill_declared.DrillRegion``), the
+    rows of ``Hole_Tier_Grounds.csv`` and of ``Deposit_Body_Holes.csv``, each body read with its row
     (``read``, which the trench design's deposit-body tier takes), and the tier's record."""
 
     from mining_pipeline.core.drilling.body_holes import BODY_BASES, BODY_RULE, brightest_first
@@ -308,6 +311,7 @@ def deposit_body_holes(
         "options": found["options"],
         "outcomes": found["outcomes"],
         "regions": found["regions"],
+        "drill_regions": found["drill_regions"],
         "grounds": found["grounds"],
         "bodies": found["rows"],
         "read": list(zip(bodies, found["rows"], strict=True)),
@@ -333,7 +337,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
     per_region = int(ctx.spec["designs"]["designs_per_region"])
     held = before.copy() if len(before) else pd.DataFrame()
     rows, grounds, options, chosen = [], [], [], []
-    outcomes, regions = {}, {}
+    outcomes, regions, searched = {}, {}, {}
     count = 0
     second = False
     for body in bodies:
@@ -396,9 +400,17 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         def through(table, body=body):
             return _through(table, body, step, minimum)
 
+        def measure(table, body=body):
+            return _body_measure(table, body, step)
+
         found, scored = search_ground(
             ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through,
             every_limit=True, named=held.to_dict("records") if len(held) else (),
+        )  # fmt: skip
+        searched[region_id] = DrillRegion(
+            ground, DEPOSIT_BODY, eligible, rules.rank_body_designs, rules.BODY_DESIGN_ORDER,
+            pd.DataFrame(), measure,
+            {**_fields(body), "tier": DEPOSIT_BODY, "aim_measure": "deposit body"},
         )  # fmt: skip
         grounds.append(_ground(model, depth, body, ground, region_id, len(found)))
         row.update(region_id=region_id, feasible_designs=int(len(found)))
@@ -426,6 +438,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         ranked = rules.rank_body_designs(crossing).head(per_region).assign(**_fields(body))
         outcomes.update({key: scored[key] for key in ranked.design_id})
         options.append(ranked.assign(tier=DEPOSIT_BODY, aim_measure="deposit body"))
+        searched[region_id].designs = options[-1]
         hole = ranked.iloc[[0]].assign(
             drill_hole_id=f"{search.hole_id_prefix}-{region_id}",
             programme_rank=first_rank + len(chosen),
@@ -460,6 +473,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         "options": pd.concat(options, ignore_index=True) if options else pd.DataFrame(),
         "outcomes": outcomes,
         "regions": regions,
+        "drill_regions": searched,
         "grounds": grounds,
         "rows": rows,
     }
@@ -475,12 +489,19 @@ def _through(found: pd.DataFrame, body, step: float, minimum: float) -> pd.DataF
     """The designs of ``found`` that run at least ``minimum`` metres through the body's own cells,
     with those metres: the designs a deposit-body hole is chosen from."""
 
+    crossing = _body_measure(found, body, step)
+    return crossing[crossing["body_m"] >= minimum] if len(crossing) else crossing
+
+
+def _body_measure(found: pd.DataFrame, body, step: float) -> pd.DataFrame:
+    """``found`` with how far each design runs through the body's own cells, from where to where
+    along the hole and how near it passes the body's centre (``body_holes.body_metres``)."""
+
     from mining_pipeline.core.drilling import body_holes as rules
 
     if found.empty:
         return found
-    crossing = found.merge(rules.body_metres(found, body, step), on="design_id")
-    return crossing[crossing["body_m"] >= minimum]
+    return found.merge(rules.body_metres(found, body, step), on="design_id")
 
 
 def _fields(body) -> dict[str, Any]:

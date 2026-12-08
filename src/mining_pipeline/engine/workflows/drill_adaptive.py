@@ -16,12 +16,11 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.engine.workflows.drill_context import Context
+from mining_pipeline.engine.workflows.drill_context import Context, record_in_summary
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_economics import (
     design_values,
     economic_layer,
-    record_economics,
     values_record,
 )
 from mining_pipeline.strict_json import finite_or_none, write_json
@@ -94,7 +93,7 @@ def adaptive_programme(
                 "drill_first_hole": economic["drill_first_hole"],
             }
     if layer is not None:
-        record_economics(ctx, finite_or_none(layer.record))
+        record_in_summary(ctx, {"economics": finite_or_none(layer.record)})
         found["economics"] = finite_or_none(layer.record)
     return found
 
@@ -218,13 +217,18 @@ def _candidates(model, designs: dict[str, Any]) -> list:
 
 
 def _declared(model, designs: dict[str, Any]) -> list:
-    """Every declared hole the run evaluated, read as a plan reads a searched design; no plan
-    searches them, but the economic layer values them on the same scenarios."""
+    """Every declared hole the run evaluated on a target volume, read as a plan reads a searched
+    design; no plan searches them, but the economic layer values them on the same scenarios. A
+    hole declared at a near miss, a deposit-hypothesis body or the ground closest to a target is
+    left out, as the holes the tiers propose there are."""
+
+    from mining_pipeline.core.drilling.hole_tiers import TARGET
 
     table, outcomes = designs.get("declared"), designs.get("declared_outcomes", {})
     if table is None or not len(table):
         return []
     evaluated = table[table["status"].astype(str) == "evaluated"]
+    evaluated = evaluated[evaluated["tier"].astype(str) == TARGET] if len(evaluated) else evaluated
     return [
         _candidate(model, designs, row, outcomes[str(row["design_id"])])
         for row in evaluated.to_dict("records")

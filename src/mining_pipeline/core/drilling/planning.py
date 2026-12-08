@@ -1026,9 +1026,27 @@ def rank_designs(table, search):
                 in_top += ranks <= search.top_k
     frame["top_k_share"] = in_top / len(utilities)
     frame["utility_median"] = np.median(np.vstack(utilities), axis=0)
+    return in_order(frame, DESIGN_ORDER)
+
+
+#: The order :func:`rank_designs` puts designs in, best first: each column with whether it
+#: ascends.
+DESIGN_ORDER = (
+    ("pareto_optimal", False),
+    ("top_k_share", False),
+    ("utility_median", False),
+    ("design_id", True),
+)
+
+
+def in_order(frame, order):
+    """``frame`` sorted by ``order`` (each column with whether it ascends), stably, its index
+    reset."""
+
     return frame.sort_values(
-        ["pareto_optimal", "top_k_share", "utility_median", "design_id"],
-        ascending=[False, False, False, True],
+        [column for column, _ in order],
+        ascending=[ascending for _, ascending in order],
+        kind="stable",
     ).reset_index(drop=True)
 
 

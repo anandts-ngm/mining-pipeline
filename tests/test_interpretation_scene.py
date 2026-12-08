@@ -1249,6 +1249,15 @@ def test_each_drill_programme_lists_its_collar_ground_hidden_without_widening_th
     assert scene["terrain"]["extent"] == without["terrain"]["extent"]
     assert SITES_NOTE in scene["scene_notes"]
     assert [record["drawn"] for record in facts["collar_ground"]] == [[REACH_NAME, SLOPE_NAME]]
+    # The page carries the run's collar rules, which name its two layers, for the hole sketch to
+    # read a sketched hole by; the facts record them.
+    (rules,) = scene["collar_rules"]
+    assert (rules["run_id"], rules["slope_layer"], rules["reach_layer"]) == (
+        "designed",
+        SLOPE_NAME,
+        REACH_NAME,
+    )
+    assert facts["collar_rules"] == scene["collar_rules"]
     browser = require_browser("the collar ground in the licence view")
     result = browser_result(
         browser,
