@@ -39,7 +39,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.drilling.collar_sites import flagged, marked
+from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
 
 __all__ = [
     "FACTS",
@@ -81,7 +81,8 @@ RIG_TIME_COLUMNS = (
 #: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
 #: hole tests, which a run of no hole writes empty, so every reader finds its columns.
 HOLE_COLUMNS = (
-    "hole_id", "candidate", "tier", "site_flag", "design_id", "region_id", "region_decided",
+    "hole_id", "candidate", "tier", "site_flag", "body_flag", "design_id", "region_id",
+    "region_decided",
     "easting", "northing",
     "rl_m", "azimuth_deg", "dip_deg", "planned_depth_m", "hit_fraction", "deviated_hit_fraction",
     "crossing_share", "crossing_basis", "crossing_share_by_type", "entry_m_p50", "exit_m_p50",
@@ -210,6 +211,14 @@ def _number(value: Any) -> float:
 def _millions(value: Any) -> str:
     number = _number(value)
     return f"{number / 1e6:,.1f}" if math.isfinite(number) else "-"
+
+
+def _body_flag(row: Mapping[Any, Any]) -> str:
+    """A deposit-body hole's flag where its body's run ranks barren ground first
+    (``body_holes.BODY_FLAG``), as the table's tier cell adds it; empty otherwise."""
+
+    flag = row.get("body_flag")
+    return f"; {flag}" if isinstance(flag, str) and flag.strip() else ""
 
 
 #: Said beside a value of information that rounds to nothing. 'USD 0' alone read as a value never
@@ -360,7 +369,7 @@ def _summary(
         tier = (
             tier
             if tier == "target"
-            else "DEPOSIT BODY (tests a deposit-hypothesis body)"
+            else f"DEPOSIT BODY (tests a deposit-hypothesis body{_body_flag(own)})"
             if tier == "deposit body"
             else f"{tier.upper()} (NOT A TARGET)"
         )
@@ -377,8 +386,13 @@ def _summary(
             f"{others if isinstance(others, str) and others else 'none'} | "
             f"{_thousands(row.hole_cost_usd)} |"
         )
-    if facts.get("site_footnote") and any(flagged(row) for row in holes.to_dict("records")):
+    records = holes.to_dict("records")
+    if facts.get("site_footnote") and any(
+        flagged(row) and not beyond_limits(row) for row in records
+    ):
         lines += ["", str(facts["site_footnote"])]
+    if facts.get("limits_footnote") and any(beyond_limits(row) for row in records):
+        lines += ["", str(facts["limits_footnote"])]
     if len(targets) and realised:
         lines += [
             "",

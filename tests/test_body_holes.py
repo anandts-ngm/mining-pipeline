@@ -1,7 +1,10 @@
 """A drill calculation proposes a hole through each deposit-hypothesis body that glows in the 3-D
 view and lies in the area its deposit-type link reads, brightest first, designed by the hole
-search every hole is designed with; a body that glows and gets no hole is recorded with why, and
-a deposit-body hole is never a target hole (``body_holes``, ``drill_body_holes``)."""
+search every hole is designed with; a body whose run ranks barren ground first is drilled after
+the others and its hole flagged so; a body no design meeting every limit runs through keeps the
+best design found with them set aside, the licence boundary held, flagged with each limit it
+breaks; a body that glows and gets no hole is recorded with why, and a deposit-body hole is never
+a target hole (``body_holes``, ``drill_body_holes``)."""
 
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.body_holes import (
-    BARREN_LISTED,
+    BARREN_FIRST_HOLE,
     NO_COLLAR,
     NOT_GLOWING,
     NOT_IN_GROUND,
@@ -27,6 +30,7 @@ from mining_pipeline.core.drilling.body_holes import (
     brightest_first,
     rank_body_designs,
 )
+from mining_pipeline.core.drilling.collar_sites import BEYOND_LIMITS
 from mining_pipeline.core.drilling.hole_tiers import (
     DEPOSIT_BODY,
     EXPLORATION,
@@ -35,7 +39,7 @@ from mining_pipeline.core.drilling.hole_tiers import (
     TIERS,
     tier_of,
 )
-from mining_pipeline.core.interpretation.deposit_bands import aimed_at, evidence_band, glows_in_view
+from mining_pipeline.core.interpretation.deposit_bands import evidence_band, glows_in_view
 from mining_pipeline.core.interpretation.target_model import target_regions
 from tests.helpers import deposit_runs
 from tests.test_hole_tiers import GRID, GROUND, SPEC, _model, _terrain
@@ -78,11 +82,11 @@ BODIES = {
 }
 
 
-def _hypotheses(tmp_path):
+def _hypotheses(tmp_path, priors=PRIORS):
     """A deposit-hypotheses run of the areas North and South and the bodies above, each with its
-    own cells, as the operation writes it."""
+    own cells, as the operation writes it under ``priors``."""
 
-    licence = deposit_runs.licence(tmp_path, PRIORS)
+    licence = deposit_runs.licence(tmp_path, priors)
     targets = [
         ("area", "North", "North", box(0, 0, 1200, 800), 0.0, 200.0, FAINT),
         ("area", "South", "South", box(0, 800, 1200, 1000), 0.0, 200.0, WEAK),
@@ -170,13 +174,15 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     record, folder = explored
     programme = pd.read_csv(folder / "Drill_Programme.csv")
     bodies = programme[programme.tier == DEPOSIT_BODY]
-    # IP3D-01 (Bayes factor 15) before IP3D-02 (7.1), each through its own body, named by the
-    # ground it is aimed at.
-    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
-    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02"]
-    assert bodies.region_id.tolist() == ["DB01", "DB02"]
+    # IP3D-01 (Bayes factor 15) before IP3D-02 and IP3D-04 (7.1), each through its own body,
+    # named by the ground it is aimed at; IP3D-04 lies beyond the declared 400 m and keeps its
+    # hole flagged (test_a_body_beyond_the_holes_limits_keeps_its_hole_flagged).
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
+    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02", "TT-DB03"]
+    assert bodies.region_id.tolist() == ["DB01", "DB02", "DB03"]
     assert bodies.body_bayes_factor.iloc[0] > bodies.body_bayes_factor.iloc[1] >= 3.0
-    assert bodies.body_band.tolist() == ["positive", "positive"]
+    assert bodies.body_band.tolist() == ["positive"] * 3
+    assert bodies.body_flag.isna().all()
     assert set(bodies.body_area) == {"North"} and set(bodies.body_model) == {"cu_au_skarn"}
     # Each runs at least the minimum target metres through its body's own cells, and says where.
     assert (bodies.body_m >= 10.0).all()
@@ -185,10 +191,10 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     assert bodies.body_crossing_share.between(0.0, 1.0).all()
     # The deposit-body holes are the programme: no best exploration hole is proposed beside them
     # (the owner's decision of 7 December 2026).
-    assert programme.tier.tolist() == [DEPOSIT_BODY, DEPOSIT_BODY]
-    assert programme.programme_rank.tolist() == [1, 2]
+    assert programme.tier.tolist() == [DEPOSIT_BODY] * 3
+    assert programme.programme_rank.tolist() == [1, 2, 3]
     assert record["tiers"] == [DEPOSIT_BODY]
-    assert record["holes_by_tier"] == {DEPOSIT_BODY: ["TT-DB01", "TT-DB02"]}
+    assert record["holes_by_tier"] == {DEPOSIT_BODY: ["TT-DB01", "TT-DB02", "TT-DB03"]}
     assert not (pd.read_csv(folder / "Hole_Tier_Grounds.csv").tier == EXPLORATION).any()
 
 
@@ -203,9 +209,9 @@ def test_every_body_of_the_area_is_recorded_with_what_became_of_it(explored):
     # Below IP3D-01, IP3D-03 is crossed by its hole and gets none of its own.
     assert status["IP3D-03"] == TESTED and table.loc["IP3D-03", "tested_by"] == "TT-DB01"
     assert as_float(table.loc["IP3D-03", "metres"]) >= 10.0
-    # A body no hole can reach is reported, not dropped: beyond the declared 400 m, beyond the
-    # grid, and above the minimum target depth.
-    assert status["IP3D-04"] == NO_COLLAR and table.loc["IP3D-04", "region_id"] == "DB03"
+    # A body beyond the declared 400 m keeps its hole, flagged; one beyond the grid and one above
+    # the minimum target depth are reported, not dropped.
+    assert status["IP3D-04"] == BEYOND_LIMITS and table.loc["IP3D-04", "hole"] == "TT-DB03"
     assert status["IP3D-05"] == NOT_IN_GROUND
     assert status["IP3D-06"] == TOO_SHALLOW
     # Bodies that do not glow get no hole: one below 3, one barren ground leads.
@@ -214,12 +220,13 @@ def test_every_body_of_the_area_is_recorded_with_what_became_of_it(explored):
     assert table.loc["IP3D-08", "band"] == "barren"
     assert not table.loc["IP3D-07", "glows"] and table.loc["IP3D-01", "glows"]
     bodies = record["deposit_bodies"]
-    assert bodies["holes"] == ["TT-DB01", "TT-DB02"]
+    assert bodies["holes"] == ["TT-DB01", "TT-DB02", "TT-DB03"]
     assert bodies["tested_by_other_holes"] == {"run1 IP3D-03": "TT-DB01"}
-    assert set(bodies["not_drilled"]) == {"run1 IP3D-04", "run1 IP3D-05", "run1 IP3D-06"}
+    assert set(bodies["not_drilled"]) == {"run1 IP3D-05", "run1 IP3D-06"}
+    assert bodies["barren_first"] == [] and bodies["barren_first_holes"] == []
     grounds = pd.read_csv(folder / "Hole_Tier_Grounds.csv")
     db = grounds[grounds.tier == DEPOSIT_BODY].set_index("region_id")
-    assert db.loc["DB01", "holes"] == "TT-DB01" and db.loc["DB03", "status"] == NO_COLLAR
+    assert db.loc["DB01", "holes"] == "TT-DB01" and db.loc["DB03", "holes"] == "TT-DB03"
 
 
 def test_deposit_body_holes_keep_the_rigs_rules_and_their_separation(explored):
@@ -228,16 +235,20 @@ def test_deposit_body_holes_keep_the_rigs_rules_and_their_separation(explored):
 
     _, folder = explored
     programme = pd.read_csv(folder / "Drill_Programme.csv")
-    # No flatter than 60 degrees below horizontal, within the declared 400 m.
-    assert programme.dip_deg.between(-90.0, -60.0).all()
-    assert (programme.planned_depth_m <= 400.0).all()
+    # Every hole a design meeting every limit was found for: no flatter than 60 degrees below
+    # horizontal, within the declared 400 m; only the kept one carries a flag.
+    sited = programme[programme.site_flag.isna()]
+    assert sited.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02"]
+    assert sited.dip_deg.between(-90.0, -60.0).all()
+    assert (sited.planned_depth_m <= 400.0).all()
     search = TrajectorySearch(minimum_separation_m=50.0)
     paths = {row["drill_hole_id"]: design_path(row, search) for row in programme.to_dict("records")}
     # The deposit-body holes keep clear of each other as programme holes do.
     assert paths_apart(paths["TT-DB01"], paths["TT-DB02"], 50.0)
     options = pd.read_csv(folder / "Design_Options.csv")
     body_options = options[options.tier == DEPOSIT_BODY]
-    assert (body_options.body_m >= 10.0).all() and set(body_options.region_id) == {"DB01", "DB02"}
+    assert (body_options.body_m >= 10.0).all()
+    assert set(body_options.region_id) == {"DB01", "DB02", "DB03"}
 
 
 def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
@@ -255,7 +266,7 @@ def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
     assert "TT-DB01 through IP3D-01 (" in record["why"]
     assert ", Bayes factor 15, positive)" in record["why"]
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
-    assert summary["target_holes"] == 0 and summary["programme_holes"] == 2
+    assert summary["target_holes"] == 0 and summary["programme_holes"] == 3
     assert summary["hole_tiers"]["deposit_bodies"]["hypotheses_run"]
 
 
@@ -279,23 +290,142 @@ def test_a_body_every_site_of_which_is_too_steep_keeps_its_hole_flagged(tmp_path
     model = _model(host=0.3, reliability=0.15)
     _, record, folder = _run(tmp_path, model, _spec(licence, run), terrain=_steep)
     programme = pd.read_csv(folder / "Drill_Programme.csv")
-    bodies = programme[programme.tier == DEPOSIT_BODY]
-    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
-    assert (bodies.site_flag == "too steep").all() and (bodies.terrain_slope_deg > 15.0).all()
+    bodies = programme[programme.tier == DEPOSIT_BODY].set_index("body_id")
+    assert bodies.index.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
+    sited = bodies.loc[["IP3D-01", "IP3D-02"]]
+    assert (sited.site_flag == "too steep").all() and (bodies.terrain_slope_deg > 15.0).all()
     assert (bodies.body_m >= 10.0).all()
+    # IP3D-04, beyond the declared 400 m too, names both what its collar and its hole break.
+    assert bodies.loc["IP3D-04", "site_flag"] == "too steep; longer than the 400 m maximum"
     table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
     assert table.loc[["IP3D-01", "IP3D-02"], "status"].tolist() == [NO_ACCESSIBLE_SITE] * 2
     assert table.loc[["IP3D-01", "IP3D-02"], "site_flag"].tolist() == ["too steep"] * 2
+    assert table.loc["IP3D-04", "status"] == BEYOND_LIMITS
     sites = pd.read_csv(folder / "Collar_Sites.csv")
     assert sites[sites.tier == DEPOSIT_BODY].fallback.any()
-    assert record["no_accessible_site"] == bodies.drill_hole_id.tolist()
+    assert record["no_accessible_site"] == ["TT-DB01", "TT-DB02"]
+    assert record["beyond_limits"] == ["TT-DB03"]
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
     kept = "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
     assert any(note.startswith(kept + "TT-DB01* (too steep") for note in summary["notes"])
     # On the flat ground of the other run, the same bodies' holes carry no flag.
     _, flat = explored
-    assert pd.read_csv(flat / "Drill_Programme.csv").site_flag.isna().all()
+    flat_holes = pd.read_csv(flat / "Drill_Programme.csv").set_index("body_id")
+    assert flat_holes.loc[["IP3D-01", "IP3D-02"], "site_flag"].isna().all()
     assert pd.read_csv(flat / "Collar_Sites.csv").fallback.eq(False).all()
+
+
+def test_a_body_beyond_the_holes_limits_keeps_its_hole_flagged(explored):
+    """The owner's decisions of 8 December 2026, "keep the drillhole regardless" extended to every
+    limit: IP3D-04 glows 425-500 m below the ground, beyond the declared 400 m maximum, so no
+    design meeting every limit runs through it. Its ground is searched once more with every limit
+    but the licence boundary set aside, and the best design found is proposed, flagged with the
+    limit it breaks, which every note and the hole's row name."""
+
+    record, folder = explored
+    programme = pd.read_csv(folder / "Drill_Programme.csv").set_index("drill_hole_id")
+    hole = programme.loc["TT-DB03"]
+    assert hole.body_id == "IP3D-04" and hole.planned_depth_m > 400.0 and hole.body_m >= 10.0
+    assert hole.site_flag == "longer than the 400 m maximum"
+    # The rig takes it (800 m of HQ), and it keeps clear of the holes proposed before it.
+    assert hole.rig == "C1300"
+    table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    assert table.loc["IP3D-04", "status"] == BEYOND_LIMITS
+    assert table.loc["IP3D-04", "site_flag"] == "longer than the 400 m maximum"
+    sites = pd.read_csv(folder / "Collar_Sites.csv").set_index("region_id")
+    assert sites.loc["DB03", "limits_fallback"]
+    assert as_float(sites.loc["DB03", "limits_fallback_designs"]) > 0
+    assert not sites.loc[["DB01", "DB02"], "limits_fallback"].any()
+    assert record["beyond_limits"] == ["TT-DB03"] and record["no_accessible_site"] == []
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    note = next(n for n in summary["notes"] if n.startswith("HOLES KEPT BEYOND THE SEARCH'S"))
+    assert "TT-DB03* (longer than the 400 m maximum; collar slope" in note
+    assert "the 400 m maximum hole length, the declared rigs and the 50 m separation" in note
+    assert "the licence boundary held" in note
+    assert summary["collar_sites"]["maximum_length_m"] == 400.0
+
+
+def test_a_body_reachable_only_from_outside_the_licence_gets_no_hole_and_says_why(tmp_path):
+    """The licence boundary is never set aside: IP3D-02 lies east of a licence that ends at
+    600 m east, so no design inside it reaches the body, even with every other limit set aside,
+    and its row says so; the bodies inside the licence keep their holes."""
+
+    import geopandas as gpd
+
+    licence, run = _hypotheses(tmp_path)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(0, 0, 600, 1000)], crs="EPSG:32649"
+    ).to_file(tmp_path / "boundary.gpkg")
+    _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), _spec(licence, run))
+    table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    assert table.loc["IP3D-02", "status"] in {NO_COLLAR, "no design runs through it"}
+    assert pd.isna(table.loc["IP3D-02", "hole"])
+    reason = str(table.loc["IP3D-02", "reason"])
+    assert "the licence boundary, which is never set aside" in reason
+    assert "even with every other limit set aside" in reason
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    assert "IP3D-02" not in set(programme.body_id)
+    assert {"IP3D-01", "IP3D-04"} <= set(programme.body_id)
+    assert "run1 IP3D-02" in record["deposit_bodies"]["not_drilled"]
+
+
+#: Priors under which barren ground outranks Cu skarn in every faint body (Bayes factor 7.1,
+#: posterior odds 7.1 x 0.1 / 0.8 < 1) but not in the bright one (15 x 0.1 / 0.8 > 1): the
+#: factors, and so the glow, are those of the other fixtures.
+BARREN_PRIORS = {"porphyry_cu_mo": 0.1, "cu_au_skarn": 0.1, "barren_lithology": 0.8}
+
+
+@pytest.fixture(scope="module")
+def barren_first(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("barren")
+    licence, run = _hypotheses(tmp_path, BARREN_PRIORS)
+    _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), _spec(licence, run))
+    return record, folder
+
+
+def test_a_glowing_body_barren_ground_leads_is_drilled_after_the_others_and_flagged(
+    barren_first, explored
+):
+    """The owner's decision of 8 December 2026 ("include them anyway"): a body that glows though
+    its run ranks barren ground first gets a deposit-body hole too, after those whose run ranks a
+    deposit model first, flagged in its rows and notes; a body that does not glow gets none."""
+
+    record, folder = barren_first
+    table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    assert table.loc["IP3D-01", "band"] == "positive"
+    assert table.loc[["IP3D-02", "IP3D-04"], "band"].tolist() == ["barren", "barren"]
+    assert table.loc[["IP3D-02", "IP3D-04"], "aimed_at"].all()
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
+    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02", "TT-DB03"]
+    assert pd.isna(bodies.body_flag.iloc[0])
+    assert bodies.body_flag.iloc[1:].tolist() == [BARREN_FIRST_HOLE] * 2
+    assert BARREN_FIRST_HOLE == (
+        "barren ground ranked first; drilled on its evidence (owner's decision of 8 December 2026)"
+    )
+    assert table.loc["IP3D-02", "status"] == PROPOSED
+    assert table.loc["IP3D-02", "body_flag"] == BARREN_FIRST_HOLE
+    # A body that does not glow gets none, whatever its run ranks first.
+    assert table.loc["IP3D-07", "status"] == table.loc["IP3D-08", "status"] == NOT_GLOWING
+    assert not table.loc[["IP3D-07", "IP3D-08"], "aimed_at"].any()
+    assert pd.isna(table.loc["IP3D-08", "body_flag"])
+    bodies_record = record["deposit_bodies"]
+    faint = ["IP3D-02", "IP3D-03", "IP3D-04", "IP3D-05", "IP3D-06"]
+    assert bodies_record["barren_first"] == [f"run1 {body}" for body in faint]
+    assert bodies_record["barren_first_holes"] == ["TT-DB02", "TT-DB03"]
+    # Its note names the body by the flag in place of its band.
+    assert "TT-DB02 through IP3D-02 (" in record["why"]
+    assert f", Bayes factor 7.1, {BARREN_FIRST_HOLE})" in record["why"]
+    assert "2 of them run through bodies whose run still ranks barren ground first" in record["why"]
+    # The first group's hole is the hole it would be without the second: the same design as the
+    # bright body's hole where every faint body ranks a deposit model first.
+    _, other = explored
+    before = pd.read_csv(other / "Drill_Programme.csv").set_index("drill_hole_id")
+    after = programme.set_index("drill_hole_id")
+    columns = ["design_id", "easting", "northing", "rl_m", "azimuth_deg", "dip_deg",
+               "planned_depth_m", "body_m", "programme_rank"]  # fmt: skip
+    assert [after.at["TT-DB01", c] for c in columns] == [before.at["TT-DB01", c] for c in columns]
 
 
 def test_a_run_without_a_deposit_type_link_proposes_none_and_says_why(tmp_path):
@@ -327,8 +457,8 @@ def test_a_run_without_a_link_drills_the_bodies_of_the_run_its_tier_names(tmp_pa
     _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), spec)
     programme = pd.read_csv(folder / "Drill_Programme.csv")
     bodies = programme[programme.tier == DEPOSIT_BODY]
-    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02"]
-    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
+    assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02", "TT-DB03"]
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
     assert record["deposit_bodies"]["source"] == "designs.tiers.deposit_bodies"
     assert record["deposit_bodies"]["declared_basis"] == "test"
     assert record["deposit_bodies"]["area"] == "North"
@@ -420,10 +550,11 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
         "strong",
         "very strong",
     ]
-    # A hole aims only at a body whose run ranks a deposit model first, its factor 3 or more;
-    # the view glows a body by its factor alone, whatever its run ranks first.
-    assert not aimed_at(evidence_band(58.0, True)) and not aimed_at(evidence_band(2.0, False))
-    assert aimed_at(evidence_band(3.0, False)) and glows_in_view(58.0) and not glows_in_view(2.9)
+    # A hole aims at every body the view glows, by its factor alone, whatever its run ranks
+    # first (the owner's decision of 8 December 2026).
+    assert _body("e", 58.0, "barren").aimed and _body("c", 3.0, "positive").aimed
+    assert not _body("b", 2.0, "weak").aimed and not _body("f", 2.0, "barren").aimed
+    assert glows_in_view(58.0) and not glows_in_view(2.9)
     ordered = brightest_first(
         [
             _body("a", 4.0, "positive", 2),
@@ -431,12 +562,13 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
             _body("c", 47.0, "strong"),
             _body("d", 4.0, "positive", 1),
             _body("e", 58.0, "barren"),
+            _body("g", 3.5, "barren"),
         ]
     )
-    # A body barren ground leads glows in the view, but comes after every body a hole aims at,
-    # however strong its factor.
-    assert [body.target for body in ordered] == ["c", "d", "a", "e", "b"]
-    assert ordered[3].glows and not ordered[3].aimed
+    # A glowing body barren ground leads comes after every body whose run ranks a deposit model
+    # first, however strong its factor; a body that does not glow comes last.
+    assert [body.target for body in ordered] == ["c", "d", "a", "e", "g", "b"]
+    assert ordered[3].aimed and ordered[3].barren_first and not ordered[0].barren_first
 
 
 def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
@@ -450,28 +582,47 @@ def test_a_body_is_tested_best_by_the_design_running_furthest_through_it():
         }
     )
     assert rank_body_designs(table).design_id.tolist() == ["w", "z", "y", "x"]
+    # Where the limits were set aside, the design breaking fewest of the hole's limits comes
+    # first, however far it runs through the body; what a collar breaks does not count.
+    flags = {
+        "x": None,
+        "y": "too steep",
+        "z": "longer than the 400 m maximum; within 50 m of TT-DB01",
+        "w": "longer than the 400 m maximum",
+    }
+    flagged = table.assign(site_flag=table.design_id.map(flags))
+    assert rank_body_designs(flagged).design_id.tolist() == ["y", "x", "w", "z"]
 
 
-def test_a_body_barren_ground_leads_is_listed_not_drilled_however_it_glows():
-    """A body whose run ranks barren ground first glows in the 3-D view where its leading factor
-    is 3 or more, drawn solid as every body is: the record says it glows and that no hole aims at
-    it, and the run's note lists it as not drilled; with no body a hole aims at, the note says no
-    hole is proposed."""
+def test_a_glowing_body_barren_ground_leads_is_aimed_at_and_flagged_as_such():
+    """A body whose run ranks barren ground first and that glows is one a hole aims at, its row
+    flagged; one that does not glow is not, and carries no flag; with no glowing body, the note
+    says no body glows."""
 
-    import pandas as pd
-
+    from mining_pipeline.core.drilling.body_holes import (
+        BARREN_FIRST_TRENCH,
+        BODY_FLAG,
+        body_evidence,
+        body_flag,
+    )
     from mining_pipeline.engine.workflows.drill_body_holes import _why
 
     barren = _body("e", 9.5, "barren")
     record = barren.record()
-    assert record["glows"] is True and record["aimed_at"] is False and record["band"] == "barren"
-    note = _why("run1", "North", [barren, _body("b", 2.0, "weak")], pd.DataFrame(), [record])
-    assert note.startswith(
-        "No deposit-body hole: no body of run1 in North glows in the 3-D view with a deposit "
-        "model ranked first"
+    assert record["glows"] is True and record["aimed_at"] is True and record["band"] == "barren"
+    assert record[BODY_FLAG] == BARREN_FIRST_HOLE
+    assert body_flag(barren, trench=True) == BARREN_FIRST_TRENCH
+    assert BARREN_FIRST_TRENCH == (
+        "barren ground ranked first; trenched on its evidence (owner's decision of 8 December 2026)"
     )
-    assert note.endswith(
-        "Bodies that glow though their run ranks barren ground first are listed, not drilled: e."
-    )
-    assert "faint" not in note
-    assert BARREN_LISTED == "barren ranked first: listed, not drilled"
+    faint = _body("f", 2.0, "barren")
+    assert faint.record()["aimed_at"] is False and faint.record()[BODY_FLAG] is None
+    assert body_flag(_body("c", 47.0, "strong")) is None
+    # A hole's pages name its body by the flag in place of its band.
+    row = {"body_id": "e", "body_model_label": "m", "body_bayes_factor": 9.5, "body_band": "barren",
+           BODY_FLAG: BARREN_FIRST_HOLE}  # fmt: skip
+    assert body_evidence(row) == f"e (m, Bayes factor 9.5, {BARREN_FIRST_HOLE})"
+    assert body_evidence({**row, BODY_FLAG: None}) == "e (m, Bayes factor 9.5, barren)"
+    note = _why("run1", "North", [faint, _body("b", 2.0, "weak")], pd.DataFrame(), [])
+    assert note.startswith("No deposit-body hole: no body of run1 in North glows in the 3-D view")
+    assert "listed, not drilled" not in note

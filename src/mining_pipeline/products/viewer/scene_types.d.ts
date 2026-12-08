@@ -694,6 +694,8 @@ type SceneProposedTrench = {
     body_model_label?: string | null;
     body_bayes_factor?: number | null;
     body_band?: string | null;
+    /** Where its run ranks barren ground first: that the trench is dug on its evidence. */
+    body_flag?: string | null;
     body_area_rank?: number | null;
     body_area_ranked?: number | null;
     body_m?: number | null;
@@ -924,6 +926,8 @@ type ProposedDepositBody = {
     model_label: string | null;
     bayes_factor: number | null;
     band: string | null;
+    /** Where its run ranks barren ground first: that the hole is drilled on its evidence (the owner's decision of 8 December 2026). */
+    flag?: string | null;
     from_m: number | null;
     to_m: number | null;
     metres: number | null;

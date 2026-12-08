@@ -299,6 +299,16 @@ const SceneI18n = (() => {
         // A proposed hole or trench kept though no site met the slope limit and the vehicle reach
         'Site': 'Байршил', 'Note': 'Тайлбар', 'Too steep for a rig': 'Өрмийн машин зогсоход хэт эгц',
         'No vehicle reaches it': 'Тээврийн хэрэгсэл хүрэхгүй',
+        // A deposit-body hole kept though no design met a limit of the hole, and one through a
+        // body whose run ranks barren ground first (the owner's decisions of 8 December 2026)
+        "Beyond the hole's limits": 'Цооногийн хязгаараас гадуур',
+        'no declared rig can drill it': 'тодорхойлсон аль ч өрмийн машин өрөмдөж чадахгүй',
+        'a drilled or context hole': 'өрөмдсөн эсвэл орчны цооног',
+        'Flag': 'Тэмдэглэгээ',
+        "barren ground ranked first; drilled on its evidence (owner's decision of 8 December 2026)":
+            'хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй; нотолгоонд нь үндэслэн өрөмдөнө (эзэмшигчийн 2026 оны 12-р сарын 8-ны шийдвэр)',
+        "barren ground ranked first; trenched on its evidence (owner's decision of 8 December 2026)":
+            'хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй; нотолгоонд нь үндэслэн суваг малтана (эзэмшигчийн 2026 оны 12-р сарын 8-ны шийдвэр)',
         // Where a proposed hole or trench stands, and each drill programme's collar ground
         // (scene_sites), 8 December 2026
         'Collar slope': 'Амсрын налуу', 'Vehicle reach': 'Тээврийн хэрэгслийн хүртээмж', 'Vehicle route': 'Тээврийн хэрэгслийн зам',
@@ -904,6 +914,12 @@ const SceneI18n = (() => {
             '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуу болон тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {1}°, хөндлөн {2}°) хангахгүй: амсар нь эгц налуу дээр, эсвэл задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл хүрэхгүй газарт (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр) байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
         ['* No site for this hole meets the {0}° collar slope limit: its collar stands on steep ground. Access must be built, or the site checked in the field, before it is drilled.',
             '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуугийн хязгаарыг хангахгүй: амсар нь эгц налуу дээр байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
+        // The limits of the hole a deposit-body hole kept beyond them breaks
+        // (collar_sites.limit_flags), and the footnote of its asterisk.
+        ['longer than the {0} m maximum', '{0} m дээд уртаас урт'],
+        ['within {0} m of {1}', '{1}-аас {0} m-ийн дотор'],
+        ["* No design for this hole meets every limit of the hole search (the collar slope and vehicle access, the {0} m maximum hole length, the declared rigs and the {1} m separation from other holes): it is the best design found with them set aside, the licence boundary held, and its flag names each limit it breaks. Access must be built or the site checked in the field, and the hole's length, rig and separation checked, before it is drilled.",
+            '* Энэ цооногийн аль ч төсөл цооногийн хайлтын бүх хязгаарыг (амсрын налуу ба тээврийн хэрэгслийн хүртээмж, цооногийн {0} m дээд урт, тодорхойлсон өрмийн машинууд, бусад цооногоос {1} m зай) хангахгүй: эдгээрийг түр орхиж, тусгай зөвшөөрлийн хилийг баримтлан олсон хамгийн сайн төсөл бөгөөд тэмдэглэгээ нь зөрчсөн хязгаар бүрийг нэрлэнэ. Өрөмдөхөөс өмнө зам гаргах эсвэл байршлыг хээрт шалгах, мөн цооногийн урт, өрмийн машин, зайг шалгах шаардлагатай.'],
         ["* No line for this trench meets the vehicle-access limits ({0}° along a vehicle's way, {1}° across it): no vehicle reaches any point of it from open ground or a declared track (a hilltop or a ridge ringed by steep slopes). Access must be built, or the site checked in the field, before it is dug.",
             '* Энэ сувгийн аль ч шугам тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {0}°, хөндлөн {1}°) хангахгүй: задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл түүний аль ч цэгт хүрэхгүй (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр). Ухахаас өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
     ];

@@ -169,8 +169,10 @@ const SceneInspection = (() => {
     const TIER_KEYS: Record<string, string> = {"near miss": "NM: near-miss hole, not a target",
         "deposit body": "DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target",
         "best exploration": "EX: best exploration hole, not a target"};
-    // A hole or trench kept though no site met the collar slope limit and the vehicle reach
-    // carries an asterisk after its id, which the footnote its run wrote explains.
+    // A hole or trench kept though no site met the collar slope limit and the vehicle reach, or a
+    // deposit-body hole kept though no design met a limit of the hole (its length, the rigs, the
+    // separation from other holes), carries an asterisk after its id, which the footnote its run
+    // wrote explains. Its flag names what its collar breaks first, then the hole's limits.
     const SITE_FLAGS: Record<string, string> = {"too steep": "Too steep for a rig", unreachable: "No vehicle reaches it"};
     const marked = (id: string, flag: string | null | undefined) => flag ? `${id}*` : id;
     // Where a proposed hole or trench stands: a hole's collar slope as the search read it and the
@@ -182,7 +184,10 @@ const SceneInspection = (() => {
         if (finite(site.terrain_slope_deg)) rows.push(["Collar slope", number(site.terrain_slope_deg, 1, "°")]);
         if (finite(site.route_length_m)) rows.push(["Vehicle route", format("{0} m over the ground from outside the licence or a declared track", number(site.route_length_m, 0))]);
         if (!site.site_flag) return rows;
-        rows.push(["Site", site.site_flag.split("; ").map(word => say(SITE_FLAGS[word] ?? word)).join("; ")]);
+        const words = site.site_flag.split("; "), limits = words.filter(word => !(word in SITE_FLAGS));
+        const sited = words.filter(word => word in SITE_FLAGS);
+        if (sited.length) rows.push(["Site", sited.map(word => say(SITE_FLAGS[word])).join("; ")]);
+        if (limits.length) rows.push(["Beyond the hole's limits", limits.map(word => say(word)).join("; ")]);
         if (site.site_note) rows.push(["Note", say(site.site_note)]);
         return rows;
     }
@@ -250,6 +255,7 @@ const SceneInspection = (() => {
             ["Leading deposit model", b.model_label ? say(b.model_label) : say("None")],
             ["Bayes factor against barren ground", number(b.bayes_factor, 1)]];
         if (b.band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[b.band] ?? b.band)]);
+        if (b.flag) rows.push(["Flag", say(b.flag)]);
         rows.push(["Through the body", format("{0}–{1} m along the hole, {2} m inside", number(b.from_m), number(b.to_m), number(b.metres))]);
         if (finite(b.crossing_share)) rows.push(["Share of its deviated paths through the body", fraction(b.crossing_share)]);
         rows.push(["Deposit-hypothesis body", b.target ?? ""]);
@@ -330,6 +336,7 @@ const SceneInspection = (() => {
         rows.push(["Leading deposit model", t.body_model_label ? say(t.body_model_label) : say("None")],
             ["Bayes factor against barren ground", number(t.body_bayes_factor, 1)]);
         if (t.body_band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[t.body_band] ?? t.body_band)]);
+        if (t.body_flag) rows.push(["Flag", say(t.body_flag)]);
         rows.push(["Across the body", format("{0} m dug or pitted across its own cells", number(t.body_m, 0))]);
         if (t.body_hole) rows.push(["Deposit-body hole through it", t.body_hole]);
         rows.push(["Deposit-hypothesis body", t.body_target ?? ""]);

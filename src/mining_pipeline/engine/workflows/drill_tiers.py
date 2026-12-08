@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.collar_sites import beyond_limits
 from mining_pipeline.engine.workflows import drill_body_holes
 from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
 from mining_pipeline.engine.workflows.drill_records import (
@@ -127,7 +128,11 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     ctx.notes.append(record["why"])
     sites = _sites(ctx, out, designs)
     unsited = _unsited(programme, blocks)
-    record["no_accessible_site"] = [str(row["drill_hole_id"]) for row in unsited]
+    beyond = {str(row["drill_hole_id"]) for row in unsited if beyond_limits(row)}
+    record["no_accessible_site"] = [
+        str(row["drill_hole_id"]) for row in unsited if str(row["drill_hole_id"]) not in beyond
+    ]
+    record["beyond_limits"] = [str(row["drill_hole_id"]) for row in unsited if beyond_limits(row)]
     if unsited:
         ctx.notes.append(_unsited_note(unsited, sites))
     _record(
@@ -160,8 +165,9 @@ def _sites(ctx: Context, out, designs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _unsited(programme: pd.DataFrame, blocks) -> list[dict]:
-    """The proposed holes, target holes first, that were kept though no site met the slope limit
-    and the vehicle reach (``collar_sites.SITE_FLAG``), each as its programme row."""
+    """The proposed holes, target holes first, that were kept though no design met every limit
+    (``collar_sites.SITE_FLAG``): the slope limit and the vehicle reach, or for a deposit-body
+    hole any limit but the licence boundary; each as its programme row."""
 
     from mining_pipeline.core.drilling.collar_sites import flagged
 
@@ -172,20 +178,33 @@ def _unsited(programme: pd.DataFrame, blocks) -> list[dict]:
 
 
 def _unsited_note(rows: list[dict], sites: dict[str, Any]) -> str:
-    """The run's note on the holes kept without an accessible site: each by its marked id with
-    what its collar breaks and its slope, and the footnote the asterisk refers to."""
+    """The run's note on the holes kept without an accessible site, then on those kept beyond the
+    search's limits: each by its marked id with what it breaks and its collar's slope, and the
+    footnote the asterisk refers to."""
 
     from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, marked, site_footnote
 
-    holes = "; ".join(
-        f"{marked(row['drill_hole_id'], row)} ({row[SITE_FLAG]}; collar slope "
-        f"{float(row['terrain_slope_deg']):.1f} degrees)"
-        for row in rows
-    )
-    return (
-        "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
-        f"{holes}. {site_footnote(sites)}"
-    )
+    def holes(group):
+        return "; ".join(
+            f"{marked(row['drill_hole_id'], row)} ({row[SITE_FLAG]}; collar slope "
+            f"{float(row['terrain_slope_deg']):.1f} degrees)"
+            for row in group
+        )
+
+    beyond = [row for row in rows if beyond_limits(row)]
+    sited = [row for row in rows if not beyond_limits(row)]
+    notes = []
+    if sited:
+        notes.append(
+            "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
+            f"{holes(sited)}. {site_footnote(sites)}"
+        )
+    if beyond:
+        notes.append(
+            "HOLES KEPT BEYOND THE SEARCH'S LIMITS (the owner's decisions of 8 December 2026): "
+            f"{holes(beyond)}. {site_footnote(sites, beyond=True)}"
+        )
+    return " ".join(notes)
 
 
 def _ground_columns() -> list[str]:
