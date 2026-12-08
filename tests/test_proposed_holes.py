@@ -19,6 +19,7 @@ from tests.helpers.proposed import (
     drill_run,
     empty_drill_run,
     hole_value_run,
+    with_body_hole,
     without_access,
 )
 
@@ -217,6 +218,43 @@ def test_a_hole_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_the
         COLLAR_SLOPE_DEG
     ] * 2
     assert [hole["proposal"]["route_length_m"] for hole in (first, second)] == [None, ROUTE_M]
+
+
+def test_a_barren_first_hole_kept_beyond_its_limits_carries_both_flags_in_the_view(tmp_path):
+    """The owner's decisions of 8 December 2026: a deposit-body hole through a body whose run
+    ranks barren ground first, kept though it breaks a limit of the hole, is starred, its
+    details carry its flag and the footnote worded for a hole kept beyond the search's limits,
+    and its body the flag that barren ground is still ranked first."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.body_holes import BARREN_FIRST_HOLE
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = with_body_hole(drill_run(tmp_path / "drill", E0, N0, epsg=EPSG), E0 + 300.0, N0)
+    designs = drill / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    body = programme.drill_hole_id == "TH-DB01"
+    programme["site_flag"] = None
+    programme["body_flag"] = None
+    programme.loc[body, "site_flag"] = "longer than the 300 m maximum; within 50 m of TH-01"
+    programme.loc[body, ["body_band", "body_flag"]] = ["barren", BARREN_FIRST_HOLE]
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    record = {**SITE_RECORD, "maximum_length_m": 300.0, "minimum_separation_m": 50.0}
+    path = designs / "Designs_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path.write_text(json.dumps({**summary, "collar_sites": record}), encoding="utf-8")
+    holes, _ = proposed_holes([drill], [], epsg=EPSG, areas=AREAS)
+    kept = next(hole for hole in holes if hole["id"] == "TH-DB01")
+    assert kept["label"].startswith("TH-DB01* · #")
+    proposal = kept["proposal"]
+    assert proposal["site_flag"] == "longer than the 300 m maximum; within 50 m of TH-01"
+    assert proposal["site_note"] == site_footnote(record, beyond=True)
+    assert proposal["deposit_body"]["flag"] == BARREN_FIRST_HOLE
+    assert proposal["deposit_body"]["band"] == "barren"
+    others = [hole for hole in holes if hole["id"] != "TH-DB01"]
+    assert all(hole["proposal"]["site_note"] is None for hole in others)
 
 
 def test_hole_values_of_another_run_or_twice_over_are_refused(tmp_path):

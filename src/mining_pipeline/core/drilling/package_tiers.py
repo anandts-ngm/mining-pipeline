@@ -141,12 +141,13 @@ def read_tiers(S: PackageScene) -> None:
 
 
 def unsited_note(drawn) -> str:
-    """The footnote of the asterisk after the id of a hole or trench kept though no site met the
-    slope limit and the vehicle reach (each drawn design's or trench's ``site_note``,
-    ``collar_sites.site_footnote`` worded from the run's record), where any of ``drawn`` is one;
-    empty otherwise. A page states it once, however many of its holes or trenches carry it."""
+    """The footnotes of the asterisk after the id of a hole or trench kept though no site met the
+    slope limit and the vehicle reach, or of a deposit-body hole kept beyond the hole's limits
+    (each drawn design's or trench's ``site_note``, ``collar_sites.site_footnote`` worded from
+    the run's record), where any of ``drawn`` is one; empty otherwise. A page states each once,
+    however many of its holes or trenches carry it."""
 
-    return next((item["site_note"] for item in drawn if item.get("site_note")), "")
+    return " ".join(dict.fromkeys(item["site_note"] for item in drawn if item.get("site_note")))
 
 
 def programme_heading(S: PackageScene) -> str:

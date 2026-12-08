@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import box
 
+from mining_pipeline.core.drilling.body_holes import evidence_words
 from mining_pipeline.core.drilling.trench_strip import (
     CHAINAGE_STEP_M,
     SOIL_BUFFER_M,
@@ -155,7 +156,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             f"{_count(row.get('body_area_rank'))} of {_count(row.get('body_area_ranked'))} "
             f"in {row.get('body_area')}. Its evidence fits its leading deposit model, "
             f"{str(row.get('body_model_label'))}, "
-            f"{factor_text(factor)} times better than barren ground ({row.get('body_band')} evidence), and "
+            f"{factor_text(factor)} times better than barren ground ({evidence_words(row)}), and "
             f"its top lies within {reach:g} m of the surface over {cells} grid cells"
             + (f"; hole {hole} tests it at depth." if isinstance(hole, str) and hole else ".")
         )
@@ -172,7 +173,14 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             "(the sampling sheet lists what to look for)."
         )
         found = valued(S, t)
-        if found is None:
+        if _number(row.get("ground_trench")) > 1:
+            worth = (
+                "Worth: what a trench across the body would tell is valued once, with its first "
+                f"trench, {record.get('programme_trench')}; this one is dug for what its samples "
+                "add about whether the body continues along strike (the number is in the trench "
+                "table)."
+            )
+        elif found is None:
             worth = "Worth: given by the drill calculation's hole-value run (Trench_Values.csv)."
         else:
             low = _number(found.get("value_of_information_usd_low"))
@@ -225,10 +233,37 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             if programme == 1
             else f"Worth: of the {programme} trenches proposed, its samples would settle the "
             + ("most" if rank == 1 else f"{ordinal(rank)} most")
+            + (
+                ", given the trenches chosen before it on its ground,"
+                if _number(row.get("ground_trench")) > 1
+                else ""
+            )
             + " about which geological picture holds (the number is in the trench table)."
         )
-    out += [why, tests, worth, f"Cost: {_cost_words(row)}"]
+    along = _along_strike(t, record)
+    out += [why + (f" {along}" if along else ""), tests, worth, f"Cost: {_cost_words(row)}"]
     return out
+
+
+def _along_strike(t: dict, record: dict) -> str:
+    """Where a trench stands among its ground's trenches along the strike, in plain words;
+    nothing for a ground with one trench."""
+
+    ids = [name for name in str(record.get("programme_trenches") or "").split("; ") if name]
+    place = _number(t["row"].get("ground_trench"))
+    if len(ids) < 2 or not math.isfinite(place):
+        return ""
+    together = (
+        f"one of {len(ids)} trenches laid parallel along the strike of {t['region_id']} "
+        f"({', '.join(ids)}), which together show whether it continues along strike"
+    )
+    if place == 1:
+        return f"It is {together}."
+    away = abs(_number(t["row"].get("along_strike_m")))
+    return (
+        f"It is {together}; it lies {away:.0f} m along strike from "
+        f"{record.get('programme_trench')}."
+    )
 
 
 def facts_line(t: dict) -> str:

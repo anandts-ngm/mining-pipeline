@@ -1,12 +1,14 @@
 """The deposit-body holes a drill calculation proposes (``core.drilling.body_holes``): one through
-each deposit-hypothesis body that glows in the 3-D view with a deposit model ranked first
-(``deposit_bands.aimed_at``) that lies in the area the calculation's deposit-type link reads,
-unless a hole proposed before it already tests it. A body that glows though its run ranks barren
-ground first is listed and not drilled.
+each deposit-hypothesis body that glows in the 3-D view (``deposit_bands.glows_in_view``) that
+lies in the area the calculation's deposit-type link reads, unless a hole proposed before it
+already tests it. A body whose run ranks barren ground first is drilled after the others, on its
+evidence, and its hole flagged so (``body_holes.BODY_FLAG``; the owner's decision of 8 December
+2026). A body no design meeting every limit runs through keeps the best design found with them set
+aside, the licence boundary held (``drill_context.search_ground``'s ``every_limit``).
 
 The bodies, their rankings and their own cells are those of the deposit-hypotheses run the link
 names (``targets.deposit_types.hypotheses_run``), read back from its package as the 3-D view
-reads them, so a body glowing there with a deposit model ranked first is a body this tier drills.
+reads them, so a body glowing there is a body this tier drills.
 A specification that declares no link, as an area without a source a link can follow cannot,
 names the run and the area for the tier alone (``designs.tiers.deposit_bodies``,
 ``body_holes.DeclaredBodies``); one that declares both must name the same run
@@ -23,9 +25,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.body_holes import BODY_FLAG, body_flag
 from mining_pipeline.core.drilling.collar_sites import (
+    BEYOND_LIMITS,
     NO_ACCESSIBLE_SITE,
     SITE_FLAG,
+    beyond_limits,
+    beyond_reason,
     flagged,
     marked,
 )
@@ -60,6 +66,7 @@ BODY_FIELDS = (
     "body_model_label",
     "body_bayes_factor",
     "body_band",
+    BODY_FLAG,
 )
 
 
@@ -279,13 +286,16 @@ def deposit_body_holes(
         "bodies": len(bodies),
         "glowing": [body.target for body in bodies if body.glows],
         "aimed_at": [body.target for body in bodies if body.aimed],
-        "listed_not_drilled": [body.target for body in bodies if body.glows and not body.aimed],
+        "barren_first": [body.target for body in bodies if body.aimed and body.barren_first],
         "file": BODIES_FILE,
     }
     found = _search_bodies(ctx, targets, designs, bodies, before, existing, first_rank)
     proposed = _forecast_crossings(ctx, designs, found["proposed"], hypotheses, bodies)
     record |= {
         "holes": proposed["drill_hole_id"].astype(str).tolist() if len(proposed) else [],
+        "barren_first_holes": [
+            row["hole"] for row in found["rows"] if row[BODY_FLAG] and row["hole"]
+        ],
         "tested_by_other_holes": {
             row["target"]: row["tested_by"] for row in found["rows"] if row["tested_by"]
         },
@@ -310,9 +320,12 @@ def deposit_body_holes(
 
 
 def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, first_rank):
-    """Each body in turn: not glowing, glowing with barren ground ranked first (listed, not
-    drilled), tested by a hole proposed before it, out of reach, or
-    searched for its hole, which every later body's search keeps clear of."""
+    """Each body in turn: not glowing, tested by a hole proposed before it, out of reach, or
+    searched for its hole, which every later body's search keeps clear of. A body whose run
+    ranks barren ground first is taken after the others and its ground numbered after every
+    code theirs take, their holes' and their trenches' alike (``body_trenches``), so the holes
+    and codes of the bodies with a deposit model ranked first are what they would be without
+    it."""
 
     from mining_pipeline.core.drilling import body_holes as rules
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TIER_CODES
@@ -326,28 +339,25 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
     rows, grounds, options, chosen = [], [], [], []
     outcomes, regions, searched = {}, {}, {}
     count = 0
+    second = False
     for body in bodies:
         row = body.record()
         rows.append(row)
         if not body.aimed:
             factor = "no deposit model ranked" if body.factor is None else f"{body.factor:.3g}"
-            barren = body.band == "barren"
-            if barren and body.glows:
-                row.update(
-                    status=rules.BARREN_LISTED,
-                    reason="its run ranks barren ground above every deposit model; its leading "
-                    f"Bayes factor against barren ground is {factor}, so it glows in the 3-D "
-                    "view as a second-tier candidate",
-                )
-            else:
-                row.update(
-                    status=rules.NOT_GLOWING,
-                    reason=f"its run ranks barren ground first and its leading Bayes factor "
-                    f"against barren ground is {factor}, below 3"
-                    if barren
-                    else f"its leading Bayes factor against barren ground is {factor}, below 3",
-                )
+            row.update(
+                status=rules.NOT_GLOWING,
+                reason=f"its run ranks barren ground first and its leading Bayes factor "
+                f"against barren ground is {factor}, below 3"
+                if body.barren_first
+                else f"its leading Bayes factor against barren ground is {factor}, below 3",
+            )
             continue
+        if body.barren_first and not second:
+            # Every body of the first group without a ground of its own takes the next code as
+            # its trench's ground (body_trenches), so the second group's codes start after those.
+            second = True
+            count += sum(1 for other in rows[:-1] if other["aimed_at"] and not other["region_id"])
         tested = rules.tested_by(held, body, step, minimum)
         if tested is not None:
             row.update(
@@ -379,7 +389,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             continue
         count += 1
         region_id = f"{TIER_CODES[DEPOSIT_BODY]}{count:02d}"
-        ground = {
+        ground: dict[str, Any] = {
             "region_id": region_id,
             "cells": reach,
             "centroid": model.centres()[reach].mean(axis=0),
@@ -394,8 +404,9 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             return _body_measure(table, body, step)
 
         found, scored = search_ground(
-            ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through
-        )
+            ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through,
+            every_limit=True, named=held.to_dict("records") if len(held) else (),
+        )  # fmt: skip
         searched[region_id] = DrillRegion(
             ground, DEPOSIT_BODY, eligible, rules.rank_body_designs, rules.BODY_DESIGN_ORDER,
             pd.DataFrame(), measure,
@@ -403,8 +414,15 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         )  # fmt: skip
         grounds.append(_ground(model, depth, body, ground, region_id, len(found)))
         row.update(region_id=region_id, feasible_designs=int(len(found)))
+        # Where the search with every limit but the licence boundary set aside gave no design
+        # through the body either, that is what stops it.
+        beyond = (
+            f"; {beyond_reason(ground['limits_search'], minimum)}"
+            if "limits_search" in ground
+            else ""
+        )
         if found.empty:
-            row.update(status=rules.NO_COLLAR, reason=designs["sites"].no_collar_reason())
+            row.update(status=rules.NO_COLLAR, reason=designs["sites"].no_collar_reason() + beyond)
             grounds[-1].update(status=rules.NO_COLLAR, reason=row["reason"])
             continue
         crossing = through(found)
@@ -413,7 +431,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             row.update(
                 status=rules.NO_CROSSING,
                 reason=f"none of its {len(found)} feasible designs runs {minimum:g} m through "
-                "the body's own cells",
+                f"the body's own cells{beyond}",
             )
             grounds[-1].update(status=rules.NO_CROSSING, reason=row["reason"])
             continue
@@ -438,7 +456,11 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         grounds[-1]["holes"] = name
         chosen_row = hole.iloc[0].to_dict()
         row.update(
-            status=NO_ACCESSIBLE_SITE if flagged(chosen_row) else rules.PROPOSED,
+            status=BEYOND_LIMITS
+            if beyond_limits(chosen_row)
+            else NO_ACCESSIBLE_SITE
+            if flagged(chosen_row)
+            else rules.PROPOSED,
             reason="",
             hole=name,
             site_flag=chosen_row[SITE_FLAG] if flagged(chosen_row) else None,
@@ -498,6 +520,7 @@ def _fields(body) -> dict[str, Any]:
                 body.label,
                 body.factor,
                 body.band,
+                body_flag(body),
             ),
             strict=True,
         )
@@ -603,22 +626,13 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
     """The run's note on its deposit-body holes, in plain words."""
 
     where = f"{area}" if area else "no area"
-    aimed = [body for body in bodies if body.aimed]
-    listed = [body.body for body in bodies if body.glows and not body.aimed]
-    second = (
-        f" Bodies that glow though their run ranks barren ground first are listed, not "
-        f"drilled: {', '.join(listed)}."
-        if listed
-        else ""
-    )
-    if not aimed:
+    if not any(body.aimed for body in bodies):
         best = max((body.factor for body in bodies if body.factor is not None), default=None)
         strongest = f"; the strongest leading Bayes factor is {best:.3g}" if best else ""
         return (
-            f"No deposit-body hole: no body of {run_id} in {where} glows in the 3-D view with a "
-            f"deposit model ranked first ({len(bodies)} bodies; none has a leading deposit model "
-            f"ranked above barren ground with a Bayes factor of at least 3 against "
-            f"it{strongest}).{second}"
+            f"No deposit-body hole: no body of {run_id} in {where} glows in the 3-D view "
+            f"({len(bodies)} bodies; none has a leading deposit model with a Bayes factor of at "
+            f"least 3 against barren ground{strongest})."
         )
     left = [
         f"{row['body']} ({row['status']}"
@@ -627,26 +641,25 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
         for row in rows
         if row["aimed_at"] and not row["hole"]
     ]
-    rest = (
-        f" Glowing bodies with a deposit model ranked first that get no hole of their own: "
-        f"{'; '.join(left)}."
-        if left
-        else ""
-    )
-    rest += second
+    rest = f" Glowing bodies that get no hole of their own: {'; '.join(left)}." if left else ""
     if proposed.empty:
         return (
             f"No deposit-body hole: every body of {run_id} in {where} glowing in the 3-D view "
-            f"with a deposit model ranked first is tested by a hole proposed before it or cannot "
-            f"be drilled.{rest}"
+            f"is tested by a hole proposed before it or cannot be drilled.{rest}"
         )
     holes = "; ".join(_hole_words(row) for row in proposed.to_dict("records"))
+    barren = sum(1 for row in rows if row[BODY_FLAG] and row["hole"])
+    second = (
+        f" {barren} of them run through bodies whose run still ranks barren ground first, "
+        "drilled on their evidence after the others (the owner's decision of 8 December 2026)."
+        if barren
+        else ""
+    )
     return (
         "DEPOSIT-BODY HOLES, EACH TESTING A DEPOSIT-HYPOTHESIS BODY: through the bodies of "
-        f"{run_id} in {where} glowing in the 3-D view with a deposit model ranked first (a leading "
-        "deposit model "
-        "ranked above barren ground with a Bayes factor of at least 3 against it), brightest "
-        "first, the run proposes "
+        f"{run_id} in {where} glowing in the 3-D view (a leading deposit model with a Bayes "
+        "factor of at least 3 against barren ground), brightest first, those whose run ranks a "
+        "deposit model first before those whose run ranks barren ground first, the run proposes "
         f"{len(proposed)} hole(s), ranked after the target and near-miss holes, and with them no "
-        f"best exploration hole: {holes}.{rest}"
+        f"best exploration hole: {holes}.{second}{rest}"
     )

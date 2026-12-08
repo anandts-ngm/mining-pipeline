@@ -292,7 +292,13 @@ def _hole(
     limit and the vehicle reach, its site flag and the footnote its asterisk refers to, worded
     from its run's collar-site record (``sites``)."""
 
-    from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged, marked, site_footnote
+    from mining_pipeline.core.drilling.collar_sites import (
+        SITE_FLAG,
+        beyond_limits,
+        flagged,
+        marked,
+        site_footnote,
+    )
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
     from mining_pipeline.core.drilling.package_models import straight_trace
     from mining_pipeline.products.hole_value import at_base_rates
@@ -344,7 +350,9 @@ def _hole(
         "expected_target_m": _number(row.get("expected_target_m")),
         "intervals": _intervals(row, logs, grades, dip, minerals),
         "site_flag": row[SITE_FLAG] if flagged(row) else None,
-        "site_note": site_footnote(sites) if flagged(row) and sites else None,
+        "site_note": site_footnote(sites, beyond=beyond_limits(row))
+        if flagged(row) and sites
+        else None,
         # Where its collar stands: the slope the search read there and, where a vehicle reaches
         # it, the route's length over the ground (site_reach), which its details give.
         "terrain_slope_deg": _number(row.get("terrain_slope_deg")),
@@ -387,9 +395,10 @@ def _hole(
 def _deposit_body(row: dict) -> dict[str, Any]:
     """The deposit-hypothesis body a deposit-body hole is aimed through, as its run records it:
     its key and id, its area and rank there, its leading deposit model and that model's Bayes
-    factor against barren ground and band, the stretch of the planned path through its own cells,
-    the share of the hole's deviated paths running the minimum target metres through it, and the
-    other bodies the planned path crosses."""
+    factor against barren ground and band, where its run ranks barren ground first the flag its
+    hole carries (``body_holes.BODY_FLAG``), the stretch of the planned path through its own
+    cells, the share of the hole's deviated paths running the minimum target metres through it,
+    and the other bodies the planned path crosses."""
 
     crossed = row.get("bodies_crossed")
     return {
@@ -402,6 +411,7 @@ def _deposit_body(row: dict) -> dict[str, Any]:
         "model_label": _text(row.get("body_model_label")),
         "bayes_factor": _number(row.get("body_bayes_factor")),
         "band": _text(row.get("body_band")),
+        "flag": _text(row.get("body_flag")),
         "from_m": _number(row.get("body_from_m")),
         "to_m": _number(row.get("body_to_m")),
         "metres": _number(row.get("body_m")),

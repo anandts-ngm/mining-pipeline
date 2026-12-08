@@ -19,6 +19,14 @@ valued on one footing. The calculation's own measure, the information a trench's
 give its competing interpretations, is recorded beside it: the 25 November 2026 rule holds a
 trench to that measure, and a body trench is exempt from it because its samples settle something
 in its body's deposit models, which this value measures.
+
+A body with a strike may have several trenches along it (the owner's decision of 8 December
+2026, ``trench_design``). The valuation reads one crossing of a body and credits it, as an upper
+bound, with what a crossing hole logs, so it gives the body's first trench that crossing's value;
+a further trench across the same body adds nothing it measures and is classed a continuity
+trench, proposed for what its samples add to the body's continuity along strike, the
+information the drill calculation measures (``added_information_nats``). Valuing several
+crossings of one body together is in ``BACKLOG.md``.
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ import pandas as pd
 __all__ = ["TRENCH_CLASSES", "TRENCH_CLASS_RULES", "body_trenches", "value_body_trenches"]
 
 #: The classes a deposit-body trench falls in.
-TRENCH_CLASSES = ("exploration trench", "not worth digging", "not costed")
+TRENCH_CLASSES = ("exploration trench", "not worth digging", "not costed", "continuity trench")
 TRENCH_CLASS_RULES = (
     "the value of what its channel samples would tell about its body exceeds its cost.",
     "the value of what its channel samples would tell about its body does not exceed its cost; "
@@ -44,6 +52,10 @@ TRENCH_CLASS_RULES = (
     "no trench price is declared (designs.trenches.costs) and what it would tell is worth more "
     "than nothing, so it is not set against a cost: its value of information is the most it is "
     "worth paying to dig and sample it.",
+    "a further trench along the strike of a body its first trench already crosses: the valuation "
+    "reads one crossing of a body, credited to the body's first trench, so this one adds nothing "
+    "it values; it is proposed for what its channel samples add to the body's continuity along "
+    "strike, which the drill calculation measures (added_information_nats).",
 )
 TRENCH_RULE = (
     "A deposit-body trench (ground kind deposit body), proposed by the drill calculation across a "
@@ -53,7 +65,9 @@ TRENCH_RULE = (
     "information about the body, at each base rate, against the trench's own cost where the drill "
     "calculation declares trench prices. A trench reads the body's top within its reach and is "
     "credited with the readings a crossing hole logs (judgement: an upper bound). A body trench is "
-    "never a resource trench: it tests a deposit model's body, not a decided target volume."
+    "never a resource trench: it tests a deposit model's body, not a decided target volume. Where "
+    "the calculation lays several trenches along a body's strike, the body's one crossing is its "
+    "first trench's, and each further one is a continuity trench valued at nothing here."
 )
 
 
@@ -75,10 +89,12 @@ def _number(value: Any) -> float:
 
 
 def body_trenches(drill: Path) -> pd.DataFrame:
-    """Each deposit-body ground of the drill calculation in ``drill`` that has a programme
-    trench (``Trench_Grounds.csv``), with that trench's row (``Trench_Designs.csv``) and how far
-    the ground's best line reads the body (``body_m``, ``crossing_share``); a ground whose best
-    line is another ground's programme trench is valued with that trench."""
+    """Each programme trench of each deposit-body ground of the drill calculation in ``drill``
+    (``Trench_Grounds.csv``), with its row (``Trench_Designs.csv``), how far it reads the body
+    (``body_m``, ``crossing_share``) and its place among the ground's trenches (``ground_trench``,
+    1 for the first). A ground's first trench is read with the ground's best line, so a ground
+    whose best line is another ground's programme trench is valued with that trench; a further
+    trench along the body's strike is read with its own line."""
 
     folder = Path(drill) / "06_designs"
     grounds = _read(folder / "Trench_Grounds.csv")
@@ -92,45 +108,59 @@ def body_trenches(drill: Path) -> pd.DataFrame:
     programme = designs[designs["programme"].astype(str).str.lower().eq("true")]
     rows = []
     for ground in chosen.to_dict("records"):
-        trench = programme[programme["trench_id"].astype(str) == str(ground["programme_trench"])]
+        first = str(ground["programme_trench"])
+        named = ground.get("programme_trenches")
+        named = named.split("; ") if isinstance(named, str) else []
         best = designs[
             (designs["region_id"].astype(str) == str(ground["ground_id"]))
             & (pd.to_numeric(designs["option_rank"], errors="coerce") == 1)
         ]
-        if trench.empty or best.empty:
-            continue
-        row, line = trench.iloc[0].to_dict(), best.iloc[0].to_dict()
-        rows.append(
-            {
-                "trench_id": str(row["trench_id"]),
-                "design_id": str(row["design_id"]),
-                "region_id": str(ground["ground_id"]),
-                "body_target": str(ground["body_target"]),
-                "body_id": ground.get("body_id"),
-                "body_model_label": ground.get("body_model_label"),
-                "body_bayes_factor": _number(ground.get("body_bayes_factor")),
-                "body_band": ground.get("body_band"),
-                "body_hole": ground.get("body_hole")
-                if isinstance(ground.get("body_hole"), str)
-                else "",
-                "length_m": _number(row.get("length_m")),
-                "volume_m3": _number(row.get("volume_m3")),
-                "samples": _number(row.get("samples")),
-                "body_m": _number(line.get("body_m")),
-                "crossing_share": _number(line.get("body_crossing_share")),
-                "information_gain_nats": _number(row.get("information_gain_nats")),
-                "trench_cost_usd": _number(row.get("cost_usd")),
-                "cost_basis": row.get("cost_basis"),
-            }
-        )
+        ids = [first, *(name for name in named if name and name != first)]
+        for number, trench_id in enumerate(ids, start=1):
+            trench = programme[programme["trench_id"].astype(str) == trench_id]
+            line = best if number == 1 else trench
+            if trench.empty or line.empty:
+                continue
+            row, read = trench.iloc[0].to_dict(), line.iloc[0].to_dict()
+            rows.append(
+                {
+                    "trench_id": trench_id,
+                    "design_id": str(row["design_id"]),
+                    "region_id": str(ground["ground_id"]),
+                    "ground_trench": number,
+                    "body_target": str(ground["body_target"]),
+                    "body_id": ground.get("body_id"),
+                    "body_model_label": ground.get("body_model_label"),
+                    "body_bayes_factor": _number(ground.get("body_bayes_factor")),
+                    "body_band": ground.get("body_band"),
+                    "body_flag": ground.get("body_flag")
+                    if isinstance(ground.get("body_flag"), str)
+                    else None,
+                    "body_hole": ground.get("body_hole")
+                    if isinstance(ground.get("body_hole"), str)
+                    else "",
+                    "length_m": _number(row.get("length_m")),
+                    "volume_m3": _number(row.get("volume_m3")),
+                    "samples": _number(row.get("samples")),
+                    "body_m": _number(read.get("body_m")),
+                    "crossing_share": _number(read.get("body_crossing_share")),
+                    "information_gain_nats": _number(row.get("information_gain_nats")),
+                    "added_information_nats": _number(row.get("added_information_nats")),
+                    "trench_cost_usd": _number(row.get("cost_usd")),
+                    "cost_basis": row.get("cost_basis"),
+                }
+            )
     return pd.DataFrame(rows)
 
 
-def trench_class(value: float, cost: float) -> str:
-    """A body trench's class: an exploration trench where what it would tell is worth more than
-    it costs, not worth digging where it is not or is worth nothing, and not costed where it is
+def trench_class(value: float, cost: float, *, further: bool = False) -> str:
+    """A body trench's class: a continuity trench where it is a ``further`` trench along its
+    body's strike, else an exploration trench where what it would tell is worth more than it
+    costs, not worth digging where it is not or is worth nothing, and not costed where it is
     worth something and no price is declared."""
 
+    if further:
+        return TRENCH_CLASSES[3]
     if not math.isfinite(cost):
         return TRENCH_CLASSES[2] if value > 0 else TRENCH_CLASSES[1]
     return TRENCH_CLASSES[0] if value > cost else TRENCH_CLASSES[1]
@@ -197,7 +227,11 @@ def value_body_trenches(
                     compiled, target, rule, draws=spec.draws, seed=spec.seed, log=log,
                     results=results,
                 )  # fmt: skip
+            # A further trench across the body is credited with nothing: the valuation reads one
+            # crossing of a body, and that crossing is its first trench's.
+            further = int(item["ground_trench"]) > 1
             share = item["crossing_share"] if math.isfinite(item["crossing_share"]) else 0.0
+            share = 0.0 if further else share
             information = given[item["body_target"]]
             value = share * float(information["value_of_information_given_crossing_usd"])
             cost = float(item["trench_cost_usd"])
@@ -209,7 +243,7 @@ def value_body_trenches(
                     "value_of_information_se_usd": share
                     * float(information["value_of_information_se_usd"]),
                     "net_value_of_information_usd": value - cost if math.isfinite(cost) else np.nan,
-                    "trench_class": trench_class(value, cost),
+                    "trench_class": trench_class(value, cost, further=further),
                 }
             )
     table = pd.concat(
@@ -241,7 +275,10 @@ def _statement(table: pd.DataFrame, costed: bool) -> str:
     """The run's sentence on its body trenches."""
 
     parts = [
-        f"{row['trench_id']} across {row['body_id']} ({row['body_model_label']}): "
+        f"{row['trench_id']} along the strike of {row['body_id']}, a continuity trench: the "
+        "body's one crossing the valuation reads is its first trench's"
+        if row["trench_class"] == TRENCH_CLASSES[3]
+        else f"{row['trench_id']} across {row['body_id']} ({row['body_model_label']}): "
         f"USD {row['value_of_information_usd']:,.0f} of information about the body, "
         + (
             f"cost USD {row['trench_cost_usd']:,.0f}, {row['trench_class']}"

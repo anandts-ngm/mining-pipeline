@@ -61,6 +61,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, UNREACHABLE, flagged
 from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.planning import _weighted_quantiles, collar_slopes
@@ -83,11 +84,13 @@ __all__ = [
     "GROUND_COLUMNS",
     "REFUSALS",
     "TRENCH_COLUMNS",
+    "along_strike_words",
     "design_trenches",
     "dig_plan",
     "ground_columns",
     "ground_strike",
     "reach_cells",
+    "strike_length",
     "trench_columns",
 ]
 
@@ -109,6 +112,8 @@ TRENCH_COLUMNS = (
     "region_id",
     "ground_kind",
     "option_rank",
+    "ground_trench",
+    "along_strike_m",
     "orientation",
     "azimuth_deg",
     "strike_deg",
@@ -143,6 +148,8 @@ TRENCH_COLUMNS = (
     "site_flag",
     "information_gain_nats",
     "information_gain_se_nats",
+    "added_information_nats",
+    "added_information_se_nats",
     "expected_target_m",
     "target_m_p10",
     "target_m_p50",
@@ -179,6 +186,7 @@ GROUND_COLUMNS = (
     "strike_deg",
     "strike_source",
     "strike_record",
+    "strike_length_m",
     "candidates",
     "too_long",
     "outside_boundary",
@@ -186,9 +194,12 @@ GROUND_COLUMNS = (
     "too_steep",
     "feasible",
     "options",
+    "stations",
     "programme_trench",
+    "programme_trenches",
     "status",
     "reason",
+    "count_reason",
 )
 
 #: Why a candidate line is refused, as :meth:`_Scorer.score` names it.
@@ -350,38 +361,57 @@ def _azimuths(ground: TrenchGround, footprint: _Footprint, layer: TrenchLayer, s
     return found
 
 
-def _lines(footprint: _Footprint, azimuths: dict[float, str], search: TrenchSearch, cell: float):
-    """Every candidate line: (azimuth, orientation, start, end, metres across the footprint,
-    distance from the footprint's centre)."""
+def _corners(footprint: _Footprint) -> np.ndarray:
+    polygon = footprint.polygon
+    parts = [polygon] if polygon.geom_type == "Polygon" else list(polygon.geoms)
+    return np.asarray([point for part in parts for point in part.exterior.coords])[:, :2]
+
+
+def _directions(azimuth: float) -> tuple[np.ndarray, np.ndarray]:
+    """The unit vectors along a line of ``azimuth`` and square to it, 90 degrees clockwise."""
+
+    a = math.radians(azimuth)
+    along = np.array([math.sin(a), math.cos(a)])
+    return along, np.array([along[1], -along[0]])
+
+
+def _crossing(footprint: _Footprint, azimuth: float, offset: float, search: TrenchSearch,
+              cell: float):  # fmt: skip
+    """The line at ``azimuth`` lying ``offset`` metres square to it from the footprint's centre,
+    run across the footprint and ``background_margin_m`` past it at both ends: (start, end,
+    metres across the footprint), or None where it misses the footprint."""
 
     from shapely.geometry import LineString
 
     polygon = footprint.polygon
     reach = math.hypot(*np.subtract(polygon.bounds[2:], polygon.bounds[:2])) + 2 * cell
+    along, across = _directions(azimuth)
+    centre = footprint.centroid + offset * across
+    crossed = LineString([centre - reach * along, centre + reach * along]).intersection(polygon)
+    if crossed.is_empty or crossed.length <= 0:
+        return None
+    points = np.asarray(
+        [p for piece in getattr(crossed, "geoms", [crossed]) for p in piece.coords]
+    )[:, :2]
+    t = (points - centre) @ along
+    t0 = float(t.min()) - search.background_margin_m
+    t1 = float(t.max()) + search.background_margin_m
+    return centre + t0 * along, centre + t1 * along, float(crossed.length)
+
+
+def _lines(footprint: _Footprint, azimuths: dict[float, str], search: TrenchSearch, cell: float):
+    """Every candidate line: (azimuth, orientation, start, end, metres across the footprint,
+    distance from the footprint's centre, and that distance signed: square to the line, 90
+    degrees clockwise of its azimuth)."""
+
     step = search.offset(cell)
-    parts = [polygon] if polygon.geom_type == "Polygon" else list(polygon.geoms)
-    corners = np.asarray([point for part in parts for point in part.exterior.coords])[:, :2]
+    corners = _corners(footprint)
     for azimuth, words in sorted(azimuths.items()):
-        a = math.radians(azimuth)
-        along = np.array([math.sin(a), math.cos(a)])
-        across = np.array([along[1], -along[0]])
-        spread = (corners - footprint.centroid) @ across
+        spread = (corners - footprint.centroid) @ _directions(azimuth)[1]
         for k in range(math.floor(spread.min() / step), math.ceil(spread.max() / step) + 1):
-            centre = footprint.centroid + k * step * across
-            probe = LineString([centre - reach * along, centre + reach * along])
-            crossed = probe.intersection(polygon)
-            if crossed.is_empty or crossed.length <= 0:
-                continue
-            points = np.asarray(
-                [p for piece in getattr(crossed, "geoms", [crossed]) for p in piece.coords]
-            )[:, :2]
-            t = (points - centre) @ along
-            t0 = float(t.min()) - search.background_margin_m
-            t1 = float(t.max()) + search.background_margin_m
-            yield (
-                azimuth, words, centre + t0 * along, centre + t1 * along, float(crossed.length),
-                abs(k) * step,
-            )  # fmt: skip
+            found = _crossing(footprint, azimuth, k * step, search, cell)
+            if found is not None:
+                yield azimuth, words, *found, abs(k) * step, k * step
 
 
 # --------------------------------------------------------------------------- digging a line
@@ -725,8 +755,10 @@ def _record(ground: TrenchGround, footprint: _Footprint | None, depth_top, *,
             **({"fallback": False, "fallback_lines": 0} if reach else {}),
             "options": 0,
             "programme_trench": "",
+            "programme_trenches": "",
             "status": "",
             "reason": "",
+            "count_reason": "",
             "depth_top_m": depth_top,
         }
     )
@@ -754,8 +786,10 @@ def design_trenches(
     reach=None,
 ) -> tuple[pd.DataFrame, list[dict]]:
     """Ranked trench options of every ground that reaches the trench's reach, the best of each
-    numbered as the programme in the order of what it would settle, and a record per ground of
-    what was searched (``Trench_Grounds.csv``).
+    the ground's first trench, the trenches a ground with a strike adds along it while each adds
+    enough to what its ground's trenches already tell (:func:`_along_strike`), all numbered as
+    the programme in the order of what they would settle, and a record per ground of what was
+    searched (``Trench_Grounds.csv``).
 
     ``terrain`` samples the ground the trenches are dug on (the calculation's terrain, or a finer
     declared site terrain laid over it); ``boundary`` is the ground a trench must stay inside (the
@@ -796,6 +830,7 @@ def design_trenches(
         if g.kind == DEPOSIT_BODY_GROUND and len(g.columns)
     }
     rows, records = [], []
+    following: dict[str, list[dict]] = {}
     for ground in grounds:
         footprint = footprints.get(ground.ground_id)
         depth_top = float(layer.top_depth_m[ground.columns].min()) if len(ground.columns) else None
@@ -853,6 +888,14 @@ def design_trenches(
             row["option_rank"] = rank
             row["design_id"] = f"{ground.ground_id}-TR{rank:02d}"
         record["options"] = len(kept)
+        if (
+            kept
+            and strike is not None
+            and (body or kept[0]["information_gain_nats"] >= search.minimum_information_nats)
+        ):
+            following[ground.ground_id] = _along_strike(
+                ground, footprint, kept[0], strike, source, search, cell, scorer, record
+            )
         if kept:
             record["status"] = "trenched"
         elif found:
@@ -866,14 +909,14 @@ def design_trenches(
             record["status"] = "no feasible trench"
             record["reason"] = _infeasible_reason(record, search, access, reach)
         rows += kept
-    return _programme(rows, records, grounds, search, cell), records
+    return _programme(rows, records, grounds, search, cell, following), records
 
 
 def _line_row(ground: TrenchGround, line, strike, source, scored: dict) -> dict[str, Any]:
     """A scored line's row: the ground it crosses, how it is laid across the ground's strike and
     what the scorer read along it (``line`` is one of :func:`_lines`)."""
 
-    azimuth, words, _start, _end, inside, offset = line
+    azimuth, words, _start, _end, inside, offset, signed = line
     return {
         "region_id": ground.ground_id,
         "ground_kind": ground.kind,
@@ -884,6 +927,8 @@ def _line_row(ground: TrenchGround, line, strike, source, scored: dict) -> dict[
         "angle_to_strike_deg": _angle_to_strike(azimuth, strike),
         "footprint_m": inside,
         "_offset": offset,
+        "_azimuth": azimuth,
+        "_signed_offset": signed,
         **scored,
         **_body_fields(ground, scored),
     }
@@ -985,9 +1030,7 @@ def _options(found: list[dict], search: TrenchSearch, cell: float, scorer: _Scor
     screen, rank = (_body_screen_key, _body_rank_key) if body else (_screen_key, _rank_key)
     screened = sorted(found, key=screen)[: search.screen_lines]
     for row in screened:
-        gain = scorer.information(row["_bins"])
-        row["information_gain_nats"] = float(gain.nats)
-        row["information_gain_se_nats"] = float(gain.standard_error)
+        _gain(row, scorer)
     kept: list[dict] = []
     for row in sorted(screened, key=rank):
         if len(kept) >= search.options_per_region:
@@ -995,6 +1038,134 @@ def _options(found: list[dict], search: TrenchSearch, cell: float, scorer: _Scor
         if all(row["_line"].hausdorff_distance(k["_line"]) >= cell for k in kept):
             kept.append(row)
     return kept
+
+
+def _gain(row: dict, scorer: _Scorer) -> None:
+    """Score a line's channel samples alone for the information they would give, keeping the
+    estimate so the trenches added beside it can be scored on the same draws."""
+
+    gain = scorer.information(row["_bins"])
+    row["_gain"] = gain
+    row["information_gain_nats"] = float(gain.nats)
+    row["information_gain_se_nats"] = float(gain.standard_error)
+
+
+# --------------------------------------------------------------------------- along strike
+
+
+def _strike_unit(strike: float) -> np.ndarray:
+    return _directions(strike)[0]
+
+
+def strike_length(footprint: _Footprint, strike: float) -> float:
+    """How far a footprint runs along ``strike``: its extent projected on the strike."""
+
+    along = _corners(footprint) @ _strike_unit(strike)
+    return float(along.max() - along.min())
+
+
+def _along_strike(ground: TrenchGround, footprint: _Footprint, first: dict, strike: float,
+                  source: str, search: TrenchSearch, cell: float, scorer: _Scorer,
+                  record: dict) -> list[dict]:  # fmt: skip
+    """The trenches a ground adds along its strike to its ``first``, in the order they are
+    chosen, each with the information it adds (``_added``) given the ground's trenches chosen
+    before it; ``record`` (the ground's) gains its strike length, its stations and why the count
+    stopped (``_count``).
+
+    The stations lie square to the first trench every ``strike_spacing_m`` on both sides of it,
+    as far as a line there still crosses the footprint; the line at a station is laid parallel
+    to the first trench and scored by the same rules (the boundary, terrain, length, dig plan,
+    access and vehicle reach, the reach set aside where the ground's first trench is kept
+    without it). The next trench is the station whose readings add most to those already
+    chosen on the ground (a column already read is not read again), ranked as every trench by
+    that added information, then its expected target metres and the rest. Up to
+    ``continuity_trenches`` (the continuity floor) it is added while what it adds is at least
+    ``minimum_information_nats``; beyond the floor only while it also adds at least
+    ``minimum_share_of_first`` of what the first trench tells alone; ``maximum_per_ground``
+    bounds both. A trench the floor takes that the share would not is listed in the count
+    (``floor``), so the words can say so."""
+
+    from mining_pipeline.core.drilling.information import InformationGain
+
+    spacing = search.strike_spacing_m
+    body = ground.kind == DEPOSIT_BODY_GROUND
+    relax = bool(record.get("fallback"))
+    azimuth, start = first["_azimuth"], first["_signed_offset"]
+    sign = 1.0 if _directions(azimuth)[1] @ _strike_unit(strike) >= 0 else -1.0
+    record["strike_length_m"] = strike_length(footprint, strike)
+    stations, refused, candidates = 1, {}, []
+    for direction in (-1, 1):
+        step = 1
+        while True:
+            offset = start + direction * step * spacing
+            found = _crossing(footprint, azimuth, offset, search, cell)
+            if found is None:
+                break
+            stations += 1
+            step += 1
+            line = (azimuth, first["orientation"], *found, abs(offset), offset)
+            scored = scorer.score(found[0], found[1], ground.ground_id, relax_reach=relax)
+            if isinstance(scored, str):
+                refused[scored] = refused.get(scored, 0) + 1
+                continue
+            if scored["_dug_in_ground"] <= 0:
+                refused["too_steep"] = refused.get("too_steep", 0) + 1
+                continue
+            row = _line_row(ground, line, strike, source, scored)
+            if body and row["body_m"] <= 0:
+                refused["misses the body"] = refused.get("misses the body", 0) + 1
+                continue
+            row["along_strike_m"] = sign * (offset - start)
+            _gain(row, scorer)
+            candidates.append(row)
+    record["stations"] = stations
+    first["along_strike_m"] = 0.0
+    first_nats = float(first["_gain"].nats)
+    share = search.minimum_share_of_first * first_nats
+    count: dict[str, Any] = {"refused": refused, "spacing_m": spacing, "first_nats": first_nats,
+                             "share_nats": share, "floor": []}  # fmt: skip
+    record["_count"] = count
+    rank = _body_rank_key if body else _rank_key
+    bins, read, current = list(first["_bins"]), set(first["_bins"]), first["_gain"]
+    chosen: list[dict] = []
+    while True:
+        if not candidates:
+            count["stop"] = (
+                "every station taken"
+                if chosen
+                else ("stations refused" if refused else "no station")
+            )
+            break
+        if search.maximum_per_ground is not None and 1 + len(chosen) >= search.maximum_per_ground:
+            count["stop"] = "cap"
+            break
+        scored_next = []
+        for row in candidates:
+            new = [b for b in row["_bins"] if b not in read]
+            joint = scorer.information(bins + new) if new else current
+            added = joint.minus(current) if new else InformationGain(0.0)
+            scored_next.append(({**row, "information_gain_nats": added.nats}, row, new, joint,
+                                added))  # fmt: skip
+        _, row, new, joint, added = min(scored_next, key=lambda item: rank(item[0]))
+        beyond_floor = 1 + len(chosen) >= search.continuity_trenches
+        held_to_share = beyond_floor and share > search.minimum_information_nats
+        if added.nats < (share if held_to_share else search.minimum_information_nats):
+            count["stop"] = "share" if held_to_share else "minimum"
+            count["next"] = {
+                "along_strike_m": row["along_strike_m"],
+                "nats": float(added.nats),
+                "se": float(added.standard_error),
+            }
+            break
+        if not beyond_floor and added.nats < share:
+            count["floor"].append(row)
+        row["_added"] = added
+        chosen.append(row)
+        candidates.remove(row)
+        bins += new
+        read.update(new)
+        current = joint
+    return chosen
 
 
 def _infeasible_reason(record: dict, search: TrenchSearch, access=None, reach=None) -> str:
@@ -1015,13 +1186,18 @@ def _infeasible_reason(record: dict, search: TrenchSearch, access=None, reach=No
     return f"none of the {record['candidates']} candidate trenches is feasible: " + ", ".join(parts)
 
 
-def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSearch, cell: float):
-    """The options with the programme marked: the best option of each ground, a ground whose
-    best trench is one already chosen sharing it, ranked by the information it would give, then
-    expected target metres, and named by the kind of ground it tests. A ground whose best trench
-    would settle nothing (``minimum_information_nats``) is considered and not proposed, except a
-    deposit body's, whose samples read the body its deposit models are about
-    (``body_trenches.BODY_TRENCH_BASES``)."""
+def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSearch, cell: float,
+               following: dict[str, list[dict]]):  # fmt: skip
+    """The options with the programme marked: the best option of each ground as its first
+    trench, a ground whose best trench is one already chosen sharing it, and the trenches each
+    ground adds along its strike (``following``, :func:`_along_strike`), ranked by the
+    information each gives (a further trench by what it adds to its ground's trenches before
+    it), then expected target metres, and named by the kind of ground they test. A ground whose
+    best trench would settle nothing (``minimum_information_nats``) is considered and not
+    proposed, except a deposit body's, whose samples read the body its deposit models are about
+    (``body_trenches.BODY_TRENCH_BASES``). A further trench within a grid cell of a trench
+    already chosen is that trench and ends its ground's count; one that would take the
+    programme past ``budget_usd`` ends it too."""
 
     kind_order = {kind: k for k, kind in enumerate(GROUND_KINDS)}
     kinds = {g.ground_id: g.kind for g in grounds}
@@ -1031,6 +1207,7 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
                        r["ground_id"]),
     )  # fmt: skip
     best = {row["region_id"]: row for row in rows if row["option_rank"] == 1}
+    by_ground = {r["ground_id"]: r for r in records}
     chosen: list[dict] = []
     shared: dict[str, dict] = {}
     for record in order:
@@ -1044,13 +1221,18 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
             record["status"] = CONSIDERED
             record["reason"] = _settles_nothing(row, search)
             continue
+        row["_added"] = row["_gain"]
         chosen.append(row)
-    chosen.sort(key=lambda r: (*_rank_key(r)[:1], kind_order[kinds[r["region_id"]]],
-                               *_rank_key(r)[1:]))  # fmt: skip
+    further = _further(chosen, following, by_ground, cell)
+    ordered = _ranked(chosen, further, by_ground, kinds, search)
     numbered = 0
-    for rank, row in enumerate(chosen, start=1):
+    for rank, row in enumerate(ordered, start=1):
         row["programme"] = True
         row["programme_rank"] = rank
+        row["added_information_nats"] = float(row["_added"].nats)
+        row["added_information_se_nats"] = float(row["_added"].standard_error)
+        if row.get("option_rank") != 1:
+            continue
         # A near miss, deposit body or shared anomaly's id already carries its kind's code (NM01,
         # DB01, SA01).
         if kinds[row["region_id"]] == TARGET_GROUND:
@@ -1058,15 +1240,21 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
             row["trench_id"] = f"{search.trench_id_prefix}-{numbered:02d}"
         else:
             row["trench_id"] = f"{search.trench_id_prefix}-{row['region_id']}"
-    by_ground = {r["ground_id"]: r for r in records}
-    for row in chosen:
-        by_ground[row["region_id"]]["programme_trench"] = row["trench_id"]
+    rows += _name_along_strike(chosen, ordered, by_ground)
     for ground_id, row in shared.items():
         by_ground[ground_id]["programme_trench"] = row["trench_id"]
+        by_ground[ground_id]["programme_trenches"] = row["trench_id"]
+    for record in records:
+        if record["status"] == "trenched":
+            record["count_reason"] = _count_words(
+                record, search, shared=shared.get(record["ground_id"])
+            )
+        record.pop("_count", None)
     for row in rows:
         row.setdefault("programme", False)
         row.setdefault("programme_rank", None)
         row.setdefault("trench_id", "")
+        row.setdefault("option_rank", None)
         row.setdefault("information_gain_nats", math.nan)
         row.setdefault("information_gain_se_nats", math.nan)
         row.setdefault(SITE_FLAG, None)
@@ -1091,6 +1279,231 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         .drop(columns="_rank")
         .reset_index(drop=True)
     )
+
+
+def _further(chosen: list[dict], following: dict[str, list[dict]], by_ground: dict[str, dict],
+             cell: float) -> dict[str, list[dict]]:  # fmt: skip
+    """Each proposed ground's trenches along its strike, in the order they were chosen, cut where
+    one lies within a grid cell of a trench already taken: it reads the same cells, and the ones
+    after it were chosen given it."""
+
+    taken = list(chosen)
+    found: dict[str, list[dict]] = {}
+    for first in chosen:
+        ground = first["region_id"]
+        kept = []
+        for row in following.get(ground, []):
+            same = next(
+                (c for c in taken if row["_line"].hausdorff_distance(c["_line"]) < cell), None
+            )
+            if same is not None:
+                count = by_ground[ground].setdefault("_count", {})
+                count["stop"] = "same"
+                count["same"] = same
+                break
+            kept.append(row)
+            taken.append(row)
+        found[ground] = kept
+    return found
+
+
+def _ranked(chosen: list[dict], further: dict[str, list[dict]], by_ground: dict[str, dict],
+            kinds: dict[str, str], search: TrenchSearch) -> list[dict]:  # fmt: skip
+    """The programme in rank order: every ground's trenches merged by the information each
+    adds, then the kind of ground and the ranking's other measures, each ground's in the order
+    they were chosen, so none comes before one it was chosen given. Where ``budget_usd`` is
+    declared, a further trench that would take the programme's cost, every first trench
+    counted, past it is left out with the ones after it on its ground."""
+
+    kind_order = {kind: k for k, kind in enumerate(GROUND_KINDS)}
+
+    def key(row: dict):
+        ranked = _rank_key({**row, "information_gain_nats": row["_added"].nats})
+        return (*ranked[:1], kind_order[kinds[row["region_id"]]], *ranked[1:])
+
+    queues = {first["region_id"]: [first, *further.get(first["region_id"], [])] for first in chosen}
+    spent = sum(_cost(first) for first in chosen)
+    ordered: list[dict] = []
+    while any(queues.values()):
+        ground = min((g for g in queues if queues[g]), key=lambda g: key(queues[g][0]))
+        row = queues[ground].pop(0)
+        if row.get("option_rank") != 1 and search.budget_usd is not None:
+            cost = _cost(row)
+            if spent + cost > search.budget_usd + 1e-9:
+                count = by_ground[ground].setdefault("_count", {})
+                count["stop"] = "budget"
+                count["spent"] = spent
+                queues[ground] = []
+                continue
+            spent += cost
+        ordered.append(row)
+    return ordered
+
+
+def _cost(row: dict) -> float:
+    value = row.get("cost_usd")
+    return float(value) if isinstance(value, int | float) and math.isfinite(value) else 0.0
+
+
+def _name_along_strike(chosen: list[dict], ordered: list[dict], by_ground: dict[str, dict]):
+    """Name each ground's further trenches after its first, -2, -3, ... in their order along
+    its strike, number their designs after the ground's options and mark each trench's place on
+    its ground (``ground_trench``); returns the further trenches' rows."""
+
+    rows = []
+    for first in chosen:
+        ground = first["region_id"]
+        record = by_ground[ground]
+        mine = [first, *(r for r in ordered if r["region_id"] == ground and r is not first)]
+        if len(mine) > 1:
+            mine.sort(key=lambda r: r["along_strike_m"])
+        first["ground_trench"] = 1
+        number = 1
+        for row in mine:
+            if row is first:
+                continue
+            number += 1
+            row["ground_trench"] = number
+            row["trench_id"] = f"{first['trench_id']}-{number}"
+            row["design_id"] = f"{ground}-TR{record['options'] + number - 1:02d}"
+            rows.append(row)
+        record["programme_trench"] = first["trench_id"]
+        record["programme_trenches"] = "; ".join(r["trench_id"] for r in mine)
+        record.setdefault("_count", {})["trenches"] = len(mine)
+    return rows
+
+
+def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
+    """Why a trenched ground has the trenches it has, in plain words: its strike length, the
+    stations along it at the spacing, the trenches taken, whether they are enough to test its
+    continuity along strike (``continuity_trenches``), the rule that ended the count
+    (:data:`COUNT_RULES`) and why, and any trench the continuity floor took that the share of the
+    first would not have."""
+
+    if shared is not None:
+        return f"its best trench is {shared['trench_id']}, which another ground's trench already is"
+    count = record.get("_count") or {}
+    trenches = int(count.get("trenches") or 1)
+    if record.get("strike_deg") is None:
+        return "no strike is known, so it is crossed by one trench, which tests its width"
+    if "stop" not in count:
+        return "one trench across it"
+    spacing = float(count.get("spacing_m") or search.strike_spacing_m)
+    length = float(record.get("strike_length_m") or 0.0)
+    enough = search.continuity_trenches
+    share = float(count.get("share_nats") or 0.0)
+    laid = (
+        f"{trenches} trenches {spacing:g} m apart along its {length:.0f} m strike length"
+        if trenches > 1
+        else f"one trench across its {length:.0f} m strike length"
+    )
+    tested = (
+        f"enough to test its continuity along strike (at least {enough})"
+        if trenches >= enough
+        else f"too few to test its continuity along strike (at least {enough}), so it tests its "
+        "width only"
+    )
+    refused = count.get("refused") or {}
+    refusals = (
+        "; at the stations refused: "
+        + ", ".join(f"{n} {_station_refusal(key)}" for key, n in sorted(refused.items()))
+        if refused
+        else ""
+    )
+    stop = count["stop"]
+    if stop == "no station":
+        why = f"no line {spacing:g} m along strike from its first trench still crosses it"
+    elif stop in ("stations refused", "every station taken"):
+        others = int(record.get("stations") or 1) - 1
+        state = (
+            "refused" if stop == "stations refused" else "taken or refused" if refused else "taken"
+        )
+        why = (
+            f"the one other station where a line crosses it is {state}"
+            if others == 1
+            else f"every one of the {others} other stations where a line crosses it is {state}"
+        )
+    elif stop in ("minimum", "share"):
+        following = count["next"]
+        bar = (
+            f"below the {search.minimum_information_nats:g} nats a trench must add"
+            if stop == "minimum"
+            else f"under the {share:.4f} nats a trench beyond the continuity floor must add, "
+            f"{search.minimum_share_of_first:g} of the {float(count['first_nats']):.4f} nats its "
+            "first tells alone"
+        )
+        why = (
+            f"the next trench, {following['along_strike_m']:+.0f} m along strike from its first, "
+            f"would add {following['nats']:.4f} nats (standard error {following['se']:.4f}) to "
+            + ("what the first tells" if trenches == 1 else f"what the {trenches} before it tell")
+            + f", {bar}"
+        )
+    elif stop == "cap":
+        why = f"designs.trenches.maximum_per_ground allows {search.maximum_per_ground}"
+    elif stop == "budget":
+        why = (
+            f"the next would take the programme past its budget of USD "
+            f"{float(search.budget_usd or 0.0):,.0f} (USD {float(count.get('spent') or 0.0):,.0f} "
+            "already)"
+        )
+    else:
+        same = count["same"]
+        why = (
+            f"the next would lie within a grid cell of {same.get('trench_id') or same['design_id']}"
+            ", another trench of the programme"
+        )
+    floor = [row for row in count.get("floor") or () if row.get("programme")]
+    taken = (
+        "; "
+        + ", ".join(f"{row['trench_id']} ({float(row['_added'].nats):.4f} nats)" for row in floor)
+        + (" is" if len(floor) == 1 else " are")
+        + f" taken for the continuity floor, though under the {share:.4f} nats a trench beyond "
+        "it must add"
+        if floor
+        else ""
+    )
+    if stop not in ("no station", "cap", "budget", "same"):
+        taken += refusals
+    rule = COUNT_RULES["floor" if floor and stop in _FLOOR_STOPS else stop]
+    return f"{laid}, {tested}; the count ends {rule}: {why}{taken}"
+
+
+#: The rule that ended a ground's count of trenches along its strike, as ``count_reason`` names
+#: it, by the reason the count stopped. A count the continuity floor raised, by taking a trench
+#: that adds under the share of the first, ends at the floor where the share or the stations then
+#: stopped it (:data:`_FLOOR_STOPS`); a count whose trenches each clear the share ends at the share.
+COUNT_RULES = {
+    "floor": "at the continuity floor",
+    "share": "at the share of the first",
+    "no station": "with the stations exhausted",
+    "stations refused": "with the stations exhausted",
+    "every station taken": "with the stations exhausted",
+    "minimum": "at the minimum information",
+    "cap": "at the maximum per ground",
+    "budget": "at the budget",
+    "same": "at another trench",
+}
+
+#: The stops after which a count the continuity floor raised is said to end at the floor; a
+#: declared cap or budget, a trench already taken, or a next trench settling nothing keeps its own
+#: name.
+_FLOOR_STOPS = ("share", "every station taken", "stations refused")
+
+
+def _station_refusal(key: str) -> str:
+    """A station's refused line, in words."""
+
+    words = {
+        "too_long": "too long",
+        "outside_boundary": "leaving the licence or the analysis extent",
+        "off_terrain": "off the terrain",
+        "too_steep": "with nothing in the ground it can dig",
+        "in_no_go": "crossing a no-go area",
+        "beyond_track": "too far from a track",
+        "unreachable": "where no vehicle reaches",
+        "misses the body": "reading none of the body's own columns",
+    }
+    return words.get(key, key)
 
 
 def _settles_nothing(row: dict, search: TrenchSearch) -> str:
@@ -1140,13 +1553,45 @@ def _purpose(row: dict, record: dict) -> str:
         if strike is not None and np.isfinite(float(strike))
         else f"laid at azimuth {row['azimuth_deg']:.0f} ({row['orientation']}; no strike is known)"
     )
+    along = along_strike_words(row, record)
     if kind == DEPOSIT_BODY_GROUND:
         from mining_pipeline.core.drilling.body_trenches import body_purpose
 
-        return body_purpose(row, record, across)
+        return body_purpose(row, record, across) + (f" {along}" if along else "")
     settle = (
         f"it crosses target in {row['crossing_fraction']:.2f} of the plausible models (expected "
         f"{row['expected_target_m']:.1f} m of target) and its channel samples are "
         + information_words(row["information_gain_nats"])
     )
-    return f"Tests {what}; {across}; {settle}."
+    return f"Tests {what}; {across}; {settle}." + (f" {along}" if along else "")
+
+
+def along_strike_words(row: dict, record: dict) -> str:
+    """Where a programme trench stands among its ground's trenches along the strike, and what it
+    adds to those chosen before it, in plain words; nothing for a ground with one trench.
+    ``row`` is its row of ``Trench_Designs.csv`` and ``record`` its ground's of
+    ``Trench_Grounds.csv``, as written or as read back."""
+
+    ids = [name for name in str(record.get("programme_trenches") or "").split("; ") if name]
+    place = as_float(row.get("ground_trench"))
+    if not math.isfinite(place) or len(ids) < 2 or str(row.get("programme")).lower() != "true":
+        return ""
+    number = int(place)
+    ground, first = row.get("region_id"), record.get("programme_trench")
+    if number == 1:
+        return (
+            f"It is the first chosen of the {len(ids)} trenches across {ground} along its strike "
+            f"(in their order along it: {', '.join(ids)}), which together test its continuity "
+            "along strike as well as its width."
+        )
+    added = information_words(
+        row.get("added_information_nats"),
+        error=row.get("added_information_se_nats"),
+        what="the competing interpretations further",
+    )
+    return (
+        f"It is trench {number} of the {len(ids)} across {ground} along its strike, laid parallel "
+        f"to {first} {float(row['along_strike_m']):+.0f} m along the strike from it, to test the "
+        f"ground's continuity; given the trenches chosen before it there, its channel samples "
+        f"are {added}."
+    )

@@ -39,7 +39,7 @@ __all__ = [
 TRENCH_LAYER = "Proposed trenches"
 #: The note behind About where the view draws proposed trenches.
 PROPOSED_TRENCH_NOTE = (
-    "Proposed trenches are the programme trenches the drill calculations designed, one for each "
+    "Proposed trenches are the programme trenches the drill calculations designed across each "
     "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
     "that came near a target without becoming one, trenched whether or not a hole is also "
     "proposed into it), a shared surface anomaly (SA; shallow ground where at least two kinds "
@@ -50,7 +50,11 @@ PROPOSED_TRENCH_NOTE = (
     "misses, shared anomalies and deposit bodies are not targets. Each is laid "
     "as a straight line across the strike of the structure near it where one is known, and dug "
     "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
-    "where it is too steep for a trench, nothing where it is too steep for pits. The view cuts "
+    "where it is too steep for a trench, nothing where it is too steep for pits. A ground whose "
+    "strike is known may have several, laid parallel along it at the spacing of the stage of work "
+    "while each adds enough to what the ones chosen before it tell; they are named after the "
+    "first, with -2, -3 and so on in their order along the strike, and together test whether the "
+    "ground continues along strike. The view cuts "
     "each into the ground as its design states it, in one blue, labelled with its id: every "
     "stretch dug as a trench or a stepped trench a channel to the design's depth, its floor the "
     "design's width and its walls sloped where the design slopes them, every pit a square pit of "
@@ -72,12 +76,13 @@ RECORD_COLUMNS = (
     "strike_deg", "strike_source", "angle_to_strike_deg", "trench_m", "stepped_m", "pits",
     "undug_m", "shortened_m", "volume_m3", "samples", "cost_usd", "information_gain_nats",
     "information_gain_se_nats", "expected_target_m", "target_m_p10", "target_m_p90",
-    "crossing_fraction", "slope_max_deg", "site_flag", "route_length_m",
+    "crossing_fraction", "slope_max_deg", "site_flag", "route_length_m", "ground_trench",
+    "along_strike_m", "added_information_nats", "added_information_se_nats",
 )  # fmt: skip
 #: What a deposit-body trench's details show beside them: its body, from its run, and where a
 #: hole-value run valued it, its value, class and the base rate they are taken at.
 BODY_COLUMNS = (
-    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band",
+    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band", "body_flag",
     "body_area_rank", "body_area_ranked", "body_m", "body_hole",
 )  # fmt: skip
 VALUE_COLUMNS = ("trench_class", "value_of_information_usd", "net_value_of_information_usd")
@@ -215,13 +220,16 @@ def _body(row: dict, valued: dict | None, values) -> dict[str, Any]:
 def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: dict,
             body: dict | None = None, *, footnote: str | None = None) -> dict:  # fmt: skip
     """A trench's details as the view shows them: its run's values, NaN as null, the agreeing
-    evidence of a shared anomaly, the persistence of its ground within reach, its channel's
-    dimensions, for a deposit-body trench its body, value and class (``body``), and where no
-    vehicle reaches it its site flag and the footnote its asterisk refers to (``site_note``)."""
+    evidence of a shared anomaly, its ground's programme trenches in their order along its
+    strike (``ground_trenches``) and the first of them, the persistence of its ground within
+    reach, its channel's dimensions, for a deposit-body trench its body, value and class
+    (``body``), and where no vehicle reaches it its site flag and the footnote its asterisk
+    refers to (``site_note``)."""
 
     record = {name: _plain(row.get(name)) for name in RECORD_COLUMNS}
     record["ground_kind"] = record["ground_kind"] or "target"
     families = ground.get("families")
+    named = ground.get("programme_trenches")
     return {
         "id": str(row["trench_id"]),
         "run": run_id,
@@ -231,6 +239,8 @@ def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: di
         "families": [f for f in str(families).split("; ") if f]
         if isinstance(families, str)
         else [],
+        "ground_trenches": [n for n in named.split("; ") if n] if isinstance(named, str) else [],
+        "first_trench": _plain(ground.get("programme_trench")),
         "persistence_max_in_reach": _plain(ground.get("persistence_max_in_reach")),
         "site_note": footnote,
         **{

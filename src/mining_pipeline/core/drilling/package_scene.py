@@ -29,7 +29,12 @@ from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_specification
-from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
+from mining_pipeline.core.drilling.collar_sites import (
+    beyond_limits,
+    flagged,
+    marked,
+    site_footnote,
+)
 from mining_pipeline.core.drilling.design_records import (
     design_tables,
     drawn_rows,
@@ -1135,7 +1140,9 @@ def _build_designs(S: PackageScene) -> None:
             "name": name,
             # As pages show it, starred where kept without an accessible site; ``name`` names files.
             "shown": marked(name, row),
-            "site_note": site_footnote(S.site_record) if flagged(row) else "",
+            "site_note": site_footnote(S.site_record, beyond=beyond_limits(row))
+            if flagged(row)
+            else "",
             "run_hole_id": run_id,
             "design_id": str(row["design_id"]),
             "region_id": str(row.get("region_id", "")),
