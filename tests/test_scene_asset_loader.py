@@ -139,6 +139,28 @@ await assert.rejects(pending,/JSON|Unexpected/i);clean();
     )
 
 
+def test_a_models_cells_load_whole_and_a_record_of_another_shape_is_refused(tmp_path):
+    """A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS) load as written; a record
+    missing a field, with an unknown encoding or with an array that is not base64 is refused."""
+
+    _node_checks(
+        tmp_path,
+        r"""
+const cells={encoding:'octree_cells',origin:[683000,5452000,600.5],finest_m:25,roots:[2,1,3],depth:2,count:9,
+ tree:'eJxjYAAAAAEAAQ==',values:'eJxjYAAAAAEAAQ==',flags:'',reach:'AA==',cuts:''};
+const good=ref('model_cells',cells),pending=SceneAssets.load(good.reference);
+deliver(requests.at(-1),good.reference.scene_asset.payload_sha256,good.text);
+assert.deepEqual(await pending,cells);clean();
+const {cuts,...missing}=cells;
+for(const value of [missing,{...cells,encoding:'grid'},{...cells,values:'not base64!'},{...cells,roots:[2,0,3]},
+ {...cells,origin:[1,2]},{...cells,finest_m:0}]){
+ const declared=ref('model_cells',value),loading=SceneAssets.load(declared.reference);
+ deliver(requests.at(-1),declared.reference.scene_asset.payload_sha256,declared.text);
+ await assert.rejects(loading,/shape/i);clean();}
+""",
+    )
+
+
 def test_ordered_vector_parts_are_verified_individually_without_bulk_text_joining(tmp_path):
     _node_checks(
         tmp_path,

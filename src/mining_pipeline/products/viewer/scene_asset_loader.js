@@ -2,7 +2,7 @@
 "use strict";
 window.SceneAssets = (() => {
     const pending = new Map(), scripts = new WeakMap();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid", "model_cells"]);
     // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS), and the
     // spaces its steps may be cut in (VALUE_GRID_SPACES), named by an optional ``space``.
     const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
@@ -129,10 +129,30 @@ window.SceneAssets = (() => {
             ["offset", "step"].every(field => typeof grid[field] === "number" && Number.isFinite(grid[field])) &&
             typeof grid.data === "string" && base64Pattern.test(grid.data);
     }
+    // A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS): the octree's frame, and its codes
+    // and each cell's value, flags, tent reaches and cuts as base64 text.
+    const modelFields = ["encoding", "origin", "finest_m", "roots", "depth", "count", "tree", "values", "flags", "reach", "cuts"];
+    function validModelCells(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return false;
+        const cells = value, whole = (item) => Number.isInteger(item) && item >= 0;
+        return Object.keys(cells).length === modelFields.length && modelFields.every(field => Object.hasOwn(cells, field)) &&
+            cells.encoding === "octree_cells" &&
+            Array.isArray(cells.origin) && cells.origin.length === 3 && cells.origin.every(item => typeof item === "number" && Number.isFinite(item)) &&
+            typeof cells.finest_m === "number" && cells.finest_m > 0 &&
+            Array.isArray(cells.roots) && cells.roots.length === 3 && cells.roots.every(item => whole(item) && item > 0) &&
+            whole(cells.depth) && whole(cells.count) &&
+            ["tree", "values", "flags", "reach", "cuts"].every(field => typeof cells[field] === "string" && base64Pattern.test(cells[field]));
+    }
     function validateShape(value, kind) {
         if (kind === "value_grid") {
             if (!validValues(value))
                 throw new Error("Scene value grid payload has an invalid shape");
+            return value;
+        }
+        if (kind === "model_cells") {
+            if (!validModelCells(value))
+                throw new Error("Scene model cells payload has an invalid shape");
             return value;
         }
         if (kind === "layer_geometry") {

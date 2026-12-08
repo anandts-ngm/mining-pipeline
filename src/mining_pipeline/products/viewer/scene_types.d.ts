@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid" | "model_cells";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -516,6 +516,10 @@ type ShellScaleLegend = {
     normalization: string;
     basis: string;
     colours: string[];
+    /** The whole band a value on the scale is coloured from (color_ramps.shell_scale_band): its
+        red, green and blue bytes as base64 text, absent on a page written before 8 December
+        2026. */
+    band?: string;
     decades: {value: number; position: number; text: string}[];
 };
 
@@ -865,7 +869,35 @@ type SceneDocument = {
     absent_shells?: SceneAbsentShell[];
     /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
     shell_scales?: Record<string, ShellScaleLegend>;
+    /** The cells of each 3-D model the shells are drawn from (scene_model_cells.model_cells),
+        which the page's sections and volumes are drawn from. */
+    models?: SceneModel[];
 };
+
+/** A 3-D model's cells as the scene carries them (scene_model_cells): its octree's lowest
+    corner, finest cell's side, root cells along each axis, depth and cell count, and as
+    deflated base64 text its node codes (a byte a node, depth first) and, a cell at a time in
+    the octree's order, its value (float32), flags (a byte), tent reaches (six bytes, eighths
+    of its side: below and above its centre along each axis) and the pairs (uint32) of cells
+    whose tents cut another's. */
+type SceneModelCellsRecord = {
+    encoding: "octree_cells"; origin: Vec3; finest_m: number; roots: [number, number, number]; depth: number; count: number;
+    tree: string; values: string; flags: string; reach: string; cuts: string;
+};
+/** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
+    scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
+    drawn between centres in log10, the index and level its depth of investigation is judged
+    by, whether it has a part beyond it the page draws on demand, how many of its cells are
+    inside, and its cells, written into the page or in a file beside it. */
+type SceneModel = {
+    key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
+    doi_basis: string; beyond_doi: boolean; inside: number;
+    cells: SceneModelCellsRecord | SceneAssetReference;
+};
+
+/** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
+    ``width`` texels wide. */
+type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; width: number};
 
 /** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
 type SceneCollarRules = {
@@ -1206,8 +1238,10 @@ type ScenePart = {
     rings (``ri``): the details name it ``overlay:<ov>:<ri>``. */
 type OverlayFeature = {ov: number; ri: number; feature: OverlayRing};
 
-/** Keep the vertical slab of width ``w`` about the line through ``c`` square to ``n``. */
-type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
+/** Keep the slab of width ``w`` about the plane through ``c`` square to ``n``: vertical where
+    ``nz`` is absent or nought, else the plane dips, ``n`` and ``nz`` its unit normal and ``cz``
+    the elevation of ``c`` (scene-relative). */
+type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number; nz?: number; cz?: number};
 /** Cut away everything above ``z``. */
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
@@ -1294,13 +1328,15 @@ type InspectionOptions = {
     narrow?: (key: string, clientX: number, clientY: number) => string | null;
 };
 
-/** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid;
+/** An embedded image as a data URI, vector rings, a layer's geometry, a ground image's values or
+    a 3-D model's cells. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid | SceneModelCellsRecord;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
         rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
-        values for ``value_grid``. An inline value resolves as it is. */
+        values for ``value_grid``, a model's cells for ``model_cells``. An inline value resolves
+        as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };
@@ -1433,6 +1469,8 @@ type SceneLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 type SceneStyle = {
     glow: Colour; relief: Colour; selection_rim: Colour; selection_line: Colour; boundary: Colour;
     measure: Colour; outline_fallback: Colour; backdrop_top: Colour; backdrop_bottom: Colour;
+    /** A section's line of the depth of investigation (color_ramps.DOI_LINE_COLOUR). */
+    doi_line: Colour;
 };
 
 /** What the page gives the three.js engine (scene_three.ts): the scene, and the page's readers

@@ -69,7 +69,7 @@ def _copy_part(part, parent, directory, kind):
 
 def _pack_field(value, kind, directory):
     _validate_payload(value, kind)
-    if kind in ("raster_image", "value_grid"):
+    if kind in ("raster_image", "value_grid", "model_cells"):
         text = _encoded(value)
         if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
             raise ValueError(
@@ -153,6 +153,11 @@ def package_scene_assets(
                     if len(copied) == 1
                     else {"scene_asset": {"kind": kind, "parts": copied}}
                 )
+    # A model's cells are drawn only once the reader asks for a section or a volume of it, so
+    # they wait beside the page however small the scene is.
+    for record in result.get("models", []):
+        if isinstance(record.get("cells"), dict) and not _parts(record["cells"], "model_cells"):
+            record["cells"] = _pack_field(record["cells"], "model_cells", directory)
     if not packed and not _exceeds_manifest_budget(result, asset_threshold_bytes):
         return result
     for collection, field, kind in _FIELDS:

@@ -315,49 +315,89 @@ def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):
     return grid, tuple(float(value) for value in origin), float(cell)
 
 
-def mask_above_terrain(grid: np.ndarray, origin, cell: float, terrain_of) -> np.ndarray:
-    """Blank regular-grid cells whose centre lies above the ground surface.
+@dataclass(frozen=True)
+class ColumnLimits:
+    """Where a body may lie in columns of ground (:func:`column_limits`): the highest elevation
+    a cell centre may stand at (``ceiling``, the ground; infinite where the terrain is unknown),
+    the lowest (``floor``, the ground less the core depth; minus infinity where none is given or
+    the terrain is unknown) and whether each column lies in the footprint (``inside``)."""
+
+    ceiling: np.ndarray
+    floor: np.ndarray
+    inside: np.ndarray
+
+    def holds(self, z) -> np.ndarray:
+        """Whether a cell centre at elevation ``z`` in each column lies within the limits."""
+
+        z = np.asarray(z, dtype=float)
+        return (z <= self.ceiling) & (z >= self.floor) & self.inside
+
+
+def column_limits(
+    x, y, terrain_of, max_depth_m: float | None = None, footprint=None
+) -> ColumnLimits:
+    """The limits a body is drawn within in the columns at (``x``, ``y``): no cell centre above
+    the ground, none deeper than ``max_depth_m`` below it, none outside ``footprint``.
 
     Octree cells near the surface can be hundreds of metres across; a cell whose centre is just
     below topography extends well into the air, and painting it onto the regular grid would put
-    body material above ground and make depth-to-top negative.
-    """
+    body material above ground and make depth-to-top negative. So whether a cell is held is
+    decided at its centre, on a regular grid's cells (:func:`mask_above_terrain`,
+    :func:`mask_outside_core`) and on a model's own cells alike."""
 
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    terrain = np.asarray(terrain_of(x.ravel(), y.ravel()), dtype=float).reshape(x.shape)
+    known = np.isfinite(terrain)
+    ceiling = np.where(known, terrain, np.inf)
+    floor = np.full(x.shape, -np.inf)
+    if max_depth_m is not None:
+        floor = np.where(known, terrain - float(max_depth_m), -np.inf)
+    inside = np.ones(x.shape, dtype=bool)
+    if footprint is not None and not footprint.is_empty:
+        from shapely import contains_xy
+
+        inside = contains_xy(footprint, x.ravel(), y.ravel()).reshape(x.shape)
+    return ColumnLimits(ceiling, floor, inside)
+
+
+def _grid_columns(grid: np.ndarray, origin, cell: float) -> tuple[np.ndarray, np.ndarray]:
     nz, ny, nx = grid.shape
     xs = origin[0] + (np.arange(nx) + 0.5) * cell
     ys = origin[1] + (np.arange(ny) + 0.5) * cell
-    xx, yy = np.meshgrid(xs, ys)
-    terrain = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float).reshape(ny, nx)
-    ceiling = np.where(np.isfinite(terrain), terrain, np.inf)
-    z_centres = origin[2] + (np.arange(nz) + 0.5) * cell
-    above = z_centres[:, None, None] > ceiling[None, :, :]
+    return np.meshgrid(xs, ys)
+
+
+def mask_above_terrain(grid: np.ndarray, origin, cell: float, terrain_of) -> np.ndarray:
+    """Blank regular-grid cells whose centre lies above the ground surface
+    (:func:`column_limits`)."""
+
+    limits = column_limits(*_grid_columns(grid, origin, cell), terrain_of)
+    z_centres = origin[2] + (np.arange(grid.shape[0]) + 0.5) * cell
     masked = grid.copy()
-    masked[above] = np.nan
+    masked[z_centres[:, None, None] > limits.ceiling[None, :, :]] = np.nan
     return masked
 
 
 def mask_outside_core(
     grid: np.ndarray, origin, cell: float, terrain_of, max_depth_m: float | None, footprint
 ) -> np.ndarray:
-    """Blank cells below ``max_depth_m`` under ground or in columns outside ``footprint``."""
+    """Blank cells below ``max_depth_m`` under ground or in columns outside ``footprint``
+    (:func:`column_limits`)."""
 
     if max_depth_m is None and footprint is None:
         return grid
-    nz, ny, nx = grid.shape
-    xs = origin[0] + (np.arange(nx) + 0.5) * cell
-    ys = origin[1] + (np.arange(ny) + 0.5) * cell
-    xx, yy = np.meshgrid(xs, ys)
+    columns = _grid_columns(grid, origin, cell)
+    # The terrain is read only where a core depth needs it.
+    limits = column_limits(
+        *columns,
+        terrain_of if max_depth_m is not None else (lambda x, y: np.full(len(x), np.nan)),
+        max_depth_m,
+        footprint,
+    )
+    z_centres = origin[2] + (np.arange(grid.shape[0]) + 0.5) * cell
     masked = grid.copy()
-    if max_depth_m is not None:
-        terrain = np.asarray(terrain_of(xx.ravel(), yy.ravel()), dtype=float).reshape(ny, nx)
-        floor = np.where(np.isfinite(terrain), terrain - float(max_depth_m), -np.inf)
-        z_centres = origin[2] + (np.arange(nz) + 0.5) * cell
-        masked[z_centres[:, None, None] < floor[None, :, :]] = np.nan
-    if footprint is not None and not footprint.is_empty:
-        from shapely import contains_xy
-
-        inside = contains_xy(footprint, xx.ravel(), yy.ravel()).reshape(ny, nx)
-        masked[:, ~inside] = np.nan
+    masked[z_centres[:, None, None] < limits.floor[None, :, :]] = np.nan
+    masked[:, ~limits.inside] = np.nan
     return masked
 
 
