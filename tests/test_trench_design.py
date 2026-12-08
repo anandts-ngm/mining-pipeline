@@ -436,6 +436,266 @@ def test_the_settings_are_refused_where_they_make_no_trench():
     assert TrenchSearch.declared({"reach_m": 2.0, "basis": "why"}).reach_m == 2.0
 
 
+# ---- trenches along a ground's strike ------------------------------------------------------------
+
+#: Attitudes of a vein striking north, which gives the sheets below their strike.
+NORTH_VEIN = pd.DataFrame(
+    {
+        "type": ["vein", "vein"],
+        "dip_direction_deg": [90.0, 90.0],
+        "dip_deg": [80.0, 80.0],
+        "easting": [310.0, 110.0],
+        "northing": [300.0, 120.0],
+        "georeference": ["recorded", "recorded"],
+    }
+)
+
+
+class _NoVehicle:
+    """A vehicle reach that reaches no line."""
+
+    def line_refusal(self, line):
+        return "unreachable"
+
+    def line_fields(self, line):
+        return {"reachable": False, "route_length_m": float("nan")}
+
+
+def _along(bits, *, short=False, boundary=None, reach=None, measured=NORTH_VEIN, **changes):
+    """Trenches across a near-miss sheet one column wide running north from 100 m north, 50 m
+    (two rows) per entry of ``bits``, each 50 m target in the realisations whose number has that
+    entry's bit set, or, for an entry that is a list, in the realisations it lists; each
+    realisation is its own interpretation, so a trench across a stretch reads its bit. With
+    ``short``, a second sheet 50 m long beside it. The table and the grounds' records by id."""
+
+    r = np.arange(REALISATIONS)
+    target = np.zeros((REALISATIONS, GRID.count), bool)
+    for n, bit in enumerate(bits):
+        stretch = _cells(12, slice(4 + 2 * n, 6 + 2 * n), slice(2, 6))
+        where = np.isin(r, bit) if isinstance(bit, list) else ((r >> bit) & 1).astype(bool)
+        target[where] |= stretch[None, :]
+    sheet = _cells(12, slice(4, 4 + 2 * len(bits)), slice(2, 6))
+    regions = [{"region_id": "NM01", "cells": np.flatnonzero(sheet), "status": "near miss"}]
+    if short:
+        stub = _cells(4, slice(4, 6), slice(2, 6))
+        target[(r & 1).astype(bool)] |= stub[None, :]
+        regions.append({"region_id": "NM02", "cells": np.flatnonzero(stub), "status": "near miss"})
+    model, depth = _model(target, groups=r)
+    changes.setdefault("minimum_information_nats", 0.0001)
+    search = _search(strike_tolerance_deg=0.0, **changes)
+    layer = TrenchLayer.build(model, depth, search.reach_m)
+    table, records = design_trenches(
+        layer, cell_grounds(model, layer, depth, regions, kind=NEAR_MISS_GROUND), terrain=_flat,
+        boundary=box(0, 0, 600, 600) if boundary is None else boundary, search=search,
+        dilation_cells=0, information_samples=256, measured=measured, reach=reach,
+    )  # fmt: skip
+    return table, {record["ground_id"]: record for record in records}
+
+
+def _programme(table, ground="NM01"):
+    chosen = table[table.programme.astype(bool) & (table.region_id == ground)]
+    return chosen.sort_values("along_strike_m").reset_index(drop=True)
+
+
+#: A sheet 300 m along its strike whose every 50 m tells something of its own.
+SIX = [0, 1, 2, 3, 4, 5]
+
+
+def test_a_long_ground_is_trenched_along_its_strike_and_a_short_one_once():
+    table, records = _along(SIX, short=True)
+    long, short = _programme(table, "NM01"), _programme(table, "NM02")
+    # Every station 50 m apart (the follow-up stage's spacing) where a line still crosses the
+    # 300 m sheet is taken: each reads 50 m of it the others do not.
+    assert records["NM01"]["strike_length_m"] == pytest.approx(300.0)
+    assert records["NM01"]["stations"] == len(long) == 6
+    assert np.allclose(np.diff(long.along_strike_m), 50.0)
+    assert np.allclose(long.azimuth_deg, 90.0) and np.allclose(np.diff(long.start_northing), 50.0)
+    assert (long.added_information_nats >= 0.0001).all()
+    assert "6 trenches 50 m apart along its 300 m strike length" in records["NM01"]["count_reason"]
+    assert "enough to test its continuity along strike" in records["NM01"]["count_reason"]
+    # A 50 m sheet has no second station 50 m along it.
+    assert len(short) == 1 and records["NM02"]["stations"] == 1
+    assert records["NM02"]["count_reason"].endswith(
+        "no line 50 m along strike from its first trench still crosses it"
+    )
+    # The programme ranks every trench by what it adds to its ground's trenches chosen before it.
+    programme = table[table.programme.astype(bool)].sort_values("programme_rank")
+    assert list(programme.programme_rank) == list(range(1, 8))
+    assert programme.added_information_nats.round(4).is_monotonic_decreasing
+    second = long[long.ground_trench == 2].iloc[0]
+    assert "It is trench 2 of the 6 across NM01 along its strike" in second.purpose
+    assert "to test the ground's continuity" in second.purpose
+
+
+def test_the_further_trenches_are_named_after_the_first_in_order_along_the_strike():
+    table, records = _along(SIX)
+    long = _programme(table)
+    first = long[long.ground_trench == 1].iloc[0]
+    assert first.trench_id == "TR-NM01" and first.design_id == "NM01-TR01"
+    assert first.along_strike_m == 0.0 and first.option_rank == 1
+    further = long[long.ground_trench > 1]
+    assert list(further.ground_trench) == list(range(2, 7))
+    assert list(further.trench_id) == [f"TR-NM01-{n}" for n in range(2, 7)]
+    options = records["NM01"]["options"]
+    assert list(further.design_id) == [f"NM01-TR{options + n - 1:02d}" for n in range(2, 7)]
+    assert further.option_rank.isna().all()
+    assert records["NM01"]["programme_trench"] == "TR-NM01"
+    assert records["NM01"]["programme_trenches"] == "; ".join(long.trench_id)
+
+
+def test_the_count_stops_where_the_next_trench_would_add_less_than_the_minimum():
+    # Every 50 m of this sheet tells the same as every other: once one trench reads it, the next
+    # adds nothing.
+    table, records = _along([0] * 6, minimum_information_nats=0.01)
+    record = records["NM01"]
+    assert len(_programme(table)) == 1 and record["stations"] > 1
+    assert "would add 0.0000 nats" in record["count_reason"]
+    assert (
+        "to what the first tells, below the 0.01 nats a trench must add" in record["count_reason"]
+    )
+    assert "too few to test its continuity along strike (at least 2)" in record["count_reason"]
+    # The same sheet whose stretches each tell their own gets a trench at every station.
+    table, records = _along(SIX, minimum_information_nats=0.01)
+    assert len(_programme(table)) == records["NM01"]["stations"]
+
+
+def test_a_ground_with_a_second_station_gets_the_continuity_floor():
+    # The first 50 m of this sheet tells which half of the interpretations holds (0.69 nats);
+    # the next two each single out one interpretation, adding about 0.05 nats, under a tenth of
+    # what the first tells but above the minimum.
+    table, records = _along([0, [7], [13]])
+    long, record = _programme(table), records["NM01"]
+    first = long[long.ground_trench == 1].iloc[0]
+    assert record["stations"] == 3 and len(long) == 2
+    second = long[long.ground_trench == 2].iloc[0]
+    assert 0.0001 <= second.added_information_nats < 0.1 * first.information_gain_nats
+    reason = record["count_reason"]
+    assert reason.startswith(
+        "2 trenches 50 m apart along its 150 m strike length, enough to test its continuity "
+        "along strike (at least 2); the count ends at the continuity floor: the next trench"
+    )
+    assert "under the 0.0693 nats a trench beyond the continuity floor must add" in reason
+    assert reason.endswith(
+        f"; {second.trench_id} ({second.added_information_nats:.4f} nats) is taken for the "
+        "continuity floor, though under the 0.0693 nats a trench beyond it must add"
+    )
+    # A count the floor raised ends at the floor when the stations run out after it, too.
+    table, records = _along([0, [7]])
+    assert len(_programme(table)) == records["NM01"]["stations"] == 2
+    assert (
+        "; the count ends at the continuity floor: the one other station where a line crosses it "
+        "is taken; TR-NM01-2" in records["NM01"]["count_reason"]
+    )
+    # A cap below the floor holds.
+    table, _ = _along([0, [7], [13]], maximum_per_ground=1)
+    assert len(_programme(table)) == 1
+
+
+def test_beyond_the_floor_a_trench_must_add_a_share_of_what_the_first_tells():
+    from mining_pipeline.core.drilling.trench_settings import trench_bases
+
+    # Three stretches that each tell their own half of the interpretations, then two that each
+    # single out one interpretation, adding under a tenth of what the first tells.
+    table, records = _along([0, 1, 2, [7], [13]])
+    long, record = _programme(table), records["NM01"]
+    assert record["stations"] == 5 and len(long) == 3
+    assert (long.added_information_nats > 0.6).all()
+    assert "; the count ends at the share of the first: the next trench" in record["count_reason"]
+    assert (
+        "to what the 3 before it tell, under the 0.0693 nats a trench beyond the continuity floor "
+        "must add, 0.1 of the 0.6931 nats its first tells alone" in record["count_reason"]
+    )
+    assert "taken for the continuity floor" not in record["count_reason"]
+    # Two trenches that each clear the share end at the share, not the floor: the floor raised
+    # nothing.
+    table, records = _along([0, 1, [7]])
+    assert len(_programme(table)) == 2
+    assert "; the count ends at the share of the first: the next" in records["NM01"]["count_reason"]
+    # With no share asked, every station that adds at least the minimum is taken.
+    table, records = _along([0, 1, 2, [7], [13]], minimum_share_of_first=0.0)
+    assert len(_programme(table)) == 5
+    assert "the count ends with the stations exhausted" in records["NM01"]["count_reason"]
+    assert TrenchSearch().minimum_share_of_first == 0.1
+    assert "judgement" in trench_bases()["minimum_share_of_first"].lower()
+    for share in (1.0, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="share of the first trench"):
+            TrenchSearch.declared({"minimum_share_of_first": share})
+
+
+def test_a_ground_with_no_strike_keeps_its_one_trench():
+    model, depth = _model(_target(BLOCK))
+    table, (record,) = _trench(model, depth)
+    chosen = table[table.programme.astype(bool)]
+    assert len(chosen) == 1 and record["strike_deg"] is None
+    assert chosen.iloc[0].trench_id == "TR-01" and chosen.iloc[0].ground_trench == 1
+    assert record["programme_trench"] == record["programme_trenches"] == "TR-01"
+    assert record["count_reason"] == (
+        "no strike is known, so it is crossed by one trench, which tests its width"
+    )
+    assert "along its strike" not in chosen.iloc[0].purpose
+    assert table[~table.programme.astype(bool)].ground_trench.isna().all()
+
+
+def test_trenches_along_the_strike_keep_the_boundary_and_are_kept_and_flagged_unreached():
+    table, records = _along(SIX, boundary=box(0, 0, 600, 260))
+    long = _programme(table)
+    assert 1 < len(long) < records["NM01"]["stations"]
+    assert (long[["start_northing", "end_northing"]] <= 260.0).all().all()
+    assert "3 leaving the licence or the analysis extent" in records["NM01"]["count_reason"]
+    # Where no vehicle reaches any line, the ground's first trench is kept and flagged (the
+    # owner's decision of 8 December 2026), and so is every trench along its strike.
+    table, records = _along(SIX, reach=_NoVehicle())
+    long = _programme(table)
+    assert records["NM01"]["fallback"] and len(long) == 6
+    assert (long.status == "proposed, no accessible site").all()
+    assert (long.site_flag == "unreachable").all() and not long.reachable.any()
+
+
+def test_a_declared_cap_or_budget_ends_a_ground_s_count():
+    table, records = _along(SIX, maximum_per_ground=2)
+    assert len(_programme(table)) == 2
+    assert records["NM01"]["count_reason"].endswith("designs.trenches.maximum_per_ground allows 2")
+    costs = {"per_m_usd": 10.0, "basis": "test"}
+    table, records = _along(SIX, costs=costs, budget_usd=2000.0)
+    long = _programme(table)
+    assert len(long) == 4 and long.cost_usd.sum() <= 2000.0
+    assert "past its budget of USD 2,000 (USD 1,800 already)" in records["NM01"]["count_reason"]
+    for changes, refusal in (
+        ({"maximum_per_ground": 0}, "at least one trench"),
+        ({"budget_usd": 1000.0}, "needs a trench price"),
+        ({"budget_usd": -1.0, "costs": costs}, "nonnegative"),
+        ({"exploration_stage": "regional"}, "none of the stages"),
+        ({"stage_spacing_m": {"follow-up": 0.0}}, "must be positive"),
+        ({"continuity_trenches": 1}, "at least two trenches"),
+    ):
+        with pytest.raises(ValueError, match=refusal):
+            TrenchSearch.declared(changes)
+
+
+def test_the_spacing_is_the_stage_of_work_s_from_the_processing_standard():
+    from mining_pipeline.core.drilling.trench_settings import trench_bases
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    standard = operation_standard("drilling.calculate")["designs?"]["trenches"]
+    assert standard["stage_spacing_m"] == {"reconnaissance": 200.0, "follow-up": 50.0,
+                                           "detailed": 25.0}  # fmt: skip
+    assert TrenchSearch().exploration_stage == "follow-up"
+    assert TrenchSearch().strike_spacing_m == 50.0 and TrenchSearch().continuity_trenches == 2
+    detailed = TrenchSearch.declared({"exploration_stage": "detailed", "basis": "test"})
+    assert detailed.strike_spacing_m == 25.0
+    bases = trench_bases()
+    assert "Evidence of Mineral Contents) Rules 2015" in bases["stage_spacing_m"]
+    assert "TsNIGRI (1991" in bases["stage_spacing_m"] and "JORC" in bases["stage_spacing_m"]
+    assert "judgement" in bases["exploration_stage"].lower()
+    assert "TsNIGRI" in bases["continuity_trenches"]
+    # A detailed stage lays its stations 25 m apart along the same sheet; the count stays by
+    # value: a second line across a 50 m stretch another trench reads adds nothing.
+    table, records = _along(SIX, exploration_stage="detailed")
+    along = _programme(table).along_strike_m
+    assert records["NM01"]["stations"] == 12 and len(along) == 6
+    assert np.allclose(along % 25.0, 0.0) and not np.allclose(along % 50.0, 0.0)
+
+
 # ---- the designs stage ---------------------------------------------------------------------------
 
 

@@ -19,10 +19,12 @@ from mining_pipeline.engine.workflows.hole_value_trenches import TRENCH_CLASSES
 from tests.test_hole_value import _inputs, _no_hole, _with_body_hole
 
 
-def _with_body_trench(drill: Path, *, cost: float | None = None, body: str = "open body"):
+def _with_body_trench(drill: Path, *, cost: float | None = None, body: str = "open body",
+                      further: bool = False):  # fmt: skip
     """``drill`` with a programme trench TR-DB01 across ``body``, 60 m long, reading 25 m of its
     own columns, whose channel samples tell the calculation's models nothing (0 nats), costed
-    ``cost`` where given."""
+    ``cost`` where given; with ``further``, a second, TR-DB01-2, 50 m before it along the body's
+    strike, reading 10 m of it."""
 
     designs = drill / "06_designs"
     trench = dict.fromkeys([*TRENCH_COLUMNS, *BODY_TRENCH_FIELDS]) | {
@@ -48,13 +50,31 @@ def _with_body_trench(drill: Path, *, cost: float | None = None, body: str = "op
         "body_hole": "",
         "body_m": 25.0,
         "body_crossing_share": 1.0,
+        "ground_trench": 1,
+        "along_strike_m": 0.0,
     }
-    pd.DataFrame([trench]).to_csv(designs / "Trench_Designs.csv", index=False)
+    rows = [trench]
+    if further:
+        rows.append(
+            trench
+            | {
+                "design_id": "DB01-TR04",
+                "trench_id": "TR-DB01-2",
+                "programme_rank": 2,
+                "option_rank": None,
+                "ground_trench": 2,
+                "along_strike_m": -50.0,
+                "added_information_nats": 0.2,
+                "body_m": 10.0,
+            }
+        )
+    pd.DataFrame(rows).to_csv(designs / "Trench_Designs.csv", index=False)
     ground = dict.fromkeys([*GROUND_COLUMNS, *BODY_GROUND_FIELDS]) | {
         "ground_id": "DB01",
         "ground_kind": "deposit body",
         "status": "trenched",
         "programme_trench": "TR-DB01",
+        "programme_trenches": "TR-DB01-2; TR-DB01" if further else "TR-DB01",
         "body_target": body,
         "body_id": body,
         "body_model_label": "Porphyry",
@@ -167,3 +187,38 @@ def test_a_body_trench_worth_nothing_is_not_worth_digging_at_any_price():
     assert trench_class(22_632.0, nan) == "not costed"
     assert trench_class(22_632.0, 5_000.0) == "exploration trench"
     assert trench_class(22_632.0, 30_000.0) == "not worth digging"
+
+
+def test_a_further_trench_along_a_body_s_strike_is_a_continuity_trench(tmp_path):
+    """The valuation reads one crossing of a body, its first trench's; a further trench along the
+    body's strike adds nothing it values, and is classed a continuity trench at every base rate,
+    whatever it costs (the owner's decision of 8 December 2026)."""
+
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    _with_body_trench(inputs["drill_run"], cost=5_000.0, further=True)
+    result = execute(spec, tmp_path / "out", **inputs)
+    values = pd.read_csv(tmp_path / "out" / "Trench_Values.csv").set_index("trench_id")
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv").set_index("target")
+    given = as_float(targets.loc["open body", "value_of_information_given_crossing_usd"])
+    assert list(values.index) == ["TR-DB01", "TR-DB01-2"]
+    first, further = values.loc["TR-DB01"], values.loc["TR-DB01-2"]
+    assert first["ground_trench"] == 1 and further["ground_trench"] == 2
+    assert first["value_of_information_usd"] == pytest.approx(given)
+    assert first["trench_class"] == "exploration trench"
+    # The further trench is read with its own line, and credited with nothing.
+    assert further["body_m"] == 10.0 and further["added_information_nats"] == 0.2
+    assert further["value_of_information_usd"] == 0.0
+    assert further["trench_class"] == TRENCH_CLASSES[3] == "continuity trench"
+    for rate in ("low", "high"):
+        assert further[f"trench_class_{rate}"] == "continuity trench"
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    record = facts["body_trenches"]
+    assert record["trenches"] == ["TR-DB01", "TR-DB01-2"]
+    assert "continuity trench" in record["classes"]
+    assert "TR-DB01-2 along the strike of open body, a continuity trench" in record["statement"]
+    assert [row["class"] for row in result["trenches"]] == [
+        "exploration trench",
+        "continuity trench",
+    ]

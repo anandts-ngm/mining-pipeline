@@ -216,7 +216,7 @@ def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what
     settings = PackageSettings(area=AREA, declination_date=DATE)
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     words = " ".join(" ".join(summary_lines(trench_view(scene), None, [])).split())
-    assert "ranked by what its channel samples would settle" in words
+    assert "ranked by what their channel samples would settle" in words
     assert (
         "dug as trench; 20 m stepped; 2 pits where too steep for a trench; 1,443 m3; 102 channel "
         "samples."
@@ -258,6 +258,89 @@ def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines
         header = next(text for text in texts if text.startswith("Settles:"))
         assert "interpretations" in header.split()
         assert "1 of 9; about 95%\n(2.991 nats)" in texts
+    finally:
+        plt.close(figure)
+
+
+def _along_strike(run) -> None:
+    """The run's TV01 with a second programme trench along its strike, TR-01-2, laid parallel to
+    TR-01 50 m north of it and named after it, as the drill calculation lays and names them (the
+    owner's decision of 8 December 2026)."""
+
+    from tests.test_drill_package import _trench
+
+    designs = run / "06_designs"
+    table = pd.read_csv(designs / "Trench_Designs.csv", dtype={"trench_id": str})
+    first = table.trench_id == "TR-01"
+    measures = [
+        "ground_trench",
+        "along_strike_m",
+        "information_gain_nats",
+        "added_information_nats",
+    ]
+    table.loc[first, measures] = [1, 0.0, 0.5, 0.5]
+    further = _trench(
+        "TR-01-2", "TV01-TR03", (600190.0, 5400300.0), (600310.0, 5400300.0), programme=True,
+        rank=2, option=None, expected=30.0,
+    ) | {
+        "ground_trench": 2, "along_strike_m": 50.0, "information_gain_nats": 0.3,
+        "added_information_nats": 0.12, "added_information_se_nats": 0.01,
+    }  # fmt: skip
+    pd.concat([table, pd.DataFrame([further])], ignore_index=True).to_csv(
+        designs / "Trench_Designs.csv", index=False
+    )
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    summary["trenches"]["regions"][0]["programme_trenches"] = "TR-01; TR-01-2"
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_a_ground_s_trenches_along_its_strike_are_each_drawn_and_say_their_place(tmp_path):
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import drill_package_trenches
+    from mining_pipeline.products.drill_package_plan import plan_figure
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.trench_package import methods
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run)
+    _searched(run)
+    _along_strike(run)
+    scene = load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
+    view = trench_view(scene)
+    assert [t["name"] for t in view.trench_designs if t["programme"]] == ["TR-01", "TR-01-2"]
+    words = " ".join(" ".join(summary_lines(view, None, [])).split())
+    assert "1. TR-01, across target volume TV01" in words
+    assert "2. TR-01-2, across target volume TV01" in words
+    assert (
+        "It is one of 2 trenches laid parallel along the strike of TV01 (TR-01, TR-01-2), which "
+        "together show whether it continues along strike; it lies 50 m along strike from TR-01."
+    ) in words
+    assert (
+        "its samples would settle the 2nd most, given the trenches chosen before it on its "
+        "ground, about which geological picture holds"
+    ) in words
+    statements = " ".join(" ".join(methods(prepare_drawing(view), None)).split())
+    assert (
+        "It is trench 2 of the 2 across TV01 along its strike, laid parallel to TR-01 +50 m along "
+        "the strike from it, to test the ground's continuity"
+    ) in statements
+    assert "A ground with a strike adds trenches along it" in statements
+    # The trench table ranks the further trench by what it adds to the first.
+    _, _, rows, note = drill_package_trenches.trench_table(view, "Area")
+    cells = {row["trench"]: row["information"] for row in rows}
+    assert (
+        cells["TR-01-2"].startswith("2 of 2; adds about 11%") and "(0.120 nats)" in cells["TR-01-2"]
+    )
+    assert "named after its first (-2, -3, ... along the strike)" in note
+    # The drill package's line names both, and the plan draws both as programme trenches.
+    lines = " ".join(drill_package_trenches.trench_package_line(view, lambda text, *_: [text]))
+    assert "TR-01: target volume TV01." in lines and "TR-01-2: target volume TV01." in lines
+    figure = plan_figure(prepare_drawing(view))
+    try:
+        labels = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert any(label.startswith("TR-01 (programme trench)") for label in labels)
+        assert any(label.startswith("TR-01-2 (programme trench)") for label in labels)
     finally:
         plt.close(figure)
 
