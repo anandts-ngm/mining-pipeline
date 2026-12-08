@@ -287,6 +287,7 @@ def execute(
         "run_id": run_id or _run_id(output),
         "epsg": spec.epsg,
         "bodies": models["bodies"],
+        "models": models["models"],
         "surface_rgb": None,
         "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
@@ -1017,6 +1018,7 @@ def _models(
     from mining_pipeline.products.scene_characteristics import CHARACTERISTICS_NOTE, read_properties
     from mining_pipeline.products.scene_coincidence import coincidence_layers
     from mining_pipeline.products.scene_deposits import deposit_bodies
+    from mining_pipeline.products.scene_model_cells import MODEL_CELLS_NOTE, model_cells
 
     shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
@@ -1024,6 +1026,8 @@ def _models(
     shells, absent, certain, without = _opening_shells(
         shells, spec, modelled, areas, terrain, characterised
     )
+    unmodelled: list[str] = []
+    cells = model_cells(shells, terrain, notes=unmodelled)
     keys = ("scope_area", "scope_method", "scope_lines", "licence_wide")
     headings: dict[str, dict] = {}
     for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
@@ -1059,6 +1063,9 @@ def _models(
     notes += deposit_notes
     if characterised:
         notes.append(CHARACTERISTICS_NOTE)
+    if cells:
+        notes.append(MODEL_CELLS_NOTE)
+    notes += unmodelled
     coincidence["drawn"] = [record["label"] for record in coincident]
     certainty = {
         "drawn": [record["node_id"] for record in certain],
@@ -1081,8 +1088,13 @@ def _models(
         "grids": grids,
         "bodies": [*shells, *certain, *coincident, *deposits],
         "deposits": deposits,
+        "models": cells,
         "notes": notes,
         "facts": {
+            "models": [
+                {"key": model["key"], "cells": model["cells"]["count"], "inside": model["inside"]}
+                for model in cells
+            ],
             "coincidence": coincidence,
             "certainty": certainty,
             "deposit_hypotheses": deposit_facts,

@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid" | "model_cells";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -514,6 +514,10 @@ type ShellScaleLegend = {
     normalization: string;
     basis: string;
     colours: string[];
+    /** The whole band a value on the scale is coloured from (color_ramps.shell_scale_band): its
+        red, green and blue bytes as base64 text, absent on a page written before 8 December
+        2026. */
+    band?: string;
     decades: {value: number; position: number; text: string}[];
 };
 
@@ -856,6 +860,30 @@ type SceneDocument = {
     absent_shells?: SceneAbsentShell[];
     /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
     shell_scales?: Record<string, ShellScaleLegend>;
+    /** The cells of each 3-D model the shells are drawn from (scene_model_cells.model_cells),
+        which the page's sections and volumes are drawn from. */
+    models?: SceneModel[];
+};
+
+/** A 3-D model's cells as the scene carries them (scene_model_cells): its octree's lowest
+    corner, finest cell's side, root cells along each axis, depth and cell count, and as
+    deflated base64 text its node codes (a byte a node, depth first) and, a cell at a time in
+    the octree's order, its value (float32), flags (a byte), tent reaches (six bytes, eighths
+    of its side: below and above its centre along each axis) and the pairs (uint32) of cells
+    whose tents cut another's. */
+type SceneModelCellsRecord = {
+    encoding: "octree_cells"; origin: Vec3; finest_m: number; roots: [number, number, number]; depth: number; count: number;
+    tree: string; values: string; flags: string; reach: string; cuts: string;
+};
+/** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
+    scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
+    drawn between centres in log10, the index and level its depth of investigation is judged
+    by, whether it has a part beyond it the page draws on demand, how many of its cells are
+    inside, and its cells, written into the page or in a file beside it. */
+type SceneModel = {
+    key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
+    doi_basis: string; beyond_doi: boolean; inside: number;
+    cells: SceneModelCellsRecord | SceneAssetReference;
 };
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */

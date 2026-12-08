@@ -23,7 +23,18 @@ _FIELDS = (
     ("overlays", "rings", "vector_rings"),
     ("bodies", "geometry", "layer_geometry"),
     ("textured", "geometry", "layer_geometry"),
+    ("models", "cells", "model_cells"),
 )
+#: How a 3-D model's cells are written (``products.scene_model_cells``), and the fields of the
+#: record: the encoding, the octree's lowest corner, finest side, root cells along each axis,
+#: depth and cell count, and as base64 text its node codes and each cell's value, flags, tent
+#: reaches and the pairs of cells whose tents cut another's.
+MODEL_CELLS_ENCODING = "octree_cells"
+MODEL_CELL_FIELDS = (
+    "encoding", "origin", "finest_m", "roots", "depth", "count",
+    "tree", "values", "flags", "reach", "cuts",
+)  # fmt: skip
+_MODEL_CELL_ARRAYS = ("tree", "values", "flags", "reach", "cuts")
 #: The fields of a ground image's value grid (``products.scene_values.value_grid``): its encoding,
 #: cells across and up, least value, step and unit, and the deflated steps as base64 text; and,
 #: for a grid cut into steps of its log10, its ``space`` (``VALUE_GRID_SPACES``).
@@ -164,12 +175,45 @@ def _validate_values(value):
         raise ValueError("value grid steps must be base64 text")
 
 
+def _validate_model_cells(value):
+    if not isinstance(value, dict) or set(value) != set(MODEL_CELL_FIELDS):
+        raise ValueError("model cells asset requires exactly a model's cell fields")
+    if value["encoding"] != MODEL_CELLS_ENCODING:
+        raise ValueError("model cells asset has an unknown encoding")
+
+    def whole(item) -> bool:
+        return isinstance(item, int) and not isinstance(item, bool) and item >= 0
+
+    def finite(item) -> bool:
+        return isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)
+
+    if (
+        not isinstance(value["origin"], list)
+        or len(value["origin"]) != 3
+        or not all(finite(item) for item in value["origin"])
+        or not finite(value["finest_m"])
+        or value["finest_m"] <= 0
+        or not isinstance(value["roots"], list)
+        or len(value["roots"]) != 3
+        or not all(whole(item) and item > 0 for item in value["roots"])
+        or not whole(value["depth"])
+        or not whole(value["count"])
+    ):
+        raise ValueError("model cells asset requires a finite octree frame")
+    for name in _MODEL_CELL_ARRAYS:
+        if not isinstance(value[name], str) or not _BASE64.fullmatch(value[name]):
+            raise ValueError("model cell arrays must be base64 text")
+
+
 def _validate_payload(value, kind):
     if kind == "layer_geometry":
         _validate_geometry(value)
         return
     if kind == "value_grid":
         _validate_values(value)
+        return
+    if kind == "model_cells":
+        _validate_model_cells(value)
         return
     if kind == "raster_image":
         if not isinstance(value, str) or not re.fullmatch(

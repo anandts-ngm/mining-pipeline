@@ -1,3 +1,4 @@
+import base64
 import json
 
 import matplotlib
@@ -594,6 +595,9 @@ def test_a_shell_scale_legend_gives_the_bar_its_colours_and_decades():
     assert len(legend["colours"]) == color_ramps.SHELL_BAR_COLOURS
     assert legend["colours"][0] == "#{:02x}{:02x}{:02x}".format(*band[0])
     assert legend["colours"][-1] == "#{:02x}{:02x}{:02x}".format(*band[-1])
+    # The whole band rides with the bar, for the sections and volumes the page colours itself.
+    carried = np.frombuffer(base64.b64decode(legend["band"]), dtype=np.uint8).reshape(-1, 3)
+    assert np.array_equal(carried, band)
     assert [(d["text"], d["position"]) for d in legend["decades"]] == [
         ("10⁻⁵", 0.0),
         ("10⁻⁴", 0.25),

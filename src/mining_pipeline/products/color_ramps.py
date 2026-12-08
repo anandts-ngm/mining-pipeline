@@ -19,6 +19,7 @@ chronostratigraphic ages) keep them; lithological classes without one take
 
 from __future__ import annotations
 
+import base64
 import importlib.metadata
 import math
 from dataclasses import dataclass
@@ -734,7 +735,9 @@ def shell_scale_legend(name: str) -> dict:
     """What a view's legend draws of the shell scale ``name``: its bar's colours as the solids
     draw them, evenly from its minimum to its maximum, its unit, limits, palette and basis, and a
     tick at each whole decade between them, with its value, its place along the bar (0 to 1) and
-    its text."""
+    its text. ``band`` is the whole band the view colours a value on the scale from
+    (:func:`shell_scale_band`), its red, green and blue bytes as base64 text, which a section and
+    a volume read as :func:`shell_scale_rgba` does."""
 
     scale = SHELL_SCALES[name]
     band = shell_scale_band(name)
@@ -750,6 +753,7 @@ def shell_scale_legend(name: str) -> dict:
         "normalization": "log",
         "basis": scale.basis,
         "colours": ["#{:02x}{:02x}{:02x}".format(*band[index]) for index in picked],
+        "band": base64.b64encode(band.tobytes()).decode("ascii"),
         "decades": [
             {
                 "value": 10.0**power,
