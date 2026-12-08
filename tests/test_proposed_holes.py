@@ -13,6 +13,8 @@ import pytest
 from shapely.geometry import box
 
 from tests.helpers.proposed import (
+    COLLAR_SLOPE_DEG,
+    ROUTE_M,
     SITE_RECORD,
     drill_run,
     empty_drill_run,
@@ -209,13 +211,12 @@ def test_a_hole_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_the
     assert first["proposal"]["site_note"] == site_footnote(SITE_RECORD)
     assert (second["label"], second["proposal"]["site_flag"]) == ("TH-02 · #2", None)
     assert second["proposal"]["site_note"] is None
-    # Each carries the steepest collar its run took, which the view's hole sketch reads a
-    # sketched collar against; a run that recorded no collar sites gives none.
-    assert first["proposal"]["slope_limit_deg"] == second["proposal"]["slope_limit_deg"] == 15.0
-    plain, _ = proposed_holes(
-        [drill_run(tmp_path / "plain", E0, N0, epsg=EPSG)], [], epsg=EPSG, areas=AREAS
-    )
-    assert {hole["proposal"]["slope_limit_deg"] for hole in plain} == {None}
+    # Each hole's details give the slope its collar stands on and, where a vehicle reaches it,
+    # the route's length.
+    assert [hole["proposal"]["terrain_slope_deg"] for hole in (first, second)] == [
+        COLLAR_SLOPE_DEG
+    ] * 2
+    assert [hole["proposal"]["route_length_m"] for hole in (first, second)] == [None, ROUTE_M]
 
 
 def test_hole_values_of_another_run_or_twice_over_are_refused(tmp_path):

@@ -29,7 +29,7 @@ ELEMENTS = [
 ]  # fmt: skip
 #: Latin words the page keeps on purpose: the units and the currency stated with a number, the
 #: probability of a predicted grade (P), the points of a measurement, the keys and file format the
-#: controls name, the satellite (Sentinel) and the colour space (sRGB) a natural-colour image names, the language buttons, acronyms and
+#: controls name, the dots an inch a print snapshot's size is given in (dpi), the satellite (Sentinel) and the colour space (sRGB) a natural-colour image names, the language buttons, acronyms and
 #: software the dictionary keeps, the design system the controls follow, its maker and its licence
 #: as About credits them, the palettes' names, and the codes proposed hole and trench ids
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
@@ -40,7 +40,7 @@ ELEMENTS = [
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA", "BF",
-    "Esc", "Home", "End", "Enter", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
+    "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
     "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource", "JORC", "X", "Y", "Z",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
@@ -120,6 +120,8 @@ CHECKS = r"""
   const middle=canvas.getBoundingClientRect(),[x,y]=[(middle.left+middle.right)/2,(middle.top+middle.bottom)/2];
   canvas.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:x,clientY:y}));canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:x,clientY:y}));
   draw();result.sketched=sketch.declared().length;sweep('sketched',sketchPanel);sketching.click();
+  // The snapshot's sizes, then the snapshot at the screen's size.
+  document.getElementById('tool-snapshot-size').click();sweep('snapshot sizes',document.getElementById('snapshot-menu'));
   document.getElementById('tool-snapshot').click();
  }catch(error){result.error=String(error&&error.stack||error);finish();}
  function finish(){if(document.getElementById('language-result'))return;const output=document.createElement('pre');output.id='language-result';output.textContent=JSON.stringify(result);document.body.append(output);}

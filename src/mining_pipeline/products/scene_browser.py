@@ -48,10 +48,12 @@ VIEWER_SCRIPTS = (
     "scene_value_drape.js",
     "scene_search.js",
     "scene_link.js",
+    "scene_linked_views.js",
     "scene_hover.js",
     "scene_legend.js",
     "scene_toast.js",
     "scene_sketch.js",
+    "scene_snapshot.js",
     "scene_three.js",
     "scene_page.js",
 )
@@ -89,10 +91,12 @@ PROVENANCE_ASSETS = (
     "viewer/scene_value_drape.js",
     "viewer/scene_search.js",
     "viewer/scene_link.js",
+    "viewer/scene_linked_views.js",
     "viewer/scene_hover.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
     "viewer/scene_sketch.js",
+    "viewer/scene_snapshot.js",
     "viewer/scene_three.js",
     "viewer/scene_page.js",
     "viewer/NOTICE-blueprint.txt",
@@ -431,7 +435,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hover-card b{display:block;font-size:var(--fs-body);font-weight:600;overflow-wrap:anywhere}#hover-card small{display:block;color:var(--muted)}
 #hover-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 8px;margin:4px 0 0}#hover-card dt{color:var(--muted)}#hover-card dd{margin:0;overflow-wrap:anywhere}
 #tooltip kbd{flex:none;min-width:8px;padding:0 4px;border-radius:var(--radius);background:var(--bp-white);color:var(--bp-gray-1);font:600 var(--fs-note)/16px var(--font-ui);text-align:center;box-shadow:0 0 0 1px rgba(17,20,24,.1),0 1px 3px rgba(17,20,24,.1)}
-#licence-menu,#documents-panel,#context-menu{background:var(--popover);border:1px solid var(--popover-edge);box-shadow:var(--shadow-popover)}
+#licence-menu,#snapshot-menu,#documents-panel,#context-menu{background:var(--popover);border:1px solid var(--popover-edge);box-shadow:var(--shadow-popover)}
 #licence-menu{position:fixed;top:var(--toolbar-h);left:12px;min-width:200px;padding:4px;border-radius:0 0 var(--radius) var(--radius);z-index:7}
 #licence-menu a{position:relative;display:block;padding:4px 12px 4px 32px;border-radius:var(--radius);color:var(--text);text-decoration:none;white-space:nowrap;font-size:var(--fs-group);line-height:20px}
 #licence-menu a:hover,#licence-menu a:focus-visible{background:var(--item-hover)}
@@ -558,7 +562,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #sketch-panel input:is([type=text],[type=number]){box-sizing:border-box;width:100%;min-width:0;height:var(--control-h);padding:0 8px;border:0;border-radius:var(--radius);background:rgba(17,20,24,.3);box-shadow:inset 0 0 0 1px var(--edge);color:var(--text);font:var(--fs-body) var(--font-ui)}
 #sketch-panel dl{display:grid;grid-template-columns:112px minmax(0,1fr);gap:3px 8px;margin:8px 0 0}#sketch-panel dt{color:var(--muted)}#sketch-panel dd{margin:0}
 #sketch-panel table{width:100%;margin:8px 0 0;border-collapse:collapse;font-size:var(--fs-note)}#sketch-panel th{color:var(--muted);font-weight:400;text-align:left}#sketch-panel :is(th,td){padding:3px 8px 3px 0;border-bottom:1px solid var(--rule);vertical-align:top}#sketch-panel td+td{white-space:nowrap}
-#sketch-panel .note{margin:8px 0 0;color:var(--muted);font-size:var(--fs-note)}#sketch-panel button:disabled{opacity:.5;cursor:not-allowed}
+#sketch-panel .note{margin:8px 0 0;color:var(--muted);font-size:var(--fs-note)}#sketch-panel #sketch-verdict{margin:10px 0 0}#sketch-panel #sketch-verdict:empty{display:none}#sketch-panel button:disabled{opacity:.5;cursor:not-allowed}
 #about{max-width:720px;max-height:80vh;padding:16px 20px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
 #about::backdrop{background:rgba(17,20,24,.7)}#about h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}#about .grpnote{margin:0 0 8px;color:var(--text-2)}#about .grpnote b{color:var(--text)}
 #about .credits{color:var(--muted)}
@@ -640,6 +644,9 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #warn{position:fixed;left:calc(var(--rail-w) + 12px);bottom:calc(var(--status-h) + 12px);z-index:6;max-width:420px;padding:8px 12px;border-radius:var(--radius);background:var(--bp-red-3);color:var(--bp-white);box-shadow:var(--shadow-popover)}
 #isolation{position:fixed;left:calc((var(--free-left,0px) + 100vw) / 2);transform:translateX(-50%);bottom:calc(var(--status-h) + 10px);z-index:4;max-width:70vw;display:flex;align-items:center;gap:8px;padding:4px 4px 4px 12px;border-color:var(--pressed-edge)}
 #context-menu{position:fixed;z-index:8;display:flex;flex-direction:column;min-width:150px;max-width:280px;padding:4px;border-radius:var(--radius)}
+#snapshot-menu{position:fixed;top:var(--toolbar-h);z-index:7;display:flex;flex-direction:column;padding:4px;border-radius:0 0 var(--radius) var(--radius)}
+#snapshot-menu button{display:block;min-height:var(--control-h);padding:4px 8px;border:0;border-radius:var(--radius);background:none;color:var(--text);font:var(--fs-body)/16px var(--font-ui);font-variant-numeric:tabular-nums;text-align:left;white-space:nowrap;cursor:pointer}
+#snapshot-menu button:hover{background:var(--item-hover)}#snapshot-menu button:active{background:var(--minimal-down)}#snapshot-menu button:focus-visible{outline-offset:-2px}
 #context-menu .name{padding:2px 8px 4px;color:var(--muted);font-size:var(--fs-note);overflow-wrap:anywhere}
 #context-menu button{display:block;width:100%;min-height:var(--control-h);padding:4px 8px;border:0;border-radius:var(--radius);background:none;color:var(--text);font:var(--fs-body)/16px var(--font-ui);text-align:left;cursor:pointer}
 #context-menu button:hover{background:var(--item-hover)}#context-menu button:active{background:var(--minimal-down)}#context-menu button:focus-visible{outline-offset:-2px}
@@ -661,10 +668,10 @@ __EARLY_JS__</script>
 <canvas id="c"></canvas>
 <div id="toolbar" role="toolbar"><span class="lead"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" class="icon" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence"><scene-icon name="caret-down"></scene-icon></button><label class="goto"><span data-say="Go to">Go to</span><select id="goto"></select></label><span class="search"><scene-icon name="search"></scene-icon><input id="search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" autocomplete="off" spellcheck="false" data-label="Search the view" data-placeholder="Find a hole, trench, body or line"></span></span>
 <span class="group"><button type="button" class="icon" data-view="plan" data-tip="Plan view, north up"><scene-icon name="map"></scene-icon></button><button type="button" class="letter" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" class="letter" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" class="letter" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" class="letter" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" class="icon" data-view="oblique" data-tip="Oblique view"><scene-icon name="cube"></scene-icon></button><button type="button" class="icon" id="view-reset" data-tip="Back to the opening view" data-key="R"><scene-icon name="home"></scene-icon></button></span>
-<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-sketch" aria-pressed="false" data-tip="Sketch a proposed hole and preview what it passes through"><scene-icon name="hole"></scene-icon><span data-say="Sketch">Sketch</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button></span>
+<span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="Vertical section or horizontal cut"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-sketch" aria-pressed="false" data-tip="Sketch a proposed hole and preview what it passes through"><scene-icon name="hole"></scene-icon><span data-say="Sketch">Sketch</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button><button type="button" id="tool-snapshot-size" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="snapshot-menu" data-tip="Save a larger snapshot, for print"><scene-icon name="caret-down"></scene-icon></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
-<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
+<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
 <div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button></div>
 <div id="dock" hidden><div class="dock-header"><h2 id="dock-title"></h2><button type="button" id="dock-close" class="icon" data-tip="Close the panel" data-key="H"><scene-icon name="small-cross"></scene-icon></button></div>
 <div id="hud" role="region" aria-labelledby="dock-title" hidden></div>
@@ -672,7 +679,7 @@ __EARLY_JS__</script>
 <div id="minimap" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="panel" role="region" aria-labelledby="dock-title" hidden></div></div>
 <div id="tooltip" role="tooltip" hidden></div><div id="toasts"></div><div id="hover-card" hidden></div>
-<div id="licence-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
+<div id="licence-menu" role="menu" hidden></div><div id="snapshot-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
 <div id="labels"></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" role="img" aria-label="North arrow" data-label="North arrow"><circle r="20" fill="rgba(37,42,49,.82)" stroke="rgba(255,255,255,.2)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#f6f7f9"/><text y="15" text-anchor="middle" fill="#f6f7f9" font-size="9" font-weight="600" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>
 <div id="coords"></div>
