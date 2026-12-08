@@ -6,7 +6,8 @@
    their rims, the drill holes with their logs, core pXRF tracks and stretches inside the deposit
    bodies, the ground images drawn from their values with their contours, the geological surfaces,
    the ground grid, the floor, the MVI arrows and the depth droppers, the outlines on the ground,
-   the slice, the measured line, picking, and an outline round the feature whose details are open;
+   the slice, the measured line, the sketched holes and where a line crosses the bodies shown,
+   picking, and an outline round the feature whose details are open;
    the solids lit and shaded as the colour study of that day proposed, with their ambient
    occlusion and feature outlines, see-through shells and isolation's ghosts, and the ground at
    any opacity. The page around it (scene_page) keeps the layer tree, the legend, the camera, the
@@ -241,7 +242,7 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
             root.add(object);
             return object;
         }
-        const pickable = (key) => !!key && /^(body|beyond|geology|ground|textured|trench)(:|$)/.test(key);
+        const pickable = (key) => !!key && /^(body|beyond|geology|ground|textured|trench|section)(:|$)/.test(key);
         // The backdrop: the scene style's gradient from slate at the top of the view to a dark
         // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
         // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
@@ -548,7 +549,7 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
                 Object.assign(shader.uniforms, { vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple, look: shared.look, lookHaze: shared.lookHaze, lookHorizon: shared.lookHorizon, lookPivot: shared.lookPivot }, occlusion, own);
                 shader.vertexShader = shader.vertexShader
                     .replace("#include <common>", "#include <common>\nuniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;")
-                    .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=modelMatrix*vec4(transformed,1.);wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
+                    .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nplaced=instanceMatrix*placed;\n#endif\nplaced=modelMatrix*placed;wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
                 shader.fragmentShader = shader.fragmentShader
                     .replace("#include <common>", `#include <common>
 uniform vec3 glow;uniform int stripes;uniform float alpha;uniform float firm;uniform int transparencyPass;uniform vec3 up;
@@ -558,7 +559,7 @@ varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
 ${SceneShading.GLSL}
 ${look.dotted ? o.stipple.glsl : ""}
 ${SceneOcclusion.UPSAMPLE}
-float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
+float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusionOn<.5"})return 1.;
  float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
  return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),occlusionShare);}`)
                     .replace("#include <opaque_fragment>", `vec3 rgb=hazed(toSrgb(outgoingLight*occluded()),1./gl_FragCoord.w);float a=${look.see ? "firm>.5?rimAlpha(alpha,vn,-vpos):alpha" : "alpha"};
@@ -567,7 +568,7 @@ float occluded(){if(${look.see ? "true" : "occlusionOn<.5"})return 1.;
  ${SHELL_SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
-            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}`;
+            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}:${look.occlusion === false ? 0 : 1}`;
             return look.see ? seeThrough(made) : made;
         }
         // A see-through body leaves its mark in the frame's stencil, untested by nothing but the
@@ -829,6 +830,7 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
                 const tube = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices), lit);
                 tube.frustumCulled = false;
                 tube.userData.tube = true;
+                tube.renderOrder = ORDER.holes;
                 tubes.push(tube);
             }
             const meshes = [...(line?.meshes ?? []), ...tubes];
@@ -864,6 +866,7 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
             mark(look);
             const mesh = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices, made.uvs ?? null), look);
             mesh.frustumCulled = false;
+            mesh.renderOrder = ORDER.holes;
             return { meshes: [mesh], tubes: [], colour: m.colour, radius: 0, casing: 0, drop: () => { root.remove(mesh); mesh.geometry.dispose(); look.dispose(); } };
         }
         // Every proposed hole is drawn in the colour its drill package draws it in, whatever its
@@ -1303,6 +1306,79 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     points.push(D.points[6 * i + k]);
             droppers = frameLines(points, D);
         }
+        // ------------------------------------------------------------------ the sketched holes
+        // Where a straight line meets the surface of each shell, deposit body and part beyond the
+        // depth of investigation shown, read in true metres through each drawn surface's bounding
+        // volume hierarchy (three-mesh-bvh): the hole sketch's preview (SceneSketch). Every
+        // crossing of the whole line beyond its start is given, so the sketch can tell from their
+        // count whether the start lies inside; crossings within a millimetre of each other, where
+        // the line passes through an edge two triangles share, count once. A body shown but not
+        // yet installed is installed first, as the next frame would install it.
+        const lineCaster = new THREE.Raycaster();
+        function cross(start, along) {
+            syncBodies();
+            const ray = lineCaster.ray, hits = [], pending = [];
+            ray.origin.set(start[0] - O[0], start[1] - O[1], start[2] - O[2]);
+            ray.direction.set(along[0], along[1], along[2]).normalize();
+            const meet = (key, shape) => {
+                if (!shape.boundingBox)
+                    shape.computeBoundingBox();
+                if (!ray.intersectsBox(shape.boundingBox))
+                    return;
+                if (!shape.boundsTree)
+                    shape.computeBoundsTree();
+                // A mesh's hierarchy is three-mesh-bvh's MeshBVH (computeBoundsTree on a mesh's
+                // geometry), which casts a ray in the geometry's own true metres.
+                const bvh = shape.boundsTree, distances = [];
+                for (const hit of bvh.raycast(ray, THREE.DoubleSide, 0, Infinity).map(found => found.distance).sort((a, b) => a - b))
+                    if (!distances.length || hit - distances.at(-1) > 1e-3)
+                        distances.push(hit);
+                if (distances.length)
+                    hits.push({ key, distances });
+            };
+            bodyShown.forEach(i => {
+                const built = bodies.get(i);
+                if (typeof built !== "object") {
+                    if (built !== "empty" && built !== "error")
+                        pending.push(`body:${i}`);
+                    return;
+                }
+                meet(`body:${i}`, built.body.mesh.geometry);
+                if (built.beyond && beyondShown.has(i))
+                    meet(`beyond:${i}`, built.beyond.mesh.geometry);
+            });
+            return { hits, pending };
+        }
+        // A sketched hole is drawn in the proposed holes' planned aquamarine (planned_color) over
+        // the trace's dark rim, as a proposed hole is cased, and told apart from the designs by its
+        // line: dashes SceneSketch.DASH_M long along a rim drawn whole, so it reads as a sketch. The
+        // hole being edited is as wide as a best-ranked hole. Its stretches inside the shells and
+        // bodies shown are aquamarine sleeves drawn through the bodies' surfaces, as a proposed
+        // hole's stretch inside a deposit body is (syncCrossings).
+        let sketched = [], sketchedKey = "";
+        function sketch(drawings) {
+            const key = JSON.stringify(drawings);
+            if (key === sketchedKey)
+                return;
+            sketchedKey = key;
+            for (const drawn of sketched)
+                drawn.drop();
+            sketched = [];
+            const add = (drawn, order) => {
+                for (const mesh of drawn.meshes)
+                    keyed(mesh, "", order + (mesh.renderOrder - ORDER.holes), LAYER.last);
+                sketched.push(drawn);
+            };
+            const crossing = (made) => { stencil(made, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE); };
+            for (const d of drawings) {
+                const radius = d.current ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (d.current ? 2 : 0);
+                add(drillLine([d.path], ds.trace_halo_color, radius, minimum, ds.proposed_casing_px, {}, holeMark), ORDER.holes);
+                if (d.dashes.length)
+                    add(drillLine(d.dashes, ds.planned_color, radius, minimum, 0, {}, holeMark), ORDER.holes + 0.1);
+                if (d.sleeves.length)
+                    add(drillLine(d.sleeves, ds.planned_color, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, ds.proposed_casing_px, { depthTest: false, depthWrite: false, transparent: true }, crossing), CROSSING_ORDER);
+            }
+        }
         // ------------------------------------------------------------------ the measured line and the slice
         // The measured line, in the scene style's yellow green (measure), drawn through whatever
         // lies in front of it and after everything but the mark round the open feature.
@@ -1320,21 +1396,22 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             measured = lineSet([points.map(p => [p[0] + O[0], p[1] + O[1], p[2] + O[2]])], { colour: o.style.measure, weight: SceneLines.WEIGHTS.track, always: true }, "", MEASURE_ORDER);
         }
         // The slice as three.js's clipping planes, in the scene's coordinates with heights
-        // exaggerated: a vertical slab between two planes, or one plane above which everything is
-        // cut away and a second that cuts nothing, so both take the same shader programs. A slab's
-        // two faces are drawn where they meet the ground, as lines across the scene's box in the
-        // measured line's colour, which the slice itself does not cut.
-        let slice = { mode: 0 }, sliceKey = "", sliceEdges = null;
+        // exaggerated: a slab between two planes, or one plane above which everything is
+        // cut away and a second that cuts nothing, so both take the same shader programs. A
+        // dipping slab's normal tilts with the exaggeration, and three.js takes a plane's normal
+        // to be of unit length, so the planes are scaled to make it so.
+        let slice = { mode: 0 };
         const planes = [new THREE.Plane(), new THREE.Plane()];
         function clip(next) { slice = next; }
         function syncSlice() {
             const c = slice;
             if (c.mode === 1) {
-                const at = c.n[0] * c.c[0] + c.n[1] * c.c[1];
-                planes[0].normal.set(c.n[0], c.n[1], 0);
-                planes[0].constant = c.w / 2 - at;
-                planes[1].normal.set(-c.n[0], -c.n[1], 0);
-                planes[1].constant = c.w / 2 + at;
+                const up = (c.nz ?? 0) / (frame?.vexag ?? 1), length = Math.hypot(c.n[0], c.n[1], up);
+                const at = (c.n[0] * c.c[0] + c.n[1] * c.c[1] + (c.nz ?? 0) * (c.cz ?? 0)) / length, half = c.w / 2 / length;
+                planes[0].normal.set(c.n[0] / length, c.n[1] / length, up / length);
+                planes[0].constant = half - at;
+                planes[1].normal.set(-c.n[0] / length, -c.n[1] / length, -up / length);
+                planes[1].constant = half + at;
             }
             else if (c.mode === 2) {
                 planes[0].normal.set(0, 0, -1);
@@ -1343,26 +1420,6 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 planes[1].constant = 1e30;
             }
             renderer.clippingPlanes = c.mode ? planes : [];
-            const key = c.mode === 1 ? [...c.n, ...c.c, c.w].join(",") : "";
-            if (key !== sliceKey) {
-                sliceKey = key;
-                dropLines(sliceEdges);
-                sliceEdges = null;
-                if (c.mode === 1) {
-                    const b = S.bounds, span = Math.hypot(b.emax - b.emin, b.nmax - b.nmin), along = [-c.n[1], c.n[0]], steps = 512, paths = [];
-                    for (const sign of [-1, 1]) {
-                        const mid = [c.c[0] + O[0] + c.n[0] * sign * c.w / 2, c.c[1] + O[1] + c.n[1] * sign * c.w / 2], points = [];
-                        for (let k = 0; k <= steps; k++) {
-                            const t = (k / steps - 0.5) * span, x = mid[0] + along[0] * t, y = mid[1] + along[1] * t;
-                            if (x >= b.emin && x <= b.emax && y >= b.nmin && y <= b.nmax)
-                                points.push([x, y]);
-                        }
-                        if (points.length > 1)
-                            paths.push(draped(points));
-                    }
-                    sliceEdges = lineSet(paths, { colour: o.style.measure, weight: SceneLines.WEIGHTS.track, hidden: true }, "", ORDER.lines, [], false);
-                }
-            }
         }
         // Whether a point (scene-relative, in true metres) is kept by the slice, so it can be
         // picked.
@@ -1979,6 +2036,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
         return {
             show, opacity, colour, reshape, pick, setCamera, redraw, tileRow, outline, prepareBounds, state, clip, measure,
+            cross, sketch,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */
             pending: () => loading + (decoding ? 0 : 1),
@@ -2004,6 +2062,16 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 shared.focusCut.value = cut ? [cut.centre[0] - O[0], cut.centre[1] - O[1], cut.radius, 1] : [0, 0, 0, 0];
             },
             highlight,
+            /** What a layer the page draws of its own (scene_section, scene_volume) is made with:
+                the engine's materials (``material``, the solids' ``bodyMaterial``), its stencil
+                and depth steps, a place in the scene (``add`` as ``keyed`` places a layer,
+                scene-relative in true metres, its heights exaggerated with everything else's;
+                ``remove``), the renderings and order things are drawn in, the stencil bit the
+                ground over the solids is laid over (``MARKED``), a colour as the solids take it
+                (``toLinear``), the scene style, the dots of a part beyond the depth of
+                investigation and the largest texture the device takes. */
+            layers: { material, bodyMaterial, stencil, behind, add: keyed, remove: (object) => { root.remove(object); },
+                LAYER, ORDER, MARKED, toLinear, style: o.style, stipple: o.stipple.glsl, maxTexture: renderer.capabilities.maxTextureSize },
             /** The pieces each hole is drawn with, for measuring: its trace, then its sleeves, each
                 with its colour, its radius in metres, its casing's pixels on each side (0 for
                 none) and its tube's count of triangle indices. */

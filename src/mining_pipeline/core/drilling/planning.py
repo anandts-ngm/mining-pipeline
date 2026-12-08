@@ -37,6 +37,9 @@ def directions(azimuth, inclination):
 #: It stays 25 m on a finer declared terrain (``designs.search.site_terrain``), so a slope means
 #: the same pad-sized tilt on either surface; no published pad size was found to set it by.
 SLOPE_BASELINE_M = 25.0
+#: The rig a design names where no declared rig takes it, as the search with every limit but the
+#: boundary set aside can keep one (``search_region``'s ``relax_limits``); its flag says so.
+NO_RIG_NAME = "none"
 
 
 def _baseline_gradient(terrain, easting, northing):
@@ -672,6 +675,7 @@ def search_region(
     access=None,
     reach=None,
     relax_sites: bool = False,
+    relax_limits: bool = False,
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
@@ -684,7 +688,12 @@ def search_region(
     How many sites each rule removed is kept on ``region`` (``collar_sites``). ``relax_sites``
     sets the slope limit and the vehicle reach aside, every other rule held: the search a ground
     is given again where no site met them (``drill_context.search_ground``, which flags what each
-    design's collar breaks).
+    design's collar breaks). ``relax_limits`` sets aside, beside those two, the hole's limits:
+    the maximum length (``maximum_length_m`` and the rigs' depth limits), the rigs' inclinations
+    and the separation from ``existing``, holding the boundary, the terrain, the declared access
+    and the path below the ground: the last search a deposit-body ground is given where nothing
+    else gave a hole through its body. A design no declared rig takes then names its rig
+    :data:`NO_RIG_NAME`.
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
@@ -715,9 +724,11 @@ def search_region(
     centres = model.centres()
     centroid = region["centroid"]
     radius = float(np.max(np.linalg.norm(centres[mask] - centroid, axis=1))) + model.grid.cell
-    maximum = min(
-        search.maximum_length_m,
-        max(rig.limit(search.core_size) for rig in rigs),
+    relax_sites = relax_sites or relax_limits
+    maximum = (
+        math.inf
+        if relax_limits
+        else min(search.maximum_length_m, max(rig.limit(search.core_size) for rig in rigs))
     )
     depth_below = float(np.nanmax(terrain(centroid[None, 0], centroid[None, 1])) - centroid[2])
     spread = max(depth_below, 0.0) / math.tan(math.radians(min(search.inclinations_deg))) + radius
@@ -758,7 +769,8 @@ def search_region(
         [
             d
             for d in search.inclinations_deg
-            if any(r.minimum_inclination_deg <= d <= r.maximum_inclination_deg for r in rigs)
+            if relax_limits
+            or any(r.minimum_inclination_deg <= d <= r.maximum_inclination_deg for r in rigs)
         ],
         dtype=float,
     )
@@ -806,9 +818,9 @@ def search_region(
             continue
         inclination = float(-math.degrees(math.asin(vector[2])))
         suitable = [r for r in rigs if r.accepts(search.core_size, round(inclination, 6), length)]
-        if not suitable:
+        if not suitable and not relax_limits:
             continue
-        if tree is not None:
+        if tree is not None and not relax_limits:
             _, points = _path_samples(collar, vector, length, search.step_m)
             nearest, _ = tree.query(points)
             if float(nearest.min()) < search.minimum_separation_m:
@@ -843,7 +855,7 @@ def search_region(
                     collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]
                 ),
                 **site_fields(terrain, access, collar, reach),
-                "rig": suitable[0].name,
+                "rig": suitable[0].name if suitable else NO_RIG_NAME,
                 "screen_expected_target_m": float(expected[k]),
                 **scored,
                 **{f"source_balance_{name}": value for name, value in balance.items()},
@@ -1014,9 +1026,27 @@ def rank_designs(table, search):
                 in_top += ranks <= search.top_k
     frame["top_k_share"] = in_top / len(utilities)
     frame["utility_median"] = np.median(np.vstack(utilities), axis=0)
+    return in_order(frame, DESIGN_ORDER)
+
+
+#: The order :func:`rank_designs` puts designs in, best first: each column with whether it
+#: ascends.
+DESIGN_ORDER = (
+    ("pareto_optimal", False),
+    ("top_k_share", False),
+    ("utility_median", False),
+    ("design_id", True),
+)
+
+
+def in_order(frame, order):
+    """``frame`` sorted by ``order`` (each column with whether it ascends), stably, its index
+    reset."""
+
     return frame.sort_values(
-        ["pareto_optimal", "top_k_share", "utility_median", "design_id"],
-        ascending=[False, False, False, True],
+        [column for column, _ in order],
+        ascending=[ascending for _, ascending in order],
+        kind="stable",
     ).reset_index(drop=True)
 
 

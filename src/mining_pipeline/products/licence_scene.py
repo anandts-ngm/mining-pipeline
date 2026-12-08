@@ -69,7 +69,10 @@ HILLSHADE_MAX_PIXELS = 8192
 #: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
 SECTION_COLUMNS = 240
 #: Colour (RGBA) of a hung section's depth-of-investigation line.
-DOI_LINE_RGBA = (0, 0, 0, 255)
+DOI_LINE_RGBA = (
+    *(round(255 * channel) for channel in color_ramps.hex_to_rgb(color_ramps.DOI_LINE_COLOUR)),
+    255,
+)
 #: The depths a hung section's frame is ticked at down both its ends, in metres below the ground.
 CURTAIN_TICK_M = 50.0
 #: Display size of a sample point, and of one above its population's fence.

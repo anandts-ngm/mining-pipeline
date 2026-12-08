@@ -169,8 +169,10 @@ const SceneInspection = (() => {
     const TIER_KEYS: Record<string, string> = {"near miss": "NM: near-miss hole, not a target",
         "deposit body": "DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target",
         "best exploration": "EX: best exploration hole, not a target"};
-    // A hole or trench kept though no site met the collar slope limit and the vehicle reach
-    // carries an asterisk after its id, which the footnote its run wrote explains.
+    // A hole or trench kept though no site met the collar slope limit and the vehicle reach, or a
+    // deposit-body hole kept though no design met a limit of the hole (its length, the rigs, the
+    // separation from other holes), carries an asterisk after its id, which the footnote its run
+    // wrote explains. Its flag names what its collar breaks first, then the hole's limits.
     const SITE_FLAGS: Record<string, string> = {"too steep": "Too steep for a rig", unreachable: "No vehicle reaches it"};
     const marked = (id: string, flag: string | null | undefined) => flag ? `${id}*` : id;
     // Where a proposed hole or trench stands: a hole's collar slope as the search read it and the
@@ -182,7 +184,10 @@ const SceneInspection = (() => {
         if (finite(site.terrain_slope_deg)) rows.push(["Collar slope", number(site.terrain_slope_deg, 1, "°")]);
         if (finite(site.route_length_m)) rows.push(["Vehicle route", format("{0} m over the ground from outside the licence or a declared track", number(site.route_length_m, 0))]);
         if (!site.site_flag) return rows;
-        rows.push(["Site", site.site_flag.split("; ").map(word => say(SITE_FLAGS[word] ?? word)).join("; ")]);
+        const words = site.site_flag.split("; "), limits = words.filter(word => !(word in SITE_FLAGS));
+        const sited = words.filter(word => word in SITE_FLAGS);
+        if (sited.length) rows.push(["Site", sited.map(word => say(SITE_FLAGS[word])).join("; ")]);
+        if (limits.length) rows.push(["Beyond the hole's limits", limits.map(word => say(word)).join("; ")]);
         if (site.site_note) rows.push(["Note", say(site.site_note)]);
         return rows;
     }
@@ -250,6 +255,7 @@ const SceneInspection = (() => {
             ["Leading deposit model", b.model_label ? say(b.model_label) : say("None")],
             ["Bayes factor against barren ground", number(b.bayes_factor, 1)]];
         if (b.band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[b.band] ?? b.band)]);
+        if (b.flag) rows.push(["Flag", say(b.flag)]);
         rows.push(["Through the body", format("{0}–{1} m along the hole, {2} m inside", number(b.from_m), number(b.to_m), number(b.metres))]);
         if (finite(b.crossing_share)) rows.push(["Share of its deviated paths through the body", fraction(b.crossing_share)]);
         rows.push(["Deposit-hypothesis body", b.target ?? ""]);
@@ -272,9 +278,10 @@ const SceneInspection = (() => {
     const TRENCH_GROUNDS: Record<string, string> = {target: "Target volume {0}", "near miss": "Near miss {0}: not a target", "shared anomaly": "Shared surface anomaly {0}: not a target",
         "deposit body": "Deposit body {0}: not a target"};
     // A deposit-body trench's class, as a hole-value run gives it by what the trench would tell
-    // about its body against its cost; one without a declared trench price cannot be classed.
+    // about its body against its cost; one without a declared trench price cannot be classed, and
+    // a further trench along the body's strike is valued with the body's first.
     const TRENCH_CLASSES: Record<string, string> = {"exploration trench": "Exploration trench", "not worth digging": "Not worth digging",
-        "not costed": "Not costed: no trench price declared"};
+        "not costed": "Not costed: no trench price declared", "continuity trench": "Continuity trench: its body is valued with its first trench"};
     const BASE_RATES: Record<string, string> = {low: "The low published base rate", high: "The high published base rate"};
     const STRIKE_SOURCES: Record<string, string> = {"declared plane": "the declared plane", "measured attitudes": "the measured attitudes", "mapped traces": "the mapped traces", "the ground's tabular shape": "the ground's own shape"};
     const EVIDENCE_FAMILIES: Record<string, string> = {"IP sections": "IP sections", "soil anomalies": "Soil anomalies", "mapped veins": "Mapped veins"};
@@ -295,7 +302,13 @@ const SceneInspection = (() => {
             if (t.value_run) rows.push(["Value of information", usd(t.value_of_information_usd)], ["Net value", usd(t.net_value_of_information_usd)]);
             if (t.value_run && t.base_rate) rows.push(["Valued at", say(BASE_RATES[t.base_rate] ?? t.base_rate)]);
         }
-        if (finite(t.programme_rank)) rows.push(["Rank", format("{0} of {1}, by what it would settle", t.programme_rank, t.drawn)]);
+        const along = t.ground_trenches ?? [], further = finite(t.ground_trench) && t.ground_trench > 1;
+        if (finite(t.programme_rank)) rows.push(["Rank", further ? format("{0} of {1}, by what it adds to its ground's trenches chosen before it", t.programme_rank, t.drawn)
+            : format("{0} of {1}, by what it would settle", t.programme_rank, t.drawn)]);
+        // A ground with a strike may have several trenches laid along it, named after its first.
+        if (finite(t.ground_trench) && along.length > 1) rows.push(["Along strike", further
+            ? format("Trench {0} of {1} along the strike of {2}, {3} m from {4}", t.ground_trench, along.length, t.region_id, number(t.along_strike_m, 0), t.first_trench ?? along[0])
+            : format("The first of {0} trenches along the strike of {1}: {2}", along.length, t.region_id, along.join(", "))]);
         if (t.families?.length) rows.push(["Evidence agreeing", t.families.map(family => say(EVIDENCE_FAMILIES[family] || family)).join("; ")]);
         rows.push(["Length", number(t.length_m, 0, "m")], ["Azimuth", number(t.azimuth_deg, 0, "°")]);
         if (finite(t.strike_deg)) rows.push(["Strike", format("{0}° ({1})", Math.round(t.strike_deg), say(STRIKE_SOURCES[t.strike_source || ""] || value(t.strike_source)))]);
@@ -303,6 +316,7 @@ const SceneInspection = (() => {
             rows.push(["Dug as", trenchDug(t)], ["Volume to dig", number(t.volume_m3, 0, "m³")], ["Channel samples", value(t.samples)],
                 ["Cost", finite(t.cost_usd) ? usd(t.cost_usd) : say("No cost declared")],
                 ["Information", format("{0} ± {1} nats about the competing interpretations", number(t.information_gain_nats, 3), number(t.information_gain_se_nats, 3))]);
+            if (further) rows.push(["Added information", format("{0} ± {1} nats beyond its ground's trenches chosen before it", number(t.added_information_nats, 3), number(t.added_information_se_nats, 3))]);
         }
         rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))],
             ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")], ...siteRows(t));
@@ -330,6 +344,7 @@ const SceneInspection = (() => {
         rows.push(["Leading deposit model", t.body_model_label ? say(t.body_model_label) : say("None")],
             ["Bayes factor against barren ground", number(t.body_bayes_factor, 1)]);
         if (t.body_band) rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[t.body_band] ?? t.body_band)]);
+        if (t.body_flag) rows.push(["Flag", say(t.body_flag)]);
         rows.push(["Across the body", format("{0} m dug or pitted across its own cells", number(t.body_m, 0))]);
         if (t.body_hole) rows.push(["Deposit-body hole through it", t.body_hole]);
         rows.push(["Deposit-hypothesis body", t.body_target ?? ""]);

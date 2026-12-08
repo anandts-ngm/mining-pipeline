@@ -10,11 +10,9 @@
    class of its legend. A picture, a colour composite, a section and a sample layer hold only
    colours on the page, so they are named for what they are. */
 const SceneProbe = (() => {
-    /** A value grid's steps, inflated by the browser's own zlib (DecompressionStream). */
+    /** A value grid's steps, inflated by the browser's own zlib (SceneValueDrape.inflate). */
     async function inflate(grid: SceneValueGrid): Promise<SceneValueCells> {
-        if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot inflate the values");
-        const stream = new Blob([SceneValueDrape.bytes(grid.data)]).stream().pipeThrough(new DecompressionStream("deflate"));
-        const buffer = await new Response(stream).arrayBuffer();
+        const buffer = (await SceneValueDrape.inflate(grid.data)).buffer;
         if (buffer.byteLength !== grid.width * grid.height * 2) throw new Error("A value grid holds one value for each of its cells");
         // The steps are little-endian, as every browser's typed arrays are.
         return {width: grid.width, height: grid.height, offset: grid.offset, step: grid.step, unit: grid.unit, steps: new Uint16Array(buffer), space: grid.space ?? "linear"};
@@ -58,9 +56,10 @@ const SceneProbe = (() => {
         return best;
     }
 
-    /** A reading of a quantity; ``cell`` is the value of the cell holding the point where the
+    /** A reading of a quantity, ``value`` written to the decimals its grid resolves and
+        ``number`` as read; ``cell`` is the value of the cell holding the point where the
         value read is the one drawn between the cell centres. */
-    type Reading = {kind: "value"; value: string; unit: string; cell?: string} | {kind: "class"; label: string} | {kind: "none" | "outside" | "image" | "loading" | "error"};
+    type Reading = {kind: "value"; value: string; number: number; unit: string; cell?: string} | {kind: "class"; label: string} | {kind: "none" | "outside" | "image" | "loading" | "error"};
     /** What the ground image ``index`` of ``surfaces`` holds at a point: its cell's value, its
         class, none, or only colours. An image's values (or, for a class image, its picture) are
         read the first time the pointer comes over it and kept while it stays the image read;
@@ -102,10 +101,10 @@ const SceneProbe = (() => {
                 if (surface.value_drape) {
                     const drawn = SceneValueDrape.between(cells, surface.extent, east, north);
                     if (drawn === null) return {kind: "none"};
-                    return {kind: "value", value: formatValue(drawn, resolution(cells, drawn)), unit: cells.unit,
+                    return {kind: "value", value: formatValue(drawn, resolution(cells, drawn)), number: drawn, unit: cells.unit,
                         ...(value === null ? {} : {cell: formatValue(value, resolution(cells, value))})};
                 }
-                return value === null ? {kind: "none"} : {kind: "value", value: formatValue(value, resolution(cells, value)), unit: cells.unit};
+                return value === null ? {kind: "none"} : {kind: "value", value: formatValue(value, resolution(cells, value)), number: value, unit: cells.unit};
             }
             if (own.picture) {
                 const {image, context} = own.picture, cell = cellOf(surface.extent, image.naturalWidth, image.naturalHeight, east, north);

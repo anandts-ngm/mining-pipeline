@@ -4,7 +4,7 @@ glow, composes see-through shells without sorting and lays the ground at any opa
 finds what lies under the pointer, opens its details (a shell's piece where its record measures
 its pieces) and marks it in two tones while they are open, follows the small-pieces switch,
 gives a shell the box of its whole surface, lays the ground over a shell's face lying on it and
-draws an IP section on the shells' scale and on its own stretch. The light, the ambient
+draws an IP section on its own stretch and on the shells' scale. The light, the ambient
 occlusion, the feature outlines, the edge smoothing and isolation's ghosts are tested in
 test_scene_lighting, test_scene_occlusion, test_scene_outlines and test_scene_isolation, as are
 the sample markers, trenches, drill logs, core pXRF tracks and the holes' stretches inside the
@@ -445,9 +445,9 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    return __POINTS__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),near=[];
     for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const i=4*((y+dy)*canvas.width+x+dx);near.push([data[i],data[i+1],data[i+2]]);}
     return [0,1,2].map(c=>near.reduce((s,q)=>s+q[c],0)/near.length);});};
-  await settle();result.fixed=read();
+  await settle();result.opening=read();
+  setSectionStretch(false);await settle();result.fixed=read();
   setSectionStretch(true);await settle();result.stretched=read();
-  setSectionStretch(false);await settle();result.back=read();
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='sections';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -489,9 +489,10 @@ def _blocky_section() -> list[dict]:
     return section_layers(line, section, lambda e, n: np.zeros(np.shape(e)), visible=True)
 
 
-def test_three_draws_an_ip_section_on_the_shells_scale_and_on_its_own_stretch(tmp_path):
-    """A section hung below its line is drawn from its picture on the shells' fixed scale, and
-    on its own stretch while the reader asks for it; switched back, it is drawn as it opened."""
+def test_three_draws_an_ip_section_on_its_own_stretch_and_on_the_shells_scale(tmp_path):
+    """A section hung below its line opens drawn from its picture on its own stretch, as the IP
+    packages draw it, and on the shells' fixed scale while the reader asks for it; switched back,
+    it is drawn as it opened."""
 
     browser = require_browser("an IP section drawn by three.js")
     scene = _licence()
@@ -501,10 +502,12 @@ def test_three_draws_an_ip_section_on_the_shells_scale_and_on_its_own_stretch(tm
     page = before_first_draw(render_scene_html(scene), checks)
     result = browser_result(browser, tmp_path, page, "sections", window="1200,800", budget_ms=8000)
     assert "error" not in result and result["glError"] == 0, result
-    fixed, stretched, back = (np.array(result[stage]) for stage in ("fixed", "stretched", "back"))
+    opening, fixed, stretched = (
+        np.array(result[stage]) for stage in ("opening", "fixed", "stretched")
+    )
     # The chargeable upper half is drawn in one colour, unlike the half below it.
     assert np.abs(fixed[0] - fixed[1]).max() <= 6, fixed
     assert np.abs(fixed[0] - fixed[2]).max() > 30, fixed
     # The stretch changes the colours drawn, so the section is drawn and read from its image.
     assert np.abs(stretched - fixed).max() > 30, (fixed, stretched)
-    assert np.abs(back - fixed).max() <= 2, (fixed, back)
+    assert np.abs(opening - stretched).max() <= 2, (opening, stretched)

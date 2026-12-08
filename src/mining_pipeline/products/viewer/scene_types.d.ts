@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid" | "model_cells";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -435,6 +435,8 @@ type SceneSurface = EvidenceRecord & {
     values?: SceneValueGrid | SceneAssetReference;
     /** How the page draws a surface from its ``values`` (scene_value_drape.surface_drape). */
     value_drape?: SceneValueDrape;
+    /** The drill calculation a programme's collar ground is of (scene_sites). */
+    run_id?: string;
 };
 
 /** A surface the page draws from its values (scene_value_drape.ts): its palette as 256 red,
@@ -519,6 +521,10 @@ type ShellScaleLegend = {
     normalization: string;
     basis: string;
     colours: string[];
+    /** The whole band a value on the scale is coloured from (color_ramps.shell_scale_band): its
+        red, green and blue bytes as base64 text, absent on a page written before 8 December
+        2026. */
+    band?: string;
     decades: {value: number; position: number; text: string}[];
 };
 
@@ -709,6 +715,17 @@ type SceneProposedTrench = {
     /** The kinds of surface evidence that agree over a shared anomaly. */
     families: string[];
     persistence_max_in_reach: number | null;
+    /** Its place among its ground's programme trenches laid along the ground's strike (1 for the
+        first chosen), how far along the strike it lies from the first, and the information its
+        channel samples add to those of the ground's trenches chosen before it; with its ground's
+        trenches in their order along the strike and the first of them. A page written before
+        8 December 2026 has none. */
+    ground_trench?: number | null;
+    along_strike_m?: number | null;
+    added_information_nats?: number | null;
+    added_information_se_nats?: number | null;
+    ground_trenches?: string[];
+    first_trench?: string | null;
     /** A deposit-body trench's body: its id and key in its deposit-hypotheses run, its leading
         deposit model with that model's Bayes factor against barren ground and band of evidence,
         its rank in its area, the metres the trench exposes across its own cells, and the
@@ -718,13 +735,16 @@ type SceneProposedTrench = {
     body_model_label?: string | null;
     body_bayes_factor?: number | null;
     body_band?: string | null;
+    /** Where its run ranks barren ground first: that the trench is dug on its evidence. */
+    body_flag?: string | null;
     body_area_rank?: number | null;
     body_area_ranked?: number | null;
     body_m?: number | null;
     body_hole?: string | null;
     /** How a hole-value run classes a deposit-body trench by what it would tell about its body
-        against its cost, at its base rate of record (``base_rate``); null where none valued it. */
-    trench_class?: "exploration trench" | "not worth digging" | "not costed" | null;
+        against its cost, at its base rate of record (``base_rate``), a further trench along the
+        body's strike a continuity trench; null where none valued it. */
+    trench_class?: "exploration trench" | "not worth digging" | "not costed" | "continuity trench" | null;
     value_of_information_usd?: number | null;
     net_value_of_information_usd?: number | null;
     value_run?: string | null;
@@ -872,6 +892,9 @@ type SceneDocument = {
     overlays?: SceneOverlay[];
     boundary?: number[][][];
     drillholes?: SceneDrillhole[];
+    /** What each drill programme drawn asks of a collar and a hole, which the hole sketch
+        reads a sketched hole by. */
+    collar_rules?: SceneCollarRules[];
     drill_log_channel?: string;
     drill_documents?: {url: string; label: string}[];
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
@@ -884,7 +907,55 @@ type SceneDocument = {
     absent_shells?: SceneAbsentShell[];
     /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
     shell_scales?: Record<string, ShellScaleLegend>;
+    /** The cells of each 3-D model the shells are drawn from (scene_model_cells.model_cells),
+        which the page's sections and volumes are drawn from. */
+    models?: SceneModel[];
 };
+
+/** A 3-D model's cells as the scene carries them (scene_model_cells): its octree's lowest
+    corner, finest cell's side, root cells along each axis, depth and cell count, and as
+    deflated base64 text its node codes (a byte a node, depth first) and, a cell at a time in
+    the octree's order, its value (float32), flags (a byte), tent reaches (six bytes, eighths
+    of its side: below and above its centre along each axis) and the pairs (uint32) of cells
+    whose tents cut another's. */
+type SceneModelCellsRecord = {
+    encoding: "octree_cells"; origin: Vec3; finest_m: number; roots: [number, number, number]; depth: number; count: number;
+    tree: string; values: string; flags: string; reach: string; cuts: string;
+};
+/** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
+    scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
+    drawn between centres in log10, the index and level its depth of investigation is judged
+    by, whether it has a part beyond it the page draws on demand, how many of its cells are
+    inside, and its cells, written into the page or in a file beside it. */
+type SceneModel = {
+    key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
+    doi_basis: string; beyond_doi: boolean; inside: number;
+    cells: SceneModelCellsRecord | SceneAssetReference;
+};
+
+/** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
+    ``width`` texels wide. */
+type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; width: number};
+
+/** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
+type SceneCollarRules = {
+    run_id: string;
+    /** The names of its collar slope and vehicle reach layers among the view's surfaces of
+        its ``run_id``; null where it has none. */
+    slope_layer: string | null;
+    reach_layer: string | null;
+    /** The steepest collar it took, in degrees. */
+    maximum_terrain_slope_deg: number;
+    /** The reach layer's label of a cell a vehicle reaches. */
+    reached: string;
+    core_size: string;
+    /** The rigs it declared; null where its equipment file is not the one it read. */
+    rigs: SceneRig[] | null;
+};
+
+/** A declared rig: the inclinations below horizontal it drills between and the length it
+    drills at its run's core size (contracts.Rig.limit). */
+type SceneRig = {name: string; minimum_inclination_deg: number; maximum_inclination_deg: number; depth_limit_m: number};
 
 /** A declared level of a modelled quantity an inversion draws no shell at. */
 type SceneAbsentShell = {
@@ -948,6 +1019,8 @@ type ProposedDepositBody = {
     model_label: string | null;
     bayes_factor: number | null;
     band: string | null;
+    /** Where its run ranks barren ground first: that the hole is drilled on its evidence (the owner's decision of 8 December 2026). */
+    flag?: string | null;
     from_m: number | null;
     to_m: number | null;
     metres: number | null;
@@ -1205,8 +1278,10 @@ type ScenePart = {
     rings (``ri``): the details name it ``overlay:<ov>:<ri>``. */
 type OverlayFeature = {ov: number; ri: number; feature: OverlayRing};
 
-/** Keep the vertical slab of width ``w`` about the line through ``c`` square to ``n``. */
-type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
+/** Keep the slab of width ``w`` about the plane through ``c`` square to ``n``: vertical where
+    ``nz`` is absent or nought, else the plane dips, ``n`` and ``nz`` its unit normal and ``cz``
+    the elevation of ``c`` (scene-relative). */
+type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number; nz?: number; cz?: number};
 /** Cut away everything above ``z``. */
 type ClipAbove = {mode: 2; z: number};
 type Clip = {mode: 0} | ClipSlab | ClipAbove;
@@ -1293,13 +1368,15 @@ type InspectionOptions = {
     narrow?: (key: string, clientX: number, clientY: number) => string | null;
 };
 
-/** An embedded image as a data URI, vector rings, a layer's geometry or a ground image's values. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid;
+/** An embedded image as a data URI, vector rings, a layer's geometry, a ground image's values or
+    a 3-D model's cells. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid | SceneModelCellsRecord;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
         rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
-        values for ``value_grid``. An inline value resolves as it is. */
+        values for ``value_grid``, a model's cells for ``model_cells``. An inline value resolves
+        as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
 };
@@ -1410,7 +1487,20 @@ type SceneEngineApi = {
     /** The measured line between its two points (scene-relative, in true metres), drawn through
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
+    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
+        the surface of each shell, deposit body and part beyond the depth of investigation shown:
+        each one's key and the distance from ``start`` of every crossing of the whole line beyond
+        it, nearest first; and the keys of those shown whose surface is still loading. */
+    cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
+    /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
+    sketch(drawings: SketchDrawing[]): void;
 };
+
+/** A hole sketched in the view as the engine draws it (SceneSketch): its straight path from collar
+    to toe, the pieces of it its dashes are drawn over and its stretches inside the shells and
+    bodies shown, each a pair of points (absolute, in true metres), and whether it is the hole
+    being edited. */
+type SketchDrawing = {path: Vec3[]; dashes: Vec3[][]; sleeves: Vec3[][]; current: boolean};
 
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
     the scene's coordinates), and their colour and opacity. */
@@ -1425,6 +1515,8 @@ type FrameLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
 type SceneStyle = {
     glow: Colour; relief: Colour; selection_rim: Colour; selection_line: Colour; boundary: Colour;
     measure: Colour; outline_fallback: Colour; backdrop_top: Colour; backdrop_bottom: Colour;
+    /** A section's line of the depth of investigation (color_ramps.DOI_LINE_COLOUR). */
+    doi_line: Colour;
 };
 
 /** What the page gives the three.js engine (scene_three.ts): the scene, and the page's readers

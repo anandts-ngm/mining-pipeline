@@ -30,9 +30,13 @@ A hole is kept where its evidence says even where no site meets the slope limit 
 reach (the owner's decision of 8 December 2026: "keep the drillhole regardless" and mark it). A
 ground that the search gives no usable design, where either rule refused a site, is searched again
 with those two rules set aside and every other rule held; the designs of that search carry
-:data:`SITE_FLAG`, which says which of the two each breaks. A trench refused only by the vehicle
-reach is kept the same way. Every id a flagged design or trench is shown by carries an asterisk
-(:func:`marked`), and one footnote, worded from the run's own record of its limits
+:data:`SITE_FLAG`, which says which of the two each breaks. A deposit-body hole is kept where no
+design meets any limit but the licence boundary (the owner's decision of 8 December 2026, which
+extends the rule to every limit of the hole search): its ground is searched once more with the
+hole's limits set aside too (the maximum length, the rigs and the separation from other holes),
+and its flag names each limit its design breaks (:func:`limit_flags`). A trench refused only by
+the vehicle reach is kept the same way. Every id a flagged design or trench is shown by carries an
+asterisk (:func:`marked`), and one footnote, worded from the run's own record of its limits
 (:func:`site_footnote`), says what the asterisk means.
 """
 
@@ -49,6 +53,7 @@ import pandas as pd
 from mining_pipeline.core.drilling.site_reach import REACH_FIELDS, Reach
 
 __all__ = [
+    "BEYOND_LIMITS",
     "NO_ACCESSIBLE_SITE",
     "SITE_COLUMNS",
     "SITE_FLAG",
@@ -56,11 +61,15 @@ __all__ = [
     "SiteAccess",
     "Sites",
     "access_words",
+    "beyond_limits",
+    "beyond_reason",
+    "broken_limits",
     "collar_surface",
     "declared_sites",
     "extent_terrain",
     "flagged",
     "licence_area",
+    "limit_flags",
     "marked",
     "read_access",
     "read_site_terrain",
@@ -74,7 +83,9 @@ SITES_FILE = "Collar_Sites.csv"
 #: Its columns: the candidate collar sites within reach of a ground, then how many each rule
 #: removed in the order the rules are applied, then how many remained; then whether the ground was
 #: searched again with the slope limit and the vehicle reach set aside (``fallback``) and how
-#: many designs that search found.
+#: many designs that search found; then whether a deposit-body ground was searched once more with
+#: every limit but the licence boundary set aside (``limits_fallback``) and how many designs that
+#: search found.
 SITE_COLUMNS = (
     "tier",
     "region_id",
@@ -89,19 +100,33 @@ SITE_COLUMNS = (
     "kept_on_site_terrain",
     "fallback",
     "fallback_designs",
+    "limits_fallback",
+    "limits_fallback_designs",
 )
 #: The access fields a design or trench row carries where access is declared.
 ACCESS_FIELDS = ("access_status", "track_distance_m")
 #: The fields a design row carries where a site terrain is declared: which surface gave its
 #: collar elevation and which its slope.
 TERRAIN_FIELDS = ("collar_terrain", "slope_terrain")
-#: The field a design or trench row carries where no site met the collar slope limit and the
-#: vehicle reach and it was kept at its best site anyway: which of the two it breaks
-#: (:func:`site_flag`). Rows of the ordinary search do not carry it.
+#: The field a design or trench row carries where no design met every limit and it was kept at
+#: the best design found with them set aside: each limit it breaks, joined by ``; ``, what its
+#: collar breaks first (:func:`site_flag`) and then what the hole breaks (:func:`limit_flags`).
+#: Empty on every other row.
 SITE_FLAG = "site_flag"
 TOO_STEEP, UNREACHABLE = "too steep", "unreachable"
+#: The words of a flag that a collar breaks; every other word is a limit of the hole.
+SITE_WORDS = (TOO_STEEP, UNREACHABLE)
+#: The words of the hole's limits a kept deposit-body hole breaks.
+LONGER = "longer than the {0:g} m maximum"
+NO_RIG = "no declared rig can drill it"
+WITHIN = "within {0:g} m of {1}"
+#: What a separation flag names where the hole near it is a drilled or declared context hole,
+#: which the search reads as points with no id.
+UNNAMED_HOLE = "a drilled or context hole"
 #: A deposit-body row's status where its hole is kept on a site no rig can reach or stand on.
 NO_ACCESSIBLE_SITE = "hole proposed, no accessible site"
+#: A deposit-body row's status where its hole is kept though it breaks a limit of the hole.
+BEYOND_LIMITS = "hole proposed, beyond the search's limits"
 #: Every site field a design row may carry, as packages copy them.
 SITE_FIELDS = (*ACCESS_FIELDS, *REACH_FIELDS, *TERRAIN_FIELDS, SITE_FLAG)
 MEETS = "meets the declared access"
@@ -571,15 +596,17 @@ class Sites:
                            **region.get("collar_sites", {})})  # fmt: skip
 
     def table(self) -> pd.DataFrame:
+        flags = ("fallback", "limits_fallback")
         rows = [
-            {key: row.get(key, False if key == "fallback" else 0) for key in SITE_COLUMNS}
+            {key: row.get(key, False if key in flags else 0) for key in SITE_COLUMNS}
             for row in self.tally
         ]
         return pd.DataFrame(rows, columns=list(SITE_COLUMNS))
 
     def totals(self) -> dict[str, int]:
         """Each count summed over the grounds searched; ``fallback`` is the number of grounds
-        searched again with the slope limit and the vehicle reach set aside."""
+        searched again with the slope limit and the vehicle reach set aside, ``limits_fallback``
+        those searched once more with every limit but the licence boundary set aside."""
 
         table = self.table()
         return {key: int(table[key].sum()) for key in SITE_COLUMNS[2:]}
@@ -620,6 +647,10 @@ class Sites:
             "rules": self.rules(search),
             "slope_baseline_m": SLOPE_BASELINE_M,
             "maximum_terrain_slope_deg": float(search.maximum_terrain_slope_deg),
+            # The hole's limits a deposit-body hole kept beyond them is flagged against, which
+            # its footnote names.
+            "maximum_length_m": float(search.maximum_length_m),
+            "minimum_separation_m": float(search.minimum_separation_m),
             "grounds_searched": len(self.tally),
             "totals": self.totals(),
             "access": None if self.access is None else self.access.record(),
@@ -664,20 +695,36 @@ class Sites:
         the vehicle reach set aside; nothing where none was."""
 
         searched = [row for row in self.tally if row.get("fallback")]
-        if not searched:
-            return ""
-        grounds = ", ".join(
-            f"{row['region_id']} ({row.get('fallback_designs', 0)} designs)" for row in searched
-        )
-        rules = f"the {search.maximum_terrain_slope_deg:g} degree slope limit"
-        if self.reach is not None:
-            rules += " and the vehicle reach"
-        return (
-            f" At {len(searched)} ground(s) no design could stand on a site that met {rules}, so "
-            f"each was searched again with {rules} set aside and every other rule held (the "
-            f"owner's decision of 8 December 2026): {grounds}; a hole proposed from that search "
-            f"carries {SITE_FLAG} and an asterisk after its id."
-        )
+        beyond = [row for row in self.tally if row.get("limits_fallback")]
+        words = ""
+        if searched:
+            grounds = ", ".join(
+                f"{row['region_id']} ({row.get('fallback_designs', 0)} designs)" for row in searched
+            )
+            rules = f"the {search.maximum_terrain_slope_deg:g} degree slope limit"
+            if self.reach is not None:
+                rules += " and the vehicle reach"
+            words += (
+                f" At {len(searched)} ground(s) no design could stand on a site that met {rules}, "
+                f"so each was searched again with {rules} set aside and every other rule held "
+                f"(the owner's decision of 8 December 2026): {grounds}; a hole proposed from that "
+                f"search carries {SITE_FLAG} and an asterisk after its id."
+            )
+        if beyond:
+            grounds = ", ".join(
+                f"{row['region_id']} ({row.get('limits_fallback_designs', 0)} designs)"
+                for row in beyond
+            )
+            words += (
+                f" At {len(beyond)} deposit-body ground(s) no design met every limit even so, so "
+                "each was searched once more with every limit but the licence boundary set aside "
+                f"(the slope, the vehicle reach, the {search.maximum_length_m:g} m maximum "
+                f"length, the rigs and the {search.minimum_separation_m:g} m separation; the "
+                f"owner's decision of 8 December 2026): {grounds}; a hole proposed from that "
+                f"search carries {SITE_FLAG}, naming each limit it breaks, and an asterisk after "
+                "its id."
+            )
+        return words
 
     def declared_notes(self, rows: list[dict[str, Any]]) -> list[str]:
         """The run's notes on declared holes (``rows``, their design rows) that break the access
@@ -744,8 +791,11 @@ def site_words(row: dict[str, Any]) -> str | None:
             if slope == collar
             else f"collar on the {collar} terrain, slope on the {slope} terrain"
         )
-    if flagged(row):
-        parts.append(f"no accessible site ({row[SITE_FLAG]})")
+    sited, limits = _flag_parts(row)
+    if sited:
+        parts.append(f"no accessible site ({'; '.join(sited)})")
+    if limits:
+        parts.append(f"beyond the search's limits ({'; '.join(limits)})")
     return "; ".join(parts) or None
 
 
@@ -760,6 +810,91 @@ def site_flag(slope_deg: float, reachable, maximum_slope_deg: float) -> str:
     if reachable is False or reachable is np.False_:
         broken.append(UNREACHABLE)
     return "; ".join(broken)
+
+
+def limit_flags(design: dict[str, Any], search, rigs, existing, named=()) -> list[str]:
+    """Each limit of the hole a design breaks (``design``: a design row with its collar,
+    azimuth, dip and length): longer than ``search.maximum_length_m``; no declared rig of
+    ``rigs`` takes its core size, inclination and length; within ``search.minimum_separation_m``
+    of a hole it keeps clear of (``existing``: sampled points of their paths), named where it is
+    one of ``named`` (the holes proposed before it, each a row with ``drill_hole_id`` and its
+    design), else a drilled or context hole."""
+
+    from scipy.spatial import KDTree
+
+    from mining_pipeline.core.drilling.planning import design_path
+
+    broken = []
+    length = float(design["planned_depth_m"])
+    if length > float(search.maximum_length_m) + 1e-6:
+        broken.append(LONGER.format(float(search.maximum_length_m)))
+    inclination = round(abs(float(design["dip_deg"])), 6)
+    if not any(rig.accepts(search.core_size, inclination, length) for rig in rigs):
+        broken.append(NO_RIG)
+    if existing is not None and len(existing):
+        separation = float(search.minimum_separation_m)
+        path = design_path(design, search)
+        nearest, _ = KDTree(np.asarray(existing, float)).query(path)
+        if float(np.min(nearest)) < separation:
+            names = [
+                str(hole["drill_hole_id"])
+                for hole in named
+                if float(np.min(KDTree(design_path(hole, search)).query(path)[0])) < separation
+            ]
+            broken.append(WITHIN.format(separation, ", ".join(names) or UNNAMED_HOLE))
+    return broken
+
+
+def _flag_parts(row) -> tuple[list[str], list[str]]:
+    """A row's flag split into what its collar breaks and what the hole breaks."""
+
+    if not flagged(row):
+        return [], []
+    words = [word for word in str(row[SITE_FLAG]).split("; ") if word]
+    return [w for w in words if w in SITE_WORDS], [w for w in words if w not in SITE_WORDS]
+
+
+def broken_limits(row) -> list[str]:
+    """The limits of the hole (its length, the rigs or the separation) a row's flag names, beside
+    what its collar breaks; none on a row of the ordinary search or kept only for its site."""
+
+    return _flag_parts(row)[1]
+
+
+def beyond_limits(row) -> bool:
+    """Whether a row's flag names a limit of the hole: a deposit-body hole kept though no design
+    met every limit but the licence boundary."""
+
+    return bool(broken_limits(row))
+
+
+def beyond_reason(counts: dict[str, Any], minimum_m: float) -> str:
+    """Why a deposit-body ground searched with every limit but the licence boundary set aside
+    still gave no hole, from that search's counts (``counts``: ``planning.search_region``'s, with
+    the ``designs`` it found): what is never set aside (the licence boundary, the terrain and a
+    declared access) leaves no collar site, or no path from the sites it leaves reaches the body,
+    or none runs ``minimum_m`` through it."""
+
+    held = "the licence boundary, which is never set aside"
+    if not counts.get("kept"):
+        return (
+            f"no collar site within reach lies inside {held}, on the terrain and within any "
+            f"declared access ({int(counts.get('outside_boundary', 0))} of the "
+            f"{int(counts.get('sites', 0))} sites within reach lie outside the licence), even "
+            "with every other limit set aside (the owner's decision of 8 December 2026)"
+        )
+    designs = int(counts.get("designs", 0))
+    if not designs:
+        return (
+            f"no path from the {int(counts['kept'])} collar sites inside the licence reaches the "
+            f"body and stays inside {held} and below the ground, even with every other limit "
+            "set aside (the owner's decision of 8 December 2026)"
+        )
+    return (
+        f"none of the {designs} designs inside {held}, found with every other limit set aside "
+        f"(the owner's decision of 8 December 2026), runs {minimum_m:g} m through the body's "
+        "own cells"
+    )
 
 
 def flagged(row) -> bool:
@@ -777,14 +912,28 @@ def marked(name, row) -> str:
     return f"{name}*" if flagged(row) else str(name)
 
 
-def site_footnote(record: dict[str, Any] | None, *, trench: bool = False) -> str:
+def site_footnote(
+    record: dict[str, Any] | None, *, trench: bool = False, beyond: bool = False
+) -> str:
     """The one footnote an asterisk after a hole's or trench's id refers to, worded from the
     run's record of its limits: ``Designs_Summary.json``'s ``collar_sites`` for a hole (its
-    ``maximum_terrain_slope_deg`` and ``reachability``), its ``trenches`` for a trench (its
-    ``reachability``; a trench is dug as the slope allows, so only the reach can leave it
-    without a line). The 3-D view's dictionary holds its Mongolian (``scene_i18n.ts``)."""
+    ``maximum_terrain_slope_deg`` and ``reachability``, and where a hole it explains breaks a
+    limit of the hole, ``beyond``, its ``maximum_length_m`` and ``minimum_separation_m``), its
+    ``trenches`` for a trench (its ``reachability``; a trench is dug as the slope allows, so only
+    the reach can leave it without a line). The 3-D view's dictionary holds its Mongolian
+    (``scene_i18n.ts``)."""
 
     record = record or {}
+    if beyond and not trench:
+        return (
+            "* No design for this hole meets every limit of the hole search (the collar slope "
+            f"and vehicle access, the {float(record['maximum_length_m']):g} m maximum hole "
+            f"length, the declared rigs and the {float(record['minimum_separation_m']):g} m "
+            "separation from other holes): it is the best design found with them set aside, the "
+            "licence boundary held, and its flag names each limit it breaks. Access must be "
+            "built or the site checked in the field, and the hole's length, rig and separation "
+            "checked, before it is drilled."
+        )
     reach = record.get("reachability") or {}
     access = ""
     if reach:

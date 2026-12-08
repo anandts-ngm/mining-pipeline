@@ -159,6 +159,13 @@ vec4 valueDrape(vec4 far,vec2 uv,vec3 w){
 
     /** The bytes a base64 text holds. */
     function bytes(text: string) { const raw = atob(text), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
+    /** The bytes a base64 text of deflated data (RFC 1950, as Python's zlib writes it) holds,
+        inflated by the browser's own zlib (DecompressionStream). */
+    async function inflate(text: string) {
+        if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot inflate the values");
+        const stream = new Blob([bytes(text)]).stream().pipeThrough(new DecompressionStream("deflate"));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
     const escape = SceneI18n.escapeHTML, say = SceneI18n.t, format = SceneI18n.format;
     const number = (value: number) => Number(value.toPrecision(4)).toLocaleString("en-US", {maximumFractionDigits: 6});
 
@@ -318,5 +325,5 @@ vec4 valueDrape(vec4 far,vec2 uv,vec3 w){
         return {drawn, load, prepare, release, settings, covers, contoured, legend, controls, wire, sync};
     }
 
-    return {SHADER, create, between, valueOf, stepAt, bytes, RAMP_SIZE, MOST_LEVELS, NO_VALUE};
+    return {SHADER, create, between, valueOf, stepAt, bytes, inflate, RAMP_SIZE, MOST_LEVELS, NO_VALUE};
 })();

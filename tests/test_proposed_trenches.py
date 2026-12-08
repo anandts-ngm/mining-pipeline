@@ -305,6 +305,60 @@ def test_a_trench_across_a_shared_anomaly_names_its_kind_and_the_evidence_agreei
     assert shared["persistence_max_in_reach"] == 0.0
 
 
+def along_strike(drill):
+    """``drill`` (from ``with_trenches`` with ids TR-01 and TR-01-2) with its second programme
+    trench a further trench along the strike of the first's ground, TV01, 60 m north of it and
+    named after it, as the drill calculation lays and names them (the owner's decision of 8
+    December 2026)."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.trench_design import GROUND_COLUMNS
+
+    designs = drill / "06_designs"
+    table = pd.read_csv(designs / "Trench_Designs.csv", dtype={"trench_id": str})
+    first, further = table.trench_id == "TR-01", table.trench_id == "TR-01-2"
+    table.loc[first, ["ground_trench", "along_strike_m", "added_information_nats"]] = [1, 0.0, 0.18]
+    table.loc[further, ["region_id", "design_id", "option_rank", "ground_trench"]] = [
+        "TV01", "TV01-TR03", None, 2,
+    ]  # fmt: skip
+    table.loc[further, ["along_strike_m", "added_information_nats", "added_information_se_nats"]] = [
+        60.0, 0.12, 0.01,
+    ]  # fmt: skip
+    table.to_csv(designs / "Trench_Designs.csv", index=False)
+    ground = dict.fromkeys(GROUND_COLUMNS) | {
+        "ground_id": "TV01", "ground_kind": "target", "status": "trenched",
+        "programme_trench": "TR-01", "programme_trenches": "TR-01; TR-01-2",
+    }  # fmt: skip
+    pd.DataFrame([ground], columns=list(GROUND_COLUMNS)).to_csv(
+        designs / "Trench_Grounds.csv", index=False
+    )
+    return drill
+
+
+def test_a_ground_s_trenches_along_its_strike_are_each_cut_and_name_their_place(tmp_path):
+    """A ground with a strike may have several programme trenches along it: the view cuts each,
+    and each one's details carry its place among its ground's trenches, how far along the strike
+    it lies from the first and what it adds to those chosen before it."""
+
+    from mining_pipeline.products.proposed_trenches import proposed_trenches, trench_channels
+
+    drill = with_trenches(
+        empty_drill_run(tmp_path / "drill", epsg=EPSG), E0, N0, ("TR-01", "TR-01-2")
+    )
+    trenches, runs = proposed_trenches([along_strike(drill)])
+    assert runs == [{"run": "drill", "drawn": ["TR-01", "TR-01-2"]}]
+    first, further = (trench["record"] for trench in trenches)
+    assert first["region_id"] == further["region_id"] == "TV01"
+    assert (first["ground_trench"], further["ground_trench"]) == (1, 2)
+    assert (further["along_strike_m"], further["added_information_nats"]) == (60.0, 0.12)
+    assert first["ground_trenches"] == further["ground_trenches"] == ["TR-01", "TR-01-2"]
+    assert further["first_trench"] == "TR-01" and further["design_id"] == "TV01-TR03"
+    layers, _ = trench_channels(trenches, terrain, AREAS)
+    assert [layer["name"] for layer in layers] == ["TR-01", "TR-01-2"]
+    assert [layer["trench"]["proposed"]["ground_trench"] for layer in layers] == [1, 2]
+
+
 def test_a_run_that_designed_no_hole_still_draws_its_trenches_and_says_so(tmp_path):
     from mining_pipeline.engine.workflows.interpretation_scene import _proposal_notes
     from mining_pipeline.products.proposed_holes import proposed_holes
@@ -698,6 +752,39 @@ def test_a_proposed_trench_reads_in_mongolian(tmp_path):
     scene = read_scene_payload(page)
     data = {scene["run_id"], scene["project"], "trenched", "TR-01", "TR-02", "TV01", "TV02"}
     data |= {"TV01-TR01", "TV02-TR01", "Block"}
+    result = _mongolian(tmp_path, page, data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], result["leftovers"]
+
+
+def test_a_ground_s_trenches_along_its_strike_read_in_mongolian(tmp_path):
+    """The details of a ground's trenches along its strike, and the note on proposed trenches
+    that says how they are laid and named, read in Mongolian; only the data names stay as
+    recorded."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.test_interpretation_scene import EPSG as VIEW_EPSG
+    from tests.test_interpretation_scene import SOUTH, WEST, _spec
+    from tests.test_scene_language import _mongolian
+
+    trenched = along_strike(
+        with_trenches(
+            empty_drill_run(tmp_path / "trenched", epsg=VIEW_EPSG),
+            WEST + 400.0,
+            SOUTH + 400.0,
+            ("TR-01", "TR-01-2"),
+        )
+    )
+    facts = execute(_spec(tmp_path), tmp_path / "out", drill_runs=[trenched])
+    page = tmp_path / "out" / facts["html"]
+    scene = read_scene_payload(page)
+    channels = [item["trench"]["proposed"] for item in scene["textured"] if item.get("trench")]
+    assert [(item["id"], item["ground_trench"]) for item in channels] == [
+        ("TR-01", 1), ("TR-01-2", 2),
+    ]  # fmt: skip
+    data = {scene["run_id"], scene["project"], "trenched", "TR-01", "TR-01-2", "TV01"}
+    data |= {"TV01-TR01", "TV01-TR03", "Block"}
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], result["leftovers"]

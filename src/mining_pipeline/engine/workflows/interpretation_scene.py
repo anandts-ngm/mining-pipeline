@@ -229,6 +229,7 @@ def execute(
     # Each drill programme's collar ground (scene_sites), hidden when the page opens.
     sites, site_facts = scene_sites.site_drapes(drill_runs, epsg=spec.epsg)
     drapes += _tagged(sites, "drilling")
+    collar_rules = scene_sites.collar_rules(drill_runs)
     shells, absent = models["shells"], models["absent"]
 
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
@@ -299,9 +300,11 @@ def execute(
         "run_id": run_id or _run_id(output),
         "epsg": spec.epsg,
         "bodies": models["bodies"],
+        "models": models["models"],
         "surface_rgb": None,
         "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
+        "collar_rules": collar_rules,
         "absent_shells": absent,
         "surface_extent": None,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
@@ -391,6 +394,7 @@ def execute(
         "proposed_trenches": planned_runs,
         "proposed_trench_channels": planned_facts,
         "collar_ground": site_facts,
+        "collar_rules": collar_rules,
         "dug_trenches": dug["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),
@@ -1030,6 +1034,7 @@ def _models(
     from mining_pipeline.products.scene_characteristics import CHARACTERISTICS_NOTE, read_properties
     from mining_pipeline.products.scene_coincidence import coincidence_layers
     from mining_pipeline.products.scene_deposits import deposit_bodies
+    from mining_pipeline.products.scene_model_cells import MODEL_CELLS_NOTE, model_cells
 
     shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
@@ -1037,6 +1042,8 @@ def _models(
     shells, absent, certain, without = _opening_shells(
         shells, spec, modelled, areas, terrain, characterised
     )
+    unmodelled: list[str] = []
+    cells = model_cells(shells, terrain, notes=unmodelled)
     keys = ("scope_area", "scope_method", "scope_lines", "licence_wide")
     headings: dict[str, dict] = {}
     for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
@@ -1072,6 +1079,9 @@ def _models(
     notes += deposit_notes
     if characterised:
         notes.append(CHARACTERISTICS_NOTE)
+    if cells:
+        notes.append(MODEL_CELLS_NOTE)
+    notes += unmodelled
     coincidence["drawn"] = [record["label"] for record in coincident]
     certainty = {
         "drawn": [record["node_id"] for record in certain],
@@ -1094,8 +1104,13 @@ def _models(
         "grids": grids,
         "bodies": [*shells, *certain, *coincident, *deposits],
         "deposits": deposits,
+        "models": cells,
         "notes": notes,
         "facts": {
+            "models": [
+                {"key": model["key"], "cells": model["cells"]["count"], "inside": model["inside"]}
+                for model in cells
+            ],
             "coincidence": coincidence,
             "certainty": certainty,
             "deposit_hypotheses": deposit_facts,

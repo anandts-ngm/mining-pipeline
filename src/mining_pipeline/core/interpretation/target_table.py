@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
+from mining_pipeline.core.interpretation import section_coverage as sc
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.ip.contracts import IP3D_SCOPE
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
@@ -940,7 +941,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         if line_id in ambiguous:
             continue
         model = line.cells
-        threshold = tg.finite_section_threshold(lines.loc[line_id].get("chargeable_threshold_mv_v"))
+        threshold = sc.finite_section_threshold(lines.loc[line_id].get("chargeable_threshold_mv_v"))
         state = electrical_model_support(line.metadata)
         held_threshold = recorded_doi_threshold(line.metadata)
         doi_threshold = (
@@ -975,7 +976,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         held_model = model.copy()
         held_model["decision_supported"] = admitted & ~aside.base.cells
         models[line_id] = held_model
-        finite = tg.finite_section_model_cells(model)
+        finite = sc.finite_section_model_cells(model)
         supported = np.asarray(held_model["decision_supported"], dtype=bool) & finite
         positive = (
             finite & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
@@ -1008,7 +1009,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 "finite_model_cells": int(finite.sum()),
                 "finite_model_basis": "Finite along_m, elevation_m and chargeability values in the section plane.",
                 "model_geometry_status": "complete"
-                if tg.section_model_geometry_complete(model, finite)
+                if sc.section_model_geometry_complete(model, finite)
                 else "incomplete",
                 "model_domain": domain,
                 **aside.record(admitted),
@@ -1185,7 +1186,7 @@ def interpret_campaign(
             )
         )
         body_coverage.extend(
-            tg.section_model_coverage(
+            sc.section_model_coverage(
                 subset,
                 masks=masks,
                 origin=origin,

@@ -21,7 +21,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.engine.workflows.drill_context import Context, declared_sites
+from mining_pipeline.engine.workflows.drill_context import (
+    Context,
+    declared_sites,
+    record_in_summary,
+)
 from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["LAYER_FILE", "TRENCH_FILES", "retrench", "trench_programme"]
@@ -50,8 +54,17 @@ METHOD = (
     "of each dug stretch and one per pit, are scored for the information they would give about "
     "the competing interpretations through the run's logging channel. Lines are ranked by that "
     "information, then expected target metres, then the mean belief crossed; the best of each "
-    "ground is its programme trench, and the programme is ranked the same way. A ground whose "
-    "best trench would settle nothing in the models (an information gain below the minimum) is "
+    "ground is its first programme trench. Where the ground has a strike, further trenches are "
+    "laid parallel to it at the declared spacing along the strike (by the stage of work), as "
+    "far as a line still crosses the ground, and added one at a time, the one whose channel "
+    "samples add most to what the ground's trenches already chosen tell first: up to the "
+    "continuity floor (by default two trenches, the least that test continuity along strike) "
+    "while what it adds is at least the minimum information, beyond it only while it adds at "
+    "least a declared share (by default a tenth) of what the ground's first trench tells "
+    "alone. A ground with a second station gets the floor, one whose models differ along it "
+    "more, and a short one gets one; the ground table names the rule that ended each count. The "
+    "programme is ranked the same way, a further trench by what it adds. A ground whose best "
+    "trench would settle nothing in the models (an information gain below the minimum) is "
     "considered and not proposed, listed with the reason. Volumes, "
     "channel samples and, where prices are declared, costs follow from each line's dug plan. "
     "Expected target metres are a frequency over the stated plausible models, not a probability "
@@ -204,7 +217,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
         ground_columns,
     )
     from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND, shared_grounds
-    from mining_pipeline.core.drilling.trench_settings import TRENCH_BASES
+    from mining_pipeline.core.drilling.trench_settings import trench_bases
 
     measured, traces = _structures(ctx)
     # A body is a deposit model's ground, not the calculation's: a shared anomaly over it is found
@@ -269,6 +282,8 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
                 "design_id",
                 "region_id",
                 "ground_kind",
+                "ground_trench",
+                "along_strike_m",
                 "azimuth_deg",
                 "length_m",
                 "slope_handling",
@@ -276,6 +291,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
                 "samples",
                 "cost_usd",
                 "information_gain_nats",
+                "added_information_nats",
                 "expected_target_m",
                 "target_m_p10",
                 "target_m_p50",
@@ -294,28 +310,15 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
         "settings": search.record(float(layer.cell)),
         "region_dilation_cells": dilation,
         "declared_basis": search.basis,
-        "basis": TRENCH_BASES,
+        "basis": trench_bases(),
         "method": METHOD + (BODY_TRENCH_METHOD if bodies is not None else ""),
         "files": files,
         **({"deposit_bodies": bodies} if bodies is not None else {}),
         **sited,
     }
     summary = finite_or_none(summary)
-    _record(ctx, summary)
+    record_in_summary(ctx, {"trenches": summary, "notes": ctx.notes})
     return {"trenches": summary, "programme": programme}
-
-
-def _record(ctx: Context, summary: dict[str, Any]) -> None:
-    """Add the trenches to the designs stage's summary (``Designs_Summary.json``), with the
-    run's notes as they now stand."""
-
-    from mining_pipeline.strict_json import write_json
-
-    path = ctx.output / "06_designs" / "Designs_Summary.json"
-    record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    record["trenches"] = summary
-    record["notes"] = ctx.notes
-    write_json(path, record)
 
 
 def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
@@ -355,9 +358,10 @@ def _write_lines(table: pd.DataFrame, path: Path, epsg: int) -> None:
 
 
 def _note(programme: pd.DataFrame, records: list[dict], search, access=None, reach=None) -> str:
-    """The run's note on its trenches: each programme trench, and each ground left without one
-    with why, those considered and not proposed among them; where an access is declared or the
-    vehicle reach applies, the lines each refused."""
+    """The run's note on its trenches: each programme trench, each ground left without one with
+    why, those considered and not proposed among them, and why each ground with a strike has the
+    trenches along it that it has; where an access is declared or the vehicle reach applies, the
+    lines each refused."""
 
     from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
     from mining_pipeline.core.drilling.trench_design import CONSIDERED
@@ -393,6 +397,20 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
         for record in records
         if record["status"] != "trenched"
     ]
+    counted = [
+        f"{record['ground_id']}, {record['count_reason']}"
+        for record in records
+        if record["status"] == "trenched"
+        and record.get("strike_deg") is not None
+        and record.get("count_reason")
+    ]
+    along = (
+        f" Along strike, at {search.strike_spacing_m:g} m ({search.exploration_stage} stage): "
+        + ". ".join(counted)
+        + "."
+        if counted
+        else ""
+    )
     costs = "" if search.costs.declared else " No trench cost is declared (designs.trenches.costs)."
     sited = ""
     if access is not None:
@@ -417,4 +435,4 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
                 "asterisk (the owner's decision of 8 December 2026 for holes, extended to "
                 f"trenches). {site_footnote({'reachability': reach.record()}, trench=True)}"
             )
-    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs + sited
+    return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + along + costs + sited

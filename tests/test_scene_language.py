@@ -114,6 +114,12 @@ CHECKS = r"""
   document.getElementById('tool-measure').click();sweep('measure',document.getElementById('measure-panel'));
   measurePoints=[[0,0,0],[30,40,-10]];renderMeasure();sweep('measured',document.getElementById('measure-panel'));
   document.getElementById('tool-measure').click();
+  // The hole sketch, asking for a collar and then with a hole placed at the view's middle.
+  const sketching=document.getElementById('tool-sketch'),sketchPanel=document.getElementById('sketch-panel');
+  sketching.click();sweep('sketch',sketchPanel);
+  const middle=canvas.getBoundingClientRect(),[x,y]=[(middle.left+middle.right)/2,(middle.top+middle.bottom)/2];
+  canvas.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:x,clientY:y}));canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:x,clientY:y}));
+  draw();result.sketched=sketch.declared().length;sweep('sketched',sketchPanel);sketching.click();
   // The snapshot's sizes, then the snapshot at the screen's size.
   document.getElementById('tool-snapshot-size').click();sweep('snapshot sizes',document.getElementById('snapshot-menu'));
   document.getElementById('tool-snapshot').click();
@@ -383,6 +389,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     result = _mongolian(tmp_path, out / facts["html"], data)
     assert "error" not in result, result
     assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
+    assert result["sketched"] == 1
     # The licence's names in the toolbar's places, the tree's area groups and the inversions'
     # names, each of two runs that read alike under one level named with its run as well.
     assert result["goto"] == ["Талбайн тусгай зөвшөөрөл", "Хойд хэсэг", "Өмнөд хэсэг"]
@@ -657,5 +664,71 @@ const limits=[['15','12.5','8'],['17.5'],['12.5','8']];
  assert.ok(!/[A-Za-z]{{3,}}/.test(said),said);
  assert.ok(said.startsWith('* '),said);
  for(const limit of limits[i])assert.ok(said.includes(limit+'°'),said);}});
+"""
+    run_node(node, tmp_path, viewer_scripts("scene_inspection.js") + checks)
+
+
+def test_a_deposit_body_hole_kept_beyond_its_limits_or_barren_first_says_so_in_both_languages(
+    tmp_path,
+):
+    """The owner's decisions of 8 December 2026: a deposit-body hole kept though no design met
+    every limit names, apart from what its collar breaks, each limit of the hole it breaks, with
+    the footnote its run worded; a hole or trench through a body whose run ranks barren ground
+    first says so in its body's details. Switched to Mongolian, each reads in Mongolian with its
+    numbers and hole ids kept."""
+
+    from mining_pipeline.core.drilling.body_holes import BARREN_FIRST_HOLE, BARREN_FIRST_TRENCH
+    from mining_pipeline.core.drilling.collar_sites import LONGER, NO_RIG, WITHIN, site_footnote
+
+    node = require_node("a kept or barren-first deposit-body hole in both languages")
+    flag = "; ".join(["too steep", LONGER.format(300.0), NO_RIG, WITHIN.format(50.0, "TDDH-DB01")])
+    footnote = site_footnote(
+        {
+            "maximum_terrain_slope_deg": 15.0,
+            "maximum_length_m": 300.0,
+            "minimum_separation_m": 50.0,
+        },
+        beyond=True,
+    )
+    body = {
+        "target": "run IP3D-01", "body": "IP3D-01", "area": "Tsagaan Del", "rank": 3, "ranked": 9,
+        "model": "m", "model_label": "Porphyry Cu-Mo", "bayes_factor": 4.5, "band": "barren",
+        "flag": BARREN_FIRST_HOLE, "from_m": 180, "to_m": 230, "metres": 50, "crossing_share": 0.4,
+        "crossed": [],
+    }  # fmt: skip
+    proposal = {
+        "drill_run": "run", "value_run": None, "design_id": "DB02-0001", "region_id": "DB02",
+        "candidate": "programme", "tier": "deposit body", "rank": 2, "drawn": 2,
+        "rank_basis": "programme", "best": False, "hole_class": None, "intervals": [],
+        "deposit_body": body, "site_flag": flag, "site_note": footnote, "terrain_slope_deg": 18.2,
+    }  # fmt: skip
+    trench = {"id": "TDTR-DB04", "run": "run", "design_id": "DB04-TR01", "region_id": "DB04",
+              "ground_kind": "deposit body", "body_id": "IP3D-02", "body_model_label": "m",
+              "body_bayes_factor": 3.4, "body_band": "barren", "body_flag": BARREN_FIRST_TRENCH,
+              "body_m": 20, "families": []}  # fmt: skip
+    checks = f"""
+const assert=require('node:assert/strict');
+const hole={{id:'TDDH-DB02',kind:'proposed',e:1,n:2,z:3,depth_m:320,azimuth_deg:40,dip_deg:-60,proposal:{json.dumps(proposal)}}};
+const flat=details=>[...(details.rows||[]),...(details.sections||[]).flatMap(section=>section.rows||[])];
+const row=(details,label)=>(flat(details).find(([key])=>key===label)||[])[1];
+let details=SceneInspection.drillDetails(hole,32648);
+assert.equal(details.title,'TDDH-DB02*');
+assert.equal(row(details,'Site'),'Too steep for a rig');
+assert.equal(row(details,"Beyond the hole's limits"),{json.dumps("; ".join(flag.split("; ")[1:]))});
+assert.equal(row(details,'Note'),{json.dumps(footnote)});
+assert.equal(row(details,'Flag'),{json.dumps(BARREN_FIRST_HOLE)});
+const trench={json.dumps(trench)};
+assert.equal(row(SceneInspection.proposedTrenchDetails(trench),'Flag'),{json.dumps(BARREN_FIRST_TRENCH)});
+SceneI18n.set('mn');
+details=SceneInspection.drillDetails(hole,32648);
+const limits=row(details,"Beyond the hole's limits"),note=row(details,'Note'),flagged=row(details,'Flag');
+for(const said of [limits,note,flagged,row(SceneInspection.proposedTrenchDetails(trench),'Flag')]){{
+ assert.ok(said,said);
+ assert.ok(!/[A-Za-z]{{4,}}/.test(said.replaceAll('TDDH-DB01','')),said);}}
+assert.ok(limits.includes('300 m')&&limits.includes('50 m')&&limits.includes('TDDH-DB01'),limits);
+assert.ok(note.startsWith('* ')&&note.includes('300 m')&&note.includes('50 m'),note);
+assert.equal(SceneI18n.t('Flag'),'Тэмдэглэгээ');
+assert.notEqual(SceneI18n.t("Beyond the hole's limits"),"Beyond the hole's limits");
+assert.notEqual(SceneI18n.t('a drilled or context hole'),'a drilled or context hole');
 """
     run_node(node, tmp_path, viewer_scripts("scene_inspection.js") + checks)

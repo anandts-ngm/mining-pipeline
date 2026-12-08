@@ -18,12 +18,13 @@ from mining_pipeline.products.scene_sites import (
     REACH_NAME,
     SLOPE_COLOURS,
     SLOPE_NAME,
+    collar_rules,
     site_drapes,
     slope_classes,
     surface_paths,
 )
 from mining_pipeline.products.scene_values import read_value_grid
-from tests.helpers.proposed import drill_run, with_collar_ground
+from tests.helpers.proposed import RIGS, drill_run, with_collar_ground, with_rigs
 from tests.helpers.rasters import write_raster
 
 EPSG = 32649
@@ -193,6 +194,64 @@ def test_a_run_in_another_crs_is_refused_and_a_run_naming_no_terrain_draws_nothi
     )
 
 
+def test_a_runs_collar_rules_are_its_layers_its_limit_and_the_rigs_it_read(tmp_path):
+    """What the view's hole sketch reads a sketched hole by: the run's two layers, its slope
+    limit, the reach layer's label of a reached cell, and the rigs of the equipment file the
+    run read, each with the bounds Rig.accepts holds a hole to at the run's core size."""
+
+    from mining_pipeline.core.drilling.contracts import Rig
+
+    designed = with_rigs(_run(tmp_path))
+    (rules,) = collar_rules([designed])
+    assert rules == {
+        "run_id": "designed",
+        "slope_layer": SLOPE_NAME,
+        "reach_layer": REACH_NAME,
+        "maximum_terrain_slope_deg": 15.0,
+        "reached": "Reached from the open plain",
+        "core_size": "HQ",
+        "rigs": [
+            {"name": "C1300", "minimum_inclination_deg": 60.0, "maximum_inclination_deg": 90.0,
+             "depth_limit_m": 800.0},
+            {"name": "C1800G", "minimum_inclination_deg": 60.0, "maximum_inclination_deg": 90.0,
+             "depth_limit_m": 1300.0},
+        ],
+    }  # fmt: skip
+    (reach, slope), _ = site_drapes([designed], epsg=EPSG)
+    assert (reach["name"], slope["name"]) == (rules["reach_layer"], rules["slope_layer"])
+    assert rules["reached"] in [item["label"] for item in reach["legend"]["classes"]]
+    for bounds, rig in zip(rules["rigs"], [Rig(**item) for item in RIGS], strict=True):
+        for inclination in (45.0, 59.99, 60.0, 75.0, 90.0):
+            for length in (100.0, 800.0, 800.01, 1300.0, 1300.01):
+                held = (
+                    bounds["minimum_inclination_deg"] <= inclination
+                    <= bounds["maximum_inclination_deg"]
+                    and 0 < length <= bounds["depth_limit_m"]
+                )  # fmt: skip
+                assert held == rig.accepts("HQ", inclination, length)
+
+
+def test_a_run_whose_rigs_or_reach_cannot_be_read_says_so(tmp_path):
+    """An equipment file that no longer holds the bytes the run read gives no rigs, and a
+    run that wrote no reach gives no reach layer, rather than the view guessing either."""
+
+    designed = with_rigs(_run(tmp_path))
+    (tmp_path / "designed" / "config" / "equipment" / "rigs.json").write_text(
+        '{"rigs": []}', encoding="utf-8"
+    )
+    (designed / "06_designs" / "Reachable_Ground.tif").unlink()
+    (rules,) = collar_rules([designed])
+    assert rules["rigs"] is None
+    assert rules["rigs_note"] == "rigs.json on this machine is not the file the run read"
+    assert (rules["slope_layer"], rules["reach_layer"]) == (SLOPE_NAME, None)
+    # A run naming no terrain or equipment draws neither layer and declares no rigs; its
+    # limit is its search's.
+    (bare,) = collar_rules([drill_run(tmp_path / "bare", WEST, NORTH, epsg=EPSG)])
+    assert (bare["slope_layer"], bare["reach_layer"], bare["rigs"]) == (None, None, None)
+    assert bare["rigs_note"] == "the run names no equipment file"
+    assert bare["maximum_terrain_slope_deg"] == 15.0
+
+
 def test_the_view_binds_the_terrain_each_drill_runs_collar_slope_is_read_on(tmp_path):
     from mining_pipeline.engine.workflows.adapters.interpretation_scene import OPERATION
 
@@ -203,6 +262,11 @@ def test_the_view_binds_the_terrain_each_drill_runs_collar_slope_is_read_on(tmp_
     )
     assert OPERATION.extra_inputs is not None
     assert list(OPERATION.extra_inputs(operation)) == [("drill_runs terrain", tmp_path / "dem.tif")]
+    # and the equipment file its rigs are read from, where it is the one the run read.
+    with_rigs(designed)
+    assert list(OPERATION.extra_inputs(operation))[1:] == [
+        ("drill_runs equipment", tmp_path / "designed" / "config" / "equipment" / "rigs.json")
+    ]
 
 
 @pytest.mark.parametrize(

@@ -153,13 +153,17 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
   showGround=showFloor=false;camera.place({target:[0,0,0],yaw:0,pitch:0,distance:1400,shift:[0,0]});draw();
+  // Waited for in message ticks, not timers: the browser's virtual time runs on to its budget
+  // while the page waits idle for a picture to be compressed, read back and decoded.
+  const tick=()=>new Promise(r=>{const channel=new MessageChannel();channel.port1.onmessage=()=>r();channel.port2.postMessage(0);});
+  const held=async promise=>{let settled=false;promise.finally(()=>{settled=true;});while(!settled)await tick();return promise;};
   const shots=[];
-  HTMLAnchorElement.prototype.click=function(){fetch(this.href).then(r=>r.arrayBuffer()).then(buffer=>shots.push(buffer));};
-  const wait=async n=>{for(let k=0;k<500&&shots.length<n;k++)await new Promise(r=>setTimeout(r,20));};
+  HTMLAnchorElement.prototype.click=function(){held(fetch(this.href).then(r=>r.arrayBuffer())).then(buffer=>shots.push(buffer));};
+  const wait=async n=>{for(let k=0;k<5e6&&shots.length<n;k++)await tick();};
   const more=document.getElementById('tool-snapshot-size'),menu=document.getElementById('snapshot-menu');
   more.click();document.getElementById('tool-snapshot').click();await wait(1);
   menu.querySelector('[data-scale="2"]').click();await wait(2);
-  const decode=async buffer=>{const bitmap=await createImageBitmap(new Blob([buffer],{type:'image/png'}));const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
+  const decode=async buffer=>{const bitmap=await held(createImageBitmap(new Blob([buffer],{type:'image/png'})));const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
    const x=c.getContext('2d');x.drawImage(bitmap,0,0);return {width:c.width,height:c.height,data:x.getImageData(0,0,c.width,c.height).data};};
   const [one,two]=await Promise.all(shots.map(decode));
   const off=p=>p[0]>150&&p[1]<120&&p[2]<120;

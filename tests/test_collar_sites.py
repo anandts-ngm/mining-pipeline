@@ -170,7 +170,8 @@ def test_the_access_keeps_collars_out_of_no_go_areas_and_near_a_track_and_counts
 def test_a_declared_hole_breaking_the_access_is_scored_where_it_is_declared_and_says_how(
     tmp_path, model
 ):
-    from mining_pipeline.engine.workflows.drill_targeting import Context, declared_designs
+    from mining_pipeline.engine.workflows.drill_declared import DrillRegion, declared_designs
+    from mining_pipeline.engine.workflows.drill_targeting import Context
 
     access = _read(tmp_path, _access(tmp_path))
     region = _region(model)
@@ -189,7 +190,8 @@ def test_a_declared_hole_breaking_the_access_is_scored_where_it_is_declared_and_
     ctx = Context(spec={"seed": 7}, spec_dir=tmp_path, output=tmp_path,
                   rng=np.random.default_rng(0), terrain=_terrain)  # fmt: skip
     table, _ = declared_designs(
-        ctx, [hole], {region["region_id"]: region}, model, None, eligible=depth >= 30.0,
+        ctx, [hole], {region["region_id"]: DrillRegion.target(region, depth >= 30.0, search)},
+        model, None,
         boundary=box(0, 0, 1000, 1000), rigs=RIGS, search=search,
         channel=search.declared_channel(), sites=Sites(terrain=_terrain, access=access),
         out=tmp_path,
@@ -516,3 +518,56 @@ def test_a_design_row_says_where_its_collar_stands_in_plain_words(tmp_path):
     )
     empty: Any = SimpleNamespace(designs=[])
     assert collar_methods(empty) == []
+
+
+def test_a_deposit_body_hole_kept_beyond_the_limits_names_each_one_it_breaks():
+    """The owner's decisions of 8 December 2026: a deposit-body hole kept though no design met
+    every limit is flagged with each limit of the hole it breaks, the hole within the separation
+    of a hole proposed before it named; its footnote names the run's limits and that the licence
+    boundary held, and a hole kept only for its site is told apart from it."""
+
+    from mining_pipeline.core.drilling.collar_sites import (
+        beyond_limits,
+        beyond_reason,
+        broken_limits,
+        limit_flags,
+        site_footnote,
+    )
+    from mining_pipeline.core.drilling.planning import design_path
+
+    search = TrajectorySearch(maximum_length_m=300.0, minimum_separation_m=50.0)
+    rigs = [Rig("C1300", {"HQ": 450}, 1200)]
+    design = {"easting": 100.0, "northing": 100.0, "rl_m": 500.0, "azimuth_deg": 0.0,
+              "dip_deg": -90.0, "planned_depth_m": 480.0}  # fmt: skip
+    before = {**design, "drill_hole_id": "TDDH-DB01", "easting": 120.0, "planned_depth_m": 200.0}
+    existing = design_path(before, search)
+    assert limit_flags(design, search, rigs, existing, [before]) == [
+        "longer than the 300 m maximum",
+        "no declared rig can drill it",
+        "within 50 m of TDDH-DB01",
+    ]
+    # Near a drilled hole the search keeps clear of, which has no id.
+    assert limit_flags(design, search, rigs, existing)[-1] == (
+        "within 50 m of a drilled or context hole"
+    )
+    short = {**design, "planned_depth_m": 280.0, "easting": 400.0}
+    assert limit_flags(short, search, rigs, existing, [before]) == []
+    kept = {SITE_FLAG: "too steep; longer than the 300 m maximum"}
+    assert broken_limits(kept) == ["longer than the 300 m maximum"] and beyond_limits(kept)
+    assert not beyond_limits({SITE_FLAG: "too steep; unreachable"})
+    assert site_words(kept) == (
+        "no accessible site (too steep); beyond the search's limits (longer than the 300 m maximum)"
+    )
+    record = {"maximum_terrain_slope_deg": 15.0, "maximum_length_m": 300.0,
+              "minimum_separation_m": 50.0}  # fmt: skip
+    footnote = site_footnote(record, beyond=True)
+    assert footnote.startswith("* No design for this hole meets every limit of the hole search")
+    assert "the 300 m maximum hole length" in footnote and "50 m separation" in footnote
+    assert "the licence boundary held" in footnote
+    assert site_footnote(record) != footnote
+    # Where only the licence boundary stops it, the reason says so.
+    outside = beyond_reason({"sites": 40, "outside_boundary": 40, "kept": 0, "designs": 0}, 10.0)
+    assert "40 of the 40 sites within reach lie outside the licence" in outside
+    assert "the licence boundary, which is never set aside" in outside
+    no_path = beyond_reason({"sites": 40, "outside_boundary": 10, "kept": 30, "designs": 0}, 10.0)
+    assert no_path.startswith("no path from the 30 collar sites inside the licence reaches")

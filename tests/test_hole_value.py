@@ -1524,6 +1524,50 @@ def test_a_deposit_body_hole_is_valued_by_the_body_it_is_aimed_at(tmp_path):
     assert "deposit-body holes" in summary
 
 
+def test_a_barren_first_deposit_body_hole_kept_beyond_its_limits_is_valued_as_any(tmp_path):
+    """The owner's decisions of 8 December 2026: a deposit-body hole through a body whose run
+    ranks barren ground first, kept though it breaks a limit of the hole, is valued by its body
+    as every deposit-body hole is, and keeps both flags: its row, its tier cell and the footnote
+    of its asterisk, worded from the drill run's record, say so."""
+
+    from mining_pipeline.core.drilling.body_holes import BARREN_FIRST_HOLE
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    drill = inputs["drill_run"]
+    _with_body_hole(drill)
+    designs = drill / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv", dtype={"design_id": str})
+    body = programme.drill_hole_id == "TH-DB01"
+    programme["site_flag"] = None
+    programme["body_flag"] = None
+    programme.loc[body, "site_flag"] = "longer than the 300 m maximum"
+    programme.loc[body, "body_flag"] = BARREN_FIRST_HOLE
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    record = {"maximum_terrain_slope_deg": 15.0, "maximum_length_m": 300.0,
+              "minimum_separation_m": 50.0}  # fmt: skip
+    path = designs / "Designs_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path.write_text(json.dumps({**summary, "collar_sites": record}), encoding="utf-8")
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    hole = holes.loc["TH-DB01"]
+    assert hole["site_flag"] == "longer than the 300 m maximum"
+    assert hole["body_flag"] == BARREN_FIRST_HOLE
+    assert holes.drop(index="TH-DB01").body_flag.isna().all()
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv").set_index("target")
+    given = targets.loc["open body", "value_of_information_given_crossing_usd"]
+    assert hole["value_of_information_usd"] == pytest.approx(0.9 * as_float(given))
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert (
+        "| TH-DB01* | programme | DEPOSIT BODY (tests a deposit-hypothesis body; "
+        f"{BARREN_FIRST_HOLE}) |"
+    ) in summary
+    assert summary.count(site_footnote(record, beyond=True)) == 1
+    assert site_footnote(record) not in summary
+
+
 def test_on_the_realisations_basis_a_deposit_body_hole_is_still_valued_by_its_body(tmp_path):
     from mining_pipeline.engine.workflows.hole_value import execute
 
