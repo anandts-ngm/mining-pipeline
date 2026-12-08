@@ -43,6 +43,7 @@ from mining_pipeline.engine.workflows.drill_surveys import survey_options
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     build_grid,
+    check_declared,
     design_programme,
     geology_ensemble,
     geophysical_members,
@@ -94,6 +95,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
         from mining_pipeline.core.drilling.survey_design import check_surveys
 
         check_surveys(spec)
+        check_declared(spec.get("designs", {}).get("declared") or [])
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)

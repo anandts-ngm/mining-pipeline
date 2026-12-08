@@ -894,8 +894,34 @@ def absence_record(sources_spec: dict[str, Any], sources, fits) -> list[dict[str
 # --------------------------------------------------------------------------- stage 6: designs
 
 
-#: What every declared hole must state (``designs.declared``).
+#: What every declared hole must state (``designs.declared``), besides the target region it is
+#: aimed at (``region_id``).
 DECLARED_HOLE_KEYS = ("hole_id", "easting", "northing", "azimuth_deg", "dip_deg", "length_m")
+
+
+def check_declared(declared: object) -> None:
+    """Refuse a ``designs.declared`` list the designs stage could not score: one that is not a
+    list of objects, repeats a ``hole_id``, leaves out a :data:`DECLARED_HOLE_KEYS` key or the
+    ``region_id``, or gives a dip outside [-90, 0) (negative down) or a length that is not
+    positive. The run checks it before its first stage, so a mistyped hole (one sketched in the
+    3-D view among them) is refused before the hours of geology rather than after them."""
+
+    if not isinstance(declared, list) or not all(isinstance(item, dict) for item in declared):
+        raise ValueError("designs.declared must be a list of holes, each a JSON object")
+    ids = [str(item.get("hole_id")) for item in declared]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"designs.declared repeats a hole_id: {ids}")
+    for index, item in enumerate(declared):
+        missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
+        if missing:
+            raise ValueError(f"designs.declared[{index}] lacks {missing}")
+        # A positive dip would be scored as a hole rising from its collar, while the package
+        # draws every hole going down.
+        if not -90.0 <= float(item["dip_deg"]) < 0.0 or float(item["length_m"]) <= 0.0:
+            raise ValueError(
+                f"designs.declared[{index}] ({item['hole_id']}): dip_deg must lie in [-90, 0) "
+                "(negative down) and length_m must be positive"
+            )
 
 
 def declared_designs(
@@ -931,20 +957,8 @@ def declared_designs(
     from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
 
     rows, logs, grade_bins, grade_runs, outcomes = [], [], [], [], {}
-    ids = [str(item.get("hole_id")) for item in declared]
-    if len(set(ids)) != len(ids):
-        raise ValueError(f"designs.declared repeats a hole_id: {ids}")
+    check_declared(declared)
     for index, item in enumerate(declared):
-        missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
-        if missing:
-            raise ValueError(f"designs.declared[{index}] lacks {missing}")
-        # A positive dip would be scored as a hole rising from its collar, while the package
-        # draws every hole going down.
-        if not -90.0 <= float(item["dip_deg"]) < 0.0 or float(item["length_m"]) <= 0.0:
-            raise ValueError(
-                f"designs.declared[{index}] ({item['hole_id']}): dip_deg must lie in [-90, 0) "
-                "(negative down) and length_m must be positive"
-            )
         region = regions.get(str(item["region_id"]))
         if region is None:
             rows.append(

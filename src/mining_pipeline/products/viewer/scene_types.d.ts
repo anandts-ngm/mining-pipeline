@@ -1287,7 +1287,20 @@ type SceneEngineApi = {
     /** The measured line between its two points (scene-relative, in true metres), drawn through
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
+    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
+        the surface of each shell, deposit body and part beyond the depth of investigation shown:
+        each one's key and the distance from ``start`` of every crossing of the whole line beyond
+        it, nearest first; and the keys of those shown whose surface is still loading. */
+    cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
+    /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
+    sketch(drawings: SketchDrawing[]): void;
 };
+
+/** A hole sketched in the view as the engine draws it (SceneSketch): its straight path from collar
+    to toe, the pieces of it its dashes are drawn over and its stretches inside the shells and
+    bodies shown, each a pair of points (absolute, in true metres), and whether it is the hole
+    being edited. */
+type SketchDrawing = {path: Vec3[]; dashes: Vec3[][]; sleeves: Vec3[][]; current: boolean};
 
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
     the scene's coordinates), and their colour and opacity. */
