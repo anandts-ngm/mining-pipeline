@@ -125,12 +125,15 @@ window.SceneAssets = (() => {
     }
 
     // A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS): the octree's frame, and its codes
-    // and each cell's value, flags, tent reaches and cuts as base64 text.
+    // and each cell's value, flags, DOI index, tent reaches and cuts as base64 text. A record
+    // written before the cells carried their DOI index has none, and is read as it was.
     const modelFields = ["encoding", "origin", "finest_m", "roots", "depth", "count", "tree", "values", "flags", "reach", "cuts"];
     function validModelCells(value: unknown) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
         const cells = value as Record<string, unknown>, whole = (item: unknown) => Number.isInteger(item) && (item as number) >= 0;
-        return Object.keys(cells).length === modelFields.length && modelFields.every(field => Object.hasOwn(cells, field)) &&
+        const doi = Object.hasOwn(cells, "doi");
+        return Object.keys(cells).length === modelFields.length + (doi ? 1 : 0) && modelFields.every(field => Object.hasOwn(cells, field)) &&
+            (!doi || typeof cells.doi === "string" && base64Pattern.test(cells.doi)) &&
             cells.encoding === "octree_cells" &&
             Array.isArray(cells.origin) && cells.origin.length === 3 && cells.origin.every(item => typeof item === "number" && Number.isFinite(item)) &&
             typeof cells.finest_m === "number" && cells.finest_m > 0 &&

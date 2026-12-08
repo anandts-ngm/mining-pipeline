@@ -6,44 +6,103 @@
    the one exception the display policy makes to drawing values cell for cell: it is drawn
    linearly between the centres of the model's cells, by the rule the packages draw their model
    sections by, so at each centre it is that cell's value and between them it never leaves the
-   values of the cells around. It is drawn unlit, in the colours of its quantity's shells on their
-   fixed scale (color_ramps.shell_scale_rgba), as the hung IP sections are.
+   values of the cells around. It is drawn unlit, on the model's own 2nd-98th percentile stretch
+   in its palette's full colour, as the packages draw a model, or, while the reader asks for it,
+   on its quantity's shells' fixed scale in their colours (color_ramps.shell_scale_rgba), as the
+   hung IP sections are (SceneModelCells.colouring).
 
-   It is drawn where the view's shells would be, in the cells the model's solids hold (inside the
-   depth of investigation, under the ground, above the core depth, in the footprint, above the
-   sensitivity floor and not held at a bound of the inversion): a magnetic model's cells beyond
-   its depth of investigation are drawn dotted while the reader shows them, as its shells' parts
-   beyond are, and nothing else is drawn. Its line of the depth of investigation, in the colour
-   the hung sections draw theirs (the scene style's doi_line), runs between the cells on either
-   side of it, wherever the model's cells are held. */
+   It is drawn as the packages draw a model's sections and depth slices
+   (ip_section_display.volume_section, the IP package's depth slices, drill_package_sections),
+   not cut as the solids are: over every cell holding a value in its run's footprint above its
+   core depth, whatever its depth of investigation, its sensitivity or a bound of its inversion
+   (FLAG.section), each pixel whole by the cell holding it, so where the model ends it ends at
+   its cells' faces; from its run's core depth below the ground the view draws up to that
+   ground and never above it, both smooth as the packages' are, each column's uppermost cell
+   carried up to the ground (SceneModelCells.sectionAt); and with its line of
+   the depth of investigation, in the colour the hung sections draw theirs (the scene style's
+   doi_line), between the cells on either side of it, beyond which it goes on, as the packages'
+   sections do. Cut where each cell's own judgement left it out, as the solids are, its outline
+   was a field of notches and holes, each cell's corner on a dipping plane a triangle. */
 const SceneSection = (() => {
-    const say = SceneI18n.t;
-    const VERTEX = "varying vec3 at3;varying vec3 vn;varying float vd;void main(){at3=position;vec4 seen=modelViewMatrix*vec4(position,1.);vd=length(seen.xyz);vn=normalize(normalMatrix*normal);gl_Position=projectionMatrix*seen;}";
-    // ``scale`` the scale's limits in log10 and the last entry of its band; ``logged`` 1 where the
-    // model is weighed in log10. A pixel whose own cell is held and a pixel beside it on the
-    // screen in a held cell on the other side of the depth of investigation draw the line.
-    const fragment = (stipple) => `${SceneModelCells.MODEL_GLSL}
-uniform highp sampler2D band;uniform vec3 scale;uniform int logged;uniform int beyondOn;uniform vec3 doiLine;uniform vec3 up;
-varying vec3 at3;varying vec3 vn;varying float vd;
-#define wp at3
-${stipple}
-int judged(vec3 p){int c=modelCell(p);if(c<0)return 0;int f=texelFetch(cellI,texel(c),0).g;return (f&${SceneModelCells.FLAG.inside | SceneModelCells.FLAG.beyond})==0?0:(f&${SceneModelCells.FLAG.resolved})!=0?2:1;}
-void main(){vec3 dx=dFdx(at3),dy=dFdy(at3);int own=modelCell(at3);int f=own<0?0:texelFetch(cellI,texel(own),0).g&255;
- int here=(f&${SceneModelCells.FLAG.inside | SceneModelCells.FLAG.beyond})==0?0:(f&${SceneModelCells.FLAG.resolved})!=0?2:1;
- if(here>0)for(int k=0;k<4;k++){int there=judged(at3+(k==0?dx:k==1?-dx:k==2?dy:-dy));if(there>0&&there!=here){gl_FragColor=vec4(doiLine,1.);return;}}
- if((f&${SceneModelCells.FLAG.inside})==0&&(beyondOn==0||(f&${SceneModelCells.FLAG.beyond})==0))discard;
- vec2 v=modelValue(own,at3);if(v.y<.5)discard;
- float lg=logged==1?v.x:v.x>0.?log2(v.x)*.30102999566398120:scale.x;
- float at=clamp((lg-scale.x)/(scale.y-scale.x),0.,1.);
- vec3 rgb=texelFetch(band,ivec2(int(floor(at*scale.z+.5)),0),0).rgb;
- if((f&${SceneModelCells.FLAG.inside})==0)rgb*=mix(1.,.55,stippled(normalize(vn)));
- gl_FragColor=vec4(rgb,1.);}`;
+    const say = SceneI18n.t, F = SceneModelCells.FLAG;
+    // The packages' section grid's step (ip_section_display.DISPLAY_STEP_M), which the line is
+    // sampled at along a section, and their running median's stations (DOI_MEDIAN_STATIONS) for
+    // a page whose models do not carry it.
+    const DISPLAY_STEP_M = 2.5, DOI_MEDIAN_STATIONS = 5;
+    /** A value at ``x`` between the points ``known`` ([x, value], in order of x), held at its
+        ends: numpy's interp, by which the packages lay a line's DOI between its stations. */
+    function interpolated(x, known) {
+        if (!known.length)
+            return NaN;
+        if (x <= known[0][0])
+            return known[0][1];
+        for (let k = 1; k < known.length; k++) {
+            const [xa, ya] = known[k - 1], [xb, yb] = known[k];
+            if (x <= xb)
+                return ya + (yb - ya) * (x - xa) / (xb - xa);
+        }
+        return known[known.length - 1][1];
+    }
+    const VERTEX = "varying vec3 at3;void main(){at3=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
+    /* The ground the view draws at a point (scene-relative), the twin of the page's drawnZ: each
+       square of the terrain grid's nodes split along its south-west to north-east diagonal, as
+       the ground's triangles are; a point beyond the grid has none (1e30). */
+    const GROUND_GLSL = `uniform highp isampler2D groundZ;uniform vec4 groundGrid;uniform ivec2 groundSize;uniform int groundOn;
+float groundAt(vec2 p){if(groundOn==0)return 1e30;vec2 f=(p-groundGrid.xy)/groundGrid.zw;
+ if(any(lessThan(f,vec2(0.)))||any(greaterThan(f,vec2(groundSize-1))))return 1e30;
+ ivec2 c=min(ivec2(f),groundSize-2);vec2 t=f-vec2(c);
+ float sw=float(texelFetch(groundZ,c,0).r)*.01,se=float(texelFetch(groundZ,c+ivec2(1,0),0).r)*.01,nw=float(texelFetch(groundZ,c+ivec2(0,1),0).r)*.01,ne=float(texelFetch(groundZ,c+ivec2(1,1),0).r)*.01;
+ return t.x>=t.y?sw+t.x*(se-sw)+t.y*(ne-se):sw+t.y*(nw-sw)+t.x*(ne-nw);}`;
+    /* The depth of investigation as the packages draw it (DoiLine). On a section (``doiMode`` 1)
+       doiOffset is how far below the line a point lies along the plane's down-dip axis
+       ``doiD``, the line's offsets ``doiV`` sampled along its strike axis ``doiE`` from
+       ``doiS``.x every ``doiS``.y for ``doiS``.z samples, linear between them. On a slice
+       (``doiMode`` 2) doiContour is the model's DOI index less its level, linear between the
+       nodes of the finest cells' lattice (SceneModelCells.doiIndexAt), each at the slice's
+       height there: ``sliceDepth`` below the ground, else on the plane ``doiPlane`` (its
+       normal and its offset). Each is 1e30 where there is no line. */
+    const DOI_GLSL = `uniform highp isampler2D cellDoi;uniform int doiMode;uniform float doiLevel;uniform vec3 doiO;uniform vec3 doiE;uniform vec3 doiD;
+uniform vec3 doiS;uniform highp sampler2D doiV;uniform vec4 doiPlane;uniform float sliceDepth;
+float doiOffset(vec3 p){float u=dot(p-doiO,doiE),v=dot(p-doiO,doiD),j=(u-doiS.x)/doiS.y;if(j<0.||j>doiS.z-1.)return 1e30;
+ int k=min(int(j),int(doiS.z)-2);float a=texelFetch(doiV,ivec2(k,0),0).r,b=texelFetch(doiV,ivec2(k+1,0),0).r;if(a>1e29||b>1e29)return 1e30;return v-mix(a,b,j-float(k));}
+float sliceZ(vec2 q){if(sliceDepth>=0.){float g=groundAt(q);return g>1e29?1e30:g-sliceDepth;}return (doiPlane.w-doiPlane.x*q.x-doiPlane.y*q.y)/doiPlane.z;}
+float doiContour(vec3 p){vec2 f=(p.xy-tree.xy)/tree.w-.5,i=floor(f),t=f-i;float s[4];
+ for(int k=0;k<4;k++){vec2 q=tree.xy+(i+vec2(float(k&1),float(k>>1))+.5)*tree.w;float z=sliceZ(q);if(z>1e29)return 1e30;int c=modelCell(vec3(q,z));
+  if(c<0||(texelFetch(cellI,texel(c),0).g&${F.section})==0)return 1e30;float d=intBitsToFloat(texelFetch(cellDoi,texel(c),0).r);if(isnan(d))return 1e30;s[k]=d;}
+ return mix(mix(s[0],s[1],t.x),mix(s[2],s[3],t.x),t.y)-doiLevel;}`;
+    // The GLSL twin of SceneModelCells.sectionAt. ``scale`` holds the colouring's limits (in
+    // log10 on a logarithmic one) and the last entry of its band; ``logScale`` 1 on a
+    // logarithmic one; ``logged`` 1 where the model is weighed in log10. The line of the depth
+    // of investigation is drawn about a pixel either side of where its offset is nought, its
+    // offset's change across a pixel taken before any pixel is discarded.
+    const FRAGMENT = `${SceneModelCells.MODEL_GLSL}
+${GROUND_GLSL}
+${DOI_GLSL}
+uniform highp sampler2D band;uniform vec3 scale;uniform int logScale;uniform int logged;uniform vec3 doiLine;uniform float coreDepth;
+varying vec3 at3;
+int flagsOf(int c){return c<0?0:texelFetch(cellI,texel(c),0).g&255;}
+void main(){float doiG=doiMode==1?doiOffset(at3):doiMode==2?doiContour(at3):1e30,doiW=fwidth(doiG);
+ float ground=groundAt(at3.xy);if(at3.z>ground||coreDepth>=0.&&ground<1e29&&at3.z<ground-coreDepth)discard;
+ int cell=modelCell(at3);int f=flagsOf(cell);vec3 at=at3;
+ if((f&${F.value})==0){cell=-1;
+  if(ground<1e29)for(int k=1;k<=${SceneModelCells.CARRY_STEPS};k++){int c=modelCell(at3-vec3(0.,0.,float(k)*tree.w*.5));int g=flagsOf(c);if((g&${F.value})==0)continue;
+   if((g&${F.section})!=0){float side=tree.w*float(1<<(texelFetch(cellI,texel(c),0).r&15));cell=c;f=g;at=vec3(at3.xy,texelFetch(cellF,texel(c),0).z+side*(.5-${SceneModelCells.BELOW_TOP}));}break;}
+  if(cell<0)discard;}
+ else if((f&${F.section})==0)discard;
+ if(abs(doiG)<1e29&&doiW<1e20&&abs(doiG)<doiW){gl_FragColor=vec4(doiLine,1.);return;}
+ vec2 v=modelValue(cell,at);if(v.y<.5)discard;
+ float x=logScale==1?(logged==1?v.x:v.x>0.?log2(v.x)*.30102999566398120:-1e30):(logged==1?pow(10.,v.x):v.x);
+ float t=clamp((x-scale.x)/(scale.y-scale.x),0.,1.);
+ gl_FragColor=vec4(texelFetch(band,ivec2(int(floor(t*scale.z+.5)),0),0).rgb,1.);}`;
     function create(kit, models, shells, scales, origin, ground, changed) {
-        let state = { model: "", clip: { mode: 0 }, depth: null, beyond: false }, shapeKey = "", status = "";
+        let state = { model: "", clip: { mode: 0 }, depth: null, stretched: true }, shapeKey = "", status = "";
         let drawn = null;
         // The models whose cells have arrived, and those that could not be read.
         const ready = new Map(), failed = new Set(), textures = new Map();
         const modelOf = (key) => models.find(model => model.key === key) ?? null;
+        let heights, groundTexture = null;
+        // The depth of investigation of the section drawn (doiLineOf).
+        let doi = { mode: 0 };
         function texture(data, channels, width) {
             const rows = Math.max(1, Math.ceil(data.length / channels / width));
             if (rows > kit.maxTexture)
@@ -61,34 +120,97 @@ void main(){vec3 dx=dFdx(at3),dy=dFdy(at3);int own=modelCell(at3);int f=own<0?0:
             made.needsUpdate = true;
             return made;
         }
+        /** The ground's heights at its terrain grid's nodes, read once; null without a terrain
+            grid of evenly spaced nodes, where a section is cut at no ground. */
+        function groundHeights() {
+            if (heights !== undefined)
+                return heights;
+            const xs = ground.columns?.x, ys = ground.columns?.y;
+            heights = null;
+            if (!xs || !ys || xs.length < 2 || ys.length < 2)
+                return heights;
+            const nx = xs.length, ny = ys.length, dx = (xs[nx - 1] - xs[0]) / (nx - 1), dy = (ys[ny - 1] - ys[0]) / (ny - 1);
+            if (!(dx > 0 && dy > 0) || nx > kit.maxTexture || ny > kit.maxTexture)
+                return heights;
+            const z = new Int32Array(nx * ny);
+            for (let j = 0; j < ny; j++)
+                for (let i = 0; i < nx; i++)
+                    z[j * nx + i] = Math.round(100 * (ground.at(xs[i], ys[j]) - origin[2]));
+            heights = { z, x0: xs[0] - origin[0], y0: ys[0] - origin[1], dx, dy, nx, ny, top: z.reduce((high, at) => Math.max(high, at), -Infinity) / 100 };
+            return heights;
+        }
+        /** The ground the view draws at a point (scene-relative), as the section's GLSL reads it
+            (GROUND_GLSL), or null beyond the terrain grid. */
+        function groundOf(point) {
+            const h = groundHeights();
+            if (!h)
+                return null;
+            const fx = (point[0] - h.x0) / h.dx, fy = (point[1] - h.y0) / h.dy;
+            if (fx < 0 || fy < 0 || fx > h.nx - 1 || fy > h.ny - 1)
+                return null;
+            const i = Math.min(Math.floor(fx), h.nx - 2), j = Math.min(Math.floor(fy), h.ny - 2), tx = fx - i, ty = fy - j;
+            const sw = h.z[j * h.nx + i] / 100, se = h.z[j * h.nx + i + 1] / 100, nw = h.z[(j + 1) * h.nx + i] / 100, ne = h.z[(j + 1) * h.nx + i + 1] / 100;
+            return tx >= ty ? sw + tx * (se - sw) + ty * (ne - se) : sw + ty * (nw - sw) + tx * (ne - nw);
+        }
+        /** The ground's uniforms, its heights a texture of one float a node. */
+        function groundUniforms() {
+            const h = groundHeights();
+            // Without terrain the shader reads no ground, but its integer sampler is still bound
+            // to an integer texture: one of another kind fails the draw.
+            groundTexture ??= h ? texture(h.z, 1, h.nx) : texture(new Int32Array(4), 1, 2);
+            return { groundZ: { value: groundTexture }, groundGrid: { value: h ? [h.x0, h.y0, h.dx, h.dy] : [0, 0, 1, 1] },
+                groundSize: { value: h ? [h.nx, h.ny] : [2, 2] }, groundOn: { value: h ? 1 : 0 } };
+        }
+        /** Sets the colours a section reads (its colouring's band and limits) for ``stretched``,
+            in the uniforms its materials share. */
+        function colour(uniforms, model, stretched) {
+            const c = SceneModelCells.colouring(model, scales, stretched);
+            if (!c)
+                throw new Error("The page holds no colour band for this model's scale");
+            const set = (name, value) => { const held = uniforms[name]; if (held)
+                held.value = value;
+            else
+                uniforms[name] = { value }; };
+            if (uniforms["colouring"]?.value === c.key)
+                return;
+            uniforms["band"]?.value?.dispose?.();
+            set("band", texture(c.band, 3, c.band.length / 3));
+            set("scale", [c.low, c.high, c.band.length / 3 - 1]);
+            set("logScale", c.log ? 1 : 0);
+            set("colouring", c.key);
+        }
         /** The uniforms a model's section reads its cells and colours from, on the graphics card
             while the model is drawn (a licence-wide model's take some tens of megabytes). */
         function uniformsOf(cells) {
             let made = textures.get(cells.model.key);
             if (made)
                 return made;
-            textures.forEach(held => { for (const uniform of Object.values(held))
-                uniform.value?.dispose?.(); });
+            textures.forEach(held => { for (const [name, uniform] of Object.entries(held))
+                if (name !== "groundZ")
+                    uniform.value?.dispose?.(); });
             textures.clear();
-            const data = SceneModelCells.gpu(cells), scale = scales[cells.model.scale];
-            if (!scale?.band)
-                throw new Error("The page holds no colour band for this model's scale");
-            const band = SceneValueDrape.bytes(scale.band);
+            const data = SceneModelCells.gpu(cells);
             made = {
                 cellF: { value: texture(data.cellF, 4, data.width) }, cellI: { value: texture(data.cellI, 4, data.width) },
                 cellNodes: { value: texture(data.nodes, 1, data.width) }, cellLists: { value: texture(data.lists, 1, data.width) },
-                band: { value: texture(band, 3, band.length / 3) },
                 tree: { value: [...cells.origin, cells.finest] }, treeRoots: { value: cells.roots }, treeDepth: { value: cells.depth },
-                scale: { value: [Math.log10(scale.minimum), Math.log10(scale.maximum), band.length / 3 - 1] },
-                logged: { value: cells.model.log ? 1 : 0 }, beyondOn: { value: 0 }, doiLine: { value: kit.style.doi_line },
+                logged: { value: cells.model.log ? 1 : 0 }, doiLine: { value: kit.style.doi_line }, coreDepth: { value: cells.model.core_depth_m ?? -1 }, ...groundUniforms(),
+                cellDoi: { value: texture(data.doi, 1, data.width) }, doiLevel: { value: cells.doiLevel }, doiMode: { value: 0 },
+                doiO: { value: [0, 0, 0] }, doiE: { value: [1, 0, 0] }, doiD: { value: [0, 0, -1] }, doiS: { value: [0, 1, 2] }, doiV: { value: texture(new Float32Array(8), 4, 2) },
+                doiPlane: { value: [0, 0, 1, 0] }, sliceDepth: { value: -1 },
             };
+            colour(made, cells.model, state.stretched);
             textures.set(cells.model.key, made);
             return made;
         }
-        /** The octree's box, scene-relative: its lowest and highest corners. */
+        /** The octree's box, scene-relative: its lowest and highest corners, its top raised
+            towards the highest ground the view draws, as far as a section carries a column's
+            uppermost cell up to the ground (SceneModelCells.CARRY_STEPS), for a model whose
+            mesh stops below the view's ground. */
         function box(cells) {
-            const span = 2 ** cells.depth * cells.finest, o = cells.origin;
-            return [o, [o[0] + cells.roots[0] * span, o[1] + cells.roots[1] * span, o[2] + cells.roots[2] * span]];
+            const span = 2 ** cells.depth * cells.finest, o = cells.origin, top = o[2] + cells.roots[2] * span;
+            const ground = groundHeights()?.top ?? -Infinity, reach = SceneModelCells.CARRY_STEPS * cells.finest / 2;
+            return [o, [o[0] + cells.roots[0] * span, o[1] + cells.roots[1] * span, Math.max(top, Math.min(ground, top + reach))]];
         }
         /** The slice's plane across the model's box: its corners in order around it, fanned into
             triangles, with the plane's normal at each. */
@@ -169,7 +291,21 @@ void main(){vec3 dx=dFdx(at3),dy=dFdy(at3);int own=modelCell(at3);int f=own<0?0:
             const made = shapeOf(cells);
             if (!made)
                 return;
-            const uniforms = uniformsOf(cells), shader = fragment(kit.stipple);
+            const uniforms = uniformsOf(cells), shader = FRAGMENT, line = doiLineOf(cells, made.positions);
+            uniforms["doiMode"].value = line.mode;
+            if (line.mode === 1) {
+                uniforms["doiV"].value.dispose();
+                Object.assign(uniforms["doiO"], { value: line.o });
+                uniforms["doiE"].value = line.e;
+                uniforms["doiD"].value = line.d;
+                uniforms["doiS"].value = [line.u0, line.du, line.v.length / 4];
+                uniforms["doiV"].value = texture(line.v, 4, line.v.length / 4);
+            }
+            else if (line.mode === 2) {
+                uniforms["doiPlane"].value = line.plane;
+                uniforms["sliceDepth"].value = line.depth;
+            }
+            doi = line;
             const geometry = new THREE.BufferGeometry();
             geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(made.positions), 3));
             geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(made.normals), 3));
@@ -208,6 +344,8 @@ void main(){vec3 dx=dFdx(at3),dy=dFdy(at3);int own=modelCell(at3);int f=own<0?0:
             }
             try {
                 install(cells);
+                if (drawn)
+                    colour(drawn.uniforms, model, state.stretched);
             }
             catch (error) {
                 failed.add(model.key);
@@ -215,30 +353,125 @@ void main(){vec3 dx=dFdx(at3),dy=dFdy(at3);int own=modelCell(at3);int f=own<0?0:
                 status = say(String(error.message || error));
                 return;
             }
-            if (drawn)
-                drawn.uniforms["beyondOn"].value = state.beyond && model.beyond_doi ? 1 : 0;
             status = drawn ? "" : say("The section does not cross this model.");
+        }
+        /** The depth of investigation of the section drawn as the packages draw it, worked out
+            for each plane the section is drawn on. On a section (a plane dipping 45 degrees or
+            more) the running median of the base of the resolved cells along its columns, as an
+            IP line's section draws it (ip_section_display.resolved_base): each column the
+            plane's down-dip line from the ground, a station every finest cell's side along its
+            strike, the median over the model's ``doi_median`` stations, and between stations
+            the depth interpolated below the ground (``v``, its offset along the down-dip axis
+            ``d`` from ``o`` at each of its samples, every ``du`` from ``u0`` along the strike
+            axis ``e``; 1e30 where there is none). On a slice (a depth below the ground, an
+            elevation, a plane flatter than 45 degrees) the contour of its DOI index at its
+            level, as the IP 3-D package's depth slices draw it (ip_package._draw_doi_edge;
+            SceneModelCells.doiIndexAt), its height ``depth`` below the ground (else -1) or on
+            ``plane`` (its unit normal and offset). */
+        function doiLineOf(cells, positions) {
+            const c = state.clip, F = SceneModelCells;
+            if (state.depth !== null) {
+                const depth = state.depth;
+                return { mode: 2, plane: [0, 0, 1, 0], depth, zOf: (x, y) => { const g = groundOf([x, y, 0]); return g === null ? null : g - depth; } };
+            }
+            if (c.mode === 2)
+                return { mode: 2, plane: [0, 0, 1, c.z], depth: -1, zOf: () => c.z };
+            if (c.mode !== 1)
+                return { mode: 0 };
+            const raw = [c.n[0], c.n[1], c.nz ?? 0], size = Math.hypot(...raw), n = raw.map(x => x / size), o = [c.c[0], c.c[1], c.cz ?? 0];
+            const offset = n[0] * o[0] + n[1] * o[1] + n[2] * o[2];
+            if (Math.abs(n[2]) > Math.SQRT1_2)
+                return { mode: 2, plane: [...n, offset], depth: -1, zOf: (x, y) => (offset - n[0] * x - n[1] * y) / n[2] };
+            const flat = Math.hypot(n[0], n[1]), e = [-n[1] / flat, n[0] / flat, 0];
+            let d = [n[1] * e[2] - n[2] * e[1], n[2] * e[0] - n[0] * e[2], n[0] * e[1] - n[1] * e[0]];
+            if (d[2] > 0)
+                d = [-d[0], -d[1], -d[2]];
+            const along = (p, axis) => (p[0] - o[0]) * axis[0] + (p[1] - o[1]) * axis[1] + (p[2] - o[2]) * axis[2];
+            const us = [], vs = [];
+            for (let k = 0; k < positions.length; k += 3) {
+                const p = positions.slice(k, k + 3);
+                us.push(along(p, e));
+                vs.push(along(p, d));
+            }
+            const [u0, u1, v0, v1] = [Math.min(...us), Math.max(...us), Math.min(...vs), Math.max(...vs)];
+            const point = (u, v) => [o[0] + u * e[0] + v * d[0], o[1] + u * e[1] + v * d[1], o[2] + u * e[2] + v * d[2]];
+            // Where the column at ``u`` meets the ground the view draws, along its down-dip line.
+            const groundV = (u) => {
+                const below = (v) => { const p = point(u, v), g = groundOf(p); return g === null ? null : p[2] <= g; };
+                let high = v0;
+                if (below(high))
+                    return high;
+                for (let v = v0 + cells.finest / 2; v <= v1; v += cells.finest / 2) {
+                    const under = below(v);
+                    if (under === null)
+                        return null;
+                    if (!under) {
+                        high = v;
+                        continue;
+                    }
+                    let low = v;
+                    for (let k = 0; k < 30; k++) {
+                        const middle = (high + low) / 2;
+                        if (below(middle))
+                            low = middle;
+                        else
+                            high = middle;
+                    }
+                    return low;
+                }
+                return null;
+            };
+            const stations = [];
+            for (let u = u0 + cells.finest / 2; u <= u1; u += cells.finest)
+                stations.push(u);
+            const depths = stations.map(u => { const v = groundV(u); return v === null ? NaN : F.resolvedDepth(cells, point(u, v), d, v1 - v); });
+            const smoothed = F.runningMedian(depths, cells.model.doi_median ?? DOI_MEDIAN_STATIONS);
+            const known = stations.map((u, k) => [u, smoothed[k]]).filter(([, depth]) => Number.isFinite(depth));
+            const count = Math.max(2, Math.min(4096, Math.ceil((u1 - u0) / DISPLAY_STEP_M) + 1)), du = (u1 - u0) / (count - 1), v = new Float32Array(4 * count);
+            for (let j = 0; j < count; j++) {
+                const u = u0 + j * du, top = groundV(u), depth = interpolated(u, known);
+                v[4 * j] = top === null || !Number.isFinite(depth) ? 1e30 : top + depth;
+            }
+            return { mode: 1, o, e, d, u0, du, v };
+        }
+        /** Whether a point on the section drawn (scene-relative) lies below its depth of
+            investigation as its line is drawn; null where it has no line there. */
+        function belowDoi(point) {
+            if (!drawn || doi.mode === 0)
+                return null;
+            if (doi.mode === 2) {
+                const index = SceneModelCells.doiIndexAt(drawn.cells, point[0], point[1], doi.zOf);
+                return index === null ? null : index > drawn.cells.doiLevel;
+            }
+            const u = (point[0] - doi.o[0]) * doi.e[0] + (point[1] - doi.o[1]) * doi.e[1] + (point[2] - doi.o[2]) * doi.e[2];
+            const v = (point[0] - doi.o[0]) * doi.d[0] + (point[1] - doi.o[1]) * doi.d[1] + (point[2] - doi.o[2]) * doi.d[2];
+            const j = (u - doi.u0) / doi.du, n = doi.v.length / 4;
+            if (j < 0 || j > n - 1)
+                return null;
+            const k = Math.min(Math.floor(j), n - 2), a = doi.v[4 * k], b = doi.v[4 * k + 4];
+            return a > 1e29 || b > 1e29 ? null : v > a + (b - a) * (j - k);
+        }
+        /** What the section draws at a point on it (scene-relative), as its GLSL draws it
+            (SceneModelCells.sectionAt), or null where it draws nothing. */
+        function drawnAt(point) {
+            return drawn ? SceneModelCells.sectionAt(drawn.cells, point, groundOf(point)) : null;
         }
         /** The model's value the section draws at a point on it (scene-relative), or null where
             it draws none. */
         function valueAt(point) {
-            if (!drawn)
-                return null;
-            const cells = drawn.cells, own = SceneModelCells.locate(cells, point), flags = own >= 0 ? cells.flags[own] : 0;
-            const shown = flags & SceneModelCells.FLAG.inside || state.beyond && cells.model.beyond_doi && flags & SceneModelCells.FLAG.beyond;
-            return shown ? SceneModelCells.valueAt(cells, point) : null;
+            return drawnAt(point)?.value ?? null;
         }
         /** What the section shows at a point on it (scene-relative): the model's value there, as
-            drawn, and whether it lies beyond the model's depth of investigation. */
+            drawn, and whether it lies below the model's depth of investigation. */
         function reading(point) {
-            const value = valueAt(point);
-            if (!drawn || value === null)
+            const at = drawnAt(point);
+            if (!drawn || !at)
                 return "";
-            const model = drawn.cells.model, own = SceneModelCells.locate(drawn.cells, point);
-            const text = `${SceneModelCells.title(model, shells)}: ${Number(value.toPrecision(3)).toLocaleString("en-US", { maximumFractionDigits: 8 })} ${model.unit}`;
-            return drawn.cells.flags[own] & SceneModelCells.FLAG.inside ? text : `${text} · ${say("below the depth of investigation")}`;
+            const model = drawn.cells.model;
+            const text = `${SceneModelCells.title(model, shells)}: ${Number(at.value.toPrecision(3)).toLocaleString("en-US", { maximumFractionDigits: 8 })} ${model.unit}`;
+            return belowDoi(point) ? `${text} · ${say("below the depth of investigation")}` : text;
         }
-        return { sync, reading, valueAt, covers: (point) => valueAt(point) !== null, status: () => status, drawn: () => drawn?.key ?? "" };
+        return { sync, reading, valueAt, groundOf, belowDoi, doiLine: () => doi, covers: (point) => valueAt(point) !== null, status: () => status, drawn: () => drawn?.key ?? "" };
     }
     /** The models a section or a volume can be drawn of, as options of a list, the chosen one
         selected, with ``none`` first. */

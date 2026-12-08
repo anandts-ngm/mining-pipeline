@@ -473,12 +473,13 @@ const isTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench;
 // A trench a drill calculation proposes: a channel at its design's dimensions in one colour, lit so
 // its walls and floor read apart, never a dug and logged one (proposed_trenches.trench_channels).
 const isProposedTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench?.proposed;
-// Whether the sections are drawn each on its own stretch (their ``stretch_image``) rather than
-// on the fixed scale of their quantity's shells, the reader's choice in the legend; three.js
-// reads each section's picture again when it changes (ThreeEngineOptions.textured.stretched).
-// They open on their own stretch, as the IP packages draw them (the owner's requests of 27
-// October and 8 December 2026): on the shells' scale, 1 to 100 mV/V, a line whose chargeability
-// spans a few mV/V is drawn in nearly one colour and shows none of its structure.
+// Whether the sections are drawn each on its own stretch (their ``stretch_image``), and a 3-D
+// model's section or volume on the model's own (SceneModel.stretch), rather than on the fixed
+// scale of their quantity's shells, the reader's choice in the legend; three.js reads each
+// section's picture again when it changes (ThreeEngineOptions.textured.stretched). They open on
+// their own stretch, as the packages draw them (the owner's requests of 27 October and 8 December
+// 2026): on the shells' scale, 1 to 100 mV/V, a line or a model whose chargeability spans a few
+// mV/V is drawn in nearly one colour and shows none of its structure.
 let sectionStretch=true;
 function setSectionStretch(on: boolean){if(on===sectionStretch)return;const focused=document.activeElement?.id==='section-stretch';sectionStretch=on;
  updateLegend();draw();if(focused)document.getElementById('section-stretch')?.focus();}
@@ -1022,12 +1023,18 @@ const GEOPHYSICS: [string, string][]=[['magnetics','Magnetics'],['ip','IP'],['co
 // A section on its shells' fixed scale (``legend.scale``) draws that scale's bar, unless the
 // shells' card above already draws it; while the reader asks for each section's own stretch, its
 // ``stretch_legend`` is its legend.
+// The switch between each section's, and each 3-D model's, own stretch and the shells' scale.
+const stretchSwitch=()=>`<div class="entry"><label class="switch"><input type="checkbox" role="switch" id="section-stretch"${sectionStretch?' checked':''}><span>${escapeHTML(say('Stretch each section'))}</span></label><div><small>${escapeHTML(say(sectionStretch?"Each section, and each 3-D model's volume, on its own 2nd-98th percentile stretch in its palette's full colour, as the packages draw them.":"Off: every section and volume on the fixed scale its quantity's shells are coloured on, in their colours."))}</small></div></div>`;
 const texturedLegend=(i: number): TexturedLegend=>(sectionStretch?S.textured![i].stretch_legend:undefined)||S.textured![i].legend||{};
-function legendHTML(members: number[],barsDrawn: Set<string>=new Set()){const legends=members.map(texturedLegend),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
+function legendHTML(members: number[],barsDrawn: Set<string>=new Set()){const legends=members.map(texturedLegend),legend=legends[0];if(!legend)return '';let out='';
  if(legend.scale&&SHELL_SCALES[legend.scale]){out+=barsDrawn.has(legend.scale)?`<div><small>${escapeHTML(say('On the same scale as the shells above.'))}</small></div>`:scaleBar(legend.scale,[],-1);
   if(legend.note)out+=`<div><small>${escapeHTML(say(legend.note))}</small></div>`;return out;}
  if(legend.classes){const trench=S.textured![members[0]].trench;out+=legend.classes.filter(c=>/^#[0-9a-f]{6}$/i.test(c.colour)).map(c=>`<div><span class="sw" style="background:${c.colour}"></span>${escapeHTML(say(c.label))}</div>`).join('');
   if(trench&&!trench.proposed)out+=`<div><small>${escapeHTML(say('Depth'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.depth))}; ${escapeHTML(say('Width'))}: ${escapeHTML(SceneInspection.trenchDimension(trench.width))}</small></div>`;return out;}
+ return stretchHTML(legends);}
+/** A stretch's colour bar, its limits where ``legends`` share them, its normalisation, palette and
+    note: a section's own stretch, or a 3-D model's (SceneModel.stretch). */
+function stretchHTML(legends: TexturedLegend[]){const legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
  if(colours.length>1)out+=`<div class="ramp" style="background:linear-gradient(to right,${colours.join(',')})"></div>`;
  const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
  const limits=shared&&legend.minimum!=null?format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3}),say(legend.units||'')):say('low to high, each on its own stretch');
@@ -1593,7 +1600,14 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
   // Under the first group of sections shown that has each line's own stretch besides, the switch
   // between that stretch and the shells' fixed scale.
   if(shown.some(i=>S.textured![i].stretch_image)&&!entries.some(entry=>entry.key==='section-stretch'))entries.push({key:'section-stretch',order:legendOrder(categoryOf(S.textured![first.index],'textured'),200000+first.index)+0.5,
-   html:`<div class="entry"><label class="switch"><input type="checkbox" role="switch" id="section-stretch"${sectionStretch?' checked':''}><span>${escapeHTML(say('Stretch each section'))}</span></label><div><small>${escapeHTML(say(sectionStretch?"Each section on its own 2nd-98th percentile stretch in its palette's full colour, as the IP packages draw it.":"Off: every section on the fixed scale its quantity's shells are coloured on, in their colours."))}</small></div></div>`});});
+   html:stretchSwitch()});});
+ // Each 3-D model a section or a volume is drawn of: its own stretch's bar, or its shells' scale's,
+ // and the switch between them.
+ modelsDrawn().forEach(key=>{const model=MODELS.find(m=>m.key===key);if(!model)return;
+  const shell=S.bodies.find(bd=>bd.scope===model.scope&&String(bd.quantity||'').toLowerCase()===model.quantity),order=legendOrder(shell?categoryOf(shell,'body'):'other',150000);
+  const bar=sectionStretch&&model.stretch?stretchHTML([model.stretch]):barsDrawn.has(model.scale)?`<div><small>${escapeHTML(say('On the same scale as the shells above.'))}</small></div>`:scaleBar(model.scale,[],-1);
+  entries.push({key:`model:${key}`,order,html:`<div class="entry" data-model="${escapeHTML(key)}"><b>${escapeHTML(SceneModelCells.title(model,S.bodies))}</b>${bar}</div>`});
+  if(model.stretch&&!entries.some(entry=>entry.key==='section-stretch'))entries.push({key:'section-stretch',order:order+0.5,html:stretchSwitch()});});
  // The proposed trenches shown share one entry: one colour, planned and not dug.
  const planned=textured.filter(m=>isProposedTrench(m)&&(texturedVisible[m.toggle]||held('proposed-trenches',toggleTick(m))));
  if(planned.length){const shownPlanned=planned.filter(m=>texturedVisible[m.toggle]),c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
@@ -1810,7 +1824,7 @@ function renderSlice(){const box=document.getElementById('slice-panel')!;box.hid
   +`<div ${sliceMode==='horizontal'?'':'hidden'}><label>${escapeHTML(say('Elevation'))} <input id="slice-z" type="range" min="${bottom}" max="${top}" step="1" value="${sliceZ}"><span>${escapeHTML(say('RL'))} ${sliceZ} m</span></label></div>`
   +`<div ${sliceMode==='depth'?'':'hidden'}><label>${escapeHTML(say('Depth'))} <input id="slice-depth" type="range" min="0" max="${deepest}" step="5" value="${sliceDepth}"><span>${sliceDepth} m</span></label></div>`
   +(MODELS.length?`<label>${escapeHTML(say('Model'))} <select id="slice-model">${SceneSection.options(MODELS,S.bodies,sliceModel,'None')}</select><span></span></label>`
-   +`<div class="note" ${sliceModel?'':'hidden'}>${escapeHTML(say("Drawn between the centres of the model's cells: at each centre its own value, and nowhere beyond the values of the cells around. The black line is the depth of investigation."))}</div><div class="note" id="slice-model-status"></div>`:'');
+   +`<div class="note" ${sliceModel?'':'hidden'}>${escapeHTML(say("Drawn as the packages draw a model: between the centres of its cells, at each centre its own value and nowhere beyond the values of the cells around, over every cell of its run up to the ground. The black line is the depth of investigation; the section goes on below it."))}</div><div class="note" id="slice-model-status"></div>`:'');
  const live=(id: string,set: (value: number)=>void,text: (value: number)=>string)=>{const input=document.getElementById(id) as HTMLInputElement;input.addEventListener('input',()=>{set(+input.value);input.nextElementSibling!.textContent=text(+input.value);updateClip();draw();});};
  document.getElementById('slice-mode')!.addEventListener('change',e=>{sliceMode=(e.target as HTMLSelectElement).value;updateClip();renderSlice();draw();});
  document.getElementById('slice-model')?.addEventListener('change',e=>{sliceModel=(e.target as HTMLSelectElement).value;renderSlice();draw();});
@@ -1835,15 +1849,20 @@ function sectionStatus(){const note=document.getElementById('slice-model-status'
 // arrive (``volumeShown``, the model and state it was drawn for).
 let volumeOpen=false,volumeModel='',volumeCutoff: number | null=null,volumeShown='';
 // The panel is drawn from the volume as the page's state has it now.
-const volumeState=()=>({model:volumeOpen?volumeModel:'',cutoff:volumeCutoff,beyond:showBeyond});
+const volumeState=()=>({model:volumeOpen?volumeModel:'',cutoff:volumeCutoff,beyond:showBeyond,stretched:sectionStretch});
 function renderVolume(){const box=document.getElementById('volume-panel')!;box.hidden=!volumeOpen;document.getElementById('tool-volume')!.setAttribute('aria-pressed',String(volumeOpen));if(!volumeOpen)return;
  const layer=volumeLayer();layer.sync(volumeState());volumeShown=`${layer.drawn()}|${layer.status()}`;
  layer.panel(box,(next,again)=>{if(next.model!==undefined){volumeModel=next.model;volumeCutoff=null;}if(next.cutoff!==undefined)volumeCutoff=next.cutoff;draw();if(again)renderVolume();});
  fillRanges(box);menuLists(box);}
 // Draws the sections and volumes the reader has asked for, before the frame is drawn.
-function syncModels(){if(sections||slicing&&sliceModel)sectionLayer().sync({model:slicing?sliceModel:'',clip,depth:slicing&&sliceMode==='depth'?sliceDepth:null,beyond:showBeyond});
+function syncModels(){if(sections||slicing&&sliceModel)sectionLayer().sync({model:slicing?sliceModel:'',clip,depth:slicing&&sliceMode==='depth'?sliceDepth:null,stretched:sectionStretch});
  if(volumes||volumeModel)volumeLayer().sync(volumeState());
- sectionStatus();if(volumeOpen&&volumes&&`${volumes.drawn()}|${volumes.status()}`!==volumeShown)renderVolume();}
+ sectionStatus();if(volumeOpen&&volumes&&`${volumes.drawn()}|${volumes.status()}`!==volumeShown)renderVolume();
+ const legendKey=modelsDrawn().join('\n');if(legendKey!==modelsInLegend){modelsInLegend=legendKey;updateLegend();}}
+// The models a section or a volume is drawn of, whose colours the legend explains, and those it
+// was last drawn with.
+let modelsInLegend='';
+function modelsDrawn(){return [...new Set([sections?.drawn()||'',volumes?.drawn()||''])].filter(Boolean);}
 {const tool=document.getElementById('tool-volume')!;tool.hidden=!MODELS.length;
  tool.addEventListener('click',()=>{volumeOpen=!volumeOpen;renderVolume();draw();});}
 // Measure: two clicks on anything drawn give the distance between them, its horizontal and

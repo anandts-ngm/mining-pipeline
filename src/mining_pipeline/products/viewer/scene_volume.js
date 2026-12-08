@@ -2,8 +2,9 @@
 "use strict";
 /* A 3-D model drawn whole as its cells at or above a cutoff the reader moves (Volume), from the
    model's own cells (SceneModelCells). Each cell is drawn as it is: a cube at its own size and
-   place in the octree, in the colour of its own value on its quantity's fixed shell scale, lit as
-   the solids are. Nothing is interpolated or smoothed: the volume is the model's cells, and
+   place in the octree, in the colour of its own value on the model's own 2nd-98th percentile
+   stretch in its palette's full colour, as a section of it is, or, while the reader asks for it,
+   on its quantity's fixed shell scale (SceneModelCells.colouring), lit as the solids are. Nothing is interpolated or smoothed: the volume is the model's cells, and
    moving the cutoff adds or takes away whole cells.
 
    It draws the cells the view's shells are drawn from, those its solids hold (inside the depth of
@@ -92,12 +93,12 @@ const SceneVolume = (() => {
     const grouped = (value) => Math.round(value).toLocaleString("en-US");
     const shown = (value) => Number(value.toPrecision(3)).toLocaleString("en-US", { maximumFractionDigits: 8 });
     function create(kit, models, shells, scales, origin, changed) {
-        let state = { model: "", cutoff: null, beyond: false }, status = "";
+        let state = { model: "", cutoff: null, beyond: false, stretched: true }, status = "";
         let built = null;
         const ready = new Map(), failed = new Set(), geometry = cube();
         const modelOf = (key) => models.find(model => model.key === key) ?? null;
         function part(cells, flag, dotted) {
-            const order = ordered(cells, flag), n = order.length, scale = scales[cells.model.scale], band = SceneValueDrape.bytes(scale.band);
+            const order = ordered(cells, flag), n = order.length;
             const values = new Float64Array(n), filled = new Float64Array(n), matrices = new Float32Array(16 * Math.max(n, 1)), colours = new Float32Array(3 * Math.max(n, 1));
             let sum = 0;
             order.forEach((c, i) => {
@@ -106,8 +107,6 @@ const SceneVolume = (() => {
                 sum += side ** 3;
                 filled[i] = sum;
                 matrices.set([side, 0, 0, 0, 0, side, 0, 0, 0, 0, side, 0, cells.centre[3 * c], cells.centre[3 * c + 1], cells.centre[3 * c + 2], 1], 16 * i);
-                const colour = SceneModelCells.colourOf(scale, band, cells.values[c]);
-                colours.set(colour.map(kit.toLinear), 3 * i);
             });
             const lit = kit.stencil(kit.bodyMaterial({ colour: [1, 1, 1], glow: [0, 0, 1], stripes: false, dotted, see: false, occlusion: false }), kit.MARKED, kit.MARKED);
             const depth = kit.stencil(kit.material(DEPTH_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false }), kit.MARKED, kit.MARKED);
@@ -122,7 +121,27 @@ const SceneVolume = (() => {
             }
             kit.add(mesh, "", kit.ORDER.solid, kit.LAYER.first);
             kit.add(ranked, "", kit.ORDER.solid, kit.LAYER.ranked);
-            return { values, filled, mesh, ranked };
+            return { order, values, filled, mesh, ranked };
+        }
+        /** Colours each cell of a part by its value on ``colouring``. */
+        function paint(made, cells, colouring) {
+            const colours = made.mesh.instanceColor.array;
+            made.order.forEach((c, i) => colours.set(SceneModelCells.colourOf(colouring, cells.values[c]).map(kit.toLinear), 3 * i));
+            made.mesh.instanceColor.needsUpdate = true;
+        }
+        /** Colours the volume on its own stretch or its shells' scale, as ``state`` asks. */
+        function recolour() {
+            if (!built)
+                return;
+            const colouring = SceneModelCells.colouring(built.cells.model, scales, state.stretched);
+            if (!colouring)
+                throw new Error("The page holds no colour band for this model's scale");
+            if (built.colouring === colouring.key)
+                return;
+            for (const made of [built.inside, built.beyond])
+                if (made)
+                    paint(made, built.cells, colouring);
+            built.colouring = colouring.key;
         }
         function release() {
             if (!built)
@@ -142,8 +161,6 @@ const SceneVolume = (() => {
             if (built?.key === cells.model.key)
                 return;
             release();
-            if (!scales[cells.model.scale]?.band)
-                throw new Error("The page holds no colour band for this model's scale");
             const inside = part(cells, SceneModelCells.FLAG.inside, false), beyond = cells.model.beyond_doi ? part(cells, SceneModelCells.FLAG.beyond, true) : null;
             // The slider runs from the least value above nought the volume can draw to the greatest.
             let low = Infinity, high = 0;
@@ -160,7 +177,7 @@ const SceneVolume = (() => {
             }
             else if (!(high > low))
                 high = low * 10;
-            built = { key: cells.model.key, cells, inside, beyond, low, high };
+            built = { key: cells.model.key, cells, inside, beyond, low, high, colouring: "" };
         }
         /** The cutoff drawn: the reader's, else the model's lowest shell level, else its least
             value held. */
@@ -207,6 +224,7 @@ const SceneVolume = (() => {
             }
             try {
                 install(cells);
+                recolour();
             }
             catch (error) {
                 failed.add(model.key);
@@ -247,6 +265,8 @@ const SceneVolume = (() => {
                 const picked = levels.find(level => level.value === at);
                 html += `<div id="volume-basis">${escape(picked ? `${picked.name}: ${picked.basis}` : say("A cutoff of the reader's own."))}</div><dl id="volume-summary"></dl>`;
                 html += `<div class="note">${escape(say("The cells and cubic metres are the model's cells at or above the cutoff, each at its own size: not a tonnage, a grade or a resource."))}</div>`;
+                // One stretch a model, so a section and a volume of it give one value one colour.
+                html += `<div class="note">${escape(say("Cells above the model's 98th percentile take its stretch's top colour, as its sections draw them: they are its extreme cells, told apart by switching Stretch each section off in the legend."))}</div>`;
             }
             else if (status)
                 html += `<div class="note">${escape(status)}</div>`;

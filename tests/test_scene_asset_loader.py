@@ -140,8 +140,9 @@ await assert.rejects(pending,/JSON|Unexpected/i);clean();
 
 
 def test_a_models_cells_load_whole_and_a_record_of_another_shape_is_refused(tmp_path):
-    """A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS) load as written; a record
-    missing a field, with an unknown encoding or with an array that is not base64 is refused."""
+    """A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS) load as written, with their DOI
+    index or, written before they carried it, without; a record missing a field, with an unknown
+    encoding or with an array that is not base64 is refused."""
 
     _node_checks(
         tmp_path,
@@ -151,8 +152,11 @@ const cells={encoding:'octree_cells',origin:[683000,5452000,600.5],finest_m:25,r
 const good=ref('model_cells',cells),pending=SceneAssets.load(good.reference);
 deliver(requests.at(-1),good.reference.scene_asset.payload_sha256,good.text);
 assert.deepEqual(await pending,cells);clean();
+const indexed={...cells,doi:'AA=='},carried=ref('model_cells',indexed),arriving=SceneAssets.load(carried.reference);
+deliver(requests.at(-1),carried.reference.scene_asset.payload_sha256,carried.text);
+assert.deepEqual(await arriving,indexed);clean();
 const {cuts,...missing}=cells;
-for(const value of [missing,{...cells,encoding:'grid'},{...cells,values:'not base64!'},{...cells,roots:[2,0,3]},
+for(const value of [missing,{...cells,encoding:'grid'},{...cells,values:'not base64!'},{...cells,doi:'not base64!'},{...cells,roots:[2,0,3]},
  {...cells,origin:[1,2]},{...cells,finest_m:0}]){
  const declared=ref('model_cells',value),loading=SceneAssets.load(declared.reference);
  deliver(requests.at(-1),declared.reference.scene_asset.payload_sha256,declared.text);
