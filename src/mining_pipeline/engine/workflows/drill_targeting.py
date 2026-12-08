@@ -71,14 +71,12 @@ def build_grid(ctx: Context) -> None:
     import geopandas as gpd
     import shapely
 
+    from mining_pipeline.core.drilling.collar_sites import extent_terrain
     from mining_pipeline.core.interpretation.analysis_extent import declared_extent, grid_box
-    from mining_pipeline.core.magnetics.bodies import terrain_sampler
 
     spec = ctx.spec
     epsg = int(spec["epsg"])
-    ctx.terrain = terrain_sampler(
-        ctx.path(spec["terrain"]), epsg=epsg, fallback_elevation=float("nan")
-    )
+    ctx.terrain = extent_terrain(spec, ctx.path)
     grid_spec = spec["grid"]
     declared = grid_spec["extent"]
     area, records, boundary = declared_extent(spec, resolve=ctx.path)

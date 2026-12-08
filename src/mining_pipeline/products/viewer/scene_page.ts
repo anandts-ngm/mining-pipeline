@@ -416,9 +416,10 @@ function groundReaches(ex: Extent){if(!(ex[2]>ex[0]&&ex[3]>ex[1]))return false;i
  const lastX=GRID.nx-1,lastY=GRID.ny-1;return GROUND_CELLS>0&&ex[2]>GRID.x[0]&&ex[0]<GRID.x[lastX]&&ex[3]>GRID.y[0]&&ex[1]<GRID.y[lastY];}
 const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const drawn=groundReaches(sd.extent);return {name:sd.name,drawn,status:drawn?'idle':'unsupported'};});
 let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces![i].visible_default!==false);
-// The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, every
-// other under Maps and remote sensing (the list ''). Each list's controls take its suffix.
-const DRAPE_LISTS=['','magnetics','ip'];
+// The ground images are listed by kind: a magnetic map under Magnetics, an IP map under IP, a
+// drill programme's collar ground (scene_sites) under Proposed drill holes, every other under Maps
+// and remote sensing (the list ''). Each list's controls take its suffix.
+const DRAPE_LISTS=['','magnetics','ip','drilling'];
 // The outlines listed with the maps and remote sensing: the mineral-systems run's candidate areas
 // and trend axes, and the contours and areas the zonation and deposit maps draw between their
 // cell centres.
@@ -1177,7 +1178,9 @@ function treeHtml(){
   const key=area??layerArea(own[0].o.h);
   return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key]!==false?'checked':''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
    +own.map(({o,i})=>{const p=o.h.proposal;return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(SceneInspection.marked(o.h.id,p?.site_flag))}</button> #${p?.rank??''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier&&p.tier!=='target'?` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>`:''}</div>`;}).join('');};
- if(holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',areaGroups('layers-proposed',proposedRows));
+ // The programmes' collar ground, the vehicle reach and the collar slope, heads the group.
+ const collarGround=groundImages('drilling');
+ if(collarGround||holes.some(o=>o.kind==='proposed'))html+=group('layers-proposed','Proposed drill holes',collarGround+areaGroups('layers-proposed',proposedRows));
  // The bodies a deposit-hypotheses run ranked follow, by the band of their evidence, strongest
  // first, then by area, each area's in their rank order (the owner's decision of 4 December
  // 2026), every one a tick of its own, every one shown when the page opens
@@ -1436,7 +1439,7 @@ let legendView='',legendViewTimer=0;
 function followLegendView(){if(!legend||legendViewKey()===legendView)return;clearTimeout(legendViewTimer);
  legendViewTimer=setTimeout(()=>{if(legendViewKey()!==legendView)updateLegend();},300);}
 // The ground image's list (Magnetics, IP or Maps and remote sensing) is where its entry stands.
-const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip','':'maps'};
+const DRAPE_PLACES: Record<string, string>={magnetics:'magnetics',ip:'ip',drilling:'proposed','':'maps'};
 // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
 function updateLegend(){if(!switchingArea)syncGroups();const body=document.getElementById('legend-body');if(!body)return;let prefix='';
  if(!document.getElementById('legend-layers'))body.innerHTML='<div id="legend-actions" hidden></div><div class="note" id="legend-hint"></div><div id="legend-layers"></div><div id="legend-empty" class="note"></div>';

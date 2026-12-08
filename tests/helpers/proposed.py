@@ -174,12 +174,18 @@ def with_body_hole(
 #: accessible site.
 REACH = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
 SITE_RECORD = {"maximum_terrain_slope_deg": 15.0, "reachability": REACH}
+#: The route length a reached hole or trench of ``without_access`` records, and every hole's
+#: collar slope.
+ROUTE_M = 1240.0
+COLLAR_SLOPE_DEG = 8.25
 
 
 def without_access(drill: Path) -> Path:
     """``drill`` (a drill run's scientific folder) as a run whose first programme hole, and
     first programme trench where it designed trenches, no vehicle reaches: each kept and flagged
-    as the owner decided on 8 December 2026, with the limits the run recorded."""
+    as the owner decided on 8 December 2026, with the limits the run recorded. Each other hole
+    and trench a vehicle reaches records its route's length, ``ROUTE_M`` metres, and every hole
+    the slope at its collar, ``COLLAR_SLOPE_DEG``."""
 
     designs = Path(drill) / "06_designs"
     for name in ("Drill_Programme.csv", "Trench_Designs.csv"):
@@ -188,6 +194,9 @@ def without_access(drill: Path) -> Path:
             continue
         table = pd.read_csv(path)
         table["site_flag"] = [*["unreachable"][: len(table)], *[None] * (len(table) - 1)]
+        table["route_length_m"] = [float("nan"), *[ROUTE_M] * (len(table) - 1)][: len(table)]
+        if name == "Drill_Programme.csv":
+            table["terrain_slope_deg"] = COLLAR_SLOPE_DEG
         table.to_csv(path, index=False)
     summary_path = designs / "Designs_Summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
@@ -196,6 +205,40 @@ def without_access(drill: Path) -> Path:
         summary.setdefault("trenches", {})["reachability"] = REACH
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
     return Path(drill)
+
+
+def with_collar_ground(drill: Path, terrain: Path, reach, *, west: float, north: float,
+                       bounds, cell: float = 25.0) -> Path:  # fmt: skip
+    """``drill`` (a drill run's scientific folder) as a run that read ``terrain`` and searched
+    its collars over the analysis extent ``bounds`` (west, south, east, north), recording the
+    limits of ``SITE_RECORD``, and wrote its vehicle reach: ``reach``, the classes of
+    ``site_reach.REACH_CLASSES`` over ``cell`` m cells from ``west`` and ``north``."""
+
+    from rasterio.transform import from_origin
+
+    from tests.helpers.rasters import write_raster
+
+    drill = Path(drill)
+    spec_path = drill / "Operation_Native_Spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["terrain"] = str(terrain)
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    (drill / "00_extent").mkdir(exist_ok=True)
+    (drill / "00_extent" / "Analysis_Extent.json").write_text(
+        json.dumps({"bounds": [float(value) for value in bounds]}), encoding="utf-8"
+    )
+    write_raster(
+        drill / "06_designs" / "Reachable_Ground.tif",
+        reach,
+        crs=f"EPSG:{spec['epsg']}",
+        transform=from_origin(west, north, cell, cell),
+        dtype="uint8",
+    )
+    summary_path = drill / "06_designs" / "Designs_Summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    summary["collar_sites"] = SITE_RECORD
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    return drill
 
 
 def empty_drill_run(folder: Path, *, epsg: int) -> Path:

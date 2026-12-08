@@ -290,6 +290,15 @@ const SceneI18n = (() => {
         // A proposed hole or trench kept though no site met the slope limit and the vehicle reach
         'Site': 'Байршил', 'Note': 'Тайлбар', 'Too steep for a rig': 'Өрмийн машин зогсоход хэт эгц',
         'No vehicle reaches it': 'Тээврийн хэрэгсэл хүрэхгүй',
+        // Where a proposed hole or trench stands, and each drill programme's collar ground
+        // (scene_sites), 8 December 2026
+        'Collar slope': 'Амсрын налуу', 'Vehicle reach': 'Тээврийн хэрэгслийн хүртээмж', 'Vehicle route': 'Тээврийн хэрэгслийн зам',
+        '{0} m over the ground from outside the licence or a declared track': 'тусгай зөвшөөрлийн гаднаас эсвэл тодорхойлсон замаас газрын гадаргуугаар {0} m',
+        'Open water or wet ground': 'Задгай ус эсвэл намгархаг газар', 'Inside a declared no-go area': 'Тодорхойлсон хориотой бүсийн дотор',
+        'No move to a neighbouring cell within the limits': 'Хязгаарын дотор хөрш нүд рүү шилжих боломжгүй',
+        'Drivable, not reached from the open plain': 'Явах боломжтой, гэхдээ задгай талаас хүрэхгүй', 'Reached from the open plain': 'Задгай талаас хүрдэг',
+        "Each drill programme lists two ground images of the ground its collars were searched in, hidden when the page opens: the vehicle reach, where a vehicle can drive from the open plain or a declared track within the drill calculation's slope limits, cell for cell as the run wrote it; and the collar slope, the ground's slope across 25 m as the calculation reads it for a collar, with the collar slope limit's contour heavier. The run writes no slope grid, so the view works it out with the calculation's own function on the run's own terrain. A hole or trench whose id carries an asterisk was kept though no site of its ground met these limits; its details give its collar slope and, where a vehicle reaches it, its route length.":
+            'Өрөмдлөгийн хөтөлбөр бүр амсруудаа хайсан газрынхаа хоёр газрын зургийг жагсаадаг бөгөөд хуудас нээгдэхэд нуугдсан байна: тээврийн хэрэгслийн хүртээмж буюу өрөмдлөгийн тооцооны налуугийн хязгаарын дотор задгай тал эсвэл тодорхойлсон замаас тээврийн хэрэгсэл явж чадах газар, ажиллагааны бичсэнээр нүд нүдээр нь; амсрын налуу буюу тооцоо амсарт уншдаг шиг 25 m зайн дахь газрын налуу, амсрын налуугийн хязгаарын контурыг бүдүүнээр. Ажиллагаа налуугийн торыг бичдэггүй тул харагдац үүнийг тооцооны өөрийн функцээр ажиллагааны өөрийн рельеф дээр тооцоолдог. Дугаартаа одтой цооног эсвэл суваг нь газрынхаа аль ч байршил эдгээр хязгаарыг хангаагүй ч хадгалагдсан; түүний дэлгэрэнгүйд амсрын налуу, тээврийн хэрэгсэл хүрдэг бол замын урт өгөгдөнө.',
         // The tier of a proposed hole
         'Tier': 'Түвшин', 'Target hole': 'Зорилтот цооног',
         'Near-miss hole: not a target': 'Зорилтод ойртсон газрын цооног: зорилт биш',
@@ -769,6 +778,11 @@ const SceneI18n = (() => {
         ['These inversions carry no complete sensitivity ensemble, so how certain their bodies are is not drawn: {0}.',
             'Эдгээр урвуу бодлого бүрэн мэдрэмжийн ансамбльгүй тул биетүүд нь хэр тодорхой болохыг зураагүй: {0}.'],
         ['Deposit maps ({0})', 'Ордын зураг ({0})'],
+        ['Drill programme ({0})', 'Өрөмдлөгийн хөтөлбөр ({0})'],
+        ['Where a vehicle can drive, as the drill calculation found it over {0} m cells: from the open plain beyond the licence or a declared track, between neighbouring cells no steeper than {1}° along its way and {2}° across it. A collar or trench is reachable where its cell is reached. Drawn cell for cell as the run wrote it.',
+            'Өрөмдлөгийн тооцоо {0} m нүдээр тогтоосноор тээврийн хэрэгсэл явж чадах газар: тусгай зөвшөөрлийн гаднах задгай тал эсвэл тодорхойлсон замаас эхлэн, явах чиглэлдээ {1}°, хөндлөн {2}°-аас эгц биш хөрш нүднүүдээр. Амсар эсвэл сувгийн нүдэнд хүрдэг бол түүнд хүрэх боломжтой. Ажиллагааны бичсэнээр нүд нүдээр нь зурсан.'],
+        ["The ground's slope across {0} m as the drill calculation reads it for a collar, worked out with its own function on the terrain its collars stand on, at the centre of each {1} m cell and drawn between them. A collar may stand on ground no steeper than {2}°: the heavier contours are at multiples of it.",
+            'Өрөмдлөгийн тооцоо амсарт уншдаг шиг {0} m зайн дахь газрын налуу: амсрууд нь байрлах рельеф дээр тооцооны өөрийн функцээр {1} m нүд бүрийн төвд тооцоолж, тэдгээрийн хооронд зурсан. Амсар {2}°-аас эгц биш газарт байрлаж болно: бүдүүн контурууд түүний үржвэрүүд дээр байна.'],
         ['{0} families', '{0} бүлэг'],
         ['Deposit-hypothesis bodies not drawn, since no run of the view holds their model: {0}.',
             'Ордын таамаглалын биетүүдийг зураагүй, учир нь харагдацын аль ч ажиллагаа тэдгээрийн загварыг агуулдаггүй: {0}.'],

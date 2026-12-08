@@ -665,6 +665,10 @@ type SceneProposedTrench = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The length over the ground of the shortest vehicle route to its nearest point from
+        outside the licence or a declared track (site_reach); null where none reaches it or the
+        run did not apply the vehicle reach. */
+    route_length_m?: number | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -912,6 +916,12 @@ type SceneProposal = {
         footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
     site_flag?: string | null;
     site_note?: string | null;
+    /** The terrain's slope at its collar across the slope baseline, as the search read it
+        (planning.collar_slopes), and the length over the ground of the shortest vehicle route to
+        its collar from outside the licence or a declared track (site_reach), null where none
+        reaches it; a page written before 8 December 2026 has neither. */
+    terrain_slope_deg?: number | null;
+    route_length_m?: number | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its
