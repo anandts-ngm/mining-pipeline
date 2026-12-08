@@ -1182,21 +1182,27 @@ def test_the_facts_count_the_drilled_holes_apart_from_the_proposed_ones(tmp_path
 
 
 #: Run in the page once it has loaded: where the programme's ground images are listed, which
-#: ground image the page opens on, and the legend of the collar slope once it is chosen.
+#: ground image the page opens on, the legend of the collar slope once it is chosen, and what
+#: the pointer reads of it at the middle of its extent.
 COLLAR_GROUND_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const out=document.createElement('pre');out.id='collar-ground';
+ const done=result=>{out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
   const select=document.getElementById('drape-drilling');
   const opening=S.surfaces[surfaceIndex].name;
   const slope=[...select.options].find(o=>o.textContent==='Collar slope');
   select.value=slope.value;select.dispatchEvent(new Event('change'));
-  out.textContent=JSON.stringify({opening,
+  const result={opening,
    group:select.closest('details.layer-group').id,
    lists:[...select.querySelectorAll('optgroup')].map(g=>[g.label,[...g.querySelectorAll('option')].map(o=>o.textContent)]),
-   legend:document.getElementById('legend').textContent});
- }catch(error){out.textContent=JSON.stringify({error:String(error.stack||error)});}
- document.body.append(out);
+   legend:document.getElementById('legend').textContent,
+   terrain:[...document.querySelectorAll('#surface-legend>div')].map(row=>row.textContent)};
+  const [w,s,e,n]=S.surfaces[surfaceIndex].extent,reader=SceneProbe.drapeReader(S.surfaces,()=>{});
+  const probe=()=>{const reading=reader.read(surfaceIndex,(w+e)/2,(s+n)/2);if(reading.kind==='loading'){setTimeout(probe,20);return;}
+   result.probe=reading;done(result);};
+  probe();
+ }catch(error){done({error:String(error.stack||error)});}
 },50));
 """
 
@@ -1257,6 +1263,13 @@ def test_each_drill_programme_lists_its_collar_ground_hidden_without_widening_th
     assert result["group"] == "layers-proposed"
     assert result["lists"] == [["Block · Drill programme (designed)", [REACH_NAME, SLOPE_NAME]]]
     assert "Collar slope" in result["legend"] and "no steeper than 15°" in result["legend"]
+    # Drawn in classes, the pointer still reads a cell's own slope: the test terrain rises one
+    # in twenty eastwards and one in fifty northwards, 3.1 degrees.
+    assert result["probe"]["kind"] == "value" and result["probe"]["unit"] == "degrees"
+    assert 2.9 < float(result["probe"]["value"]) < 3.3, result["probe"]
+    # The terrain's heights close the legend of an image laid on it, said as the terrain's.
+    assert result["terrain"][0] == "Up to 10° · any vehicle way; a collar may stand"
+    assert result["terrain"][-1].startswith("Laid on the terrain, which spans ")
 
 
 #: Run in the page once it has drawn: the drilled holes by kind, the colour each kind's traces

@@ -1374,8 +1374,12 @@ function applyFilter(){const query=layerFilter.trim().toLocaleLowerCase(),empty=
  visit(hud,false);if(empty)empty.hidden=found>0;}
 function updateSurfaceLegend(index=surfaceIndex){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
- // The heights the ground spans, which a label floating over the scene used to state.
- if(TER){const range=document.createElement('div');range.className='terrain-range';range.textContent=format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0));panel.append(range);}
+ surfaceLegendRows(panel,index);
+ // The heights of the terrain an image is laid on, which a label floating over the scene used
+ // to state. They describe the ground under the image, not the image, so they follow its own
+ // rows, and only an image the terrain reaches has them.
+ if(TER&&surfaces[index]?.drawn){const range=document.createElement('div');range.className='terrain-range';range.textContent=format('Laid on the terrain, which spans {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0));panel.insertBefore(range,panel.querySelector(':scope>details'));}}
+function surfaceLegendRows(panel: HTMLElement,index: number){
  const legend=S.surfaces?.[index]?.legend;if(!legend)return;
  if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(say(c.label||'')));panel.append(row);});
   if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}

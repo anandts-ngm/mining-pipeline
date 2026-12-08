@@ -481,12 +481,15 @@ def test_a_trench_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_t
 def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
     """The details of a hole and a trench kept without an accessible site, their flag and the
     footnote their asterisk refers to, their collar slope and route, and the programme's
-    vehicle reach (every class of it) and collar slope with their legends, read in Mongolian;
+    vehicle reach and collar slope (every class of each) with their legends, read in Mongolian;
     only the data names stay as recorded."""
+
+    from rasterio.transform import from_origin
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from tests.helpers.proposed import with_collar_ground
+    from tests.helpers.rasters import write_raster
     from tests.test_interpretation_scene import EPSG as VIEW_EPSG
     from tests.test_interpretation_scene import SOUTH, WEST, _spec
     from tests.test_scene_language import _mongolian
@@ -494,9 +497,22 @@ def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
     spec = _spec(tmp_path)
     drill = drill_run(tmp_path / "unsited", WEST + 400.0, SOUTH + 300.0, epsg=VIEW_EPSG)
     drill = without_access(with_trenches(drill, WEST + 400.0, SOUTH + 400.0, ("TR-01",)))
+    # The run's terrain is level, then rises one in five and then one in two eastwards, so its
+    # collar slope falls in each of its three classes.
+    east = WEST - 97.5 + 5.0 * np.arange(260)
+    rise = 0.2 * np.clip(east - WEST - 400.0, 0.0, 200.0) + 0.5 * np.maximum(
+        0.0, east - WEST - 600.0
+    )
+    slopes = write_raster(
+        tmp_path / "collar_dem.tif",
+        np.tile(1000.0 + rise, (260, 1)).astype("float32"),
+        crs=f"EPSG:{VIEW_EPSG}",
+        transform=from_origin(WEST - 100.0, SOUTH + 1100.0, 5.0, 5.0),
+        units="metre",
+    )
     drill = with_collar_ground(
         drill,
-        tmp_path / "dem.tif",
+        slopes,
         np.tile(np.arange(40) % 5 + 1, (40, 1)).astype("uint8"),
         west=WEST,
         north=SOUTH + 1000.0,
@@ -509,6 +525,8 @@ def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
     data |= {"TV01-TR01", "TV01-TR02", *(hole["id"] for hole in scene["drillholes"])}
     data |= {"TH-01*", "TV01-0001", "TV01-0002", "TV01-0003", "TV01-0004"}
     assert [hole["label"] for hole in scene["drillholes"]][:2] == ["TH-01* · #1", "TH-02 · #2"]
+    (slope,) = [s for s in scene["surfaces"] if s["name"] == "Collar slope"]
+    assert len(slope["legend"]["classes"]) == 3
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], result["leftovers"]

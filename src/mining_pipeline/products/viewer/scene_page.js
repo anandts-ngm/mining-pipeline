@@ -2259,13 +2259,18 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (!panel)
             return;
         panel.replaceChildren();
-        // The heights the ground spans, which a label floating over the scene used to state.
-        if (TER) {
+        surfaceLegendRows(panel, index);
+        // The heights of the terrain an image is laid on, which a label floating over the scene used
+        // to state. They describe the ground under the image, not the image, so they follow its own
+        // rows, and only an image the terrain reaches has them.
+        if (TER && surfaces[index]?.drawn) {
             const range = document.createElement('div');
             range.className = 'terrain-range';
-            range.textContent = format('Terrain: {0}–{1} m elevation', TER.min.toFixed(0), TER.max.toFixed(0));
-            panel.append(range);
+            range.textContent = format('Laid on the terrain, which spans {0}–{1} m elevation', TER.min.toFixed(0), TER.max.toFixed(0));
+            panel.insertBefore(range, panel.querySelector(':scope>details'));
         }
+    }
+    function surfaceLegendRows(panel, index) {
         const legend = S.surfaces?.[index]?.legend;
         if (!legend)
             return;

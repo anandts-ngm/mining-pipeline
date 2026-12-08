@@ -18,9 +18,11 @@ so a run's grids over the whole licence and the plain around it do not widen the
   (``collar_sites.collar_surface``: the run's terrain, or its declared site terrain laid over
   it), at the centre of each cell of the reach's grid (a grid of the baseline's size where the
   run wrote no reach), so it is the slope the search would have read for a collar there. It is
-  drawn from its values between those centres, on the slope palette from level to twice the
-  collar slope limit the run recorded, contoured every ``SLOPE_CONTOUR_DEG``, the contours at
-  multiples of that limit heavier.
+  drawn cell for cell in classes at the limits the run recorded (:func:`slope_classes`: with
+  the owner's limits, up to 10° any vehicle way, 10 to 15° a collar and a vehicle climbing along
+  the slope, over 15° neither; the owner's request of 8 December 2026, since a continuous
+  surface with contours was too busy to read over a licence), each cell carrying its slope,
+  which the page reads under the pointer.
 """
 
 from __future__ import annotations
@@ -37,9 +39,10 @@ __all__ = [
     "REACH_COLOURS",
     "REACH_NAME",
     "SITES_NOTE",
-    "SLOPE_CONTOUR_DEG",
+    "SLOPE_COLOURS",
     "SLOPE_NAME",
     "site_drapes",
+    "slope_classes",
     "surface_paths",
 ]
 
@@ -60,13 +63,31 @@ REACH_COLOURS: dict[int, tuple[str, float]] = {
     4: ("#fdae61", 0.85),
     5: ("#1a9850", 0.5),
 }
-#: The slope's contour interval: a judgement, a third of the 15-degree collar limit, so the limit
-#: falls on a contour.
-SLOPE_CONTOUR_DEG = 5.0
-#: The colour of the slope's contours, white over a dark edge, which reads on the slope palette
-#: from its near-black level ground to its pale yellow steep ground.
-SLOPE_CONTOUR_COLOUR = "#ffffff"
-SLOPE_CONTOUR_HALO = "#202020"
+#: The slope classes' colours and opacities over the grey relief, from the gentlest class to the
+#: steepest, in the reach's manner (a presentation judgement): the ground any vehicle way crosses
+#: green at less than half opacity, so the relief reads through it, then ColorBrewer's RdYlGn
+#: yellow and orange, and the ground too steep for a collar or a vehicle red, lighter than the
+#: reach's red, as it covers much of a hilly licence. A run's limits make two to four classes:
+#: the first and last take the ends, the middle ones the middle colours in turn.
+SLOPE_COLOURS: tuple[tuple[str, float], ...] = (
+    ("#1a9850", 0.45),
+    ("#fee08b", 0.8),
+    ("#fdae61", 0.85),
+    ("#d73027", 0.6),
+)
+#: What a class of slope allows, by whether a collar may stand there and how a vehicle may move
+#: over it: any way, along the slope only (up or down it, not across it), or not at all; ``None``
+#: where the run recorded no vehicle limits.
+SLOPE_ALLOWS: dict[tuple[bool, str | None], str] = {
+    (True, "any"): "any vehicle way; a collar may stand",
+    (True, "along"): "a collar may stand; a vehicle may climb along it but not cross it",
+    (True, "none"): "a collar may stand; too steep for a vehicle",
+    (False, "any"): "any vehicle way; too steep for a collar",
+    (False, "along"): "a vehicle may climb along it but not cross it; too steep for a collar",
+    (False, "none"): "too steep for a collar or a vehicle",
+    (True, None): "a collar may stand",
+    (False, None): "too steep for a collar",
+}
 REACH_NOTE = (
     "Where a vehicle can drive, as the drill calculation found it over {0} m cells: from the open "
     "plain beyond the licence or a declared track, between neighbouring cells no steeper than "
@@ -75,9 +96,17 @@ REACH_NOTE = (
 )
 SLOPE_NOTE = (
     "The ground's slope across {0} m as the drill calculation reads it for a collar, worked out "
-    "with its own function on the terrain its collars stand on, at the centre of each {1} m cell "
-    "and drawn between them. A collar may stand on ground no steeper than {2}°: the heavier "
-    "contours are at multiples of it."
+    "with its own function on the terrain its collars stand on at the centre of each {1} m cell, "
+    "and drawn cell for cell in classes at the run's limits: a collar may stand on ground no "
+    "steeper than {2}°, and a vehicle drives between cells no steeper than {3}° along its way "
+    "and {4}° across it. The pointer reads a cell's slope."
+)
+#: The note of a run that recorded no vehicle limits.
+SLOPE_NOTE_COLLAR = (
+    "The ground's slope across {0} m as the drill calculation reads it for a collar, worked out "
+    "with its own function on the terrain its collars stand on at the centre of each {1} m cell, "
+    "and drawn cell for cell in classes at the run's limit: a collar may stand on ground no "
+    "steeper than {2}°. The pointer reads a cell's slope."
 )
 #: The note behind About where the view draws a programme's collar ground.
 SITES_NOTE = (
@@ -85,11 +114,11 @@ SITES_NOTE = (
     "hidden when the page opens: the vehicle reach, where a vehicle can drive from the open "
     "plain or a declared track within the drill calculation's slope limits, cell for cell as "
     "the run wrote it; and the collar slope, the ground's slope across 25 m as the calculation "
-    "reads it for a collar, with the collar slope limit's contour heavier. The run writes no "
-    "slope grid, so the view works it out with the calculation's own function on the run's own "
-    "terrain. A hole or trench whose id carries an asterisk was kept though no site of its "
-    "ground met these limits; its details give its collar slope and, where a vehicle reaches "
-    "it, its route length."
+    "reads it for a collar, in classes at the calculation's collar and vehicle limits, the "
+    "pointer reading a cell's slope. The run writes no slope grid, so the view works it out "
+    "with the calculation's own function on the run's own terrain. A hole or trench whose id "
+    "carries an asterisk was kept though no site of its ground met these limits; its details "
+    "give its collar slope and, where a vehicle reaches it, its route length."
 )
 
 
@@ -250,13 +279,46 @@ def _reach(folder: Path, window, sites: dict[str, Any]) -> dict[str, Any] | None
     }
 
 
+def slope_classes(collar: float, travel: float | None, side: float | None) -> list[dict]:
+    """The collar slope's classes at a run's limits: a collar may stand on ground no steeper than
+    ``collar`` degrees, and a vehicle drive between cells no steeper than ``travel`` along its
+    way and ``side`` across it (``None`` where the run recorded no vehicle limits). Each class,
+    gentlest first, gives the steepest slope it holds (``top``, inclusive, as the search keeps
+    a collar; infinite for the last), its label and its colour and opacity."""
+
+    vehicle = travel is not None and side is not None
+    limits = sorted({float(collar), *((float(travel), float(side)) if vehicle else ())})
+    middle = SLOPE_COLOURS[1:-1]
+    classes = []
+    for k in range(len(limits) + 1):
+        top = limits[k] if k < len(limits) else math.inf
+        if not vehicle:
+            moves = None
+        elif top <= float(side):
+            moves = "any"
+        else:
+            moves = "along" if top <= float(travel) else "none"
+        if k == 0:
+            words, colour = f"Up to {_degrees(top)}°", SLOPE_COLOURS[0]
+        elif k == len(limits):
+            words, colour = f"Over {_degrees(limits[-1])}°", SLOPE_COLOURS[-1]
+        else:
+            words = f"{_degrees(limits[k - 1])}–{_degrees(top)}°"
+            colour = middle[(k - 1) % len(middle)]
+        allows = SLOPE_ALLOWS[(top <= float(collar), moves)]
+        classes.append({"top": top, "label": f"{words} · {allows}", "colour": colour})
+    return classes
+
+
 def _slope(folder: Path, spec: dict[str, Any], grid, window, sites: dict[str, Any]) -> dict:
-    """The collar slope at the centre of each of the grid's cells in ``window``, as a surface."""
+    """The collar slope at the centre of each of the grid's cells in ``window``, as a class
+    image carrying each cell's slope."""
 
     from mining_pipeline.core.drilling.collar_sites import collar_surface, extent_terrain
     from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M, collar_slopes
-    from mining_pipeline.products import color_ramps, licence_scene
-    from mining_pipeline.products.scene_value_drape import DrapeContours, surface_drape
+    from mining_pipeline.products.mineral_systems import class_rgba
+    from mining_pipeline.products.scene_compose import ground_image
+    from mining_pipeline.products.scene_imagery import class_legend
 
     resolve = _resolver(folder)
     surface, site_terrain = collar_surface(
@@ -273,27 +335,37 @@ def _slope(folder: Path, spec: dict[str, Any], grid, window, sites: dict[str, An
         or ((spec.get("designs") or {}).get("search") or {}).get("maximum_terrain_slope_deg")
         or 15.0
     )
-    style = color_ramps.quantity_style("slope_angle", unit="degrees")
-    scale = color_ramps.resolve_scale(style, slopes, limits=(0.0, 2.0 * limit))
-    finite = slopes[np.isfinite(slopes)]
-    top = float(finite.max()) if finite.size else 2.0 * limit
-    levels = tuple(np.arange(SLOPE_CONTOUR_DEG, max(top, limit) + 1e-9, SLOPE_CONTOUR_DEG))
-    contours = DrapeContours(
-        levels,
-        tuple(bool(math.isclose(level / limit, round(level / limit))) for level in levels),
-        colour=SLOPE_CONTOUR_COLOUR,
-        heavier_colour=SLOPE_CONTOUR_COLOUR,
-        halo=SLOPE_CONTOUR_HALO,
-        interval=SLOPE_CONTOUR_DEG,
-        heavier_interval=limit,
-        unit="°",
-    )
-    note = SLOPE_NOTE.format(_degrees(SLOPE_BASELINE_M), _degrees(cell), _degrees(limit))
+    reach = sites.get("reachability") or {}
+    travel, side = reach.get("travel_grade_deg"), reach.get("side_slope_deg")
+    bands = slope_classes(limit, travel, side)
+    finite = np.isfinite(slopes)
+    codes = np.zeros(slopes.shape, int)
+    codes[finite] = np.searchsorted([band["top"] for band in bands[:-1]], slopes[finite]) + 1
+    found = {int(code) for code in np.unique(codes[finite])}
+    classes = {
+        k + 1: (band["colour"][0], band["colour"][1], band["label"])
+        for k, band in enumerate(bands)
+        if k + 1 in found
+    }
+    if travel is not None and side is not None:
+        note = SLOPE_NOTE.format(
+            _degrees(SLOPE_BASELINE_M), _degrees(cell), _degrees(limit), _degrees(travel),
+            _degrees(side),
+        )  # fmt: skip
+    else:
+        note = SLOPE_NOTE_COLLAR.format(_degrees(SLOPE_BASELINE_M), _degrees(cell), _degrees(limit))
+    held = slopes[finite]
     return {
         "drape": {
             "extent": list(window),
-            **surface_drape(slopes, window, scale, contours=contours),
-            "legend": licence_scene.legend(scale, note=note),
+            **ground_image(
+                class_rgba(codes, classes, finite),
+                window,
+                classes=True,
+                values=slopes,
+                unit="degrees",
+            ),  # fmt: skip
+            "legend": class_legend(classes, note=note),
         },
         "facts": {
             "function": "planning.collar_slopes",
@@ -303,8 +375,9 @@ def _slope(folder: Path, spec: dict[str, Any], grid, window, sites: dict[str, An
             "cell_m": cell,
             "cells": int(slopes.size),
             "maximum_terrain_slope_deg": limit,
-            "steeper_than_limit": int((finite > limit).sum()),
-            "range_deg": [float(finite.min()), top] if finite.size else None,
+            "classes": {classes[code][2]: int((codes == code).sum()) for code in sorted(classes)},
+            "steeper_than_limit": int((held > limit).sum()),
+            "range_deg": [float(held.min()), float(held.max())] if held.size else None,
         },
     }
 
