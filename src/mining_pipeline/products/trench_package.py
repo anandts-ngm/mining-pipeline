@@ -33,6 +33,7 @@ from mining_pipeline.core.drilling.information import INFORMATION_MEANING, infor
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
+from mining_pipeline.core.drilling.trench_design import along_strike_words
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
     color_ramps,
@@ -504,6 +505,11 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             f"strike {strike:.0f} that the {t['row'].get('strike_source')} give"
         )
     nats = _number(t["row"].get("information_gain_nats"))
+    along = along_strike_words(t["row"], record)
+    if _number(t["row"].get("ground_trench")) > 1:
+        # A further trench along the ground's strike is chosen for what it adds to the trenches
+        # before it there, which its own sentence says, not as the best line across the ground.
+        return "Why: " + "; ".join(parts) + ". " + along
     if not np.isfinite(nats):
         parts.append("of the trenches across it, it is expected to cross the most target")
     elif round(nats, 4) > 0:
@@ -518,7 +524,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             "do not differ there, so it is the one crossing the most target and then the most "
             "mean belief"
         )
-    return "Why: " + "; ".join(parts) + "."
+    return "Why: " + "; ".join(parts) + "." + (f" {along}" if along else "")
 
 
 def totals_lines(S: PackageScene) -> list[str]:
@@ -560,8 +566,8 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
         *_wrap(
             "TRENCH PROGRAMME (the best trench across each ground that reaches the surface - a "
             "target volume, near-miss ground, a glowing deposit-hypothesis body or a shared "
-            "surface anomaly - ranked by what its channel samples would settle about which "
-            "geological picture holds)",
+            "surface anomaly - and those a ground with a strike adds along it, ranked by what "
+            "their channel samples would settle about which geological picture holds)",
             "",
         ),
     ]
@@ -763,13 +769,22 @@ def methods(
         "anomalies), ranked by how far its channel samples are expected to narrow the competing "
         "interpretations (the expected information gain in nats, as the trench table gives it: "
         f"{INFORMATION_MEANING}), then by its expected target metres; a ground whose best "
-        "trench is one already chosen shares it. Only target volumes are targets: a near-miss, deposit-body or "
+        "trench is one already chosen shares it. A ground with a strike adds trenches along it, "
+        "laid parallel to its best at the spacing of the stage of work (designs.trenches."
+        "exploration_stage and stage_spacing_m, the processing standard's), each the one whose "
+        "channel samples add most to those of the ground's trenches chosen before it, while what "
+        "it adds is at least designs.trenches.minimum_information_nats and any declared "
+        "maximum_per_ground or budget_usd allows; they are named after its best, -2, -3 and so on "
+        "in their order along the strike, ranked among the others by what each adds, and "
+        "Trench_Grounds.csv says for each ground why its count stopped. Only target volumes are "
+        "targets: a near-miss, deposit-body or "
         "shared-anomaly trench tests ground that is not a decided target volume. A trench's "
         "summary says how much it would settle by its rank in that order; a deposit-body "
         "trench's worth is the value of the information its channel samples give about its "
         "body, from the hole-value run's Trench_Values.csv at the low and the high published "
         "deposit density, and is the most it is worth paying to dig and sample it where no "
-        "trench price is declared.",
+        "trench price is declared; a further trench along a body's strike is a continuity "
+        "trench, as the hole-value run values one crossing of a body, its first trench's.",
         "Trenches drawn: every programme trench in the shared standard's one proposed-trench "
         f"colour ({color_ramps.PROPOSED_TRENCH_COLOUR}), labelled with its id, its volume's other "
         "options dashed in that colour.",

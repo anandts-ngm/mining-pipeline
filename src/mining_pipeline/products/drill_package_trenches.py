@@ -61,6 +61,11 @@ NEAR_MISS_STEP = 0.1
 NEAR_MISS_ALPHA = 0.55
 #: An option whose region has no programme trench of its own.
 OTHER_OPTION_COLOUR = "dimgray"
+#: What a deposit body's further trench along its strike is worth: the hole-value run values one
+#: crossing of a body, its first trench's (``hole_value_trenches``, its continuity trench class).
+CONTINUITY_WORDS = (
+    "a continuity trench: what a crossing tells about the body is valued with its first trench"
+)
 #: How the kind of ground a trench tests is named.
 GROUND_WORDS = {
     "target": "target volume",
@@ -252,6 +257,8 @@ def body_words(S: PackageScene, t: dict) -> str:
         f"{_fmt(row.get('body_area_ranked'), '.0f')} in its area), NOT A TARGET; it exposes "
         f"{_fmt(row.get('body_m'), '.0f')} m across the body; {beside}"
     )
+    if _number(row, "ground_trench") > 1:
+        return text + f"; {CONTINUITY_WORDS}"
     values = getattr(S, "trench_values", None)
     valued = (
         values[values["trench_id"].astype(str) == str(row.get("trench_id"))]
@@ -461,7 +468,9 @@ def trench_line(S: PackageScene, t: dict) -> str:
         f"also drilled by {hole}" if isinstance(hole, str) and hole else "no hole drills it",
     ]
     values = getattr(S, "trench_values", None)
-    if values is not None:
+    if _number(row, "ground_trench") > 1:
+        words.append(CONTINUITY_WORDS)
+    elif values is not None:
         valued = values[values["trench_id"].astype(str) == str(row.get("trench_id"))]
         if valued.empty:
             words.append("not valued")
@@ -533,7 +542,10 @@ TRENCH_TABLE_NOTE = (
     "Every trench the drill calculation designed, its programme first, ranked by what its "
     "channel samples would settle; each crosses the near-surface footprint of the ground it "
     "tests (a target volume, near-miss ground, a glowing deposit-hypothesis body or a shared "
-    "surface anomaly) and runs into background at both ends where the ground allows. Expected "
+    "surface anomaly) and runs into background at both ends where the ground allows. A ground "
+    "with a strike may have several, laid parallel along it at the spacing of the stage of work "
+    "and named after its first (-2, -3, ... along the strike); each further one is ranked by what "
+    "it adds to those chosen before it on its ground. Expected "
     "target metres are over the calculation's plausible models, with their P10/P50/P90. Volumes "
     "are dug to the trench's reach with sloped walls; a cost is given where the specification "
     "declares prices. The Methods sheet says how each number is read. Ends with WGS 84 longitude "
@@ -569,7 +581,11 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "volume": f"{_fmt(row.get('volume_m3'), ',.0f')}; {_fmt(row.get('samples'), '.0f')}",
                 "cost": f"{cost:,.0f}" if math.isfinite(cost) else "not costed",
                 "information": (f"{t['rank']} of {programme}; " if t["programme"] else "")
-                + _narrowing(row.get("information_gain_nats")),
+                + (
+                    "adds " + _narrowing(row.get("added_information_nats"))
+                    if _number(row, "ground_trench") > 1
+                    else _narrowing(row.get("information_gain_nats"))
+                ),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
                 f"{_fmt(row['target_m_p90'], '.0f')}",

@@ -132,6 +132,13 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
                 "reason": "" if pd.isna(row.get("reason")) else str(row.get("reason", "")),
                 "feasible_designs": _number(row.get("feasible_designs")),
                 "trench": trench.get("programme_trench") or "",
+                # A ground with a strike may hold further trenches along it, named after its
+                # first (``trench_design``); a run made before them records none.
+                "trenches": [
+                    name
+                    for name in str(trench.get("programme_trenches") or "").split("; ")
+                    if name and name != trench.get("programme_trench")
+                ],
                 "trench_status": trench.get("status", ""),
                 "trench_reason": trench.get("reason", ""),
             }
@@ -275,6 +282,9 @@ def _reasons(record: dict[str, Any], trenches: dict[str, dict]) -> list[str]:
                 f"azimuth {float(trench['azimuth_deg']):.0f}, "
                 f"{expected_target(trench['expected_target_m'])})"
             )
+            further = region.get("trenches") or []
+            if further:
+                text += f", with {', '.join(further)} along its strike"
         elif region["trench_status"] == CONSIDERED:
             text += f"; its trench is considered, not proposed: {region['trench_reason']}"
         elif region["trench_status"] and region["trench_status"] != "trenched":

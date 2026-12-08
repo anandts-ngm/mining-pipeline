@@ -1,6 +1,7 @@
 """How a drill calculation's trenches are searched, dug, sampled and costed: the settings a
 specification declares in ``designs.trenches`` (``TrenchSearch``, its prices ``TrenchCosts``), with
-the basis of every default (``TRENCH_BASES``), which ``trench_design`` designs the trenches by."""
+the basis of every default (``TRENCH_BASES``, and the processing standard's for the values it
+declares, :func:`trench_bases`), which ``trench_design`` designs the trenches by."""
 
 from __future__ import annotations
 
@@ -12,7 +13,28 @@ from typing import Any
 
 from mining_pipeline.core.drilling.contracts import is_file_safe_hole_id
 
-__all__ = ["PROTECTIVE_DEPTH_M", "SHARED_EVIDENCE", "TRENCH_BASES", "TrenchCosts", "TrenchSearch"]
+__all__ = [
+    "PROTECTIVE_DEPTH_M",
+    "SHARED_EVIDENCE",
+    "STANDARD_KEYS",
+    "TRENCH_BASES",
+    "TrenchCosts",
+    "TrenchSearch",
+    "trench_bases",
+]
+
+#: The trench settings whose values the processing standard declares
+#: (``designs?.trenches`` of ``drilling.calculate``), each with its published basis there.
+STANDARD_KEYS = ("exploration_stage", "stage_spacing_m", "continuity_trenches")
+
+
+def _standard(key: str) -> Any:
+    """A trench setting the processing standard declares for every drill calculation."""
+
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    return operation_standard("drilling.calculate")["designs?"]["trenches"][key]
+
 
 #: Below this depth (1.52 m, 5 ft) a trench a person enters needs no protective system (US OSHA
 #: 29 CFR 1926.652(a)(1)); a deeper one is costed with sloped walls.
@@ -116,6 +138,13 @@ class TrenchSearch:
     )
     shared_minimum: int = 2
     shared_grounds: int = 6
+    exploration_stage: str = field(default_factory=lambda: str(_standard("exploration_stage")))
+    stage_spacing_m: Mapping[str, float] = field(
+        default_factory=lambda: dict(_standard("stage_spacing_m"))
+    )
+    continuity_trenches: int = field(default_factory=lambda: int(_standard("continuity_trenches")))
+    maximum_per_ground: int | None = None
+    budget_usd: float | None = None
     costs: TrenchCosts = field(default_factory=TrenchCosts)
     basis: str = field(default="", compare=False)
 
@@ -126,6 +155,12 @@ class TrenchSearch:
                 self, "costs", TrenchCosts(**{str(key): item for key, item in costs.items()})
             )
         object.__setattr__(self, "attitude_types", tuple(str(t) for t in self.attitude_types))
+        object.__setattr__(
+            self,
+            "stage_spacing_m",
+            {str(stage): float(value) for stage, value in dict(self.stage_spacing_m).items()},
+        )
+        self._check_count()
         positive = (
             self.reach_m,
             self.maximum_length_m,
@@ -178,6 +213,36 @@ class TrenchSearch:
         if not is_file_safe_hole_id(self.trench_id_prefix):
             raise ValueError("trench_id_prefix must be file-safe")
 
+    def _check_count(self) -> None:
+        """Refuse settings that leave the number of trenches on a ground undefined."""
+
+        spacings = self.stage_spacing_m
+        if self.exploration_stage not in spacings:
+            raise ValueError(
+                f"designs.trenches.exploration_stage {self.exploration_stage!r} is none of the "
+                f"stages stage_spacing_m gives a spacing for ({', '.join(spacings)})"
+            )
+        if any(not math.isfinite(value) or value <= 0 for value in spacings.values()):
+            raise ValueError("every trench spacing along strike must be positive")
+        if self.continuity_trenches < 2:
+            raise ValueError("continuity along strike needs at least two trenches")
+        if self.maximum_per_ground is not None and self.maximum_per_ground < 1:
+            raise ValueError("designs.trenches.maximum_per_ground allows at least one trench")
+        if self.budget_usd is not None:
+            if not (math.isfinite(self.budget_usd) and self.budget_usd >= 0):
+                raise ValueError("designs.trenches.budget_usd must be a nonnegative number")
+            if self.costs.per_m_usd is None and self.costs.per_m3_usd is None:
+                raise ValueError(
+                    "designs.trenches.budget_usd needs a trench price per metre or per m3 "
+                    "(designs.trenches.costs): without one no trench has a cost to count"
+                )
+
+    @property
+    def strike_spacing_m(self) -> float:
+        """The spacing between a ground's trenches along its strike, at the declared stage."""
+
+        return float(self.stage_spacing_m[self.exploration_stage])
+
     @classmethod
     def declared(cls, block: dict | None) -> TrenchSearch:
         """The settings a specification's ``designs.trenches`` block declares, the defaults where
@@ -208,6 +273,7 @@ class TrenchSearch:
         values["attitude_types"] = list(self.attitude_types)
         values["section_m2"] = self.section_m2()
         values["pit_m3"] = self.pit_m3()
+        values["strike_spacing_m"] = self.strike_spacing_m
         return values
 
 
@@ -301,9 +367,46 @@ TRENCH_BASES = {
     ),
     "options_per_region": (
         "Judgement: the three best distinct trenches of each ground are kept as options and a "
-        "programme takes the best of each; two trenches are distinct where somewhere they lie "
-        "at least a grid cell apart (their Hausdorff distance), since closer ones read the "
-        "same cells."
+        "programme takes the best of each as the ground's first trench; two trenches are "
+        "distinct where somewhere they lie at least a grid cell apart (their Hausdorff "
+        "distance), since closer ones read the same cells. The options are alternatives to "
+        "that first trench; the trenches added along a ground's strike (strike_spacing_m) are "
+        "not among them."
+    ),
+    "strike_spacing_m": (
+        "The spacing along strike at the declared exploration_stage (stage_spacing_m, the "
+        "processing standard's): a ground with a strike is crossed by trenches laid parallel to "
+        "its first trench, the spacing apart measured square to them, for as far as a line "
+        "still crosses its footprint, so its continuity along strike is tested as well as its "
+        "width. A ground without a strike has one trench, as before."
+    ),
+    "count": (
+        "The owner's decision of 8 December 2026: the number of trenches on a ground is set by "
+        "what each would add. Its first trench is its best line, chosen as before; the lines at "
+        "the stations along its strike are then added one at a time, the next being the one "
+        "whose channel samples add most to the information of those already chosen on the "
+        "ground (information.expected_information_gain of their readings together, less that "
+        "of the chosen ones alone, on the run's fixed information stream so the two estimates "
+        "pair; a column a chosen trench already reads is not read again, since the model holds "
+        "one value per column), then by the ranking's other measures, while that added "
+        "information is at least minimum_information_nats and the declared maximum_per_ground "
+        "and budget_usd allow. A long ground whose models differ along it gets several trenches "
+        "and a short one, or one whose models agree along it, gets one. A deposit body's first "
+        "trench is proposed whatever its information (body_trenches); each further trench on "
+        "it is held to the minimum, as it adds nothing the body's deposit models read that the "
+        "first trench does not. The information is conditioned on the trenches of the same "
+        "ground only: across grounds the programme is ranked as before."
+    ),
+    "maximum_per_ground": (
+        "Not set by default: the count is bounded by the stations along a ground's strike and "
+        "by what each trench adds. A specification may cap the trenches on any one ground "
+        "(1 restores one trench per ground)."
+    ),
+    "budget_usd": (
+        "Not set by default (no specification declares trench prices). Where declared with a "
+        "price per metre or per m3, a further trench along a ground's strike is added only "
+        "while the programme's cost, every ground's first trench counted, stays within it; a "
+        "ground's first trench is proposed whatever the budget, as before."
     ),
     "screen_lines": (
         "Judgement: the information gain, a sampled estimate, is computed for the 60 lines of "
@@ -318,7 +421,9 @@ TRENCH_BASES = {
         "stretch and one per pit, and its expected information gain about the competing "
         "interpretations (information.expected_information_gain; Lindley 1956) ranks it, then "
         "its expected target metres, then the mean belief it crosses, then the shorter. The "
-        "programme takes each ground's best line and is ranked the same way."
+        "programme takes each ground's best line and the trenches its strike adds (count), and "
+        "is ranked the same way, a further trench by the information it adds; none is ranked "
+        "before a trench of its own ground chosen before it."
     ),
     "minimum_information_nats": (
         "The owner's decision of 25 November 2026: a trench whose channel samples would settle "
@@ -330,14 +435,19 @@ TRENCH_BASES = {
         "are ranked (ranking); the sampled estimates of such lines lie within their standard "
         "error of zero (1e-16 to 5e-7 nats at Nogoon Tolgoi, against 0.066-0.075 nats for its "
         "near misses). A target volume's trench is held to it too: one that settles nothing "
-        "tells the models nothing they do not all predict."
+        "tells the models nothing they do not all predict. The same minimum ends the count of "
+        "a ground's trenches along its strike (count): a further trench is added only while "
+        "what it adds is at least this."
     ),
     "trench_id_prefix": (
         "The programme trenches across target volumes are named <prefix>-01, -02, ... in "
         "programme order, as designs.search.hole_id_prefix names the holes; a trench across a "
         "near miss, undecided volume, deposit-hypothesis body or shared anomaly is named after "
         "its ground (<prefix>-NM01 tests NM01, <prefix>-DB01 the body of DB01, <prefix>-SA02 "
-        "tests SA02), so its id says what kind of ground it tests and which."
+        "tests SA02), so its id says what kind of ground it tests and which. A ground's further "
+        "trenches along its strike take its first trench's id with -2, -3, ... in their order "
+        "along the strike, from the end the strike azimuth points away from (<prefix>-DB01-2), "
+        "so the first trench keeps the id it had when it was the ground's only one."
     ),
     "width_m": (
         "Judgement: a trench 1.0 m wide at its floor, wide enough to enter and to log and "
@@ -396,3 +506,23 @@ TRENCH_BASES = {
         "basis. Without them a trench states its volume and samples and that it has no cost."
     ),
 }
+
+
+def trench_bases() -> dict[str, str]:
+    """Why each trench setting has its default: :data:`TRENCH_BASES`, with the processing
+    standard's published basis for each value it declares (:data:`STANDARD_KEYS`)."""
+
+    from mining_pipeline.core.processing_standard import processing_standard
+
+    reasons = processing_standard()["operations"]["drilling.calculate"]["basis"]
+    standard = {}
+    for key in STANDARD_KEYS:
+        prefix = f"designs?.trenches.{key}"
+        found = [reason for path, reason in reasons.items() if path == prefix]
+        found += [
+            f"{path[len(prefix) + 1 :]}: {reason}"
+            for path, reason in reasons.items()
+            if path.startswith(f"{prefix}.")
+        ]
+        standard[key] = " ".join(found)
+    return {**TRENCH_BASES, **standard}

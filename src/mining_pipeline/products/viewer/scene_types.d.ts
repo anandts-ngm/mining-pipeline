@@ -685,6 +685,17 @@ type SceneProposedTrench = {
     /** The kinds of surface evidence that agree over a shared anomaly. */
     families: string[];
     persistence_max_in_reach: number | null;
+    /** Its place among its ground's programme trenches laid along the ground's strike (1 for the
+        first chosen), how far along the strike it lies from the first, and the information its
+        channel samples add to those of the ground's trenches chosen before it; with its ground's
+        trenches in their order along the strike and the first of them. A page written before
+        8 December 2026 has none. */
+    ground_trench?: number | null;
+    along_strike_m?: number | null;
+    added_information_nats?: number | null;
+    added_information_se_nats?: number | null;
+    ground_trenches?: string[];
+    first_trench?: string | null;
     /** A deposit-body trench's body: its id and key in its deposit-hypotheses run, its leading
         deposit model with that model's Bayes factor against barren ground and band of evidence,
         its rank in its area, the metres the trench exposes across its own cells, and the
@@ -699,8 +710,9 @@ type SceneProposedTrench = {
     body_m?: number | null;
     body_hole?: string | null;
     /** How a hole-value run classes a deposit-body trench by what it would tell about its body
-        against its cost, at its base rate of record (``base_rate``); null where none valued it. */
-    trench_class?: "exploration trench" | "not worth digging" | "not costed" | null;
+        against its cost, at its base rate of record (``base_rate``), a further trench along the
+        body's strike a continuity trench; null where none valued it. */
+    trench_class?: "exploration trench" | "not worth digging" | "not costed" | "continuity trench" | null;
     value_of_information_usd?: number | null;
     net_value_of_information_usd?: number | null;
     value_run?: string | null;

@@ -507,6 +507,51 @@ assert.notEqual(SceneI18n.t(NOTE),NOTE,'the note on proposed trenches has no Mon
     )
 
 
+def test_a_trench_along_a_ground_s_strike_says_its_place_and_what_it_adds(tmp_path):
+    """A ground with a strike may have several trenches along it (the owner's decision of 8
+    December 2026): the first names them all in their order along the strike, a further one its
+    place, how far along the strike it lies from the first, its rank by what it adds and that
+    added information; a further trench along a body's strike is a continuity trench. In
+    Mongolian only the data stay as recorded."""
+
+    node = require_node("a trench along a ground's strike says its place")
+    checks = r"""
+const assert=require('node:assert/strict');
+const base={id:'TR-01',run:'run',drawn:3,design_id:'TV01-TR01',region_id:'TV01',ground_kind:'target',programme_rank:1,
+ length_m:80,azimuth_deg:90,strike_deg:0,strike_source:'measured attitudes',angle_to_strike_deg:90,trench_m:70,stepped_m:10,pits:2,undug_m:0,shortened_m:0,
+ volume_m3:843,samples:62,cost_usd:null,information_gain_nats:0.18,information_gain_se_nats:0.01,expected_target_m:31.25,target_m_p10:0,target_m_p90:60,
+ crossing_fraction:0.5,slope_max_deg:6.5,families:[],persistence_max_in_reach:0.6,
+ ground_trench:1,along_strike_m:0,added_information_nats:0.18,added_information_se_nats:0.01,ground_trenches:['TR-01-2','TR-01','TR-01-3'],first_trench:'TR-01'};
+const further={...base,id:'TR-01-3',design_id:'TV01-TR04',programme_rank:3,ground_trench:3,along_strike_m:50,information_gain_nats:0.15,added_information_nats:0.0921,added_information_se_nats:0.004};
+const first=Object.fromEntries(SceneInspection.proposedTrenchDetails(base).rows);
+assert.equal(first['Along strike'],'The first of 3 trenches along the strike of TV01: TR-01-2, TR-01, TR-01-3');
+assert.equal(first.Rank,'1 of 3, by what it would settle');
+assert.ok(!Object.hasOwn(first,'Added information'));
+const next=Object.fromEntries(SceneInspection.proposedTrenchDetails(further).rows);
+assert.equal(next['Along strike'],'Trench 3 of 3 along the strike of TV01, 50 m from TR-01');
+assert.equal(next.Rank,"3 of 3, by what it adds to its ground's trenches chosen before it");
+assert.equal(next['Added information'],"0.092 ± 0.004 nats beyond its ground's trenches chosen before it");
+// A ground with one trench, or a page written before 8 December 2026, says nothing of a strike's trenches.
+const single=Object.fromEntries(SceneInspection.proposedTrenchDetails({...base,ground_trenches:['TR-01']}).rows);
+assert.ok(!Object.hasOwn(single,'Along strike'));
+const old=Object.fromEntries(SceneInspection.proposedTrenchDetails({...base,ground_trench:undefined,ground_trenches:undefined}).rows);
+assert.ok(!Object.hasOwn(old,'Along strike'));
+const body={...further,ground_kind:'deposit body',body_id:'IP3D-04',trench_class:'continuity trench',value_run:'values',value_of_information_usd:0,net_value_of_information_usd:-3050};
+assert.equal(Object.fromEntries(SceneInspection.proposedTrenchDetails(body).rows).Class,'Continuity trench: its body is valued with its first trench');
+SceneI18n.set('mn');
+const data=new Set(['TR-01','TR-01-2','TR-01-3','TV01','TV01-TR01','TV01-TR04','run','values','IP3D-04']);
+const english=/[A-Za-z]{3,}/;
+const said=rows=>rows.flatMap(([label,text])=>[SceneI18n.t(label),text]);
+for(const item of [base,further,body]){const d=SceneInspection.proposedTrenchDetails(item);
+ for(const text of [SceneI18n.t(d.subtitle),...said(d.rows)]){
+  const rest=String(text).split(/(TR-01-2|TR-01-3|TR-01|TV01-TR01|TV01-TR04|TV01|IP3D-04|USD)/).filter(part=>!data.has(part)&&part!=='USD').join(' ');
+  assert.ok(!english.test(rest),`left in English: ${text}`);}}
+"""
+    run_node(
+        node, tmp_path, viewer_scripts("scene_inspection.js") + checks, name="along.cjs", timeout=20
+    )
+
+
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = require_node("feature details preserve nondetects and detected zero")
     checks = r"""
