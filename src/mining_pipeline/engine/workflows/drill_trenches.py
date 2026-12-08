@@ -57,9 +57,12 @@ METHOD = (
     "ground is its first programme trench. Where the ground has a strike, further trenches are "
     "laid parallel to it at the declared spacing along the strike (by the stage of work), as "
     "far as a line still crosses the ground, and added one at a time, the one whose channel "
-    "samples add most to what the ground's trenches already chosen tell first, while what it "
-    "adds is at least the minimum information, so a long ground whose models differ along it "
-    "gets several trenches, testing its continuity along strike, and a short one gets one. The "
+    "samples add most to what the ground's trenches already chosen tell first: up to the "
+    "continuity floor (by default two trenches, the least that test continuity along strike) "
+    "while what it adds is at least the minimum information, beyond it only while it adds at "
+    "least a declared share (by default a tenth) of what the ground's first trench tells "
+    "alone. A ground with a second station gets the floor, one whose models differ along it "
+    "more, and a short one gets one; the ground table names the rule that ended each count. The "
     "programme is ranked the same way, a further trench by what it adds. A ground whose best "
     "trench would settle nothing in the models (an information gain below the minimum) is "
     "considered and not proposed, listed with the reason. Volumes, "
@@ -403,7 +406,7 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
     ]
     along = (
         f" Along strike, at {search.strike_spacing_m:g} m ({search.exploration_stage} stage): "
-        + "; ".join(counted)
+        + ". ".join(counted)
         + "."
         if counted
         else ""

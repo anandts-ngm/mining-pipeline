@@ -1078,8 +1078,12 @@ def _along_strike(ground: TrenchGround, footprint: _Footprint, first: dict, stri
     access and vehicle reach, the reach set aside where the ground's first trench is kept
     without it). The next trench is the station whose readings add most to those already
     chosen on the ground (a column already read is not read again), ranked as every trench by
-    that added information, then its expected target metres and the rest; it is added while
-    what it adds is at least ``minimum_information_nats`` and ``maximum_per_ground`` allows."""
+    that added information, then its expected target metres and the rest. Up to
+    ``continuity_trenches`` (the continuity floor) it is added while what it adds is at least
+    ``minimum_information_nats``; beyond the floor only while it also adds at least
+    ``minimum_share_of_first`` of what the first trench tells alone; ``maximum_per_ground``
+    bounds both. A trench the floor takes that the share would not is listed in the count
+    (``floor``), so the words can say so."""
 
     from mining_pipeline.core.drilling.information import InformationGain
 
@@ -1116,7 +1120,10 @@ def _along_strike(ground: TrenchGround, footprint: _Footprint, first: dict, stri
             candidates.append(row)
     record["stations"] = stations
     first["along_strike_m"] = 0.0
-    count: dict[str, Any] = {"refused": refused, "spacing_m": spacing}
+    first_nats = float(first["_gain"].nats)
+    share = search.minimum_share_of_first * first_nats
+    count: dict[str, Any] = {"refused": refused, "spacing_m": spacing, "first_nats": first_nats,
+                             "share_nats": share, "floor": []}  # fmt: skip
     record["_count"] = count
     rank = _body_rank_key if body else _rank_key
     bins, read, current = list(first["_bins"]), set(first["_bins"]), first["_gain"]
@@ -1140,14 +1147,18 @@ def _along_strike(ground: TrenchGround, footprint: _Footprint, first: dict, stri
             scored_next.append(({**row, "information_gain_nats": added.nats}, row, new, joint,
                                 added))  # fmt: skip
         _, row, new, joint, added = min(scored_next, key=lambda item: rank(item[0]))
-        if added.nats < search.minimum_information_nats:
-            count["stop"] = "minimum"
+        beyond_floor = 1 + len(chosen) >= search.continuity_trenches
+        held_to_share = beyond_floor and share > search.minimum_information_nats
+        if added.nats < (share if held_to_share else search.minimum_information_nats):
+            count["stop"] = "share" if held_to_share else "minimum"
             count["next"] = {
                 "along_strike_m": row["along_strike_m"],
                 "nats": float(added.nats),
                 "se": float(added.standard_error),
             }
             break
+        if not beyond_floor and added.nats < share:
+            count["floor"].append(row)
         row["_added"] = added
         chosen.append(row)
         candidates.remove(row)
@@ -1364,8 +1375,10 @@ def _name_along_strike(chosen: list[dict], ordered: list[dict], by_ground: dict[
 
 def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
     """Why a trenched ground has the trenches it has, in plain words: its strike length, the
-    stations along it at the spacing, the trenches taken and why no more were, and whether they
-    are enough to test its continuity along strike (``continuity_trenches``)."""
+    stations along it at the spacing, the trenches taken, whether they are enough to test its
+    continuity along strike (``continuity_trenches``), the rule that ended the count
+    (:data:`COUNT_RULES`) and why, and any trench the continuity floor took that the share of the
+    first would not have."""
 
     if shared is not None:
         return f"its best trench is {shared['trench_id']}, which another ground's trench already is"
@@ -1377,10 +1390,18 @@ def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
         return "one trench across it"
     spacing = float(count.get("spacing_m") or search.strike_spacing_m)
     length = float(record.get("strike_length_m") or 0.0)
+    enough = search.continuity_trenches
+    share = float(count.get("share_nats") or 0.0)
     laid = (
         f"{trenches} trenches {spacing:g} m apart along its {length:.0f} m strike length"
         if trenches > 1
         else f"one trench across its {length:.0f} m strike length"
+    )
+    tested = (
+        f"enough to test its continuity along strike (at least {enough})"
+        if trenches >= enough
+        else f"too few to test its continuity along strike (at least {enough}), so it tests its "
+        "width only"
     )
     refused = count.get("refused") or {}
     refusals = (
@@ -1401,15 +1422,22 @@ def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
             f"the one other station where a line crosses it is {state}"
             if others == 1
             else f"every one of the {others} other stations where a line crosses it is {state}"
-        ) + refusals
-    elif stop == "minimum":
+        )
+    elif stop in ("minimum", "share"):
         following = count["next"]
+        bar = (
+            f"below the {search.minimum_information_nats:g} nats a trench must add"
+            if stop == "minimum"
+            else f"under the {share:.4f} nats a trench beyond the continuity floor must add, "
+            f"{search.minimum_share_of_first:g} of the {float(count['first_nats']):.4f} nats its "
+            "first tells alone"
+        )
         why = (
             f"the next trench, {following['along_strike_m']:+.0f} m along strike from its first, "
             f"would add {following['nats']:.4f} nats (standard error {following['se']:.4f}) to "
             + ("what the first tells" if trenches == 1 else f"what the {trenches} before it tell")
-            + f", below the {search.minimum_information_nats:g} nats a trench must add"
-        ) + refusals
+            + f", {bar}"
+        )
     elif stop == "cap":
         why = f"designs.trenches.maximum_per_ground allows {search.maximum_per_ground}"
     elif stop == "budget":
@@ -1424,14 +1452,36 @@ def _count_words(record: dict, search: TrenchSearch, *, shared=None) -> str:
             f"the next would lie within a grid cell of {same.get('trench_id') or same['design_id']}"
             ", another trench of the programme"
         )
-    enough = search.continuity_trenches
-    tested = (
-        f"enough to test its continuity along strike (at least {enough})"
-        if trenches >= enough
-        else f"too few to test its continuity along strike (at least {enough}), so it tests its "
-        "width only"
+    floor = [row for row in count.get("floor") or () if row.get("programme")]
+    taken = (
+        "; "
+        + ", ".join(f"{row['trench_id']} ({float(row['_added'].nats):.4f} nats)" for row in floor)
+        + (" is" if len(floor) == 1 else " are")
+        + f" taken for the continuity floor, though under the {share:.4f} nats a trench beyond "
+        "it must add"
+        if floor
+        else ""
     )
-    return f"{laid}, {tested}: {why}"
+    if stop not in ("no station", "cap", "budget", "same"):
+        taken += refusals
+    rule = COUNT_RULES["floor" if stop == "share" and trenches <= enough else stop]
+    return f"{laid}, {tested}; the count ends {rule}: {why}{taken}"
+
+
+#: The rule that ended a ground's count of trenches along its strike, as ``count_reason`` names
+#: it, by the reason the count stopped: a ground at the continuity floor whose next trench adds
+#: under the share of its first ends at the floor, one above the floor at the share.
+COUNT_RULES = {
+    "floor": "at the continuity floor",
+    "share": "at the share of the first",
+    "no station": "with the stations exhausted",
+    "stations refused": "with the stations exhausted",
+    "every station taken": "with the stations exhausted",
+    "minimum": "at the minimum information",
+    "cap": "at the maximum per ground",
+    "budget": "at the budget",
+    "same": "at another trench",
+}
 
 
 def _station_refusal(key: str) -> str:

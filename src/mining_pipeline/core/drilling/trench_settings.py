@@ -25,7 +25,12 @@ __all__ = [
 
 #: The trench settings whose values the processing standard declares
 #: (``designs?.trenches`` of ``drilling.calculate``), each with its published basis there.
-STANDARD_KEYS = ("exploration_stage", "stage_spacing_m", "continuity_trenches")
+STANDARD_KEYS = (
+    "exploration_stage",
+    "stage_spacing_m",
+    "continuity_trenches",
+    "minimum_share_of_first",
+)
 
 
 def _standard(key: str) -> Any:
@@ -143,6 +148,9 @@ class TrenchSearch:
         default_factory=lambda: dict(_standard("stage_spacing_m"))
     )
     continuity_trenches: int = field(default_factory=lambda: int(_standard("continuity_trenches")))
+    minimum_share_of_first: float = field(
+        default_factory=lambda: float(_standard("minimum_share_of_first"))
+    )
     maximum_per_ground: int | None = None
     budget_usd: float | None = None
     costs: TrenchCosts = field(default_factory=TrenchCosts)
@@ -226,6 +234,13 @@ class TrenchSearch:
             raise ValueError("every trench spacing along strike must be positive")
         if self.continuity_trenches < 2:
             raise ValueError("continuity along strike needs at least two trenches")
+        if not (
+            math.isfinite(self.minimum_share_of_first) and 0 <= self.minimum_share_of_first < 1
+        ):
+            raise ValueError(
+                "designs.trenches.minimum_share_of_first is a share of the first trench's "
+                "information, from 0 up to but not including 1"
+            )
         if self.maximum_per_ground is not None and self.maximum_per_ground < 1:
             raise ValueError("designs.trenches.maximum_per_ground allows at least one trench")
         if self.budget_usd is not None:
@@ -388,25 +403,33 @@ TRENCH_BASES = {
         "ground (information.expected_information_gain of their readings together, less that "
         "of the chosen ones alone, on the run's fixed information stream so the two estimates "
         "pair; a column a chosen trench already reads is not read again, since the model holds "
-        "one value per column), then by the ranking's other measures, while that added "
-        "information is at least minimum_information_nats and the declared maximum_per_ground "
-        "and budget_usd allow. A long ground whose models differ along it gets several trenches "
-        "and a short one, or one whose models agree along it, gets one. A deposit body's first "
-        "trench is proposed whatever its information (body_trenches); each further trench on "
-        "it is held to the minimum, as it adds nothing the body's deposit models read that the "
-        "first trench does not. The information is conditioned on the trenches of the same "
-        "ground only: across grounds the programme is ranked as before."
+        "one value per column), then by the ranking's other measures. Up to continuity_trenches "
+        "(the continuity floor) a trench is added while what it adds is at least "
+        "minimum_information_nats, so a ground with a second station is tested along its strike "
+        "and not only across it; beyond the floor only while it adds at least "
+        "minimum_share_of_first of what the ground's first trench tells alone. The declared "
+        "maximum_per_ground and budget_usd bound both. A long ground whose models differ along "
+        "it gets several trenches, one with a second station at least two, and a short one, or "
+        "one whose every other station is refused or settles nothing, gets one. A deposit "
+        "body's first trench is proposed whatever its information (body_trenches); each "
+        "further trench on it is held to the same bars, as it adds nothing the body's deposit "
+        "models read that the first trench does not. The information is conditioned on the "
+        "trenches of the same ground only: across grounds the programme is ranked as before. "
+        "Trench_Grounds.csv count_reason names the rule that ended the count: the continuity "
+        "floor, the share of the first, the stations exhausted, the minimum information, the "
+        "maximum per ground, the budget or another trench."
     ),
     "maximum_per_ground": (
         "Not set by default: the count is bounded by the stations along a ground's strike and "
-        "by what each trench adds. A specification may cap the trenches on any one ground "
-        "(1 restores one trench per ground)."
+        "by what each trench adds. A specification may cap the trenches on any one ground, "
+        "below the continuity floor too (1 restores one trench per ground)."
     ),
     "budget_usd": (
         "Not set by default (no specification declares trench prices). Where declared with a "
-        "price per metre or per m3, a further trench along a ground's strike is added only "
-        "while the programme's cost, every ground's first trench counted, stays within it; a "
-        "ground's first trench is proposed whatever the budget, as before."
+        "price per metre or per m3, a further trench along a ground's strike, one the "
+        "continuity floor takes included, is added only while the programme's cost, every "
+        "ground's first trench counted, stays within it; a ground's first trench is proposed "
+        "whatever the budget, as before."
     ),
     "screen_lines": (
         "Judgement: the information gain, a sampled estimate, is computed for the 60 lines of "
@@ -435,9 +458,10 @@ TRENCH_BASES = {
         "are ranked (ranking); the sampled estimates of such lines lie within their standard "
         "error of zero (1e-16 to 5e-7 nats at Nogoon Tolgoi, against 0.066-0.075 nats for its "
         "near misses). A target volume's trench is held to it too: one that settles nothing "
-        "tells the models nothing they do not all predict. The same minimum ends the count of "
-        "a ground's trenches along its strike (count): a further trench is added only while "
-        "what it adds is at least this."
+        "tells the models nothing they do not all predict. The same minimum is the absolute "
+        "floor of what a further trench along a ground's strike must add (count), even one "
+        "the continuity floor would take: a trench that settles nothing is not dug to make up "
+        "a number."
     ),
     "trench_id_prefix": (
         "The programme trenches across target volumes are named <prefix>-01, -02, ... in "

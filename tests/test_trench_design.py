@@ -464,15 +464,16 @@ class _NoVehicle:
 def _along(bits, *, short=False, boundary=None, reach=None, measured=NORTH_VEIN, **changes):
     """Trenches across a near-miss sheet one column wide running north from 100 m north, 50 m
     (two rows) per entry of ``bits``, each 50 m target in the realisations whose number has that
-    entry's bit set; each realisation is its own interpretation, so a trench across a stretch
-    reads its bit. With ``short``, a second sheet 50 m long beside it. The table and the grounds'
-    records by id."""
+    entry's bit set, or, for an entry that is a list, in the realisations it lists; each
+    realisation is its own interpretation, so a trench across a stretch reads its bit. With
+    ``short``, a second sheet 50 m long beside it. The table and the grounds' records by id."""
 
     r = np.arange(REALISATIONS)
     target = np.zeros((REALISATIONS, GRID.count), bool)
     for n, bit in enumerate(bits):
         stretch = _cells(12, slice(4 + 2 * n, 6 + 2 * n), slice(2, 6))
-        target[((r >> bit) & 1).astype(bool)] |= stretch[None, :]
+        where = np.isin(r, bit) if isinstance(bit, list) else ((r >> bit) & 1).astype(bool)
+        target[where] |= stretch[None, :]
     sheet = _cells(12, slice(4, 4 + 2 * len(bits)), slice(2, 6))
     regions = [{"region_id": "NM01", "cells": np.flatnonzero(sheet), "status": "near miss"}]
     if short:
@@ -556,6 +557,57 @@ def test_the_count_stops_where_the_next_trench_would_add_less_than_the_minimum()
     # The same sheet whose stretches each tell their own gets a trench at every station.
     table, records = _along(SIX, minimum_information_nats=0.01)
     assert len(_programme(table)) == records["NM01"]["stations"]
+
+
+def test_a_ground_with_a_second_station_gets_the_continuity_floor():
+    # The first 50 m of this sheet tells which half of the interpretations holds (0.69 nats);
+    # the next two each single out one interpretation, adding about 0.05 nats, under a tenth of
+    # what the first tells but above the minimum.
+    table, records = _along([0, [7], [13]])
+    long, record = _programme(table), records["NM01"]
+    first = long[long.ground_trench == 1].iloc[0]
+    assert record["stations"] == 3 and len(long) == 2
+    second = long[long.ground_trench == 2].iloc[0]
+    assert 0.0001 <= second.added_information_nats < 0.1 * first.information_gain_nats
+    reason = record["count_reason"]
+    assert reason.startswith(
+        "2 trenches 50 m apart along its 150 m strike length, enough to test its continuity "
+        "along strike (at least 2); the count ends at the continuity floor: the next trench"
+    )
+    assert "under the 0.0693 nats a trench beyond the continuity floor must add" in reason
+    assert reason.endswith(
+        f"; {second.trench_id} ({second.added_information_nats:.4f} nats) is taken for the "
+        "continuity floor, though under the 0.0693 nats a trench beyond it must add"
+    )
+    # A cap below the floor holds.
+    table, _ = _along([0, [7], [13]], maximum_per_ground=1)
+    assert len(_programme(table)) == 1
+
+
+def test_beyond_the_floor_a_trench_must_add_a_share_of_what_the_first_tells():
+    from mining_pipeline.core.drilling.trench_settings import trench_bases
+
+    # Three stretches that each tell their own half of the interpretations, then two that each
+    # single out one interpretation, adding under a tenth of what the first tells.
+    table, records = _along([0, 1, 2, [7], [13]])
+    long, record = _programme(table), records["NM01"]
+    assert record["stations"] == 5 and len(long) == 3
+    assert (long.added_information_nats > 0.6).all()
+    assert "; the count ends at the share of the first: the next trench" in record["count_reason"]
+    assert (
+        "to what the 3 before it tell, under the 0.0693 nats a trench beyond the continuity floor "
+        "must add, 0.1 of the 0.6931 nats its first tells alone" in record["count_reason"]
+    )
+    assert "taken for the continuity floor" not in record["count_reason"]
+    # With no share asked, every station that adds at least the minimum is taken.
+    table, records = _along([0, 1, 2, [7], [13]], minimum_share_of_first=0.0)
+    assert len(_programme(table)) == 5
+    assert "the count ends with the stations exhausted" in records["NM01"]["count_reason"]
+    assert TrenchSearch().minimum_share_of_first == 0.1
+    assert "judgement" in trench_bases()["minimum_share_of_first"].lower()
+    for share in (1.0, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="share of the first trench"):
+            TrenchSearch.declared({"minimum_share_of_first": share})
 
 
 def test_a_ground_with_no_strike_keeps_its_one_trench():
