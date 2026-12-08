@@ -243,7 +243,7 @@ const SceneSnapshot = (() => {
     const LEFT_OUT = ".legend-item.off,[hidden],details,table,label,button,pre,svg,small,.row,.note,.grpnote,.aside";
     /** The lines of the legend panel's entries in ``host``, in its order. */
     function legendLines(host) {
-        const out = [];
+        let out = [];
         const visit = (el) => {
             if (el.matches(LEFT_OUT))
                 return;
@@ -273,10 +273,14 @@ const SceneSnapshot = (() => {
                 for (const child of el.children)
                     visit(child);
         };
-        for (const child of host.children)
-            visit(child);
         // An entry whose lines are all notes keeps no title of its own.
-        return out.filter((line, k) => line.kind !== "title" || (k + 1 < out.length && out[k + 1].kind !== "title"));
+        const lines = [];
+        for (const child of host.children) {
+            out = [];
+            visit(child);
+            lines.push(...out.filter((line, k) => line.kind !== "title" || (k + 1 < out.length && out[k + 1].kind !== "title")));
+        }
+        return lines;
     }
     /** A column's width, its panel's padding, the margin from the view's edges and between the
         columns, and the swatch's size and the room before a row's words, in CSS pixels. */
@@ -435,7 +439,7 @@ const SceneSnapshot = (() => {
         const X = (v) => v * u, Y = (v) => band + v * u;
         ctx.save();
         ctx.fillStyle = token("--bp-dark-gray-1", "#1c2127");
-        ctx.globalAlpha = 0.86;
+        ctx.globalAlpha = 0.94;
         for (const column of laid.columns)
             ctx.fillRect(X(column.x), Y(column.y), column.width * u, column.height * u);
         ctx.globalAlpha = 1;

@@ -205,7 +205,7 @@ const SceneSnapshot = (() => {
     const LEFT_OUT = ".legend-item.off,[hidden],details,table,label,button,pre,svg,small,.row,.note,.grpnote,.aside";
     /** The lines of the legend panel's entries in ``host``, in its order. */
     function legendLines(host: HTMLElement): Line[] {
-        const out: Line[] = [];
+        let out: Line[] = [];
         const visit = (el: HTMLElement) => {
             if (el.matches(LEFT_OUT)) return;
             const first = el.firstElementChild, words = textOf(el);
@@ -217,9 +217,14 @@ const SceneSnapshot = (() => {
             else if (!el.children.length || el.matches(".range,.terrain-range,.contour-words")) { if (words) out.push({kind: "words", text: words}); }
             else for (const child of el.children) visit(child as HTMLElement);
         };
-        for (const child of host.children) visit(child as HTMLElement);
         // An entry whose lines are all notes keeps no title of its own.
-        return out.filter((line, k) => line.kind !== "title" || (k + 1 < out.length && out[k + 1].kind !== "title"));
+        const lines: Line[] = [];
+        for (const child of host.children) {
+            out = [];
+            visit(child as HTMLElement);
+            lines.push(...out.filter((line, k) => line.kind !== "title" || (k + 1 < out.length && out[k + 1].kind !== "title")));
+        }
+        return lines;
     }
 
     /** A column's width, its panel's padding, the margin from the view's edges and between the
@@ -334,7 +339,7 @@ const SceneSnapshot = (() => {
         const text = token("--text", "#f6f7f9"), facts = token("--text-2", "#c5cbd3"), muted = token("--muted", "#abb3bf");
         const X = (v: number) => v * u, Y = (v: number) => band + v * u;
         ctx.save();
-        ctx.fillStyle = token("--bp-dark-gray-1", "#1c2127"); ctx.globalAlpha = 0.86;
+        ctx.fillStyle = token("--bp-dark-gray-1", "#1c2127"); ctx.globalAlpha = 0.94;
         for (const column of laid.columns) ctx.fillRect(X(column.x), Y(column.y), column.width * u, column.height * u);
         ctx.globalAlpha = 1; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         for (const {line, x, y, texts} of laid.placed) {
