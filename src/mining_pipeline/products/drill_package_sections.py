@@ -967,7 +967,7 @@ def draw_design(ax, sec: Section, d: dict, *, own, window, long_section=False, t
     if long_section:
         side = f"{np.abs(o[view]).min():.0f}-{np.abs(o[view]).max():.0f} m off"
         sec.labels.append(
-            SectionLabel(float(x[0]), float(d["z"][0]), f"{d['name']} ({side})", "black", 5.8)
+            SectionLabel(float(x[0]), float(d["z"][0]), f"{d['shown']} ({side})", "black", 5.8)
         )
     elif not own:
         last = int(np.flatnonzero(view)[-1])
@@ -975,7 +975,7 @@ def draw_design(ax, sec: Section, d: dict, *, own, window, long_section=False, t
             SectionLabel(
                 float(x[last]),
                 float(d["z"][last]),
-                f"{d['name']} ({np.abs(o[view]).min():.0f} m off)",
+                f"{d['shown']} ({np.abs(o[view]).min():.0f} m off)",
                 "black",
                 5.3,
             )

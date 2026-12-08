@@ -28,7 +28,7 @@ from matplotlib.collections import PatchCollection
 
 from mining_pipeline.core.drilling.information import information_words, narrowed
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
-from mining_pipeline.core.drilling.package_tiers import expected_target
+from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
@@ -210,7 +210,7 @@ def draw_trenches(ax, D: PackageDrawing, view, detail: bool, labels: list) -> No
             if view.contains(middle):
                 labels.insert(
                     0,
-                    (middle.x, middle.y, t["name"],
+                    (middle.x, middle.y, t["shown"],
                      {"fontsize": 7.4 if detail else 6.4, "fontweight": "bold", "color": "black"}),
                 )  # fmt: skip
         else:
@@ -305,7 +305,7 @@ def trench_handles(D: PackageDrawing) -> list[Any]:
                 plt.Line2D(
                     [], [], color=trench_colour(S, t), lw=2.6,
                     path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-                    label=f"{t['name']} (programme trench"
+                    label=f"{t['shown']} (programme trench"
                     + ("" if t["kind"] == "target" else f"; {KIND_WORDS.get(t['kind'], t['kind'])}")
                     + "): "
                     f"{float(row['length_m']):.0f} m at az {t['azimuth_grid']:.0f}, "
@@ -440,7 +440,8 @@ def trench_package_line(S: PackageScene, wrap) -> list[str]:
     out = ["", *wrap(f"TRENCHES ({'; '.join(shared)})", "")]
     for t in trenches:
         out += wrap(trench_line(S, t))
-    return out
+    footnote = unsited_note(trenches)
+    return out + (wrap(footnote) if footnote else [])
 
 
 def trench_line(S: PackageScene, t: dict) -> str:
@@ -452,10 +453,10 @@ def trench_line(S: PackageScene, t: dict) -> str:
 
     row = t["row"]
     if t["kind"] != "deposit body":
-        return f"{t['name']}: {GROUND_WORDS.get(t['kind'], t['kind'])} {t['region_id']}."
+        return f"{t['shown']}: {GROUND_WORDS.get(t['kind'], t['kind'])} {t['region_id']}."
     hole = row.get("body_hole")
     words = [
-        f"{t['name']}: body {row.get('body_id')} ({row.get('body_model_label')}), "
+        f"{t['shown']}: body {row.get('body_id')} ({row.get('body_model_label')}), "
         f"{_fmt(row.get('body_m'), '.0f')} m of it exposed",
         f"also drilled by {hole}" if isinstance(hole, str) and hole else "no hole drills it",
     ]
@@ -553,7 +554,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         cost = _number(row, "cost_usd")
         rows.append(
             {
-                "trench": t["name"] + ("" if t["programme"] else " (option)"),
+                "trench": t["shown"] + ("" if t["programme"] else " (option)"),
                 "region": f"{t['region_id']} ({KIND_WORDS.get(t['kind'], t['kind'])}"
                 + (f" {row.get('body_id')}" if t["kind"] == "deposit body" else "")
                 + f"); crosses {_crossed(row)}",
@@ -591,7 +592,9 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         ("Share crossing target", 0.06, "crossing"),
     ]
     title = f"{S.title}: trench table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})"
-    return title, columns, rows, TRENCH_TABLE_NOTE.format(stem=stem)
+    note = TRENCH_TABLE_NOTE.format(stem=stem)
+    footnote = unsited_note(S.trench_designs)
+    return title, columns, rows, f"{note} {footnote}" if footnote else note
 
 
 def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:

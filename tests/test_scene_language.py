@@ -628,3 +628,31 @@ assert.equal(row('Decision use'),SceneI18n.t({json.dumps(DECISION_ELIGIBLE)}));
 assert.equal(row('Decision basis'),SceneI18n.t({json.dumps(eligible)}));
 """
     run_node(node, tmp_path, viewer_scripts("scene_inspection.js") + checks)
+
+
+def test_the_footnote_of_a_hole_or_trench_no_vehicle_reaches_reads_in_mongolian(tmp_path):
+    """The footnote a run words for the asterisk after a hole or trench kept without an
+    accessible site (``collar_sites.site_footnote``) reads in Mongolian with the run's limits in
+    it, whichever limits the run recorded. The page sweep skips a details value its scene records
+    word for word, so the dictionary is checked here."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+
+    node = require_node("the site footnote in Mongolian")
+    reach = {"travel_grade_deg": 12.5, "side_slope_deg": 8.0}
+    footnotes = [
+        site_footnote({"maximum_terrain_slope_deg": 15.0, "reachability": reach}),
+        site_footnote({"maximum_terrain_slope_deg": 17.5, "reachability": None}),
+        site_footnote({"reachability": reach}, trench=True),
+    ]
+    checks = f"""
+const assert=require('node:assert/strict');
+SceneI18n.set('mn');
+const limits=[['15','12.5','8'],['17.5'],['12.5','8']];
+{json.dumps(footnotes)}.forEach((footnote,i)=>{{const said=SceneI18n.t(footnote);
+ assert.notEqual(said,footnote,footnote);
+ assert.ok(!/[A-Za-z]{{3,}}/.test(said),said);
+ assert.ok(said.startsWith('* '),said);
+ for(const limit of limits[i])assert.ok(said.includes(limit+'°'),said);}});
+"""
+    run_node(node, tmp_path, viewer_scripts("scene_inspection.js") + checks)

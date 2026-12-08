@@ -661,6 +661,10 @@ type SceneProposedTrench = {
     pit_width_m?: number;
     pit_depth_m?: number;
     source?: string;
+    /** Where it was kept though no vehicle reaches any point of it, "unreachable", and the
+        footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
+    site_flag?: string | null;
+    site_note?: string | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -903,6 +907,11 @@ type SceneProposal = {
     base_rate?: "low" | "high" | null;
     /** Its class and values at each base rate (hole_value.at_base_rates). */
     at_base_rates?: SceneBaseRateValue[];
+    /** Where it was kept though no site met the collar slope limit and the vehicle reach, which
+        of them its site breaks ("too steep", "unreachable", or both joined by "; "), and the
+        footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
+    site_flag?: string | null;
+    site_note?: string | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its

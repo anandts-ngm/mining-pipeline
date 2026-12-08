@@ -76,6 +76,7 @@ def section_text(d: dict, width: int = 66) -> list[str]:
         f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true /",
         f"          {d['azimuth_magnetic']:.1f} magnetic",
         f"  dip {dip:.0f}, {d['length']:.0f} m ({vertical(d['length'], dip):.0f} m vertical)",
+        *w(d.get("site_note", ""), "  "),
     ]
     if meets_no_target(row):
         # The interval would be all dashes and noughts, so one line says there is none.
@@ -148,7 +149,7 @@ def section_key(D: PackageDrawing, d: dict, drawn: PanelDrawn) -> list:
             color=design_colour(d),
             lw=2.0,
             path_effects=stroke,
-            label=f"{d['name']}, this section{thick}",
+            label=f"{d['shown']}, this section{thick}",
         ),
         plt.Rectangle((0, 0), 1, 1, fc="0.45", alpha=0.35, label="its deviation envelope (p5-p95)"),
     ]

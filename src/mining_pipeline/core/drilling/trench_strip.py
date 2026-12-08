@@ -148,13 +148,13 @@ def read_grounds(S: PackageScene, traces=None) -> GroundColumns:
     specification's mapped ``traces``. A ground whose columns do not number what the run
     recorded (``footprint_columns``) is left out with a note."""
 
-    from mining_pipeline.core.drilling.trench_design import TrenchSearch
     from mining_pipeline.core.drilling.trench_grounds import (
         DEPOSIT_BODY_GROUND,
         grown_columns,
         load_trench_inputs,
         shared_grounds,
     )
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 
     records = {str(r.get("region_id")): r for r in S.trench_record.get("regions") or []}
     found = GroundColumns(records=records)

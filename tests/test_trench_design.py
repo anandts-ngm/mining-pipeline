@@ -18,7 +18,6 @@ from mining_pipeline.core.drilling.trench_design import (
     STEPPED,
     TRENCH,
     TRENCH_COLUMNS,
-    TrenchSearch,
     design_trenches,
     dig_plan,
     reach_cells,
@@ -33,6 +32,7 @@ from mining_pipeline.core.drilling.trench_grounds import (
     save_trench_inputs,
     shared_grounds,
 )
+from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 from mining_pipeline.core.interpretation.target_model import (
     PackedTargets,
     RealisationSet,

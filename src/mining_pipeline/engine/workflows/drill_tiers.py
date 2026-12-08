@@ -126,6 +126,10 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     record = finite_or_none(record)
     ctx.notes.append(record["why"])
     sites = _sites(ctx, out, designs)
+    unsited = _unsited(programme, blocks)
+    record["no_accessible_site"] = [str(row["drill_hole_id"]) for row in unsited]
+    if unsited:
+        ctx.notes.append(_unsited_note(unsited, sites))
     _record(
         ctx, record, programme_holes=len(targeted) + len(others), target_holes=len(targeted),
         sites=sites,
@@ -153,6 +157,35 @@ def _sites(ctx: Context, out, designs: dict[str, Any]) -> dict[str, Any]:
     if note:
         ctx.notes.append(note)
     return finite_or_none(sites.record(designs["search"]))
+
+
+def _unsited(programme: pd.DataFrame, blocks) -> list[dict]:
+    """The proposed holes, target holes first, that were kept though no site met the slope limit
+    and the vehicle reach (``collar_sites.SITE_FLAG``), each as its programme row."""
+
+    from mining_pipeline.core.drilling.collar_sites import flagged
+
+    frames = [programme, *(block[1] for block in blocks)]
+    return [
+        row for frame in frames if len(frame) for row in frame.to_dict("records") if flagged(row)
+    ]
+
+
+def _unsited_note(rows: list[dict], sites: dict[str, Any]) -> str:
+    """The run's note on the holes kept without an accessible site: each by its marked id with
+    what its collar breaks and its slope, and the footnote the asterisk refers to."""
+
+    from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, marked, site_footnote
+
+    holes = "; ".join(
+        f"{marked(row['drill_hole_id'], row)} ({row[SITE_FLAG]}; collar slope "
+        f"{float(row['terrain_slope_deg']):.1f} degrees)"
+        for row in rows
+    )
+    return (
+        "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
+        f"{holes}. {site_footnote(sites)}"
+    )
 
 
 def _ground_columns() -> list[str]:
@@ -470,6 +503,7 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
     with its chance of meeting target, then the deposit-body holes (``bodies``, their tier's
     record), then every ground considered."""
 
+    from mining_pipeline.core.drilling.collar_sites import marked
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS
 
     tier, proposed = next(
@@ -484,7 +518,8 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
     bar = float(ctx.spec["targets"]["persistence_threshold"])
     cutoff = float(ctx.spec["targets"]["belief_threshold"])
     chances = "; ".join(
-        f"{row['drill_hole_id']} {_chance(row):.2f}" for row in proposed.to_dict("records")
+        f"{marked(row['drill_hole_id'], row)} {_chance(row):.2f}"
+        for row in proposed.to_dict("records")
     )
     grounds = "; ".join(
         f"{row['region_id'] or row['focus_id']} ({row['ground_status']}, {row['status']}"
@@ -524,7 +559,8 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
         return (
             "NOT TARGET HOLES: no target hole was designed and no near miss or deposit-hypothesis "
             f"body gave a hole, so the run proposes the best exploration hole "
-            f"{proposed['drill_hole_id'].iloc[0]} with {len(proposed) - 1} option(s) behind it, "
+            f"{marked(proposed['drill_hole_id'].iloc[0], proposed.iloc[0])} with "
+            f"{len(proposed) - 1} option(s) behind it, "
             f"aimed at the ground closest to being a target by its {word}. Chance of meeting "
             f"target (share of plausible models): {chances}.{tail}"
         )

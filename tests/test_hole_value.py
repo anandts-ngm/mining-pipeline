@@ -920,6 +920,27 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert "except those that record none (open body)" in summary
 
 
+def test_a_hole_kept_without_an_accessible_site_is_starred_with_its_footnote(tmp_path):
+    """A hole the drill calculation kept though no site met the collar slope limit or the
+    vehicle reach (the owner's decision of 8 December 2026) keeps its flag in Hole_Values.csv and
+    is named with an asterisk in the summary, whose footnote the drill run's record words."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.engine.workflows.hole_value import execute
+    from tests.helpers.proposed import SITE_RECORD, without_access
+
+    spec, inputs = _inputs(tmp_path)
+    without_access(inputs["drill_run"])
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    assert holes.loc["TH-01", "site_flag"] == "unreachable"
+    assert holes.drop(index="TH-01").site_flag.isna().all()
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    footnote = site_footnote(SITE_RECORD)
+    assert "| TH-01* |" in summary and "| TH-02 |" in summary
+    assert summary.count(footnote) == 1
+
+
 def test_holes_are_valued_and_classed_at_each_base_rate_with_the_chance_of_a_deposit(tmp_path):
     """With published deposit densities a target holds a deposit only with its chance, so the
     porphyry ground that TH-01 tests, a go where every type holds a deposit, is worth less than

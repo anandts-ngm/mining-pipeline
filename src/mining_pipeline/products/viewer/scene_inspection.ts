@@ -169,6 +169,16 @@ const SceneInspection = (() => {
     const TIER_KEYS: Record<string, string> = {"near miss": "NM: near-miss hole, not a target",
         "deposit body": "DB: deposit-body hole, through a deposit-hypothesis body that glows; not a target",
         "best exploration": "EX: best exploration hole, not a target"};
+    // A hole or trench kept though no site met the collar slope limit and the vehicle reach
+    // carries an asterisk after its id, which the footnote its run wrote explains.
+    const SITE_FLAGS: Record<string, string> = {"too steep": "Too steep for a rig", unreachable: "No vehicle reaches it"};
+    const marked = (id: string, flag: string | null | undefined) => flag ? `${id}*` : id;
+    function siteRows(flag: string | null | undefined, note: string | null | undefined): DetailRow[] {
+        if (!flag) return [];
+        const rows: DetailRow[] = [["Site", flag.split("; ").map(word => say(SITE_FLAGS[word] ?? word)).join("; ")]];
+        if (note) rows.push(["Note", say(note)]);
+        return rows;
+    }
     const INTERVAL_KINDS: Record<string, string> = {"deposit body": "Deposit body", "target zone": "Target zone", "target ground": "Target ground", rock: "Predicted rock", grade: "Grade"};
     const usd = (amount: number | null | undefined) => finite(amount) ? `USD ${Math.round(amount).toLocaleString("en-US")}` : say("Unknown");
     const fraction = (share: number | null | undefined) => finite(share) ? share.toFixed(2) : say("Unknown");
@@ -201,6 +211,7 @@ const SceneInspection = (() => {
         rows.push(["Hit fraction", finite(p.deviated_hit_fraction) ? format("{0} on the planned path; {1} over its deviated paths", fraction(p.hit_fraction), fraction(p.deviated_hit_fraction)) : fraction(p.hit_fraction)]);
         if (p.information_target) rows.push(["Target tested", say(p.information_target)]);
         rows.push(["Azimuth", number(hole.azimuth_deg, 1, "°")], ["Dip", number(hole.dip_deg, 1, "°")], ["Planned length", number(hole.depth_m, 1, "m")]);
+        rows.push(...siteRows(p.site_flag, p.site_note));
         const intervals: DetailSection = {title: "Predicted intervals", open: true, table: {
             columns: [["kind", "Interval"], ["along", "Along the hole"], ["vertical", "Vertical depth"], ["expected", "Expected"], ["named", "Model class"]],
             records: p.intervals.map(row => ({kind: say(INTERVAL_KINDS[row.kind]), along: `${number(row.from_m)}–${number(row.to_m)} m`,
@@ -210,7 +221,7 @@ const SceneInspection = (() => {
         if (p.value_run) runs.push(["Hole-value run", p.value_run]);
         if (finite(p.hole_value_rank)) runs.push(["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
         const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
-        return {title: hole.id, id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
+        return {title: marked(hole.id, p.site_flag), id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
             sections: [...baseRateSections(p.at_base_rates, PROPOSED_CLASSES), ...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
     }
     // A hole's or trench's class and values at each published base rate its hole-value run valued
@@ -287,7 +298,7 @@ const SceneInspection = (() => {
                 ["Information", format("{0} ± {1} nats about the competing interpretations", number(t.information_gain_nats, 3), number(t.information_gain_se_nats, 3))]);
         }
         rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))],
-            ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")]);
+            ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")], ...siteRows(t.site_flag, t.site_note));
         const runs: DetailRow[] = [["Drill run", t.run], ["Design", t.design_id]];
         if (body && t.value_run) runs.push(["Hole-value run", t.value_run]);
         // The channel the view cuts, as its design states it; a page written before 30 November
@@ -300,7 +311,7 @@ const SceneInspection = (() => {
             if (t.source) drawn.push(["Dimensions from", say(t.source)]);
         }
         const subtitle = kind === "target" ? "Proposed trench" : body ? "Proposed trench: deposit body, not a target" : "Proposed trench: not a target";
-        return {title: t.id, id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows],
+        return {title: marked(t.id, t.site_flag), id: t.id, exploration: true, subtitle, rows: [...drawn, ...rows],
             sections: [...(body ? baseRateSections(t.at_base_rates, TRENCH_CLASSES) : []), ...trenchBodySections(t), {title: "Runs", rows: runs}]};
     }
     // The deposit-hypothesis body a deposit-body trench is laid across, named as a deposit-body
@@ -911,5 +922,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
 })();

@@ -12,7 +12,13 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from tests.helpers.proposed import drill_run, empty_drill_run, hole_value_run
+from tests.helpers.proposed import (
+    SITE_RECORD,
+    drill_run,
+    empty_drill_run,
+    hole_value_run,
+    without_access,
+)
 
 EPSG = 32649
 E0, N0 = 500_000.0, 4_500_000.0
@@ -185,6 +191,24 @@ def test_a_run_with_nothing_to_draw_says_so_and_the_view_still_draws(tmp_path):
         ("drill", "no designed hole is a resource or exploration hole by value"),
         ("empty", "designed no hole"),
     ]
+
+
+def test_a_hole_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_the_view(tmp_path):
+    """The owner's decision of 8 December 2026: the view labels a hole kept though no site met
+    the collar slope limit or the vehicle reach with an asterisk after its id, and its details
+    carry its flag and the footnote its run's record words; its id stays as recorded."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products.proposed_holes import proposed_holes
+
+    drill = without_access(drill_run(tmp_path / "drill", E0, N0, epsg=EPSG))
+    holes, _ = proposed_holes([drill], [], epsg=EPSG, areas=AREAS)
+    first, second = holes[:2]
+    assert (first["id"], first["label"]) == ("TH-01", "TH-01* · #1")
+    assert first["proposal"]["site_flag"] == "unreachable"
+    assert first["proposal"]["site_note"] == site_footnote(SITE_RECORD)
+    assert (second["label"], second["proposal"]["site_flag"]) == ("TH-02 · #2", None)
+    assert second["proposal"]["site_note"] is None
 
 
 def test_hole_values_of_another_run_or_twice_over_are_refused(tmp_path):

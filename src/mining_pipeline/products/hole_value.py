@@ -39,6 +39,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.collar_sites import flagged, marked
 
 __all__ = [
     "FACTS",
@@ -80,8 +81,8 @@ RIG_TIME_COLUMNS = (
 #: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
 #: hole tests, which a run of no hole writes empty, so every reader finds its columns.
 HOLE_COLUMNS = (
-    "hole_id", "candidate", "tier", "design_id", "region_id", "region_decided", "easting",
-    "northing",
+    "hole_id", "candidate", "tier", "site_flag", "design_id", "region_id", "region_decided",
+    "easting", "northing",
     "rl_m", "azimuth_deg", "dip_deg", "planned_depth_m", "hit_fraction", "deviated_hit_fraction",
     "crossing_share", "crossing_basis", "crossing_share_by_type", "entry_m_p50", "exit_m_p50",
     "information_gain_nats", "targets_tested", "go_targets_tested", "target", "target_kind",
@@ -353,7 +354,7 @@ def _summary(
         "is of) | Other holes valued on that target | Cost, USD k |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for row in holes.itertuples():
+    for row, own in zip(holes.itertuples(), holes.to_dict("records"), strict=True):
         tier = getattr(row, "tier", "target")
         tier = "target" if not isinstance(tier, str) else tier
         tier = (
@@ -367,7 +368,8 @@ def _summary(
         of = f" ({row.information_target})" if isinstance(row.information_target, str) else ""
         others = row.holes_sharing_information_target
         lines.append(
-            f"| {row.rank} | {row.hole_id} | {row.candidate} | {tier} | {row.hole_class} | "
+            f"| {row.rank} | {marked(row.hole_id, own)} | {row.candidate} | {tier} | "
+            f"{row.hole_class} | "
             f"{target} | "
             f"{_millions(row.target_value_mean_usd)} ({_millions(row.target_value_p10_usd)}-"
             f"{_millions(row.target_value_p90_usd)}) | {row.crossing_share:.2f} | "
@@ -375,6 +377,8 @@ def _summary(
             f"{others if isinstance(others, str) and others else 'none'} | "
             f"{_thousands(row.hole_cost_usd)} |"
         )
+    if facts.get("site_footnote") and any(flagged(row) for row in holes.to_dict("records")):
+        lines += ["", str(facts["site_footnote"])]
     if len(targets) and realised:
         lines += [
             "",
@@ -739,7 +743,7 @@ def _rig_time_lines(record: Mapping[str, Any], holes: pd.DataFrame) -> list[str]
             by_rig = _by_rig(row.get("rig_time_by_rig"))
             cells = [_hole_cell(by_rig.get(rig, {})) for rig in rigs]
             lines.append(
-                f"| {row.get('rank')} | {row['hole_id']} | {row['candidate']} | "
+                f"| {row.get('rank')} | {marked(row['hole_id'], row)} | {row['candidate']} | "
                 f"{_number(row['planned_depth_m']):,.0f} | " + " | ".join(cells) + " |"
             )
     programme = record["programme"]

@@ -23,6 +23,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.collar_sites import (
+    NO_ACCESSIBLE_SITE,
+    SITE_FLAG,
+    flagged,
+    marked,
+)
 from mining_pipeline.engine.workflows.drill_context import Context, kept_apart, search_ground
 
 __all__ = [
@@ -376,8 +382,12 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         }
         screen = np.zeros(model.grid.count)
         screen[reach] = 1.0
+
+        def through(table, body=body):
+            return _through(table, body, step, minimum)
+
         found, scored = search_ground(
-            ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY
+            ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through
         )
         grounds.append(_ground(model, depth, body, ground, region_id, len(found)))
         row.update(region_id=region_id, feasible_designs=int(len(found)))
@@ -385,8 +395,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             row.update(status=rules.NO_COLLAR, reason=designs["sites"].no_collar_reason())
             grounds[-1].update(status=rules.NO_COLLAR, reason=row["reason"])
             continue
-        crossing = found.merge(rules.body_metres(found, body, step), on="design_id")
-        crossing = crossing[crossing["body_m"] >= minimum]
+        crossing = through(found)
         row["crossing_designs"] = int(len(crossing))
         if crossing.empty:
             row.update(
@@ -414,10 +423,12 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         held = pd.concat([frame for frame in (held, hole) if len(frame)], ignore_index=True)
         name = str(hole["drill_hole_id"].iloc[0])
         grounds[-1]["holes"] = name
+        chosen_row = hole.iloc[0].to_dict()
         row.update(
-            status=rules.PROPOSED,
+            status=NO_ACCESSIBLE_SITE if flagged(chosen_row) else rules.PROPOSED,
             reason="",
             hole=name,
+            site_flag=chosen_row[SITE_FLAG] if flagged(chosen_row) else None,
             from_m=float(hole["body_from_m"].iloc[0]),
             to_m=float(hole["body_to_m"].iloc[0]),
             metres=float(hole["body_m"].iloc[0]),
@@ -436,6 +447,18 @@ def _trace_step() -> float:
     from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
 
     return float(TRACE_STEP_M)
+
+
+def _through(found: pd.DataFrame, body, step: float, minimum: float) -> pd.DataFrame:
+    """The designs of ``found`` that run at least ``minimum`` metres through the body's own cells,
+    with those metres: the designs a deposit-body hole is chosen from."""
+
+    from mining_pipeline.core.drilling import body_holes as rules
+
+    if found.empty:
+        return found
+    crossing = found.merge(rules.body_metres(found, body, step), on="design_id")
+    return crossing[crossing["body_m"] >= minimum]
 
 
 def _fields(body) -> dict[str, Any]:
@@ -549,7 +572,7 @@ def _hole_words(row: dict) -> str:
     if not math.isfinite(chance):
         chance = as_float(row.get("hit_fraction"))
     return (
-        f"{row['drill_hole_id']} through {body_evidence(row)}, "
+        f"{marked(row['drill_hole_id'], row)} through {body_evidence(row)}, "
         f"{as_float(row['body_from_m']):.0f}-{as_float(row['body_to_m']):.0f} m along the hole "
         f"(chance of meeting the calculation's target {chance:.2f})"
     )

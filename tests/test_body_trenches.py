@@ -146,7 +146,7 @@ def test_a_body_trench_is_proposed_though_it_settles_nothing_in_the_calculation_
 
 
 def _note(found: dict[str, Any]) -> str:
-    from mining_pipeline.core.drilling.trench_design import TrenchSearch
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
     from mining_pipeline.engine.workflows.drill_trenches import _note as note
 
     programme = found["programme"]

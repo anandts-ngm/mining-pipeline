@@ -123,9 +123,9 @@ def _spec(licence, run, *, linked: bool = True) -> dict[str, Any]:
     return spec
 
 
-def _run(tmp_path, model, spec, name="run"):
-    """The designs stage and the tiers over ``model`` under ``spec``, as the calculation runs
-    them; returns the tiers' record and the designs folder."""
+def _run(tmp_path, model, spec, name="run", *, terrain=_terrain):
+    """The designs stage and the tiers over ``model`` under ``spec`` on ``terrain``, as the
+    calculation runs them; returns the tiers' record and the designs folder."""
 
     import geopandas as gpd
 
@@ -143,7 +143,7 @@ def _run(tmp_path, model, spec, name="run"):
         spec_dir=tmp_path,
         output=tmp_path / name,
         rng=np.random.default_rng(0),
-        terrain=_terrain,
+        terrain=terrain,
         extent=box(0, 0, 1000, 1000),
         ground=np.full(GRID.shape[:2], GROUND),
     )
@@ -257,6 +257,45 @@ def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
     assert summary["target_holes"] == 0 and summary["programme_holes"] == 2
     assert summary["hole_tiers"]["deposit_bodies"]["hypotheses_run"]
+
+
+def _steep(x, y):
+    """The grid's ground tilted at 17 degrees to the east about the licence's middle: steeper
+    than the rig's 15 degree collar slope limit everywhere."""
+
+    x = np.asarray(x, float)
+    return GROUND + (x - 500.0) * np.tan(np.radians(17.0)) + 0.0 * np.asarray(y, float)
+
+
+def test_a_body_every_site_of_which_is_too_steep_keeps_its_hole_flagged(tmp_path, explored):
+    """The owner's decision of 8 December 2026 ("keep the drillhole regardless"): where no site
+    from which a design runs through a glowing body meets the collar slope limit, the body is
+    searched again with the limit set aside and every other rule held, and its hole is proposed
+    with its flag, the body's status saying so; on ground a rig stands on, no hole is flagged."""
+
+    from mining_pipeline.core.drilling.collar_sites import NO_ACCESSIBLE_SITE
+
+    licence, run = _hypotheses(tmp_path)
+    model = _model(host=0.3, reliability=0.15)
+    _, record, folder = _run(tmp_path, model, _spec(licence, run), terrain=_steep)
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[programme.tier == DEPOSIT_BODY]
+    assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02"]
+    assert (bodies.site_flag == "too steep").all() and (bodies.terrain_slope_deg > 15.0).all()
+    assert (bodies.body_m >= 10.0).all()
+    table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
+    assert table.loc[["IP3D-01", "IP3D-02"], "status"].tolist() == [NO_ACCESSIBLE_SITE] * 2
+    assert table.loc[["IP3D-01", "IP3D-02"], "site_flag"].tolist() == ["too steep"] * 2
+    sites = pd.read_csv(folder / "Collar_Sites.csv")
+    assert sites[sites.tier == DEPOSIT_BODY].fallback.any()
+    assert record["no_accessible_site"] == bodies.drill_hole_id.tolist()
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    kept = "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
+    assert any(note.startswith(kept + "TT-DB01* (too steep") for note in summary["notes"])
+    # On the flat ground of the other run, the same bodies' holes carry no flag.
+    _, flat = explored
+    assert pd.read_csv(flat / "Drill_Programme.csv").site_flag.isna().all()
+    assert pd.read_csv(flat / "Collar_Sites.csv").fallback.eq(False).all()
 
 
 def test_a_run_without_a_deposit_type_link_proposes_none_and_says_why(tmp_path):
