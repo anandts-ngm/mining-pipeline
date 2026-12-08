@@ -185,7 +185,8 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     # Outlines without a category are listed with the areas and lines, closed when it opens as
     # every group is.
     assert "html += group('layers-context', 'Areas and lines', context);" in html
-    assert "Delivered interpretation outlines" in html
+    # Each outline layer is drawn by the shared line module, at its layer's weight.
+    assert "function installOverlay(oi, rings)" in html and "SceneLines.weightOf(ov)" in html
     canonical = ScientificScene.read(scene).payload
     delivered = canonical["overlays"][0]
     assert {key: delivered[key] for key in overlays[0]} == overlays[0]
