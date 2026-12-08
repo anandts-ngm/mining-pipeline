@@ -33,7 +33,7 @@ from mining_pipeline.core.drilling.information import INFORMATION_MEANING, infor
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
-from mining_pipeline.core.drilling.trench_design import along_strike_words
+from mining_pipeline.core.drilling.trench_words import along_strike_words
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
     color_ramps,
