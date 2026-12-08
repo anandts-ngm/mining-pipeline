@@ -142,7 +142,7 @@ def test_the_notice_names_every_icon_taken_from_blueprint(tmp_path: Path) -> Non
     assert listed
     credited = re.split(r",\s*(?:and\s+)?|\s+and\s+", " ".join(listed.group(1).split()))
     assert sorted(credited) == sorted(names["blueprint"])
-    assert names["drawn"] == ["slice", "measure"]
+    assert names["drawn"] == ["slice", "volume", "measure"]
     # Every icon the page's markup names is one the module draws.
     named = set(re.findall(r'<scene-icon[^>]*name="([^"]+)"', scene_browser._SCENE_TEMPLATE))
     assert named <= {*names["blueprint"], *names["drawn"]}
@@ -207,6 +207,7 @@ def test_the_toolbar_draws_its_icons_and_every_control_shows_the_focus_ring(tmp_
             "cube",
             "home",
             "slice",
+            "volume",
             "measure",
             "camera",
             "link",

@@ -1,6 +1,8 @@
-"""Sections through a 3-D model in the licence view (``scene_section``), from the model's own
-cells as the view carries them (``scene_model_cells``), drawn between the centres of the cells by
-the rule the IP package draws its sections by."""
+"""Sections through a 3-D model and the model drawn whole at a cutoff in the licence view
+(``scene_section``, ``scene_volume``), both from the model's own cells as the view carries them
+(``scene_model_cells``): a section is drawn between the centres of the cells by the rule the IP
+package draws its sections by, and a volume is the model's cells at or above the cutoff, each at
+its own size."""
 
 from __future__ import annotations
 
@@ -136,6 +138,7 @@ def test_a_section_along_an_ip_line_is_the_ip_package_s_own_section_of_the_joint
     )
 
 
+CHARGEABILITY = "ip-3d: IP_3D|chargeability"
 #: The joint model's depth of investigation: its cells centred above 850 m are resolved.
 DOI_FACE_M = 850.7
 
@@ -229,13 +232,26 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   sliceMode='depth';sliceDepth=60;updateClip();renderSlice();await settle(()=>true);
   const depth=compare(()=>false);result.depth=summary(depth);result.depthOff=Math.max(...depth.points.map(p=>Math.abs(p[2]-(0.04*(p[0]-300)-60))));
   result.depthControl=!document.getElementById('slice-depth').closest('div').hidden;
+  // The model's cells at or above the shells' levels and at the top of the slider.
+  slicing=false;sliceMode='off';updateClip();renderSlice();camera.orient(0.6,1.0);camera.frame([300,0,-150*vexag],700);
+  const blank=frame(),changed=data=>{let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-blank[i])+Math.abs(data[i+1]-blank[i+1])+Math.abs(data[i+2]-blank[i+2])>12)n++;return n;};
+  volumeOpen=true;volumeModel=key;volumeCutoff=null;renderVolume();
+  await settle(()=>volumes?.drawn()===key&&!!document.getElementById('volume-cutoff'));
+  const panel=()=>document.getElementById('volume-panel');
+  result.volume={presets:[...panel().querySelectorAll('#volume-presets button')].map(b=>[b.textContent,b.dataset.tip,b.getAttribute('aria-pressed')]),
+   low:volumes.summary(),lowText:panel().textContent,lowPixels:changed(frame())};
+  panel().querySelector('#volume-presets button[data-level="1"]').click();
+  result.volume.high=volumes.summary();result.volume.highPixels=changed(frame());result.volume.basis=panel().querySelector('#volume-basis').textContent;
+  const slider=panel().querySelector('#volume-cutoff');slider.value=String(+slider.max-1);slider.dispatchEvent(new Event('input'));
+  result.volume.top=volumes.summary();result.volume.topText=slider.nextElementSibling.textContent;
+  volumeOpen=false;renderVolume();result.volume.closedPixels=changed(frame());volumeOpen=true;renderVolume();
   // Models of one title, two fits of one joint model and two runs' fits of one name.
   {const twin=(scope)=>({...model,key:`${scope}|chargeability`,scope}),list=document.createElement('select');
    const scopes=['ip-3d: IP_3D_2','ip-3d-r2: IP_3D'],shells=[...S.bodies,...scopes.flatMap(scope=>S.bodies.map(b=>({...b,scope})))];
    list.innerHTML=SceneSection.options([model,...scopes.map(twin)],shells,key,'None');result.options=[...list.options].map(o=>o.textContent);}
   // In Mongolian.
-  SceneI18n.set('mn');sliceMode='vertical';updateClip();renderSlice();
-  result.mn={slice:document.getElementById('slice-panel').textContent,dip:document.getElementById('slice-dip').nextElementSibling.textContent};
+  SceneI18n.set('mn');slicing=true;sliceMode='vertical';updateClip();renderSlice();renderVolume();
+  result.mn={slice:document.getElementById('slice-panel').textContent,volume:panel().textContent,dip:document.getElementById('slice-dip').nextElementSibling.textContent};
   SceneI18n.set('en');
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
@@ -244,19 +260,22 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 
 
-def test_the_view_draws_a_model_s_sections(tmp_path):
+def test_the_view_draws_a_model_s_sections_and_its_cells_at_a_cutoff(tmp_path):
     """On the slice's plane, vertical, dipping or horizontal, or a depth below the ground, the
     section is drawn in the colour of the model's value as the twin of the package's rule works
     it out at each pixel, only inside the depth of investigation, with its black line where it
-    is crossed, and the pointer reads the value and its depth."""
+    is crossed, and the pointer reads the value and its depth; at a cutoff the volume holds the
+    model's cells at or above it inside the depth of investigation, counted and measured as the
+    cells are, its presets the shells' levels."""
 
     from mining_pipeline.products.scene_browser import render_scene_html
+    from mining_pipeline.products.scene_model_cells import FLAG_INSIDE, FLAG_VALUE, read_model_cells
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
-    browser = require_browser("the view's sections of a 3-D model")
+    browser = require_browser("the view's sections and volumes of a 3-D model")
     volume = read_volumes(_volume_run(tmp_path))[0]
     _joint_model(volume.model)
-    scene, _ = _view(volume.model)
+    scene, models = _view(volume.model)
     page = before_first_draw(render_scene_html(scene), CHECKS)
     result = browser_result(
         browser, tmp_path, page, "model-sections-result", budget_ms=20000, timeout=240
@@ -282,6 +301,31 @@ def test_the_view_draws_a_model_s_sections(tmp_path):
     value = float(f"{pointer['value']:.3g}")
     assert f"Chargeability · North · 3-D IP: {value:,g} mV/V" in pointer["text"]
     assert f"{round(pointer['depth'])} m below ground" in pointer["text"]
+    # The volume: the cells inside the depth of investigation at or above each cutoff, by a
+    # count of the model's own cells.
+    cells = read_model_cells(next(m for m in models if m["key"] == CHARGEABILITY)["cells"])
+    inside = (cells.flags & FLAG_INSIDE > 0) & (cells.flags & FLAG_VALUE > 0)
+    drawn = result["volume"]
+    for at in ("low", "high", "top"):
+        held = inside & (cells.values >= drawn[at]["cutoff"])
+        assert drawn[at]["cells"] == int(held.sum()), at
+        assert drawn[at]["cubic"] == pytest.approx(float((cells.side[held] ** 3).sum())), at
+        assert drawn[at]["least"] == pytest.approx(float(cells.values[held].min()), rel=1e-6)
+        assert drawn[at]["greatest"] == pytest.approx(float(cells.values[held].max()), rel=1e-6)
+    assert drawn["low"]["cutoff"] == 17.5 and drawn["high"]["cutoff"] == 25.0
+    assert drawn["low"]["cells"] > drawn["high"]["cells"] > drawn["top"]["cells"] > 0
+    assert drawn["lowPixels"] > drawn["highPixels"] > 0 and drawn["closedPixels"] == 0
+    assert [name for name, _, _ in drawn["presets"]] == [
+        "Chargeability ≥ 17.5 mV/V (chargeable threshold)",
+        "Chargeability ≥ 25 mV/V (P90)",
+    ]
+    assert [pressed for _, _, pressed in drawn["presets"]] == ["true", "false"]
+    assert drawn["presets"][0][1] == "the chargeable threshold the run recorded for the fit"
+    assert "90th percentile" in drawn["presets"][1][1]
+    assert drawn["basis"].startswith("Chargeability ≥ 25 mV/V (P90): the 90th percentile")
+    assert f"{drawn['low']['cells']:,}" in drawn["lowText"]
+    assert "not a tonnage, a grade or a resource" in drawn["lowText"]
+    assert drawn["topText"].endswith("mV/V")
     assert result["options"] == [
         "None",
         "Chargeability · North · 3-D IP (ip-3d: IP_3D)",
@@ -290,4 +334,5 @@ def test_the_view_draws_a_model_s_sections(tmp_path):
     ]
     mongolian = result["mn"]
     assert "Загвар" in mongolian["slice"] and "Хар шугам нь судалгааны гүн" in mongolian["slice"]
+    assert "Хязгаарын утга" in mongolian["volume"] and "тонн" in mongolian["volume"]
     assert mongolian["dip"] == "180° чиглэлд 60°"

@@ -26,7 +26,7 @@ What the view takes from them:
   (src/common, src/design-tokens and src/components), written into the style sheet of the page
   (products/scene_browser.py).
 
-No Blueprint code is included. The slice and measure icons are drawn for this view on Blueprint's
-16-pixel grid; they are not Blueprint's. The action bar takes its layout, a strip of icon buttons
-that opens one panel at a time, from Esri's Calcite design system as an idea only: no Calcite
-code, style or icon is included.
+No Blueprint code is included. The slice, volume and measure icons are drawn for this view on
+Blueprint's 16-pixel grid; they are not Blueprint's. The action bar takes its layout, a strip of
+icon buttons that opens one panel at a time, from Esri's Calcite design system as an idea only:
+no Calcite code, style or icon is included.

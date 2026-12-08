@@ -1227,7 +1227,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     // The panels over the view, which a label under them would be hidden by: the action bar and the
     // panel open beside it among them.
-    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'measure-panel'];
+    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'volume-panel', 'measure-panel'];
     function labelObstacles() {
         const out = [], host = canvas.getBoundingClientRect();
         for (const id of LABEL_OBSTACLES) {
@@ -3016,18 +3016,51 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         sliceMode = 'off';
         updateClip();
     } renderSlice(); draw(); });
-    // The 3-D models' own cells, drawn as a section on the slice (SceneSection), made when first
-    // asked for.
+    // The 3-D models' own cells, drawn as a section on the slice (SceneSection) or whole at or above
+    // a cutoff (SceneVolume), each made when first asked for.
     const MODELS = S.models || [];
-    let sections = null;
+    let sections = null, volumes = null;
     function sectionLayer() { return sections ??= SceneSection.create(threeEngine().layers, MODELS, S.bodies, SHELL_SCALES, O, { at: drawnZ, columns: GRID && { x: GRID.x, y: GRID.y } }, () => draw()); }
+    function volumeLayer() { return volumes ??= SceneVolume.create(threeEngine().layers, MODELS, S.bodies, SHELL_SCALES, O, () => draw()); }
     function sectionStatus() { const note = document.getElementById('slice-model-status'); if (note)
         note.textContent = sections?.status() ?? ''; }
-    // Draws the section the reader has asked for, before the frame is drawn.
+    // Volume: a 3-D model's cells at or above a cutoff, the panel redrawn when the model's cells
+    // arrive (``volumeShown``, the model and state it was drawn for).
+    let volumeOpen = false, volumeModel = '', volumeCutoff = null, volumeShown = '';
+    // The panel is drawn from the volume as the page's state has it now.
+    const volumeState = () => ({ model: volumeOpen ? volumeModel : '', cutoff: volumeCutoff, beyond: showBeyond });
+    function renderVolume() {
+        const box = document.getElementById('volume-panel');
+        box.hidden = !volumeOpen;
+        document.getElementById('tool-volume').setAttribute('aria-pressed', String(volumeOpen));
+        if (!volumeOpen)
+            return;
+        const layer = volumeLayer();
+        layer.sync(volumeState());
+        volumeShown = `${layer.drawn()}|${layer.status()}`;
+        layer.panel(box, (next, again) => { if (next.model !== undefined) {
+            volumeModel = next.model;
+            volumeCutoff = null;
+        } if (next.cutoff !== undefined)
+            volumeCutoff = next.cutoff; draw(); if (again)
+            renderVolume(); });
+        fillRanges(box);
+        menuLists(box);
+    }
+    // Draws the sections and volumes the reader has asked for, before the frame is drawn.
     function syncModels() {
         if (sections || slicing && sliceModel)
             sectionLayer().sync({ model: slicing ? sliceModel : '', clip, depth: slicing && sliceMode === 'depth' ? sliceDepth : null, beyond: showBeyond });
+        if (volumes || volumeModel)
+            volumeLayer().sync(volumeState());
         sectionStatus();
+        if (volumeOpen && volumes && `${volumes.drawn()}|${volumes.status()}` !== volumeShown)
+            renderVolume();
+    }
+    {
+        const tool = document.getElementById('tool-volume');
+        tool.hidden = !MODELS.length;
+        tool.addEventListener('click', () => { volumeOpen = !volumeOpen; renderVolume(); draw(); });
     }
     // Measure: two clicks on anything drawn give the distance between them, its horizontal and
     // vertical parts, and its bearing and plunge.

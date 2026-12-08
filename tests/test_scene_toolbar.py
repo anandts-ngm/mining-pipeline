@@ -117,7 +117,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     }
     assert result["groups"] == [
         ["plan", "n", "s", "e", "w", "oblique", "view-reset"],
-        ["tool-slice", "tool-measure", "tool-snapshot"],
+        ["tool-slice", "tool-volume", "tool-measure", "tool-snapshot"],
         ["en", "mn"],
         ["copy-link", "documents-open", "about-open"],
     ]
