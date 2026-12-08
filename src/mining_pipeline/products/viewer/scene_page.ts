@@ -1896,12 +1896,16 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
   return {title:h.id,kind:say(HOLE_KINDS[o.kind]||'Drill hole'),rows};}
  if(kind==='body'){const bd=S.bodies[index],d=bd.deposit;
   // A deposit body's card holds the first two of its details' essentials: its leading deposit
-  // model and barren ground, each with its relative weight.
-  if(d)return {title:`#${d.rank} ${SceneInspection.bodyName(d)}`,kind:say('Deposit-hypothesis body'),
-   rows:SceneInspection.depositEssentials(d).slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)])};
+  // model and barren ground, each with its relative weight; then a line of its geometry
+  // (SceneBodyCharacteristics.hoverLine), as a shell drawn in one piece has.
+  if(d){const line=SceneBodyCharacteristics.hoverLine(d.characteristics,{depth_to_top_m:d.depth_from_m});
+   return {title:`#${d.rank} ${SceneInspection.bodyName(d)}`,kind:say('Deposit-hypothesis body'),
+    rows:[...SceneInspection.depositEssentials(d).slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)]),...(line?[[say('Geometry'),line] as [string, string]]:[])]};}
   const rows: [string, string][]=[];if(bd.scope)rows.push([say('Model'),scopeTitle(bd.scope,bd)]);
   if(finite(bd.depth_to_top_m))rows.push([say('Top depth'),metres(bd.depth_to_top_m)]);
-  return {title:shellName(bd),kind:say(isCoincidence(index)?'Magnetic and chargeable coincidence':'Inversion body'),rows:rows.slice(0,2)};}
+  const pieces=bd.solid_pieces,line=bd.coincidence?.characteristics?SceneBodyCharacteristics.hoverLine(bd.coincidence.characteristics,bd.coincidence)
+   :pieces?.characteristics?.length===1?SceneBodyCharacteristics.hoverLine(pieces.characteristics[0],{depth_to_top_m:pieces.depth_to_top_m[0]}):null;
+  return {title:shellName(bd),kind:say(isCoincidence(index)?'Magnetic and chargeable coincidence':'Inversion body'),rows:[...rows.slice(0,2),...(line?[[say('Geometry'),line] as [string, string]]:[])]};}
  if(kind==='trench'){const trench=S.textured![index].trench!,p=trench.proposed,rows: [string, string][]=[[say('Length'),metres(p?p.length_m:trench.length_m)]];
   if(p)rows.push([say('Class'),p.trench_class?say(SceneInspection.TRENCH_CLASSES[p.trench_class]??p.trench_class):say(p.ground_kind==='deposit body'?SceneInspection.TIER_TAGS['deposit body']:p.ground_kind)]);
   else rows.push([say('Depth'),SceneInspection.trenchDimension(trench.depth)]);

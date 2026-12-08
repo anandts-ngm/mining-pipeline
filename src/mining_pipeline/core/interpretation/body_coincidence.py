@@ -71,29 +71,48 @@ class PaintedModel:
             raise ValueError(f"{self.label}: the inventory painted no lattice")
         return np.asarray(self.result.lattice.origin, dtype=float)
 
-    def _owners(self, index: np.ndarray, anchor=None) -> np.ndarray:
-        """The model cell each cell (``index``, whole cells along x, y and z from ``anchor``,
-        the model's own lattice corner where none is given) was painted from, read at the cell's
-        centre; -1 where none was."""
+    def _centres(self, index: np.ndarray, anchor=None) -> np.ndarray:
+        """The centres of the cells ``index`` (whole cells along x, y and z from ``anchor``, the
+        model's own lattice corner where none is given)."""
+
+        start = self.anchor if anchor is None else np.asarray(anchor, dtype=float)
+        return start + (np.asarray(index, float) + 0.5) * self.cell
+
+    def _owners_at(self, points: np.ndarray) -> np.ndarray:
+        """The model cell each point lies in as the model was painted (that of the lattice cell
+        holding it); -1 where none was."""
 
         lattice, owner = self.result.lattice, self.result.owner
         if lattice is None or owner is None:
             raise ValueError(f"{self.label}: the inventory painted no lattice")
-        start = self.anchor if anchor is None else np.asarray(anchor, dtype=float)
-        flat = lattice.locate(start + (np.asarray(index, float) + 0.5) * lattice.cell)
+        flat = lattice.locate(points)
         found = np.full(len(flat), -1, dtype=np.int64)
         found[flat >= 0] = owner.ravel()[flat[flat >= 0]]
         return found
+
+    def _owners(self, index: np.ndarray, anchor=None) -> np.ndarray:
+        """The model cell each cell (``index``, counted from ``anchor``) was painted from, read at
+        the cell's centre; -1 where none was."""
+
+        return self._owners_at(self._centres(index, anchor))
 
     def values(self, index: np.ndarray, anchor=None) -> np.ndarray:
         """The model's value in each cell it interprets, NaN in every other cell; the cells are
         counted from ``anchor`` (the model's own lattice corner where none is given)."""
 
-        owners = self._owners(index, anchor)
-        keep = np.asarray(self.result.keep, dtype=bool)
-        values = np.asarray(self.model.arrays[self.model.field], dtype=float)
+        return self.values_at(self._centres(index, anchor))
+
+    def values_at(self, points, *, field: str | None = None, keep=None) -> np.ndarray:
+        """The model's field ``field`` (its own where none is given) at each of ``points``
+        (easting, northing, elevation), read from the model cell it was painted from, where
+        ``keep`` (one flag per model cell; the ground the model interprets where none is given)
+        admits that cell; NaN elsewhere."""
+
+        owners = self._owners_at(np.asarray(points, dtype=float).reshape(-1, 3))
+        admitted = np.asarray(self.result.keep if keep is None else keep, dtype=bool)
+        values = np.asarray(self.model.arrays[field or self.model.field], dtype=float)
         held = owners >= 0
-        held[held] = keep[owners[held]]
+        held[held] = admitted[owners[held]]
         out = np.full(len(owners), np.nan)
         out[held] = values[owners[held]]
         return out
@@ -266,6 +285,12 @@ class Coincidence:
     def anchor(self) -> np.ndarray:
         return self.magnetic.painted.anchor
 
+    @property
+    def centres(self) -> np.ndarray:
+        """Its cells' centres (easting, northing, elevation)."""
+
+        return self.anchor + (self.index + 0.5) * self.cell
+
     def facts(self, terrain_of: Callable | None = None) -> dict[str, Any]:
         """Its volume, the depth of its top below ``terrain_of`` (the shallowest top face of its
         cells below the ground at each cell's centre, never above the ground), the share of each
@@ -273,8 +298,7 @@ class Coincidence:
         That share is 1 wherever both models are judged by a depth of investigation, since each
         body is drawn inside its own; it is ``None`` where a model is judged by none."""
 
-        cell = self.cell
-        centres = self.anchor + (self.index + 0.5) * cell
+        cell, centres = self.cell, self.centres
         depth = None
         if terrain_of is not None:
             ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), float)
