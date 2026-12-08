@@ -16,7 +16,9 @@ import pandas as pd
 from shapely.geometry import Point, box
 from shapely.ops import substring
 
+from mining_pipeline.core.drilling.collar_sites import marked
 from mining_pipeline.core.drilling.package_scene import region_footprint
+from mining_pipeline.core.drilling.package_tiers import unsited_note
 from mining_pipeline.products import (
     color_ramps,
     drill_package_trenches,
@@ -356,7 +358,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
         groups: dict = {}
         for d in options:
             groups.setdefault((round(d["collar"][0], 0), round(d["collar"][1], 0)), []).append(
-                d["design_id"].split("-")[-1]
+                marked(d["design_id"].split("-")[-1], d["row"])
             )
         middle = np.mean(
             [d["collar"][:2] for d in S.designs if view.contains(Point(*d["collar"][:2]))]
@@ -409,7 +411,7 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
                 (
                     d["e"][0],
                     d["n"][0],
-                    d["name"],
+                    d["shown"],
                     {"fontsize": 8.0, "fontweight": "bold", "zorder": 18 + 0.5 * lift},
                 )
             )
@@ -681,6 +683,9 @@ def plan_figure(D: PackageDrawing):
         if clusters and S.designs
         else []
     )
+    unsited = unsited_note([*S.designs, *S.trench_designs])
+    if unsited:
+        notes.append(unsited)
     notes.append(
         f"Relief: terrain hillshade (sun 315/45) shaded on the terrain's own cells and drawn bilinearly, a picture, not data; elevations {S.vertical_datum}. Coordinates: EPSG:{S.epsg}. Run {S.run_id}"
         + (f", targets and designs at {S.variant_label} ({S.variant})." if S.variant else ".")
@@ -768,7 +773,7 @@ def plan_figure(D: PackageDrawing):
             marker="o",
             mec="black",
             path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
-            label=f"{d['name']} ({keyed(d)}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
+            label=f"{d['shown']} ({keyed(d)}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, {d['length']:.0f} m",
         )
         for d in S.designs
         if d["programme"]

@@ -9,7 +9,14 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from tests.helpers.proposed import drill_run, empty_drill_run, with_surveys, with_trenches
+from tests.helpers.proposed import (
+    REACH,
+    drill_run,
+    empty_drill_run,
+    with_surveys,
+    with_trenches,
+    without_access,
+)
 
 EPSG = 32649
 E0, N0 = 500_000.0, 4_500_000.0
@@ -448,6 +455,50 @@ def test_the_packages_draw_every_programme_trench_in_the_one_colour():
     scene = SimpleNamespace(trench_designs=designs)
     colours = [trench_colour(scene, t) for t in designs]  # ty: ignore[invalid-argument-type]
     assert colours == [color_ramps.PROPOSED_TRENCH_COLOUR] * 5 + [OTHER_OPTION_COLOUR]
+
+
+def test_a_trench_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_the_view(tmp_path):
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products.proposed_trenches import proposed_trenches
+
+    drill = with_trenches(
+        drill_run(tmp_path / "drill", E0, N0, epsg=EPSG), E0 - 100.0, N0, ("TR-01", "TR-02")
+    )
+    trenches, _ = proposed_trenches([without_access(drill)])
+    first, second = trenches
+    assert (first["id"], first["label"]) == ("TR-01", "TR-01*")
+    assert first["record"]["site_flag"] == "unreachable"
+    assert first["record"]["site_note"] == site_footnote({"reachability": REACH}, trench=True)
+    assert (second["label"], second["record"]["site_flag"], second["record"]["site_note"]) == (
+        "TR-02",
+        None,
+        None,
+    )
+
+
+def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
+    """The details of a hole and a trench kept without an accessible site, their flag and the
+    footnote their asterisk refers to, read in Mongolian; only the data names stay as
+    recorded."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.test_interpretation_scene import EPSG as VIEW_EPSG
+    from tests.test_interpretation_scene import SOUTH, WEST, _spec
+    from tests.test_scene_language import _mongolian
+
+    drill = drill_run(tmp_path / "unsited", WEST + 400.0, SOUTH + 300.0, epsg=VIEW_EPSG)
+    drill = without_access(with_trenches(drill, WEST + 400.0, SOUTH + 400.0, ("TR-01",)))
+    facts = execute(_spec(tmp_path), tmp_path / "out", drill_runs=[drill])
+    page = tmp_path / "out" / facts["html"]
+    scene = read_scene_payload(page)
+    data = {scene["run_id"], scene["project"], "unsited", "TR-01", "TR-01*", "TV01", "Block"}
+    data |= {"TV01-TR01", "TV01-TR02", *(hole["id"] for hole in scene["drillholes"])}
+    data |= {"TH-01*", "TV01-0001", "TV01-0002", "TV01-0003", "TV01-0004"}
+    assert [hole["label"] for hole in scene["drillholes"]][:2] == ["TH-01* · #1", "TH-02 · #2"]
+    result = _mongolian(tmp_path, page, data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], result["leftovers"]
 
 
 def test_a_proposed_trench_reads_in_mongolian(tmp_path):

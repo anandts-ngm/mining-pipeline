@@ -1233,3 +1233,24 @@ def test_a_contingent_plan_is_drawn_from_the_searched_designs_and_written_beside
     _, _, summary, found = planned("unplanned", link, adaptive=None)
     assert summary is None and set(found) == {"economics"}
     assert (tmp_path / "unplanned" / "06_designs" / "Design_Values.csv").is_file()
+
+
+def test_designs_tied_on_every_objective_put_one_on_the_front():
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.planning import pareto_front
+
+    # Three azimuths from one collar tie on every objective; a longer hole with no more width
+    # or information is beaten by them.
+    table = pd.DataFrame(
+        {
+            "design_id": ["NM02-0006", "NM02-0001", "NM02-0013", "NM02-0002"],
+            "expected_true_width_m": [20.0, 20.0, 20.0, 20.0],
+            "information_gain_nats": [0.4, 0.4, 0.4, 0.4],
+            "planned_depth_m": [110.0, 110.0, 110.0, 150.0],
+        }
+    )
+
+    front = pareto_front(table)
+
+    assert table.design_id[front].tolist() == ["NM02-0001"]

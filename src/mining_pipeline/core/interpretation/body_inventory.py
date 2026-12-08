@@ -87,8 +87,11 @@ __all__ = [
     "ip_volume_models",
     "magnetic_models",
     "open_base_fraction",
+    "painted",
     "persistence",
     "plan_footprint",
+    "plane_of",
+    "plane_stands",
     "plan_trace",
     "section_inventory",
     "volume_inventory",
@@ -697,25 +700,53 @@ def open_base_fraction(mask: np.ndarray, grid: np.ndarray) -> float:
     return float(cut.mean())
 
 
-def _attitude(
-    measured: Mapping[str, Any], points: np.ndarray, cell: float, open_fraction: float
-) -> dict[str, Any]:
-    """Shape, plane and true thickness of one measured body.
+def plane_stands(orientation: tg.Orientation, open_fraction: float) -> bool:
+    """Whether the plane of a body whose principal axes give ``orientation``, a share
+    ``open_fraction`` of whose columns end on ground the model does not interpret
+    (:func:`open_base_fraction`), is the body's own.
 
-    Tabular, rod-like and blob-like follow :meth:`Orientation.shape_class`; only a tabular body
-    has a plane, so only it gets a dip and a true thickness. A body open at depth, whose base
-    over at least half its columns is where the interpretable ground ends, was cut there by
-    the mask. Where its plane dips under 45 degrees that cut runs across its thickness, so the
-    plane and the thickness would describe the depth of investigation rather than the body;
-    such a body is ``open`` and gets neither. A steeper plane is cut along its down-dip end,
-    which leaves its attitude and thickness standing.
+    A body open at depth, whose base over at least half its columns is where the interpretable
+    ground ends, was cut there by the mask. Where its plane dips under 45 degrees that cut runs
+    across its thickness, so the plane and the thickness would describe the depth of
+    investigation rather than the body. A steeper plane is cut along its down-dip end, which
+    leaves its attitude and thickness standing.
     """
 
-    orientation = measured["orientation"]
+    return open_fraction < OPEN_BASE_SHARE or orientation.dip_deg >= OPEN_PLANE_MIN_DIP_DEG
+
+
+def plane_of(orientation: tg.Orientation, points: np.ndarray, cell: float) -> dict[str, Any]:
+    """The plane of a body of cubic cells of side ``cell`` centred at ``points``, its shortest
+    principal axis (``orientation``) taken as its pole: the strike, dip and dip azimuth, the
+    upward normal and the true thickness, the body's mean thickness across the plane."""
+
+    normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
+    return {
+        "strike_deg": orientation.strike_deg,
+        "dip_deg": orientation.dip_deg,
+        "dip_azimuth_deg": orientation.dip_azimuth_deg,
+        "true_thickness_m": tg.mean_thickness_across(points, normal, cell),
+        "normal": normal,
+    }
+
+
+def _attitude(
+    orientation: tg.Orientation, points: np.ndarray, cell: float, open_fraction: float
+) -> dict[str, Any]:
+    """Shape, plane and true thickness of one body of cubic cells of side ``cell`` centred at
+    ``points``, whose principal axes give ``orientation`` and a share ``open_fraction`` of whose
+    columns end on ground the model does not interpret (:func:`open_base_fraction`).
+
+    Tabular, rod-like and blob-like follow :meth:`Orientation.shape_class`; only a tabular body
+    has a plane, so only it gets a dip and a true thickness (:func:`plane_of`), and only where
+    the plane is its own (:func:`plane_stands`); a tabular body whose plane is the depth of
+    investigation's is ``open`` and gets neither.
+    """
+
     shape_class = orientation.shape_class
     tabular = shape_class.startswith("tabular")
     open_at_depth = bool(open_fraction >= OPEN_BASE_SHARE)
-    resolved = tabular and (not open_at_depth or orientation.dip_deg >= OPEN_PLANE_MIN_DIP_DEG)
+    resolved = tabular and plane_stands(orientation, open_fraction)
     record: dict[str, Any] = {
         "shape": "tabular" if resolved else "open" if open_at_depth else "volume",
         "shape_class": shape_class,
@@ -732,14 +763,7 @@ def _attitude(
         "normal": None,
     }
     if resolved:
-        normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
-        record.update(
-            strike_deg=orientation.strike_deg,
-            dip_deg=orientation.dip_deg,
-            dip_azimuth_deg=orientation.dip_azimuth_deg,
-            true_thickness_m=tg.mean_thickness_across(points, normal, cell),
-            normal=normal,
-        )
+        record.update(plane_of(orientation, points, cell))
     return record
 
 
@@ -818,6 +842,23 @@ def _plane_spread(base_normal, variants: Sequence[Mapping[str, Any]]) -> dict[st
 
 def _plan_area(mask: np.ndarray, cell: float) -> float:
     return float(np.count_nonzero(mask.any(axis=0)) * cell * cell)
+
+
+def painted(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies:
+    """``model`` painted on its lattice as :func:`volume_inventory` paints it, with the mask of
+    the ground it interprets, and none of its bodies drawn: for reading the model at the cells of
+    bodies of other models (``body_coincidence.PaintedModel``)."""
+
+    owner, lattice, _ = _owner_lattice(model, cell)
+    return ModelBodies(
+        key=model.key,
+        bodies=[],
+        facts={},
+        lattice=lattice,
+        owner=owner,
+        keep=_keep(model, model.field, model.judged),
+        values=np.asarray(model.arrays[model.field], dtype=float),
+    )
 
 
 def volume_inventory(
@@ -962,8 +1003,8 @@ def volume_inventory(
                 doi_threshold=model.doi_threshold,
                 depth_below_surface=depth_cube,
             )
-            attitude = _attitude(
-                measured,
+            shape = _attitude(
+                measured["orientation"],
                 lattice.centres(region_mask),
                 lattice.cell,
                 open_base_fraction(region_mask, grid),
@@ -980,12 +1021,12 @@ def volume_inventory(
                     ),
                     **{name: measured[name] for name in _VOLUME_MEASURES},
                     "plan_area_m2": _plan_area(region_mask, lattice.cell),
-                    "true_thickness_m": attitude["true_thickness_m"],
-                    "dip_deg": attitude["dip_deg"],
-                    "shape": attitude["shape"],
-                    "shape_class": attitude["shape_class"],
-                    "base_open_fraction": attitude["base_open_fraction"],
-                    "normal": attitude["normal"],
+                    "true_thickness_m": shape["true_thickness_m"],
+                    "dip_deg": shape["dip_deg"],
+                    "shape": shape["shape"],
+                    "shape_class": shape["shape_class"],
+                    "base_open_fraction": shape["base_open_fraction"],
+                    "normal": shape["normal"],
                 }
             )
     for index, (target, mask) in enumerate(zip(targets, masks, strict=True)):
@@ -1001,11 +1042,10 @@ def volume_inventory(
             **model.support.fields(),
         )
         points = lattice.centres(mask)
-        attitude = _attitude(
-            {"orientation": target.orientation},
-            points,
-            lattice.cell,
-            open_base_fraction(mask, base_grid),
+        if target.orientation is None:
+            raise ValueError(f"{target.target_id}: a 3-D body was measured without its axes")
+        shape = _attitude(
+            target.orientation, points, lattice.cell, open_base_fraction(mask, base_grid)
         )
         # The volume as the deposit-hypotheses package measures the same cells, so the two agree.
         size = of_cells(points, lattice.cell)
@@ -1013,8 +1053,8 @@ def volume_inventory(
             **{name: getattr(target, name) for name in _VOLUME_MEASURES},
             "volume_m3": size.volume_m3,
             "plan_area_m2": _plan_area(mask, lattice.cell),
-            "true_thickness_m": attitude["true_thickness_m"],
-            "dip_deg": attitude["dip_deg"],
+            "true_thickness_m": shape["true_thickness_m"],
+            "dip_deg": shape["dip_deg"],
         }
         record = _exportable(target_row(target))
         record.update(
@@ -1041,12 +1081,12 @@ def volume_inventory(
                 points=points,
                 cell=lattice.cell,
                 attitude={
-                    **{key: value for key, value in attitude.items() if key != "normal"},
-                    **_plane_spread(attitude["normal"], variants_here),
-                    "basis": _attitude_basis(attitude),
+                    **{key: value for key, value in shape.items() if key != "normal"},
+                    **_plane_spread(shape["normal"], variants_here),
+                    "basis": _attitude_basis(shape),
                     "normal": None
-                    if attitude["normal"] is None
-                    else [float(v) for v in attitude["normal"]],
+                    if shape["normal"] is None
+                    else [float(v) for v in shape["normal"]],
                 },
                 facts={"peak_index_zyx": [int(v) for v in peaks[index]]},
                 # Boolean indexing walks the mask in the order np.nonzero does, the order of

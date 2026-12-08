@@ -59,6 +59,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged
 from mining_pipeline.core.drilling.rig_time import RigTimeSpec
 from mining_pipeline.engine.workflows.hole_value_rig_time import rig_time
 from mining_pipeline.engine.workflows.hole_value_trenches import value_body_trenches
@@ -532,6 +533,7 @@ def _hole_row(
         "candidate": item["candidate"],
         # A near-miss or best exploration hole is never a target hole, whatever its class.
         "tier": tier_of(item.get("tier")),
+        SITE_FLAG: item[SITE_FLAG] if flagged(item) else None,
         "design_id": item["design_id"],
         "region_id": item.get("region_id"),
         "region_decided": region_decided,
@@ -847,9 +849,11 @@ def _common_facts(
     spec, runs, values, compiled, drilling, decided, unconfirmed, drill: Path
 ) -> dict[str, Any]:
     """What every valuation records, whatever its basis: the runs, the economic inputs' status,
-    the go rule, the drilling costs, the licence, which target volumes are decided and what the
+    the go rule, the drilling costs, the licence, which target volumes are decided, what the
     drilled holes say of the drill calculation's target model (``target_model_test``, ``None``
-    where it tested none)."""
+    where it tested none) and the footnote of a hole kept without an accessible site
+    (``site_footnote``, worded from the drill calculation's collar-site record; ``None`` for a
+    run that recorded none)."""
 
     from mining_pipeline.core.drilling.no_hole import attainability
     from mining_pipeline.products.drill_model_test import facts, read_target_test
@@ -876,7 +880,17 @@ def _common_facts(
         "target_volumes_decided": decided,
         "target_model_test": facts(read_target_test(Path(drill) / "07_holdout")),
         "target_attainability": attainability(Path(drill)),
+        "site_footnote": _site_footnote(Path(drill)),
     }
+
+
+def _site_footnote(drill: Path) -> str | None:
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+
+    summary = drill / DESIGNS / "Designs_Summary.json"
+    record = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else {}
+    sites = record.get("collar_sites")
+    return site_footnote(sites) if sites else None
 
 
 def _no_hole(output, spec, drill, runs, values, compiled, drilling, decided, unconfirmed, rigs,
@@ -1246,6 +1260,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
         "hole_id": item["hole_id"],
         "candidate": item["candidate"],
         "tier": tier_of(item.get("tier")),
+        SITE_FLAG: item[SITE_FLAG] if flagged(item) else None,
         "design_id": design,
         "region_id": item.get("region_id"),
         "region_decided": region_decided,

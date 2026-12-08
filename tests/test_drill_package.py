@@ -617,9 +617,9 @@ def test_a_long_section_keys_only_what_its_panels_draw():
 
     design = {"azimuth_grid": 90.0, "dip": -60.0, "length": 300.0, "index": 0, "best": True}
     designs = [
-        {**design, "name": "PH-01", "programme": True},
-        {**design, "name": "PH-02", "programme": True, "index": 1},
-        {**design, "name": "OPT-1", "programme": False},
+        {**design, "name": "PH-01", "shown": "PH-01", "programme": True},
+        {**design, "name": "PH-02", "shown": "PH-02", "programme": True, "index": 1},
+        {**design, "name": "OPT-1", "shown": "OPT-1", "programme": False},
     ]
     scene = SimpleNamespace(
         holes=[{"role": "historical"}, {"role": "current"}], spec={}, volumes=[{"name": "TV01"}],
@@ -1333,6 +1333,42 @@ def test_the_run_s_contingent_plan_is_told_on_the_summary_and_the_design_pages(t
         scene=scene, mag_core_m=25.0, chi_top=0.01, chi_p98=0.01, chi_display_share=0.0
     )
     assert any("by ECED" in statement for statement in methods(by_eced))
+
+
+def test_a_hole_kept_without_an_accessible_site_carries_an_asterisk_and_one_footnote(tmp_path):
+    """The owner's decision of 8 December 2026: a hole kept though no site met the collar slope
+    limit or the vehicle reach is named with an asterisk after its id wherever the package names
+    it, the footnote worded from the run's record is stated once on each page that names it,
+    and the design table keeps its flag; the files it names keep its plain id."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products.drill_package import design_lines, design_rows, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    programme["site_flag"] = ["unreachable", None]
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    reach = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
+    record = {"maximum_terrain_slope_deg": 15.0, "reachability": reach}
+    (designs / "Designs_Summary.json").write_text(
+        json.dumps({"collar_sites": record}), encoding="utf-8"
+    )
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    first, second = scene.designs[:2]
+    footnote = site_footnote(record)
+    assert footnote.startswith("* No site for this hole meets the 15° collar slope")
+    assert (first["name"], first["shown"], first["site_note"]) == ("AR-01", "AR-01*", footnote)
+    assert (second["shown"], second["site_note"]) == ("AR-02", "")
+    assert first["label"].startswith("AR-01* (programme hole 1")
+    words = " ".join(" ".join(summary_lines(scene)).split())
+    assert words.count(footnote) == 1 and "AR-01*" in words and "AR-02*" not in words
+    assert footnote in " ".join(" ".join(design_lines(scene, first)).split())
+    assert footnote not in " ".join(" ".join(design_lines(scene, second)).split())
+    table, _, _ = design_rows(scene)
+    flags = table.set_index("drill_hole_id").site_flag.head(2)
+    assert flags["AR-01"] == "unreachable" and pd.isna(flags["AR-02"])
 
 
 def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):

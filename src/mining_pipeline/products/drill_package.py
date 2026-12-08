@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import Point
 
-from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, site_words
+from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, marked, site_words
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.package_models import num, text, vertical
@@ -58,6 +58,7 @@ from mining_pipeline.core.drilling.package_tiers import (
     targeted,
     tier_status,
     tier_target,
+    unsited_note,
 )
 from mining_pipeline.core.drilling.package_trenches import drill_view
 from mining_pipeline.products import (
@@ -519,8 +520,8 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
     for r in table.to_dict("records"):
         rows.append(
             {
-                "hole": (f"{hole}\n" if (hole := text(r["drill_hole_id"])) else "")
-                + r["design_id"],
+                "hole": (f"{marked(hole, r)}\n" if (hole := text(r["drill_hole_id"])) else "")
+                + marked(r["design_id"], r),
                 "status": r["status"],
                 "target": tier_target(r),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
@@ -576,6 +577,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
         + (f" {drill_package_outputs.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
+        + (f"\n{footnote}" if (footnote := unsited_note(S.designs)) else "")
     )
     return table_pages(
         f"{S.title}: design table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})",
@@ -629,6 +631,7 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"({vertical(d['length'], dip):.0f} m vertical)   core {S.spec['designs']['search'].get('core_size', '')}   "
         f"rig {row.get('rig', '')}   terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
         *(_wrap(sited) if (sited := site_words(row)) else []),
+        *(_wrap(footnote) if (footnote := unsited_note([d])) else []),
         "",
         *interval_lines(d),
         "",
@@ -812,6 +815,9 @@ def programme_lines(S: PackageScene) -> list[str]:
     ]
     for d in [d for d in S.designs if d["programme"]]:
         out += _wrap(programme_hole_line(S, d))
+    footnote = unsited_note(S.designs)
+    if footnote:
+        out += _wrap(footnote)
     logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
         out += ["", "PAGES"]
@@ -843,7 +849,8 @@ def programme_lines(S: PackageScene) -> list[str]:
     for d in options:
         value = drill_package_outputs.value_of(d)
         out.append(
-            f"  {d['design_id']}{'' if d['pareto'] else ' (contingent plan)'}: E {d['collar'][0]:.0f} N "
+            f"  {marked(d['design_id'], d['row'])}{'' if d['pareto'] else ' (contingent plan)'}: "
+            f"E {d['collar'][0]:.0f} N "
             f"{d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
             f"{d['dip']:.0f}, {d['length']:.0f} m; hit {num(d['row'].get('hit_fraction')):.2f}; entry p50 "
             f"{fmt_q(d['entry'][1:2], '.1f')} m, exit p50 {fmt_q(d['exit'][1:2], '.1f')} m"

@@ -48,6 +48,7 @@ __all__ = [
     "judged_rocks",
     "judged_samples",
     "lattice_cells",
+    "resistivity_keep",
     "rock_units",
     "section_cells",
     "shell_levels",
@@ -105,9 +106,10 @@ def shell_levels(scope: Path) -> dict[str, float]:
     return found
 
 
-def _dc_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
+def resistivity_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
-    held at a bound, inside the run's judged resistivity DOI, its core and its depth core."""
+    held at a bound, inside the run's judged resistivity DOI, its core and its depth core.
+    ``metadata`` is the record of one chargeability fit (``ip.contracts.chargeability_views``)."""
 
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
@@ -145,7 +147,7 @@ def ip_volume_cells(
     rho = np.asarray(
         model.arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float
     )[own]
-    dc = _dc_keep(model, metadata)[own]
+    dc = resistivity_keep(model, metadata)[own]
     usable = dc & np.isfinite(rho) & (rho > 0)
     threshold = metadata.get("chargeable_threshold_mv_v")
     recorded = (metadata.get("chargeable_classes") or {}).get("resistivity_split_ohm_m")

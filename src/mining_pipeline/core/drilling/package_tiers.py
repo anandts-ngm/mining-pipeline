@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from mining_pipeline.core.drilling.body_holes import body_evidence
+from mining_pipeline.core.drilling.collar_sites import flagged
 from mining_pipeline.core.drilling.hole_tiers import (
     DEPOSIT_BODY,
     EXPLORATION,
@@ -48,6 +49,7 @@ __all__ = [
     "TIER_PROGRAMMES",
     "body_size_lines",
     "chance",
+    "design_label",
     "expected_target",
     "meets_no_target",
     "programme_heading",
@@ -60,6 +62,7 @@ __all__ = [
     "tier_ranks",
     "tier_status",
     "tier_target",
+    "unsited_note",
 ]
 
 #: How the summary heads a programme of each tier.
@@ -112,12 +115,15 @@ def expected_target(metres, spec: str = ".1f", words: str = "of target") -> str:
 
 def read_tiers(S: PackageScene) -> None:
     """``S.tier_record`` (the run's ``hole_tiers`` record, empty for a run made before the
-    tiers) and ``S.tier_grounds`` (each ground of ``Hole_Tier_Grounds.csv`` by its id)."""
+    tiers), ``S.site_record`` (its ``collar_sites`` record, which words the footnote of a hole
+    kept without an accessible site) and ``S.tier_grounds`` (each ground of
+    ``Hole_Tier_Grounds.csv`` by its id)."""
 
     folder = S.design_root / "06_designs"
     summary = folder / "Designs_Summary.json"
     record = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else {}
     S.tier_record = record.get("hole_tiers") or {}
+    S.site_record = record.get("collar_sites") or {}
     S.tier_grounds = {}
     path = folder / "Hole_Tier_Grounds.csv"
     if not path.is_file():
@@ -132,6 +138,15 @@ def read_tiers(S: PackageScene) -> None:
         for row in table.to_dict("records")
         if isinstance(row["region_id"], str) and row["region_id"]
     }
+
+
+def unsited_note(drawn) -> str:
+    """The footnote of the asterisk after the id of a hole or trench kept though no site met the
+    slope limit and the vehicle reach (each drawn design's or trench's ``site_note``,
+    ``collar_sites.site_footnote`` worded from the run's record), where any of ``drawn`` is one;
+    empty otherwise. A page states it once, however many of its holes or trenches carry it."""
+
+    return next((item["site_note"] for item in drawn if item.get("site_note")), "")
 
 
 def programme_heading(S: PackageScene) -> str:
@@ -218,17 +233,37 @@ def tier_kind(d: dict[str, Any], rank: int) -> str:
     return "best exploration hole" if rank == 1 else f"best exploration option {rank}"
 
 
+def design_label(d: dict[str, Any], rank: int, run_id: str, declared: str | None) -> str:
+    """A drawn design's label: a target hole by its programme ``rank`` (with the run's id where
+    the package renames it), a tier hole or option by its tier (:func:`tier_label`), any other
+    option as one; a label the package declares (``declared``) in their place, keeping the
+    asterisk its hole's footnote refers to."""
+
+    if declared is not None:
+        return f"{declared} *" if flagged(d["row"]) else declared
+    shown = d["shown"]
+    if d["tier"] != TARGET:
+        return tier_label(d, d["tier_rank"], programme=d["programme"])
+    if d["programme"]:
+        renamed = f", the run's {run_id}" if run_id != d["name"] else ""
+        return f"{shown} (programme hole {rank}{renamed})"
+    return (
+        f"{shown} ({'Pareto-optimal option' if d['pareto'] else 'a design of the contingent plan'})"
+    )
+
+
 def tier_label(d: dict[str, Any], rank: int, *, programme: bool = True) -> str:
     """The label of a near-miss, deposit-body or best exploration hole, or of one of its tier's
     options that the package draws beside it."""
 
+    name = d["shown"]
     if d["tier"] == DEPOSIT_BODY:
         if not programme:
-            return f"{d['name']} (deposit-body design option)"
-        return f"{d['name']}, deposit-body hole through {body_evidence(d['row'])}"
+            return f"{name} (deposit-body design option)"
+        return f"{name}, deposit-body hole through {body_evidence(d['row'])}"
     if not programme:
-        return f"{d['name']} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
-    return f"{d['name']} ({tier_kind(d, rank)}, NOT A TARGET)"
+        return f"{name} ({OPTION_KINDS[d['tier']]} design option, NOT A TARGET)"
+    return f"{name} ({tier_kind(d, rank)}, NOT A TARGET)"
 
 
 def tier_aim(d: dict[str, Any]) -> str:

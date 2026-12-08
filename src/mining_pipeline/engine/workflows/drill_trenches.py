@@ -100,7 +100,6 @@ def trench_programme(
     from mining_pipeline.core.drilling.body_trenches import body_grounds
     from mining_pipeline.core.drilling.measured_plane import specified_plane
     from mining_pipeline.core.drilling.planning import region_geometry
-    from mining_pipeline.core.drilling.trench_design import TrenchSearch
     from mining_pipeline.core.drilling.trench_grounds import (
         NEAR_MISS_GROUND,
         TARGET_GROUND,
@@ -108,6 +107,7 @@ def trench_programme(
         cell_grounds,
         save_trench_inputs,
     )
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 
     out = ctx.stage("06_designs")
     model = targets["model"]
@@ -144,8 +144,8 @@ def retrench(ctx: Context) -> dict[str, Any]:
     ``previous``), with this specification's ``designs.trenches`` and structure, without its
     targets stage."""
 
-    from mining_pipeline.core.drilling.trench_design import TrenchSearch
     from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND, load_trench_inputs
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 
     out = ctx.stage("06_designs")
     path = out / LAYER_FILE
@@ -200,11 +200,11 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
     from mining_pipeline.core.drilling.trench_design import (
         ACCESS_REFUSALS,
         REACH_REFUSALS,
-        TRENCH_BASES,
         design_trenches,
         ground_columns,
     )
     from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND, shared_grounds
+    from mining_pipeline.core.drilling.trench_settings import TRENCH_BASES
 
     measured, traces = _structures(ctx)
     # A body is a deposit model's ground, not the calculation's: a shared anomaly over it is found
@@ -282,6 +282,7 @@ def _design(ctx: Context, layer, grounds, channel, search, boundary, sites, out:
                 "target_m_p90",
                 "expected_target_m_per_m",
                 "regions_crossed",
+                "site_flag",
                 *(field for field in BODY_TRENCH_FIELDS if field in programme),
             ]
         ].to_dict("records"),  # fmt: skip
@@ -358,10 +359,12 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
     with why, those considered and not proposed among them; where an access is declared or the
     vehicle reach applies, the lines each refused."""
 
+    from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
     from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
     parts = []
-    for row in programme.itertuples():
+    records_of = programme.to_dict("records")
+    for row, own in zip(programme.itertuples(), records_of, strict=True):
         price = row.cost_usd
         cost = (
             f", USD {price:,.0f}"
@@ -376,7 +379,8 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
             else ""
         )
         parts.append(
-            f"{row.trench_id} across {row.ground_kind} {row.region_id}{body} ({row.length_m:.0f} "
+            f"{marked(row.trench_id, own)} across {row.ground_kind} {row.region_id}{body} "
+            f"({row.length_m:.0f} "
             f"m at azimuth {row.azimuth_deg:.0f}, {row.slope_handling}; {row.volume_m3:.0f} m3, "
             f"{row.samples} samples{cost}; {row.information_gain_nats:.3f} nats, expected "
             f"{row.expected_target_m:.1f} m of target, P10-P90 {row.target_m_p10:.0f}-"
@@ -401,8 +405,16 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
         )
     if reach is not None:
         cut_off = sum(int(record.get("unreachable") or 0) for record in records)
+        kept = [str(own["trench_id"]) for own in records_of if flagged(own)]
         sited += (
             f" Every trench is {reach.words()}, at one point of its dug stretch at least "
             f"(designs.search.reachability); the rule refused {cut_off} candidate lines."
         )
+        if kept:
+            sited += (
+                f" No line that can be dug across the ground of {', '.join(kept)} is one a "
+                "vehicle reaches, so each is kept at its best line, flagged and marked with an "
+                "asterisk (the owner's decision of 8 December 2026 for holes, extended to "
+                f"trenches). {site_footnote({'reachability': reach.record()}, trench=True)}"
+            )
     return "Trench designs (Trench_Designs.csv): " + "; ".join(parts) + "." + costs + sited

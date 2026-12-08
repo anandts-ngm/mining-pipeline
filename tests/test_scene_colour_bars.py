@@ -190,7 +190,7 @@ def test_the_legend_draws_a_colour_bar_for_each_scale_shown(tmp_path):
     assert result["pressed"] == [False, "false", False]
     assert result["mongolian"] == [
         "Хувийн цахилгаан эсэргүүцэл (1)",
-        "Соронзон мэдрэмж (1)",
+        "Соронзон мэдрэх чадвар (1)",
         "Зүсэлт бүрийг өөрийн сунгалтаар",
         "0.00001–0.1 SI · логарифм · геофизикийн солонго",
     ]

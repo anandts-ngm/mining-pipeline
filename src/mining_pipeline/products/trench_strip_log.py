@@ -170,7 +170,7 @@ def _profile(ax, D: PackageDrawing, t: dict, log: StripLog, scale: int) -> None:
     ax.tick_params(labelsize=5.8, pad=1.5)
     ax.set_ylabel("RL (m)", fontsize=5.6)
     ax.set_title(
-        f"{t['name']}: the ground and what is dug, true scale 1:{scale:,} (chainage and "
+        f"{t['shown']}: the ground and what is dug, true scale 1:{scale:,} (chainage and "
         f"elevation alike); dug {log.reach:g} m deep, hatched where stepped, pits as squares",
         fontsize=7.4,
         loc="left",
@@ -406,7 +406,7 @@ def strip_log_figure(D: PackageDrawing, t: dict, log: StripLog, summary: list[st
     page_h = A4L[1]
     kind = GROUND_WORDS.get(t["kind"], t["kind"])
     fig.suptitle(
-        f"{S.title}: trench {t['name']}, across {kind} {t['region_id']}"
+        f"{S.title}: trench {t['shown']}, across {kind} {t['region_id']}"
         + (f" ({t['row'].get('body_id')})" if t["kind"] == "deposit body" else ""),
         fontsize=11, fontweight="bold", x=0.04, ha="left", y=0.978,
     )  # fmt: skip

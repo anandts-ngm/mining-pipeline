@@ -29,6 +29,7 @@ from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_specification
+from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
 from mining_pipeline.core.drilling.design_records import (
     design_tables,
     drawn_rows,
@@ -59,10 +60,10 @@ from mining_pipeline.core.drilling.package_models import (
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.package_tiers import (
+    design_label,
     expected_target,
     read_tiers,
     tier_details,
-    tier_label,
     tier_ranks,
 )
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
@@ -251,6 +252,9 @@ class PackageScene:
     #: holes by id (``package_tiers``).
     tier_record: dict[str, Any]
     tier_grounds: dict[str, dict[str, Any]]
+    #: The run's record of its collar sites (``Designs_Summary.json``'s ``collar_sites``), whose
+    #: limits word the footnote of a hole kept without an accessible site.
+    site_record: dict[str, Any]
     no_hole: dict[str, Any]
     near_miss: dict[str, Any]
     undecided: list[dict[str, Any]]
@@ -1129,6 +1133,9 @@ def _build_designs(S: PackageScene) -> None:
         run_id = str(row.get("run_hole_id", name)) if in_programme else ""
         d: dict[str, Any] = {
             "name": name,
+            # As pages show it, starred where kept without an accessible site; ``name`` names files.
+            "shown": marked(name, row),
+            "site_note": site_footnote(S.site_record) if flagged(row) else "",
             "run_hole_id": run_id,
             "design_id": str(row["design_id"]),
             "region_id": str(row.get("region_id", "")),
@@ -1146,18 +1153,8 @@ def _build_designs(S: PackageScene) -> None:
             "tier": tier_of(row.get("tier")),
             "tier_rank": tiered.get(i, 0),
         }
-        renamed = in_programme and run_id != name
         rank = int(num(row.get("programme_rank", i + 1)))
-        d["label"] = (
-            f"{name} (programme hole {rank}" + (f", the run's {run_id}" if renamed else "") + ")"
-            if in_programme and d["tier"] == TARGET
-            else tier_label(d, d["tier_rank"], programme=in_programme)
-            if d["tier"] != TARGET
-            else f"{name} (Pareto-optimal option)"
-            if d["pareto"]
-            else f"{name} (a design of the contingent plan)"
-        )
-        d["label"] = settings.labels.get(run_id or name, d["label"])
+        d["label"] = design_label(d, rank, run_id, settings.labels.get(run_id or name))
         d.update(collar_azimuths(S, e, n, z, float(row["azimuth_deg"])))
         d["md"], d["e"], d["n"], d["z"] = straight_trace(
             e, n, z, d["azimuth_grid"], d["dip"], d["length"]

@@ -16,7 +16,7 @@ testing its top cheaply.
 A body trench is judged by what its channel samples would tell about its body, not by what they
 would tell about the calculation's target model: a line is kept only where its dug samples or
 pits read at least one of the body's own columns, and the minimum information a trench must give
-in the calculation's models (``trench_design.TrenchSearch.minimum_information_nats``) does not
+in the calculation's models (``trench_settings.TrenchSearch.minimum_information_nats``) does not
 drop it. What it would tell about the body in money, its cost and its class are
 ``drilling.hole-value``'s, which values it as it values a deposit-body hole.
 """

@@ -259,13 +259,19 @@ def test_a_trench_is_reachable_where_one_point_of_its_dug_stretch_is(tmp_path):
     gated = _read(tmp_path, {"no_go": {"path": "gate.gpkg"}, "basis": "test"})
     shut = build_reach(_flat, rule=RULE, licence=licence, access=fenced, epsg=EPSG)
     table, (record,) = _trenches(shut)
-    assert table.empty and record["unreachable"] > 0 and record["feasible"] == 0
-    assert "no vehicle can drive to any point of its dug stretch" in record["reason"]
+    # The reach refuses every line inside the fence, and the ground keeps its best such line,
+    # flagged (the owner's decision of 8 December 2026 for holes, extended to trenches).
+    assert record["unreachable"] > 0 and record["feasible"] == 0
+    assert record["fallback"] and record["fallback_lines"] > 0 and record["status"] == "trenched"
+    assert len(table) and (table.site_flag == "unreachable").all() and not table.reachable.any()
+    assert list(table[table.programme.astype(bool)].status) == ["proposed, no accessible site"]
     open_ = build_reach(_flat, rule=RULE, licence=licence, access=gated, epsg=EPSG)
     table, (record,) = _trenches(open_)
     assert len(table) and list(table.columns) == [*TRENCH_COLUMNS, *REACH_FIELDS]
     assert table.reachable.all() and (table.route_length_m > 0).all()
+    assert table.site_flag.isna().all() and set(table.status) <= {"proposed", "option"}
     assert record["status"] == "trenched" and record["unreachable"] == 0
+    assert not record["fallback"] and record["fallback_lines"] == 0
 
 
 def test_the_run_counts_what_the_reach_removed_and_writes_its_grids(tmp_path):
@@ -409,3 +415,111 @@ def test_the_reach_reads_a_raster_terrain_between_its_cell_centres(tmp_path):
     twin = read_bilinear(InsetTerrain(inset, nearest))
     assert twin.inset.bilinear and twin.base.native.bilinear and not nearest.native.bilinear
     assert read_bilinear(_plateau) is _plateau
+
+
+def _island(x, y):
+    """The whole licence raised 60 m and ringed by cliffs just outside it: no vehicle reaches
+    any site in it, and its top is flat."""
+
+    x, y = _xy(x, y)
+    on = (x >= -30) & (x <= 1030) & (y >= -30) & (y <= 1030)
+    return np.where(on, GROUND + TOP, GROUND)
+
+
+def _tilted(x, y):
+    """The grid's ground tilted at 20 degrees to the east about the licence's middle, too steep
+    for a rig everywhere."""
+
+    x, y = _xy(x, y)
+    return GROUND + (x - 500.0) * math.tan(math.radians(20.0))
+
+
+def _ground_search(model, terrain, reach=None):
+    """One ground searched as every tier searches it (``drill_context.search_ground``), and the
+    collar sites that counted it."""
+
+    from mining_pipeline.engine.workflows.drill_context import Context, search_ground
+
+    search = TrajectorySearch.declared(SPEC["designs"]["search"])
+    designs = {
+        "sites": Sites(terrain=terrain, reach=reach),
+        "eligible": GROUND - model.centres()[:, 2] >= 30.0,
+        "boundary": LICENCE,
+        "rigs": RIGS,
+        "search": search,
+        "channel": None,
+    }
+    ctx = Context(spec={"seed": 7}, spec_dir=Path("."), output=Path("."),
+                  rng=np.random.default_rng(0))  # fmt: skip
+    found, _ = search_ground(ctx, model, _region(model), designs, None, tier="target")
+    return found, designs["sites"], search
+
+
+def test_a_ground_no_vehicle_reaches_keeps_its_hole_flagged_and_a_reached_one_its_own():
+    """The owner's decision of 8 December 2026: a ground no site of which a vehicle reaches is
+    searched again with the reach set aside and keeps its holes, each flagged; where a site is
+    reached, the ordinary search's designs stand, unflagged."""
+
+    from mining_pipeline.core.drilling.collar_sites import SITE_FLAG
+
+    model = _model()
+    cut_off = build_reach(_island, rule=RULE, licence=LICENCE, epsg=EPSG)
+    found, sites, search = _ground_search(model, _island, cut_off)
+    (counted,) = sites.table().to_dict("records")
+    assert len(found) and (found[SITE_FLAG] == "unreachable").all()
+    assert not found.reachable.any() and found.route_length_m.isna().all()
+    assert counted["kept"] == 0 and counted["unreachable"] > 0
+    assert counted["fallback"] and counted["fallback_designs"] == len(found)
+    assert sites.totals()["fallback"] == 1
+    assert "searched again with the 15 degree slope limit and the vehicle reach set aside" in (
+        sites.note(search) or ""
+    )
+    # Where the plain below the cliffs is reached, the holes stand there as the search alone
+    # puts them, and carry no flag.
+    reached = build_reach(_plateau, rule=RULE, licence=LICENCE, epsg=EPSG)
+    found, sites, _ = _ground_search(model, _plateau, reached)
+    alone, _ = _search_region(model, terrain=_plateau, reach=reached)
+    (counted,) = sites.table().to_dict("records")
+    assert len(found) and found.reachable.all() and found[SITE_FLAG].isna().all()
+    assert not counted["fallback"] and counted["fallback_designs"] == 0
+    pd.testing.assert_frame_equal(found.drop(columns=SITE_FLAG), alone)
+
+
+def test_a_ground_too_steep_for_a_rig_everywhere_keeps_its_hole_flagged_too_steep():
+    from mining_pipeline.core.drilling.collar_sites import SITE_FLAG
+
+    found, sites, search = _ground_search(_model(), _tilted)
+    (counted,) = sites.table().to_dict("records")
+    assert len(found) and (found[SITE_FLAG] == "too steep").all()
+    assert (found.terrain_slope_deg > search.maximum_terrain_slope_deg).all()
+    assert counted["kept"] == 0 and counted["too_steep"] > 0 and counted["fallback"]
+    # Without a declared access or reach, the run still notes the search made again.
+    assert "searched again with the 15 degree slope limit set aside" in (sites.note(search) or "")
+
+
+def test_a_flagged_hole_or_trench_is_marked_with_one_footnote_worded_from_the_run():
+    from mining_pipeline.core.drilling.collar_sites import marked, site_flag, site_footnote
+
+    reach = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
+    assert site_footnote({"maximum_terrain_slope_deg": 15.0, "reachability": reach}) == (
+        "* No site for this hole meets the 15° collar slope and vehicle-access limits (15° along "
+        "a vehicle's way, 10° across it): its collar stands on steep ground, or on ground no "
+        "vehicle reaches from open ground or a declared track (a hilltop or a ridge ringed by "
+        "steep slopes). Access must be built, or the site checked in the field, before it is "
+        "drilled."
+    )
+    assert site_footnote({"maximum_terrain_slope_deg": 12.0, "reachability": None}) == (
+        "* No site for this hole meets the 12° collar slope limit: its collar stands on steep "
+        "ground. Access must be built, or the site checked in the field, before it is drilled."
+    )
+    assert site_footnote({"reachability": reach}, trench=True) == (
+        "* No line for this trench meets the vehicle-access limits (15° along a vehicle's way, "
+        "10° across it): no vehicle reaches any point of it from open ground or a declared track "
+        "(a hilltop or a ridge ringed by steep slopes). Access must be built, or the site checked "
+        "in the field, before it is dug."
+    )
+    assert site_flag(22.0, False, 15.0) == "too steep; unreachable"
+    assert site_flag(3.0, None, 15.0) == "" and site_flag(3.0, True, 15.0) == ""
+    assert marked("AJDH-DB03", {"site_flag": "unreachable"}) == "AJDH-DB03*"
+    # A table read back from its CSV holds an empty flag as NaN: no asterisk.
+    assert marked("AJDH-DB01", {"site_flag": math.nan}) == "AJDH-DB01"

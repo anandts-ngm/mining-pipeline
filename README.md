@@ -36,10 +36,10 @@ include:
 
 | Area | Operations |
 |---|---|
-| Remote sensing and terrain | `terrain.process`, `remote-sensing.process`, `remote-sensing.package`, `interpretation.mineral-systems`, `interpretation.geological-mapping` |
+| Remote sensing and terrain | `terrain.process`, `remote-sensing.process`, `remote-sensing.package`, `interpretation.mineral-systems`, `interpretation.mineral-systems-package`, `interpretation.geological-mapping` |
 | Geophysics | `magnetics.process`, `magnetics.package`, `ip.process`, `ip.package`, `ip.volume-package`, `radiometrics.process` |
 | Geochemistry and geology | `pxrf.process`, `assays.process`, `geochemistry.package`, `geology.package`, `interpretation.geochemical-zonation` |
-| Drilling | `drilling.database`, `drilling.calculate`, `drilling.hole-value`, `drilling.package`, `drilling.trench-package`, `drilling.model-check`, `drilling.deposit-check` |
+| Drilling | `drilling.database`, `drilling.database-package`, `drilling.calculate`, `drilling.hole-value`, `drilling.package`, `drilling.trench-package`, `drilling.model-check`, `drilling.deposit-check` |
 | Interpretation and value | `interpretation.deposit-hypotheses`, `interpretation.deposit-value`, `interpretation.deposit-maps`, `interpretation.area-ranking`, `interpretation.body-inventory`, `interpretation.line-sheets` |
 | Deliverables | `interpretation.scene` (the 3-D view), `interpretation.licence-project` (the licence's QGIS project) |
 
@@ -61,8 +61,11 @@ folder holds:
 runs or earlier steps it reads. `mining-pipeline chain run` freezes the code at a commit into
 a snapshot, waits for enough free memory before each step, records every step's state, and
 can be started detached to run overnight. A step not selected with `--only` stands for its
-latest successful run, so a chain can be resumed or partly rerun. `mining-pipeline update`
-writes the chain that reruns everything a change reaches.
+latest successful run, so a chain can be resumed or partly rerun. A licence's run graph
+(`config/pipelines/<licence>.json`, written by `mining-pipeline pipeline capture`) holds each
+step of its processing once with its last sealed run; `mining-pipeline update` writes from it
+the chain that reruns everything a change reaches, and once that chain has run, points the
+licence's deliverables and graph at the new runs.
 
 **The processing standard.** `config/methodology/processing_standard.json` holds the default
 of every scientific setting, each with its published basis, or labelled as a judgement where
@@ -101,7 +104,9 @@ mining-pipeline run --config <area config> --workflow <domain.operation> --spec 
 mining-pipeline run --config <area config> --workflow <domain.operation> --spec <spec>
 mining-pipeline inspect <run id> --config <area config>
 mining-pipeline chain run <chain.json> [--only "drill-*,scene"] [--dry-run] [--detach]
-mining-pipeline update <licence> --tag <tag> --changed <step or run>
+mining-pipeline pipeline capture <chain.json>... --licence <licence>   a licence's run graph
+mining-pipeline update <licence> --tag <tag> --changed <step or run> [--run]
+mining-pipeline update <licence> --tag <tag> --record-deliverables   once its chain has run
 mining-pipeline runs prune <work roots>                    list; delete only with --delete
 mining-pipeline runs locks <work roots>
 mining-pipeline runs compare <new run> <old run>          outputs value by value; exit 1 if they differ
@@ -119,16 +124,22 @@ they draw on) are listed in `config/deliverables/<licence>.json`; `runs prune` k
 
 ## The 3-D viewer
 
-The viewer is TypeScript in `src/mining_pipeline/products/viewer/`. Edit only the `.ts`
-files, then compile and commit the `.js` beside each one:
+Each licence's 3-D view is one offline HTML page that fetches nothing: three.js draws it, and
+its surfaces travel in meshoptimizer's compressed form, decoded in the page. The viewer is
+TypeScript in `src/mining_pipeline/products/viewer/`. Edit only the `.ts` files, then compile
+and commit the `.js` beside each one:
 
 ```text
 npm run typecheck
 npm run build
 ```
 
-CI fails when a `.js` does not match its `.ts`. Every word the view shows has a Mongolian
-entry: the page's own words in `scene_i18n.ts` and a licence's names in its scene
+CI fails when a `.js` does not match its `.ts`. The libraries the page carries are bundled
+from the versions `package.json` pins: `npm run vendor` writes `vendor_three.js` (three.js and
+three-mesh-bvh) and meshoptimizer's WebAssembly encoder and decoder
+(`core/spatial/meshopt_*.wasm`), and CI fails when they differ from a fresh build. The view
+opens in Mongolian for a reader who has not chosen a language, and every word it shows has a
+Mongolian entry: the page's own words in `scene_i18n.ts` and a licence's names in its scene
 configuration's `translations`.
 
 ## Checks

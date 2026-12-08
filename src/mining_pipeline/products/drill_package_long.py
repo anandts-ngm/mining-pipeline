@@ -578,7 +578,7 @@ def _key(S: PackageScene, drawn: PanelDrawn) -> list[Any]:
             color=design_colour(d),
             lw=2.0,
             path_effects=stroke,
-            label=f"{d['name']}: az {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m",
+            label=f"{d['shown']}: az {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, {d['length']:.0f} m",
         )
         for d in S.designs
         if d["programme"] and d["name"] in drawn.designs

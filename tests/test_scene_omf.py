@@ -209,3 +209,38 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     lines = elements["IP lines"]
     assert kinds["IP lines"] == "LineSetElement" and set(_data(lines)["label"]) == {"L1"}
     assert lines.geometry.vertices.array[:, 2].min() > 1000.0
+
+
+def test_an_empty_compressed_surface_writes_no_omf_element():
+    # A shell with nothing inside its depth of investigation keeps an empty solid. In
+    # meshoptimizer's codecs its encoded text is not empty (the codecs write a header), so a
+    # reader must ask for its triangles, not for text: the OMF file refuses an empty surface.
+    from mining_pipeline.core.datasets.scientific_scene import (
+        compressed_surface,
+        encode_display_surface,
+    )
+    from mining_pipeline.core.spatial.model_surfaces import has_triangles
+    from mining_pipeline.products import scene_omf
+
+    triangle = encode_display_surface(
+        np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]), np.array([[0, 1, 2]])
+    )
+    empty = compressed_surface(
+        encode_display_surface(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+    )
+    assert empty["faces"]
+    assert not has_triangles(empty)
+    assert has_triangles(compressed_surface(triangle))
+    assert not has_triangles(encode_display_surface(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    body = {
+        "name": "shell",
+        **compressed_surface(triangle),
+        "doi_solid": empty,
+        "display_shell": empty,
+    }
+
+    elements = list(scene_omf._shells([body]))
+
+    assert [element.name for element in elements] == ["shell (whole shell)"]
+    cells = elements[0].cells
+    assert cells is not None and cells.shape == (1, 3)

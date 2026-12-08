@@ -201,6 +201,56 @@ type SceneSolidPieces = {
     plan_length_m: (number | null)[];
     plan_width_m: (number | null)[];
     long_axis_bearing_deg: (number | null)[];
+    /** Each piece's characteristics, null for one that encloses no cell's centre; a page
+        written before 8 December 2026 has none. */
+    characteristics?: (SceneCharacteristics | null)[];
+};
+
+/** A body's characteristics, read by the pipeline from its own cells where the view was made
+    (body_characteristics.of_cells; the owner's request of 8 December 2026): where it lies, its
+    shape and orientation, what the models read in it and how far it can be trusted. A value its
+    shape does not support is null, and ``plane`` says why. */
+type SceneCharacteristics = {
+    kind: string;
+    cells: number;
+    cell_m: number;
+    centroid_m: (number | null)[];
+    /** Its spans along its principal axes, longest first. */
+    axes_m: (number | null)[];
+    shape: string | null;
+    equant: boolean;
+    /** Its shortest span over its intermediate, which sets whether it has a plane. */
+    shortest_to_middle?: number | null;
+    plane: 'defined' | 'weakly defined' | 'open at depth' | 'not flattened' | 'too few cells';
+    strike_deg: number | null;
+    dip_deg: number | null;
+    dip_direction_deg: number | null;
+    dip_class: string | null;
+    strike_length_m: number | null;
+    down_dip_extent_m: number | null;
+    true_thickness_m: number | null;
+    plunge_deg: number | null;
+    trend_deg: number | null;
+    pieces: number;
+    open_base_share: number | null;
+    inside_doi_share?: number | null;
+    doi_basis?: string | null;
+    other_doi_shares?: Record<string, number>;
+    /** A piece's: the share of its cells every member of its model's ensemble holds. */
+    ensemble_share?: number;
+    /** A deposit body's: its inventory's ensemble members, how many draw it and the median share
+        of its cells they keep. */
+    members?: {count: number; present: number; kept_share: number | null} | null;
+    plane_spread_deg?: [number, number] | null;
+    /** A piece's: the pieces of the other levels of its shell it shares cells with. */
+    levels?: {level: number; pieces: number; depth_to_top_m: number | null; depth_to_base_m: number | null; volume_m3: number}[];
+    /** A deposit body's: its inventory's cutoff and depth-of-investigation variants. */
+    variants?: {family: string; name: string; level: number; present: boolean; kept_share: number | null;
+        depth_to_top_m?: number | null; depth_to_base_m?: number | null; volume_m3?: number | null}[];
+    threshold_volume_ratio?: number | null;
+    threshold_extent_status?: string | null;
+    /** What each model of the view reads in its cells (scene_characteristics.read_properties). */
+    properties?: {quantity: string; unit: string; model: string; run: string; cells: number; share: number; p10: number; median: number; p90: number}[];
 };
 
 /** A model as a deposit-hypotheses run ranked it for one body. */
@@ -273,6 +323,9 @@ type SceneDeposit = {
     top: SceneDepositModel | null;
     barren_weight: number | null;
     models: SceneDepositModel[];
+    /** Its characteristics (body_characteristics.of_inventory_body); a page written before 8
+        December 2026 has none. */
+    characteristics?: SceneCharacteristics;
 };
 
 type SceneMemberAgreement = {
@@ -309,6 +362,10 @@ type SceneCoincidence = {
     inside_both_doi_share: number | null;
     magnetic_body: SceneCoincidenceBody;
     chargeable_body: SceneCoincidenceBody;
+    /** Its depth to base and characteristics, as a geophysical anomaly body's; a page written
+        before 8 December 2026 has neither. */
+    depth_to_base_m?: number | null;
+    characteristics?: SceneCharacteristics;
 };
 
 type SceneTerrain = {
@@ -661,6 +718,10 @@ type SceneProposedTrench = {
     pit_width_m?: number;
     pit_depth_m?: number;
     source?: string;
+    /** Where it was kept though no vehicle reaches any point of it, "unreachable", and the
+        footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
+    site_flag?: string | null;
+    site_note?: string | null;
 };
 
 type SceneOverlay = EvidenceRecord & {
@@ -903,6 +964,11 @@ type SceneProposal = {
     base_rate?: "low" | "high" | null;
     /** Its class and values at each base rate (hole_value.at_base_rates). */
     at_base_rates?: SceneBaseRateValue[];
+    /** Where it was kept though no site met the collar slope limit and the vehicle reach, which
+        of them its site breaks ("too steep", "unreachable", or both joined by "; "), and the
+        footnote the asterisk after its id refers to (collar_sites.site_footnote); null otherwise. */
+    site_flag?: string | null;
+    site_note?: string | null;
 };
 
 /** A proposed hole's or trench's class and values at one published base rate, as its

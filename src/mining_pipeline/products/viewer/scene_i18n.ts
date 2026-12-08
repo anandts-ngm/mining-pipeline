@@ -122,8 +122,8 @@ const SceneI18n = (() => {
         'Loading the layers switched on…': 'Асаасан давхаргуудыг ачаалж байна…',
         'A layer switched on could not be loaded or verified. Switch it off and on to retry.': 'Асаасан давхаргыг ачаалж эсвэл шалгаж чадсангүй. Дахин оролдохын тулд унтрааж асаана уу.',
         // Models
-        'Magnetic susceptibility': 'Соронзон мэдрэмж', 'Magnetisation amplitude (MVI)': 'Соронзлолын далайц (MVI)',
-        'Chargeability': 'Цэнэглэгдэх чадвар', 'Resistivity': 'Хувийн цахилгаан эсэргүүцэл',
+        'Magnetic susceptibility': 'Соронзон мэдрэх чадвар', 'Magnetisation amplitude (MVI)': 'Соронзлолын далайц (MVI)',
+        'Chargeability': 'Цэнэгжих чадвар', 'Resistivity': 'Хувийн цахилгаан эсэргүүцэл',
         'Conductivity': 'Цахилгаан дамжуулах чанар',
         'chargeable threshold': 'цэнэглэгдэлтийн босго', 'fixed cutoff': 'тогтмол босго',
         'airborne magnetics': 'агаарын соронзон хайгуул', 'ground magnetics': 'явган соронзон хайгуул',
@@ -131,7 +131,7 @@ const SceneI18n = (() => {
         '3-D IP conductors': '3D ӨТ: дамжуулагч биетүүд', '3-D IP resistors': '3D ӨТ: эсэргүүцэл ихтэй биетүүд',
         '3-D IP chargeable ground by resistivity': '3D ӨТ: цэнэглэгдэх бүс, эсэргүүцлээр ангилсан',
         'Chargeable, conductive': 'Цэнэглэгдэх, дамжуулагч', 'Chargeable, resistive': 'Цэнэглэгдэх, эсэргүүцэл ихтэй',
-        'IP sections: chargeability': 'ӨТ огтлол: цэнэглэгдэх чадвар', 'IP sections: resistivity': 'ӨТ огтлол: хувийн эсэргүүцэл',
+        'IP sections: chargeability': 'ӨТ огтлол: цэнэгжих чадвар', 'IP sections: resistivity': 'ӨТ огтлол: хувийн эсэргүүцэл',
         'Terrain hillshade (sun 315/45)': 'Рельефийн сүүдэрлэлт (нар 315/45)', 'Residual magnetic field': 'Үлдэгдэл соронзон орон',
         // Ground labels and the floor
         'ground surface ({0}-{1} m)': 'газрын гадарга ({0}-{1} m)', 'ground {0} m': 'газар {0} m',
@@ -310,6 +310,9 @@ const SceneI18n = (() => {
         'scheelite (W)': 'шеелит (W)', 'cassiterite (Sn)': 'касситерит (Sn)', 'bismuthinite (Bi)': 'висмутин (Bi)', 'pyrite (Fe)': 'пирит (Fe)',
         'Proposed drill holes are the holes the drill calculations designed, as their drill packages draw them: each drawn in the colour its drill package draws it in, by its place in its calculation\'s programme (the first hole lime, the later ones orange, gold, dark orchid, chocolate, hot pink and slate blue in turn, a Pareto-optimal option deep sky blue), a continuous line along its planned straight path and a sleeve wider over its predicted target interval, from the run\'s median entry to its median exit, where the drilled holes are neon magenta and the historical holes sage green. A hole\'s class (a resource hole, an exploration hole or not worth drilling, as its hole-value run classes it at its base rate of record, its details giving its class and value at each published base rate; not classed where no hole-value run values it) is not its colour: its row in the list and its details name it. The best-ranked hole of each drill calculation is drawn wider. Where a calculation drew contingent plans, its programme holes and the holes the plans name are drawn, whatever their class; otherwise its programme and Pareto-optimal options, less the options and target holes a hole-value run classes as not worth drilling. A hole\'s value of information is about the target its details name as tested; the values of holes about the same target are alternatives, not a sum. A planned path is not a drilled one, and its intervals are predictions over the calculation\'s plausible models. Each hole carries its tier: a target hole is aimed at a target volume; a near-miss hole (its id carries NM) at ground whose persistence came near the bar without clearing it, at any depth, proposed beside the target holes or in their place; a deposit-body hole (DB) through a deposit-hypothesis body that glows, its leading deposit model\'s Bayes factor against barren ground at least 3, brightest body first, where no hole proposed before it already runs through the body, drawn a sleeve wider over its stretch through the body, and its details name the body; a best exploration hole (EX) at the ground closest to being a target, only where the calculation proposes no target, near-miss or deposit-body hole. Near-miss, deposit-body and best exploration holes are not target holes, and their details say so.':
             'Санал болгож буй өрмийн цооногууд нь өрөмдлөгийн тооцоонуудын зураг төсөлдсөн цооногууд бөгөөд өрөмдлөгийн багцуудтай адил зурсан: цооног бүрийг өрөмдлөгийн багцад нь зурагдсан өнгөөр, тооцооныхоо хөтөлбөр дэх байраар (эхний цооног шар ногоон, дараагийнхууд нь ээлжлэн улбар шар, алтлаг шар, бараан нил ягаан, шоколадан бор, тод ягаан, шифер хөх, Парето-оновчтой хувилбар тэнгэрийн цэнхэр), төлөвлөсөн шулуун чиглэлийн дагуу тасралтгүй шугамаар, таамагласан зорилтот интервал дээр нь (ажиллагааны медиан орох цэгээс медиан гарах цэг хүртэл) илүү өргөн ханцуйгаар зурсан бол өрөмдсөн цооногуудыг неон ягаан, түүхэн цооногуудыг саарал ногоон өнгөөр зурна. Цооногийн ангилал (цооногийн үнэ цэнийн ажиллагаа үндсэн суурь давтамжаараа ангилсан нөөцийн цооног, хайгуулын цооног эсвэл өрөмдөх үнэ цэнэгүй; дэлгэрэнгүй нь хэвлэн нийтлэгдсэн суурь давтамж тус бүрээрх ангилал, үнэ цэнийг өгнө; цооногийн үнэ цэнийн ажиллагаа үнэлээгүй бол ангилаагүй) нь өнгөөр илэрхийлэгдэхгүй: жагсаалт дахь мөр болон дэлгэрэнгүй нь түүнийг нэрлэнэ. Өрөмдлөгийн тооцоо бүрийн хамгийн өндөр эрэмбэтэй цооногийг илүү өргөн зурсан. Тооцоо нөхцөлт төлөвлөгөө гаргасан бол түүний хөтөлбөрийн цооногууд болон төлөвлөгөөнүүдийн нэрлэсэн цооногуудыг ангиллаас үл хамааран зурна; эс бөгөөс хөтөлбөр болон Парето-оновчтой хувилбаруудыг, цооногийн үнэ цэнийн ажиллагаа өрөмдөх үнэ цэнэгүй гэж ангилсан хувилбарууд болон зорилтот цооногуудыг хасаж зурна. Цооногийн мэдээллийн үнэ цэнэ нь дэлгэрэнгүйд нь шалгах зорилт гэж заасан зорилтын тухай; нэг зорилтын тухай цооногуудын үнэ цэнэ нь бие биеэ орлох хувилбарууд бөгөөд тэдгээрийг нэмэхгүй. Төлөвлөсөн чиглэл нь өрөмдсөн цооног биш бөгөөд интервалууд нь тооцооны боломжит загварууд дээрх таамаглал юм. Цооног бүр өөрийн түвшинтэй: зорилтот цооног нь зорилтот эзлэхүүн рүү чиглэнэ; зорилтод ойртсон газрын цооног (дугаартаа NM агуулна) нь тогтвортой байдал нь босгод ойртсон боловч давж гараагүй газар руу гүнээс үл хамааран чиглэх бөгөөд зорилтот цооногуудын хажуугаар эсвэл тэдгээрийн оронд санал болгогдоно; ордын биетийн цооног (DB) нь тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор нь 3-аас багагүй, гэрэлтэж буй ордын таамаглалын биетийг дайрах бөгөөд хамгийн тод биетээс эхлэн, өмнө нь санал болгосон цооног тухайн биетийг дайраагүй үед санал болгогдож, биетийг дайрах хэсэгтээ илүү өргөн ханцуйгаар зурагдах ба дэлгэрэнгүйд нь биетийг нэрлэнэ; хамгийн сайн хайгуулын цооног (EX) нь зорилт болоход хамгийн ойр газар руу чиглэх бөгөөд тооцоо зорилтот, зорилтод ойртсон газрын эсвэл ордын биетийн цооног санал болгоогүй үед л санал болгогдоно. Зорилтод ойртсон газрын, ордын биетийн болон хамгийн сайн хайгуулын цооногууд нь зорилтот цооног биш бөгөөд дэлгэрэнгүйд нь үүнийг заасан.',
+        // A proposed hole or trench kept though no site met the slope limit and the vehicle reach
+        'Site': 'Байршил', 'Note': 'Тайлбар', 'Too steep for a rig': 'Өрмийн машин зогсоход хэт эгц',
+        'No vehicle reaches it': 'Тээврийн хэрэгсэл хүрэхгүй',
         // The tier of a proposed hole
         'Tier': 'Түвшин', 'Target hole': 'Зорилтот цооног',
         'Near-miss hole: not a target': 'Зорилтод ойртсон газрын цооног: зорилт биш',
@@ -477,7 +480,7 @@ const SceneI18n = (() => {
         "Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label.": "Унтраасан үед: ордын таамаглалын биет бүрийг олдсон хэмжигдэхүүнийх нь өнгөөр будах ба тэргүүлэх ордын загварынх нь өнгө шошгон дээрх цэг болно.",
         'Measured quantity (fill)': 'Хэмжсэн хэмжигдэхүүн (будаг)',
         'Deposit type (dot on the label)': 'Ордын төрөл (шошгон дээрх цэг)',
-        'Magnetic susceptibility or magnetisation': 'Соронзон мэдрэмж эсвэл соронзлол',
+        'Magnetic susceptibility or magnetisation': 'Соронзон мэдрэх чадвар эсвэл соронзлол',
         'Resistivity or conductivity': 'Хувийн цахилгаан эсэргүүцэл эсвэл цахилгаан дамжуулах чанар',
         "Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead.": "Тус бүрийг олдсон хэмжигдэхүүнийх нь өнгөөр будсан, хэмжигдэхүүн бүрт нэг өнгө, утгаар нь биш. Харагдац хэсгийн «Биетүүдийг ордын загвараар будах» нь оронд нь загваруудынх нь өнгөөр будна.",
         "Proposed trench: planned, not dug": "Санал болгож буй суваг: төлөвлөсөн, ухаагүй",
@@ -698,6 +701,77 @@ const SceneI18n = (() => {
             'Зүсэлт бүр өөрийн 2–98-р перцентилийн сунгалттай, палитрын бүрэн өнгөөр, ӨТ-ийн багцуудын зурдагаар.',
         "Off: every section on the fixed scale its quantity's shells are coloured on, in their colours.":
             'Унтраалттай үед: зүсэлт бүр өөрийн хэмжигдэхүүний бүрхүүлүүдийг будсан тогтмол шкалаар, тэдгээрийн өнгөөр.',
+        // A body's characteristics (scene_body_characteristics.ts), in the owner's terms of 8
+        // December 2026 where the owner gave them.
+        'Geometry and orientation': 'Геометр ба байрлал', 'Physical properties': 'Физик шинж чанар',
+        'Continuity and uncertainty': 'Үргэлжлэл ба тодорхой бус байдал', 'What this body is': 'Энэ биет юу болох',
+        'Centroid coordinates (X, Y, Z)': 'Төвийн координат (X, Y, Z)', 'Depth to top': 'Дээд хил хүртэлх гүн',
+        'Depth to bottom': 'Доод хил хүртэлх гүн', 'Strike azimuth': 'Суналын азимут', 'Dip angle': 'Уналын өнцөг',
+        'Dip direction': 'Уналын чиглэл', 'Plunge and trend': 'Шугаман тэнхлэгийн налуу ба чиглэл',
+        'Strike length': 'Суналын дагуух урт', 'Down-dip extent': 'Уналын дагуух урт', 'True thickness': 'Жинхэнэ зузаан',
+        'Morphology': 'Хэлбэр', 'Morphology basis': 'Хэлбэрийн үндэслэл', 'Principal spans': 'Үндсэн тэнхлэгүүдийн дагуух хэмжээ',
+        'Inside the depth of investigation': 'Судалгааны гүнд орох хувь',
+        'Inside the other depths of investigation': 'Судалгааны бусад гүнд орох хувь', 'Open at depth': 'Гүндээ нээлттэй',
+        'Ensemble': 'Ансамбль', 'Plane spread': 'Хавтгайн тархалт', 'Volume across the cutoffs': 'Хязгаарын утгуудын хоорондох эзлэхүүн',
+        'Cell size': 'Нүдний хэмжээ', 'Not a mineralized body': 'Эрдэсжсэн биет биш', 'Not given': 'Өгөөгүй',
+        'Orientation': 'Сунал ба унал','Continuity': 'Үргэлжлэл', 'Geometry': 'Геометр', 'Property': 'Шинж чанар',
+        'Median': 'Медиан', 'P10–P90': '10–90-р перцентиль', 'Cells read': 'Уншсан нүд', 'Variant': 'Хувилбар',
+        'Cells kept': 'Үлдсэн нүд', 'Cutoff {0}': '{0} хязгаарын утга', 'Cut at {0}': '{0}-аар огтолсон','Not drawn': 'Зураагүй',
+        'Tabular': 'Хавтан хэлбэртэй', 'Pipe-like': 'Хоолой хэлбэртэй', 'Lenticular': 'Мэшил хэлбэртэй', 'Irregular': 'Жигд бус хэлбэртэй',
+        'horizontal': 'хэвтээ', 'shallow dipping': 'бага уналтай', 'moderately inclined': 'налуу', 'steeply inclined': 'их уналтай',
+        'very steep': 'эгц уналтай', 'vertical': 'босоо',
+        'Geophysical anomaly body': 'Геофизикийн гажлын биет', 'Interpreted geological body': 'Геологийн тайллын биет',
+        'Its intermediate span is at least three times its shortest: a sheet (a judgement, as the body inventory classes its bodies).':
+            'Дунд тэнхлэгийн дагуух хэмжээ нь хамгийн богинынхоо гурваас доошгүй дахин их: хавтан (биетийн бүртгэлийн ангиллаар; шинжээчийн дүгнэлт).',
+        'Its longest span is at least three times its intermediate: a pipe (a judgement, as the body inventory classes its bodies).':
+            'Хамгийн урт тэнхлэгийн дагуух хэмжээ нь дунд тэнхлэгийнхээ гурваас доошгүй дахин их: хоолой (биетийн бүртгэлийн ангиллаар; шинжээчийн дүгнэлт).',
+        'Its shortest span is at most two thirds of its intermediate but more than a third: flattened (Zingg, 1935), not a sheet.':
+            'Хамгийн богино тэнхлэгийн дагуух хэмжээ нь дунд тэнхлэгийнхээ гуравны хоёроос ихгүй боловч гуравны нэгээс их: хавтгайрсан (Зинг, 1935), хавтан биш.',
+        'No span is three times the next, and it is not flattened (Zingg, 1935).':
+            'Аль ч тэнхлэгийн дагуух хэмжээ дараагийнхаасаа гурав дахин их биш, хавтгайрсан ч биш (Зинг, 1935).',
+        "None: open at depth and dipping under 45°, its plane would be the depth of investigation's":
+            'Байхгүй: гүндээ нээлттэй, 45°-аас бага уналтай тул хавтгай нь судалгааны гүнийх болно',
+        'Defined: shortest axis {0} of the middle': 'Тодорхой: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}',
+        'Weakly defined: shortest axis {0} of the middle': 'Сул тодорхойлогдсон: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}',
+        'None: not flattened, its shortest axis {0} of the middle, so it has no plane':
+            'Байхгүй: хавтгайрсан биш, хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0} тул хавтгайгүй',
+        'weakly defined': 'сул тодорхойлогдсон',
+        'None: too few cells to have a shape': 'Байхгүй: хэлбэр тогтооход нүд хэт цөөн',
+        'None: no span is 1.5 times the next, so it has no long axis':
+            'Байхгүй: аль ч тэнхлэгийн дагуух хэмжээ дараагийнхаасаа 1.5 дахин их биш тул урт тэнхлэггүй',
+        "The model cells at or above a shell's level: where the survey measured a contrast, not rock seen.":
+            'Бүрхүүлийн түвшинд буюу түүнээс дээш утгатай загварын нүднүүд: судалгаагаар ялгарал хэмжигдсэн газар, нүдээр харсан чулуулаг биш.',
+        "A model's body that a deposit-hypotheses run scored against the deposit models: an interpretation of the survey, not rock seen.":
+            'Ордын таамаглалын ажиллагаа ордын загваруудтай харьцуулан үнэлсэн загварын биет: судалгааны тайлал, нүдээр харсан чулуулаг биш.',
+        'A mineralized body is one that drilled, assayed intervals define; a mineral resource body is never assigned here.':
+            'Эрдэсжсэн биетийг зөвхөн өрөмдөж, шинжилгээ хийсэн интервалууд тодорхойлно; ашигт малтмалын баялгийн биетийг энд хэзээ ч оноохгүй.',
+        'Tonnage, grade, density, contained metal, recovery, stripping ratio and resource class: they are never taken from geophysics, and under the JORC Code these bodies are exploration information, not a mineral resource.':
+            'Тоннаж, агуулга, нягт, агуулагдах металл, авалт, хөрс хуулалтын харьцаа ба баялгийн ангилал: эдгээрийг геофизикээс хэзээ ч гаргахгүй; JORC кодын дагуу эдгээр биет нь хайгуулын мэдээлэл бөгөөд ашигт малтмалын баялаг биш.',
+        'One connected piece': 'Нэг холбоотой хэсэг', '{0} groups of cells touching face to face': 'талаараа шүргэлцсэн {0} бүлэг нүд',
+        'No clear orientation': 'Тодорхой байрлалгүй',
+        'No model of the view interprets its cells': 'Харагдацын аль ч загвар түүний нүднүүдийг тайлдаггүй',
+        "Each model's own values in the body's cells, where the model interprets them: the median, and the 10th to 90th percentiles.":
+            'Загвар бүрийн өөрийн утга биетийн нүднүүдэд, загвар тэдгээрийг тайлдаг газарт: медиан ба 10–90-р перцентиль.',
+        '{0}°, vertical: no trend': '{0}°, босоо: чиглэлгүй', '{0}° towards {1}': '{1} чиглэлд {0}°',
+        'Strike {0}, dip {1}° towards {2}': 'Сунал {0}, унал {2} чиглэлд {1}°',
+        '{0}; {1} inside the depth of investigation': '{0}; {1} нь судалгааны гүнд', 'Top {0}': 'Дээд хил {0}',
+        '{0} thick': '{0} зузаан', '{0}, equant': '{0}, изометр', '{0} × {1} × {2} m, longest first': '{0} × {1} × {2} m, хамгийн уртаас нь эхлэн',
+        '{0} of its cells, by {1}': 'нүднүүдийн {0}, {1}-ээр', '{0} by {1}': '{1}-ээр {0}',
+        'the reference-pair depth of investigation': 'жишиг загварын хосоор тогтоосон судалгааны гүн',
+        'the sensitivity depth of investigation': 'мэдрэмжээр тогтоосон судалгааны гүн',
+        "both models' depths of investigation": 'хоёр загварын судалгааны гүн',
+        '{0} of its columns end where the model stops interpreting the ground': 'баганануудын {0} нь загвар газрыг тайлахаа больсон хэсэгт төгсдөг',
+        "Every member of its model's ensemble holds {0} of its cells": 'Загварын ансамблийн бүх гишүүн нүднүүдийн {0}-ийг агуулдаг',
+        '{0} of {1} members draw it, keeping a median {2} of its cells': '{1} гишүүний {0} нь зурдаг, нүднүүдийн медиан {2}-ийг хадгалдаг',
+        'None of {0} members draws it': '{0} гишүүний аль нь ч зурдаггүй',
+        '{0}° median, {1}° at P90, over the variants that keep a plane': 'хавтгайтай хувилбаруудаар медиан {0}°, P90-д {1}°',
+        '{0} times from the highest cutoff to the lowest: at the lower it merges with the ground around it':
+            'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин: нам хязгаарт эргэн тойрныхоо газартай нийлдэг',
+        '{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it':
+            'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин, эргэн тойрныхоо газартай нийлэх арав дахинаас бага',
+        '{0} m cells: no length is known more finely than a cell': '{0} m-ийн нүд: аль ч уртыг нүднээс нарийн мэдэх боломжгүй',
+        "Each body's details give its characteristics, read from its own cells as the body inventory reads its bodies: where it lies; its shape from its spans along its principal axes (tabular and pipe-like at three times the next span, a judgement; lenticular and equant after Zingg, 1935); its strike, dip, dip direction, extents and true thickness only where it is tabular and not cut flat by the depth of investigation; the plunge and trend of its long axis only where it has one; what each model of the view reads in its cells; and how far it can be trusted. A deposit-hypothesis body is an interpreted geological body and any other a geophysical anomaly body; none is a mineralized body, which only drilled and assayed intervals define. Tonnage, grade, density, contained metal, recovery, stripping ratio and resource class are not given: they are never taken from geophysics, and the company reports under the JORC Code, under which these bodies are exploration information, not a mineral resource.":
+            "Биет бүрийн дэлгэрэнгүйд түүний шинж чанарыг биетийн бүртгэлийн уншдаг аргаар өөрийнх нь нүднүүдээс уншиж өгнө: хаана байрлах; үндсэн тэнхлэгүүдийн дагуух хэмжээнээс тогтоосон хэлбэр (хавтан ба хоолой хэлбэрийг дараагийн хэмжээнээс гурав дахин их байхаар, шинжээчийн дүгнэлтээр; мэшил ба изометр хэлбэрийг Зинг, 1935-ын дагуу); сунал, унал, уналын чиглэл, хэмжээ, жинхэнэ зузааныг зөвхөн хавтан хэлбэртэй бөгөөд судалгааны гүнд хавтгайгаар тасраагүй үед; урт тэнхлэгийн налуу ба чиглэлийг зөвхөн ийм тэнхлэгтэй үед; харагдацын загвар бүр түүний нүднүүдэд юу уншдаг; мөн хэр найдвартай болох. Ордын таамаглалын биет нь геологийн тайллын биет, бусад нь геофизикийн гажлын биет; аль нь ч эрдэсжсэн биет биш: түүнийг зөвхөн өрөмдөж, шинжилгээ хийсэн интервалууд тодорхойлно. Тоннаж, агуулга, нягт, агуулагдах металл, авалт, хөрс хуулалтын харьцаа ба баялгийн ангиллыг өгөхгүй: эдгээрийг геофизикээс хэзээ ч гаргахгүй бөгөөд компани JORC кодын дагуу тайлагнадаг тул эдгээр биет нь хайгуулын мэдээлэл, ашигт малтмалын баялаг биш.",
     };
     // The sentences the pipeline writes into the page around a name or a number. Each {0}, {1}
     // stands for what the sentence holds there, which stays as recorded unless the licence's
@@ -811,6 +885,14 @@ const SceneI18n = (() => {
         ['rock unit read from the description by the rock units declared with {0}', '{0}-тэй хамт тодорхойлсон чулуулгийн нэгжүүдээр тодорхойлолтоос уншсан чулуулгийн нэгж'],
         ["Trench {0} could not be placed on the view's ground and is not drawn; Scene_Facts.json gives the reason.",
             'Суваг {0}-г харагдацын газарт байршуулж чадаагүй тул зураагүй; шалтгааныг Scene_Facts.json-д бичсэн.'],
+        // The footnote of the asterisk after the id of a hole or trench kept though no site met
+        // the collar slope limit and the vehicle reach (collar_sites.site_footnote).
+        ["* No site for this hole meets the {0}° collar slope and vehicle-access limits ({1}° along a vehicle's way, {2}° across it): its collar stands on steep ground, or on ground no vehicle reaches from open ground or a declared track (a hilltop or a ridge ringed by steep slopes). Access must be built, or the site checked in the field, before it is drilled.",
+            '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуу болон тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {1}°, хөндлөн {2}°) хангахгүй: амсар нь эгц налуу дээр, эсвэл задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл хүрэхгүй газарт (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр) байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
+        ['* No site for this hole meets the {0}° collar slope limit: its collar stands on steep ground. Access must be built, or the site checked in the field, before it is drilled.',
+            '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуугийн хязгаарыг хангахгүй: амсар нь эгц налуу дээр байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
+        ["* No line for this trench meets the vehicle-access limits ({0}° along a vehicle's way, {1}° across it): no vehicle reaches any point of it from open ground or a declared track (a hilltop or a ridge ringed by steep slopes). Access must be built, or the site checked in the field, before it is dug.",
+            '* Энэ сувгийн аль ч шугам тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {0}°, хөндлөн {1}°) хангахгүй: задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл түүний аль ч цэгт хүрэхгүй (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр). Ухахаас өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
     ];
     // The compass letters, kept out of the dictionary so that a one-letter data name (a map unit
     // S, a log class N) is never read as a direction.

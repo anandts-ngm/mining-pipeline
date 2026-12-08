@@ -169,6 +169,35 @@ def with_body_hole(
     return Path(drill)
 
 
+#: The limits a drill run records of its collar sites and its trenches' vehicle reach
+#: (``Designs_Summary.json``), which word the footnote of a hole or trench kept without an
+#: accessible site.
+REACH = {"travel_grade_deg": 15.0, "side_slope_deg": 10.0}
+SITE_RECORD = {"maximum_terrain_slope_deg": 15.0, "reachability": REACH}
+
+
+def without_access(drill: Path) -> Path:
+    """``drill`` (a drill run's scientific folder) as a run whose first programme hole, and
+    first programme trench where it designed trenches, no vehicle reaches: each kept and flagged
+    as the owner decided on 8 December 2026, with the limits the run recorded."""
+
+    designs = Path(drill) / "06_designs"
+    for name in ("Drill_Programme.csv", "Trench_Designs.csv"):
+        path = designs / name
+        if not path.is_file():
+            continue
+        table = pd.read_csv(path)
+        table["site_flag"] = [*["unreachable"][: len(table)], *[None] * (len(table) - 1)]
+        table.to_csv(path, index=False)
+    summary_path = designs / "Designs_Summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    summary["collar_sites"] = SITE_RECORD
+    if (designs / "Trench_Designs.csv").is_file():
+        summary.setdefault("trenches", {})["reachability"] = REACH
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    return Path(drill)
+
+
 def empty_drill_run(folder: Path, *, epsg: int) -> Path:
     """A finished drill calculation that designed no hole: no target reached its threshold."""
 

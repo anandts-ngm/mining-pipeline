@@ -58,6 +58,7 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
     the trench's true and magnetic azimuth come from it, as a collar's do.
     """
 
+    from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
     from mining_pipeline.core.drilling.no_hole import why_no_hole
     from mining_pipeline.core.drilling.trench_design import CONSIDERED
 
@@ -84,13 +85,20 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
             if _text(row.get("status")) == CONSIDERED:
                 continue
             programme = str(row.get("programme")).lower() == "true"
+            name = str(row["trench_id"]) if programme else str(row["design_id"])
             start = (float(row["start_easting"]), float(row["start_northing"]))
             end = (float(row["end_easting"]), float(row["end_northing"]))
             at_start = azimuths(S, *start, float(row["start_rl_m"]), float(row["azimuth_deg"]))
             at_end = azimuths(S, *end, float(row["end_rl_m"]), float(row["azimuth_deg"]))
             S.trench_designs.append(
                 {
-                    "name": str(row["trench_id"]) if programme else str(row["design_id"]),
+                    "name": name,
+                    # How every page, plan and table shows it, with an asterisk where no vehicle
+                    # reaches it, and the footnote the asterisk refers to; ``name`` names its files.
+                    "shown": marked(name, row),
+                    "site_note": site_footnote(S.trench_record, trench=True)
+                    if flagged(row)
+                    else "",
                     "design_id": str(row["design_id"]),
                     "region_id": str(row["region_id"]),
                     # A run made before trenches were aimed at near misses and shared anomalies

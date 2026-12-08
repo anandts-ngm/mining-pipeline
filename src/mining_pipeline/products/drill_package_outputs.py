@@ -22,7 +22,7 @@ from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS
+from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, SITE_FLAG, flagged
 from mining_pipeline.core.drilling.hole_tiers import TARGET
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
@@ -640,6 +640,7 @@ def _trench_frames(S: PackageScene) -> dict[str, Any]:
             "azimuth_true_deg": round(trench["azimuth_true"], 2),
             "azimuth_magnetic_deg": round(trench["azimuth_magnetic"], 2),
             "length_m": round(float(row["length_m"]), 1),
+            SITE_FLAG: row[SITE_FLAG] if flagged(row) else None,
         }
         lines.append(
             {
@@ -1158,6 +1159,14 @@ def site_methods(record: dict, *, trench: bool) -> list[str]:
         statements.append(
             f"Vehicle reach (designs.search.reachability): {subject} is{where} {reach_words(reach)}"
         )
+        kept = [str(r["region_id"]) for r in record.get("regions") or [] if r.get("fallback_lines")]
+        if trench and kept:
+            statements.append(
+                f"No line that can be dug across {', '.join(kept)} is one a vehicle reaches, so "
+                "each ground was searched again with the reach set aside and every other rule "
+                "held, and keeps its best such line, its id marked with an asterisk (the owner's "
+                "decision of 8 December 2026 for holes, extended to trenches)."
+            )
     terrain = record.get("site_terrain")
     if terrain:
         offset = terrain.get("vertical_offset_m")
@@ -1181,17 +1190,12 @@ def collar_methods(S: PackageScene) -> list[str]:
     run recorded it (``Designs_Summary.json``'s ``collar_sites``), and the access, vehicle reach
     and site terrain it recorded, each with its basis (:func:`site_methods`)."""
 
-    import json
-
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
     from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M
 
     if not S.designs:
         return []
-    path = S.design_root / "06_designs" / "Designs_Summary.json"
-    record = (
-        json.loads(path.read_text(encoding="utf-8")).get("collar_sites") if path.is_file() else None
-    ) or {}
+    record = S.site_record
     if record:
         rules = record["rules"]
     else:
@@ -1216,6 +1220,13 @@ def collar_methods(S: PackageScene) -> list[str]:
             + ", ".join(removed)
             + " (Collar_Sites.csv)"
         )
+        if totals.get("fallback"):
+            text += (
+                f"; at {totals['fallback']} ground(s) no site met the slope limit and the vehicle "
+                "reach, so each was searched again with those two set aside and every other rule "
+                "held, and a hole proposed there is kept, its id marked with an asterisk (the "
+                "owner's decision of 8 December 2026)"
+            )
     return [text + ".", *site_methods(record, trench=False)]
 
 

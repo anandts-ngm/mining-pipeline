@@ -25,6 +25,15 @@ state its coordinate reference system and its elevation unit, and its vertical d
 and must match the extent terrain's or be shifted onto it by a declared ``vertical_offset_m``.
 
 What each rule removed is counted per searched ground (``Collar_Sites.csv``, :class:`Sites`).
+
+A hole is kept where its evidence says even where no site meets the slope limit and the vehicle
+reach (the owner's decision of 8 December 2026: "keep the drillhole regardless" and mark it). A
+ground that the search gives no usable design, where either rule refused a site, is searched again
+with those two rules set aside and every other rule held; the designs of that search carry
+:data:`SITE_FLAG`, which says which of the two each breaks. A trench refused only by the vehicle
+reach is kept the same way. Every id a flagged design or trench is shown by carries an asterisk
+(:func:`marked`), and one footnote, worded from the run's own record of its limits
+(:func:`site_footnote`), says what the asterisk means.
 """
 
 from __future__ import annotations
@@ -40,22 +49,30 @@ import pandas as pd
 from mining_pipeline.core.drilling.site_reach import REACH_FIELDS, Reach
 
 __all__ = [
+    "NO_ACCESSIBLE_SITE",
     "SITE_COLUMNS",
+    "SITE_FLAG",
     "SITES_FILE",
     "SiteAccess",
     "Sites",
     "access_words",
     "declared_sites",
+    "flagged",
     "licence_area",
+    "marked",
     "read_access",
     "read_site_terrain",
+    "site_flag",
+    "site_footnote",
     "site_paths",
 ]
 
 #: The table of what each collar rule removed, per searched ground, in ``06_designs``.
 SITES_FILE = "Collar_Sites.csv"
 #: Its columns: the candidate collar sites within reach of a ground, then how many each rule
-#: removed in the order the rules are applied, then how many remained.
+#: removed in the order the rules are applied, then how many remained; then whether the ground was
+#: searched again with the slope limit and the vehicle reach set aside (``fallback``) and how
+#: many designs that search found.
 SITE_COLUMNS = (
     "tier",
     "region_id",
@@ -68,14 +85,23 @@ SITE_COLUMNS = (
     "unreachable",
     "kept",
     "kept_on_site_terrain",
+    "fallback",
+    "fallback_designs",
 )
 #: The access fields a design or trench row carries where access is declared.
 ACCESS_FIELDS = ("access_status", "track_distance_m")
 #: The fields a design row carries where a site terrain is declared: which surface gave its
 #: collar elevation and which its slope.
 TERRAIN_FIELDS = ("collar_terrain", "slope_terrain")
+#: The field a design or trench row carries where no site met the collar slope limit and the
+#: vehicle reach and it was kept at its best site anyway: which of the two it breaks
+#: (:func:`site_flag`). Rows of the ordinary search do not carry it.
+SITE_FLAG = "site_flag"
+TOO_STEEP, UNREACHABLE = "too steep", "unreachable"
+#: A deposit-body row's status where its hole is kept on a site no rig can reach or stand on.
+NO_ACCESSIBLE_SITE = "hole proposed, no accessible site"
 #: Every site field a design row may carry, as packages copy them.
-SITE_FIELDS = (*ACCESS_FIELDS, *REACH_FIELDS, *TERRAIN_FIELDS)
+SITE_FIELDS = (*ACCESS_FIELDS, *REACH_FIELDS, *TERRAIN_FIELDS, SITE_FLAG)
 MEETS = "meets the declared access"
 
 _ACCESS_KEYS = frozenset({"no_go", "tracks", "basis"})
@@ -516,10 +542,16 @@ class Sites:
                            **region.get("collar_sites", {})})  # fmt: skip
 
     def table(self) -> pd.DataFrame:
-        rows = [{key: row.get(key, 0) for key in SITE_COLUMNS} for row in self.tally]
+        rows = [
+            {key: row.get(key, False if key == "fallback" else 0) for key in SITE_COLUMNS}
+            for row in self.tally
+        ]
         return pd.DataFrame(rows, columns=list(SITE_COLUMNS))
 
     def totals(self) -> dict[str, int]:
+        """Each count summed over the grounds searched; ``fallback`` is the number of grounds
+        searched again with the slope limit and the vehicle reach set aside."""
+
         table = self.table()
         return {key: int(table[key].sum()) for key in SITE_COLUMNS[2:]}
 
@@ -567,11 +599,12 @@ class Sites:
         }
 
     def note(self, search) -> str | None:
-        """The run's note on its collar sites, where an access or a site terrain is declared or
-        the vehicle reach applies."""
+        """The run's note on its collar sites, where an access or a site terrain is declared, the
+        vehicle reach applies or a ground was searched again with the slope limit set aside."""
 
         if not self.declared:
-            return None
+            fallback = self.fallback_words(search)
+            return f"Collar sites ({SITES_FILE}):{fallback}" if fallback else None
         t = self.totals()
         parts = [
             f"{t['outside_boundary']} lay outside the licence or the analysis extent",
@@ -591,7 +624,30 @@ class Sites:
             kept += f", {t['kept_on_site_terrain']} of them on the site terrain"
         return (
             f"Collar sites ({SITES_FILE}): of {t['sites']} candidate collar sites within reach of "
-            f"the {len(self.tally)} grounds searched, " + ", ".join(parts) + f"; {kept}."
+            f"the {len(self.tally)} grounds searched, "
+            + ", ".join(parts)
+            + f"; {kept}."
+            + self.fallback_words(search)
+        )
+
+    def fallback_words(self, search) -> str:
+        """What the run's note adds where a ground was searched again with the slope limit and
+        the vehicle reach set aside; nothing where none was."""
+
+        searched = [row for row in self.tally if row.get("fallback")]
+        if not searched:
+            return ""
+        grounds = ", ".join(
+            f"{row['region_id']} ({row.get('fallback_designs', 0)} designs)" for row in searched
+        )
+        rules = f"the {search.maximum_terrain_slope_deg:g} degree slope limit"
+        if self.reach is not None:
+            rules += " and the vehicle reach"
+        return (
+            f" At {len(searched)} ground(s) no design could stand on a site that met {rules}, so "
+            f"each was searched again with {rules} set aside and every other rule held (the "
+            f"owner's decision of 8 December 2026): {grounds}; a hole proposed from that search "
+            f"carries {SITE_FLAG} and an asterisk after its id."
         )
 
     def declared_notes(self, rows: list[dict[str, Any]]) -> list[str]:
@@ -659,7 +715,74 @@ def site_words(row: dict[str, Any]) -> str | None:
             if slope == collar
             else f"collar on the {collar} terrain, slope on the {slope} terrain"
         )
+    if flagged(row):
+        parts.append(f"no accessible site ({row[SITE_FLAG]})")
     return "; ".join(parts) or None
+
+
+def site_flag(slope_deg: float, reachable, maximum_slope_deg: float) -> str:
+    """Which of the collar slope limit and the vehicle reach a site breaks: ``too steep``,
+    ``unreachable``, both joined by ``; ``, or empty where it breaks neither. ``reachable`` is
+    None where the vehicle reach does not apply."""
+
+    broken = []
+    if math.isfinite(slope_deg) and slope_deg > maximum_slope_deg:
+        broken.append(TOO_STEEP)
+    if reachable is False or reachable is np.False_:
+        broken.append(UNREACHABLE)
+    return "; ".join(broken)
+
+
+def flagged(row) -> bool:
+    """Whether a design's or trench's row (a dict, a table row or a record read back from a CSV)
+    carries a site flag: it was kept though no site met the slope limit and the vehicle reach."""
+
+    value = row.get(SITE_FLAG) if hasattr(row, "get") else None
+    return isinstance(value, str) and bool(value.strip())
+
+
+def marked(name, row) -> str:
+    """``name`` as every page, table and view shows a flagged hole or trench: with an asterisk
+    after it, which :func:`site_footnote` explains; unchanged where ``row`` carries no flag."""
+
+    return f"{name}*" if flagged(row) else str(name)
+
+
+def site_footnote(record: dict[str, Any] | None, *, trench: bool = False) -> str:
+    """The one footnote an asterisk after a hole's or trench's id refers to, worded from the
+    run's record of its limits: ``Designs_Summary.json``'s ``collar_sites`` for a hole (its
+    ``maximum_terrain_slope_deg`` and ``reachability``), its ``trenches`` for a trench (its
+    ``reachability``; a trench is dug as the slope allows, so only the reach can leave it
+    without a line). The 3-D view's dictionary holds its Mongolian (``scene_i18n.ts``)."""
+
+    record = record or {}
+    reach = record.get("reachability") or {}
+    access = ""
+    if reach:
+        access = (
+            f" ({float(reach['travel_grade_deg']):g}° along a vehicle's way, "
+            f"{float(reach['side_slope_deg']):g}° across it)"
+        )
+    if trench:
+        return (
+            f"* No line for this trench meets the vehicle-access limits{access}: no vehicle "
+            "reaches any point of it from open ground or a declared track (a hilltop or a ridge "
+            "ringed by steep slopes). Access must be built, or the site checked in the field, "
+            "before it is dug."
+        )
+    slope = float(record["maximum_terrain_slope_deg"])
+    if not reach:
+        return (
+            f"* No site for this hole meets the {slope:g}° collar slope limit: its collar stands "
+            "on steep ground. Access must be built, or the site checked in the field, before it "
+            "is drilled."
+        )
+    return (
+        f"* No site for this hole meets the {slope:g}° collar slope and vehicle-access "
+        f"limits{access}: its collar stands on steep ground, or on ground no vehicle reaches "
+        "from open ground or a declared track (a hilltop or a ridge ringed by steep slopes). "
+        "Access must be built, or the site checked in the field, before it is drilled."
+    )
 
 
 def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=None) -> Sites:

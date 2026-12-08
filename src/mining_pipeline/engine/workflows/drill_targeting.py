@@ -46,6 +46,7 @@ from mining_pipeline.engine.workflows.drill_context import (
     Context,
     _with_overrides,
     declared_sites,
+    search_ground,
 )
 from mining_pipeline.engine.workflows.drill_deposit_link import (
     _realisation_types,
@@ -1025,7 +1026,10 @@ def design_programme(
 
     Collars stand where the run's sites allow (``drill_context.declared_sites``: the terrain they
     stand on and any declared access), which are returned with the designs under ``sites`` for the
-    tiers and the trenches, with what each collar rule removed per searched ground.
+    tiers and the trenches, with what each collar rule removed per searched ground. Each target
+    volume is searched as every tier's ground is (``drill_context.search_ground``), so a volume no
+    site of which meets the slope limit and the vehicle reach is searched again with those set
+    aside and its designs flagged.
 
     Every searched region's shape is recorded (``Target_Geometry.csv``): tabular regions carry
     a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
@@ -1054,7 +1058,6 @@ def design_programme(
         admit_regions,
         rank_designs,
         region_geometry,
-        search_region,
         select_programme,
     )
     from mining_pipeline.core.interpretation.geophysical_members import (
@@ -1117,8 +1120,8 @@ def design_programme(
         budget=spec.get("search_budget_regions"),
     )
     trench_targets = coverage.region_id[coverage.status == "trench_target"].tolist()
-    # What the near-miss and best exploration holes are searched with where no target hole is
-    # designed (drill_tiers), the same as the target holes.
+    # What every hole is searched with: the target holes here, and the near-miss, deposit-body
+    # and best exploration holes after them (drill_tiers).
     common = {
         "search": search,
         "channel": channel,
@@ -1138,21 +1141,7 @@ def design_programme(
                 model, region["region_id"], region["cells"], declared=plane
             )
     for region in drill_regions:
-        designs, outcomes = search_region(
-            model,
-            region,
-            eligible=eligible,
-            terrain=sites.terrain,
-            boundary=boundary,
-            rigs=rigs,
-            search=search,
-            existing=existing_points,
-            seed=ctx.information_seed,
-            channel=channel,
-            access=sites.access,
-            reach=sites.reach,
-        )
-        sites.count(TARGET, region)
+        designs, outcomes = search_ground(ctx, model, region, common, existing_points, tier=TARGET)
         searched = coverage.region_id == region["region_id"]
         coverage.loc[searched, "feasible_designs"] = len(designs)
         if len(designs):

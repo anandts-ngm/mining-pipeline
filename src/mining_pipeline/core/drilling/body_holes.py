@@ -27,6 +27,10 @@ barren ground first is listed and not drilled:
 
 A body a hole aims at and that gets no hole is recorded with why: tested by another hole, outside the
 calculation's ground, too shallow for a hole, no feasible collar, or no design running through it.
+A body whose only designs running through it stand on sites too steep for a rig or that no vehicle
+reaches is still drilled (the owner's decision of 8 December 2026): its hole is proposed from the
+search with those two rules set aside, its row's status says it has no accessible site and its
+``site_flag`` which rule the collar breaks.
 A deposit-body hole is not a target hole: it tests a deposit-hypothesis body on that body's own
 evidence, not the calculation's target, so it is named by the body's evidence
 (:func:`body_evidence`); its chance of meeting the target is recorded as every hole's is, in the
@@ -109,6 +113,7 @@ BODY_COLUMNS = (
     "feasible_designs",
     "crossing_designs",
     "hole",
+    "site_flag",
     "tested_by",
     "from_m",
     "to_m",

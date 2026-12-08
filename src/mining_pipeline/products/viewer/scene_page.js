@@ -1881,7 +1881,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return '';
             const key = area ?? layerArea(own[0].o.h);
             return `<div class="row"><label><input type="checkbox" data-proposed="${escapeHTML(key)}" ${proposedAreaOn[key] !== false ? 'checked' : ''}> ${escapeHTML(say('Proposed holes'))} (${own.length})</label></div>`
-                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(o.h.id)}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
+                + own.map(({ o, i }) => { const p = o.h.proposal; return `<div class="row proposed-hole">${proposedSwatch(p)}<button type="button" data-inspect="hole:${i}">${escapeHTML(SceneInspection.marked(o.h.id, p?.site_flag))}</button> #${p?.rank ?? ''} <small>${escapeHTML(say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)]))}</small>${p?.tier && p.tier !== 'target' ? ` <small>${escapeHTML(say(SceneInspection.TIER_TAGS[p.tier]))}</small>` : ''}</div>`; }).join('');
         };
         if (holes.some(o => o.kind === 'proposed'))
             html += group('layers-proposed', 'Proposed drill holes', areaGroups('layers-proposed', proposedRows));
@@ -3391,16 +3391,21 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (kind === 'body') {
             const bd = S.bodies[index], d = bd.deposit;
             // A deposit body's card holds the first two of its details' essentials: its leading deposit
-            // model and barren ground, each with its relative weight.
-            if (d)
+            // model and barren ground, each with its relative weight; then a line of its geometry
+            // (SceneBodyCharacteristics.hoverLine), as a shell drawn in one piece has.
+            if (d) {
+                const line = SceneBodyCharacteristics.hoverLine(d.characteristics, { depth_to_top_m: d.depth_from_m });
                 return { title: `#${d.rank} ${SceneInspection.bodyName(d)}`, kind: say('Deposit-hypothesis body'),
-                    rows: SceneInspection.depositEssentials(d).slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
+                    rows: [...SceneInspection.depositEssentials(d).slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]), ...(line ? [[say('Geometry'), line]] : [])] };
+            }
             const rows = [];
             if (bd.scope)
                 rows.push([say('Model'), scopeTitle(bd.scope, bd)]);
             if (finite(bd.depth_to_top_m))
                 rows.push([say('Top depth'), metres(bd.depth_to_top_m)]);
-            return { title: shellName(bd), kind: say(isCoincidence(index) ? 'Magnetic and chargeable coincidence' : 'Inversion body'), rows: rows.slice(0, 2) };
+            const pieces = bd.solid_pieces, line = bd.coincidence?.characteristics ? SceneBodyCharacteristics.hoverLine(bd.coincidence.characteristics, bd.coincidence)
+                : pieces?.characteristics?.length === 1 ? SceneBodyCharacteristics.hoverLine(pieces.characteristics[0], { depth_to_top_m: pieces.depth_to_top_m[0] }) : null;
+            return { title: shellName(bd), kind: say(isCoincidence(index) ? 'Magnetic and chargeable coincidence' : 'Inversion body'), rows: [...rows.slice(0, 2), ...(line ? [[say('Geometry'), line]] : [])] };
         }
         if (kind === 'trench') {
             const trench = S.textured[index].trench, p = trench.proposed, rows = [[say('Length'), metres(p ? p.length_m : trench.length_m)]];

@@ -961,7 +961,7 @@ def _ip_volumes(runs: Sequence[Path]) -> list[dict]:
 
 
 def _opening_shells(
-    shells: list[dict], spec: SceneSpec, modelled, areas, terrain
+    shells: list[dict], spec: SceneSpec, modelled, areas, terrain, cells: list | None = None
 ) -> tuple[list[dict], list[dict], list[dict], list[str]]:
     """The shells the view lists, each with its solid inside its depth of investigation (a
     magnetic shell also with its part beyond it, which the page draws only on the reader's
@@ -972,7 +972,8 @@ def _opening_shells(
     licence-wide magnetic model is drawn outside the ground the area models cover
     (``licence_scene.licence_wide_ground``). Also each
     shell's certain core and widest extent, solidified with the shells (``scene_certainty``), and
-    the inversions without a complete ensemble."""
+    the inversions without a complete ensemble. Each piece of a solid is characterised where it is
+    made, and added with its cells to ``cells`` where given."""
 
     from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
@@ -985,6 +986,7 @@ def _opening_shells(
         terrain,
         cut=spec.solid_cut,
         beyond=licence_scene.MAGNETIC_QUANTITIES,
+        cells=cells,
     )
     licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
     return shells, absent, scene_certainty.finish_certainty(candidates), without
@@ -1006,22 +1008,31 @@ def _models(
     magnetic and joint 3-D IP models (``products.scene_coincidence``) and the bodies a
     deposit-hypotheses run ranked, found in those models (``products.scene_deposits``, also
     alone as ``deposits``); with the notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
-    and the deposit bodies (``facts``, and the counts among its ``layers``)."""
+    and the deposit bodies (``facts``, and the counts among its ``layers``). Each piece of a
+    shell's solid and each deposit body carries its characteristics, and what every model of the
+    view reads in its cells (``products.scene_characteristics``), read in one pass over the
+    models once every body is known."""
 
     from mining_pipeline.products.scene_certainty import CERTAINTY_NOTE
+    from mining_pipeline.products.scene_characteristics import CHARACTERISTICS_NOTE, read_properties
     from mining_pipeline.products.scene_coincidence import coincidence_layers
     from mining_pipeline.products.scene_deposits import deposit_bodies
 
     shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
-    shells, absent, certain, without = _opening_shells(shells, spec, modelled, areas, terrain)
+    characterised: list = []
+    shells, absent, certain, without = _opening_shells(
+        shells, spec, modelled, areas, terrain, characterised
+    )
     keys = ("scope_area", "scope_method", "scope_lines", "licence_wide")
     headings: dict[str, dict] = {}
     for scope, heading in [*((shell.get("scope"), shell) for shell in shells), *modelled.items()]:
         headings.setdefault(str(scope or ""), {key: heading[key] for key in keys if key in heading})
     magnetic = [(_run_id(run), Path(run)) for run in magnetics_runs]
     electrical = [(_run_id(run), Path(run)) for run in ip_volume_runs]
-    coincident, coincidence = coincidence_layers(magnetic, electrical, terrain, headings)
+    coincident, coincidence = coincidence_layers(
+        magnetic, electrical, terrain, headings, cells=characterised
+    )
     coincident = _tagged(coincident, "coincidence")
     deposits, deposit_facts, deposit_notes = (
         deposit_bodies(
@@ -1031,10 +1042,12 @@ def _models(
             [name for name, _ in areas],
             shells=shells,
             headings=headings,
+            cells=characterised,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])
     )
+    unread = read_properties(characterised, magnetic, electrical)
     notes = [CERTAINTY_NOTE] if certain else []
     if without:
         notes.append(
@@ -1044,6 +1057,8 @@ def _models(
     if magnetics_runs and ip_volume_runs:
         notes += _coincidence_notes(coincidence)
     notes += deposit_notes
+    if characterised:
+        notes.append(CHARACTERISTICS_NOTE)
     coincidence["drawn"] = [record["label"] for record in coincident]
     certainty = {
         "drawn": [record["node_id"] for record in certain],
@@ -1071,6 +1086,11 @@ def _models(
             "coincidence": coincidence,
             "certainty": certainty,
             "deposit_hypotheses": deposit_facts,
+            "characteristics": {
+                "bodies": len(characterised),
+                "rule": CHARACTERISTICS_NOTE,
+                "models_unread": unread,
+            },
         },
         "layers": {
             "shells_with_part_beyond_doi": sum("beyond_doi" in shell for shell in shells),
