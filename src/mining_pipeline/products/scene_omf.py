@@ -254,6 +254,7 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
     and its whole shell: the faint shell the view draws around the solid, else the run's shell."""
 
     from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+    from mining_pipeline.core.spatial.model_surfaces import has_triangles
 
     for body in bodies:
         run = body.get("run_id")
@@ -276,12 +277,12 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
         # A surface the view contoured itself (a certainty shell, a coincidence volume) is one
         # element, described by the view.
         if body.get("description"):
-            if body.get("faces"):
+            if has_triangles(body):
                 points, faces = decode_display_surface(body)
                 yield _Element("surface", name, body["description"], points, faces, colour=colour)
             continue
         solid = body.get("doi_solid") or {}
-        if solid.get("faces"):
+        if has_triangles(solid):
             share = optional_finite(body.get("inside_doi_fraction"))
             points, faces = decode_display_surface(solid)
             yield _Element(
@@ -300,8 +301,8 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
                 colour=colour,
             )
         faint = body.get("display_shell") or {}
-        whole = faint if faint.get("faces") else body
-        if not whole.get("faces"):
+        whole = faint if has_triangles(faint) else body
+        if not has_triangles(whole):
             continue
         points, faces = decode_display_surface(whole)
         yield _Element(
