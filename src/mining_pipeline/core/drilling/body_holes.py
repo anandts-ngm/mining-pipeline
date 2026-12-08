@@ -1,16 +1,18 @@
-"""Holes through the deposit-hypothesis bodies that glow in the 3-D view, their run ranking a
-deposit model first: the deposit-body tier of the holes a drill calculation proposes (the
-owner's request of 30 November 2026, "link the two").
+"""Holes through the deposit-hypothesis bodies that glow in the 3-D view: the deposit-body tier
+of the holes a drill calculation proposes (the owner's request of 30 November 2026, "link the
+two", and decisions of 8 December 2026).
 
 The 3-D view draws every body a deposit-hypotheses run ranks, solid, and glows it by its leading
 deposit model's Bayes factor against barren ground (``deposit_bands``) whatever its run ranks
 first: not below 3, faintly from 3, brightly from 20 and brightest above 150. The calculation's
 own tiers place holes where its sources make, or nearly make, a target, which no deposit model
 decides, so a body could glow with no hole through it.
-This tier proposes a hole through each body a hole aims at (``deposit_bands.aimed_at``: its run
-ranks a deposit model above barren ground and that model's factor is 3 or more) in the area the
-calculation's deposit-type link reads, brightest first; a body that glows though its run ranks
-barren ground first is listed and not drilled:
+This tier proposes a hole through each body that glows (``deposit_bands.glows_in_view``: its
+leading deposit model's factor is 3 or more) in the area the calculation's deposit-type link
+reads, brightest first: first the bodies whose run ranks a deposit model above barren ground,
+then those whose run ranks barren ground first, each of whose holes is drilled on its body's
+evidence and flagged so (:data:`BARREN_FIRST_HOLE`; the owner's decision of 8 December 2026,
+"include them anyway"):
 
 - A body is tested already where a hole proposed before it (a target, near-miss or earlier
   deposit-body hole) runs at least ``designs.search.minimum_target_m`` through its own cells; it
@@ -26,11 +28,14 @@ barren ground first is listed and not drilled:
   body's centre, then by the shorter hole, and the first is proposed (:func:`rank_body_designs`).
 
 A body a hole aims at and that gets no hole is recorded with why: tested by another hole, outside the
-calculation's ground, too shallow for a hole, no feasible collar, or no design running through it.
-A body whose only designs running through it stand on sites too steep for a rig or that no vehicle
-reaches is still drilled (the owner's decision of 8 December 2026): its hole is proposed from the
-search with those two rules set aside, its row's status says it has no accessible site and its
-``site_flag`` which rule the collar breaks.
+calculation's ground, too shallow for a hole, or no design inside the licence running through it.
+A body no design meeting every limit runs through is still drilled (the owner's decisions of 8
+December 2026, "keep the drillhole regardless"): its hole is the best design found with the slope
+limit and the vehicle reach set aside, or failing that with every limit but the licence boundary
+set aside (the maximum length, the rigs and the separation from other holes too), the design
+breaking fewest of the hole's limits first; its row's status says so and its ``site_flag`` names
+each limit it breaks. The licence boundary is never set aside: a hole outside the licence cannot be
+drilled.
 A deposit-body hole is not a target hole: it tests a deposit-hypothesis body on that body's own
 evidence, not the calculation's target, so it is named by the body's evidence
 (:func:`body_evidence`); its chance of meeting the target is recorded as every hole's is, in the
@@ -50,13 +55,15 @@ import pandas as pd
 from pydantic import Field
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
-from mining_pipeline.core.interpretation.deposit_bands import aimed_at, glows_in_view
+from mining_pipeline.core.interpretation.deposit_bands import BARREN_BAND, glows_in_view
 
 __all__ = [
+    "BARREN_FIRST_HOLE",
+    "BARREN_FIRST_TRENCH",
     "BODY_BASES",
     "BODY_COLUMNS",
     "BODY_DESIGN_ORDER",
-    "BARREN_LISTED",
+    "BODY_FLAG",
     "BODY_RULE",
     "NOT_GLOWING",
     "NOT_IN_GROUND",
@@ -68,8 +75,10 @@ __all__ = [
     "DeclaredBodies",
     "DepositBody",
     "body_evidence",
+    "body_flag",
     "body_metres",
     "brightest_first",
+    "evidence_words",
     "crossing_frames",
     "deviated_crossing",
     "ground_cells",
@@ -81,14 +90,23 @@ __all__ = [
 #: What became of a body of the linked area, as ``Deposit_Body_Holes.csv`` records it.
 PROPOSED = "hole proposed"
 NOT_GLOWING = "not glowing"
-#: A body that glows in the 3-D view though its run ranks barren ground above every deposit
-#: model, its leading model's factor 3 or more: a second-tier candidate, not drilled.
-BARREN_LISTED = "barren ranked first: listed, not drilled"
 TESTED = "tested by another hole"
 NOT_IN_GROUND = "outside the calculation's ground"
 TOO_SHALLOW = "too shallow for a hole"
 NO_COLLAR = "no feasible collar"
 NO_CROSSING = "no design runs through it"
+#: The field a deposit-body hole's or trench's rows, and its body's row of
+#: ``Deposit_Body_Holes.csv``, carry where its body's run ranks barren ground first: what every
+#: table, page and the 3-D view say of it (the view's dictionary holds the Mongolian); empty
+#: otherwise.
+BODY_FLAG = "body_flag"
+#: Its words for a hole and for a trench (the owner's decision of 8 December 2026).
+BARREN_FIRST_HOLE = (
+    "barren ground ranked first; drilled on its evidence (owner's decision of 8 December 2026)"
+)
+BARREN_FIRST_TRENCH = (
+    "barren ground ranked first; trenched on its evidence (owner's decision of 8 December 2026)"
+)
 
 #: The columns of ``Deposit_Body_Holes.csv``: every body of the linked area, glowing or not.
 BODY_COLUMNS = (
@@ -115,6 +133,7 @@ BODY_COLUMNS = (
     "crossing_designs",
     "hole",
     "site_flag",
+    "body_flag",
     "tested_by",
     "from_m",
     "to_m",
@@ -125,16 +144,20 @@ BODY_COLUMNS = (
 #: The tier's rule in words, as the run records it.
 BODY_RULE = (
     "Through each deposit-hypothesis body of the deposit-type link's deposit-hypotheses run that "
-    "lies in the linked area and that glows in the 3-D view with its run ranking a deposit model "
-    "above barren ground (that model's Bayes factor against barren ground at least 3), brightest "
-    "first, the "
-    "run proposes one deposit-body hole, unless a hole proposed before it already runs at least "
-    "the minimum target metres through the body's own cells. Each is designed by the hole search "
+    "lies in the linked area and that glows in the 3-D view (its leading deposit model's Bayes "
+    "factor against barren ground at least 3), brightest first, the bodies whose run ranks a "
+    "deposit model above barren ground before those whose run ranks barren ground first, the run "
+    "proposes one deposit-body hole, unless a hole proposed before it already runs at least the "
+    "minimum target metres through the body's own cells. Each is designed by the hole search "
     "every hole is designed with, under the same collar, boundary, slope, rig, inclination, "
     "length and separation rules, and the design running furthest through the body's own cells "
-    "is proposed, then the one passing nearest its centre, then the shorter. A deposit-body hole "
-    "is not a target hole. A body whose run ranks barren ground first glows in the view where "
-    "its leading deposit model's factor is 3 or more; it is listed, not drilled."
+    "is proposed, then the one passing nearest its centre, then the shorter. Where no design "
+    "meets every rule, the best design found with the slope limit and the vehicle reach set "
+    "aside is proposed, or failing that with every rule but the licence boundary set aside, the "
+    "design breaking fewest of the hole's rules first, and the hole is flagged with each rule it "
+    "breaks; the licence boundary is never set aside. A deposit-body hole is not a target hole. "
+    "A hole through a body whose run ranks barren ground first is drilled on the body's evidence "
+    "and flagged so."
 )
 
 #: Why each rule has its value; the owner's request and the judgements behind it.
@@ -145,14 +168,13 @@ BODY_BASES = {
         "do not read."
     ),
     "glow": (
-        "A hole aims at a body whose run ranks a deposit model above barren ground and whose "
-        "leading deposit model's Bayes factor against barren ground is at least 3, positive "
-        "evidence on the scale of Kass and Raftery (1995, Journal of the American Statistical "
-        "Association 90, 773-795, section 3.2): the bodies that glow in the 3-D view with a "
-        "deposit model ranked first (deposit_bands.aimed_at). The view glows a body by its factor "
-        "alone, so a body whose run ranks barren ground first glows where its factor is 3 or "
-        "more; the owner's "
-        "decision of 30 November 2026 keeps those second-tier candidates listed, not drilled."
+        "A hole aims at a body whose leading deposit model's Bayes factor against barren ground "
+        "is at least 3, positive evidence on the scale of Kass and Raftery (1995, Journal of the "
+        "American Statistical Association 90, 773-795, section 3.2): the bodies that glow in the "
+        "3-D view (deposit_bands.glows_in_view), which glows a body by its factor alone, whatever "
+        "its run ranks first. A body whose run ranks barren ground first is drilled too (the "
+        "owner's decision of 8 December 2026, 'include them anyway'), its hole flagged that "
+        "barren ground is still ranked first and that it is drilled on its evidence."
     ),
     "area": (
         "The bodies the deposit-hypotheses run assigns to the linked area (the area its "
@@ -164,7 +186,21 @@ BODY_BASES = {
     ),
     "order": (
         "Brightest first, by the leading Bayes factor, so where two bodies could share a hole "
-        "the brighter one is drilled and the other is tested by its hole."
+        "the brighter one is drilled and the other is tested by its hole; the bodies whose run "
+        "ranks a deposit model first before those whose run ranks barren ground first, whose "
+        "holes and grounds are numbered after theirs, so drilling the second group (the owner's "
+        "decision of 8 December 2026) changes no hole, ground or id of the first."
+    ),
+    "limits": (
+        "The owner's decisions of 8 December 2026 ('keep the drillhole regardless', extended to "
+        "every limit): a glowing body no design meeting every limit runs through keeps the best "
+        "design found with the limits set aside, flagged with each limit it breaks. The slope "
+        "limit and the vehicle reach are set aside first, as for every tier; then the hole's "
+        "limits too (the maximum length, the rigs and the separation from other holes), the "
+        "design breaking fewest of them first (judgement: each is a limit the owner can weigh "
+        "and lift for one hole), then as any. The licence boundary, the terrain, a declared "
+        "access and a path below the ground are never set aside: a hole outside the licence "
+        "cannot be drilled."
     ),
     "tested": (
         "A body is tested by a hole proposed before it where that hole's planned path runs at "
@@ -240,9 +276,17 @@ class DepositBody:
 
     @property
     def aimed(self) -> bool:
-        """Whether a deposit-body hole aims at it (``aimed_at``)."""
+        """Whether a deposit-body hole aims at it: every body that glows, whatever its run ranks
+        first (the owner's decision of 8 December 2026)."""
 
-        return aimed_at(self.band)
+        return self.glows
+
+    @property
+    def barren_first(self) -> bool:
+        """Whether its run ranks barren ground above every deposit model (its band reads
+        ``barren``): a body drilled, where it glows, on its evidence and after the others."""
+
+        return self.band == BARREN_BAND
 
     @property
     def has_cells(self) -> bool:
@@ -275,6 +319,7 @@ class DepositBody:
             "band": self.band,
             "glows": self.glows,
             "aimed_at": self.aimed,
+            BODY_FLAG: body_flag(self) if self.aimed else None,
             "read_by": READ_BY_CELLS if self.has_cells else READ_BY_PRISM,
             "depth_from_m": self.depth_from_m,
             "depth_to_m": self.depth_to_m,
@@ -285,27 +330,46 @@ def body_evidence(row: dict[str, Any]) -> str:
     """The body a deposit-body hole runs through with its own evidence, as every page and note
     names the hole by it (the owner's decision of 7 December 2026): its id, its leading deposit
     model, that model's Bayes factor against barren ground and the band of evidence the 3-D view
-    glows it in, ``IP3D-01 (Polymetallic vein, Bayes factor 47, strong)``. ``row`` is a hole's
-    row of the programme (``body_id``, ``body_model_label``, ``body_bayes_factor``,
-    ``body_band``)."""
+    glows it in, ``IP3D-01 (Polymetallic vein, Bayes factor 47, strong)``; where its run ranks
+    barren ground first, its flag in place of the band (:data:`BODY_FLAG`), so every page says
+    plainly that barren ground is still ranked first. ``row`` is a hole's row of the programme
+    (``body_id``, ``body_model_label``, ``body_bayes_factor``, ``body_band``, ``body_flag``)."""
 
     from mining_pipeline.core.datasets.values import as_float
     from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
     factor = factor_text(as_float(row.get("body_bayes_factor")))
-    return (
-        f"{row.get('body_id')} ({row.get('body_model_label')}, Bayes factor {factor}, "
-        f"{row.get('body_band')})"
-    )
+    flag = row.get(BODY_FLAG)
+    band = flag if isinstance(flag, str) and flag.strip() else row.get("body_band")
+    return f"{row.get('body_id')} ({row.get('body_model_label')}, Bayes factor {factor}, {band})"
+
+
+def evidence_words(row: dict[str, Any]) -> str:
+    """How a deposit-body hole's or trench's page names its body's evidence: ``strong evidence``
+    by its band, or where its run ranks barren ground first, its flag (:data:`BODY_FLAG`)."""
+
+    flag = row.get(BODY_FLAG)
+    return flag if isinstance(flag, str) and flag.strip() else f"{row.get('body_band')} evidence"
+
+
+def body_flag(body: DepositBody, *, trench: bool = False) -> str | None:
+    """What a deposit-body hole or trench through ``body`` says of it where its run ranks barren
+    ground first (:data:`BARREN_FIRST_HOLE`, :data:`BARREN_FIRST_TRENCH`); None otherwise."""
+
+    if not body.barren_first:
+        return None
+    return BARREN_FIRST_TRENCH if trench else BARREN_FIRST_HOLE
 
 
 def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:
-    """``bodies``, those a hole aims at first by their leading Bayes factor (highest first, then their
-    rank in their area, then their key), then the others in the same order."""
+    """``bodies`` in the order the tier takes them: those a hole aims at (they glow) whose run
+    ranks a deposit model first, then those whose run ranks barren ground first, then the
+    others, each group by its leading Bayes factor (highest first), then its rank in its area,
+    then its key."""
 
     def key(body: DepositBody):
         factor = body.factor if body.factor is not None and math.isfinite(body.factor) else -1.0
-        return (not body.aimed, -factor, body.rank, body.target)
+        return (not body.aimed, body.aimed and body.barren_first, -factor, body.rank, body.target)
 
     return sorted(bodies, key=key)
 
@@ -404,17 +468,21 @@ def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.Data
 
 
 def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
-    """A body's designs, best first: furthest through the body's own cells (``body_m``), then
-    nearest its centre (``body_core_distance_m``), then shorter, then by id; with
-    ``pareto_optimal`` over those metres, the information gain and the length, as the other
-    tiers mark theirs."""
+    """A body's designs, best first (``BODY_DESIGN_ORDER``): those breaking fewest of the hole's
+    limits (``limits_broken``: the length, the rigs and the separation, which only a design kept
+    with every limit but the boundary set aside breaks; ``collar_sites.SITE_FLAG``), then
+    furthest through the body's own cells (``body_m``), then nearest its centre
+    (``body_core_distance_m``), then shorter, then by id; with ``pareto_optimal`` over those
+    metres, the information gain and the length, as the other tiers mark theirs."""
 
+    from mining_pipeline.core.drilling.collar_sites import broken_limits
     from mining_pipeline.core.drilling.planning import in_order, pareto_front
 
     if table.empty:
         return table
     frame = table.assign(
-        pareto_optimal=pareto_front(table, maximise=("body_m", "information_gain_nats"))
+        pareto_optimal=pareto_front(table, maximise=("body_m", "information_gain_nats")),
+        limits_broken=[len(broken_limits(row)) for row in table.to_dict("records")],
     )
     return in_order(frame, BODY_DESIGN_ORDER)
 
@@ -422,6 +490,7 @@ def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
 #: The order :func:`rank_body_designs` puts a body's designs in, best first: each column with
 #: whether it ascends.
 BODY_DESIGN_ORDER = (
+    ("limits_broken", True),
     ("body_m", False),
     ("body_core_distance_m", True),
     ("planned_depth_m", True),

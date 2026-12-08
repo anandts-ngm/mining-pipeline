@@ -133,6 +133,9 @@ def body_trenches(drill: Path) -> pd.DataFrame:
                     "body_model_label": ground.get("body_model_label"),
                     "body_bayes_factor": _number(ground.get("body_bayes_factor")),
                     "body_band": ground.get("body_band"),
+                    "body_flag": ground.get("body_flag")
+                    if isinstance(ground.get("body_flag"), str)
+                    else None,
                     "body_hole": ground.get("body_hole")
                     if isinstance(ground.get("body_hole"), str)
                     else "",

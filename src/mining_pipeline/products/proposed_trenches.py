@@ -82,7 +82,7 @@ RECORD_COLUMNS = (
 #: What a deposit-body trench's details show beside them: its body, from its run, and where a
 #: hole-value run valued it, its value, class and the base rate they are taken at.
 BODY_COLUMNS = (
-    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band",
+    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band", "body_flag",
     "body_area_rank", "body_area_ranked", "body_m", "body_hole",
 )  # fmt: skip
 VALUE_COLUMNS = ("trench_class", "value_of_information_usd", "net_value_of_information_usd")

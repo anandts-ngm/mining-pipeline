@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import box
 
+from mining_pipeline.core.drilling.body_holes import evidence_words
 from mining_pipeline.core.drilling.trench_strip import (
     CHAINAGE_STEP_M,
     SOIL_BUFFER_M,
@@ -155,7 +156,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             f"{_count(row.get('body_area_rank'))} of {_count(row.get('body_area_ranked'))} "
             f"in {row.get('body_area')}. Its evidence fits its leading deposit model, "
             f"{str(row.get('body_model_label'))}, "
-            f"{factor_text(factor)} times better than barren ground ({row.get('body_band')} evidence), and "
+            f"{factor_text(factor)} times better than barren ground ({evidence_words(row)}), and "
             f"its top lies within {reach:g} m of the surface over {cells} grid cells"
             + (f"; hole {hole} tests it at depth." if isinstance(hole, str) and hole else ".")
         )

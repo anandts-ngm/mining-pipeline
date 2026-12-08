@@ -1371,6 +1371,39 @@ def test_a_hole_kept_without_an_accessible_site_carries_an_asterisk_and_one_foot
     assert flags["AR-01"] == "unreachable" and pd.isna(flags["AR-02"])
 
 
+def test_a_hole_kept_beyond_the_limits_has_its_own_footnote_beside_the_sites_one(tmp_path):
+    """The owner's decisions of 8 December 2026: beside a hole kept without an accessible site,
+    a hole kept though it breaks a limit of the hole is starred too; each page states each
+    footnote once, and the hole's page names the limits it breaks apart from its site's."""
+
+    from mining_pipeline.core.drilling.collar_sites import site_footnote
+    from mining_pipeline.products.drill_package import design_lines, summary_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    designs = run / "06_designs"
+    programme = pd.read_csv(designs / "Drill_Programme.csv")
+    programme["site_flag"] = ["unreachable", "too steep; longer than the 300 m maximum"]
+    programme.to_csv(designs / "Drill_Programme.csv", index=False)
+    record = {"maximum_terrain_slope_deg": 15.0, "maximum_length_m": 300.0,
+              "minimum_separation_m": 50.0}  # fmt: skip
+    (designs / "Designs_Summary.json").write_text(
+        json.dumps({"collar_sites": record}), encoding="utf-8"
+    )
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    first, second = scene.designs[:2]
+    sited, beyond = site_footnote(record), site_footnote(record, beyond=True)
+    assert (first["shown"], first["site_note"]) == ("AR-01*", sited)
+    assert (second["shown"], second["site_note"]) == ("AR-02*", beyond)
+    words = " ".join(" ".join(summary_lines(scene)).split())
+    assert words.count(sited) == 1 and words.count(beyond) == 1
+    page = " ".join(" ".join(design_lines(scene, second)).split())
+    assert (
+        "no accessible site (too steep); beyond the search's limits (longer than the 300 m" in page
+    )
+    assert beyond in page and sited not in page
+
+
 def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     changed = json.loads(spec.read_text(encoding="utf-8"))

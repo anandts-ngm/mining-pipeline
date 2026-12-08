@@ -3,9 +3,10 @@ trench's reach of the ground: the deposit-body tier of the trenches a drill calc
 proposes (the owner's request of 1 December 2026, mirroring the deposit-body holes of
 ``body_holes``).
 
-A body a deposit-body hole aims at (``deposit_bands.aimed_at``: its run ranks a deposit model
-above barren ground and that model's Bayes factor against barren ground is 3 or more, in the area
-the calculation's deposit-type link reads) is a trench ground where at least one of the
+A body a deposit-body hole aims at (``deposit_bands.glows_in_view``: its leading deposit model's
+Bayes factor against barren ground is 3 or more, in the area the calculation's deposit-type link
+reads; a body whose run ranks barren ground first too, after the others and flagged so, as its
+hole is: ``body_holes.body_flag``) is a trench ground where at least one of the
 calculation's grid cells inside it (``body_holes.ground_cells``) is a cell a trench reads
 (``trench_grounds.reach_cells``: the uppermost ground cell of its column, or a cell whose top lies
 within the trench's reach of the ground). Its ground is the plan columns of those cells, searched
@@ -60,6 +61,7 @@ BODY_TRENCH_FIELDS = (
     "body_model_label",
     "body_bayes_factor",
     "body_band",
+    "body_flag",
     "body_hole",
     "body_m",
     "body_crossing_share",
@@ -76,19 +78,23 @@ BODY_GROUND_FIELDS = (
     "body_model_label",
     "body_bayes_factor",
     "body_band",
+    "body_flag",
     "body_hole",
     "body_hole_status",
 )
 
 BODY_TRENCH_RULE = (
-    "Across each deposit-hypothesis body a deposit-body hole aims at (its run ranks a deposit "
-    "model above barren ground and that model's Bayes factor against barren ground is at least "
-    "3, in the linked area), brightest first, whose top comes within the trench's reach of the "
+    "Across each deposit-hypothesis body a deposit-body hole aims at (its leading deposit "
+    "model's Bayes factor against barren ground is at least 3, in the linked area), brightest "
+    "first, the bodies whose run ranks a deposit model first before those whose run ranks "
+    "barren ground first (trenched on their evidence and flagged so), whose top comes within "
+    "the trench's reach of the "
     "ground: at least one of the calculation's grid cells inside it is one a trench reads (the "
     "uppermost ground cell of its column, or a cell whose top lies within reach_m of the "
     "ground). Its ground is those cells' columns, named after its deposit-body hole's ground "
     "where it has one (DB01 is the same body in <hole prefix>-DB01 and <trench prefix>-DB01), "
-    "else with the next code after them. A body too shallow for a hole is trenched; one that "
+    "else with the next code after those of its group. A body too shallow for a hole is "
+    "trenched; one that "
     "also has a hole gets both. A line counts for a body only where its dug samples or pits read "
     "at least one of the body's own columns, and its trench is proposed whatever it would tell "
     "the calculation's models: what it tells about the body is valued by drilling.hole-value."
@@ -116,8 +122,9 @@ BODY_TRENCH_BASES = {
     ),
     "bodies": (
         "The bodies the deposit-body holes aim at, read from the same deposit-hypotheses run in "
-        "the same area, brightest first (body_holes.BODY_BASES glow, area, order): a body whose "
-        "run ranks barren ground first is listed, not tested, by a hole or a trench."
+        "the same area, brightest first (body_holes.BODY_BASES glow, area, order): every body "
+        "that glows, those whose run ranks barren ground first after the others, trenched on "
+        "their evidence and flagged so (the owner's decision of 8 December 2026)."
     ),
     "reach": (
         "The trench's own reach (designs.trenches.reach_m and trench_grounds.reach_cells), as "
@@ -152,31 +159,38 @@ BODY_TRENCH_BASES = {
     "naming": (
         "<trench prefix>-DB01 names a body trench as <prefix>-NM01 names a near-miss trench; the "
         "code is the body's deposit-body hole ground where it has one, so a body's hole and "
-        "trench share it."
+        "trench share it. The bodies whose run ranks barren ground first take their codes after "
+        "every code of the others, as their holes do, so their trenches change no other "
+        "trench's code."
     ),
 }
 
 
 def _codes(bodies: Sequence[tuple[Any, dict[str, Any]]]) -> dict[str, str]:
     """Each aimed body's ground code: its deposit-body hole ground's where it has one, else the
-    next after the largest used, brightest first."""
+    next after the largest used, brightest first, group by group: the bodies whose run ranks a
+    deposit model first, then those whose run ranks barren ground first, whose hole grounds the
+    hole tier numbers after every code of the first group (``drill_body_holes``)."""
 
     prefix = GROUND_CODES[DEPOSIT_BODY_GROUND]
-    used = {
-        str(row["region_id"])
-        for _body, row in bodies
-        if isinstance(row.get("region_id"), str) and row["region_id"]
-    }
-    numbers = [int(code[len(prefix) :]) for code in used if code[len(prefix) :].isdigit()]
-    count = max(numbers, default=0)
-    found = {}
-    for body, row in bodies:
-        code = row.get("region_id")
-        if isinstance(code, str) and code:
-            found[body.target] = code
-            continue
-        count += 1
-        found[body.target] = f"{prefix}{count:02d}"
+    found: dict[str, str] = {}
+    count = 0
+    for second in (False, True):
+        group = [(body, row) for body, row in bodies if body.barren_first == second]
+        used = {
+            str(row["region_id"])
+            for _body, row in group
+            if isinstance(row.get("region_id"), str) and row["region_id"]
+        }
+        numbers = [int(code[len(prefix) :]) for code in used if code[len(prefix) :].isdigit()]
+        count = max(count, *numbers) if numbers else count
+        for body, row in group:
+            code = row.get("region_id")
+            if isinstance(code, str) and code:
+                found[body.target] = code
+                continue
+            count += 1
+            found[body.target] = f"{prefix}{count:02d}"
     return found
 
 
@@ -197,7 +211,7 @@ def body_grounds(
     order the tier took them; those a hole aims at are taken, brightest first. A body with no
     grid cell in reach makes no ground and is recorded with why."""
 
-    from mining_pipeline.core.drilling.body_holes import ground_cells
+    from mining_pipeline.core.drilling.body_holes import body_flag, ground_cells
 
     aimed = [(body, row) for body, row in bodies if body.aimed]
     codes = _codes(aimed)
@@ -206,6 +220,7 @@ def body_grounds(
         "rule": BODY_TRENCH_RULE,
         "bases": BODY_TRENCH_BASES,
         "aimed_at": [body.target for body, _row in aimed],
+        "barren_first": [body.target for body, _row in aimed if body.barren_first],
         "grounds": {},
         "out_of_reach": {},
     }
@@ -241,6 +256,7 @@ def body_grounds(
             "body_model_label": body.label,
             "body_bayes_factor": body.factor,
             "body_band": body.band,
+            "body_flag": body_flag(body, trench=True),
             "body_hole": hole,
             "body_hole_status": status,
         }
@@ -253,6 +269,7 @@ def body_purpose(row: dict[str, Any], record: dict[str, Any], across: str) -> st
     """Why a deposit-body trench is proposed and what it tests, in plain words; ``across`` is how
     it is laid."""
 
+    from mining_pipeline.core.drilling.body_holes import evidence_words
     from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
     factor = record.get("body_bayes_factor")
@@ -268,8 +285,8 @@ def body_purpose(row: dict[str, Any], record: dict[str, Any], across: str) -> st
     )
     return (
         f"Tests deposit-hypothesis body {record.get('body_id')} ({record.get('body_model_label')}, "
-        f"Bayes factor {factor_text(factor)} against barren ground, {record.get('body_band')} "
-        f"evidence; {record.get('body_area_rank')} of {record.get('body_area_ranked')} in "
+        f"Bayes factor {factor_text(factor)} against barren ground, {evidence_words(record)}; "
+        f"{record.get('body_area_rank')} of {record.get('body_area_ranked')} in "
         f"{record.get('body_area')}), whose top comes within the trench's reach; NOT A TARGET; "
         f"{beside}; {across}; it exposes {float(row['body_m']):.0f} m across the body's own "
         "columns, and its channel samples are "

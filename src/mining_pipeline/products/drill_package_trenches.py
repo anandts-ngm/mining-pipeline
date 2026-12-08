@@ -245,6 +245,8 @@ def body_words(S: PackageScene, t: dict) -> str:
     """A deposit-body trench's body, whether a hole tests it too, and its value and class where
     the package was given the hole-value run that valued it; nothing for another kind."""
 
+    from mining_pipeline.core.drilling.body_holes import evidence_words
+
     if t["kind"] != "deposit body":
         return ""
     row = t["row"]
@@ -253,7 +255,7 @@ def body_words(S: PackageScene, t: dict) -> str:
     text = (
         f"deposit-hypothesis body {row.get('body_id')} ({row.get('body_model_label')}, Bayes "
         f"factor {_fmt(row.get('body_bayes_factor'), '.3g')} against barren ground, "
-        f"{row.get('body_band')} evidence; {_fmt(row.get('body_area_rank'), '.0f')} of "
+        f"{evidence_words(row)}; {_fmt(row.get('body_area_rank'), '.0f')} of "
         f"{_fmt(row.get('body_area_ranked'), '.0f')} in its area), NOT A TARGET; it exposes "
         f"{_fmt(row.get('body_m'), '.0f')} m across the body; {beside}"
     )

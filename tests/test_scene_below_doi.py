@@ -264,12 +264,13 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.pickedOn=[pick(0,-40,-30),pick(0,-40,20)];
   inspector.inspect('beyond:0');result.details=document.getElementById('feature-inspector').textContent;
   SceneI18n.set('mn');result.mn={switch:box().parentElement.textContent.trim(),legend:legend()};SceneI18n.set('en');
-  // The snapshot's legend names the dotted part in one row.
+  // The snapshot's legend names the dotted part in one entry, its words wrapped over the
+  // entry's lines and read back joined.
   const shot=[];const fill=CanvasRenderingContext2D.prototype.fillText;
   CanvasRenderingContext2D.prototype.fillText=function(text,...rest){shot.push(String(text));return fill.call(this,text,...rest);};
   const taken=new Promise(resolve=>{HTMLAnchorElement.prototype.click=()=>resolve();});
   document.getElementById('tool-snapshot').click();await taken;
-  result.snapshot=shot.filter(text=>text.includes('depth of investigation'));
+  result.snapshot=shot.join(' ').split("Dotted, in its shell's colour: below the depth of investigation, not a body").length-1;
   box().click();result.unticked={shown:showBeyond,picked:pick(0,-40,-30)};
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
@@ -331,7 +332,7 @@ def test_the_part_below_the_depth_of_investigation_is_drawn_dotted_on_demand(tmp
     )
     assert "Судалгааны гүн" in result["mn"]["legend"]
     assert "Биетийнхээ өнгөөр, цэгтэй: судалгааны гүнээс доош, биет биш" in result["mn"]["legend"]
-    assert result["snapshot"] == [DOTTED]
+    assert result["snapshot"] == 1
     assert result["unticked"] == {"shown": False, "picked": None}
 
 

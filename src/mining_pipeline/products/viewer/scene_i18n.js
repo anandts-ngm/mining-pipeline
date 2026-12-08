@@ -27,7 +27,8 @@ const SceneI18n = (() => {
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',
         'Oblique view': 'Ташуу харагдац', 'Reset': 'Анхны', 'Back to the opening view': 'Анхны харагдац руу буцах',
         'Slice': 'Огтлол', 'Measure': 'Хэмжих', 'Snapshot': 'Зураг авах', 'About': 'Мэдээлэл',
-        'Vertical section or horizontal cut': 'Босоо огтлол эсвэл хэвтээ огтлол',
+        'A section at any angle, a horizontal cut, or a 3-D model drawn on either or a depth below the ground': 'Дурын өнцгийн огтлол, хэвтээ огтлол, эсвэл 3D загварыг тэдгээрийн аль нэг дээр эсвэл газраас доош тодорхой гүнд зурах',
+        "A 3-D model's cells at or above a cutoff": '3D загварын хязгаарын утгад хүрсэн буюу түүнээс дээш нүднүүд',
         'Distance, azimuth and plunge between two points': 'Хоёр цэгийн хоорондох зай, азимут, уналт',
         'Show the page in English': 'Хуудсыг англи хэлээр харуулах', 'Show the page in Mongolian': 'Хуудсыг монгол хэлээр харуулах',
         'North arrow': 'Хойд зүгийн сум', 'Feature details': 'Объектын дэлгэрэнгүй', 'Back to overview': 'Тойм руу буцах',
@@ -213,11 +214,25 @@ const SceneI18n = (() => {
         // Status, compass, tools
         'Cursor': 'Курсор', 'RL': 'Өндөр', 'VE': 'Босоо томруулалт', 'north': 'хойд', 'scale at the view centre': 'харагдацын төв дэх масштаб',
         'LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}': 'ДОТООД метр | X {0}..{1} Y {2}..{3} Z {4}..{5} | Харьцангуй эхлэл, хэмжсэн өндөр биш | босоо x{6}',
-        'Off': 'Унтраах', 'Vertical section': 'Босоо огтлол', 'Horizontal cut': 'Хэвтээ огтлол', 'Azimuth': 'Азимут',
+        'Off': 'Унтраах', 'Horizontal cut': 'Хэвтээ огтлол', 'Azimuth': 'Азимут',
         'Position': 'Байрлал', 'Thickness': 'Зузаан', 'Elevation': 'Өндөр', 'Through the view centre': 'Харагдацын төвөөр',
         'Face the section': 'Огтлол руу харах', 'Click two points on the view.': 'Харагдац дээр хоёр цэг дарна уу.',
         'Click the second point.': 'Хоёр дахь цэгийг дарна уу.', 'Slope distance': 'Налуу зай', 'Horizontal distance': 'Хэвтээ зай',
         'Vertical difference': 'Өндрийн зөрүү', 'Plunge': 'Уналт', 'Clear': 'Цэвэрлэх', 'Nothing drawn under the cursor.': 'Курсорын доор зураг алга.',
+        // Sections and volumes drawn from the 3-D models' own cells
+        "Sections through the 3-D models (Slice) and their volumes (Volume) are drawn from the models' own cells. A section is drawn linearly between the centres of its model's cells, as the packages draw their model sections: at each centre it is that cell's value, and between centres it never leaves the values of the cells around; its black line is the depth of investigation. A volume draws each cell at or above its cutoff whole, at its own size, in its value's colour on the shells' fixed scale. Both leave out what the shells leave out: cells beyond the depth of investigation (a magnetic model's are drawn dotted on demand, as its shells' are), above the ground, below the core depth, outside the footprint, below the sensitivity floor or held at a bound of the inversion. A volume's count of cells and cubic metres measure model cells, not tonnage or a resource.": '3D загваруудын огтлол (Огтлол) ба эзлэхүүнийг (Эзлэхүүн) загваруудын өөрсдийн нүднээс зурна. Огтлолыг багцууд загварын огтлолоо зурдгийн адил загварын нүднүүдийн төвүүдийн хооронд шугаман байдлаар зурна: төв бүрт тухайн нүдний утга, төвүүдийн хооронд эргэн тойрны нүднүүдийн утгаас хэзээ ч гарахгүй; хар шугам нь судалгааны гүн. Эзлэхүүн хязгаарын утгад хүрсэн буюу түүнээс дээш нүд бүрийг бүтнээр нь, өөрийн хэмжээгээр, бүрхүүлүүдийн тогтмол масштаб дээрх утгынх нь өнгөөр зурна. Хоёулаа бүрхүүлүүдийн орхидог зүйлийг орхино: судалгааны гүнээс доош нүднүүд (соронзон загварынхыг бүрхүүлүүдийнх шиг хүсэлтээр цэгтэй зурна), газраас дээш, цөмийн гүнээс доош, хамрах хүрээнээс гадуур, мэдрэмжийн доод хязгаараас доош эсвэл инверсийн хязгаарт тогтсон нүднүүд. Эзлэхүүний нүдний тоо ба шоо метр нь загварын нүдийг хэмжинэ; тонн эсвэл нөөц биш.',
+        "Drawn between the centres of the model's cells: at each centre its own value, and nowhere beyond the values of the cells around. The black line is the depth of investigation.": 'Загварын нүднүүдийн төвүүдийн хооронд шугаман байдлаар зурсан: төв бүрт тухайн нүдний өөрийн утга, хаана ч эргэн тойрны нүднүүдийн утгаас хэтрэхгүй. Хар шугам нь судалгааны гүн.',
+        'Choose a section or a depth to draw the model on.': 'Загварыг зурах огтлол эсвэл гүнийг сонгоно уу.',
+        "The model's cells could not be read.": 'Загварын нүднүүдийг уншиж чадсангүй.', "Reading the model's cells…": 'Загварын нүднүүдийг уншиж байна…',
+        'The section does not cross this model.': 'Огтлол энэ загварыг огтлолцохгүй байна.',
+        "This model has more cells than the device's textures hold": 'Энэ загварын нүд төхөөрөмжийн текстурт багтахаас олон байна',
+        "The page holds no colour band for this model's scale": 'Хуудсанд энэ загварын масштабын өнгөний зурвас алга',
+        'Cutoff': 'Хязгаарын утга', "A cutoff of the reader's own.": 'Уншигчийн өөрөө сонгосон хязгаарын утга.',
+        'a fixed level, the same in every model of the quantity': 'тогтмол түвшин, тухайн хэмжигдэхүүний бүх загварт ижил',
+        'the {0}th percentile of the model over the ground its run took it on': 'ажиллагааных нь авсан талбай дахь загварын {0}-р перцентиль',
+        'the level its run drew the shell at': 'ажиллагаа нь бүрхүүлийг зурсан түвшин',
+        "The cells and cubic metres are the model's cells at or above the cutoff, each at its own size: not a tonnage, a grade or a resource.": 'Нүд ба шоо метр нь хязгаарын утгад хүрсэн буюу түүнээс дээш загварын нүднүүд бөгөөд тус бүр өөрийн хэмжээтэй: тонн, агуулга эсвэл нөөц биш.',
+        'Below the depth of investigation (dotted)': 'Судалгааны гүнээс доош (цэгтэй)', 'Values drawn': 'Зурсан утгууд', '{0} cells, {1} m³': '{0} нүд, {1} m³',
         // The hole sketch (scene_sketch.ts), 8 December 2026; drafts.
         'Sketch': 'Ноорог', 'Sketch a proposed hole and preview what it passes through': 'Санал болгох цооногийн ноорог зурж, юуг дайрахыг нь урьдчилан харах',
         'Sketch a hole': 'Цооногийн ноорог', 'New hole': 'Шинэ цооног', 'Remove': 'Хасах', 'Hole': 'Цооног', 'Hole id': 'Цооногийн дугаар',
@@ -314,6 +329,14 @@ const SceneI18n = (() => {
         // A proposed hole or trench kept though no site met the slope limit and the vehicle reach
         'Site': 'Байршил', 'Note': 'Тайлбар', 'Too steep for a rig': 'Өрмийн машин зогсоход хэт эгц',
         'No vehicle reaches it': 'Тээврийн хэрэгсэл хүрэхгүй',
+        // A deposit-body hole kept though no design met a limit of the hole, and one through a
+        // body whose run ranks barren ground first (the owner's decisions of 8 December 2026)
+        "Beyond the hole's limits": 'Цооногийн хязгаараас гадуур',
+        'no declared rig can drill it': 'тодорхойлсон аль ч өрмийн машин өрөмдөж чадахгүй',
+        'a drilled or context hole': 'өрөмдсөн эсвэл орчны цооног',
+        'Flag': 'Тэмдэглэгээ',
+        "barren ground ranked first; drilled on its evidence (owner's decision of 8 December 2026)": 'хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй; нотолгоонд нь үндэслэн өрөмдөнө (эзэмшигчийн 2026 оны 12-р сарын 8-ны шийдвэр)',
+        "barren ground ranked first; trenched on its evidence (owner's decision of 8 December 2026)": 'хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй; нотолгоонд нь үндэслэн суваг малтана (эзэмшигчийн 2026 оны 12-р сарын 8-ны шийдвэр)',
         // Where a proposed hole or trench stands, and each drill programme's collar ground
         // (scene_sites), 8 December 2026
         'Collar slope': 'Амсрын налуу', 'Vehicle reach': 'Тээврийн хэрэгслийн хүртээмж', 'Vehicle route': 'Тээврийн хэрэгслийн зам',
@@ -878,6 +901,12 @@ const SceneI18n = (() => {
             '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуу болон тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {1}°, хөндлөн {2}°) хангахгүй: амсар нь эгц налуу дээр, эсвэл задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл хүрэхгүй газарт (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр) байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
         ['* No site for this hole meets the {0}° collar slope limit: its collar stands on steep ground. Access must be built, or the site checked in the field, before it is drilled.',
             '* Энэ цооногийн аль ч байршил амсрын {0}°-ын налуугийн хязгаарыг хангахгүй: амсар нь эгц налуу дээр байрлана. Өрөмдөхөөс өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
+        // The limits of the hole a deposit-body hole kept beyond them breaks
+        // (collar_sites.limit_flags), and the footnote of its asterisk.
+        ['longer than the {0} m maximum', '{0} m дээд уртаас урт'],
+        ['within {0} m of {1}', '{1}-аас {0} m-ийн дотор'],
+        ["* No design for this hole meets every limit of the hole search (the collar slope and vehicle access, the {0} m maximum hole length, the declared rigs and the {1} m separation from other holes): it is the best design found with them set aside, the licence boundary held, and its flag names each limit it breaks. Access must be built or the site checked in the field, and the hole's length, rig and separation checked, before it is drilled.",
+            '* Энэ цооногийн аль ч төсөл цооногийн хайлтын бүх хязгаарыг (амсрын налуу ба тээврийн хэрэгслийн хүртээмж, цооногийн {0} m дээд урт, тодорхойлсон өрмийн машинууд, бусад цооногоос {1} m зай) хангахгүй: эдгээрийг түр орхиж, тусгай зөвшөөрлийн хилийг баримтлан олсон хамгийн сайн төсөл бөгөөд тэмдэглэгээ нь зөрчсөн хязгаар бүрийг нэрлэнэ. Өрөмдөхөөс өмнө зам гаргах эсвэл байршлыг хээрт шалгах, мөн цооногийн урт, өрмийн машин, зайг шалгах шаардлагатай.'],
         ["* No line for this trench meets the vehicle-access limits ({0}° along a vehicle's way, {1}° across it): no vehicle reaches any point of it from open ground or a declared track (a hilltop or a ridge ringed by steep slopes). Access must be built, or the site checked in the field, before it is dug.",
             '* Энэ сувгийн аль ч шугам тээврийн хэрэгслийн хүртээмжийн хязгаарыг (явах чиглэлдээ {0}°, хөндлөн {1}°) хангахгүй: задгай газар болон тодорхойлсон замаас ямар ч тээврийн хэрэгсэл түүний аль ч цэгт хүрэхгүй (эгц налуугаар хүрээлэгдсэн толгой эсвэл нуруун дээр). Ухахаас өмнө зам гаргах, эсвэл байршлыг хээрт шалгах шаардлагатай.'],
     ];
