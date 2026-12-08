@@ -128,3 +128,92 @@ def test_a_larger_snapshot_is_the_screens_picture_drawn_finer_in_tiles_without_a
     seam, typical = result["seam"], result["typical"]
     assert max(seam[:2]) <= max(3 * typical[0], 0.5), (seam, typical)
     assert max(seam[2:]) <= max(3 * typical[1], 0.5), (seam, typical)
+
+
+#: Run in the page once it has drawn with every layer of the tree switched on: the picture's
+#: legend laid out for the window and for a tall one, the legend panel's titles, and a snapshot
+#: at twice the screen's size with the pixels at the foot of each of the legend's columns.
+LEGEND_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ // Waited for in message ticks, not timers: the browser's virtual time runs on to its budget
+ // while the page waits idle for the picture to be compressed, read back and decoded.
+ const tick=()=>new Promise(r=>{const channel=new MessageChannel();channel.port1.onmessage=()=>r();channel.port2.postMessage(0);});
+ const held=async promise=>{let settled=false;promise.finally(()=>{settled=true;});while(!settled)await tick();return promise;};
+ try{
+  for(const tick of document.querySelectorAll('#hud input[data-i]'))if(!tick.checked){tick.checked=true;tick.dispatchEvent(new Event('change'));}
+  draw();updateLegend();
+  const host=document.getElementById('legend-layers'),view=canvas.getBoundingClientRect();
+  const laid=layout=>({columns:layout.columns,left:layout.left,lines:layout.placed.map(p=>[p.line.kind,p.texts.join(' ')])});
+  result.view=[view.width,view.height];
+  result.short=laid(SceneSnapshot.legend(host,view.width,view.height));
+  result.tall=laid(SceneSnapshot.legend(host,1600,4000));
+  result.panel=[...host.querySelectorAll('.entry>b')].map(b=>b.textContent);
+  const shots=[];
+  HTMLAnchorElement.prototype.click=function(){held(fetch(this.href).then(r=>r.arrayBuffer())).then(buffer=>shots.push(buffer));};
+  const sizes=document.getElementById('snapshot-menu');document.getElementById('tool-snapshot-size').click();sizes.querySelector('[data-scale="2"]').click();
+  for(let k=0;k<5e6&&!shots.length;k++)await tick();
+  const bitmap=await held(createImageBitmap(new Blob([shots[0]],{type:'image/png'}))),c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
+  const x=c.getContext('2d');x.drawImage(bitmap,0,0);
+  const u=bitmap.width/view.width,band=bitmap.height-2*canvas.height;
+  result.picture=[bitmap.width,bitmap.height,band,u];
+  result.feet=result.short.columns.map(col=>[...x.getImageData(Math.round((col.x+3)*u),Math.round(band+(col.y+col.height-3)*u),1,1).data.slice(0,3)]);
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='legend-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+
+
+def test_the_snapshots_legend_is_the_panels_grouped_entries_kept_within_the_picture(tmp_path):
+    """The owner's request of 8 December 2026: a print of a view with every body open listed a
+    row for each shell and body and ran past the picture's foot. The snapshot's legend is the
+    legend panel's entries, the deposit bodies one entry with its counts, its notes left to the
+    panel, flowed down columns over at most half the picture, and what finds no room is counted
+    on its last line."""
+
+    from tests.helpers.browser import before_first_draw
+    from tests.test_scene_deposits import _view
+
+    browser = require_browser("the snapshot's legend")
+    facts, out = _view(tmp_path)
+    page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), LEGEND_CHECKS)
+    result = browser_result(
+        browser, tmp_path, page, "legend-result", window="1400,470", budget_ms=8000, timeout=120,
+    )  # fmt: skip
+    assert "error" not in result, result
+    width, height = result["view"]
+    # With room for all of it, the picture's legend is the panel's: its entries in its order
+    # (less one whose lines are all notes), the two bodies one entry, grouped as the panel
+    # groups them with its counts, and no row for each body.
+    tall = result["tall"]
+    assert tall["left"] == 0 and len(tall["columns"]) == 1
+    titles = [words for kind, words in tall["lines"] if kind == "title"]
+    assert titles == [title for title in result["panel"] if title != "Depth of investigation"]
+    assert titles[0] == "Deposit-hypothesis bodies (2)"
+    lines = [words for _, words in tall["lines"]]
+    for words in (
+        "Measured quantity (fill)",
+        "Chargeability (1)",
+        "Deposit type (dot on the label)",
+        "Cu(-Au-Mo) skarn (1)",
+        "Porphyry Cu-Mo(-Au) stockwork (1)",
+        "Evidence (white glow)",
+    ):
+        assert words in lines, words
+    assert not [words for words in lines if words.startswith(("#1", "#2"))]
+    assert not [words for words in lines if "Kass and Raftery" in words]
+    # A shell's row names its place after its words, as the panel does in small type.
+    assert "Chargeability ≥ 10 mV/V (chargeable threshold) · Block" in lines
+    # In the window's view it flows down two columns, within half its width and above its
+    # foot, and its last line counts the rows that found no room.
+    short = result["short"]
+    assert len(short["columns"]) == 2 and short["left"] >= 1
+    for column in short["columns"]:
+        assert column["x"] + column["width"] <= width / 2
+        assert column["y"] + column["height"] <= height - 12
+    assert short["lines"][-1] == ["words", f"… and {short['left']} more"]
+    # The picture draws each column's panel there, at twice the screen's size: Blueprint's dark
+    # gray 1 (28, 33, 39) over the view at the foot of each.
+    assert result["picture"][0] == 2 * width and result["picture"][3] == 2
+    for foot in result["feet"]:
+        assert max(abs(a - b) for a, b in zip(foot, (28, 33, 39), strict=True)) <= 8, result["feet"]

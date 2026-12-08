@@ -1280,8 +1280,6 @@ type SceneSnapshotState = {
     north: string;
     compass: number;
     scale: {px: number; label: string} | null;
-    rows: {colour: number[]; stripes: boolean; label: string}[];
-    dotted: {colour: number[]; label: string} | null;
 };
 
 /** How the page talks to scene_three, which draws it: which layers are shown, what lies under a

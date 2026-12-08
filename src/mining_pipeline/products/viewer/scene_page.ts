@@ -1382,12 +1382,12 @@ function updateSurfaceLegend(index=surfaceIndex){
 function surfaceLegendRows(panel: HTMLElement,index: number){
  const legend=S.surfaces?.[index]?.legend;if(!legend)return;
  if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(say(c.label||'')));panel.append(row);});
-  if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
-  if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);panel.append(note);}return;}
+  if(legend.version){const policy=document.createElement('div');policy.className='aside';policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
+  if(legend.note){const note=document.createElement('div');note.className='aside';note.textContent=say(legend.note);panel.append(note);}return;}
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.className='ramp';bar.style.background='linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} · ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` · ${say('centre 0')}`:''}`;values.className='range';panel.append(values);
- if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
+ if(legend.palette){const policy=document.createElement('div');policy.className='aside';policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
  valueDrape.legend(panel,index);
  const surface=S.surfaces![index];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
@@ -1792,14 +1792,12 @@ window.addEventListener('pointerup',e=>{if(longPress){clearTimeout(longPress.tim
  if(e.button===2&&secondaryPress&&Math.hypot(e.clientX-secondaryPress[0],e.clientY-secondaryPress[1])<=4)openMenu(e.clientX,e.clientY);if(e.button===2)secondaryPress=null;});
 window.addEventListener('pointercancel',()=>{if(longPress){clearTimeout(longPress.timer);longPress=null;}secondaryPress=null;});
 // Snapshot (SceneSnapshot): the view as drawn, at the screen's size or larger for a print, with
-// its labels, title, coordinate system, north arrow, scale bar and the shells shown.
+// its labels, title, coordinate system, north arrow, scale bar and the legend's entries.
 SceneSnapshot.install({canvas,engine:()=>three,draw,toast:(message,icon)=>toaster.show(message,icon),
  button:document.getElementById('tool-snapshot')!,more:document.getElementById('tool-snapshot-size')!,menu:document.getElementById('snapshot-menu')!,
  name:()=>`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}`,
- state:()=>{const rgb=(m: {colour: number[]})=>m.colour.map(v=>Math.round(v*255)),dotted=meshes.findIndex((_,i)=>beyondShown(i));
-  return {title:say(S.title||S.project||''),facts:`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,north:letter('N'),compass:compassAngle,scale:scaleState,
-   rows:meshes.flatMap((m,i)=>visible[i]?[{colour:rgb(m),stripes:!!m.stripes,label:`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area!):''}`}]:[]),
-   dotted:dotted>=0?{colour:rgb(meshes[dotted]),label:say("Dotted, in its shell's colour: below the depth of investigation, not a body")}:null};}});
+ state:()=>({title:say(S.title||S.project||''),facts:`${SceneTools.crsName(S)}${heights()?' · '+heights():''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,north:letter('N'),compass:compassAngle,scale:scaleState}),
+ legend:()=>{updateLegend();return document.getElementById('legend-layers');}});
 // The shells' parts, listed on request for the shells shown.
 function renderPartsTable(){const overview=document.getElementById('scene-overview');if(!overview)return;
  const shown=parts.map((p,i): [ScenePart, number]=>[p,i]).filter(([p])=>visible[p.body]);

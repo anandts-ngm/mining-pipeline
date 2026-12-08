@@ -13,7 +13,15 @@
    picture would take 530 MB at once. The labels, title band, north arrow, scale bar and legend
    are drawn over each strip at the picture's scale (``unit``, the picture's pixels for each of
    the screen's CSS pixels), so each keeps its size against the view. A print scale's file
-   records 300 dots an inch (its pHYs chunk), so it prints at the paper size the menu names. */
+   records 300 dots an inch (its pHYs chunk), so it prints at the paper size the menu names.
+
+   The legend is the legend panel's, read from its entries as the page wrote them
+   (scene_legend), so the picture groups what the panel groups and counts what it counts: one
+   entry for the deposit bodies, one for each fixed scale's shells. Its titles, swatch rows,
+   colour bars and value ranges are drawn; its notes, details, tables and switches are left to
+   the page. It flows down columns from the band's corner over at most half the picture's
+   width, and what finds no room is counted on its last line, so a long legend does not run
+   past the picture's foot. */
 const SceneSnapshot = (() => {
     const say = SceneI18n.t, format = SceneI18n.format;
     /** The scales offered: the screen's own and three for print. */
@@ -115,7 +123,7 @@ const SceneSnapshot = (() => {
         (Blueprint's dark gray 1 under its rule, the title in the text's light gray and the facts
         beneath it in the secondary text's gray), the leaders and labels, the north arrow, the
         scale bar and the shells shown. */
-    function overlay(ctx: CanvasRenderingContext2D, out: Size, state: SceneSnapshotState, drawn: ReturnType<typeof marks>) {
+    function overlay(ctx: CanvasRenderingContext2D, out: Size, state: SceneSnapshotState, drawn: ReturnType<typeof marks>, laid: Laid) {
         const u = out.unit, band = out.band, text = token("--text", "#f6f7f9"), facts = token("--text-2", "#c5cbd3");
         const family = getComputedStyle(document.body).fontFamily, font = (px: number, weight = "") => `${weight ? weight + " " : ""}${px * u}px ${family}`;
         ctx.fillStyle = token("--bp-dark-gray-1", "#1c2127"); ctx.fillRect(0, 0, out.width, band);
@@ -148,25 +156,214 @@ const SceneSnapshot = (() => {
             const x0 = out.width - 20 * u - state.scale.px * u, y0 = out.height - 24 * u;
             ctx.fillRect(x0, y0, state.scale.px * u, 4 * u); ctx.textAlign = "right"; ctx.fillText(state.scale.label, out.width - 20 * u, y0 - 6 * u);
         }
-        const rgb = (c: number[], shade = 1) => `rgb(${Math.round(c[0] * shade)},${Math.round(c[1] * shade)},${Math.round(c[2] * shade)})`;
-        let row = band + 20 * u;
-        ctx.textAlign = "left";
-        for (const item of state.rows) {
-            ctx.fillStyle = rgb(item.colour); ctx.fillRect(12 * u, row - 9 * u, 10 * u, 10 * u);
-            if (item.stripes) {
-                ctx.save(); ctx.beginPath(); ctx.rect(12 * u, row - 9 * u, 10 * u, 10 * u); ctx.clip(); ctx.strokeStyle = rgb(item.colour, 0.55); ctx.lineWidth = u;
-                for (let k = -8; k < 12; k += 4) { ctx.beginPath(); ctx.moveTo((12 + k) * u, row + u); ctx.lineTo((22 + k) * u, row - 9 * u); ctx.stroke(); }
-                ctx.restore();
+        drawLegend(ctx, laid, u, band, family);
+    }
+
+    // -------------------------------------------------------------------------------- the legend
+    /** A swatch as the legend panel draws it: its colour, the darker one of its stripes or dots,
+        its opacity, and how it is drawn (striped, dotted below the depth of investigation, a dot
+        as on a body's label, glowing, or an outline's dots on a chip of light ground). */
+    type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; dots: boolean; round: boolean; glow: string; outline: string};
+    type Tick = {at: number; text: string; marked: boolean};
+    type Line =
+        | {kind: "title" | "group" | "words"; text: string}
+        | {kind: "row"; text: string; swatch: Swatch; faint: boolean}
+        | {kind: "ramp"; colours: string[]; levels: Tick[]; decades: Tick[]};
+    type Placed = {line: Line; x: number; y: number; texts: string[]};
+    type Column = {x: number; y: number; width: number; height: number};
+    /** The legend laid out in CSS pixels from the view's corner below the band: its lines where
+        they are drawn, the columns' panels, and how many rows found no room. */
+    type Laid = {placed: Placed[]; columns: Column[]; left: number};
+
+    const COLOUR = /rgba?\([^)]*\)|#[0-9a-f]{3,8}\b/gi;
+    const coloursOf = (css: string) => css.match(COLOUR) || [];
+    const clear = (colour: string) => /^rgba\([^)]*,\s*0\)$/.test(colour);
+    const textOf = (el: Element) => (el.textContent || "").replace(/\s+/g, " ").trim();
+    function swatch(el: HTMLElement): Swatch {
+        const style = getComputedStyle(el), image = style.backgroundImage, painted = coloursOf(image).filter(c => !clear(c));
+        const base = clear(style.backgroundColor) ? "" : style.backgroundColor, dots = image.includes("radial-gradient"), stripes = image.includes("repeating-linear-gradient");
+        // A dotted swatch's first colour is its dots'; a striped one's its own, then its stripes'.
+        const dark = dots ? painted[0] : stripes ? painted[painted.length - 1] : "";
+        const colour = dots ? base || painted.find(c => c !== dark) || dark : stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
+        return {colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, dots, round: el.classList.contains("dot"),
+            glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dotted") ? style.getPropertyValue("--dot").trim() : ""};
+    }
+    function scaleBar(el: HTMLElement): Line {
+        const at = (span: HTMLElement) => (parseFloat(span.style.left) || 0) / 100;
+        const ramp = el.querySelector<HTMLElement>(".ramp");
+        return {kind: "ramp", colours: ramp ? coloursOf(getComputedStyle(ramp).backgroundImage) : [],
+            levels: [...el.querySelectorAll<HTMLElement>(".scale-levels>.level")].map(level => ({at: at(level), text: textOf(level), marked: level.classList.contains("marked")})),
+            decades: [...el.querySelectorAll<HTMLElement>(".scale-decades>span")].map(span => ({at: at(span), text: textOf(span), marked: false}))};
+    }
+    /** A swatch row's words, the place a shell's row names in small type after them. */
+    function rowText(el: HTMLElement) {
+        const own = [...el.childNodes].filter(node => !(node instanceof HTMLElement && node.matches(".sw,small"))).map(node => node.textContent || "").join("").replace(/\s+/g, " ").trim();
+        return [own, ...[...el.querySelectorAll(":scope>small")].map(textOf)].filter(Boolean).join(" · ");
+    }
+    /** What the page leaves out of a printed legend: an entry hidden from the legend, the notes
+        (in small type, or a ground image's said about it), details, tables and switches. */
+    const LEFT_OUT = ".legend-item.off,[hidden],details,table,label,button,pre,svg,small,.row,.note,.grpnote,.aside";
+    /** The lines of the legend panel's entries in ``host``, in its order. */
+    function legendLines(host: HTMLElement): Line[] {
+        const out: Line[] = [];
+        const visit = (el: HTMLElement) => {
+            if (el.matches(LEFT_OUT)) return;
+            const first = el.firstElementChild, words = textOf(el);
+            if (el.matches(".entry>b")) { if (words) out.push({kind: "title", text: words}); }
+            else if (el.matches(".grp")) out.push({kind: "group", text: words});
+            else if (el.matches(".scale-bar")) { out.push(scaleBar(el)); el.querySelectorAll<HTMLElement>(":scope>.range").forEach(visit); }
+            else if (el.matches(".ramp")) out.push({kind: "ramp", colours: coloursOf(getComputedStyle(el).backgroundImage), levels: [], decades: []});
+            else if (first?.matches(".sw")) { const row = rowText(el); if (row) out.push({kind: "row", text: row, swatch: swatch(first as HTMLElement), faint: !!el.closest(".ghost")}); }
+            else if (!el.children.length || el.matches(".range,.terrain-range,.contour-words")) { if (words) out.push({kind: "words", text: words}); }
+            else for (const child of el.children) visit(child as HTMLElement);
+        };
+        for (const child of host.children) visit(child as HTMLElement);
+        // An entry whose lines are all notes keeps no title of its own.
+        return out.filter((line, k) => line.kind !== "title" || (k + 1 < out.length && out[k + 1].kind !== "title"));
+    }
+
+    /** A column's width, its panel's padding, the margin from the view's edges and between the
+        columns, and the swatch's size and the room before a row's words, in CSS pixels. */
+    const COLUMN = 250, PAD = 8, MARGIN = 12, SWATCH = 10, INDENT = 16;
+    /** Each kind of line's font weight and size, the height of its first line of words and of
+        each further one, the most lines of words it is wrapped to, and the gap above it. */
+    const KINDS = {
+        title: {weight: "600", size: 12, first: 17, leading: 15, most: 2, gap: 7},
+        group: {weight: "600", size: 10.5, first: 15, leading: 13, most: 2, gap: 3},
+        row: {weight: "", size: 12, first: 15, leading: 14, most: 3, gap: 0},
+        words: {weight: "", size: 11, first: 14, leading: 13, most: 3, gap: 0},
+    } as const;
+    const RAMP = 10, TICK_ROW = 13, TICK_SIZE = 10;
+    const font = (weight: string, size: number, family: string) => `${weight ? weight + " " : ""}${size}px ${family}`;
+    function lineHeight(line: Line, texts: string[]) {
+        if (line.kind === "ramp") return (line.levels.some(t => t.text) ? TICK_ROW : 4) + RAMP + (line.decades.length ? TICK_ROW : 0) + 2;
+        const kind = KINDS[line.kind];
+        return kind.first + (Math.max(1, texts.length) - 1) * kind.leading;
+    }
+    /** ``text`` cut with an ellipsis to ``room`` CSS pixels in the measure's font. */
+    function fit(measure: CanvasRenderingContext2D, text: string, room: number) {
+        if (measure.measureText(text).width <= room) return text;
+        let low = 0, high = text.length;
+        while (low < high) { const mid = (low + high + 1) >> 1; if (measure.measureText(text.slice(0, mid).trimEnd() + "…").width <= room) low = mid; else high = mid - 1; }
+        return text.slice(0, low).trimEnd() + "…";
+    }
+    /** ``text`` wrapped at its spaces to ``room`` CSS pixels in the measure's font, in at most
+        ``most`` lines, the last cut with an ellipsis where it holds more. */
+    function wrap(measure: CanvasRenderingContext2D, text: string, room: number, most: number) {
+        const lines: string[] = [];
+        let rest = text.split(" ");
+        while (rest.length && lines.length < most - 1) {
+            let n = 1;
+            while (n < rest.length && measure.measureText(rest.slice(0, n + 1).join(" ")).width <= room) n++;
+            lines.push(fit(measure, rest.slice(0, n).join(" "), room));
+            rest = rest.slice(n);
+        }
+        if (rest.length) lines.push(fit(measure, rest.join(" "), room));
+        return lines;
+    }
+    /** ``lines`` laid down columns from the corner of a view ``width`` by ``height`` CSS pixels,
+        over at most half its width, their words wrapped within a column: a title or group
+        heading is not left at a column's foot without its first line, and where the lines find
+        no room the last says how many rows were left out, so no column runs past the view's
+        foot. */
+    function layout(lines: Line[], width: number, height: number, family: string): Laid {
+        const measure = document.createElement("canvas").getContext("2d")!;
+        const room = COLUMN - 2 * PAD, texts = (line: Line) => {
+            if (line.kind === "ramp") return [];
+            const kind = KINDS[line.kind];
+            measure.font = font(kind.weight, kind.size, family);
+            return wrap(measure, line.text, room - (line.kind === "row" ? INDENT : 0), kind.most);
+        };
+        const words = lines.map(texts), heights = lines.map((line, k) => lineHeight(line, words[k]));
+        const most = Math.max(1, Math.floor((width / 2 - MARGIN) / (COLUMN + MARGIN))), bottom = height - MARGIN - PAD;
+        const placed: Placed[] = [], columns: Column[] = [], more = KINDS.words.first;
+        let y = 0, k = 0;
+        const open = () => { columns.push({x: MARGIN + columns.length * (COLUMN + MARGIN), y: MARGIN, width: COLUMN, height: 0}); y = MARGIN + PAD; };
+        open();
+        for (; k < lines.length; k++) {
+            const line = lines[k], top = y === MARGIN + PAD, gap = top || line.kind === "ramp" ? 0 : KINDS[line.kind].gap, h = heights[k];
+            const heading = line.kind === "title" || line.kind === "group", next = heading && k + 1 < lines.length ? heights[k + 1] : 0;
+            const last = columns.length === most, reserve = last && k + 1 < lines.length ? more : 0;
+            if (y + gap + h + next + reserve > bottom) {
+                if (!last && !top) { open(); k--; continue; }
+                if (y + gap + h + reserve > bottom || heading) break;
             }
-            ctx.fillStyle = text; ctx.fillText(item.label, 28 * u, row); row += 16 * u;
+            const column = columns[columns.length - 1];
+            placed.push({line, x: column.x + PAD, y: y + gap, texts: words[k]});
+            y += gap + h; column.height = y + PAD - MARGIN;
         }
-        // The parts beyond the depth of investigation drawn, in one row: the first one's colour,
-        // dotted.
-        if (state.dotted) {
-            ctx.fillStyle = rgb(state.dotted.colour); ctx.fillRect(12 * u, row - 9 * u, 10 * u, 10 * u); ctx.fillStyle = rgb(state.dotted.colour, 0.55);
-            for (const [dx, dy] of [[2.5, 2.5], [7.5, 2.5], [2.5, 7.5], [7.5, 7.5]]) { ctx.beginPath(); ctx.arc((12 + dx) * u, row + (dy - 9) * u, 1.3 * u, 0, 2 * Math.PI); ctx.fill(); }
-            ctx.fillStyle = text; ctx.fillText(state.dotted.label, 28 * u, row);
+        const left = k < lines.length ? lines.slice(k).filter(line => line.kind === "row").length || lines.length - k : 0;
+        if (left && y + more <= bottom + PAD) {
+            const column = columns[columns.length - 1], line: Line = {kind: "words", text: format("… and {0} more", left)};
+            placed.push({line, x: column.x + PAD, y, texts: texts(line)}); y += more; column.height = y + PAD - MARGIN;
         }
+        return {placed, columns: columns.filter(column => column.height > 0), left};
+    }
+    /** The legend laid out for a view ``width`` by ``height`` CSS pixels from the legend panel's
+        entries in ``host``. */
+    function legend(host: HTMLElement | null, width: number, height: number): Laid {
+        const lines = host ? legendLines(host) : [];
+        return lines.length ? layout(lines, width, height, getComputedStyle(document.body).fontFamily) : {placed: [], columns: [], left: 0};
+    }
+    function drawSwatch(ctx: CanvasRenderingContext2D, s: Swatch, x: number, y: number, size: number) {
+        ctx.save(); ctx.globalAlpha *= s.opacity;
+        if (s.outline) {
+            ctx.fillStyle = "#d8d2c4"; ctx.fillRect(x, y, size, size); ctx.fillStyle = s.outline;
+            for (let k = 0.1; k < 1; k += 0.4) ctx.fillRect(x + k * size, y + 0.4 * size, 0.2 * size, 0.2 * size);
+            ctx.restore(); return;
+        }
+        if (s.glow) { ctx.shadowColor = s.glow; ctx.shadowBlur = 0.6 * size; }
+        ctx.fillStyle = s.colour; ctx.beginPath();
+        if (s.round) ctx.arc(x + size / 2, y + size / 2, size / 2, 0, 2 * Math.PI); else ctx.rect(x, y, size, size);
+        ctx.fill(); ctx.shadowBlur = 0; ctx.clip();
+        if (s.stripes) {
+            ctx.strokeStyle = s.dark; ctx.lineWidth = 0.2 * size;
+            for (let k = -size; k < 2 * size; k += 0.5 * size) { ctx.beginPath(); ctx.moveTo(x + k, y + size); ctx.lineTo(x + k + size, y); ctx.stroke(); }
+        }
+        if (s.dots) {
+            ctx.fillStyle = s.dark;
+            for (const dx of [0.25, 0.75]) for (const dy of [0.25, 0.75]) { ctx.beginPath(); ctx.arc(x + dx * size, y + dy * size, 0.13 * size, 0, 2 * Math.PI); ctx.fill(); }
+        }
+        ctx.restore();
+    }
+    /** The legend laid out in ``laid`` over its columns' panels, at the picture's scale ``u`` below
+        a band ``band`` pixels tall: the titles in the text's colour, the group headings in the
+        muted one, the rows with their swatches, and the colour bars with their levels and
+        decades as the panel marks them. */
+    function drawLegend(ctx: CanvasRenderingContext2D, laid: Laid, u: number, band: number, family: string) {
+        const text = token("--text", "#f6f7f9"), facts = token("--text-2", "#c5cbd3"), muted = token("--muted", "#abb3bf");
+        const X = (v: number) => v * u, Y = (v: number) => band + v * u;
+        ctx.save();
+        ctx.fillStyle = token("--bp-dark-gray-1", "#1c2127"); ctx.globalAlpha = 0.86;
+        for (const column of laid.columns) ctx.fillRect(X(column.x), Y(column.y), column.width * u, column.height * u);
+        ctx.globalAlpha = 1; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        for (const {line, x, y, texts} of laid.placed) {
+            if (line.kind === "ramp") {
+                const top = y + (line.levels.some(t => t.text) ? TICK_ROW : 4), room = COLUMN - 2 * PAD;
+                if (line.colours.length) {
+                    const gradient = ctx.createLinearGradient(X(x), 0, X(x + room), 0);
+                    line.colours.forEach((colour, k) => gradient.addColorStop(line.colours.length > 1 ? k / (line.colours.length - 1) : 0, colour));
+                    ctx.fillStyle = gradient; ctx.fillRect(X(x), Y(top), room * u, RAMP * u);
+                }
+                const tick = (t: Tick, from: number, to: number, label: number) => {
+                    ctx.fillStyle = t.marked ? text : facts; ctx.fillRect(X(x + t.at * room - 0.5), Y(from), u, (to - from) * u);
+                    if (!t.text) return;
+                    ctx.font = font("", TICK_SIZE * u, family); ctx.textAlign = t.at < 0.06 ? "left" : t.at > 0.94 ? "right" : "center";
+                    ctx.fillText(t.text, X(x + t.at * room), Y(label)); ctx.textAlign = "left";
+                };
+                for (const t of line.levels) tick(t, top - 4, top, top - 9);
+                for (const t of line.decades) tick(t, top + RAMP, top + RAMP + 3, top + RAMP + 9);
+                continue;
+            }
+            // The swatch beside a row's first line of words, its further lines under the first.
+            const kind = KINDS[line.kind], middle = y + kind.first / 2, indent = line.kind === "row" ? INDENT : 0;
+            ctx.save();
+            if (line.kind === "row") { if (line.faint) ctx.globalAlpha = 0.45; drawSwatch(ctx, line.swatch, X(x), Y(middle) - SWATCH * u / 2, SWATCH * u); }
+            ctx.font = font(kind.weight, kind.size * u, family); ctx.fillStyle = line.kind === "title" || line.kind === "row" ? text : line.kind === "group" ? muted : facts;
+            texts.forEach((words, n) => ctx.fillText(words, X(x + indent), Y(middle + n * kind.leading)));
+            ctx.restore();
+        }
+        ctx.restore();
     }
 
     // ------------------------------------------------------------------------------- taking one
@@ -176,8 +373,11 @@ const SceneSnapshot = (() => {
         engine: () => SceneEngineApi | null;
         /** Draws the view as the page shows it, labels and all. */
         draw: () => void;
-        /** What the band, the north arrow, the scale bar and the legend say now. */
+        /** What the band, the north arrow and the scale bar say now. */
         state: () => SceneSnapshotState;
+        /** The legend panel's entries brought up to date (scene_legend), which the picture's
+            legend is read from. */
+        legend: () => HTMLElement | null;
         /** The file's name without its scale and extension. */
         name: () => string;
         toast: (message: string, icon: string) => void;
@@ -188,7 +388,7 @@ const SceneSnapshot = (() => {
         const engine = o.engine();
         if (!engine) return null;
         const W = o.canvas.width, H = o.canvas.height, host = o.canvas.getBoundingClientRect(), out = size(W, H, host.width, scale);
-        const state = o.state(), drawn = marks(host);
+        const state = o.state(), drawn = marks(host), laid = legend(o.legend(), host.width, host.height);
         const strip = document.createElement("canvas");
         strip.width = out.width; strip.height = out.band + H;
         const ctx = strip.getContext("2d", {willReadFrequently: true})!;
@@ -198,7 +398,7 @@ const SceneSnapshot = (() => {
             const top = row ? out.band + row * H : 0, height = row ? H : out.band + H;
             ctx.setTransform(1, 0, 0, 1, 0, -top);
             engine.tileRow(row, scale, column => ctx.drawImage(o.canvas, column * W, out.band + row * H));
-            overlay(ctx, out, state, drawn);
+            overlay(ctx, out, state, drawn, laid);
             await writer.write(rows(ctx.getImageData(0, 0, out.width, height).data, out.width, height));
         }
         await writer.close();
@@ -265,5 +465,5 @@ const SceneSnapshot = (() => {
         return {take: (scale: number) => take(o, scale), picture: (scale: number) => picture(o, scale)};
     }
 
-    return {SCALES, PRINT_DPI, size, offered, paper, install};
+    return {SCALES, PRINT_DPI, size, offered, paper, legend, install};
 })();

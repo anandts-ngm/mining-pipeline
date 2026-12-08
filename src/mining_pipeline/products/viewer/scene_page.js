@@ -2279,11 +2279,13 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return; const row = document.createElement('div'), swatch = document.createElement('span'); swatch.className = 'sw'; swatch.style.background = c.colour; swatch.style.opacity = String(c.opacity ?? 1); row.append(swatch, document.createTextNode(say(c.label || ''))); panel.append(row); });
             if (legend.version) {
                 const policy = document.createElement('div');
+                policy.className = 'aside';
                 policy.textContent = format('Classes (colour standard {0})', legend.version);
                 panel.append(policy);
             }
             if (legend.note) {
                 const note = document.createElement('div');
+                note.className = 'aside';
                 note.textContent = say(legend.note);
                 panel.append(note);
             }
@@ -2302,6 +2304,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         panel.append(values);
         if (legend.palette) {
             const policy = document.createElement('div');
+            policy.className = 'aside';
             policy.textContent = legend.version ? format('Palette: {0} (colour standard {1})', legend.palette, legend.version) : format('Palette: {0}', legend.palette);
             panel.append(policy);
         }
@@ -3104,16 +3107,12 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         longPress = null;
     } secondaryPress = null; });
     // Snapshot (SceneSnapshot): the view as drawn, at the screen's size or larger for a print, with
-    // its labels, title, coordinate system, north arrow, scale bar and the shells shown.
+    // its labels, title, coordinate system, north arrow, scale bar and the legend's entries.
     SceneSnapshot.install({ canvas, engine: () => three, draw, toast: (message, icon) => toaster.show(message, icon),
         button: document.getElementById('tool-snapshot'), more: document.getElementById('tool-snapshot-size'), menu: document.getElementById('snapshot-menu'),
         name: () => `${String(S.project || 'view').replace(/[^A-Za-z0-9]+/g, '_')}_3D_View_${new Date().toISOString().slice(0, 10)}`,
-        state: () => {
-            const rgb = (m) => m.colour.map(v => Math.round(v * 255)), dotted = meshes.findIndex((_, i) => beyondShown(i));
-            return { title: say(S.title || S.project || ''), facts: `${SceneTools.crsName(S)}${heights() ? ' · ' + heights() : ''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, north: letter('N'), compass: compassAngle, scale: scaleState,
-                rows: meshes.flatMap((m, i) => visible[i] ? [{ colour: rgb(m), stripes: !!m.stripes, label: `${shellName(S.bodies[i])}${S.bodies[i].scope_area ? ' · ' + say(S.bodies[i].scope_area) : ''}` }] : []),
-                dotted: dotted >= 0 ? { colour: rgb(meshes[dotted]), label: say("Dotted, in its shell's colour: below the depth of investigation, not a body") } : null };
-        } });
+        state: () => ({ title: say(S.title || S.project || ''), facts: `${SceneTools.crsName(S)}${heights() ? ' · ' + heights() : ''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, north: letter('N'), compass: compassAngle, scale: scaleState }),
+        legend: () => { updateLegend(); return document.getElementById('legend-layers'); } });
     // The shells' parts, listed on request for the shells shown.
     function renderPartsTable() {
         const overview = document.getElementById('scene-overview');
