@@ -194,6 +194,7 @@ def coincidence_layers(
     ip_volume_runs: Sequence[tuple[str, Path]],
     terrain: Callable,
     headings: Mapping[str, Mapping[str, Any]],
+    cells: list[tuple[dict, np.ndarray]] | None = None,
 ) -> tuple[list[dict], dict[str, Any]]:
     """The coincidence volumes of the view's magnetic and joint 3-D IP runs (each given as its
     run id and its scientific folder) as shells the scene writer draws, and what the view records
@@ -201,12 +202,18 @@ def coincidence_layers(
     coincidences they make and how far apart their nearest bodies lie, and each volume's facts.
     ``headings`` name each inversion as the view heads it (``scope_area``, ``scope_method``),
     keyed by the view's scope (``<run id>: <scope>``); a volume is listed under its chargeable
-    model's area, else its magnetic model's."""
+    model's area, else its magnetic model's. Each volume drawn is characterised as a geophysical
+    anomaly body (``body_characteristics.of_cells``, with its depth to base by
+    ``body_dimensions.of_cells``), and added with its cells to ``cells`` where given, which the
+    view reads every model in."""
 
+    from mining_pipeline.core.interpretation.body_characteristics import ANOMALY_BODY
+    from mining_pipeline.core.interpretation.body_characteristics import of_cells as characterise
     from mining_pipeline.core.interpretation.body_coincidence import (
         coincidences,
         inventory_bodies,
     )
+    from mining_pipeline.core.interpretation.body_dimensions import of_cells as measure
     from mining_pipeline.products.scene_compose import surface_smoothing
 
     notes: list[str] = []
@@ -249,6 +256,18 @@ def coincidence_layers(
                 facts["drawn"] = surface is not None
                 if surface is None:
                     continue
+                centres = item.centres
+                facts["depth_to_base_m"] = measure(centres, cell, terrain_of=terrain).record()[
+                    "depth_to_base_m"
+                ]
+                facts["characteristics"] = {
+                    "kind": ANOMALY_BODY,
+                    **characterise(centres, cell),
+                    "inside_doi_share": facts["inside_both_doi_share"],
+                    "doi_basis": "both",
+                }
+                if cells is not None:
+                    cells.append((facts["characteristics"], centres))
                 name = f"{item.magnetic.body_id} × {item.chargeable.body_id}"
                 records.append(
                     {

@@ -271,33 +271,16 @@ def model_colour(model: str) -> str:
     return color_ramps.deposit_colour(model)
 
 
-def _models(kind: str, run: Path):
-    """The models of a magnetic run's inversion scopes or of a joint 3-D IP run's chargeability
-    fits, as the body inventory reads them."""
-
-    from mining_pipeline.core.interpretation import body_inventory as inventory
-    from mining_pipeline.core.interpretation.target_table import block_models
-    from mining_pipeline.core.ip.contracts import IP3D_SCOPE
-
-    if kind == "magnetic":
-        for scope, paths, metadata in block_models(run):
-            yield from inventory.magnetic_models(scope, paths, metadata)
-        return
-    folder = run / "inversion" / IP3D_SCOPE
-    record = folder / f"{IP3D_SCOPE}_Inversion_Metadata_v01.json"
-    metadata = json.loads(record.read_text(encoding="utf-8"))
-    yield from inventory.ip_volume_models(
-        folder / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu", metadata
-    )
-
-
 def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
     """The ``wanted`` models (run id, model key) of the view's runs, painted as the body
-    inventory paints them for the deposit hypotheses (base bodies, no variant), and each run
-    whose models could not be read, with why."""
+    inventory paints them for the deposit hypotheses, and each run whose models could not be
+    read, with why. Each base body is the one the deposit hypotheses scored; its variants (the
+    inventory's cutoffs, other depth of investigation and ensemble members) say how its depths
+    and volume move and how certain it is (``body_characteristics.of_inventory_body``)."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.body_coincidence import PaintedModel
+    from mining_pipeline.products.scene_characteristics import run_models
 
     painted, unread = {}, {}
     for kind, runs in (("magnetic", magnetics_runs), ("electrical", ip_volume_runs)):
@@ -305,12 +288,10 @@ def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
             if not any(key[0] == run_id for key in wanted):
                 continue
             try:
-                for model in _models(kind, Path(run)):
+                for model, _ in run_models(kind, Path(run)):
                     if (run_id, model.key) in wanted:
                         painted[run_id, model.key] = PaintedModel(
-                            f"{run_id}: {model.key}",
-                            model,
-                            inventory.volume_inventory(model, variants=False),
+                            f"{run_id}: {model.key}", model, inventory.volume_inventory(model)
                         )
             except (OSError, ValueError, KeyError) as error:
                 unread[run_id] = str(error)
@@ -334,6 +315,10 @@ def _same_ground(body, row) -> bool:
 def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, areas) -> dict:
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
+    from mining_pipeline.core.interpretation.body_characteristics import (
+        INTERPRETED_BODY,
+        of_inventory_body,
+    )
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
     from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
@@ -383,6 +368,13 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "evidence": band,
         "glow": glow_band(factor),
         "barren_first": barren_first,
+        # Where it lies, how it lies, its shape and how certain it is, read from the same cells
+        # by the inventory's rules; what the view's models read in it is added once every body
+        # of the view is known (``scene_characteristics.read_properties``).
+        "characteristics": {
+            "kind": INTERPRETED_BODY,
+            **of_inventory_body(body, model.model.judged),
+        },
         **ranking,
     }
     named = (
@@ -456,6 +448,7 @@ def deposit_bodies(
     areas: Sequence[str],
     shells: Sequence[dict] = (),
     headings: Mapping[str, Mapping[str, Any]] | None = None,
+    cells: list[tuple[dict, np.ndarray]] | None = None,
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
@@ -468,7 +461,9 @@ def deposit_bodies(
     heads its shells), else licence-wide. Each of the view's ``shells`` in the inversion of
     a body shown opens hidden (``SHELL_RULE``). Every body opens shown (``OPENING_RULE``), solid
     in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
-    by the band of that model's factor (``GLOW_RULE``)."""
+    by the band of that model's factor (``GLOW_RULE``). Where ``cells`` is given, each drawn
+    body's characteristics are added to it with the centres of its cells, for what the view's
+    models read there (``scene_characteristics.read_properties``)."""
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -523,6 +518,8 @@ def deposit_bodies(
         record = _record(
             hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas
         )
+        if cells is not None:
+            cells.append((record["deposit"]["characteristics"], body.points))
         inversions[record["node_id"]] = _inversion(source[0], model.model.scope)
         if "scope_area" not in record and inversions[record["node_id"]] in heads:
             record["scope_area"] = heads[inversions[record["node_id"]]]

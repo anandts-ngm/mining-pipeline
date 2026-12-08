@@ -411,13 +411,15 @@ const SceneInspection = (() => {
         const c = body.coincidence!, magnetic = c.magnetic_body, chargeable = c.chargeable_body;
         const rows: DetailRow[] = [["Type", say("Magnetic and chargeable coincidence")], ["Volume", number(c.volume_m3, 0, "m³")],
             ["Top depth", number(c.depth_to_top_m, 1, "m")], ["Share of the magnetic body", percentOf(c.magnetic_share)],
-            ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)]];
+            ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)],
+            ...(c.characteristics ? SceneBodyCharacteristics.essentials(c.characteristics) : [])];
+        const characterised = c.characteristics ? SceneBodyCharacteristics.sections(c.characteristics, c) : [];
         const drawn: DetailRow[] = [["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...surfaceRows(body.surface_smoothing)];
         const side = (item: SceneCoincidenceBody, digits: number): DetailRow[] => [["Body", item.id], ["Inversion", heading(item) || item.model], ["Model", item.model],
             ["Level", number(item.level, digits, item.unit)], ["Level basis", say(item.level_basis)], ["Body volume", number(item.volume_m3, 0, "m³")]];
         const decision = decisionRows(body);
         return {title: shellName(body), id: body.name, exploration: true, subtitle: "Magnetic and chargeable coincidence", rows,
-            sections: [{title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)},
+            sections: [...characterised, {title: "Magnetic body", open: true, rows: side(magnetic, 4)}, {title: "Chargeable body", open: true, rows: side(chargeable, 2)},
                 {title: "How it is drawn", open: true, rows: drawn}, ...(decision.length ? [{title: "Model and fit", open: true, rows: decision}] : []),
                 {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
@@ -472,7 +474,7 @@ const SceneInspection = (() => {
         return [lead && deposit.model_colour ? ["Leading deposit model", model, {swatch: deposit.model_colour}] : ["Leading deposit model", model],
             ["Barren ground", barren], evidenceRow(deposit),
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
-            ...sizeEssentials(depositDimensions(deposit))];
+            ...sizeEssentials(depositDimensions(deposit)), ...(deposit.characteristics ? SceneBodyCharacteristics.essentials(deposit.characteristics) : [])];
     }
     const depositDimensions = (d: SceneDeposit): CellDimensions => ({...d, depth_to_top_m: d.depth_from_m, depth_to_base_m: d.depth_to_m});
     // The kind of inventory body a deposit-hypotheses run ranked.
@@ -508,8 +510,10 @@ const SceneInspection = (() => {
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
+        // A body with its characteristics gives its size among them (SceneBodyCharacteristics).
+        const size: DetailSection[] = d.characteristics ? SceneBodyCharacteristics.sections(d.characteristics, depositDimensions(d), depositSize(d)) : [{title: "Size and depth", open: true, rows: depositSize(d)}];
         return {title: `${bodyName(d)} · ${named}`, id: d.body, exploration: true, subtitle: "Deposit-hypothesis body", rows: depositEssentials(d),
-            sections: [{title: "How it is drawn", open: true, rows: drawn}, ranking, {title: "Size and depth", open: true, rows: depositSize(d)}, {title: "Drawn from", open: true, rows: source},
+            sections: [{title: "How it is drawn", open: true, rows: drawn}, ranking, ...size, {title: "Drawn from", open: true, rows: source},
                 {title: "Runs", rows: [["Deposit-hypotheses run", d.run], ["Target", d.target]]}, {title: "Location", rows: locationRows(epsg, bounds)}]};
     }
     // How deep a body of model cells lies and how big it is, in full, measured on its own cells
@@ -586,6 +590,7 @@ const SceneInspection = (() => {
         if(body.deposit)return depositDetails(body,epsg,bounds);
         if(body.coincidence)return coincidenceDetails(body,epsg,bounds);
         const pieces=piece!=null&&piece<(body.solid_pieces?.faces.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
+        const character=pieces?.characteristics?.[piece!]??null;
         const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
         const unit=pending?(calibration?.source_unit||say('unit unknown')):(body.unit||'');
         const rows: DetailRow[]=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,unit)]];
@@ -598,7 +603,7 @@ const SceneInspection = (() => {
         const shape=part?partRows(part):[];
         if(part)rows.push(...shape.filter(([label])=>label==="Volume"||label==="Top depth"));
         else if(pieces&&size){
-            if(size.cells)rows.push(...sizeEssentials(size),["Measured on",format("The {0} model cells of {1} m whose centres the piece encloses, as drawn inside the depth of investigation",size.cells,number(pieces.cell_m,1))]);
+            if(size.cells)rows.push(...sizeEssentials(size),...(character?SceneBodyCharacteristics.essentials(character):[]),["Measured on",format("The {0} model cells of {1} m whose centres the piece encloses, as drawn inside the depth of investigation",size.cells,number(pieces.cell_m,1))]);
             else rows.push(["Size",say("Not measured: the piece is thinner than a model cell and encloses no cell's centre")]);
             if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of the whole shell's volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
         }
@@ -629,7 +634,8 @@ const SceneInspection = (() => {
         if(finite(body.volume_m3))shell.push(["Volume",number(body.volume_m3,0,"m³")]);
         if(finite(body.depth_to_top_m))shell.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
         if(body.parts?.length)shell.push(["Components",String(body.parts.length)]);
-        const whole: DetailSection[]=pieces&&size?[...(size.cells?[{title:"Size and depth",open:true,rows:sizeRows(size)}]:[]),
+        const measured: DetailSection[]=!size?.cells?[]:character?SceneBodyCharacteristics.sections(character,size,sizeRows(size)):[{title:"Size and depth",open:true,rows:sizeRows(size)}];
+        const whole: DetailSection[]=pieces&&size?[...measured,
             {title:"Whole shell",open:true,rows:[...shell,["Pieces drawn",String(pieces.faces.length)]]}]:[];
         const named=part?` · ${format("Part {0}",part.part)}`:pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.faces.length)}`:"";
         return {title:(shellName(body) || say("Model body"))+named,exploration:true,subtitle:"Inversion body",rows,
@@ -922,5 +928,5 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
+    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
 })();
