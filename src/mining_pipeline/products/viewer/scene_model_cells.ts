@@ -15,13 +15,29 @@
    section by GLSL, and valueAt is its twin, which the pointer's reading and the tests read: both
    find the cell holding a point by walking down the octree from its root cell, and weigh the
    same cells by the same tents. A point whose own cell holds no value stays blank, and a
-   resistivity is weighed in log10, as the packages weigh it. */
+   resistivity is weighed in log10, as the packages weigh it.
+
+   A section is drawn over the cells the packages draw a model over (FLAG.section: every cell
+   holding a value in its run's footprint above its core depth, whatever its depth of
+   investigation), up to the ground the view draws and not above it, each column's uppermost
+   cell carried up to the ground as the packages carry it (section_interpolation.up_to_ground);
+   sectionAt is the rule's twin. */
 const SceneModelCells = (() => {
     const LEAF = 0, SPLIT = 1;
     // A cell's flags (scene_model_cells.FLAG_*): it holds a value the section weighs; it is
     // inside what the view's solids hold; it is held by every limit but the depth of
-    // investigation; its index of the depth of investigation is at most its inversion's level.
-    const FLAG = {value: 1, inside: 2, beyond: 4, resolved: 8} as const;
+    // investigation; its index of the depth of investigation is at most its inversion's level;
+    // a section draws it.
+    const FLAG = {value: 1, inside: 2, beyond: 4, resolved: 8, section: 16} as const;
+    // How far below a point under the ground, in steps of half the finest cell's side, a section
+    // looks for the uppermost cell of its column to carry up to the ground: a model's surface
+    // follows the terrain in steps of its cells, so the gap is about a cell, and four of the
+    // finest cells' sides leave room for a mesh built on a terrain a cell or two below the
+    // view's. A point no cell reaches within it stays blank.
+    const CARRY_STEPS = 8;
+    // A section carries a column's uppermost cell up to the ground as drawn this share of the
+    // cell's side below its top face, inside the cell.
+    const BELOW_TOP = 1e-3;
     // A tent's reach is carried in eighths of its cell's side (scene_model_cells.REACH_EIGHTHS).
     const REACH_EIGHTHS = 8;
     // A point this close to its cell's centre, in a share of its tent's reach, takes the cell's
@@ -185,13 +201,42 @@ const SceneModelCells = (() => {
         return m.model.log ? 10 ** (sum / total) : sum / total;
     }
 
+    /** What a section draws at a point (scene-relative) under the view's ground at ``ground``
+        (scene-relative; null where the view draws none): null above the ground, below the
+        model's core depth under it or where it draws nothing, else the value drawn and the cell it is read in, whose flags say whether
+        it lies inside the depth of investigation. A point in a cell a section draws is drawn
+        between centres (valueAt). A point under the ground in a cell holding no value, the air
+        an inversion's mesh keeps above its own surface, takes the drawing at the top of the
+        first cell below it that holds one, where a section draws that cell, as the packages
+        carry each column's uppermost cell up to the ground (section_interpolation.up_to_ground);
+        with no ground there is nothing to carry it up to. The GLSL twin is the section's own
+        (scene_section.ts). */
+    function sectionAt(m: Cells, p: ArrayLike<number>, ground: number | null): {value: number; cell: number} | null {
+        if (ground !== null && (p[2] > ground || m.model.core_depth_m != null && p[2] < ground - m.model.core_depth_m)) return null;
+        const own = locate(m, p);
+        if (own >= 0 && m.flags[own] & FLAG.value) {
+            if (!(m.flags[own] & FLAG.section)) return null;
+            const value = valueAt(m, p);
+            return value === null ? null : {value, cell: own};
+        }
+        if (ground === null) return null;
+        for (let k = 1; k <= CARRY_STEPS; k++) {
+            const cell = locate(m, [p[0], p[1], p[2] - k * m.finest / 2]);
+            if (cell < 0 || !(m.flags[cell] & FLAG.value)) continue;
+            if (!(m.flags[cell] & FLAG.section)) return null;
+            const side = m.finest * 2 ** m.level[cell], value = valueAt(m, [p[0], p[1], m.centre[3 * cell + 2] + side / 2 - BELOW_TOP * side]);
+            return value === null ? null : {value, cell};
+        }
+        return null;
+    }
+
     /** What the graphics card reads a model's cells from (MODEL_GLSL), each array a texture
         TEXTURE_WIDTH wide: each cell's centre (scene-relative) and the value it is weighed by;
         its level and tent's reaches (four bits each, the level first), its flags with the
         counts of the cells touching it and cutting its tent, where its list of touching cells
         starts and where its cutting cells' does; the octree's nodes; and the lists. Only a cell
-        the view holds (FLAG.inside, FLAG.beyond) is ever a point's own cell, so only those list
-        the cells touching them. */
+        a section draws (FLAG.section) or the view holds (FLAG.inside, FLAG.beyond) is ever a
+        point's own cell, so only those list the cells touching them. */
     function gpu(m: Cells): SceneModelGpu {
         if (m.gpu) return m.gpu;
         const n = m.count, cellF = new Float32Array(4 * n), cellI = new Int32Array(4 * n), lists: number[] = [];
@@ -199,7 +244,7 @@ const SceneModelCells = (() => {
             cellF.set([m.centre[3 * c], m.centre[3 * c + 1], m.centre[3 * c + 2], Number.isFinite(m.weighed[c]) ? m.weighed[c] : 0], 4 * c);
             let code = m.level[c];
             for (let a = 0; a < 6; a++) code |= m.reach[6 * c + a] << (4 + 4 * a);
-            const near = m.flags[c] & (FLAG.inside | FLAG.beyond) ? touching(m, c) : new Int32Array(0), cutCount = m.cutStart[c + 1] - m.cutStart[c];
+            const near = m.flags[c] & (FLAG.section | FLAG.inside | FLAG.beyond) ? touching(m, c) : new Int32Array(0), cutCount = m.cutStart[c + 1] - m.cutStart[c];
             cellI[4 * c] = code; cellI[4 * c + 1] = m.flags[c] | near.length << 8 | cutCount << 16; cellI[4 * c + 2] = lists.length;
             for (const other of near) lists.push(other);
         }
@@ -243,19 +288,35 @@ vec2 modelValue(int own,vec3 p){ivec4 o=texelFetch(cellI,texel(own),0);if((o.g&$
         const where = [shell?.scope_area, shell?.scope_method].filter(Boolean).map(text => SceneI18n.t(text!)).join(" · ");
         return `${SceneInspection.quantity(model.quantity)} · ${where || model.scope}`;
     }
-    /** Where a value of a model lies on its shell scale, 0 to 1 (color_ramps.shell_scale_positions):
-        on a logarithmic scale, a value at or below nought at the low end. */
-    function position(scale: ShellScaleLegend, value: number) {
-        if (!(value > 0)) return 0;
-        const low = Math.log10(scale.minimum), high = Math.log10(scale.maximum);
-        return Math.min(1, Math.max(0, (Math.log10(value) - low) / (high - low)));
+    /** How a section or a volume of a model colours its values: on the model's own stretch
+        (``stretched``, where its record carries one), in its palette's full colour
+        (color_ramps.colourize), else on its shells' fixed logarithmic scale in their colours
+        (color_ramps.shell_scale_rgba). ``low`` and ``high`` are the limits, in log10 where
+        ``log``; ``band`` the colours a value's place between them indexes; ``legend`` what the
+        legend draws of a stretch. Null where the page holds no band for the shells' scale. */
+    function colouring(model: SceneModel, scales: Record<string, ShellScaleLegend>, stretched: boolean): Colouring | null {
+        const stretch = stretched ? model.stretch : undefined;
+        if (stretch) {
+            const log = stretch.normalization === "log";
+            return {key: "stretch", band: SceneValueDrape.bytes(stretch.band), log,
+                low: log ? Math.log10(stretch.minimum) : stretch.minimum, high: log ? Math.log10(stretch.maximum) : stretch.maximum, legend: stretch};
+        }
+        const scale = scales[model.scale];
+        if (!scale?.band) return null;
+        return {key: "shells", band: SceneValueDrape.bytes(scale.band), log: true, low: Math.log10(scale.minimum), high: Math.log10(scale.maximum), legend: null};
     }
-    /** The colour a value takes on a shell scale's band (color_ramps.shell_scale_rgba), as red,
-        green and blue from 0 to 1. */
-    function colourOf(scale: ShellScaleLegend, band: Uint8Array, value: number): Colour {
-        const at = 3 * Math.round(position(scale, value) * (band.length / 3 - 1));
-        return [band[at] / 255, band[at + 1] / 255, band[at + 2] / 255];
+    /** Where a value lies between a colouring's limits, 0 to 1, a value beyond either at that
+        end: on a logarithmic one a value at or below nought at the low end, as
+        color_ramps.shell_scale_positions places it. */
+    function position(c: Colouring, value: number) {
+        const at = c.log ? (value > 0 ? Math.log10(value) : -Infinity) : value;
+        return Math.min(1, Math.max(0, (at - c.low) / (c.high - c.low)));
+    }
+    /** The colour a value takes on a colouring, as red, green and blue from 0 to 1. */
+    function colourOf(c: Colouring, value: number): Colour {
+        const at = 3 * Math.round(position(c, value) * (c.band.length / 3 - 1));
+        return [c.band[at] / 255, c.band[at + 1] / 255, c.band[at + 2] / 255];
     }
 
-    return {load, locate, touching, valueAt, gpu, title, position, colourOf, FLAG, MODEL_GLSL, TEXTURE_WIDTH};
+    return {load, locate, touching, valueAt, sectionAt, gpu, title, colouring, position, colourOf, FLAG, MODEL_GLSL, TEXTURE_WIDTH, CARRY_STEPS, BELOW_TOP};
 })();

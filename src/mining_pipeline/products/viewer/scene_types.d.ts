@@ -887,13 +887,29 @@ type SceneModelCellsRecord = {
 /** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
     scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
     drawn between centres in log10, the index and level its depth of investigation is judged
-    by, whether it has a part beyond it the page draws on demand, how many of its cells are
-    inside, and its cells, written into the page or in a file beside it. */
+    by, whether it has a part beyond it a volume draws on demand, how many of its cells are
+    inside, its own colour stretch and its cells, written into the page or in a file beside
+    it. */
 type SceneModel = {
     key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
     doi_basis: string; beyond_doi: boolean; inside: number;
+    /** The core depth its run drew its bodies to, below the ground; null for none, absent on a
+        page written before the models carried it. */
+    core_depth_m?: number | null;
+    /** Absent on a page written before the models carried their stretch. */
+    stretch?: ModelStretch;
     cells: SceneModelCellsRecord | SceneAssetReference;
 };
+/** A model's own 2nd-98th percentile stretch over its cells inside (scene_model_cells.model_stretch):
+    its legend, as a section's stretch legend is, its limits' basis, and the band of its
+    palette's full colours a value's place on it indexes, red, green and blue bytes as base64
+    text. */
+type ModelStretch = TexturedLegend & {minimum: number; maximum: number; normalization: string; basis: string; band: string};
+/** How a section or a volume of a model colours its values (SceneModelCells.colouring): on the
+    model's own stretch or on its shells' fixed scale, the limits (in log10 where ``log``), the
+    colours a value's place between them indexes, and the stretch's legend (null on the
+    shells' scale). */
+type Colouring = {key: "stretch" | "shells"; band: Uint8Array; log: boolean; low: number; high: number; legend: ModelStretch | null};
 
 /** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
     ``width`` texels wide. */

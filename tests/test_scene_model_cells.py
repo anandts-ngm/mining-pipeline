@@ -13,7 +13,9 @@ from mining_pipeline.products.scene_model_cells import (
     FLAG_BEYOND,
     FLAG_INSIDE,
     FLAG_RESOLVED,
+    FLAG_SECTION,
     FLAG_VALUE,
+    MODEL_STRETCH_NOTE,
     model_cells,
     octree,
     read_model_cells,
@@ -163,6 +165,67 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     assert np.array_equal(flags & FLAG_BEYOND > 0, held & ~resolved)
     assert record["inside"] == int((held & resolved).sum()) > 0
     assert (held & ~resolved).any() and (np.isfinite(raw) & ~limited).any()
+    # A section draws every cell holding a value in the footprint reaching above the core depth,
+    # as the packages draw a model, whatever its depth of investigation, and leaves the ground
+    # and the core depth to the ground the view draws: the cells centred above the ground are
+    # drawn up to it, and those centred below the core depth up from it.
+    drawn = np.isfinite(raw) & (high[:, 2] > GROUND_M - CORE_DEPTH_M) & (centres[:, 0] < WEST + 120)
+    assert np.array_equal(flags & FLAG_SECTION > 0, drawn)
+    assert (drawn & ~resolved).any() and (drawn & (centres[:, 2] > GROUND_M)).any()
+    assert (drawn & (centres[:, 2] < GROUND_M - CORE_DEPTH_M)).any()
+    assert record["core_depth_m"] == CORE_DEPTH_M
+
+
+def test_each_model_carries_its_own_stretch_over_its_cells_inside_in_its_palette(tmp_path):
+    """A model's section and volume open on the model's own 2nd-98th percentile stretch over
+    its cells inside, in its quantity's palette's full colour, as the packages draw a model:
+    the geophysics rainbow for susceptibility, plasma for chargeability and viridis on a log for
+    resistivity, with the band of 257 colours a value's place on it indexes."""
+
+    import base64
+
+    from mining_pipeline.products import color_ramps
+
+    (magnetic,) = model_cells(
+        [_shell(_magnetic_model(tmp_path), "susceptibility", 0.01)], _ground, magnetic=DOI_LEVEL
+    )
+    centres = _centres()
+    path = _write(
+        tmp_path / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu",
+        {
+            # A chargeability of 2 to 10 mV/V: on the shells' scale of 1 to 100 mV/V, a third of
+            # its colours.
+            "chargeability_mv_v": 2.0 + 8.0 * (centres[:, 2] - BASE) / 160.0,
+            "resistivity_ohm_m": 10.0 ** (1.0 + (centres[:, 0] - WEST) / 80.0),
+            "doi_ip_index": np.full(len(centres), 0.1),
+            "doi_dc_index": np.full(len(centres), 0.1),
+        },
+    )
+    shells = [
+        _shell(path, "chargeability", 6.0, scope="ip-run: IP_3D", unit="mV/V"),
+        _shell(path, "resistivity", 900.0, scope="ip-run: IP_3D_Resistors", unit="ohm-m"),
+    ]
+    records = {record["quantity"]: record for record in model_cells(shells, _ground, ip=0.5)}
+    expected = {
+        "susceptibility": (magnetic, "geophysics rainbow", "linear", "SI"),
+        "chargeability": (records["chargeability"], "plasma", "linear", "mV/V"),
+        "resistivity": (records["resistivity"], "viridis", "log", "ohm m"),
+    }
+    for quantity, (record, palette, normalization, unit) in expected.items():
+        stretch = record["stretch"]
+        read = read_model_cells(record["cells"])
+        inside = read.values[(read.flags & FLAG_INSIDE > 0) & (read.flags & FLAG_VALUE > 0)]
+        assert len(inside) == record["inside"] > 10, quantity
+        low, high = np.percentile(inside, [2.0, 98.0])
+        assert (stretch["minimum"], stretch["maximum"]) == pytest.approx((low, high), rel=1e-6)
+        assert stretch["palette"] == palette, quantity
+        assert stretch["normalization"] == normalization and stretch["units"] == unit
+        assert stretch["note"] == MODEL_STRETCH_NOTE
+        style = color_ramps.quantity_style(quantity, unit=record["unit"])
+        band = np.frombuffer(base64.b64decode(stretch["band"]), dtype=np.uint8).reshape(-1, 3)
+        assert np.array_equal(band, color_ramps.lut(style.ramp, color_ramps.SHELL_BAND_SIZE))
+    charge = records["chargeability"]["stretch"]
+    assert 2.0 <= charge["minimum"] < charge["maximum"] <= 10.0
 
 
 def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10(tmp_path):
