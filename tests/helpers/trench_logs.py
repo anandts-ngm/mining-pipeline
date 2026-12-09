@@ -49,11 +49,19 @@ def _write(path: Path, layer: str, rows: list[dict], epsg: int, geometry=None) -
     )
 
 
-def cyrillic_log(path: Path, frame: Frame, epsg: int, trench: str = "NK26-CH901") -> Path:
+def cyrillic_log(
+    path: Path,
+    frame: Frame,
+    epsg: int,
+    trench: str = "NK26-CH901",
+    *,
+    more_points: tuple[tuple[str, str, float, float, float], ...] = (),
+) -> Path:
     """A channel log with Cyrillic field names (the layout of NK26-CH001 and CH007): granite
     then tuff, silicification and pyrite, two quartz veins (one without an attitude), a fault, a
     structural point repeating a vein's reading and one of a code no type names, and a check
-    point 0.5 m from where the drawing puts the end."""
+    point 0.5 m from where the drawing puts the end. ``more_points`` adds structural points
+    (code, name, chainage, dip direction, dip)."""
 
     prefix = f"{trench}_suvag_20261029 — {trench[-5:]}"
     units = [("GRN", "Гранит", 0.0, 2.5), ("TUF", "Туф", 2.5, 4.0)]
@@ -78,6 +86,7 @@ def cyrillic_log(path: Path, frame: Frame, epsg: int, trench: str = "NK26-CH901"
         ("Qz", "Кварцын судал", 1.25, 60, 35),
         ("FR", "Хагарал", 2.0, 310, 45),
         ("XX", "Тодорхойгүй", 3.5, 100, 50),
+        *more_points,
     ]
     _write(path, f"{prefix}_byrlaliin_element_tseg", [
         {"kod": kod, "нэр": name, "зай_m": at, "уналын_азимут": az, "уналын_өнцөг": dip, "suvag_id": trench}

@@ -14,6 +14,7 @@ of the whole campaign.
 
 from __future__ import annotations
 
+import itertools
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -738,6 +739,14 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     apart. Collapsing on the identifier alone deleted real field measurements - a fault and a
     foliation reading among them - and reported the loss as a resync.
 
+    The other way round, one record can arrive under two identifiers. QField stamps a record's
+    ``created_at`` when it is made and keeps it through every later edit, so versions created at
+    the same instant at the same place are one record whose identifier was edited between syncs:
+    Nudengiin Khar's NK26-929, synced at 06:04 on 21 June 2026, is NK26-029 as corrected at 15:50,
+    the same reading at the same point, and keying on the identifier alone counted it twice. Such
+    versions are decided as the versions of one identifier are, and a replaced version lists the
+    identifier it carried.
+
     A layer made with QGIS's Merge Vector Layers tool tags each record with the layer it was
     merged from (:data:`MERGE_PROVENANCE`). At Buduunkhad a device's daily structure layers
     each carried the days before them, so one reading was merged from two days' layers and
@@ -785,11 +794,11 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     superseded: list[dict[str, str]] = []
     flagged = []
     kept = merged.copy()
-    # Identity is the pair, not the id: same id at a different place is a different record.
-    by_place = merged[key].astype(str) + "|" + geometry_signature
-    for _place, positions in merged[identified].groupby(by_place[identified]).groups.items():
+    for positions in _records(
+        merged, identified, key, geometry_signature, columns, readings
+    ):
         versions: dict[str, int] = {}
-        for row in list(positions):  # most recently edited first
+        for row in positions:  # most recently edited first
             if content[row] in versions:
                 drop[row] = True  # an exact repeat of a version already kept
                 twins[row] = versions[content[row]]
@@ -811,6 +820,7 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
                 superseded.append(
                     {
                         "identifier": str(merged.at[newest, key]),
+                        "replaced_identifier": str(merged.at[other, key]),
                         "kept_capture": str(merged.at[newest, "source_capture"])
                         if "source_capture" in merged
                         else "",
@@ -830,6 +840,60 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     copies = _merge_copies(merged, twins, drop, key)
     kept = kept[~drop].reset_index(drop=True)
     return Deduplication(kept, int(drop.sum()), superseded, tuple(sorted(set(conflicting))), copies)
+
+
+def _records(merged, identified, key: str, places, columns, readings) -> list[list[int]]:
+    """The identified rows of ``merged`` grouped into records, each group's rows in their order
+    in ``merged`` (most recently edited first).
+
+    Rows are one record where they share an identifier at one place; the same identifier at
+    another place is another record. Rows under different identifiers are one record where they
+    were created at the same instant (``created_at``) at the same place and agree in every value
+    but the identifier and the edit time: a record keeps the instant it was made whatever its
+    identifier is later edited to. The agreement is required because a template can stamp one
+    creation time on every record a bulk import makes, and two readings taken at one station
+    are two records however close their times are."""
+
+    import pandas as pd
+
+    parent = list(range(len(merged)))
+
+    def root(row: int) -> int:
+        while parent[row] != row:
+            parent[row] = parent[parent[row]]
+            row = parent[row]
+        return row
+
+    def join(rows) -> None:
+        first, *others = rows
+        for other in others:
+            parent[root(other)] = root(first)
+
+    named = (merged[key].astype(str) + "|" + places)[identified]
+    for members in named.groupby(named).groups.values():
+        join([int(row) for row in members])
+    if "created_at" in columns:
+        created = columns.index("created_at")
+        compared = [
+            position
+            for position, column in enumerate(columns)
+            if column not in (key, "updated_at", "created_at")
+        ]
+        stamps = pd.Series([reading[created] for reading in readings], index=merged.index)
+        valid = identified & stamps.notna()
+        instants = stamps[valid].astype(str) + "|" + places[valid]
+        for members in instants.groupby(instants).groups.values():
+            rows = [int(row) for row in members]
+            for first, other in itertools.combinations(rows, 2):
+                if _agree(
+                    tuple(readings[first][i] for i in compared),
+                    tuple(readings[other][i] for i in compared),
+                ):
+                    join([first, other])
+    groups: dict[int, list[int]] = {}
+    for row in merged.index[identified]:
+        groups.setdefault(root(int(row)), []).append(int(row))
+    return list(groups.values())
 
 
 def _merge_copies(frame, twins: dict[int, int], drop, key: str) -> list[dict[str, str]]:

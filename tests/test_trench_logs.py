@@ -348,6 +348,45 @@ def test_the_structure_declaration_reads_the_trench_planes_flagged_by_georeferen
     assert (tmp_path / "log.gpkg") in paths and any(path.name == LAYOUTS for path in paths)
 
 
+def test_a_reading_written_on_several_drawn_planes_of_a_trench_is_one_measurement(tmp_path):
+    """Altan Jim's CH003 writes one joint reading, 100/35, on five fractures 2.16-2.63 m along
+    its wall: the statistics count it once, at the fractures' mean position, its identifier
+    naming each chainage; another trench's equal reading and another reading stay their own.
+    The trench log itself keeps every drawn plane at its chainage."""
+
+    from mining_pipeline.core.geology import structures
+    from mining_pipeline.core.geology.trench_logs import measured_planes
+
+    repeats = tuple(("FR", "Хагарал", at, 310, 45) for at in (2.4, 2.8)) + (
+        ("FR", "Хагарал", 3.2, 312, 45),
+    )
+    logs.cyrillic_log(tmp_path / "a.gpkg", logs.Frame(START, 90.0, 0.5), EPSG, more_points=repeats)
+    logs.cyrillic_log(
+        tmp_path / "b.gpkg", logs.Frame((START[0], START[1] + 50), 90.0, 0.5), EPSG, "NK26-CH902"
+    )
+    spec = structures.StructureSpec.model_validate(
+        {"project": "Test", "trench_logs": [
+            {"title": "channels", "path": ".", "glob": "*.gpkg", "azimuth_reference": "grid"}
+        ]}
+    )  # fmt: skip
+
+    measured = structures.read_measurements(spec, tmp_path, EPSG)
+
+    faults = measured.frame[measured.frame["type"] == "fault"].set_index("identifier")
+    assert sorted(faults.index) == [
+        "NK26-CH901 at 2, 2.4, 2.8 m", "NK26-CH901 at 3.2 m", "NK26-CH902 at 2 m"
+    ]  # fmt: skip
+    one = faults.loc["NK26-CH901 at 2, 2.4, 2.8 m"]
+    assert one["merged_rows"] == 3 and one["easting"] == pytest.approx(START[0] + 2.4)
+    assert faults.loc["NK26-CH901 at 3.2 m", "merged_rows"] == 1
+    first = next(s for s in measured.sources if s["title"] == "channels")
+    assert (first["rows"], first["kept"], first["repeats_merged"]) == (9, 5, 2)
+    (repeat,) = first["repeated_readings"]
+    assert repeat["trench"] == "NK26-CH901" and repeat["chainages_m"] == [2.0, 2.4, 2.8]
+    (trench,) = [t for t in _read(tmp_path).trenches if t.trench_id == "NK26-CH901"]
+    assert (measured_planes(trench)["structure_type"] == "fault").sum() == 4
+
+
 def test_every_declared_layout_is_a_valid_mapping_and_a_broken_one_is_refused():
     from pydantic import ValidationError
 

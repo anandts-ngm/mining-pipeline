@@ -14,13 +14,21 @@ measured from (``grid``, ``true``, or ``magnetic`` with the declination applied)
 compass reads magnetic north and a map is drawn on grid north. A field the convention does not
 use may still be declared as a check: a strike that is not perpendicular to the recorded dip
 direction, or a dip direction that does not follow the right-hand rule from the strike, sets
-the row aside, because one of the two numbers is wrong and the row does not say which.
+the row aside, because one of the two numbers is wrong and the row does not say which; a strike
+written as the dip direction turned 180 degrees is its own check. One entry slip is recovered by
+a stated rule, never by editing the source: a dip beyond 90 that is a strike of the recorded dip
+direction, beside a strike field holding a dip, is read with the two fields swapped, and the row
+records the correction (:data:`SWAPPED`).
 
 Every reading is converted to the dip direction and dip of the plane, the dip direction measured
 clockwise from grid north of the project's coordinate system. A row whose numbers cannot be
-read, lie outside their range or contradict each other is set aside with its reason; a row
-whose structure type the declaration does not name is counted, by its value, and not read.
-Every kept row keeps its source file, layer, row, identifier and the values as recorded.
+read, lie outside their range or contradict each other is set aside with its reason. A row that
+names no structure, its type field empty or of a value the declaration does not name, is counted
+by its value and not read: as "no attitude" where it holds no attitude number, a station or a
+pattern symbol, and as an undeclared type where it does. An empty type field may be declared as
+a type (:data:`BLANK`), so an attitude whose source does not say what it is can be read as
+``undifferentiated``. Every kept row keeps its source file, layer, row, identifier and the
+values as recorded.
 
 A trace layer (:class:`TraceLayer`) is a line layer of mapped structures (faults, veins,
 contacts, dykes, bedding form lines), each with its declared type.
@@ -28,6 +36,8 @@ contacts, dykes, bedding form lines), each with its declared type.
 Trench logs (``trench_logs``, :class:`~mining_pipeline.core.geology.trench_logs.TrenchLogSource`)
 add their veins' and structures' attitudes, each at its chainage along its trench, flagged by
 the trench's georeference and its position uncertainty; the other rows are ``recorded`` points.
+The planes of one type in one trench that repeat one recorded attitude are one reading, kept as
+one row with the number of drawn planes it stands for (``merged_rows``).
 """
 
 from __future__ import annotations
@@ -74,9 +84,15 @@ __all__ = [
 MEASUREMENT_COLUMNS = (
     "measurement_id", "type", "source_type", "dip_direction_deg", "dip_deg", "strike_deg",
     "easting", "northing", "recorded_dip_direction", "recorded_strike", "recorded_dip",
-    "convention", "azimuth_reference", "azimuth_correction_deg", "identifier", "source_title",
-    "source_file", "source_layer", "source_row", "georeference", "position_sd_m",
+    "convention", "azimuth_reference", "azimuth_correction_deg", "field_correction",
+    "merged_rows", "identifier", "source_title", "source_file", "source_layer", "source_row",
+    "georeference", "position_sd_m",
 )  # fmt: skip
+#: What a type field's empty value is declared as: ``"undifferentiated": [""]`` reads the rows
+#: whose type field is empty, an attitude whose source does not say what it is.
+BLANK = ""
+#: How a row's correction is recorded where its dip and strike were entered in each other's fields.
+SWAPPED = "dip and strike fields swapped on entry"
 SET_ASIDE_COLUMNS = (
     "source_title", "source_file", "source_layer", "source_row", "identifier", "source_type",
     "recorded_dip_direction", "recorded_strike", "recorded_dip", "check", "reason",
@@ -85,7 +101,7 @@ SET_ASIDE_COLUMNS = (
 
 class TypeField(BaseModel):
     """The field holding each row's structure type and which of its values name each type.
-    Values are matched with surrounding spaces ignored."""
+    Values are matched with surrounding spaces ignored; :data:`BLANK` names the empty field."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -255,13 +271,16 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
             )
         )
     merged = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
-    merging: dict[str, Any] = {"copies_dropped": 0, "merge_copies": [], "edit_conflicts": []}
+    merging: dict[str, Any] = {
+        "copies_dropped": 0, "merge_copies": [], "versions_replaced": [], "edit_conflicts": [],
+    }  # fmt: skip
     if (item.glob is not None or merge_provenance(merged)) and len(merged):
         merged, _ = _fold_case_variant_columns(merged, kind)
         result = _deduplicate(merged, kind)
         merging = {
             "copies_dropped": result.dropped,
             "merge_copies": [_merge_copy(copy, root) for copy in result.merge_copies],
+            "versions_replaced": [_merge_copy(version, root) for version in result.superseded],
             "edit_conflicts": list(result.conflicts),
         }
         merged = result.frame
@@ -276,33 +295,32 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
 
 
 def _merge_copy(copy: dict[str, str], root: Path) -> dict[str, str]:
-    """A merge copy's record with each capture written as its file, layer and row."""
+    """A merge copy's or a replaced version's record with each capture written as its file,
+    layer and row."""
 
     def where(capture: str) -> str:
         name, layer, row = capture.split("\t")
         return f"{root / name if name else root} | {layer} | row {row}"
 
+    captures = ("kept_capture", "copy_capture", "replaced_capture")
     return {
-        key: where(value) if key in ("kept_capture", "copy_capture") else value
-        for key, value in copy.items()
+        key: where(value) if key in captures and value else value for key, value in copy.items()
     }
 
 
-def _types(item: _Layer, frame) -> tuple[pd.Series, Counter]:
-    """Each row's declared structure type (empty where its value is not declared) and the count
-    of every undeclared value."""
+def _types(item: _Layer, frame) -> tuple[pd.Series, pd.Series]:
+    """Each row's declared structure type (empty where its value is not declared) and its type
+    value as recorded (:data:`BLANK` for an empty field)."""
 
     if isinstance(item.type, str):
-        return pd.Series(item.type, index=frame.index), Counter()
-    raw = frame[_column(frame, item.type.field)].astype("string").str.strip()
+        return pd.Series(item.type, index=frame.index), pd.Series(item.type, index=frame.index)
+    raw = frame[_column(frame, item.type.field)].astype("string").str.strip().fillna(BLANK)
     lookup = {value.strip(): kind for kind, values in item.type.values.items() for value in values}
-    kinds = raw.map(lambda value: lookup.get(value, "") if isinstance(value, str) else "")
-    undeclared = Counter(
-        "(blank)" if not isinstance(value, str) or not value else value
-        for value, kind in zip(raw, kinds, strict=True)
-        if not kind
-    )
-    return kinds.astype(str), undeclared
+    return raw.map(lambda value: lookup.get(value, "")).astype(str), raw.astype(str)
+
+
+def _value_label(value: str) -> str:
+    return "(blank)" if value == BLANK else value
 
 
 def _number(value) -> float:
@@ -318,52 +336,86 @@ def _axial_difference(a: float, b: float) -> float:
     return min(difference, 180.0 - difference)
 
 
-def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> tuple[float, str, str]:
-    """The recorded dip direction under the layer's convention, or NaN with the check it failed
+@dataclass(frozen=True)
+class _Reading:
+    """A row's plane under its layer's convention: the recorded dip direction and the dip, with
+    the correction applied to read them (:data:`SWAPPED`), or NaN with the check the row failed
     (the same words for every row that fails it) and the reason, which gives the row's values."""
 
+    direction: float
+    dip: float
+    check: str = ""
+    reason: str = ""
+    correction: str = ""
+
+
+def _failed(check: str, reason: str | None = None) -> _Reading:
+    return _Reading(math.nan, math.nan, check, reason or check)
+
+
+def _swapped(item: MeasurementLayer, dip_direction, strike, dip) -> bool:
+    """Whether a row's dip and strike were entered in each other's fields: under the dip
+    direction convention its dip field holds an azimuth beyond 90 that is a strike of the
+    recorded dip direction (perpendicular to it within the tolerance) and its strike field a
+    value within 0-90. Nudengiin Khar's NK26-304-1 records dip 325, strike 80 and dip direction
+    55: 325 is the right-hand strike of a plane dipping towards 055, and 80 its dip."""
+
+    return (
+        item.convention == "dip_direction"
+        and all(math.isfinite(value) for value in (dip_direction, strike, dip))
+        and 90.0 < dip <= 360.0
+        and 0.0 <= strike <= 90.0
+        and 0.0 <= dip_direction <= 360.0
+        and abs(90.0 - _axial_difference(dip_direction, dip)) <= item.strike_tolerance_deg
+    )
+
+
+def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> _Reading:
+    """The recorded plane of a row under the layer's convention (:class:`_Reading`)."""
+
+    correction = ""
+    if _swapped(item, dip_direction, strike, dip):
+        dip, strike, correction = strike, dip, SWAPPED
     if not math.isfinite(dip):
-        return math.nan, "no dip", "no dip"
+        return _failed("no dip")
     if not 0.0 <= dip <= 90.0:
-        return math.nan, "dip outside 0-90 degrees", f"dip {dip:g} outside 0-90 degrees"
+        return _failed("dip outside 0-90 degrees", f"dip {dip:g} outside 0-90 degrees")
     for name, value in (("dip direction", dip_direction), ("strike", strike)):
         if math.isfinite(value) and not 0.0 <= value <= 360.0:
-            return (
-                math.nan,
-                f"{name} outside 0-360 degrees",
-                f"{name} {value:g} outside 0-360 degrees",
-            )
+            return _failed(f"{name} outside 0-360 degrees", f"{name} {value:g} outside 0-360 degrees")
     tolerance = item.strike_tolerance_deg
     if item.convention == "dip_direction":
         if not math.isfinite(dip_direction):
-            return math.nan, "no dip direction", "no dip direction"
+            return _failed("no dip direction")
         if math.isfinite(strike):
             off = abs(90.0 - _axial_difference(dip_direction, strike))
-            if off > tolerance:
-                return (
-                    math.nan,
-                    "strike not perpendicular to the dip direction",
-                    (
-                        f"strike {strike:g} is {off:.0f} degrees from perpendicular to the dip "
-                        f"direction {dip_direction:g}"
-                    ),
+            # A strike written as the azimuth opposite the dip direction runs down the dip, not
+            # along the strike line; which of the two numbers is meant the row does not say.
+            if abs((strike - dip_direction) % 360.0 - 180.0) <= tolerance:
+                return _failed(
+                    "strike written as the dip direction plus or minus 180 degrees",
+                    f"strike {strike:g} is the dip direction {dip_direction:g} turned "
+                    f"{(strike - dip_direction) % 360.0:.0f} degrees",
                 )
-        return dip_direction % 360.0, "", ""
+            if off > tolerance:
+                return _failed(
+                    "strike not perpendicular to the dip direction",
+                    f"strike {strike:g} is {off:.0f} degrees from perpendicular to the dip "
+                    f"direction {dip_direction:g}",
+                )
+        return _Reading(dip_direction % 360.0, dip, correction=correction)
     if not math.isfinite(strike):
-        return math.nan, "no strike", "no strike"
+        return _failed("no strike")
     expected = (strike + 90.0) % 360.0
     if math.isfinite(dip_direction):
         off = abs((dip_direction - expected + 180.0) % 360.0 - 180.0)
         if off > tolerance:
-            return (
-                math.nan,
+            return _failed(
                 "dip direction off the right-hand rule",
-                (
-                    f"dip direction {dip_direction:g} is {off:.0f} degrees from the right-hand rule's "
-                    f"{expected:g} for strike {strike:g}"
-                ),
+                f"dip direction {dip_direction:g} is {off:.0f} degrees from the right-hand rule's "
+                f"{expected:g} for strike {strike:g}",
             )
-    return expected, "", ""
+    return _Reading(expected, dip, correction=correction)
 
 
 def _grid_correction(item: MeasurementLayer, frame, epsg: int) -> np.ndarray:
@@ -396,12 +448,7 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
         frame, files, merging = _read_layer(item, base, epsg, kind=identifier_kind)
         if len(frame) and not frame.geom_type.isin(["Point"]).all():
             raise ValueError(f"{item.title}: a measurement layer holds single points")
-        kinds, undeclared = _types(item, frame)
-        source_type = (
-            frame[_column(frame, item.type.field)].map(_text)
-            if not isinstance(item.type, str)
-            else pd.Series(item.type, index=frame.index)
-        )
+        kinds, values = _types(item, frame)
         fields = {
             name: frame[_column(frame, getattr(item, name))].tolist()
             if getattr(item, name) is not None
@@ -415,45 +462,61 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
         )
         correction = _grid_correction(item, frame, epsg)
         read = reasons = 0
+        corrected: list[str] = []
+        no_attitude: Counter = Counter()
+        untyped: Counter = Counter()
         for position, row in enumerate(frame.itertuples(index=False)):
-            if not kinds.iloc[position]:
-                continue
-            read += 1
             recorded = {
                 name: _number(fields[name][position]) for name in ("dip", "dip_direction", "strike")
             }
+            value = values.iloc[position]
+            # A row naming no structure, its type empty or not declared, records a structure only
+            # where it holds an attitude: QField writes every station, a lithology or a sample
+            # point too, to the observation layer, and a map's pattern symbols share its dip
+            # symbols' layer. A row naming a declared type without its numbers is set aside.
+            if not any(math.isfinite(number) for number in recorded.values()) and (
+                value == BLANK or not kinds.iloc[position]
+            ):
+                no_attitude[_value_label(value)] += 1
+                continue
+            if not kinds.iloc[position]:
+                untyped[_value_label(value)] += 1
+                continue
+            read += 1
             provenance = {
                 "source_title": item.title,
                 "source_file": row.source_file,
                 "source_layer": row.source_layer,
                 "source_row": int(row.source_row),
                 "identifier": identifiers[position],
-                "source_type": source_type.iloc[position],
+                "source_type": value,
                 "recorded_dip_direction": _text(fields["dip_direction"][position]),
                 "recorded_strike": _text(fields["strike"][position]),
                 "recorded_dip": _text(fields["dip"][position]),
             }
-            direction, check, reason = _attitude(
-                item, recorded["dip_direction"], recorded["strike"], recorded["dip"]
-            )
-            if reason:
+            reading = _attitude(item, recorded["dip_direction"], recorded["strike"], recorded["dip"])
+            if reading.reason:
                 reasons += 1
-                set_aside.append({**provenance, "check": check, "reason": reason})
+                set_aside.append({**provenance, "check": reading.check, "reason": reading.reason})
                 continue
-            grid = (direction + float(correction[position])) % 360.0
+            if reading.correction:
+                corrected.append(identifiers[position] or f"row {int(row.source_row)}")
+            grid = (reading.direction + float(correction[position])) % 360.0
             point = row.geometry
             kept.append(
                 {
                     **provenance,
                     "type": kinds.iloc[position],
                     "dip_direction_deg": round(grid, 2),
-                    "dip_deg": recorded["dip"],
+                    "dip_deg": reading.dip,
                     "strike_deg": round(float(plane_strike(grid)), 2),
                     "easting": float(point.x),
                     "northing": float(point.y),
                     "convention": item.convention,
                     "azimuth_reference": item.azimuth_reference,
                     "azimuth_correction_deg": round(float(correction[position]), 3),
+                    "field_correction": reading.correction,
+                    "merged_rows": 1,
                     "georeference": "recorded",
                     "position_sd_m": math.nan,
                 }
@@ -469,7 +532,9 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "rows_of_declared_types": read,
                 "kept": read - reasons,
                 "set_aside": reasons,
-                "undeclared_type_values": dict(sorted(undeclared.items())),
+                "corrected": corrected,
+                "no_attitude": dict(sorted(no_attitude.items())),
+                "undeclared_type_values": dict(sorted(untyped.items())),
                 "convention": item.convention,
                 "azimuth_reference": item.azimuth_reference,
                 "declination_deg": item.declination_deg,
@@ -503,15 +568,11 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
         lines = frame.geom_type.isin(["LineString", "MultiLineString"])
         if not lines.all():
             raise ValueError(f"{item.title}: a trace layer holds lines, not {set(frame.geom_type)}")
-        kinds, undeclared = _types(item, frame)
-        source_type = (
-            frame[_column(frame, item.type.field)].map(_text)
-            if not isinstance(item.type, str)
-            else pd.Series(item.type, index=frame.index)
-        )
+        kinds, values = _types(item, frame)
         declared = kinds.astype(bool)
+        undeclared = Counter(_value_label(value) for value in values[~declared])
         part = frame.loc[declared, ["geometry", "source_file", "source_row"]].assign(
-            type=kinds[declared], source_type=source_type[declared], source_title=item.title
+            type=kinds[declared], source_type=values[declared], source_title=item.title
         )
         frames.append(part)
         sources.append(
@@ -538,7 +599,9 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
 def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
     """The measured planes of the declared trench logs as measurement rows, each at its chainage
     along its trench, and per source what was read. A plane whose code the source's layout gives
-    no structure type is counted by its code and not read, as a layer's undeclared values are."""
+    no structure type is counted by its code and not read, as a layer's undeclared values are.
+    The planes of one type in one trench that repeat one recorded attitude are one row
+    (:func:`_one_reading`)."""
 
     from mining_pipeline.core.geology import trench_logs
 
@@ -556,33 +619,22 @@ def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
             ignore_index=True,
         )
         typed = frame["structure_type"].fillna("").astype(str).ne("")
-        for row in frame[typed].to_dict("records"):
-            rows.append(
-                {
-                    "type": row["structure_type"],
-                    "source_type": row["code"],
-                    "dip_direction_deg": row["dip_direction_deg"],
-                    "dip_deg": row["dip_deg"],
-                    "strike_deg": row["strike_deg"],
-                    "easting": row["easting"],
-                    "northing": row["northing"],
-                    "recorded_dip_direction": f"{row['recorded_dip_direction']:g}",
-                    "recorded_strike": "",
-                    "recorded_dip": f"{row['dip_deg']:g}",
-                    "convention": "dip_direction",
-                    "azimuth_reference": source.azimuth_reference,
-                    "azimuth_correction_deg": row["azimuth_correction_deg"],
-                    "identifier": f"{row['trench_id']} at {row['chainage_m']:g} m",
-                    "source_title": source.title,
-                    "source_file": row["source_file"],
-                    "source_layer": row["source_layer"],
-                    "source_row": int(row["source_row"]),
-                    "georeference": row["georeference"],
-                    "position_sd_m": math.nan
-                    if row["position_sd_m"] is None
-                    else float(row["position_sd_m"]),
-                }
-            )
+        repeats: list[dict[str, Any]] = []
+        keys = ["trench_id", "structure_type", "recorded_dip_direction", "dip_deg"]
+        for _, group in frame[typed].groupby(keys, sort=False, dropna=False):
+            readings = group.sort_values("chainage_m").to_dict("records")
+            rows.append(_one_reading(readings, source))
+            if len(readings) > 1:
+                first = readings[0]
+                repeats.append(
+                    {
+                        "trench": first["trench_id"], "type": first["structure_type"],
+                        "recorded_dip_direction": first["recorded_dip_direction"],
+                        "dip": first["dip_deg"],
+                        "chainages_m": [row["chainage_m"] for row in readings],
+                    }
+                )  # fmt: skip
+        merged = sum(len(repeat["chainages_m"]) - 1 for repeat in repeats)
         record = next(item for item in read.sources if item["title"] == source.title)
         sources.append(
             {
@@ -594,7 +646,9 @@ def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
                 "not_placed": record["not_placed"],
                 "one_chainage": record["one_chainage"],
                 "rows": len(frame),
-                "kept": int(typed.sum()),
+                "kept": int(typed.sum()) - merged,
+                "repeats_merged": merged,
+                "repeated_readings": repeats,
                 "undeclared_type_values": dict(sorted(Counter(frame.loc[~typed, "code"]).items())),
                 "georeference": source.georeference,
                 "azimuth_reference": source.azimuth_reference,
@@ -604,3 +658,43 @@ def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
             }
         )
     return rows, sources
+
+
+def _one_reading(readings: list[dict[str, Any]], source) -> dict[str, Any]:
+    """One measurement row of the trench planes ``readings``, which repeat one recorded attitude
+    of one type in one trench, at their mean position, its identifier naming every chainage.
+
+    A wall log writes one compass reading on each fracture of a set it draws: Altan Jim's CH003
+    writes 100/35 on five fractures 2.16-2.63 m along the trench and CH007 285/75 on three.
+    Counted once per drawing, the five weighed one reading five times in every statistic of the
+    joints, which assume independent measurements (Fisher, Lewis and Embleton 1987); repeats of
+    one measurement are pseudoreplicates (Hurlbert 1984, Ecological Monographs 54, 187-211)."""
+
+    first = readings[0]
+    chainages = ", ".join(f"{row['chainage_m']:g}" for row in readings)
+    return {
+        "type": first["structure_type"],
+        "source_type": first["code"],
+        "dip_direction_deg": first["dip_direction_deg"],
+        "dip_deg": first["dip_deg"],
+        "strike_deg": first["strike_deg"],
+        "easting": float(np.mean([row["easting"] for row in readings])),
+        "northing": float(np.mean([row["northing"] for row in readings])),
+        "recorded_dip_direction": f"{first['recorded_dip_direction']:g}",
+        "recorded_strike": "",
+        "recorded_dip": f"{first['dip_deg']:g}",
+        "convention": "dip_direction",
+        "azimuth_reference": source.azimuth_reference,
+        "azimuth_correction_deg": first["azimuth_correction_deg"],
+        "field_correction": "",
+        "merged_rows": len(readings),
+        "identifier": f"{first['trench_id']} at {chainages} m",
+        "source_title": source.title,
+        "source_file": first["source_file"],
+        "source_layer": first["source_layer"],
+        "source_row": int(first["source_row"]),
+        "georeference": first["georeference"],
+        "position_sd_m": math.nan
+        if first["position_sd_m"] is None
+        else float(first["position_sd_m"]),
+    }

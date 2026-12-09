@@ -456,6 +456,45 @@ def test_a_strictly_newer_edit_keeps_an_audit_of_what_it_replaced(tmp_path):
     assert dataset.duplicates["observation"] == 1
 
 
+def _structure(identifier, *, dip, created_at, updated_at, x=500000):
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "structure_id": [identifier],
+            "dip": [dip],
+            "created_at": [created_at],
+            "updated_at": [updated_at],
+        },
+        geometry=[Point(x, 5100000)],
+        crs="EPSG:32647",
+    )
+
+
+def test_one_reading_whose_identifier_was_edited_between_syncs_is_one_record(tmp_path):
+    """Nudengiin Khar: NK26-929, synced at 06:04, is NK26-029 as corrected at 15:50, the same
+    reading at the same point created at the same instant. The later version is kept and the
+    replaced one listed with the identifier it carried. A reading created at the same instant
+    at the same place with another value, or at another place, stays its own record."""
+
+    made = "2026-06-20T09:12:44"
+    _archive(tmp_path, "20260621_06SH", {"structure": pd.concat([
+        _structure("NK26-929", dip=60.0, created_at=made, updated_at="2026-06-21T06:04:00"),
+        _structure("NK26-777", dip=35.0, created_at=made, updated_at="2026-06-21T06:04:00"),
+        _structure("NK26-930", dip=60.0, created_at=made, updated_at="2026-06-21T06:04:00", x=500900),
+    ])})  # fmt: skip
+    _archive(tmp_path, "20260621_15SH", {"structure": _structure(
+        "NK26-029", dip=60.0, created_at=made, updated_at="2026-06-21T15:50:00"
+    )})  # fmt: skip
+
+    dataset = fm.read_campaign(tmp_path)
+
+    kept = dataset.layers["structure"]
+    assert sorted(kept["structure_id"]) == ["NK26-029", "NK26-777", "NK26-930"]
+    assert "edit_conflict" not in kept.columns
+    (audit,) = dataset.superseded_edits["structure"]
+    assert (audit["identifier"], audit["replaced_identifier"]) == ("NK26-029", "NK26-929")
+    assert audit["replaced_time"] == "2026-06-21T06:04:00"
+
+
 def test_a_time_one_copy_stores_as_a_date_and_the_other_as_text_is_one_value(tmp_path):
     """Real Urtiin Gol tracks: the device GeoPackage types ``start_time`` as a date-time and the
     compiled master writes the same moment as text."""

@@ -56,41 +56,84 @@ def test_attitudes_become_grid_dip_direction_and_dip_and_bad_rows_are_set_aside(
         {"obs_id": "A1", "kind": "Bedding", "strike": 270.0, "dip_dir": "0", "dip": 50.0, "xy": (X0, Y0)},
         {"obs_id": "A2", "kind": "S0", "strike": 90.0, "dip_dir": "000", "dip": 40.0, "xy": (X0 + 10, Y0)},
         {"obs_id": "A3", "kind": "Fault", "strike": None, "dip_dir": "135", "dip": 80.0, "xy": (X0 + 20, Y0)},
-        # The strike is along the dip direction: one of the two numbers is wrong.
+        # The strike is written as the dip direction turned 180 degrees (Nudengiin Khar's
+        # NK26-022, NK26-060 and NK26-090-1): its own check.
         {"obs_id": "B1", "kind": "Bedding", "strike": 275.0, "dip_dir": "95", "dip": 70.0, "xy": (X0 + 30, Y0)},
-        # The dip and dip direction were swapped on entry.
+        # A dip beyond 90 with no strike to read it against cannot be recovered.
         {"obs_id": "B2", "kind": "Bedding", "strike": None, "dip_dir": "55", "dip": 325.0, "xy": (X0 + 40, Y0)},
         {"obs_id": "B3", "kind": "Fault", "strike": None, "dip_dir": "None", "dip": 60.0, "xy": (X0 + 50, Y0)},
-        # Types the declaration does not name are counted, not read.
+        # 30 degrees off perpendicular: one of the two numbers is wrong (NK26-054).
+        {"obs_id": "B4", "kind": "Bedding", "strike": 300.0, "dip_dir": "60", "dip": 85.0, "xy": (X0 + 60, Y0)},
+        # The dip and the strike entered in each other's fields (NK26-304-1): 325 is the strike
+        # of a plane dipping towards 055 and 80 its dip, so the row is read swapped.
+        {"obs_id": "S1", "kind": "Fault", "strike": 80.0, "dip_dir": "55", "dip": 325.0, "xy": (X0 + 70, Y0)},
+        # A row naming no structure is counted, not read: with no attitude it is a station, with
+        # one an attitude without a type.
         {"obs_id": "C1", "kind": "--- PLANAR (S) ---", "strike": None, "dip_dir": None, "dip": None, "xy": (X0, Y0 + 5)},
         {"obs_id": "C2", "kind": None, "strike": 300.0, "dip_dir": "230", "dip": 90.0, "xy": (X0, Y0 + 10)},
+        {"obs_id": "C3", "kind": None, "strike": None, "dip_dir": None, "dip": None, "xy": (X0, Y0 + 15)},
     ]  # fmt: skip
     path = _points(tmp_path / "field.gpkg", rows)
 
     read = structures.read_measurements(_spec(_layer(path)), tmp_path, EPSG)
 
     kept = read.frame.set_index("identifier")
-    assert list(kept.index) == ["A1", "A2", "A3"]
-    assert list(kept["type"]) == ["bedding", "bedding", "fault"]
-    assert list(kept["source_type"]) == ["Bedding", "S0", "Fault"]
+    assert list(kept.index) == ["A1", "A2", "A3", "S1"]
+    assert list(kept["type"]) == ["bedding", "bedding", "fault", "fault"]
+    assert list(kept["source_type"]) == ["Bedding", "S0", "Fault", "Fault"]
     assert kept.loc["A1", "dip_direction_deg"] == 0.0 and kept.loc["A1", "strike_deg"] == 270.0
     assert kept.loc["A3", "dip_direction_deg"] == 135.0 and kept.loc["A3", "dip_deg"] == 80.0
     assert kept.loc["A2", "recorded_dip_direction"] == "000"
-    assert list(kept["source_row"]) == [1, 2, 3]
+    assert (kept.loc["S1", "dip_direction_deg"], kept.loc["S1", "dip_deg"]) == (55.0, 80.0)
+    assert kept.loc["S1", "recorded_dip"] == "325.0"
+    assert kept.loc["S1", "field_correction"] == structures.SWAPPED
+    assert set(kept.loc[["A1", "A2", "A3"], "field_correction"]) == {""}
+    assert set(kept["merged_rows"]) == {1}
+    assert list(kept["source_row"]) == [1, 2, 3, 8]
     assert set(kept["source_file"]) == {str(path)}
     reasons = read.set_aside.set_index("identifier")["reason"]
-    assert "from perpendicular" in reasons["B1"]
+    assert reasons["B1"] == "strike 275 is the dip direction 95 turned 180 degrees"
     assert reasons["B2"] == "dip 325 outside 0-90 degrees"
     assert reasons["B3"] == "no dip direction"
+    assert reasons["B4"] == "strike 300 is 30 degrees from perpendicular to the dip direction 60"
     checks = read.set_aside.set_index("identifier")["check"]
     assert checks.to_dict() == {
-        "B1": "strike not perpendicular to the dip direction",
+        "B1": "strike written as the dip direction plus or minus 180 degrees",
         "B2": "dip outside 0-90 degrees",
         "B3": "no dip direction",
+        "B4": "strike not perpendicular to the dip direction",
     }
     (source,) = read.sources
-    assert source["undeclared_type_values"] == {"(blank)": 1, "--- PLANAR (S) ---": 1}
-    assert (source["kept"], source["set_aside"], source["rows"]) == (3, 3, 8)
+    assert source["no_attitude"] == {"(blank)": 1, "--- PLANAR (S) ---": 1}
+    assert source["undeclared_type_values"] == {"(blank)": 1}
+    assert source["corrected"] == ["S1"]
+    assert (source["kept"], source["set_aside"], source["rows"]) == (4, 4, 11)
+
+
+def test_an_empty_type_declared_undifferentiated_reads_the_attitudes_without_a_type(tmp_path):
+    """Nudengiin Khar's NK26E-008 records 300/230/90 with no structure type: declared as
+    undifferentiated, the empty type reads it, and the stations without an attitude stay
+    counted, not set aside for lacking a dip."""
+
+    rows = [
+        {"obs_id": "U1", "kind": None, "strike": 300.0, "dip_dir": "230", "dip": 90.0, "xy": (X0, Y0)},
+        {"obs_id": "U2", "kind": "  ", "strike": None, "dip_dir": None, "dip": None, "xy": (X0, Y0 + 5)},
+        {"obs_id": "U3", "kind": None, "strike": None, "dip_dir": None, "dip": None, "xy": (X0, Y0 + 10)},
+        {"obs_id": "J1", "kind": "Fault", "strike": None, "dip_dir": None, "dip": None, "xy": (X0, Y0 + 15)},
+    ]  # fmt: skip
+    path = _points(tmp_path / "field.gpkg", rows)
+    values = {"fault": ["Fault"], "undifferentiated": [structures.BLANK]}
+    layer = _layer(path, type={"field": "kind", "values": values})
+
+    read = structures.read_measurements(_spec(layer), tmp_path, EPSG)
+
+    kept = read.frame.set_index("identifier")
+    assert list(kept.index) == ["U1"] and kept.loc["U1", "type"] == "undifferentiated"
+    assert (kept.loc["U1", "dip_direction_deg"], kept.loc["U1", "source_type"]) == (230.0, "")
+    # A row naming a declared type without its numbers is a recording gap, set aside.
+    assert read.set_aside.set_index("identifier")["check"].to_dict() == {"J1": "no dip"}
+    (source,) = read.sources
+    assert source["no_attitude"] == {"(blank)": 2} and source["undeclared_type_values"] == {}
 
 
 def test_the_right_hand_rule_puts_the_dip_to_the_right_of_the_strike(tmp_path):
