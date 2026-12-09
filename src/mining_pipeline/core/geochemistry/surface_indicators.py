@@ -288,7 +288,7 @@ def _pxrf_population(declared: SurfacePopulation, elements: list[str], resolve) 
     readings = read_population(campaign, population)
     samples = aggregate_samples(readings, tuple(elements))
     _, crm_table, blank_table, duplicate_table, insertion_table = quality_tables(
-        readings, campaign, certificates(campaign)
+        readings, campaign, certificates(campaign), samples
     )
     observations = pd.concat(
         [

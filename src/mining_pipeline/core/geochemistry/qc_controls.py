@@ -190,9 +190,10 @@ def _parse_tolerances(text: str) -> dict[str, tuple[float | None, float | None]]
 
 @dataclass(frozen=True)
 class BiasLimit:
-    """How far a reference material may read from its certified value where its certificate
-    states no standard deviation: ``pct`` per cent either side. ``basis`` says where the number
-    comes from and is stamped on every verdict it makes."""
+    """How far a reference material may read from its certified value: ``pct`` per cent either
+    side. A laboratory result is held to it only where its certificate states no standard
+    deviation, a field pXRF reading always (:func:`crm_assessment`). ``basis`` says where the
+    number comes from and is stamped on every verdict it makes."""
 
     pct: float
     basis: str
@@ -202,7 +203,11 @@ class BiasLimit:
 #: check on a reference material within 20 per cent of its value: section 9.4, "The measured
 #: value for each target analyte should be within ±20 percent (%D) of the true value for the
 #: calibration verification check to be acceptable", and section 10.2.1, "The %D should be
-#: within ±20 percent of the certified value for each analyte".
+#: within ±20 percent of the certified value for each analyte". The method sets this for every
+#: check, whatever the certificate's window: a certificate's 2SD window is the spread of the
+#: laboratories that certified the material by digestion and laboratory finish, which a field
+#: instrument reading the material dry through a window is not held to (Nudengiin Khar's soil
+#: pXRF failed 654 of 793 readings against those windows).
 PXRF_BIAS_LIMIT = BiasLimit(20.0, "US EPA Method 6200 calibration check, sections 9.4 and 10.2.1")
 #: A laboratory result. Judgement: no published limit is held for a laboratory control whose
 #: certificate states no standard deviation, so 30 per cent stands as the field programme's own
@@ -219,6 +224,7 @@ def crm_assessment(
     certified: tuple[CertifiedValue, ...],
     *,
     bias_limit: BiasLimit = LABORATORY_BIAS_LIMIT,
+    certificate_windows: bool = True,
 ):
     """Per control insertion: recovery against the certificate, with the rule that judged it.
 
@@ -237,8 +243,11 @@ def crm_assessment(
     and the failure's ``criterion`` starts with :data:`TWO_OF_TWO_RULE`.
 
     Where the certificate gives no window, ``bias_limit`` applies, the laboratory's unless the
-    caller passes the field pXRF one; where it gives only an upper bound (a blank), staying
-    under it is the whole test. An element measured against a standard that never certified it
+    caller passes the field pXRF one. Without ``certificate_windows`` the bias limit judges
+    every reading of a certified value, inside it PASS and beyond it FAIL, and the 2-2s rule
+    does not apply: a field pXRF reading is held to the limit of its own method
+    (:data:`PXRF_BIAS_LIMIT`), not to the certificate's laboratory window. Where the
+    certificate gives only an upper bound (a blank), staying under it is the whole test. An element measured against a standard that never certified it
     is NOT_CERTIFIED, not silently dropped - reading a control for the wrong analyte is itself
     a finding.
 
@@ -286,10 +295,10 @@ def crm_assessment(
             continue
         if record is None:
             continue
-        windowed = record.value_ppm is not None and bool(record.sd1_ppm)
+        windowed = certificate_windows and record.value_ppm is not None and bool(record.sd1_ppm)
         if censored or over:
             row["verdict"], row["criterion"] = _bounded_verdict(
-                record, float(value), above=over, bias_limit=bias_limit
+                record, float(value), above=over, bias_limit=bias_limit, windowed=windowed
             )
             if windowed:
                 failed = row["verdict"] == "FAIL"
@@ -302,7 +311,7 @@ def crm_assessment(
                 if record.value_ppm != 0
                 else None
             )
-            sd1 = record.sd1_ppm
+            sd1 = record.sd1_ppm if windowed else None
             if sd1:
                 assert record.low_2sd_ppm is not None and record.high_2sd_ppm is not None
                 if record.low_2sd_ppm <= mean <= record.high_2sd_ppm:
@@ -320,8 +329,8 @@ def crm_assessment(
                     else mean == record.value_ppm
                 )
                 row["verdict"] = "PASS" if within else "FAIL"
-                row["criterion"] = (
-                    f"±{bias_limit.pct:g}% bias ({bias_limit.basis}; certificate states no 2SD)"
+                row["criterion"] = f"±{bias_limit.pct:g}% bias ({bias_limit.basis}" + (
+                    "; certificate states no 2SD)" if certificate_windows else ")"
                 )
         elif record.upper_limit_ppm is not None:
             assert mean is not None
@@ -367,11 +376,14 @@ def _flagged(source, flag: str) -> bool:
     return bool(pd.notna(value) and bool(value))
 
 
-def _bounded_verdict(record: CertifiedValue, bound: float, *, above: bool, bias_limit: BiasLimit):
-    """The verdict a limit (``above`` False) or ceiling (``above`` True) alone settles."""
+def _bounded_verdict(
+    record: CertifiedValue, bound: float, *, above: bool, bias_limit: BiasLimit, windowed: bool
+):
+    """The verdict a limit (``above`` False) or ceiling (``above`` True) alone settles, against
+    the certificate's window where ``windowed`` and otherwise the bias limit."""
 
     if record.value_ppm is not None:
-        sd1 = record.sd1_ppm
+        sd1 = record.sd1_ppm if windowed else None
         if sd1:
             assert record.low_2sd_ppm is not None and record.high_2sd_ppm is not None
             low, high = record.low_2sd_ppm - sd1, record.high_2sd_ppm + sd1
@@ -399,17 +411,21 @@ def blank_contamination(
     detection_multiple: float,
     limit_column: str = "lower_detection_ppm",
 ):
-    """Per blank insertion: whether it carries more than its own material and the laboratory's noise.
+    """Per blank insertion: whether it carries more than its own material and the instrument's noise.
 
     A blank tests contamination, not accuracy. Its ceiling is the larger of what its material may
     hold itself (its certified upper bound, the top of its 3SD window, or failing a window its
-    certified value) and ``detection_multiple`` times the laboratory's detection limit, below which
-    a reading is not told from noise. A reading above the ceiling fails and one at or below it
-    passes; a result below detection passes where its limit lies within the ceiling, and an
-    over-range one fails where its ceiling lies above it. A blank whose material has no certified
-    value for the element is NOT_CERTIFIED, because its own content cannot be told from
-    contamination. ``measured`` carries ``code``, ``element``, ``value_ppm`` (a limit or ceiling
-    where the result is bounded), the bounding flags and ``limit_column``.
+    certified value) and ``detection_multiple`` times the detection limit (``limit_column``),
+    below which a reading is not told from noise. A reading above the ceiling fails and one at or
+    below it passes; a result below detection passes where its limit lies within the ceiling, and
+    an over-range one fails where its ceiling lies above it. A result below detection with no
+    limit stated (a pXRF ``<LOD``) passes where ``detection_multiple`` is at least one, since it
+    lies under the instrument's limit and so under any multiple of it. A detected reading above
+    the material's own level with no limit known is UNASSESSABLE: nothing tells its noise from
+    contamination. A blank whose material has no certified value for the element is
+    NOT_CERTIFIED, because its own content cannot be told from contamination. ``measured``
+    carries ``code``, ``element``, ``value_ppm`` (a limit or ceiling where the result is
+    bounded), the bounding flags and ``limit_column``.
     """
 
     import math
@@ -433,14 +449,14 @@ def blank_contamination(
             "verdict": "NOT_CERTIFIED",
             "criterion": "no certified value for this element on this blank",
         }
+        rows.append(row)
         absent = _flagged(source, "not_analysed") or _flagged(source, "missing")
-        if not valid or absent:
+        unstated = censored and not valid and detection_multiple >= 1
+        if absent or not (valid or unstated):
             row["verdict"] = "UNASSESSABLE"
             row["criterion"] = "a finite measured control concentration is required"
-            rows.append(row)
             continue
         if record is None:
-            rows.append(row)
             continue
         if record.upper_limit_ppm is not None:
             own = record.upper_limit_ppm
@@ -449,22 +465,29 @@ def blank_contamination(
         else:
             own = float(record.value_ppm or 0.0)
         limit = pd.to_numeric(source.get(limit_column), errors="coerce")
-        noise = detection_multiple * float(limit) if pd.notna(limit) else 0.0
-        ceiling = max(own, noise)
+        known = bool(pd.notna(limit) and limit > 0)
+        ceiling = max(own, detection_multiple * float(limit)) if known else own
         row["certified_ppm"] = record.value_ppm if record.value_ppm is not None else own
-        row["contamination_ceiling_ppm"] = ceiling
-        criterion = (
+        row["contamination_ceiling_ppm"] = ceiling if known else None
+        row["criterion"] = (
             f"contamination ceiling {ceiling:g} ppm: the larger of the material's certified "
             f"upper level {own:g} ppm and {detection_multiple:g} times the detection limit"
+            if known
+            else f"the material's certified upper level {own:g} ppm; no detection limit known"
         )
-        if censored:
+        if unstated:
+            row["verdict"] = "PASS"
+            row["criterion"] = (
+                f"below detection, so under {detection_multiple:g} times the detection limit"
+            )
+        elif censored:
             row["verdict"] = "PASS" if value <= ceiling else "UNASSESSABLE"
         elif over:
             row["verdict"] = "FAIL" if value >= ceiling else "UNASSESSABLE"
+        elif value <= ceiling:
+            row["verdict"] = "PASS"
         else:
-            row["verdict"] = "FAIL" if value > ceiling else "PASS"
-        row["criterion"] = criterion
-        rows.append(row)
+            row["verdict"] = "FAIL" if known else "UNASSESSABLE"
     return pd.DataFrame(rows)
 
 

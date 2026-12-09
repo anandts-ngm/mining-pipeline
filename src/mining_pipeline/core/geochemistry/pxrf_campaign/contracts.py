@@ -242,6 +242,9 @@ class CampaignSpec(PopulationSpec[Population]):
     certificates: TableSource | None = None
     certificate_code_prefix: str = ""
     controls_one_in: int = Field(default=20, gt=0)
+    #: A blank fails only above this many times the detection limit as well as above its
+    #: material's own level (``qc_controls.blank_contamination``).
+    blank_detection_multiple: float = Field(default=3.0, gt=0)
 
     @model_validator(mode="after")
     def validate_campaign(self) -> Self:

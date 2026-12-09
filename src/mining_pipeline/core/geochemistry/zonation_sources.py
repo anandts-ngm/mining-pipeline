@@ -103,7 +103,7 @@ def surface_population(
     readings = read_population(campaign, population)
     samples = aggregate_samples(readings, wanted)
     _, crm, _, _, _ = quality_tables(
-        readings, campaign.model_copy(update={"elements": wanted}), certificates(campaign)
+        readings, campaign.model_copy(update={"elements": wanted}), certificates(campaign), samples
     )
     samples = samples.set_index("sample_id", drop=False)
     provenance = {

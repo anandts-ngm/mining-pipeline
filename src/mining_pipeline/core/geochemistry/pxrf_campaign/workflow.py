@@ -1,5 +1,6 @@
 """Sample-level screening and control assessment without mixing populations."""
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -161,6 +162,20 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
 
 
+#: What stands in for a detection limit the instrument did not record (:func:`smallest_detected`).
+STAND_IN_LIMIT = "smallest detected value of the population's samples"
+
+
+def smallest_detected(values) -> float:
+    """The limit taken for a pXRF result the instrument wrote only as ``<LOD``: the smallest
+    value detected among the population's samples, the lowest level the instrument is seen to
+    resolve in that medium; NaN where none is detected."""
+
+    values = pd.to_numeric(pd.Series(values, dtype=float), errors="coerce")
+    positive = values[values > 0]
+    return float(positive.min()) if len(positive) else math.nan
+
+
 def screen_samples(
     samples,
     elements,
@@ -193,12 +208,9 @@ def screen_samples(
             errors="coerce",
         )[below]
         recorded = limits.notna() & (limits > 0)
-        # Some instruments write only "< LOD", with no limit. Such a sample is taken to lie
-        # below the population's smallest detected value, the lowest level the instrument is
-        # seen to resolve there. Leaving it out would draw the quartiles from the upper part
-        # of the background alone and set the fence low.
-        positive = detected[detected > 0]
-        limits = limits.where(recorded, positive.min() if len(positive) else np.nan)
+        # Leaving a sample with no recorded limit out would draw the quartiles from the upper
+        # part of the background alone and set the fence low.
+        limits = limits.where(recorded, smallest_detected(detected))
         if element in held_out:
             fence, reason = None, f"held out by the laboratory gate: {held_out[element]}"
         else:
@@ -239,7 +251,15 @@ def screen_samples(
     return pd.DataFrame(rows)
 
 
-def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
+def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified, samples):
+    """A population's controls judged: its reference materials against ±20 % of their certified
+    values (``qc_controls.PXRF_BIAS_LIMIT``, never the certificates' laboratory windows), its
+    blanks reading by reading for contamination (``qc_controls.blank_contamination``, above
+    ``spec.blank_detection_multiple`` times the detection limit, or, where the instrument
+    recorded none, times the element's :func:`smallest_detected` value among ``samples``, the
+    population's sample table of :func:`aggregate_samples`), its duplicate pairs and its
+    insertion rates."""
+
     readings, results = pop.qa.readings, pop.qa.results
     tidy = results.merge(
         readings[["reading_key", "code", "control_kind", "canonical_sample_id", "duplicate_of"]],
@@ -252,43 +272,44 @@ def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
         columns={"concentration_ppm": "value_ppm"}
     )
     crm = (
-        qc_controls.crm_assessment(crms, certified, bias_limit=qc_controls.PXRF_BIAS_LIMIT)
+        qc_controls.crm_assessment(
+            crms, certified, bias_limit=qc_controls.PXRF_BIAS_LIMIT, certificate_windows=False
+        )
         if len(crms)
         else pd.DataFrame(columns=["code", "element", "verdict"])
     )
-    blanks = []
-    certificates_by_key = {(r.code, r.element): r for r in certified}
-    for (code, element), group in tidy[tidy.control_kind == "blank"].groupby(["code", "element"]):
-        record = certificates_by_key.get((code, element))
-        ceiling = (
-            (record.upper_limit_ppm if record.upper_limit_ppm is not None else record.high_2sd_ppm)
-            if record
-            else None
+    blank = tidy[tidy.control_kind == "blank"]
+    recorded = pd.to_numeric(blank.detection_limit_ppm, errors="coerce")
+    recorded = recorded.where(recorded > 0)
+    stand_in = blank.element.map(
+        {e: smallest_detected(samples.get(f"{e}_ppm", ())) for e in spec.elements}
+    ).astype(float)
+    limit = recorded.fillna(stand_in)
+    censored, missing = blank.censored.astype(bool), blank.missing.astype(bool)
+    detected = ~censored & ~missing & blank.concentration_ppm.notna()
+    blank_frame = pd.DataFrame(
+        {
+            "reading_key": blank.reading_key,
+            "sample_id": blank.canonical_sample_id,
+            "code": blank.code,
+            "element": blank.element,
+            # A reading below detection carries its limit, as a laboratory result does.
+            "value_ppm": blank.concentration_ppm.where(detected, limit.where(censored)),
+            "censored": censored,
+            "missing": missing,
+            "lower_detection_ppm": limit,
+            "detection_limit_basis": np.where(
+                recorded.notna(), "recorded", np.where(stand_in.notna(), STAND_IN_LIMIT, "unknown")
+            ),
+        }
+    )
+    blanks = (
+        qc_controls.blank_contamination(
+            blank_frame, certified, detection_multiple=spec.blank_detection_multiple
         )
-        values = group.concentration_ppm.dropna()
-        average = float(values.mean()) if len(values) else None
-        verdict = (
-            "NON_DETECT"
-            if not len(values) and group.censored.any()
-            else "NO_MEASUREMENT"
-            if not len(values)
-            else "NO_CERTIFICATE"
-            if ceiling is None
-            else "ABOVE_CERTIFIED"
-            if average > ceiling
-            else "WITHIN"
-        )
-        blanks.append(
-            {
-                "code": code,
-                "element": element,
-                "readings": len(group),
-                "detections": len(values),
-                "mean_detected_ppm": average,
-                "certified_ceiling_ppm": ceiling,
-                "verdict": verdict,
-            }
-        )
+        if len(blank_frame)
+        else pd.DataFrame(columns=[*blank_frame.columns, "verdict", "criterion"])
+    )
     pairs = []
     for row in readings[readings.control_kind == "field_duplicate"].itertuples():
         parent = readings[
@@ -329,24 +350,7 @@ def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
         counts.setdefault(kind, 0)
     primaries = pop.qa.screenable_readings.canonical_sample_id.nunique()
     insertion = qc_controls.insertion_rate(primaries, counts, one_in=spec.controls_one_in)
-    return (
-        controls,
-        crm,
-        pd.DataFrame(
-            blanks,
-            columns=[
-                "code",
-                "element",
-                "readings",
-                "detections",
-                "mean_detected_ppm",
-                "certified_ceiling_ppm",
-                "verdict",
-            ],
-        ),
-        duplicates,
-        insertion,
-    )
+    return controls, crm, blanks, duplicates, insertion
 
 
 def recorded_serials(pop: PopulationReadings) -> set[str]:
@@ -518,7 +522,7 @@ def process_campaign(
         tables["results"].append(pop.primary.results.assign(population=pop.spec.id))
         for name, frame in zip(
             ["controls", "crm", "blanks", "duplicates", "insertion"],
-            quality_tables(pop, spec, certified),
+            quality_tables(pop, spec, certified, samples),
             strict=True,
         ):
             frame.insert(0, "population", pop.spec.id)
