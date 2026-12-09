@@ -15,7 +15,8 @@ from mining_pipeline.core.datasets.scientific_scene import encode_display_surfac
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import cell_record
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_opening import _licence, _result, _sheet, _terrain
+from tests.helpers.scenes import sheet
+from tests.test_scene_opening import _licence, _result, _terrain
 
 #: The colours the page gives its frame's lines (scene_page FRAME_LINES).
 FRAME_RGB = {
@@ -71,7 +72,7 @@ def _frame_view() -> dict:
     ]  # fmt: skip
     scene["geology"] = [
         {"name": "Granodiorite", "colour": [0.25, 0.6, 0.3], "visible_default": True,
-         **encode_display_surface(*_sheet((0.0, 250.0, -100.0), 120.0))}
+         **encode_display_surface(*sheet((0.0, 250.0, -100.0), 120.0))}
     ]  # fmt: skip
     return scene
 

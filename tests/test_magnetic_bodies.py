@@ -11,12 +11,12 @@ import pytest
 from affine import Affine
 
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
-from mining_pipeline.core.magnetics import anomalies, bodies, isosurfaces
+from mining_pipeline.core.magnetics import bodies, isosurfaces
 from mining_pipeline.core.terrain import scene_grid
-from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
+from mining_pipeline.products import qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
 from tests.helpers.rasters import write_raster
-from tests.helpers.scenes import assert_same_surface
+from tests.helpers.scenes import with_cells
 
 EPSG = 32649
 CELL = 20.0
@@ -302,7 +302,12 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     assert obj_text[1].startswith("# coordinates: projected easting northing elevation")
     assert any(line.startswith("v 683") for line in obj_text[:50])
 
-    records = bodies.load_bodies(tmp_path / "inversion")
+    records = with_cells(
+        bodies.load_bodies(tmp_path / "inversion"),
+        centres,
+        {"mvi_amplitude": amplitude, "susceptibility": amplitude * 0.5},
+        CELL,
+    )
     assert len(records) == 4 and records[0]["path"].is_file()
     records[0]["elevation_shift_m"] = -26.0
 
@@ -311,10 +316,6 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         geometry=[box(682_950.0, 5_451_950.0, 683_650.0, 5_452_650.0)],
         crs=f"EPSG:{EPSG}",
     )
-    transform = Affine(CELL, 0.0, 683_000.0, 0.0, -CELL, 5_452_600.0)
-    eastings, northings = anomalies.grid_axes((30, 30), transform)
-    xx, yy = np.meshgrid(eastings, northings)
-    residual = 60.0 * np.exp(-((xx - BODY_CENTRE[0]) ** 2 + (yy - BODY_CENTRE[1]) ** 2) / 20_000.0)
     scene = scene_compose.write_scene_html(
         tmp_path,
         "XV023099_Test",
@@ -322,22 +323,13 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         run_id="bodies-test",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=magnetic_maps.residual_rgb(residual),
-        surface_extent=magnetic_maps.grid_extent(residual.shape, transform),
         surface_elevation_m=GROUND,
         boundary=boundary,
         status="PROVISIONAL_NON_SCORING",
-        context_drapes=(
-            (
-                "Satellite composite",
-                np.full((10, 10, 4), 200, dtype=np.uint8),
-                magnetic_maps.grid_extent(residual.shape, transform),
-            ),
-        ),
     )
     html = scene.read_text(encoding="utf-8")
     assert scene.name == "XV023099_Test_3D_View.html"
-    assert "data:image/png;base64," in html and '"bodies": [' in html
+    assert '"bodies": [' in html
     assert "EPSG" in html and "vertical exaggeration" in html.lower()
     assert "<script src=" not in html  # self-contained: no external libraries
     # The browser's JSON.parse is strict: a bare NaN would leave the page blank.
@@ -350,17 +342,15 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         assert shell.get("pattern") == ("stripes" if striped else None), record["quantity"]
     assert {record["quantity"] for record in records} == {"mvi_amplitude", "susceptibility"}
 
-    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
-
-    rendered, rendered_faces = decode_display_surface(scene_json["bodies"][0])
-    original, original_faces = bodies.read_surface(records[0]["path"])
-    # The page holds the shell 26 m lower, each vertex within half its 16-bit step (at most 5 cm)
-    # on every axis.
-    half = np.asarray(scene_json["bodies"][0]["quantization_step_m"]) / 2 + 1e-6
-    lowered = original - np.array([0.0, 0.0, 26.0])
-    assert_same_surface(rendered, rendered_faces, lowered, original_faces, half)
-    unchanged, _ = bodies.read_surface(records[0]["path"])
-    np.testing.assert_array_equal(unchanged, original)
+    # The page holds the shell's cells 26 m lower, and the record it was given is left as it
+    # was.
+    drawn, given = scene_json["bodies"][0]["cell_mask"], records[0]["cell_mask"]
+    assert drawn["origin"] == pytest.approx(np.add(given["origin"], [0.0, 0.0, -26.0]).tolist())
+    assert (drawn["held"], drawn["shape"], drawn["cell"]) == (
+        given["held"],
+        given["shape"],
+        given["cell"],
+    )
     for native, rendered_part in zip(
         records[0]["parts"], scene_json["bodies"][0]["parts"], strict=True
     ):
@@ -368,16 +358,10 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
             assert rendered_part[key] == pytest.approx(native[key] - 26)
         assert rendered_part["depth_to_top_m"] == native["depth_to_top_m"]
     assert scene_json["bodies"][1]["parts"] == records[1]["parts"]
-    # The residual field is the default drape; registered imagery can be swapped in for it.
-    assert [surface["name"] for surface in scene_json["surfaces"]] == [
-        "Residual magnetic field",
-        "Satellite composite",
-    ]
-    assert {tuple(surface["extent"]) for surface in scene_json["surfaces"]} == {
-        magnetic_maps.grid_extent(residual.shape, transform)
-    }
+    # The ground is plain relief: no field or image is laid on it (the owner's decision of 9
+    # December 2026).
+    assert "surfaces" not in scene_json and "data-drape" not in html
     assert scene_json["surface_elevation_m"] == GROUND
-    assert '<select id="drape${suffix}" data-drape=' in html
 
     from mining_pipeline.products import magnetics as magnetic_products
 
@@ -658,14 +642,14 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     )
     assert vector_io.layer_info(gpkg, "inversion_body_parts").feature_count == expected
 
-    records = bodies.load_bodies(tmp_path / "inversion")
+    records = with_cells(
+        bodies.load_bodies(tmp_path / "inversion"), centres, {"mvi_amplitude": amplitude}, CELL
+    )
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["licence"]},
         geometry=[box(682_950.0, 5_451_950.0, 683_650.0, 5_452_650.0)],
         crs=f"EPSG:{EPSG}",
     )
-    transform = Affine(CELL, 0.0, 683_000.0, 0.0, -CELL, 5_452_600.0)
-    residual = np.zeros((30, 30))
     scene = scene_compose.write_scene_html(
         tmp_path,
         "XV023099_Test",
@@ -673,8 +657,6 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
         run_id="parts-test",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=magnetic_maps.residual_rgba(residual),
-        surface_extent=magnetic_maps.grid_extent(residual.shape, transform),
         surface_elevation_m=GROUND,
         boundary=boundary,
         status="PROVISIONAL_NON_SCORING",
@@ -839,7 +821,9 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
         terrain_of=_terrain,
         max_depth_m=250.0,
     )
-    records = bodies.load_bodies(tmp_path / "inversion")
+    records = with_cells(
+        bodies.load_bodies(tmp_path / "inversion"), centres, {"mvi_amplitude": amplitude}, CELL
+    )
     target = records[0]
     stem = target["path"].stem
     part_number = int(target["parts"][0]["part"])
@@ -872,8 +856,6 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
         run_id="scene-test",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=GROUND,
         boundary=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {"name": ["licence"]},
@@ -997,14 +979,14 @@ def test_the_ground_grid_takes_the_terrain_rasters_own_cell_within_its_vertex_ca
     assert bare is not None and bare["nx"] == scene_grid.DEFAULT_TERRAIN_CELLS
 
 
-def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_what_you_see(
+def test_the_scene_lays_its_ground_on_the_terrain_so_depth_below_surface_is_what_you_see(
     tmp_path,
 ):
     """A flat sheet at the median elevation is wrong by the relief of the survey.
 
     At Nergui Undur the walked ground stands about 100 m above that median, so an outline drawn
     on the sheet sat under bodies drawn at their true elevation and could not be seen at all,
-    and no depth below ground could be read off the page. With a terrain grid the drape, the
+    and no depth below ground could be read off the page. With a terrain grid the ground, the
     outlines and the grids all follow the real surface.
     """
 
@@ -1045,8 +1027,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
             run_id="terrain-test",
             epsg=EPSG,
             bodies=[],
-            surface_rgb=np.full((8, 8, 4), 180, dtype=np.uint8),
-            surface_extent=extent,
+            extent=extent,
             surface_elevation_m=1_050.0,
             boundary=boundary,
             status="PROVISIONAL_NON_SCORING",
@@ -1062,7 +1043,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     elevation = np.frombuffer(base64.b64decode(terrain["z"]), dtype="<f4")
     assert elevation.min() == pytest.approx(1_000.0) and elevation.max() == pytest.approx(1_100.0)
     assert terrain["extent"] == [float(value) for value in extent]
-    # The drape is a mesh sampled on that terrain, not one flat quad.
+    # The ground is a mesh sampled on that terrain, not one flat quad.
     assert "function terrainZ" in html and "function groundNodes" in html
     assert "Terrain:" in html and "m elevation" in html
     # Outlines are lines of one width on the screen with a dark casing, laid on the ground the
@@ -1076,6 +1057,5 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     assert "Induced-polarisation lines (Elrec Pro)" in html
 
     flat = build("flat")
-    flat_html, flat_data = _scene_payload(flat)
+    _, flat_data = _scene_payload(flat)
     assert flat_data["terrain"] is None
-    assert "Surface elevation:" in flat_html

@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
-
 from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.products import scene_compose
 
@@ -171,8 +169,7 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
         run_id="overlay-test",
         epsg=EPSG,
         bodies=[],
-        surface_rgb=np.full((2, 2, 3), 128, dtype=np.uint8),
-        surface_extent=(900.0, 900.0, 1200.0, 1200.0),
+        extent=(900.0, 900.0, 1200.0, 1200.0),
         surface_elevation_m=900.0,
         boundary=None,
         status="PROVISIONAL_NON_SCORING",

@@ -10,6 +10,7 @@ import pytest
 
 from mining_pipeline.core.magnetics import bodies, constraints, units
 from mining_pipeline.products import scene_compose
+from tests.helpers.scenes import with_cells
 
 EPSG = 32649
 CELL = 20.0
@@ -262,7 +263,12 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
     assert scalar_core["parts"][0]["mean_inclination_deg"] is None
     assert scalar_core["doi_constrained_fraction"] == pytest.approx(1.0)
 
-    records = bodies.load_bodies(tmp_path)
+    records = with_cells(
+        bodies.load_bodies(tmp_path),
+        centres,
+        {"mvi_amplitude": amplitude, "susceptibility": amplitude * 0.5},
+        CELL,
+    )
     assert {r["level_kind"] for r in records} == {"percentile", "absolute"}
     assert all(r["field_nt"] == FIELD[0] for r in records)
     assert bodies.level_tag({"percentile": 90.0}) == "p90"
@@ -278,8 +284,6 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
         run_id="shells",
         epsg=EPSG,
         bodies=records,
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=GROUND,
         boundary=None,
         status="PROVISIONAL_NON_SCORING",

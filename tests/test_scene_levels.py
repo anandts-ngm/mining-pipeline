@@ -11,9 +11,8 @@ import numpy as np
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.helpers.scenes import _scene
+from tests.helpers.scenes import _scene, cube
 from tests.test_scene_isolation import cube_cells
-from tests.test_scene_opening import _cube
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
@@ -66,7 +65,7 @@ def _levels_view() -> dict:
             "name": "Granodiorite",
             "colour": [0.2, 0.6, 0.3],
             "visible_default": True,
-            **encode_display_surface(*_cube((-110.0, -95.0, 95.0), 30.0)),
+            **encode_display_surface(*cube((-110.0, -95.0, 95.0), 30.0)),
         }
     ]
     common = {"unit": "SI", "level_kind": "absolute", "parts": [], "scope_area": "North",

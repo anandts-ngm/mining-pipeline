@@ -9,6 +9,7 @@ import pytest
 from mining_pipeline.core.datasets.scientific_scene import scene_body_context
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.products import scene_compose
+from tests.helpers.scenes import with_cells
 
 
 def test_asymmetric_pyramid_vertex_mean_is_qualified_separately_from_volume_centroid():
@@ -85,9 +86,7 @@ def test_native_body_manifest_gis_and_shared_scene_preserve_geometry_metric_base
         project_name="Geometry basis fixture",
         run_id="centroid-basis",
         epsg=32649,
-        bodies=bodies.load_bodies(tmp_path),
-        surface_rgb=None,
-        surface_extent=None,
+        bodies=with_cells(bodies.load_bodies(tmp_path), centres, {"chargeability": values}, 10),
         surface_elevation_m=0,
         boundary=None,
         status="DIAGNOSTIC_ONLY",

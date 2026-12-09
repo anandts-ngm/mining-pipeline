@@ -10,9 +10,8 @@ from mining_pipeline.core.datasets.scientific_scene import (
 )
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
-from tests.helpers.scenes import _scene
+from tests.helpers.scenes import _scene, cube
 from tests.test_scene_isolation import cube_cells
-from tests.test_scene_opening import _cube
 
 
 def _cell_scene() -> dict:
@@ -241,7 +240,7 @@ def test_geology_is_one_group_of_the_mapped_geology_in_a_map_legend_s_order(tmp_
     ]  # fmt: skip
     scene["geology"] = [
         {"name": "Fault F1", "colour": [0.5, 0.5, 0.5], "visible_default": False,
-         **encode_display_surface(*_cube((0.0, 0.0, -40.0), 30.0))},
+         **encode_display_surface(*cube((0.0, 0.0, -40.0), 30.0))},
     ]  # fmt: skip
     page = render_scene_html(scene)
     result = browser_result(

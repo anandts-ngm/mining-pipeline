@@ -569,7 +569,7 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     assert summary["duplicates"] == {"copies": 21, "copies_differing": 0, "copies_relabelled": 1}
     assert summary["unlocated_holes"][0]["same_as"] == "H2"
     # The log specification draws on any projected scene of its CRS, as interpretation.scene
-    # draws it on the view it composes; a scene with one ground image and no model is enough.
+    # draws it on the view it composes; a scene of ground alone, with no model, is enough.
     assert not (output / "Drillhole_Scene.json").exists()
     from mining_pipeline.products import scene_compose
 
@@ -582,18 +582,10 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
         run_id="test",
         epsg=32649,
         bodies=[],
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=880.0,
         boundary=None,
         status="test",
-        drapes=[
-            {
-                "name": "ground",
-                "extent": [west, south, east, north],
-                "image": scene_compose.png_data_uri(np.zeros((2, 2, 3), np.uint8)),
-            }
-        ],
+        extent=(west, south, east, north),
         filename="Base.json",
     )
     scene = output / "Drill_Logs.html"

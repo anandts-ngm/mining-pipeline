@@ -11,7 +11,6 @@ import base64
 import numpy as np
 import pytest
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import textured_mesh
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -212,7 +211,6 @@ def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_n
             section,
             legend={},
             visible=True,
-            nearest=True,
         ),  # fmt: skip
         textured_mesh(
             "Samples",
@@ -223,7 +221,6 @@ def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_n
             strip,
             legend={},
             visible=True,
-            nearest=True,
         ),  # fmt: skip
     ]
     checks = SECTIONS.replace("__CLOSE__", str([list(p) for p in SECTION_CLOSE]))
@@ -236,51 +233,42 @@ def test_a_section_is_filtered_far_off_as_a_ground_image_and_a_colour_strip_is_n
     assert np.abs(far_strip - [30, 90, 200]).max() <= 2, result["far"]
 
 
-def _cube(centre, half):
-    corners = np.array([[x, y, z] for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)], float)
-    faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
-             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
-    return np.asarray(centre) + half * corners, np.array(faces)
-
-
-def _sheet(centre, half):
-    """An open, flat square piece of side 2 x ``half``: two triangles, no volume."""
-
-    corners = np.array([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], float)
-    return np.asarray(centre) + half * corners, np.array([[0, 1, 2], [0, 2, 3]])
-
-
 #: Put before the page's first frame: counts the frames the page draws, and records what three.js
-#: holds as the surface decoder becomes ready, and once every shown layer is in.
+#: holds of the sections as the surface decoder becomes ready, and after the first frame drawn
+#: once it is.
 DECODER_WAIT = r"""
-const __seen={draws:0};{const first=draw;draw=function(){__seen.draws++;return first();};}
-decoderReady.then(()=>{__seen.ready={draws:__seen.draws,pending:three.pending(),states:meshes.map((_,i)=>three.state(`body:${i}`))};
- const settle=()=>{if(three.pending()!==0){setTimeout(settle,20);return;}
-  setTimeout(()=>{const out=document.createElement('pre');out.id='decoder-wait';
-   out.textContent=JSON.stringify({...__seen,drawn:__seen.draws-__seen.ready.draws,states:meshes.map((_,i)=>three.state(`body:${i}`)),ready:__seen.ready});
-   document.body.append(out);},200);};
- settle();});
+const __seen={draws:0};
+const __states=()=>S.textured.map((_,i)=>three.state(`textured:${i}`));
+{const first=draw;draw=function(){__seen.draws++;const out=first();
+ if(__seen.ready&&!__seen.after){__seen.after={draws:__seen.draws-__seen.ready.draws,states:__states()};
+  const out=document.createElement('pre');out.id='decoder-wait';out.textContent=JSON.stringify(__seen);document.body.append(out);}
+ return out;};}
+decoderReady.then(()=>{__seen.ready={draws:__seen.draws,pending:three.pending(),states:__states()};});
 """
 
 
-def test_the_surfaces_written_into_the_page_are_drawn_in_one_frame_once_the_decoder_is_ready(
+def test_the_sections_written_into_the_page_are_installed_in_one_frame_once_the_decoder_is_ready(
     tmp_path,
 ):
-    """Forty bodies written into the page wait for meshoptimizer's decoder, shown as loading and
-    counted among the loads in flight, and are all drawn in the one frame drawn once it is ready,
-    not a frame each (which made Nudengiin Khar's view a second slower to open)."""
+    """Forty sections written into the page wait for meshoptimizer's decoder, shown as loading
+    and counted among the loads in flight, and are all installed in the one frame drawn once it
+    is ready, not a frame each (which made Nudengiin Khar's view a second slower to open)."""
 
-    browser = require_browser("the surfaces waiting for the decoder")
+    browser = require_browser("the sections waiting for the decoder")
     scene = _licence()
-    body = scene["bodies"][0]
-    cubes = [encode_display_surface(*_cube((40.0 * k - 800, 0, -30), 10.0)) for k in range(40)]
-    scene["bodies"] = [{**body, "name": f"Body {k}", **cube} for k, cube in enumerate(cubes)]
+    square = np.array([[-10, 0, -40], [10, 0, -40], [10, 0, -20], [-10, 0, -20]], float)
+    uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], float)
+    image = np.full((2, 2, 4), 200, np.uint8)
+    scene["textured"] = [
+        textured_mesh(f"Section {k}", "IP sections: chargeability", square + [40.0 * k - 800, 0, 0],
+                      [[0, 1, 2], [0, 2, 3]], uv, image, legend={}, visible=True)
+        for k in range(40)
+    ]  # fmt: skip
     page = before_first_draw(render_scene_html(scene), DECODER_WAIT)
     result = browser_result(browser, tmp_path, page, "decoder-wait", budget_ms=5000)
-    ready = result["ready"]
+    ready, after = result["ready"], result["after"]
     assert ready["pending"] == 1 and ready["states"] == ["loading"] * 40, result
-    assert result["states"] == ["ready"] * 40, result
-    assert 1 <= result["drawn"] <= 3, result
+    assert after["draws"] == 1 and after["states"] == ["ready"] * 40, result
 
 
 #: Put at the top of the page's head: the browser lacks what ``__TAKE__`` takes away, and the
