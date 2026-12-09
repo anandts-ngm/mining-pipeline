@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 from shapely.geometry import box
@@ -9,6 +11,7 @@ from mining_pipeline.core.drilling.planning import (
     REGION_GEOMETRY_COLUMNS,
     admit_regions,
     deviation_intervals,
+    directions,
     rank_designs,
     scoring_mask,
     search_region,
@@ -190,6 +193,57 @@ def test_search_scores_complete_designs_and_the_programme_respects_separation():
     assert programme["drill_hole_id"].is_unique
     assert (programme["stage"].iloc[: min(2, len(programme))] == "INITIAL").all()
     assert programme["cumulative_information_nats"].is_monotonic_increasing
+
+
+def test_a_search_given_ends_stops_each_hole_at_the_farthest_and_keeps_the_extension():
+    """Altan Jim's deposit-body holes ran to the sphere around their ground and 30 m beyond,
+    70 % of their metres past the bodies' exits (review of 9 December 2026). With ends a hole
+    stops at the farthest of them, the length to the sphere kept as its extension."""
+
+    from mining_pipeline.core.drilling.planning import HoleEnd
+
+    model = _model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    search = _search()
+    cells = regions[0]["cells"]
+    own = np.zeros(GRID.count, bool)
+    own[cells] = True
+    depth = GROUND - model.centres()[:, 2]
+    shallow = (depth < 60.0) & np.asarray(model.below_ground, bool).reshape(-1)
+
+    def searched(ends):
+        return search_region(
+            model,
+            dict(regions[0]),
+            eligible=model.below_ground,
+            terrain=_terrain,
+            boundary=box(0, 0, 1000, 1000),
+            rigs=RIGS,
+            search=search,
+            seed=1,
+            ends=ends,
+        )[0]
+
+    sphere = searched(())
+    assert "extension_depth_m" not in sphere
+    stopped = searched((HoleEnd(own, search.tail_m), HoleEnd(shallow, 0.0)))
+    assert len(stopped)
+    assert (stopped.planned_depth_m <= stopped.extension_depth_m).all()
+    assert stopped.planned_depth_m.mean() < sphere.planned_depth_m.mean()
+    # Each hole stops 30 m past the last sample in the region's cells, rounded up to 10 m and
+    # no shorter than the minimum: the region lies below the shallow ground, so it decides.
+    for row in stopped.to_dict("records"):
+        vector = directions(row["azimuth_deg"], -row["dip_deg"])
+        steps = np.arange(search.step_m / 2, row["extension_depth_m"], search.step_m)
+        collar = np.array([row["easting"], row["northing"], row["rl_m"]])
+        index = model.cell_index(collar[None, :] + steps[:, None] * vector[None, :])
+        inside = steps[(index >= 0) & own[np.maximum(index, 0)]]
+        exit_ = inside.max() + search.step_m / 2
+        expected = max(math.ceil((exit_ + search.tail_m) / 10.0 - 1e-9) * 10.0, 60.0)
+        assert row["planned_depth_m"] == pytest.approx(min(expected, row["extension_depth_m"]))
+    # Seen to the full length, the ground the models see decides instead, as far as the sphere.
+    seen = searched((HoleEnd(own, search.tail_m), HoleEnd(model.below_ground.reshape(-1), 0.0)))
+    assert (seen.planned_depth_m == seen.extension_depth_m).all()
 
 
 def test_every_information_gain_of_a_search_is_estimated_on_one_stream():

@@ -61,6 +61,7 @@ from mining_pipeline.products.drill_package_structure import (
     LOGGED_COLOUR,
 )
 from mining_pipeline.products.hole_value import (
+    at_base_rates,
     information_usd,
     rig_days_brief,
     rig_time_statement,
@@ -80,6 +81,7 @@ __all__ = [
     "logged_trench_methods",
     "methods",
     "no_hole_methods",
+    "rate_words",
     "soil_method",
     "value_brief",
     "value_words",
@@ -231,6 +233,57 @@ def value_words(value: dict[str, Any]) -> str:
         else ""
     )
     return (label + sentence if label else sentence[0].upper() + sentence[1:]) + alternatives + rigs
+
+
+def _flip_words(row: dict[str, Any], rate: str) -> str:
+    """What a mineralised log alone would need of the target a hole learns about to turn its
+    decision to a go at one base rate (``information_value._flip``), in words; nothing for a
+    run made before it was recorded."""
+
+    if f"information_flip_p_deposit_now_{rate}" not in row:
+        return ""
+    now = num(row.get(f"information_p_deposit_now_{rate}"))
+    flip = num(row.get(f"information_flip_p_deposit_now_{rate}"))
+    worth = num(row.get(f"information_flip_value_mean_now_usd_{rate}"))
+    chance = f"its chance of a deposit is {now:.3f}" if np.isfinite(now) else ""
+    if row.get(f"target_decision_{rate}") == "go":
+        turned = "the target is a go now"
+    elif not np.isfinite(flip):
+        turned = "no chance of a deposit would let one mineralised log turn its decision to a go"
+    elif np.isfinite(now) and flip <= now * (1 + 1e-9):
+        turned = "a mineralised log alone turns its decision to a go"
+    else:
+        turned = (
+            f"a mineralised log alone would turn its decision to a go only at a chance of "
+            f"{flip:.3f} or more (a mean value of USD {usd_m(worth)} M)"
+        )
+    return "; ".join(part for part in (chance, turned) if part)
+
+
+def rate_words(value: dict[str, Any], base_rate: str | None = None) -> str:
+    """A drawn hole's value of information at each published base rate its hole-value run valued
+    it at (``hole_value.at_base_rates``), the rate its class of record is taken at named, each
+    with the target's chance of a deposit and the least chance at which a mineralised log alone
+    would turn the decision on the target to a go (the review of 9 December 2026: a value of
+    nought says nothing of how far the decision is from changing). Empty for a run made before
+    the two rates."""
+
+    parts = []
+    for item in at_base_rates(value, "hole_class"):
+        rate = item["rate"]
+        named = item["class"] if item["class"] in NAMED_CLASSES else ""
+        head = f"at the {rate} base rate" + (" (of record)" if rate == base_rate else "")
+        worth = information_usd(item["value_of_information_usd"], millions=True)
+        flipped = _flip_words(value, rate)
+        parts.append(
+            f"{head}, value of information {worth}"
+            + (f", {named} hole" if named else "")
+            + (f"; {flipped}" if flipped else "")
+        )
+    if not parts:
+        return ""
+    sentence = "; ".join(parts) + "."
+    return sentence[0].upper() + sentence[1:]
 
 
 def value_brief(value: dict[str, Any]) -> str:

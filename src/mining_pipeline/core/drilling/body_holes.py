@@ -470,10 +470,12 @@ def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.Data
 def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
     """A body's designs, best first (``BODY_DESIGN_ORDER``): those breaking fewest of the hole's
     limits (``limits_broken``: the length, the rigs and the separation, which only a design kept
-    with every limit but the boundary set aside breaks; ``collar_sites.SITE_FLAG``), then
-    furthest through the body's own cells (``body_m``), then nearest its centre
-    (``body_core_distance_m``), then shorter, then by id; with ``pareto_optimal`` over those
-    metres, the information gain and the length, as the other tiers mark theirs."""
+    with every limit but the boundary set aside breaks; ``collar_sites.SITE_FLAG``), then, where
+    a declared plane of the mineralisation applies to the body's ground, by the true thickness
+    they cross (``body_true_m``, empty without one), then furthest through the body's own cells
+    (``body_m``), then nearest its centre (``body_core_distance_m``), then shorter, then by id;
+    with ``pareto_optimal`` over those metres, the information gain and the length, as the other
+    tiers mark theirs."""
 
     from mining_pipeline.core.drilling.collar_sites import broken_limits
     from mining_pipeline.core.drilling.planning import in_order, pareto_front
@@ -483,6 +485,7 @@ def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
     frame = table.assign(
         pareto_optimal=pareto_front(table, maximise=("body_m", "information_gain_nats")),
         limits_broken=[len(broken_limits(row)) for row in table.to_dict("records")],
+        body_true_m=table["body_true_m"] if "body_true_m" in table else np.nan,
     )
     return in_order(frame, BODY_DESIGN_ORDER)
 
@@ -491,6 +494,7 @@ def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
 #: whether it ascends.
 BODY_DESIGN_ORDER = (
     ("limits_broken", True),
+    ("body_true_m", False),
     ("body_m", False),
     ("body_core_distance_m", True),
     ("planned_depth_m", True),

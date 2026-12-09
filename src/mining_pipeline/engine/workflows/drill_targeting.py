@@ -935,6 +935,7 @@ def design_programme(
     from mining_pipeline.core.drilling.planning import (
         REGION_GEOMETRY_COLUMNS,
         admit_regions,
+        declared_geometry,
         rank_designs,
         region_geometry,
         select_programme,
@@ -1000,8 +1001,12 @@ def design_programme(
         budget=spec.get("search_budget_regions"),
     )
     trench_targets = coverage.region_id[coverage.status == "trench_target"].tolist()
+    plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
+    if plane is not None and "measurements" in plane:
+        write_json(out / "Declared_Plane.json", plane)
     # What every hole is searched with: the target holes here, and the near-miss, deposit-body
-    # and best exploration holes after them (drill_tiers).
+    # and best exploration holes after them (drill_tiers); the declared plane of the
+    # mineralisation is crossed by every hole aimed at a ground it applies to (declared_geometry).
     common = {
         "search": search,
         "channel": channel,
@@ -1011,15 +1016,10 @@ def design_programme(
         "eligible": eligible,
         "depth": depth,
         "existing": existing_points,
+        "plane": plane,
     }
-    plane = specified_plane(ctx.spec, resolve=ctx.path, grid=model.grid, seed=ctx.seed)
-    if plane is not None and "measurements" in plane:
-        write_json(out / "Declared_Plane.json", plane)
     for region in drill_regions:
-        if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]]):
-            region["geometry"] = region_geometry(
-                model, region["region_id"], region["cells"], declared=plane
-            )
+        declared_geometry(model, region, plane)
     for region in drill_regions:
         designs, outcomes = search_ground(ctx, model, region, common, existing_points, tier=TARGET)
         searched = coverage.region_id == region["region_id"]

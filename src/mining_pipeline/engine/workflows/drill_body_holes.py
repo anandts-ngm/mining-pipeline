@@ -329,11 +329,13 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
 
     from mining_pipeline.core.drilling import body_holes as rules
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TIER_CODES
+    from mining_pipeline.core.drilling.planning import HoleEnd, declared_geometry
 
     model, search = targets["model"], designs["search"]
     depth, eligible = designs["depth"], designs["eligible"]
     minimum = float(search.minimum_target_m)
     step = _trace_step()
+    seen = model_support(model)
     per_region = int(ctx.spec["designs"]["designs_per_region"])
     held = before.copy() if len(before) else pd.DataFrame()
     rows, grounds, options, chosen = [], [], [], []
@@ -396,16 +398,25 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         }
         screen = np.zeros(model.grid.count)
         screen[reach] = 1.0
+        declared_geometry(model, ground, designs.get("plane"))
+        planar = bool(getattr(ground.get("geometry"), "declared", False))
+        own = np.zeros(model.grid.count, bool)
+        own[cells] = True
+        # A body hole stops past the body's exit by the tail, or at the deepest ground a
+        # geophysical model sees, whichever is farther: beyond both it reads ground none of the
+        # calculation's evidence speaks for. The length to the ground's bounding sphere is kept
+        # as the extension the core may call for (planning.search_region's ends).
+        ends =(HoleEnd(own, float(search.tail_m)), *((HoleEnd(seen, 0.0),) if seen.any() else ()))
 
-        def through(table, body=body):
-            return _through(table, body, step, minimum)
+        def through(table, body=body, planar=planar):
+            return _through(table, body, step, minimum, planar=planar)
 
-        def measure(table, body=body):
-            return _body_measure(table, body, step)
+        def measure(table, body=body, planar=planar):
+            return _body_measure(table, body, step, planar=planar)
 
         found, scored = search_ground(
             ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through,
-            every_limit=True, named=held.to_dict("records") if len(held) else (),
+            every_limit=True, named=held.to_dict("records") if len(held) else (), ends=ends,
         )  # fmt: skip
         searched[region_id] = DrillRegion(
             ground, DEPOSIT_BODY, eligible, rules.rank_body_designs, rules.BODY_DESIGN_ORDER,
@@ -485,23 +496,48 @@ def _trace_step() -> float:
     return float(TRACE_STEP_M)
 
 
-def _through(found: pd.DataFrame, body, step: float, minimum: float) -> pd.DataFrame:
+def _through(
+    found: pd.DataFrame, body, step: float, minimum: float, *, planar: bool = False
+) -> pd.DataFrame:
     """The designs of ``found`` that run at least ``minimum`` metres through the body's own cells,
     with those metres: the designs a deposit-body hole is chosen from."""
 
-    crossing = _body_measure(found, body, step)
+    crossing = _body_measure(found, body, step, planar=planar)
     return crossing[crossing["body_m"] >= minimum] if len(crossing) else crossing
 
 
-def _body_measure(found: pd.DataFrame, body, step: float) -> pd.DataFrame:
+def _body_measure(found: pd.DataFrame, body, step: float, *, planar: bool = False) -> pd.DataFrame:
     """``found`` with how far each design runs through the body's own cells, from where to where
-    along the hole and how near it passes the body's centre (``body_holes.body_metres``)."""
+    along the hole and how near it passes the body's centre (``body_holes.body_metres``), and,
+    where the body's ground crosses a declared plane of the mineralisation (``planar``), the true
+    thickness of the body along the hole (``body_true_m``: its metres times the sine of the
+    crossing angle), which the body's designs are ranked by first (``BODY_DESIGN_ORDER``)."""
 
     from mining_pipeline.core.drilling import body_holes as rules
 
     if found.empty:
         return found
-    return found.merge(rules.body_metres(found, body, step), on="design_id")
+    measured = found.merge(rules.body_metres(found, body, step), on="design_id")
+    measured["body_true_m"] = (
+        measured["body_m"] * measured["true_thickness_factor"] if planar else np.nan
+    )
+    return measured
+
+
+def model_support(model) -> np.ndarray:
+    """The cells a geophysical source of the calculation sees (flat): where the IP or the
+    magnetics commits any target mass in some realisation. A member commits target mass only in
+    the cells it supports, above its depth of investigation and inside its reach; below it the
+    body test can commit mass against a target, never for one, so those cells are not seen."""
+
+    from mining_pipeline.engine.workflows.drill_targeting import GEOPHYSICAL_SOURCES
+
+    seen = np.zeros(model.grid.count, bool)
+    for name in GEOPHYSICAL_SOURCES:
+        target = model.source_target_mean.get(name)
+        if target is not None:
+            seen |= np.asarray(target, float).reshape(-1) > 0
+    return seen
 
 
 def _fields(body) -> dict[str, Any]:

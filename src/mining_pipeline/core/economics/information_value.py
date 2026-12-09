@@ -76,6 +76,14 @@ made once the hole's result is known than now, averaged over the results the hol
   weights over the types. The shares are frequencies over the stated plausible models, not
   probabilities of mineralisation.
 
+- **What would change the decision.** A hole is worth nothing to a decision no result can
+  change, and under a fixed minimum value that is every target whose value after a mineralised
+  log stays below the minimum. Beside the value, each target records how much likelier a
+  deposit would have to be for a mineralised log alone to turn its decision to a go
+  (``_flip``): every type's chance of a deposit multiplied by one factor, each held at one at
+  most, as a higher base rate moves them. Its chance of a deposit and its mean value at that
+  factor are what a reader can set against the target's own and against the other base rate.
+
 Nothing here invents a tonnage or a grade: the values are the deposit-value run's, drawn from
 the published grade-tonnage models of each type.
 """
@@ -85,7 +93,7 @@ from __future__ import annotations
 import math
 import zlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -94,6 +102,7 @@ from mining_pipeline.core.economics.deposit_value import Decision
 
 __all__ = [
     "CLASSES",
+    "FLIP_STEPS",
     "HOLE_PARTITIONS",
     "CrossingResults",
     "MineralisedLog",
@@ -457,6 +466,69 @@ def _log_alone(results: CrossingResults, target: TargetEconomics) -> dict[str, f
     return found
 
 
+#: How finely :func:`_flip` looks for the factor at which a mineralised log turns a decision
+#: to a go: on this many steps spaced evenly in its logarithm before the step is halved down.
+FLIP_STEPS = 256
+
+
+def _go_after_mineralised(results: CrossingResults, target: TargetEconomics, rule: Decision):
+    """Whether the go rule decides ``target`` a go after a mineralised log alone."""
+
+    keys, prior = list(results.keys), results.prior
+    step = _logs(results, target)[0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        weights = np.nan_to_num(_weights_from(np.log(prior)[None, :] + step.added[None, :]))
+    after = target.row(weights, keys, step.scale)
+    return bool(rule.is_go(after["p_economic_low"][0], after["value_mean_usd"][0]))
+
+
+def _flip(results: CrossingResults, target: TargetEconomics, rule: Decision) -> dict[str, Any]:
+    """The least factor on every type's chance of a deposit (each held at one at most) at which
+    a mineralised log alone turns the decision on ``target`` to a go, with the target's chance
+    of a deposit and mean value at that factor: one where the log already does; none where the
+    target is a go now or no factor does (its P(economic) after the log below the go floor, or
+    no type with a chance to raise). The value after the log rises with the factor, but its
+    P(economic) moves with the weights the log shifts, so the factor is looked for on a ladder
+    (``FLIP_STEPS``) and the step that first turns it is halved down."""
+
+    keys, prior = list(results.keys), results.prior
+    held = target.deposit_chances(keys)
+    none = {"flip_scale": None, "flip_p_deposit_now": None, "flip_value_mean_now_usd": None}
+    before = target.row(prior[None, :], keys)
+    raised = held[held > 0]
+    if bool(rule.is_go(before["p_economic_low"][0], before["value_mean_usd"][0])) or not len(
+        raised
+    ):
+        return none
+    chances = np.asarray([float(target.existence.get(key, 1.0)) for key in keys])
+
+    def scaled(factor: float) -> TargetEconomics:
+        moved = np.minimum(chances * factor, 1.0)
+        return replace(target, existence=dict(zip(keys, moved.tolist(), strict=True)))
+
+    def turns(factor: float) -> bool:
+        return _go_after_mineralised(results, scaled(factor), rule)
+
+    found = 1.0
+    if not turns(1.0):
+        top = float(1.0 / raised.min())
+        ladder = np.geomspace(1.0, top, FLIP_STEPS) if top > 1.0 else np.ones(1)
+        first = next((k for k, factor in enumerate(ladder) if turns(float(factor))), None)
+        if first is None:
+            return none
+        low, high = float(ladder[first - 1]), float(ladder[first])
+        for _ in range(40):
+            middle = math.sqrt(low * high)
+            low, high = (low, middle) if turns(middle) else (middle, high)
+        found = high
+    at = scaled(found)
+    return {
+        "flip_scale": found,
+        "flip_p_deposit_now": float(prior @ at.deposit_chances(keys)),
+        "flip_value_mean_now_usd": float(at.row(prior[None, :], keys)["value_mean_usd"][0]),
+    }
+
+
 @dataclass(frozen=True)
 class _Outcome:
     """What one result's draws leave after one log of mineralisation: the weights, the target's
@@ -547,6 +619,7 @@ def information_value(
         "value_mean_after_p90_usd": float(np.quantile(value, 0.9)),
         "largest_weight_drift": float(np.abs(updated.mean(axis=0) - prior).max()),
         **_log_alone(results, target),
+        **_flip(results, target, rule),
         "kinds_read": len(results.readings),
         "evidence_read": "; ".join(results.readings),
         "draws": results.draws,

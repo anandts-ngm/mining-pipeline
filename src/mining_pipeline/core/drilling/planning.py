@@ -42,6 +42,16 @@ SLOPE_BASELINE_M = 25.0
 NO_RIG_NAME = "none"
 
 
+@dataclass(frozen=True)
+class HoleEnd:
+    """Where a hole may stop: ``past_m`` beyond the last of the ``cells`` (flat, one flag per grid
+    cell) its straight path runs through. A search given several stops each path at the
+    farthest of them (``search_region``'s ``ends``)."""
+
+    cells: np.ndarray
+    past_m: float
+
+
 def _baseline_gradient(terrain, easting, northing):
     half = SLOPE_BASELINE_M / 2
     dx = (terrain(easting + half, northing) - terrain(easting - half, northing)) / SLOPE_BASELINE_M
@@ -312,6 +322,17 @@ def region_geometry(
     )
 
 
+def declared_geometry(model, region: dict, plane: dict | None) -> None:
+    """Give ``region`` (a ground holes are searched for, with its ``region_id`` and ``cells``)
+    the declared ``plane`` of the mineralisation as its geometry, where the plane applies to it:
+    to every ground unless it names its ``regions``."""
+
+    if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]]):
+        region["geometry"] = region_geometry(
+            model, region["region_id"], region["cells"], declared=plane
+        )
+
+
 def _crossing(geometry: RegionGeometry | None, normals, vector, metres, weights) -> dict:
     """Crossing angle, true-thickness factor and true thickness of one design, and its penalty.
 
@@ -454,8 +475,13 @@ def scoring_mask(model, cells, eligible, search) -> np.ndarray:
     return grown & np.asarray(eligible, dtype=bool)
 
 
-def _candidate_rays(collars, centroid, radius, azimuths, inclinations, search, maximum):
-    """Collar-direction pairs whose straight path passes through the region's bounding sphere."""
+def _candidate_rays(collars, centroid, radius, azimuths, inclinations, search, maximum, *,
+                    beyond: bool = False):  # fmt: skip
+    """Collar-direction pairs whose straight path passes through the region's bounding sphere,
+    each as long as it takes to leave the sphere plus ``tail_m``, rounded up to 10 m and held
+    between the minimum length and ``maximum``. A path leaving the sphere beyond ``maximum`` is
+    dropped, unless ``beyond``, when it is kept at its full length for :func:`_trimmed` to
+    shorten."""
 
     vectors = directions(*np.meshgrid(azimuths, inclinations, indexing="ij")).reshape(-1, 3)
     offset = centroid[None, :] - collars
@@ -465,14 +491,41 @@ def _candidate_rays(collars, centroid, radius, azimuths, inclinations, search, m
     exit_depth = along + reach
     hits = (closest <= radius) & (along > 0)
     length = np.ceil((exit_depth + search.tail_m) / 10.0) * 10.0
-    length = np.clip(length, search.minimum_length_m, maximum)
-    collar_index, vector_index = np.nonzero(hits & (exit_depth + search.tail_m <= maximum + 1e-6))
+    length = np.clip(length, search.minimum_length_m, math.inf if beyond else maximum)
+    if not beyond:
+        hits &= exit_depth + search.tail_m <= maximum + 1e-6
+    collar_index, vector_index = np.nonzero(hits)
     return (
         collars[collar_index],
         vectors[vector_index],
         length[collar_index, vector_index],
         collar_index,
     )
+
+
+def _trimmed(model, starts, vectors, lengths, ends, search) -> np.ndarray:
+    """Each path's length stopped at the farthest of ``ends`` (:class:`HoleEnd`): past the last
+    of a stop's cells its path meets by the stop's ``past_m``, rounded up to 10 m, held between
+    the minimum length and the path's own ``lengths``. A path meeting none of the cells keeps
+    the minimum length."""
+
+    trimmed = np.zeros(len(starts))
+    step = search.step_m
+    for start in range(0, len(starts), 4096):
+        stop = min(start + 4096, len(starts))
+        depths = np.arange(step / 2, float(lengths[start:stop].max()), step)
+        points = starts[start:stop, None, :] + depths[None, :, None] * vectors[start:stop, None, :]
+        index = model.cell_index(points.reshape(-1, 3)).reshape(stop - start, len(depths))
+        valid = (index >= 0) & (depths[None, :] <= lengths[start:stop, None])
+        cell = np.maximum(index, 0)
+        need = np.zeros(stop - start)
+        for end in ends:
+            inside = valid & np.asarray(end.cells, bool)[cell]
+            last = len(depths) - 1 - np.argmax(inside[:, ::-1], axis=1)
+            reached = np.where(inside.any(axis=1), depths[last] + step / 2 + end.past_m, 0.0)
+            need = np.maximum(need, reached)
+        trimmed[start:stop] = np.ceil(need / 10.0 - 1e-9) * 10.0
+    return np.clip(trimmed, search.minimum_length_m, lengths)
 
 
 def _path_samples(collar, vector, length, step):
@@ -676,6 +729,7 @@ def search_region(
     reach=None,
     relax_sites: bool = False,
     relax_limits: bool = False,
+    ends: tuple[HoleEnd, ...] = (),
 ):
     """Every feasible complete design aimed at one target region, screened then fully scored.
 
@@ -694,6 +748,14 @@ def search_region(
     and the path below the ground: the last search a deposit-body ground is given where nothing
     else gave a hole through its body. A design no declared rig takes then names its rig
     :data:`NO_RIG_NAME`.
+
+    A path is drilled until it leaves the region's bounding sphere and ``tail_m`` beyond, so it
+    clears whatever of the region lies past it; with ``ends`` (:class:`HoleEnd`) it stops at the
+    farthest of them instead (the deposit-body holes: their body's exit plus the tail, or the
+    deepest ground a geophysical model sees, the review of 9 December 2026), and the length to
+    the sphere, held at the hole's maximum, is kept as the design's ``extension_depth_m``, the
+    extension a hole may be drilled on to where its core asks for it. A path is dropped only
+    where its stopped length breaks the maximum.
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
@@ -775,8 +837,19 @@ def search_region(
         dtype=float,
     )
     starts, vectors, lengths, _ = _candidate_rays(
-        collars, centroid, radius, azimuths, inclinations, search, maximum
+        collars, centroid, radius, azimuths, inclinations, search, maximum, beyond=bool(ends)
     )
+    extensions = None
+    if ends and len(starts):
+        extensions = np.minimum(lengths, maximum)
+        lengths = _trimmed(model, starts, vectors, lengths, ends, search)
+        kept = lengths <= maximum + 1e-6
+        starts, vectors, lengths, extensions = (
+            starts[kept],
+            vectors[kept],
+            lengths[kept],
+            extensions[kept],
+        )
     if not len(starts):
         return pd.DataFrame(), {}
     normals = region_orientations(model, np.flatnonzero(mask))
@@ -851,6 +924,11 @@ def search_region(
                 "azimuth_deg": round(azimuth, 3),
                 "dip_deg": -round(inclination, 3),
                 "planned_depth_m": length,
+                **(
+                    {"extension_depth_m": float(extensions[k])}
+                    if extensions is not None
+                    else {}
+                ),
                 "terrain_slope_deg": float(
                     collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]
                 ),

@@ -192,6 +192,11 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     assert (bodies.body_to_m > bodies.body_from_m).all()
     assert (bodies.ground_from_m == bodies.body_from_m).all()
     assert bodies.body_crossing_share.between(0.0, 1.0).all()
+    # Each stops past its body's exit or the deepest ground the IP sees, here all of it, so at
+    # the extension a hole may be drilled to; no declared plane: no true thickness.
+    assert (bodies.planned_depth_m <= bodies.extension_depth_m).all()
+    assert bodies.planned_depth_m.ge(bodies.body_to_m + 30.0).all()
+    assert bodies.body_true_m.isna().all()
     # The deposit-body holes are the programme: no best exploration hole is proposed beside them
     # (the owner's decision of 7 December 2026).
     assert programme.tier.tolist() == [DEPOSIT_BODY] * 3
@@ -199,6 +204,42 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     assert record["tiers"] == [DEPOSIT_BODY]
     assert record["holes_by_tier"] == {DEPOSIT_BODY: ["TT-DB01", "TT-DB02", "TT-DB03"]}
     assert not (pd.read_csv(folder / "Hole_Tier_Grounds.csv").tier == EXPLORATION).any()
+
+
+def test_a_body_hole_stops_past_its_body_where_the_geophysics_sees_no_deeper(tmp_path):
+    """The review of 9 December 2026: 70 % of Altan Jim's body-hole metres lay beyond the
+    bodies' exits. Where the IP sees only its upper 100 m, a body hole stops 30 m past its
+    body's exit, rounded up to 10 m; a declared plane of the mineralisation gives each hole its
+    crossing angle and the true thickness of the body it crosses, which its designs are ranked
+    by first."""
+
+    import dataclasses
+
+    licence, run = _hypotheses(tmp_path)
+    model = _model(host=0.3, reliability=0.15)
+    depth = GROUND - model.centres()[:, 2]
+    seen = {
+        name: np.where(depth < 100.0, mass, 0.0) for name, mass in model.source_target_mean.items()
+    }
+    model = dataclasses.replace(model, source_target_mean=seen)
+    spec = _spec(licence, run)
+    spec["designs"]["geometry"] = {
+        "plane": {"dip_azimuth_deg": 90.0, "dip_deg": 60.0, "basis": "a declared test plane"}
+    }
+    _, _, folder = _run(tmp_path, model, spec)
+    programme = pd.read_csv(folder / "Drill_Programme.csv")
+    bodies = programme[(programme.tier == DEPOSIT_BODY) & programme.site_flag.isna()]
+    assert len(bodies)
+    stop = np.ceil((bodies.body_to_m + 30.0) / 10.0) * 10.0
+    assert (bodies.planned_depth_m - stop).between(0.0, 10.0).all()
+    assert (bodies.extension_depth_m > bodies.planned_depth_m).any()
+    assert bodies.crossing_angle_deg.notna().all()
+    assert bodies.body_true_m.to_numpy() == pytest.approx(
+        (bodies.body_m * bodies.true_thickness_factor).to_numpy()
+    )
+    options = pd.read_csv(folder / "Design_Options.csv")
+    first = options[options.region_id == bodies.region_id.iloc[0]]
+    assert first.body_true_m.iloc[0] == first.body_true_m[first.limits_broken == 0].max()
 
 
 def test_every_body_of_the_area_is_recorded_with_what_became_of_it(explored):
@@ -295,19 +336,21 @@ def test_a_body_every_site_of_which_is_too_steep_keeps_its_hole_flagged(tmp_path
     programme = pd.read_csv(folder / "Drill_Programme.csv")
     bodies = programme[programme.tier == DEPOSIT_BODY].set_index("body_id")
     assert bodies.index.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
-    sited = bodies.loc[["IP3D-01", "IP3D-02"]]
-    assert (sited.site_flag == "too steep").all() and (bodies.terrain_slope_deg > 15.0).all()
+    assert (bodies.site_flag == "too steep").all() and (bodies.terrain_slope_deg > 15.0).all()
     assert (bodies.body_m >= 10.0).all()
-    # IP3D-04, beyond the declared 400 m too, names both what its collar and its hole break.
-    assert bodies.loc["IP3D-04", "site_flag"] == "too steep; longer than the 400 m maximum"
+    # IP3D-04 lies 425-500 m below its own ground, beyond the 400 m maximum on flat ground; on
+    # the slope a collar below it reaches it within the maximum, since a body hole stops past
+    # the body's exit rather than past the sphere around it.
+    assert bodies.loc["IP3D-04", "planned_depth_m"] <= 400.0
     table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
-    assert table.loc[["IP3D-01", "IP3D-02"], "status"].tolist() == [NO_ACCESSIBLE_SITE] * 2
+    assert table.loc[["IP3D-01", "IP3D-02", "IP3D-04"], "status"].tolist() == [
+        NO_ACCESSIBLE_SITE
+    ] * 3
     assert table.loc[["IP3D-01", "IP3D-02"], "site_flag"].tolist() == ["too steep"] * 2
-    assert table.loc["IP3D-04", "status"] == BEYOND_LIMITS
     sites = pd.read_csv(folder / "Collar_Sites.csv")
     assert sites[sites.tier == DEPOSIT_BODY].fallback.any()
-    assert record["no_accessible_site"] == ["TT-DB01", "TT-DB02"]
-    assert record["beyond_limits"] == ["TT-DB03"]
+    assert record["no_accessible_site"] == ["TT-DB01", "TT-DB02", "TT-DB03"]
+    assert record["beyond_limits"] == []
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
     kept = "HOLES KEPT WITHOUT AN ACCESSIBLE SITE (the owner's decision of 8 December 2026): "
     assert any(note.startswith(kept + "TT-DB01* (too steep") for note in summary["notes"])

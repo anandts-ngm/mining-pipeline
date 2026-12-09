@@ -111,13 +111,14 @@ def declared_sites(ctx: Context):
 
 def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str, Any], existing,
                   screen=None, *, tier: str, eligible=None, usable=None, every_limit=False,
-                  named=()):  # fmt: skip
+                  named=(), ends=()):  # fmt: skip
     """Every feasible design aimed at ``ground`` by the hole search every hole is designed with
     (``planning.search_region``), with the designs stage's search, rigs, boundary, sites, cells in
     reach and logging channel (``designs``), keeping clear of ``existing``; ``screen`` ranks the
     paths where persistence cannot. ``eligible`` (flat) holds the cells whose target metres a
     design counts, the designs stage's cells at or below the minimum target depth unless given.
-    What each collar rule removed is counted under ``tier``.
+    What each collar rule removed is counted under ``tier``. ``ends`` (``planning.HoleEnd``) stop
+    each path where its tier's holes stop, in place of the region's bounding sphere.
 
     Where the search gives no design the tier can use (``usable``, the designs it would take of
     a table, every design unless given) and the slope limit or the vehicle reach refused a site,
@@ -158,6 +159,7 @@ def search_ground(ctx: Context, model, ground: dict[str, Any], designs: dict[str
             reach=sites.reach,
             relax_sites=relaxed,
             relax_limits=limits,
+            ends=tuple(ends),
         )
         if len(found):
             found[SITE_FLAG] = (

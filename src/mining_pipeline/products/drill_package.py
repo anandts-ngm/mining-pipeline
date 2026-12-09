@@ -621,7 +621,12 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         *(["", *crossed] if crossed else []),
         "",
         *(
-            ["CLASS AND VALUE", *_wrap(drill_package_outputs.value_words(value)), ""]
+            [
+                "CLASS AND VALUE",
+                *_wrap(drill_package_outputs.value_words(value)),
+                *(_wrap(rated) if (rated := _rated(S, d)) else []),
+                "",
+            ]
             if value
             else []
         ),
@@ -676,6 +681,17 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
                 f"{item['best']}" + (f"; logged {logged}" if logged else "") + "."
             )
     return out
+
+
+def _rated(S: PackageScene, d: dict) -> str:
+    """A design page's value of the hole at each base rate (``drill_package_outputs.rate_words``)
+    from its row of the hole-value run."""
+
+    row = d["row"].get("value")
+    if not isinstance(row, dict):
+        return ""
+    facts = getattr(S, "hole_value_facts", None) or {}
+    return drill_package_outputs.rate_words(row, facts.get("base_rate"))
 
 
 def interval_lines(d: dict) -> list[str]:

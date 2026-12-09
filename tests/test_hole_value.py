@@ -772,6 +772,51 @@ def test_a_hole_that_reads_nothing_else_new_is_valued_by_its_log_of_mineralisati
     assert half["value_of_information_usd"] == pytest.approx(0.5 * saved[VOI])
 
 
+def test_a_target_records_the_chance_of_a_deposit_at_which_a_mineralised_log_turns_it(compiled):
+    """Altan Jim's body holes were worth nothing at the low base rate because a mineralised log
+    left each body below the minimum value, which said nothing of how far from a go it stood
+    (review of 9 December 2026). Each target records the least factor on its types' chances of
+    a deposit at which a mineralised log alone makes it a go, and its chance and value there."""
+
+    everything = iv.hole_readings(compiled)
+    target = _target("undecided", observed=everything, existence=HELD)
+    probe = iv.information_value(
+        compiled, target, Decision(0.2, 0.05, 0.1, 1e30), draws=2_000, seed=1, log=LOGGED
+    )
+    hit = probe["value_mean_after_mineralised_log_usd"]
+    assert probe["flip_scale"] is None
+    # A minimum three times the value after a mineralised log: the chances must roughly treble.
+    rule = Decision(0.2, 0.05, 0.1, 3 * hit)
+    found = iv.information_value(compiled, target, rule, draws=2_000, seed=1, log=LOGGED)
+    assert found[VOI] == 0.0
+    factor = found["flip_scale"]
+    assert 2.5 < factor < 1 / max(HELD.values())
+    scaled = _target(
+        "undecided",
+        observed=everything,
+        existence={key: chance * factor for key, chance in HELD.items()},
+    )
+    at = iv.information_value(compiled, scaled, rule, draws=2_000, seed=1, log=LOGGED)
+    assert at["value_mean_after_mineralised_log_usd"] == pytest.approx(rule.minimum_value_usd)
+    assert found["flip_p_deposit_now"] == pytest.approx(at["p_deposit_now"])
+    assert found["flip_value_mean_now_usd"] == pytest.approx(at["value_mean_now_usd"])
+    # Where the log already turns it, the factor is one; a go now records none.
+    easy = iv.information_value(
+        compiled, target, Decision(0.2, 0.05, 0.1, hit / 2), draws=2_000, seed=1, log=LOGGED
+    )
+    assert easy["flip_scale"] == 1.0
+    assert easy["flip_p_deposit_now"] == pytest.approx(easy["p_deposit_now"])
+    gone = iv.information_value(
+        compiled, target, Decision(0.2, 0.05, 0.1, 0.0), draws=2_000, seed=1, log=LOGGED
+    )
+    assert gone["flip_scale"] is None
+    # A floor on P(economic) no log can clear leaves no factor at all.
+    floored = iv.information_value(
+        compiled, target, Decision(0.9, 0.05, 0.1, 3 * hit), draws=2_000, seed=1, log=LOGGED
+    )
+    assert floored["flip_scale"] is None
+
+
 def test_a_mineralised_log_needs_chances_a_target_without_a_deposit_can_meet():
     with pytest.raises(ValueError, match="strictly between 0 and 1"):
         iv.MineralisedLog(0.8, 0.0)
