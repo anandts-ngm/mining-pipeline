@@ -28,7 +28,7 @@ where its sampling does.
 Evidence a window does not show is left out (``deposit_evidence``), so a family that observes
 nothing there neither raises nor lowers any model; :func:`decompose` records which families
 scored each cell. Every observation is weighed as the area ranking weighs it, by the evidence
-contract's one rule (``deposit_evidence.weights``): its dependency group's share, its support
+contract's one rule (``evidence_contract.weights``): its dependency group's share, its support
 and its reliability. An observation without a reliability (the satellite systems') is set aside
 in a map as in the area ranking. A map reads exactly the evidence the area ranking reads, from
 the same readers, and nothing else: cells no inverted magnetic model interprets are not
@@ -45,6 +45,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import deposit_evidence as evidence
+from mining_pipeline.core.interpretation import evidence_contract
 from mining_pipeline.core.interpretation.deposit_hypotheses import (
     context_of,
     observation_likelihood,
@@ -342,7 +343,7 @@ def evaluate(
     areas: Sequence[tuple[str, Any]] = (),
     reach: Mapping[str, SurfaceReach] | None = None,
     progress: Callable[[int, int], None] | None = None,
-) -> list[dict[str, evidence.Observation]]:
+) -> list[dict[str, evidence_contract.Observation]]:
     """Every scored cell's observations, in the order of :meth:`MapGrid.centres`.
 
     Each cell's window is a target of the area kind (``deposit_evidence.AREA``) from
@@ -392,8 +393,8 @@ class Scores:
     ``families`` holds, per family, each model's weighted log-likelihood of what the family
     scored at each cell (models by cells; zero where it scored nothing), ``observed`` marks the
     cells each family scored, ``family_weight`` the weight its observations carried together
-    there (``deposit_evidence.weights``), ``set_aside`` the cells where it observed something
-    it holds no reliability for (``deposit_evidence.SET_ASIDE``), and ``levels`` the levels each
+    there (``evidence_contract.weights``), ``set_aside`` the cells where it observed something
+    it holds no reliability for (``evidence_contract.SET_ASIDE``), and ``levels`` the levels each
     scored observation showed, per cell.
     """
 
@@ -501,13 +502,13 @@ class MapValues:
 
 
 def decompose(
-    compiled: CompiledHypotheses, cells: Sequence[Mapping[str, evidence.Observation]]
+    compiled: CompiledHypotheses, cells: Sequence[Mapping[str, evidence_contract.Observation]]
 ) -> Scores:
     """The evidence of every cell (:func:`evaluate`) as each model's log-likelihood, by family.
 
     Each observation is scored by ``deposit_hypotheses.observation_likelihood`` and raised to
-    its weight by the evidence contract (``deposit_evidence.weights``), as the area ranking's
-    scorer (``deposit_evidence.score``) scores it, so a cell's total is exactly the area
+    its weight by the evidence contract (``evidence_contract.weights``), as the area ranking's
+    scorer (``evidence_contract.score``) scores it, so a cell's total is exactly the area
     ranking's log-likelihood of its window. An observation set aside scores in no family.
     """
 
@@ -521,7 +522,7 @@ def decompose(
     known: dict[tuple, np.ndarray] = {}
     levels: list[dict[str, tuple[str, ...]]] = []
     for index, observations in enumerate(cells):
-        weights = evidence.weights(compiled, observations)
+        weights = evidence_contract.weights(compiled, observations)
         seen = {name: item.levels for name, item in observations.items() if item.scored}
         shown: dict[str, tuple[str, ...]] = {}
         for name, item in observations.items():

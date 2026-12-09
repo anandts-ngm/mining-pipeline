@@ -414,6 +414,7 @@ def execute(
     from shapely import force_2d
 
     from mining_pipeline.core.interpretation import deposit_evidence as evidence
+    from mining_pipeline.core.interpretation import evidence_contract
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_sources import (
         body_target,
@@ -505,7 +506,7 @@ def execute(
     results = []
     for target in targets:
         observations = evidence.assemble(target, inputs, compiled)
-        results.append((target, observations, evidence.score(compiled, observations)))
+        results.append((target, observations, evidence_contract.score(compiled, observations)))
     runs = [
         Path(run)
         for run in (

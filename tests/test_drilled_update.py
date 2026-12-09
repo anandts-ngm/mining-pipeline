@@ -8,10 +8,12 @@ import math
 
 import pytest
 
-from mining_pipeline.core.interpretation import deposit_evidence
 from mining_pipeline.core.interpretation import drilled_update as drilled
-from mining_pipeline.core.interpretation.deposit_evidence import Observation
+from mining_pipeline.core.interpretation import evidence_contract
 from mining_pipeline.core.interpretation.deposit_models import load_licence
+from mining_pipeline.core.interpretation.evidence_contract import (
+    Observation,
+)
 from tests.helpers import deposit_runs
 
 PRIORS = {
@@ -44,7 +46,7 @@ def _after(compiled, surface, holes, kind_weight=1.0):
 def _assert_scored(compiled, weights, factors, observations):
     """The weights and Bayes factors are the scorer's on ``observations``."""
 
-    expected = deposit_evidence.score(compiled, observations)
+    expected = evidence_contract.score(compiled, observations)
     for key in compiled.model.keys:
         assert weights[key] == pytest.approx(expected["probabilities"][key], rel=1e-12)
         assert factors[key] == pytest.approx(expected["bayes_factors"][key], rel=1e-12)
@@ -61,7 +63,7 @@ def test_a_hole_s_sulphides_replace_a_non_chargeable_ip_reading(compiled):
     assert drilled.kept(surface, area) == {"resistivity": surface["resistivity"]}
     _assert_scored(compiled, weights, factors, {"resistivity": surface["resistivity"], **hole})
     # The chargeable hole moves weight onto the models that expect chargeable ground.
-    before = deposit_evidence.score(compiled, surface)["probabilities"]
+    before = evidence_contract.score(compiled, surface)["probabilities"]
     rows = compiled.model.likelihoods["ip"]
     likelier = max(compiled.model.keys, key=lambda key: sum(rows[key][x] for x in SULPHIDES))
     assert weights[likelier] > before[likelier]

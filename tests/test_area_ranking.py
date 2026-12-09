@@ -611,7 +611,7 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
     from openpyxl import load_workbook
 
     from mining_pipeline.core.economics.deposit_value import Decision
-    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation import evidence_contract
     from mining_pipeline.products import deposit_value
     from mining_pipeline.products.area_ranking_words import RANKED_ON
 
@@ -633,7 +633,7 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
     # With one hole, its weights after drilling are the scorer's on its surface observations
     # with the hole's readings in place of the surface's readings of the same units.
     compiled, merged = _scored_with_hole(spec, inputs, "Skarn belt", "SKARN")
-    expected = deposit_evidence.score(compiled, merged)["probabilities"]
+    expected = evidence_contract.score(compiled, merged)["probabilities"]
     own = weights[weights.area == "Skarn belt"].set_index("model")
     for key, value in expected.items():
         assert own.loc[key, "drilled_relative_weight"] == pytest.approx(value, rel=1e-9)
@@ -709,7 +709,10 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
 
 def test_each_draw_updates_an_area_by_its_holes_under_the_rows_it_draws(runs):
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
-    from mining_pipeline.core.interpretation import deposit_evidence, rank_stability
+    from mining_pipeline.core.interpretation import (
+        evidence_contract,
+        rank_stability,
+    )
 
     spec, inputs = runs
     licence = _stability_licences(spec, inputs)[0]
@@ -724,7 +727,7 @@ def test_each_draw_updates_an_area_by_its_holes_under_the_rows_it_draws(runs):
     )
     scored = rank_stability.rescore(licence, compiled, BASE_RATES)["Skarn belt"]
     _compiled, merged = _scored_with_hole(spec, inputs, "Skarn belt", "SKARN", compiled)
-    expected = deposit_evidence.score(compiled, merged)["probabilities"]
+    expected = evidence_contract.score(compiled, merged)["probabilities"]
     drafted = rank_stability.rescore(licence, licence.compiled, BASE_RATES)["Skarn belt"]
     # The drawn rows move the weights after drilling, and they are what the scorer gives the
     # area with its hole's kinds under the same drawn rows.

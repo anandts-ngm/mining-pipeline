@@ -140,7 +140,9 @@ def test_an_observation_is_scored_given_the_levels_its_target_was_selected_for()
 
 
 def test_the_log_likelihood_gives_bayes_factors_that_do_not_depend_on_the_priors():
-    from mining_pipeline.core.interpretation.deposit_evidence import bayes_factors
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        bayes_factors,
+    )
 
     compiled = _compiled({"porphyry_mo": 0.2, "cu_zn_vms": 0.2, "barren_lithology": 0.6})
     observed = {"ip": "chargeable_resistive", "host_rock": "felsic_intrusive"}
@@ -310,7 +312,10 @@ def test_the_catalogue_scores_proximity_given_the_host_rock():
 
 
 def test_barren_ground_takes_its_map_rows_from_the_licences_own_shares():
-    from mining_pipeline.core.interpretation.deposit_evidence import Observation, score
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        Observation,
+        score,
+    )
 
     models = {"greisen": 0.25, "epithermal_ag_au": 0.25, "barren_lithology": 0.5}
     compiled = _compiled(models)

@@ -29,7 +29,7 @@ Shape, size, depth to top and resistivity are not seen by a hole, and rock chips
 A licence's historical holes are read into the same forms by ``historical_check`` (their rock
 descriptions classed, their laboratory assays judged by method) and are tested alike.
 
-The hole's levels are scored by the catalogue (``deposit_evidence.score``) and set against a
+The hole's levels are scored by the catalogue (``evidence_contract.score``) and set against a
 prediction: the licence's priors, and where a deposit-hypotheses run is given, the relative
 weights (its posterior) of the area holding the collar and of every body the trace crosses,
 through the body's own cells where the run wrote them (``body_crossings``). The
@@ -68,10 +68,7 @@ from pydantic import Field
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_evidence import (
-    Observation,
-    bayes_factors,
     conditioned,
-    score,
     suite_levels,
 )
 from mining_pipeline.core.interpretation.deposit_hypotheses import (
@@ -82,6 +79,11 @@ from mining_pipeline.core.interpretation.deposit_hypotheses import (
 )
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, CompiledHypotheses, Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+from mining_pipeline.core.interpretation.evidence_contract import (
+    Observation,
+    bayes_factors,
+    score,
+)
 
 __all__ = [
     "AlterationGroups",
@@ -808,7 +810,7 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
     reference's and the null's, per hole and summed over the holes in the order given.
 
     The models' log-likelihoods are those ``compare`` reads the hole's Bayes factors from: the
-    same observed kinds, each raised to its weight (``deposit_evidence.weights``),
+    same observed kinds, each raised to its weight (``evidence_contract.weights``),
     the priors left out. Both references score an observation the way a model's row does: one
     that allows several levels (a hole that rules out direct magnetics allows ``halo``,
     ``adjacent`` and ``absent``) by the sum of the probabilities of the levels it allows, raised

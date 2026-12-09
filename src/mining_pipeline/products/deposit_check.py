@@ -648,13 +648,15 @@ class CheckRun:
 
     def observations(self, hole: str) -> dict[str, Any]:
         """What the check scored in ``hole``: each kind of evidence the hole showed, read back
-        exactly as the check recorded it (``deposit_evidence.Observation.from_record``: its
+        exactly as the check recorded it (``evidence_contract.Observation.from_record``: its
         levels, support, source and reliability), so the hole can be scored again by the
         catalogue under other numbers. A kind it did not show, or set aside, is left out. A run
         written before 9 December 2026 recorded only the levels of each kind it showed, each read
         as a declared observation."""
 
-        from mining_pipeline.core.interpretation.deposit_evidence import Observation
+        from mining_pipeline.core.interpretation.evidence_contract import (
+            Observation,
+        )
 
         held = (self.facts.get("holes") or {}).get(hole)
         if held is None:

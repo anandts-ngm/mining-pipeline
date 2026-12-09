@@ -15,6 +15,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.interpretation import deposit_evidence as evidence
 from mining_pipeline.core.interpretation import deposit_sources as sources
+from mining_pipeline.core.interpretation import evidence_contract
 from mining_pipeline.core.interpretation.deposit_evidence import Cells, Target
 from mining_pipeline.core.interpretation.deposit_models import (
     LICENCE_SCHEMA,
@@ -294,7 +295,7 @@ def test_the_ip_split_reads_only_chargeable_cells_inside_the_resistivity_doi():
     assert found.measure["split_cells"] == 16 * 3
     outside = replace(deep, dc_supported=np.zeros(deep.depth.size, bool))
     found = evidence.ip_level(AREA, [outside], CUTS.kind_cuts("ip"))
-    assert found.levels == evidence.SPLIT_BY_RESISTIVITY
+    assert found.levels == evidence_contract.SPLIT_BY_RESISTIVITY
     assert "resistivity DOI" in found.reason
 
 
@@ -370,7 +371,9 @@ def test_an_area_holding_most_of_an_ip_fit_is_not_judged_by_it(share):
     (fit,) = found.measure["fits_not_judging"]
     assert fit["share_of_fit"] == pytest.approx(share)
     # Evidence not observed leaves the models' weights where the priors put them.
-    assert evidence.score(CUTS, {"ip": found})["probabilities"] == pytest.approx(CUTS.model.priors)
+    assert evidence_contract.score(CUTS, {"ip": found})["probabilities"] == pytest.approx(
+        CUTS.model.priors
+    )
 
 
 def test_chargeable_ground_is_judged_against_the_fits_ground_outside_the_area():
@@ -429,7 +432,7 @@ def test_an_area_reads_only_chargeable_or_not_and_a_body_keeps_its_neighbours():
     assert area.levels == ("adjacent_chargeable", "not_chargeable")
     assert "chargeable or not only" in area.reason
     # Scored as one minus the model's chargeable levels: the catalogue's rows as drafted.
-    scored = evidence.score(compiled, {"ip": area})
+    scored = evidence_contract.score(compiled, {"ip": area})
     for key, row in rows.items():
         chargeable = row["chargeable_conductive"] + row["chargeable_resistive"]
         assert scored["contributions"]["ip"]["likelihood"][key] == pytest.approx(1 - chargeable)
@@ -920,9 +923,9 @@ def test_barren_grounds_map_rows_are_the_governing_maps_own_shares_inside_the_li
     assert "inside the licence outline" in local.barren_rows["source"]
     # Ground of the licence's commonest rock says little: the epithermal model's volcanic host
     # (0.6) against barren ground's 0.2 in the catalogue, against nearly all of it here.
-    volcanic = {"host_rock": evidence.Observation(("volcanic",), "test")}
-    before = evidence.score(compiled, volcanic)["bayes_factors"]["epithermal_ag_au"]
-    after = evidence.score(local, volcanic)["bayes_factors"]["epithermal_ag_au"]
+    volcanic = {"host_rock": evidence_contract.Observation(("volcanic",), "test")}
+    before = evidence_contract.score(compiled, volcanic)["bayes_factors"]["epithermal_ag_au"]
+    after = evidence_contract.score(local, volcanic)["bayes_factors"]["epithermal_ag_au"]
     assert before == pytest.approx(0.6 / generic["volcanic"])
     assert after == pytest.approx(0.6 / row["volcanic"]) and after < 1.0
 
@@ -983,8 +986,8 @@ def test_proximity_is_scored_given_the_host_rock_so_the_two_count_once():
 def test_a_proximity_the_host_rules_out_is_left_out_and_the_host_kept():
     found = evidence.conditioned(
         {
-            "host_rock": evidence.Observation(("felsic_intrusive",), "test"),
-            "intrusion_proximity": evidence.Observation(("proximal",), "test"),
+            "host_rock": evidence_contract.Observation(("felsic_intrusive",), "test"),
+            "intrusion_proximity": evidence_contract.Observation(("proximal",), "test"),
         },
         CUTS.model,
     )
@@ -994,8 +997,8 @@ def test_a_proximity_the_host_rules_out_is_left_out_and_the_host_kept():
     # A host that allows a non-intrusive class leaves the band possible.
     kept = evidence.conditioned(
         {
-            "host_rock": evidence.Observation(("felsic_intrusive", "volcanic"), "test"),
-            "intrusion_proximity": evidence.Observation(("proximal",), "test"),
+            "host_rock": evidence_contract.Observation(("felsic_intrusive", "volcanic"), "test"),
+            "intrusion_proximity": evidence_contract.Observation(("proximal",), "test"),
         },
         CUTS.model,
     )
@@ -1016,15 +1019,15 @@ def test_ip_and_resistivity_count_once_where_the_ip_reads_the_resistivity_split(
     ip, resistivity, weight
 ):
     observations = {
-        "ip": evidence.Observation(ip, "test"),
-        "resistivity": evidence.Observation(resistivity, "test"),
+        "ip": evidence_contract.Observation(ip, "test"),
+        "resistivity": evidence_contract.Observation(resistivity, "test"),
     }
-    weights = evidence.weights(CUTS, observations)
+    weights = evidence_contract.weights(CUTS, observations)
     assert weights["ip"] == weight
     if resistivity is not None:
         assert weights["resistivity"] == weight
         group = "electrical" if weight < 1.0 else "ip"
-        assert evidence.dependency_group("ip", observations) == group
+        assert evidence_contract.dependency_group("ip", observations) == group
     else:
         assert "resistivity" not in weights
 
@@ -1095,7 +1098,7 @@ def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
     observed = {name for name, item in observations.items() if item.observed}
     assert observed == {"magnetic"}
     assert observations["geochemistry:porphyry_mo"].reason == "no assay or pXRF run was supplied"
-    scored = evidence.score(compiled, observations)
+    scored = evidence_contract.score(compiled, observations)
     assert set(scored["contributions"]) == {"magnetic"}
     only = {
         key: compiled.model.priors[key] * compiled.model.likelihoods["magnetic"][key]["absent"]
@@ -1109,21 +1112,21 @@ def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
 def test_the_suites_read_from_the_same_samples_count_together_as_one_observation():
     compiled = _compiled()
     model = compiled.model
-    absent = evidence.Observation(("absent",), "nothing above its fences")
+    absent = evidence_contract.Observation(("absent",), "nothing above its fences")
     observations = {
         "geochemistry:porphyry_mo": absent,
         "geochemistry:cu_au_skarn": absent,
-        "mineral_system:porphyry": evidence.Observation(("weak",), "test"),
-        "magnetic": evidence.Observation(("direct",), "test"),
-        "ip": evidence.Observation(None, "no line"),
+        "mineral_system:porphyry": evidence_contract.Observation(("weak",), "test"),
+        "magnetic": evidence_contract.Observation(("direct",), "test"),
+        "ip": evidence_contract.Observation(None, "no line"),
     }
-    assert evidence.weights(compiled, observations) == {
+    assert evidence_contract.weights(compiled, observations) == {
         "geochemistry:porphyry_mo": 0.5,
         "geochemistry:cu_au_skarn": 0.5,
         "mineral_system:porphyry": 1.0,
         "magnetic": 1.0,
     }
-    scored = evidence.score(compiled, observations)
+    scored = evidence_contract.score(compiled, observations)
     assert scored["groups"] == {
         "geochemistry:porphyry_mo": "geochemistry",
         "geochemistry:cu_au_skarn": "geochemistry",
@@ -1149,7 +1152,7 @@ def test_the_suites_read_from_the_same_samples_count_together_as_one_observation
 def test_the_rock_chip_suites_together_weigh_the_declared_fraction_of_one_observation():
     compiled = _compiled()
     model = compiled.model
-    strong = evidence.Observation(("strong",), "rich chips")
+    strong = evidence_contract.Observation(("strong",), "rich chips")
     observations = {
         "rock_geochemistry:porphyry_mo": strong,
         "rock_geochemistry:cu_au_skarn": strong,
@@ -1159,7 +1162,7 @@ def test_the_rock_chip_suites_together_weigh_the_declared_fraction_of_one_observ
         model.likelihoods["rock_geochemistry:porphyry_mo"]
         == (model.likelihoods["geochemistry:porphyry_mo"])
     )
-    scored = evidence.score(compiled, observations)
+    scored = evidence_contract.score(compiled, observations)
     assert scored["contributions"]["rock_geochemistry:porphyry_mo"]["weight"] == 0.25
     expected = {
         key: model.priors[key]
@@ -1177,27 +1180,29 @@ def test_the_rock_chip_suites_together_weigh_the_declared_fraction_of_one_observ
             "geochemistry": {"rock_family_weight": {"value": 0.2, "basis": "a licence's choice"}}
         }
     )
-    assert evidence.score(lighter, observations)["contributions"]["rock_geochemistry:cu_au_skarn"][
-        "weight"
-    ] == pytest.approx(0.1)
+    assert evidence_contract.score(lighter, observations)["contributions"][
+        "rock_geochemistry:cu_au_skarn"
+    ]["weight"] == pytest.approx(0.1)
 
 
 def test_an_observations_weight_is_its_groups_share_times_its_support_and_reliability():
     compiled = _compiled()
     model = compiled.model
-    few = evidence.Support(4.0, "judged results per element", 0.4, "test")
-    half = evidence.Reliability(0.5, "test")
-    seen = evidence.Support(120.0, "cells", 0.8, "test", covered_share=0.8)
+    few = evidence_contract.Support(4.0, "judged results per element", 0.4, "test")
+    half = evidence_contract.Reliability(0.5, "test")
+    seen = evidence_contract.Support(120.0, "cells", 0.8, "test", covered_share=0.8)
     observations = {
-        "geochemistry:porphyry_mo": evidence.Observation(("strong",), "test", support=few),
-        "geochemistry:cu_au_skarn": evidence.Observation(("absent",), "test", reliability=half),
-        "magnetic": evidence.Observation(("direct",), "test", support=seen),
+        "geochemistry:porphyry_mo": evidence_contract.Observation(("strong",), "test", support=few),
+        "geochemistry:cu_au_skarn": evidence_contract.Observation(
+            ("absent",), "test", reliability=half
+        ),
+        "magnetic": evidence_contract.Observation(("direct",), "test", support=seen),
     }
-    weights = evidence.weights(compiled, observations)
+    weights = evidence_contract.weights(compiled, observations)
     assert weights == pytest.approx(
         {"geochemistry:porphyry_mo": 0.2, "geochemistry:cu_au_skarn": 0.25, "magnetic": 0.8}
     )
-    scored = evidence.score(compiled, observations)
+    scored = evidence_contract.score(compiled, observations)
     expected = {
         key: model.priors[key]
         * model.likelihoods["geochemistry:porphyry_mo"][key]["strong"] ** 0.2
@@ -1211,39 +1216,45 @@ def test_an_observations_weight_is_its_groups_share_times_its_support_and_reliab
 
 def test_an_observation_without_a_reliability_is_recorded_and_set_aside():
     compiled = _compiled()
-    direct = evidence.Observation(("direct",), "test")
-    system = evidence.Observation(("strong",), "test", reliability=evidence.SATELLITE_SET_ASIDE)
+    direct = evidence_contract.Observation(("direct",), "test")
+    system = evidence_contract.Observation(
+        ("strong",), "test", reliability=evidence_contract.SATELLITE_SET_ASIDE
+    )
     observations = {"magnetic": direct, "mineral_system:porphyry": system}
     assert (direct.status, system.status) == ("observed", "set aside")
     assert system.observed and not system.scored and system.weight == 0.0
-    assert evidence.Observation(None, "test").status == "not observed"
-    assert set(evidence.weights(compiled, observations)) == {"magnetic"}
-    scored = evidence.score(compiled, observations)
-    alone = evidence.score(compiled, {"magnetic": direct})
+    assert evidence_contract.Observation(None, "test").status == "not observed"
+    assert set(evidence_contract.weights(compiled, observations)) == {"magnetic"}
+    scored = evidence_contract.score(compiled, observations)
+    alone = evidence_contract.score(compiled, {"magnetic": direct})
     assert set(scored["contributions"]) == {"magnetic"}
     assert scored["probabilities"] == pytest.approx(alone["probabilities"])
     with pytest.raises(ValueError, match="support weight"):
-        evidence.Support(3.0, "cells", 0.0, "test")
+        evidence_contract.Support(3.0, "cells", 0.0, "test")
     with pytest.raises(ValueError, match="reliability"):
-        evidence.Reliability(1.5, "test")
+        evidence_contract.Reliability(1.5, "test")
 
 
 def test_an_observation_is_read_back_from_its_record_exactly():
-    item = evidence.Observation(
+    item = evidence_contract.Observation(
         ("strong",),
         "test",
         {"cells": 3},
         given=("strong",),
-        support=evidence.Support(7.0, "judged results per element", 0.41, "b", covered_share=None),
+        support=evidence_contract.Support(
+            7.0, "judged results per element", 0.41, "b", covered_share=None
+        ),
         source=("assay/soil", "pxrf/soil"),
-        reliability=evidence.Reliability(0.62, "a pXRF element"),
+        reliability=evidence_contract.Reliability(0.62, "a pXRF element"),
     )
-    back = evidence.Observation.from_record(json.loads(json.dumps(item.record())))
+    back = evidence_contract.Observation.from_record(json.loads(json.dumps(item.record())))
     assert back == replace(item, measure={})
-    aside = evidence.Observation(("weak",), "test", reliability=evidence.SATELLITE_SET_ASIDE)
-    assert evidence.Observation.from_record(aside.record()).status == "set aside"
-    unseen = evidence.Observation(None, "no run")
-    assert evidence.Observation.from_record(unseen.record()) == unseen
+    aside = evidence_contract.Observation(
+        ("weak",), "test", reliability=evidence_contract.SATELLITE_SET_ASIDE
+    )
+    assert evidence_contract.Observation.from_record(aside.record()).status == "set aside"
+    unseen = evidence_contract.Observation(None, "no run")
+    assert evidence_contract.Observation.from_record(unseen.record()) == unseen
 
 
 # --------------------------------------------------------------------------- from runs
@@ -1371,7 +1382,7 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     found = evidence.assemble(body, evidence.EvidenceInputs(ip=[cells]), compiled)
     assert found["ip"].levels == ("chargeable_conductive",)
     assert found["ip"].given == ("chargeable_conductive", "chargeable_resistive")
-    scored = evidence.score(compiled, found)
+    scored = evidence_contract.score(compiled, found)
     for key in compiled.model.keys:
         row = rows["ip"][key]
         assert scored["contributions"]["ip"]["likelihood"][key] == pytest.approx(
@@ -1386,13 +1397,13 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     assert sheet.selected == {"magnetic": ("direct",)}
     found = evidence.assemble(sheet, evidence.EvidenceInputs(magnetic=[lattice]), compiled)
     assert found["magnetic"].levels == found["magnetic"].given == ("direct",)
-    scored = evidence.score(compiled, {"magnetic": found["magnetic"]})
+    scored = evidence_contract.score(compiled, {"magnetic": found["magnetic"]})
     assert set(scored["contributions"]["magnetic"]["likelihood"].values()) == {1.0}
     assert scored["bayes_factors"] == pytest.approx(dict.fromkeys(compiled.model.keys, 1.0))
     assert scored["probabilities"] == pytest.approx(compiled.model.priors)
     # Read otherwise by the evidence's own threshold, the kind it was drawn for is left out.
     halo = evidence.given_selection(
-        evidence.Observation(("halo",), "its cells read halo"), "magnetic", ("direct",)
+        evidence_contract.Observation(("halo",), "its cells read halo"), "magnetic", ("direct",)
     )
     assert halo.levels is None and "left out" in halo.reason
 
@@ -1477,7 +1488,7 @@ def test_a_mineral_systems_runs_rasters_are_read_with_the_runs_own_minimum(tmp_p
     assert math.isfinite(found["porphyry"].measure["ratio"])
     # The satellite holds no reliability: the system is read and recorded, and set aside.
     assert found["porphyry"].status == "set aside"
-    assert found["porphyry"].reliability == evidence.SATELLITE_SET_ASIDE
+    assert found["porphyry"].reliability == evidence_contract.SATELLITE_SET_ASIDE
     assert found["porphyry"].source and str(out) in found["porphyry"].source[0]
 
 

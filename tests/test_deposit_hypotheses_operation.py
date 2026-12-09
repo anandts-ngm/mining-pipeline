@@ -243,7 +243,7 @@ def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored
     stability) reads the area's evidence back through the contract: the levels, support,
     source and reliability the run recorded, so the scorer gives back the run's own numbers."""
 
-    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation import evidence_contract
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products import deposit_hypotheses
 
@@ -262,7 +262,7 @@ def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored
             zip(rows.evidence, rows.status, strict=True)
         )
         supported += [item for item in back.values() if item.support is not None]
-        found = deposit_evidence.score(compiled, back)["probabilities"]
+        found = evidence_contract.score(compiled, back)["probabilities"]
         assert found == pytest.approx(run.posteriors(area, "area"), rel=1e-9)
     assert supported and all(item.source for item in supported)
     assert any(item.support.weight < 1 for item in supported)

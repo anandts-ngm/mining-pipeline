@@ -217,11 +217,13 @@ def _scored_run(folder: Path, licence_path: Path, targets, project: str = "Test 
     sealed run carries."""
 
     from mining_pipeline.core.interpretation.deposit_evidence import (
-        Observation,
         given_selection,
-        score,
     )
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        Observation,
+        score,
+    )
     from mining_pipeline.products.deposit_hypotheses import write_results
 
     compiled = load_licence(licence_path)

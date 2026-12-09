@@ -19,7 +19,7 @@ areas again by the ranking's own rule (``area_ranking.rank_areas``).
 - **Priors.** Each licence's priors, drawn apart for each licence. A draw that gives barren
   ground less than the catalogue's minimum is drawn again, as the licence loader would refuse it.
 - **Scoring.** Each area's observations as its deposit-hypotheses run recorded them, scored by
-  ``deposit_evidence.score`` under the drawn rows and priors; each type's value is the
+  ``evidence_contract.score`` under the drawn rows and priors; each type's value is the
   deposit-value run's (``TargetEconomics``), and its chance of holding a deposit given that it
   explains the area is the run's chance that the ground holds one over the drawn prior
   (``deposit_value.existence_given_type``).
@@ -47,8 +47,11 @@ import numpy as np
 
 from mining_pipeline.core.economics.deposit_value import existence_given_type
 from mining_pipeline.core.economics.information_value import TargetEconomics
-from mining_pipeline.core.interpretation import area_ranking, deposit_evidence, drilled_update
-from mining_pipeline.core.interpretation.deposit_evidence import Observation
+from mining_pipeline.core.interpretation import (
+    area_ranking,
+    drilled_update,
+    evidence_contract,
+)
 from mining_pipeline.core.interpretation.deposit_models import (
     Catalogue,
     CompiledHypotheses,
@@ -59,6 +62,9 @@ from mining_pipeline.core.interpretation.deposit_models import (
     compile_hypotheses,
 )
 from mining_pipeline.core.interpretation.drilled_update import AreaHoles
+from mining_pipeline.core.interpretation.evidence_contract import (
+    Observation,
+)
 
 __all__ = [
     "BASIS",
@@ -89,7 +95,7 @@ BASIS = (
     "less than the catalogue's minimum is drawn again, as the licence loader would refuse it. One "
     "draw of the catalogue serves every licence, since a row is one judgement wherever it is "
     "read. Each ranked area is scored again from the levels its deposit-hypotheses run observed, "
-    "as that run scored it (deposit_evidence.score), and where its licence has a deposit check "
+    "as that run scored it (evidence_contract.score), and where its licence has a deposit check "
     "again after drilling under the same drawn rows (its holes' readings in place of the surface "
     "readings they replace), and valued as its "
     "deposit-value run valued it (each type's value from the run, its chance of holding a "
@@ -230,7 +236,7 @@ def rescore(
 
     found = {}
     for area, item in licence.areas.items():
-        scored = deposit_evidence.score(compiled, item.observations)
+        scored = evidence_contract.score(compiled, item.observations)
         weights, factors = scored["probabilities"], scored["bayes_factors"]
         before = _valued(item, weights, factors, compiled, rates)
         drilled = None

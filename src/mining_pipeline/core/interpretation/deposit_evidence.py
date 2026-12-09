@@ -10,18 +10,13 @@ turned into a level by the cut values the catalogue or the licence declares
 A kind of evidence the target does not show is left out with the reason, never scored as absent:
 an IP line that does not cross an area says nothing about its chargeability. Where a measurement
 narrows the level only partly, the observation names every level it allows, and the scorer sums
-their likelihoods. The posterior is the existing scorer's
-(:func:`~mining_pipeline.core.interpretation.deposit_hypotheses.posterior`).
+their likelihoods.
 
-This module is the evidence contract every operation that scores an observation reads through:
-the deposit hypotheses (areas and bodies) and the deposit maps (each cell a window), the deposit
-check, the update after drilling, the stability of the ranking and the value of information.
-Each kind of evidence is read by one reader here, and each observation carries, beside its
-levels, the support it rests on (:class:`Support`), the runs it was read from and its
-reliability (:class:`Reliability`). It is scored with one exponent (:func:`weights`): its
-dependency group's share (:func:`dependency_group`) times its support's weight times its
-reliability. One without a reliability is set aside: recorded with its levels, never scored.
-:func:`score` is the one scorer.
+Each kind of evidence is read by one reader here, into the observation of the evidence contract
+(:mod:`~mining_pipeline.core.interpretation.evidence_contract`) that every operation scoring an
+observation reads through: the deposit hypotheses (areas and bodies) and the deposit maps (each
+cell a window), the deposit check, the update after drilling, the stability of the ranking and
+the value of information.
 """
 
 from __future__ import annotations
@@ -35,30 +30,26 @@ import numpy as np
 
 from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, SINGLE, CompiledHypotheses
+from mining_pipeline.core.interpretation.evidence_contract import (
+    SATELLITE_SET_ASIDE,
+    SPLIT_BY_RESISTIVITY,
+    Observation,
+    Support,
+)
 
 __all__ = [
     "AREA",
     "BODY",
-    "DECLARED",
-    "NOT_OBSERVED_STATUS",
-    "OBSERVED",
-    "SATELLITE_SET_ASIDE",
-    "SET_ASIDE",
     "Cells",
     "EvidenceInputs",
     "Geology",
-    "Observation",
-    "Reliability",
-    "Support",
     "SystemRaster",
     "Target",
     "assemble",
     "barren_from_map",
-    "bayes_factors",
     "body_levels",
     "conditioned",
     "coverage",
-    "dependency_group",
     "geochemistry_levels",
     "geology_levels",
     "given_selection",
@@ -71,9 +62,7 @@ __all__ = [
     "rock_suite_levels",
     "mineral_system_levels",
     "resistivity_level",
-    "score",
     "suite_levels",
-    "weights",
 ]
 
 AREA, BODY = "area", "body"
@@ -106,163 +95,6 @@ class Target:
     cell_m: float = 0.0
     selected: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     depths: np.ndarray | None = None
-
-
-@dataclass(frozen=True)
-class Support:
-    """What an observation's level rests on, and how much of one observation it counts as.
-
-    ``count`` is in ``unit``: judged results (a pXRF result counted at its reliability) or
-    interpreted cells. ``covered_share`` is the share of the target's plan the source sees, for
-    the kinds read from model cells (``None`` for samples). ``weight``, in (0, 1], is the power
-    the observation's likelihood is raised to (:func:`weights`), for the reason ``basis``."""
-
-    count: float
-    unit: str
-    weight: float
-    basis: str
-    covered_share: float | None = None
-
-    def __post_init__(self):
-        if not math.isfinite(self.weight) or not 0.0 < self.weight <= 1.0:
-            raise ValueError(f"a support weight must lie in (0, 1], not {self.weight}")
-
-    def record(self) -> dict[str, Any]:
-        return {
-            "count": self.count,
-            "unit": self.unit,
-            "covered_share": self.covered_share,
-            "weight": self.weight,
-            "basis": self.basis,
-        }
-
-    @classmethod
-    def from_record(cls, record: Mapping[str, Any]) -> Support:
-        share = record.get("covered_share")
-        return cls(
-            count=float(record["count"]),
-            unit=str(record["unit"]),
-            weight=float(record["weight"]),
-            basis=str(record.get("basis") or ""),
-            covered_share=None if share is None else float(share),
-        )
-
-
-@dataclass(frozen=True)
-class Reliability:
-    """How far an observation's source is trusted: ``value`` in (0, 1], or ``None`` where no
-    reliability has been fitted or declared for it, and the observation is then set aside
-    (recorded, never scored); ``basis`` says why."""
-
-    value: float | None
-    basis: str
-
-    def __post_init__(self):
-        if self.value is not None and (
-            not math.isfinite(self.value) or not 0.0 < self.value <= 1.0
-        ):
-            raise ValueError(f"a reliability must lie in (0, 1] or be none, not {self.value}")
-
-    def record(self) -> dict[str, Any]:
-        return {"value": self.value, "basis": self.basis}
-
-    @classmethod
-    def from_record(cls, record: Mapping[str, Any]) -> Reliability:
-        value = record.get("value")
-        return cls(None if value is None else float(value), str(record.get("basis") or ""))
-
-
-#: The reliability of evidence read from a model, map, sample or log its own run admits for
-#: decisions: a model its run judges diagnostic only is withheld before it is read, and a pXRF
-#: element its laboratory gate fails is held out of its population.
-DECLARED = Reliability(
-    1.0, "declared: read from a model, map, sample or log its own run admits for decisions"
-)
-#: The satellite systems carry no reliability. The owner's decision of 9 December 2026 keeps the
-#: satellite out of both integrators; under the contract that is the general rule for evidence
-#: without a reliability, not a case of its own.
-SATELLITE_SET_ASIDE = Reliability(
-    None,
-    "set aside: no reliability has been fitted on drilled ground or declared for the satellite "
-    "systems (the owner's decision of 9 December 2026); the mineral-systems mapping is "
-    "descriptive",
-)
-#: An observation's status as the outputs write it.
-OBSERVED, SET_ASIDE, NOT_OBSERVED_STATUS = "observed", "set aside", "not observed"
-
-
-@dataclass(frozen=True)
-class Observation:
-    """The levels a target shows of one kind of evidence, or ``None`` with why it shows none.
-
-    ``given`` holds the levels the target was selected for, where it was drawn for this kind of
-    evidence: the observation is then scored only on what it shows beyond them. ``support``
-    says what the level rests on and how much of one observation it counts as (``None``: one
-    whole observation), ``source`` the runs or models it was read from, and ``reliability`` how
-    far its source is trusted: an observation whose reliability is none is set aside, recorded
-    with its levels and never scored.
-    """
-
-    levels: tuple[str, ...] | None
-    reason: str
-    measure: Mapping[str, Any] = field(default_factory=dict)
-    given: tuple[str, ...] | None = None
-    support: Support | None = None
-    source: tuple[str, ...] = ()
-    reliability: Reliability = DECLARED
-
-    @property
-    def observed(self) -> bool:
-        return self.levels is not None
-
-    @property
-    def scored(self) -> bool:
-        """Whether the observation enters the scores: observed, with a reliability."""
-
-        return self.observed and self.reliability.value is not None
-
-    @property
-    def status(self) -> str:
-        if not self.observed:
-            return NOT_OBSERVED_STATUS
-        return OBSERVED if self.scored else SET_ASIDE
-
-    @property
-    def weight(self) -> float:
-        """The power its likelihood is raised to before its dependency group's share: its
-        support's weight times its reliability (zero where it is set aside)."""
-
-        support = self.support.weight if self.support is not None else 1.0
-        return support * float(self.reliability.value or 0.0)
-
-    def record(self) -> dict[str, Any]:
-        """What a run keeps of the observation, its measure apart, so that it can be scored
-        again exactly (:meth:`from_record`)."""
-
-        return {
-            "levels": None if self.levels is None else list(self.levels),
-            "drawn_as": None if self.given is None else list(self.given),
-            "reason": self.reason,
-            "support": None if self.support is None else self.support.record(),
-            "source": list(self.source),
-            "reliability": self.reliability.record(),
-        }
-
-    @classmethod
-    def from_record(cls, record: Mapping[str, Any]) -> Observation:
-        def levels(value) -> tuple[str, ...] | None:
-            return None if value is None else tuple(str(level) for level in value)
-
-        support = record.get("support")
-        reliability = record.get("reliability")
-        return cls(
-            levels(record.get("levels")),
-            str(record.get("reason") or ""),
-            given=levels(record.get("drawn_as")),
-            support=None if support is None else Support.from_record(support),
-            source=tuple(str(item) for item in record.get("source") or ()),
-            reliability=DECLARED if reliability is None else Reliability.from_record(reliability),
-        )
 
 
 def _unobserved(reason: str, **measure) -> Observation:
@@ -1617,132 +1449,3 @@ def given_selection(item: Observation, kind: str, selection: tuple[str, ...]) ->
 def _order(name: str) -> tuple[int, str]:
     kinds = (*SINGLE[:6], "geochemistry", "rock_geochemistry", "mineral_system", *SINGLE[6:])
     return kinds.index(name.split(":", 1)[0]), name
-
-
-#: The IP levels that split chargeable ground by the resistivity of the same model.
-SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
-#: The dependency group the IP and the resistivity form where both read one model's resistivity.
-ELECTRICAL = "electrical"
-
-
-def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
-    """The dependency group of the observation ``name`` among ``observations``: the observations
-    of one group are read from the same samples or the same model cells, so together they count
-    as one observation, sharing its weight (:func:`weights`).
-
-    - Every suite read in the soils is one group (``geochemistry``), every suite read in the rock
-      chips another (``rock_geochemistry``) and every satellite system a third
-      (``mineral_system``): the plausible models' suites overlap in their elements and are read
-      from the same samples, and the systems from the same pixels, so an area with nothing above
-      its fences shows every suite absent at once, and n members scored apart would multiply one
-      fact n times over. A laboratory and a pXRF result of the same sample are one result before
-      any suite is read (``deposit_sources.prefer_laboratory``).
-    - The IP and the resistivity are one group (``electrical``) where the target is chargeable
-      and its IP level reads the split: chargeable ground is conductive or resistive by the
-      median resistivity of the same model's chargeable cells, which the resistivity evidence
-      reads again from that model's shells. Where the IP allows both chargeable levels it read no
-      resistivity, and where it is not chargeable it says nothing of the split, so the two count
-      apart.
-    - Every other kind is a group of its own. The host rock and the intrusion proximity, read
-      from the same polygons, are joined by the chain rule (the catalogue's ``given``) rather than
-      by a shared weight. Different methods on different samples or cells are taken as
-      independent given the deposit model, the naive-Bayes assumption of weights of evidence
-      (Bonham-Carter 1994, ch. 9), which Agterberg and Cheng's (2002) test can check.
-    """
-
-    if ":" in name:
-        return name.split(":", 1)[0]
-    if name in ("ip", "resistivity") and _split_by_resistivity(observations):
-        return ELECTRICAL
-    return name
-
-
-def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
-    ip, resistivity = observations.get("ip"), observations.get("resistivity")
-    if ip is None or resistivity is None or not ip.scored or not resistivity.scored:
-        return False
-    levels = set(ip.levels or ())
-    return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
-
-
-def weights(
-    compiled: CompiledHypotheses, observations: Mapping[str, Observation]
-) -> dict[str, float]:
-    """The power each scored observation's likelihood is raised to: its dependency group's
-    total weight (1, the rock chips the declared ``rock_family_weight``, so that selective
-    sampling of mineralised outcrop supports the soils rather than dominating them) split evenly
-    over the group's scored members (:func:`dependency_group`), times the observation's own
-    weight, its support's weight times its reliability (:attr:`Observation.weight`). An
-    observation not observed, or set aside, is no member of any group and has no weight."""
-
-    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
-    members: dict[str, list[str]] = {}
-    for name, item in observations.items():
-        if item.scored and name in compiled.model.likelihoods:
-            members.setdefault(dependency_group(name, observations), []).append(name)
-    return {
-        name: float(totals.get(group, 1.0)) / len(names) * observations[name].weight
-        for group, names in members.items()
-        for name in names
-    }
-
-
-def score(
-    compiled: CompiledHypotheses,
-    observations: Mapping[str, Observation],
-    *,
-    priors: Mapping[str, float] | None = None,
-) -> dict[str, Any]:
-    """The posterior over the licence's models given what was observed, with every scored
-    observation's contribution and dependency group (``groups``), each model's Bayes factor
-    against barren ground, and for each kind of evidence the level each model expects.
-
-    Each observation's likelihood is raised to its weight (:func:`weights`); one set aside is
-    not scored. The intrusion proximity is scored given the host rock (the catalogue's
-    ``given``), so the two count once as their joint probability, and an observation of what a
-    body was drawn for is scored given its selection (:func:`given_selection`). ``priors``
-    replaces the licence's priors (a deposit-hypotheses run's weights, as the deposit check
-    sets a hole against them).
-
-    The Bayes factor of a model is how many times likelier the target's evidence is under it
-    than under the barren model, by the drafted likelihoods alone; unlike the posterior it does
-    not depend on the priors.
-    """
-
-    model = compiled.model if priors is None else replace(compiled.model, priors=dict(priors))
-    exponents = weights(compiled, observations)
-    scored = hypotheses.posterior(
-        model,
-        {name: item.levels if item.scored else None for name, item in observations.items()},
-        weights=exponents,
-        given={name: item.given for name, item in observations.items() if item.given},
-    )
-    scored["groups"] = {name: dependency_group(name, observations) for name in exponents}
-    scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
-    scored["expected_levels"] = {
-        name: {
-            key: max(row, key=row.__getitem__)
-            for key in model.keys
-            for row in (hypotheses.marginal_row(model, name, key),)
-        }
-        for name in observations
-        if name in model.likelihoods
-    }
-    return scored
-
-
-def bayes_factors(log_likelihood: Mapping[str, float], barren: str) -> dict[str, float]:
-    """Each model's likelihood of the evidence over the barren model's (1 for barren ground)."""
-
-    reference = log_likelihood[barren]
-    found = {}
-    for key, value in log_likelihood.items():
-        difference = value - reference
-        if key == barren:
-            found[key] = 1.0
-        elif math.isnan(difference):
-            # Evidence both models rule out compares nothing.
-            found[key] = math.nan
-        else:
-            found[key] = math.exp(difference) if difference < 700.0 else math.inf
-    return found

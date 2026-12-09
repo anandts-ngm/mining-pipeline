@@ -19,6 +19,7 @@ from shapely.geometry import MultiPolygon, box
 from mining_pipeline.core.interpretation import deposit_evidence as evidence
 from mining_pipeline.core.interpretation import deposit_map_validation as check
 from mining_pipeline.core.interpretation import deposit_maps as maps
+from mining_pipeline.core.interpretation import evidence_contract
 from mining_pipeline.core.qaqc import Decision
 from tests.test_deposit_hypotheses_operation import EPSG, _runs, _specification
 
@@ -129,7 +130,7 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
     scores = maps.decompose(compiled, cells)
     total = scores.log_likelihood()
     for index, observations in enumerate(cells):
-        expected = evidence.score(compiled, observations)["log_likelihood"]
+        expected = evidence_contract.score(compiled, observations)["log_likelihood"]
         found = dict(zip(scores.models, total[:, index], strict=True))
         assert found == pytest.approx(expected), index
     # Some window shows a soil suite, scored with its support, and some a satellite system,
@@ -146,7 +147,7 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
     # The window's Bayes factor against barren ground is the area ranking's, per model.
     values = scores.maps()
     index = int(np.flatnonzero(scores.observed["soils"])[0])
-    factors = evidence.score(compiled, cells[index])["bayes_factors"]
+    factors = evidence_contract.score(compiled, cells[index])["bayes_factors"]
     for row, model in enumerate(scores.models):
         assert 10 ** values.against_barren[row, index] == pytest.approx(factors[model])
 
@@ -173,14 +174,16 @@ def test_a_family_that_observes_nothing_leaves_the_cell_unscored(tmp_path):
 
     _specification(tmp_path)
     compiled = load_licence(tmp_path / "test_deposit_priors.json")
-    unseen = {name: evidence.Observation(None, "test") for name in compiled.model.likelihoods}
+    unseen = {
+        name: evidence_contract.Observation(None, "test") for name in compiled.model.likelihoods
+    }
     system = next(name for name in compiled.model.likelihoods if name.startswith("mineral_"))
     cells = [
         unseen,
-        {**unseen, "host_rock": evidence.Observation(("felsic_intrusive",), "test")},
+        {**unseen, "host_rock": evidence_contract.Observation(("felsic_intrusive",), "test")},
         # Only a satellite system, read without a reliability: set aside, so nothing scores.
-        {**unseen, system: evidence.Observation(
-            ("strong",), "test", reliability=evidence.SATELLITE_SET_ASIDE
+        {**unseen, system: evidence_contract.Observation(
+            ("strong",), "test", reliability=evidence_contract.SATELLITE_SET_ASIDE
         )},
     ]  # fmt: skip
     scores = maps.decompose(compiled, cells)

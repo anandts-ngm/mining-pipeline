@@ -111,7 +111,7 @@ def test_a_holes_observations_are_read_back_and_score_as_the_check_scored_them(c
     """The area ranking's drilled update reads a hole's evidence back through the contract: the
     levels, support and reliability the check scored, so the scorer gives back its numbers."""
 
-    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation import evidence_contract
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.products.deposit_check import read_results
 
@@ -129,7 +129,7 @@ def test_a_holes_observations_are_read_back_and_score_as_the_check_scored_them(c
         assert set(back) == set(shown.evidence)
         suite = back["geochemistry:fe_zn_skarn"]
         assert suite.support is not None and 0 < suite.support.weight < 1
-        weights = deposit_evidence.score(compiled, back)["probabilities"]
+        weights = evidence_contract.score(compiled, back)["probabilities"]
         own = rankings[rankings.hole_id == hole].set_index("model")["relative_weight"]
         assert weights == pytest.approx(own.to_dict(), rel=1e-9)
 
@@ -178,8 +178,10 @@ def test_the_skarn_hole_counts_against_a_barren_prediction_and_for_the_skarn(che
 
 def test_a_level_the_prediction_gave_little_chance_is_a_miss(tmp_path):
     from mining_pipeline.core.drilling.deposit_check import HoleEvidence, Verdicts, compare
-    from mining_pipeline.core.interpretation.deposit_evidence import Observation
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        Observation,
+    )
 
     compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS))
     evidence = HoleEvidence(
@@ -709,7 +711,9 @@ def test_the_operation_binds_its_runs_and_specification_and_writes_its_outputs(p
 
 def _hole(name: str, **levels: tuple[str, ...]):
     from mining_pipeline.core.drilling.deposit_check import HoleEvidence
-    from mining_pipeline.core.interpretation.deposit_evidence import Observation
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        Observation,
+    )
 
     return HoleEvidence(
         name, {kind: Observation(value, "test") for kind, value in levels.items()}, pd.DataFrame()

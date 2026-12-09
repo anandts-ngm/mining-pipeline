@@ -15,7 +15,7 @@ sulphides, the alteration of each mineral system and each model's pathfinder sui
   replace the map's host rock and intrusion proximity, logged magnetite the magnetic models'
   level, logged sulphides the IP models' chargeability, the core's logged alteration the
   satellite's, and the core's suites the soils'. A family and the host with its band are one
-  observation each (``deposit_evidence.weights``, the catalogue's ``given``), so they are
+  observation each (``evidence_contract.weights``, the catalogue's ``given``), so they are
   replaced whole. The surface's resistivity and rock chips have no reading in a hole and are
   kept, as is every unit no hole in the area reads; a unit only a hole reads is added.
 - **Holes in one area are one observation of each unit.** An area's holes read one target, whose
@@ -31,7 +31,7 @@ sulphides, the alteration of each mineral system and each model's pathfinder sui
   78, 1103-1130). Within a hole the members of a family share one weight and the intrusion
   proximity is scored given the host rock, as the scorer scores them.
 - **The weights after drilling** are the scorer's own result: the area's surface observations
-  with the replaced units left out are scored again (``deposit_evidence.score``), and Bayes' rule
+  with the replaced units left out are scored again (``evidence_contract.score``), and Bayes' rule
   updates those weights by the holes' pooled likelihood. Nothing is divided out of the weights
   before drilling.
 
@@ -45,9 +45,11 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from mining_pipeline.core.interpretation import deposit_evidence
-from mining_pipeline.core.interpretation.deposit_evidence import Observation
+from mining_pipeline.core.interpretation import evidence_contract
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
+from mining_pipeline.core.interpretation.evidence_contract import (
+    Observation,
+)
 
 __all__ = [
     "BASIS",
@@ -236,10 +238,10 @@ def kept(surface: Mapping[str, Observation], area: AreaHoles) -> dict[str, Obser
 
 def _reading_log_likelihood(compiled: CompiledHypotheses, reading: Reading) -> dict[str, float]:
     """Each model's log-likelihood of one reading, times its share: the scorer's
-    (``deposit_evidence.score``), the members of a family in the hole sharing one weight and the
+    (``evidence_contract.score``), the members of a family in the hole sharing one weight and the
     band scored given the host."""
 
-    scored = deposit_evidence.score(compiled, reading.observations)["log_likelihood"]
+    scored = evidence_contract.score(compiled, reading.observations)["log_likelihood"]
     return {key: reading.share * value for key, value in scored.items()}
 
 
@@ -312,7 +314,7 @@ def after_drilling(
     the holes' log-likelihood of each model: the scorer's result on the surface observations the
     holes do not replace (:func:`kept`), updated by Bayes' rule with the holes' pooled readings."""
 
-    scored = deposit_evidence.score(compiled, kept(surface, area))
+    scored = evidence_contract.score(compiled, kept(surface, area))
     holes = log_likelihood(compiled, area)
     weights, factors = updated(
         scored["probabilities"], scored["bayes_factors"], holes, compiled.barren

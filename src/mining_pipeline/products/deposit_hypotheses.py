@@ -227,11 +227,13 @@ def _leading(compiled, scored) -> str | None:
 
 def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
     """What an observation rests on and how it was weighed, as the evidence tables write it: its
-    dependency group (``deposit_evidence.dependency_group``), its support's count, unit, covered
+    dependency group (``evidence_contract.dependency_group``), its support's count, unit, covered
     share and weight, its reliability and why, its runs, and the power its likelihood was raised
     to (``weight``; empty where it was not scored)."""
 
-    from mining_pipeline.core.interpretation.deposit_evidence import dependency_group
+    from mining_pipeline.core.interpretation.evidence_contract import (
+        dependency_group,
+    )
 
     support = item.support
     contribution = (scored.get("contributions") or {}).get(name) if item.scored else None
@@ -641,10 +643,12 @@ class HypothesesRun:
 
     def observations(self, area: str) -> dict[str, Any]:
         """What the run observed at the area ``area``, as it scored it: each kind of evidence's
-        ``deposit_evidence.Observation`` (its levels, or none with why), as the facts record them,
-        so the area can be scored again by ``deposit_evidence.score`` under other numbers."""
+        ``evidence_contract.Observation`` (its levels, or none with why), as the facts record them,
+        so the area can be scored again by ``evidence_contract.score`` under other numbers."""
 
-        from mining_pipeline.core.interpretation.deposit_evidence import Observation
+        from mining_pipeline.core.interpretation.evidence_contract import (
+            Observation,
+        )
 
         found = [item for item in self.facts.get("areas", []) if item.get("name") == area]
         if len(found) != 1 or "observations" not in found[0]:

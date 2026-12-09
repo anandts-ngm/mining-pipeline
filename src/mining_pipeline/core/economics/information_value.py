@@ -260,7 +260,7 @@ def new_readings(compiled, target: TargetEconomics) -> dict[str, tuple[tuple[str
 
     Left out are a kind the target's deposit-hypotheses run observed, and every member of a
     family (the suites, the systems) of which it observed one: the members of a family count
-    together as one kind of evidence (``deposit_evidence.weights``), which the weights
+    together as one kind of evidence (``evidence_contract.weights``), which the weights
     then hold. Of the kind a body was drawn for, a hole can tell apart only the levels inside
     the body's selection; where they fall in one set, as the logged magnetite of a magnetic
     body does, the hole says nothing the selection did not, and the kind is left out. A kind
@@ -367,7 +367,7 @@ def crossing_results(
     under the type (``MineralisedLog.chance``), drawn last so that the draws before it are the
     same whatever ``log`` is."""
 
-    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation import evidence_contract
 
     keys = list(compiled.model.keys)
     prior = np.array([float(target.weights.get(key, 0.0)) for key in keys])
@@ -377,9 +377,9 @@ def crossing_results(
     readings = new_readings(compiled, target)
     # A hole not yet drilled has no support to temper its readings by: each counts whole, its
     # family's members sharing one weight as the scorer shares them.
-    weights = deposit_evidence.weights(
+    weights = evidence_contract.weights(
         compiled,
-        {name: deposit_evidence.Observation(sets[0], "") for name, sets in readings.items()},
+        {name: evidence_contract.Observation(sets[0], "") for name, sets in readings.items()},
     )
     rng = np.random.default_rng([int(seed), zlib.crc32(target.key.encode("utf-8"))])
     truth = rng.choice(len(keys), size=int(draws), p=prior)
