@@ -1055,7 +1055,7 @@ def test_every_rock_class_follows_from_its_three_cuts():
 
 
 def test_a_drill_region_lists_the_inventory_bodies_it_meets():
-    from mining_pipeline.core.interpretation.body_inventory import bodies_in_regions
+    from mining_pipeline.core.interpretation.region_bodies import bodies_in_regions
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     grid = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=10.0, shape=(10, 10, 10))

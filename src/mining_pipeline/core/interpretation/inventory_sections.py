@@ -74,6 +74,7 @@ def section_model(path: Path) -> SectionModel:
 
     import pandas as pd
 
+    from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
     from mining_pipeline.core.ip.model_support import (
         electrical_model_support,
         ip_doi_basis,
@@ -89,7 +90,6 @@ def section_model(path: Path) -> SectionModel:
     if "in_core" in cells:
         cells = cells[cells["in_core"].eq(True)].reset_index(drop=True)
     dois, judged = ip_doi_fields(ip_doi_basis(metadata), cells)
-    settings = metadata.get("settings") or {}
     classes = metadata.get("class_section") or {}
     threshold = (metadata.get("chargeable_zones") or {}).get("threshold_mv_v")
     if threshold is None:
@@ -110,7 +110,7 @@ def section_model(path: Path) -> SectionModel:
         metadata=metadata,
         cells=cells,
         threshold_mv_v=float(threshold),
-        chargeable_min_mv_v=float(settings.get("chargeable_min_mv_v", 0.0)),
+        chargeable_min_mv_v=recorded_chargeable_floor(metadata) or 0.0,
         dois=dois,
         judged=judged,
         doi_threshold=held if held is not None else 0.4,

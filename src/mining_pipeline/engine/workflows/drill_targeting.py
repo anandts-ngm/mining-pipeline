@@ -1043,7 +1043,7 @@ def design_programme(
     ).to_csv(out / "Target_Geometry.csv", index=False)
     inventory = ctx.spec["geophysics"].get("body_inventory")
     if inventory:
-        from mining_pipeline.core.interpretation.body_inventory import bodies_in_regions
+        from mining_pipeline.core.interpretation.region_bodies import bodies_in_regions
         from mining_pipeline.products.body_inventory import read_inventory_cells
 
         bodies_in_regions(

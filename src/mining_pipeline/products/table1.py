@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
 from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
     ip_package_outputs,
@@ -994,10 +995,10 @@ def ip(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[Row]:
                 )
             )
         if np.isfinite(line.chargeable_mv_v):
-            floor = (meta.get("settings") or {}).get("chargeable_min_mv_v")
+            floor = recorded_chargeable_floor(meta)
             rule = (
-                f", the higher of {float(floor):g} mV/V and the line's 90th percentile inside its "
-                "IP depth of investigation"
+                f", the higher of {floor:g} mV/V (the floor of its chargeability definition) and "
+                "the line's 90th percentile by area inside its IP depth of investigation"
                 if floor is not None
                 else ""
             )

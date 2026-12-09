@@ -98,6 +98,23 @@ def chargeability_views(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
     return views
 
 
+def recorded_chargeable_floor(metadata: Mapping[str, Any]) -> float | None:
+    """The floor a section's or a chargeability fit's chargeable threshold was held to, as its
+    run recorded it: a section's under ``chargeable_zones``, a fit's (a view of
+    ``chargeability_views``) as ``chargeable_floor_mv_v``. A run from before the floors were
+    given per definition recorded only its one ``chargeable_min_mv_v`` among its settings;
+    ``None`` where neither is recorded."""
+
+    for value in (
+        (metadata.get("chargeable_zones") or {}).get("floor_mv_v"),
+        metadata.get("chargeable_floor_mv_v"),
+        (metadata.get("settings") or {}).get("chargeable_min_mv_v"),
+    ):
+        if value is not None and math.isfinite(float(value)):
+            return float(value)
+    return None
+
+
 DOI_DISPLAY_THRESHOLD = 0.4
 
 
@@ -155,6 +172,14 @@ def _validate(settings, dimension):
         or settings.minimum_primary_voltage_mv < 0
     ):
         raise ValueError("minimum_primary_voltage_mv must be nonnegative")
+    floors = settings.chargeable_min_by_definition_mv_v
+    if not isinstance(floors, Mapping) or not all(isinstance(key, str) for key in floors):
+        raise ValueError("chargeable_min_by_definition_mv_v maps definition labels to floors")
+    if not all(
+        math.isfinite(float(value)) and float(value) >= 0
+        for value in (settings.chargeable_min_mv_v, *floors.values())
+    ):
+        raise ValueError("chargeable floors must be finite and nonnegative")
     if len(settings.sparse_norms) != dimension + 1 or any(
         not 0 <= p <= 2 for p in settings.sparse_norms
     ):
@@ -428,8 +453,13 @@ class InversionSettings:
     doi_method: str = "reference_pair"
     doi_sensitivity_mode: str = DEFAULT_MODE
     doi_sensitivity_cutoff: float = ELECTRICAL_CUTOFF
-    #: A cell is "chargeable" above this many mV/V, or above the model's P90 if that is higher.
+    #: The chargeable threshold's floor in mV/V: a section's or a fit's threshold is the 90th
+    #: percentile by area (by volume in 3-D) of its cells inside its IP depth of investigation,
+    #: never below its floor. A chargeability is a number only under its definition
+    #: (``ChargeabilityDefinition``), so the floor is given per definition label in
+    #: ``chargeable_min_by_definition_mv_v``; this value is the floor of every other definition.
     chargeable_min_mv_v: float = 8.0
+    chargeable_min_by_definition_mv_v: dict[str, float] = field(default_factory=dict)
     #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.
     #: Members are independent, so the result is the same whatever the count.
     ensemble_workers: int = 1
@@ -485,12 +515,20 @@ class InversionSettings:
     def reference_pair_requested(self) -> bool:
         return self.doi_method == "both" or (self.doi_method == "reference_pair" and self.doi)
 
+    def chargeable_floor(self, definition: str) -> float:
+        """The chargeable threshold's floor for chargeability under ``definition`` (its label)."""
+
+        return float(
+            self.chargeable_min_by_definition_mv_v.get(definition, self.chargeable_min_mv_v)
+        )
+
 
 #: Settings that only shape products made from a fitted section, never the fit itself. A
 #: checkpointed fit does not depend on them, so changing one reuses the fit.
 PRODUCT_ONLY_SETTINGS = frozenset(
     {
         "chargeable_min_mv_v",
+        "chargeable_min_by_definition_mv_v",
         "weakly_chargeable_fraction",
         "resistivity_split_ohm_m",
         "strip_depths_m",

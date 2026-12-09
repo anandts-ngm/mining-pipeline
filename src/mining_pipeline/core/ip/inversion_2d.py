@@ -142,6 +142,7 @@ def invert_line(
     station_spacing_m: float | None = None,
     checkpoint_dir=None,
     remote_electrodes: dict[str, dict[str, Any]] | None = None,
+    chargeability: str = "",
 ) -> LineInversion:
     """Invert one line's readings on a topography-following 2-D tree mesh.
 
@@ -160,6 +161,10 @@ def invert_line(
     error is about that relative difference times the remote's share of the reading (the ratio
     less one, at most a fifth at Altan Jim's longest separations). The chargeability is fitted
     as measured, which takes the remote's share of the voltage to be as chargeable as the rest.
+
+    ``chargeability`` is the label of the definition the line's chargeability was measured
+    under (``ChargeabilityDefinition.label``); its chargeable threshold keeps to that
+    definition's floor (``InversionSettings.chargeable_floor``).
     """
 
     import pandas as pd
@@ -257,7 +262,9 @@ def invert_line(
         cells[quantity] = values
     cells = cells[in_core].reset_index(drop=True)
     add_conductivity_scaled(cells)
-    zones, threshold = chargeable_zones(cells, settings, doi_basis=ip_basis)
+    zones, threshold = chargeable_zones(
+        cells, settings, doi_basis=ip_basis, definition=chargeability
+    )
     if remote_electrodes is None:
         remote_electrodes = {
             end: {"readings": int(qc[f"remote_{end}"].sum()), "placed": False}
@@ -293,7 +300,12 @@ def invert_line(
         },
         **inversion_metadata(fitted, settings, background_rho, in_core, mesh.cell_volumes[active]),
         "qc": qc_summary(qc),
-        "chargeable_zones": {"threshold_mv_v": threshold, "count": int(len(zones))},
+        "chargeable_zones": {
+            "threshold_mv_v": threshold,
+            "floor_mv_v": settings.chargeable_floor(chargeability),
+            "definition": chargeability,
+            "count": int(len(zones)),
+        },
         "derived_quantities": {
             "normalized_chargeability": NORMALIZED_CHARGEABILITY,
             "metal_factor": METAL_FACTOR,
@@ -354,13 +366,18 @@ def _as_poles(frame, ratio: np.ndarray):
 
 
 def chargeable_zones(
-    cells, settings: InversionSettings = InversionSettings(), *, doi_basis="reference_pair"
+    cells,
+    settings: InversionSettings = InversionSettings(),
+    *,
+    doi_basis="reference_pair",
+    definition: str = "",
 ):
     """Connected runs of chargeable, data-constrained cells along the line, as a table.
 
     A zone is a contiguous stretch of chainage whose column holds at least one cell above the
     threshold and inside the depth of investigation; its depth range is that of those cells.
-    ``doi_basis`` names the DOI the cells' ``doi_index`` holds.
+    ``doi_basis`` names the DOI the cells' ``doi_index`` holds, and ``definition`` the label of
+    the line's chargeability, whose floor the threshold keeps to.
     """
 
     import pandas as pd
@@ -370,7 +387,7 @@ def chargeable_zones(
     assessed = np.isfinite(cells["doi_index"]).any()
     good = cells[cells["doi_index"] <= settings.doi_threshold] if assessed else cells
     good = good[np.isfinite(good["chargeability_mv_v"])]
-    threshold = chargeable_threshold(cells, settings)
+    threshold = chargeable_threshold(cells, settings, definition)
     hot = good[good["chargeability_mv_v"] >= threshold]
     if not len(hot):
         return pd.DataFrame(), threshold

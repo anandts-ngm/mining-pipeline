@@ -154,6 +154,7 @@ def _invert_delivered_lines(
                 "station_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
                 "checkpoint_dir": checkpoint_root / _token(line_id),
                 "remote_electrodes": placed,
+                "chargeability": acquisition.chargeability_label,
             },
         )
         prepared.append((line, acquisition, stations, mapper, chain, topo, job))

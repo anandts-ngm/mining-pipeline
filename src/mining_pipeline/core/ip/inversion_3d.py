@@ -975,7 +975,9 @@ def _invert_lines_3d(
         doi, basis = fit.judged_doi("ip")
         core = in_depth & columns
         free = core & ~held.cells
-        threshold = _chargeable_threshold(fit.ip.model * 1000.0, doi, free, volumes, settings)
+        threshold = _chargeable_threshold(
+            fit.ip.model * 1000.0, doi, free, volumes, settings, group.definition
+        )
         charged.append(Charged(group, fit, outline, core, held, doi, basis, threshold))
     owner = owners(
         centres[active, 0],
@@ -1111,6 +1113,7 @@ def _invert_lines_3d(
         "qc": qc_summary(qc),
         "body_doi_support": "reported_per_body" if np.isfinite(first.doi).any() else "unknown",
         "chargeable_threshold_mv_v": first.threshold,
+        "chargeable_floor_mv_v": settings.chargeable_floor(first.group.definition),
         **weakly_chargeable(first.threshold, settings),
         "body_levels_percentile": list(settings.body_levels),
         "chargeability_held_at_bound": first.held.record(first.core),
@@ -1319,6 +1322,7 @@ def _group_record(
             else {}
         ),
         "chargeable_threshold_mv_v": c.threshold,
+        "chargeable_floor_mv_v": settings.chargeable_floor(c.group.definition),
         **weakly_chargeable(c.threshold, settings),
         "chargeability_held_at_bound": c.held.record(c.core),
         "footprint_wkt": c.ground[0].wkt,
@@ -1327,12 +1331,15 @@ def _group_record(
     }
 
 
-def _chargeable_threshold(chargeability_mv_v, doi, core, volumes, settings: Settings3D) -> float:
-    """The run's chargeable threshold: the chargeability nine tenths of the volume of ``core``
+def _chargeable_threshold(
+    chargeability_mv_v, doi, core, volumes, settings: Settings3D, definition: str
+) -> float:
+    """A fit's chargeable threshold: the chargeability nine tenths of the volume of ``core``
     inside the IP depth of investigation lies at or below (of all of ``core`` where the model
-    has no DOI index), never below ``settings.chargeable_min_mv_v``, as the sections' rule takes
-    it by area (``section_products.chargeable_level``). ``core`` leaves out the cells the fit
-    held at its ceiling, whose value is the limit's."""
+    has no DOI index), never below the floor of the fit's chargeability ``definition``
+    (``settings.chargeable_floor``), as the sections' rule takes it by area
+    (``section_products.chargeable_level``). ``core`` leaves out the cells the fit held at its
+    ceiling, whose value is the limit's."""
 
     constrained = (
         np.isfinite(doi) & (doi <= settings.doi_threshold)
@@ -1340,7 +1347,9 @@ def _chargeable_threshold(chargeability_mv_v, doi, core, volumes, settings: Sett
         else np.ones(len(chargeability_mv_v), bool)
     )
     good = constrained & core
-    return chargeable_level(chargeability_mv_v[good], volumes[good], settings.chargeable_min_mv_v)
+    return chargeable_level(
+        chargeability_mv_v[good], volumes[good], settings.chargeable_floor(definition)
+    )
 
 
 def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any]]:

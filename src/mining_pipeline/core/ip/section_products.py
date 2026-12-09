@@ -119,9 +119,10 @@ def chargeable_level(values: np.ndarray, sizes: np.ndarray, minimum: float) -> f
     return float(max(minimum, weighted_percentile(values[good], sizes[good], 90.0)))
 
 
-def chargeable_threshold(cells, settings) -> float:
-    """The chargeable-zone rule: ``chargeable_min_mv_v`` or the line's P90 by area if that is
-    higher (:func:`chargeable_level`).
+def chargeable_threshold(cells, settings, definition: str = "") -> float:
+    """The chargeable-zone rule: the floor of the line's chargeability ``definition`` (its label,
+    ``InversionSettings.chargeable_floor``) or the line's P90 by area if that is higher
+    (:func:`chargeable_level`).
 
     The P90 is taken over cells within the IP depth of investigation when it was assessed, and
     over every cell otherwise, leaving out the cells the fit held at its chargeability ceiling
@@ -136,7 +137,7 @@ def chargeable_threshold(cells, settings) -> float:
     values = good["chargeability_mv_v"].to_numpy(float)
     free = ~at_bound(values, (settings.eta_upper * 1000.0,))
     areas = good["cell_m"].to_numpy(float) ** 2
-    return chargeable_level(values[free], areas[free], settings.chargeable_min_mv_v)
+    return chargeable_level(values[free], areas[free], settings.chargeable_floor(definition))
 
 
 def resistivity_split(sections: Iterable[tuple[str, Any]], settings) -> dict[str, Any]:
@@ -229,7 +230,8 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
         "classes": dict(IP_CLASSES),
         "chargeable_threshold_mv_v": threshold_mv_v,
         "chargeable_threshold_basis": (
-            "chargeable_min_mv_v or the P90 by area of the line's cells inside its IP DOI, "
+            "the floor of the line's chargeability definition (chargeable_min_by_definition_mv_v, "
+            "else chargeable_min_mv_v) or the P90 by area of the line's cells inside its IP DOI, "
             "whichever is higher (the chargeable-zone rule)"
         ),
         **weakly,
