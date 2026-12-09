@@ -1,61 +1,58 @@
 """How far mineral-system coverage, the zone ranking and the silica trends exceed chance.
 
 Every area shows its relatively strongest responses, so a system's candidate cells and a zone's
-best match exist whether or not the groups' anomalies belong together. The null keeps each
-absorption feature's anomaly map as it is, with its size, shape and clustering, and moves it as
-a whole: each feature's map is shifted by its own random offset on a torus the size of the grid
-(a toroidal shift test), so the features keep their own spatial structure and lose only their
-alignment with each other. An indicator moves with the feature it is built to measure: groups
-seen through one feature (chlorite and calcite at 2.33 um) move together, because that feature
-is one measurement and their agreement is not chance.
+best match exist whether or not the groups' anomalies belong together. Rock units make several
+indicators high or low together (at Nudengiin Khar the ferric and silica anomalies meet five
+times as often as independent maps would), so a null that moves each feature on its own counts
+the rock units' co-occurrence as evidence. The null here keeps it: every indicator's values are
+replaced by a surrogate that keeps the values themselves, the indicator's spatial
+autocorrelation and its correlation with every other indicator at every distance, and loses only
+where the values lie (multivariate amplitude-adjusted Fourier-transform surrogates: Theiler et
+al. 1992, Prichard and Theiler 1994, Schreiber and Schmitz 2000).
 
-What is shifted is each indicator's map as the mapping combined it over its dates, and the
-shifted maps are made into groups by the rule the mapping's own are
-(``mineral_features.GroupMap.of``). An indicator is rarely known alike over the whole
-rectangle. The area is not one; a vegetation mask, a swath edge or a date without SWIR leaves
-cells unseen; and where an indicator's dates cover different ground, a cell one date sees
-keeps that date's whole top share of anomalies while a cell three dates see keeps only those
-two of them agree on, for every indicator of that sensor alike. So an indicator's map is
-shifted separately within each part of the area that the same dates see. Before the shift the
-part's map is unfolded over the rest of the grid: each cell outside the part takes the value
-of the cell that mirrors it across the nearest cell of the part, so the map continues beyond
-the part with the density and clustering it has inside. After the shift it is cut to the part.
+Each date of each indicator is ranked over the cells it sees and its ranks turned into normal
+scores; the scores are continued over the cells it does not see by mirroring them across the
+nearest seen cell, and Fourier-transformed. A surrogate set adds one set of random phases to
+every date's transform at once, which keeps every amplitude (each map's autocorrelation) and
+every difference of phase between two maps (their cross-correlation at every lag), and moves the
+features of all maps together in a new, random arrangement. Back on the grid, each date's
+surrogate calls anomalous as many of its seen cells as the date itself does, its highest, so
+each date keeps its own count of anomalies inside its own footprint. The dates are then combined
+and made into groups by the rule the mapping's own are (``mineral_features.Reading``,
+``GroupMap.of``). What the null cannot keep is a rock unit's sharp edge: a small unit high in two
+indicators makes their joint extremes more common than a correlation of the whole area implies,
+so a system above this null is not proof of alteration.
 
-Shifted as one map, the unseen cells would come in as "not anomalous" and make chance look
-rarer than it is, by about one over the share of the area the indicator sees; and the parts
-few dates see, dense with anomalies for several groups at once, would be spread thin, so that
-the dense ground the real groups share only because of their dates would count as agreement
-between them.
-
-On every shifted set the whole mapping is repeated: each system's coverage (the share of the
+On every surrogate set the whole mapping is repeated: each system's coverage (the share of the
 area's observed cells where it reaches its minimum), and the ranked zones with each zone's best
-share. A real zone is compared with the zones chance draws, pooled over the shifted sets, not
+share. A real zone is compared with the zones chance draws, pooled over the surrogate sets, not
 with chance inside its own outline: the outline was drawn where the anomalies met, so chance
 inside it would always look poor. Each observed value is reported with the null's median, its
 95th percentile, where the observed value falls in it, and a p-value beside its
 Benjamini-Hochberg adjusted value, because several systems and many zones are tested at once.
 
-A shift keeps a map's shapes, so it cannot say whether elongate silica anomalies are more than
-chance; :func:`trend_null` asks that of maps whose anomalous thermal pixels are placed at
-random.
+The silica trends are counted against surrogates of the silica map itself whose spectrum is
+averaged over directions (:func:`trend_null`): they keep how far the silica anomalies cluster,
+as a function of distance, and lose any preferred direction, so a count above them says the
+anomalies are more elongate than clusters of their own size would be by chance.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.remote_sensing.mineral_features import (
-    GROUP_PRESENCE_SHARE,
-    SHARE_DECIMALS,
     GroupMap,
+    Limits,
     Reading,
     elongate_parts,
     feature_support,
-    zone_share,
+    large_parts,
+    native_weights,
+    zones,
 )
 
 __all__ = ["NullTest", "permutation_null", "trend_null"]
@@ -95,11 +92,10 @@ def _mirror(seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     nearest seen cell.
 
     The nearest seen cell's own value would smear the map's edge across the unseen ground in
-    streaks as long as that ground is deep, which no part of the real map looks like; shifted
-    in, the streaks widen or narrow the null by the chance of what lay on the edge. A mirror
-    image has the density and clustering of the map itself. A cell whose mirror cell is unseen
-    too is mirrored again, and takes the nearest seen cell only when ``UNFOLDINGS`` mirrorings
-    have not reached seen ground.
+    streaks as long as that ground is deep, which no part of the real map looks like and which
+    a Fourier transform reads as structure. A mirror image has the texture of the map itself. A
+    cell whose mirror cell is unseen too is mirrored again, and takes the nearest seen cell only
+    when ``UNFOLDINGS`` mirrorings have not reached seen ground.
     """
 
     from scipy.ndimage import distance_transform_edt
@@ -113,45 +109,115 @@ def _mirror(seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return nearest[0][rows, columns], nearest[1][rows, columns]
 
 
-def _unfolded(reading: Reading) -> list[tuple[np.ndarray, np.ndarray]]:
-    """The indicator's combined map, unfolded from each part of the grid that the same dates
-    see: the part's cells, and the map continued from them over the whole grid. A cell no date
-    sees belongs to no part."""
+@dataclass(frozen=True)
+class _Date:
+    """One date of one indicator as the surrogates draw it: the cells it sees, how many it
+    calls anomalous, and the transform of its normal scores continued over the grid (none where
+    it calls none or every seen cell anomalous, which every surrogate repeats)."""
 
-    if len(reading.seen) > 64:
-        raise ValueError("an indicator is read on more dates than a cell codes")
-    dates = np.zeros(reading.observed.shape, np.uint64)
-    for bit, seen in enumerate(reading.seen):
-        dates |= seen.astype(np.uint64) << np.uint64(bit)
-    agreed = reading.agreed()
-    parts = []
-    for seen_by in np.unique(dates[reading.observed]):
-        cells = dates == seen_by
-        parts.append((cells, agreed[_mirror(cells)]))
-    return parts
+    seen: np.ndarray
+    count: int
+    spectrum: np.ndarray | None
 
 
-def _shifted(
-    maps: dict[str, GroupMap],
-    unfolded: dict[str, list[list[tuple[np.ndarray, np.ndarray]]]],
-    rng: np.random.Generator,
-) -> dict[str, GroupMap]:
-    """The groups rebuilt from their indicators' maps, each moved by its feature's offset
-    within each of its parts."""
+def _date(values: np.ndarray, seen: np.ndarray, anomalous: np.ndarray) -> _Date:
+    from scipy.special import ndtri
+    from scipy.stats import rankdata
 
-    features = sorted({r.response[0] for m in maps.values() for r in m.readings})
-    shape = next(iter(maps.values())).observed.shape
-    offsets = {f: (int(rng.integers(shape[0])), int(rng.integers(shape[1]))) for f in features}
-    out = {}
-    for group, m in maps.items():
-        combined = []
-        for reading, parts in zip(m.readings, unfolded[group], strict=True):
-            moved = np.zeros(shape, bool)
-            for cells, values in parts:
-                moved |= np.roll(values, offsets[reading.response[0]], axis=(0, 1)) & cells
-            combined.append(moved)
-        out[group] = GroupMap.of(shape, m.readings, combined)
+    count, held = int((anomalous & seen).sum()), int(seen.sum())
+    if count == 0 or count >= held:
+        return _Date(seen, count, None)
+    # Normal scores, so that a few extreme values do not take the transform's whole amplitude
+    # and every indicator's surrogate is drawn alike, whatever its distribution (the first step
+    # of the amplitude-adjusted surrogate, Theiler et al. 1992).
+    scores = np.zeros(seen.shape)
+    scores[seen] = ndtri(rankdata(values[seen]) / (held + 1))
+    return _Date(seen, count, np.fft.rfft2(scores[_mirror(seen)]))
+
+
+def _dates(reading: Reading) -> list[_Date]:
+    values = reading.values or [
+        np.where(seen, anomalous, np.nan)
+        for seen, anomalous in zip(reading.seen, reading.anomalous, strict=True)
+    ]
+    return [
+        _date(np.asarray(v, dtype=float), seen, anomalous)
+        for v, seen, anomalous in zip(values, reading.seen, reading.anomalous, strict=True)
+    ]
+
+
+def _phases(shape: tuple[int, int], rng: np.random.Generator) -> np.ndarray:
+    """Random unit phasors laid out as a real field's transform (``rfft2``): those of white
+    noise, which hold the symmetry a real field's transform needs, so the surrogates are real."""
+
+    spectrum = np.fft.rfft2(rng.standard_normal(shape))
+    magnitude = np.abs(spectrum)
+    return np.where(magnitude > 0, spectrum / np.where(magnitude > 0, magnitude, 1.0), 1.0)
+
+
+def _top(field: np.ndarray, seen: np.ndarray, count: int) -> np.ndarray:
+    """The ``count`` cells of ``seen`` where ``field`` is highest."""
+
+    out = np.zeros(seen.shape, bool)
+    held = np.flatnonzero(seen)
+    if count <= 0 or not held.size:
+        return out
+    if count >= held.size:
+        out.flat[held] = True
+        return out
+    values = field.ravel()[held]
+    out.flat[held[np.argpartition(values, held.size - count)[held.size - count :]]] = True
     return out
+
+
+def _surrogate(date: _Date, phases: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    if date.spectrum is None:
+        return date.seen.copy() if date.count else np.zeros(shape, bool)
+    return _top(np.fft.irfft2(date.spectrum * phases, s=shape), date.seen, date.count)
+
+
+def _drawn(
+    maps: dict[str, GroupMap],
+    dates: dict[str, list[list[_Date]]],
+    phases: np.ndarray,
+    shape: tuple[int, int],
+) -> dict[str, GroupMap]:
+    """The groups rebuilt from one surrogate set: every date drawn with the same phases."""
+
+    return {
+        group: GroupMap.of(
+            shape,
+            [
+                reading.with_anomalous([_surrogate(d, phases, shape) for d in found])
+                for reading, found in zip(m.readings, dates[group], strict=True)
+            ],
+        )
+        for group, m in maps.items()
+    }
+
+
+def candidate_cells(
+    groups: list[str],
+    minimum: int,
+    maps: dict[str, GroupMap],
+    inside: np.ndarray,
+    cell_area: float,
+    limits: Limits,
+    support: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """A system's candidate areas: connected cells observed inside the area where at least
+    ``minimum`` of its ``groups`` are anomalous, each feature and acquisition counted once
+    (``support``, counted here where not given), that reach ``limits`` in cells and in native
+    pixels (``mineral_features.large_parts``); where they lie, the labels and their number."""
+
+    observed = np.zeros(inside.shape, bool)
+    for group in groups:
+        observed |= maps[group].observed
+    if support is None:
+        support = feature_support(groups, maps, inside.shape)
+    return large_parts(
+        observed & inside & (support >= minimum), native_weights(groups, maps, cell_area), limits
+    )
 
 
 def _observed(groups: list[str], maps: dict[str, GroupMap], grid: Any) -> np.ndarray:
@@ -168,52 +234,6 @@ def _coverage(observed: np.ndarray, support: np.ndarray, minimum: int) -> float 
     if not observed.any():
         return None
     return float((observed & (support >= minimum)).sum() / observed.sum())
-
-
-def _zone_best_shares(library, ranked, maps, grid, minimum_cells, observed, support) -> list[float]:
-    """The ranking repeated on ``maps``: each zone's best share, as ``assemblage_ranking``
-    scores it (``observed`` is each system's observed cells and ``support`` its count of
-    anomalous groups on ``maps``)."""
-
-    from scipy.ndimage import label
-
-    zone = np.zeros((grid.height, grid.width), bool)
-    for name in ranked:
-        zone |= observed[name] & (support[name] >= library.systems[name].minimum_groups)
-    labels, count = label(zone, structure=np.ones((3, 3)))
-    if not count:
-        return []
-    size = np.bincount(labels.ravel(), minlength=count + 1)
-    needed = GROUP_PRESENCE_SHARE * size
-    every = list(dict.fromkeys(g for name in ranked for g in library.systems[name].groups))
-    seen = {g: np.bincount(labels[maps[g].observed], minlength=count + 1) > 0 for g in every}
-    union = {g: np.bincount(labels[maps[g].anomalous], minlength=count + 1) for g in every}
-    per_response = {
-        g: {
-            r: np.bincount(labels[a], minlength=count + 1)
-            for r, a in sorted(maps[g].responses.items())
-        }
-        for g in every
-    }
-    shares = []
-    for k in range(1, count + 1):
-        if size[k] < minimum_cells:
-            continue
-        shown = {}
-        for g in every:
-            if not (seen[g][k] and union[g][k] >= needed[k]):
-                continue
-            counts = per_response[g]
-            reaching = {r for r, n in counts.items() if n[k] >= needed[k]}
-            shown[g] = reaching or {max(counts, key=lambda r: (counts[r][k], r))}
-        scores = [
-            zone_share(library.systems[name].groups, shown)[0]
-            for name in ranked
-            if any(seen[g][k] for g in library.systems[name].groups)
-        ]
-        if scores:
-            shares.append(round(max(scores), SHARE_DECIMALS))
-    return shares
 
 
 def _rounded(p: float) -> float:
@@ -257,27 +277,26 @@ def permutation_null(
     ranked: list[str],
     maps: dict[str, GroupMap],
     grid: Any,
-    zones,
-    minimum_area: float,
+    zone_frame,
+    limits: Limits,
 ) -> NullTest:
-    """Each system's coverage and each ranked zone's best share against
-    ``library.null.shifts`` toroidal shifts of the feature maps, drawn from
-    ``library.null.seed``; ``ranked`` are the systems the zones are ranked against, ``zones``
-    the ranking frame and ``minimum_area`` the smallest zone in square metres, as the ranking
-    drew them. ``library`` and ``grid`` are the mapping's ``Library`` and ``Grid``, taken as
-    they come: the mapping calls this module, which therefore does not import it."""
+    """Each system's coverage and each ranked zone's best share against ``library.null.draws``
+    surrogate sets drawn from ``library.null.seed``; ``ranked`` are the systems the zones are
+    ranked against, ``zone_frame`` the ranking frame and ``limits`` the least candidate area, as
+    the mapping drew them. ``library`` and ``grid`` are the mapping's ``Library`` and ``Grid``,
+    taken as they come: the mapping calls this module, which therefore does not import it."""
 
     model = library.null
     rng = np.random.default_rng(model.seed)
     shape = (grid.height, grid.width)
-    unfolded = {group: [_unfolded(r) for r in m.readings] for group, m in maps.items()}
+    dates = {group: [_dates(r) for r in m.readings] for group, m in maps.items()}
     observed = {name: _observed(library.systems[name].groups, maps, grid) for name in systems}
-    minimum_cells = max(1, math.ceil(minimum_area / grid.cell_area))
-    null_coverage = {name: np.full(model.shifts, np.nan) for name in systems}
+    declared = {name: library.systems[name].groups for name in ranked}
+    null_coverage = {name: np.full(model.draws, np.nan) for name in systems}
     pooled: list[float] = []
-    zone_counts = np.zeros(model.shifts)
-    for draw in range(model.shifts):
-        moved = _shifted(maps, unfolded, rng)
+    zone_counts = np.zeros(model.draws)
+    for draw in range(model.draws):
+        moved = _drawn(maps, dates, _phases(shape, rng), shape)
         # One count per system serves its coverage and the zones alike.
         support = {
             name: feature_support(library.systems[name].groups, moved, shape) for name in systems
@@ -286,7 +305,14 @@ def permutation_null(
             value = _coverage(observed[name], support[name], library.systems[name].minimum_groups)
             if value is not None:
                 null_coverage[name][draw] = value
-        shares = _zone_best_shares(library, ranked, moved, grid, minimum_cells, observed, support)
+        candidates = {
+            name: candidate_cells(
+                declared[name], library.systems[name].minimum_groups, moved, grid.inside,
+                grid.cell_area, limits, support[name],
+            )[0]
+            for name in ranked
+        }  # fmt: skip
+        shares = [z.best for z in zones(declared, moved, candidates)[1] if z.best is not None]
         pooled += shares
         zone_counts[draw] = len(shares)
     out_systems = {}
@@ -308,79 +334,100 @@ def permutation_null(
     null_shares = np.asarray(pooled, dtype=float)
     out_zones = [
         {"zone_id": row["zone_id"]} | _position(float(row["most_like_share"]), null_shares)
-        for row in (zones.to_dict("records") if len(zones) else [])
+        for row in (zone_frame.to_dict("records") if len(zone_frame) else [])
     ]
     _adjust(out_zones)
     limit = float(np.percentile(null_shares, 95)) if pooled else None
     summary = {
-        "shifts": model.shifts,
+        "draws": model.draws,
         "seed": model.seed,
         "basis": model.basis,
-        "zones": len(zones),
+        "zones": len(zone_frame),
         "null_zones_median": float(np.median(zone_counts)),
         "null_zones_p95": float(np.percentile(zone_counts, 95)),
         "null_best_share_median": None if not pooled else round(float(np.median(null_shares)), 4),
         "null_best_share_p95": None if limit is None else round(limit, 4),
         "zones_above_null_p95": sum(
             1
-            for item, share in zip(out_zones, zones.most_like_share, strict=True)
+            for item, share in zip(out_zones, zone_frame.most_like_share, strict=True)
             if item["null_p95"] is not None and float(share) > item["null_p95"]
         ),
         # The zones chance alone would put above that percentile: the share of the null's own
         # best shares above it (5 % or less, the shares being few distinct values).
         "zones_expected_above_null_p95": None
         if limit is None
-        else round(len(zones) * float(np.mean(null_shares > round(limit, 4))), 1),
+        else round(len(zone_frame) * float(np.mean(null_shares > round(limit, 4))), 1),
     }
     return NullTest(out_systems, out_zones, summary)
 
 
+def _isotropic(amplitude: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """A real field's transform amplitudes (``rfft2`` layout) replaced by their root mean square
+    over each ring of equal spatial frequency: the field keeps its autocorrelation as a function
+    of distance and loses its preferred directions (the spectral representation of an isotropic
+    random field, Shinozuka and Deodatis 1996)."""
+
+    rows, columns = shape
+    radius = np.hypot(np.fft.fftfreq(rows)[:, None], np.fft.rfftfreq(columns)[None, :])
+    ring = np.rint(radius * max(rows, columns)).astype(int)
+    power = np.bincount(ring.ravel(), weights=(amplitude**2).ravel())
+    cells = np.bincount(ring.ravel())
+    return np.sqrt(power / np.maximum(cells, 1))[ring]
+
+
 def trend_null(
     silica: GroupMap,
-    limits: tuple[int, float, float],
-    block: int,
+    limits: Limits,
+    minimum_length: float,
+    minimum_elongation: float,
+    cell_area: float,
     draws: int,
     seed: int,
 ) -> dict[str, Any]:
-    """The number of elongate silica trends against the numbers that as many anomalous thermal
-    pixels draw when placed at random.
+    """The number of elongate silica trends against the numbers drawn by surrogates of the
+    silica map that keep how its anomalies cluster and lose their direction.
 
-    ``limits`` are the smallest trend in cells, its least length in cells and its least
-    elongation (:func:`mineral_features.elongate_parts`), and ``block`` the number of grid
-    cells across one thermal pixel. A random map holds whole blocks of that size, as many as
-    give the group's anomalous area, placed at random among the blocks the group observes and
-    cut to the cells it observes, and its trends are counted as the mapping counts them. Four
-    thermal pixels in a row or on a diagonal already pass the limits, so random anomalies draw
-    trends too: a count within the null's range is not evidence of structure, and a count above
-    it says only that the anomalies are more connected and elongate than random pixels.
+    ``limits``, ``minimum_length`` (cells) and ``minimum_elongation`` are the trend limits
+    (:func:`mineral_features.elongate_parts`), read in native pixels from the silica map's own
+    pixels (``cell_area`` the grid cell's). The map of anomalous cells, continued over the
+    unobserved cells by mirroring, keeps its spectrum's amplitude averaged over directions
+    (:func:`_isotropic`) under random phases; each surrogate calls anomalous as many observed
+    cells as the map holds, its highest, and its trends are counted as the mapping counts them.
+    Clustered anomalies draw connected and sometimes elongate parts by chance: a count within the
+    null's range is not evidence of structure, and a count above it says only that the anomalies
+    are more elongate than clusters of their size without a preferred direction.
     """
 
-    count = len(elongate_parts(silica.anomalous, *limits)[1])
+    pixel = silica.pixel if silica.pixel is not None else np.full(silica.observed.shape, np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        weights = cell_area / pixel**2
+    weights = np.where(np.isfinite(weights), weights, 1.0)
+    count = len(
+        elongate_parts(silica.anomalous, limits, minimum_length, minimum_elongation, weights)[1]
+    )
     record: dict[str, Any] = {
         "trends": count,
         "draws": draws,
         "seed": seed,
-        "block_cells": block,
         "null_median": None,
         "null_p95": None,
         "p_value": None,
     }
-    rows, columns = silica.observed.shape
-    tall, wide = -(-rows // block), -(-columns // block)
-    observed = np.zeros((tall * block, wide * block), bool)
-    observed[:rows, :columns] = silica.observed
-    held = observed.reshape(tall, block, wide, block).sum(axis=(1, 3)).ravel()
-    usable = np.flatnonzero(held)
-    if not usable.size or not silica.anomalous.any():
+    anomalous = int((silica.anomalous & silica.observed).sum())
+    if not anomalous or anomalous >= int(silica.observed.sum()):
         return record
-    blocks = min(usable.size, max(1, round(float(silica.anomalous.sum() / held[usable].mean()))))
+    shape = silica.observed.shape
+    field = silica.anomalous.astype(float)[_mirror(silica.observed)]
+    amplitude = _isotropic(np.abs(np.fft.rfft2(field - field.mean())), shape)
     rng = np.random.default_rng(seed)
     null = np.empty(draws)
     for draw in range(draws):
-        placed = np.zeros(tall * wide, bool)
-        placed[rng.choice(usable, blocks, replace=False)] = True
-        cells = np.repeat(np.repeat(placed.reshape(tall, wide), block, axis=0), block, axis=1)
-        null[draw] = len(elongate_parts(cells[:rows, :columns] & silica.observed, *limits)[1])
+        cells = _top(
+            np.fft.irfft2(amplitude * _phases(shape, rng), s=shape), silica.observed, anomalous
+        )
+        null[draw] = len(
+            elongate_parts(cells, limits, minimum_length, minimum_elongation, weights)[1]
+        )
     return record | {
         "null_median": float(np.median(null)),
         "null_p95": float(np.percentile(null, 95)),
