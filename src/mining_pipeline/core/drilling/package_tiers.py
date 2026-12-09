@@ -12,7 +12,8 @@ no target, in the label it opens with (the owner's rule for drill packages, 3 De
 limitation is stated once). A deposit-body hole is named by its body's own evidence instead
 (``body_holes.body_evidence``: the body, its leading deposit model, that model's Bayes factor and
 band), never by a nought chance of meeting a target it is not aimed at (the owner's decision of
-7 December 2026); its chance stays in the tables' column. Where no plausible model makes a target
+7 December 2026); the tables' column gives its chance of crossing the body, the chance its value
+of information is taken times (:func:`crossing_chance`). Where no plausible model makes a target
 along a hole, its page says so in one line in place of an empty interval table
 (:func:`meets_no_target`).
 The grounds are the run's (``Hole_Tier_Grounds.csv``, ``hole_tiers`` in ``Designs_Summary.json``).
@@ -49,6 +50,7 @@ __all__ = [
     "TIER_PROGRAMMES",
     "body_size_lines",
     "chance",
+    "crossing_chance",
     "design_label",
     "expected_target",
     "meets_no_target",
@@ -186,6 +188,17 @@ def chance(row: dict[str, Any]) -> float:
 
     deviated = num(row.get("deviated_hit_fraction"))
     return deviated if math.isfinite(deviated) else num(row.get("hit_fraction"))
+
+
+def crossing_chance(row: dict[str, Any]) -> float:
+    """A hole's chance of crossing what it is aimed at, the chance the value of its information
+    is taken times (``drilling.hole-value``): a deposit-body hole's share of deviated paths that
+    run the minimum target metres through the body's own cells, any other hole's chance of
+    meeting target (:func:`chance`)."""
+
+    if tier_of(row.get("tier")) == DEPOSIT_BODY:
+        return num(row.get("body_crossing_share"))
+    return chance(row)
 
 
 def meets_no_target(row: dict[str, Any]) -> bool:

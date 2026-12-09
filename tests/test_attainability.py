@@ -330,7 +330,10 @@ def test_a_reading_that_falls_short_under_every_deposit_type_is_named_once():
         "families": families,
     }  # fmt: skip
     words = statement(record)
-    assert words.startswith("A target can be reached with the declared trusts: up to 0.596")
+    assert words.startswith(
+        "A target can be reached with the declared trusts: up to 0.611 with every source at its "
+        "strongest, 0.596 in any one cell of this ground"
+    )
     assert words.endswith(
         "In 3 of the 5 realisation families no target can be reached: magnetics=silent, under "
         "every deposit type (at most 0.453); deposit type=porphyry_mo; magnetics=magnetite-"
@@ -394,3 +397,51 @@ def test_the_best_cell_is_where_the_largest_belief_was_reached():
     assert cell["belief_mean"] == pytest.approx(float(model.belief_mean[7]))
     # A set built before the largest beliefs were kept records no best cell.
     assert best_cell(dataclasses.replace(model, largest_belief=None), depth) is None
+
+
+def test_the_highest_cutoff_a_target_volume_could_form_at_is_read_from_the_largest_beliefs():
+    """Altan Jim's run of 8 December 2026 reached 0.499 in one cell but no target volume: the
+    cells some realisation brings to a cutoff of 0.45 make no group of its 8 cells, so a variant
+    at that cutoff is empty before it runs (review of 9 December 2026). The bound is the highest
+    largest belief at which the cells reaching it hold a connected group of the minimum."""
+
+    from mining_pipeline.core.interpretation.attainability import statement, volume_cutoff
+
+    model = _build([_single("ip", 0.2), _single("surface", 0.2)])
+    largest = np.zeros(GRID.count)
+    # A connected run of three cells at 0.40 and above, and a lone cell at 0.48 apart from it.
+    largest[[0, 1, 2]] = [0.40, 0.42, 0.44]
+    largest[23] = 0.48
+    model = dataclasses.replace(model, largest_belief=largest)
+    assert volume_cutoff(model, 1) == pytest.approx(0.48)
+    assert volume_cutoff(model, 2) == pytest.approx(0.42)
+    assert volume_cutoff(model, 3) == pytest.approx(0.40)
+    assert volume_cutoff(model, 4) is None
+    assert volume_cutoff(dataclasses.replace(model, largest_belief=None), 3) is None
+
+    record = target_attainability(model, 3)
+    assert record["minimum_cells"] == 3 and record["volume_cutoff"] == pytest.approx(0.40)
+    assert (
+        "No target volume of 3 cells could form at a cutoff above 0.400: above it, the cells any "
+        "realisation brings to the cutoff make no connected group that large."
+    ) in record["statement"]
+    # A run recorded before the bound was kept is worded without it.
+    older = {key: value for key, value in record.items() if key != "volume_cutoff"}
+    assert "target volume" not in statement(older)
+
+
+def test_the_statement_gives_the_trusts_own_bound_beside_the_one_cell_bound():
+    """Altan Jim's summary gave 0.530 in one cell but not the 0.666 its declared trusts reach
+    with every source at its strongest (review of 9 December 2026)."""
+
+    from mining_pipeline.core.interpretation.attainability import statement
+
+    record = {
+        "belief_cutoff": 0.5, "attainable_belief": 0.666, "attainable_in_one_cell": 0.530,
+        "largest_belief": 0.499, "attainable": True, "attainable_in_this_ground": True,
+        "reached": False, "families": [], "largest_target_mass": {"ip": 0.2, "surface": 0.316},
+    }  # fmt: skip
+    assert statement(record).startswith(
+        "A target could be reached with the declared trusts (up to 0.666 with every source at "
+        "its strongest, 0.530 in any one cell of this ground, against the cutoff of 0.5;"
+    )

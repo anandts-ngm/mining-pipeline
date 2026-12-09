@@ -737,7 +737,7 @@ def target_model(
         }
         for name, value in model.source_largest_target.items()
     ]
-    attainability = target_attainability(model)
+    attainability = target_attainability(model, int(spec["minimum_cells"]))
     if not write:
         return {
             "model": model,

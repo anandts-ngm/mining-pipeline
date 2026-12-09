@@ -19,6 +19,13 @@ readings, the non-magnetic reading of the magnetics among them, which commits no
 the largest belief was reached is recorded too (:func:`best_cell`): the cell, its depth, and its
 persistence and mean belief, which say how often and how strongly that ground comes near a
 target over all the realisations, where the largest belief is one realisation's alone.
+
+The cells' largest beliefs also bound the cutoff at which a target volume could form at all
+(:func:`volume_cutoff`). A target volume is a connected group of at least the declared minimum
+of cells, each of which reaches the cutoff in some realisation, and a cell's combined belief does
+not depend on the cutoff. So where the cells whose largest belief reaches a cutoff hold no
+connected group of that many cells, no target volume forms at that cutoff, whatever the
+persistence bar: a lower cutoff a variant would try can be seen to be empty without running it.
 """
 
 from __future__ import annotations
@@ -31,7 +38,13 @@ import numpy as np
 if TYPE_CHECKING:
     from mining_pipeline.core.interpretation.target_model import RealisationSet
 
-__all__ = ["ATTAINABILITY_BASIS", "attainable_belief", "best_cell", "target_attainability"]
+__all__ = [
+    "ATTAINABILITY_BASIS",
+    "attainable_belief",
+    "best_cell",
+    "target_attainability",
+    "volume_cutoff",
+]
 
 ATTAINABILITY_BASIS = (
     "Dempster's rule gives a cell a combined belief of 1 - prod(1 - t_i) / (1 - K), where t_i is "
@@ -67,9 +80,43 @@ def attainable_belief(
     return float(bound) if np.ndim(bound) == 0 else bound
 
 
-def target_attainability(model: RealisationSet) -> dict[str, Any]:
+def volume_cutoff(model: RealisationSet, minimum_cells: int) -> float | None:
+    """The highest belief cutoff at which a target volume of ``minimum_cells`` could form: the
+    highest largest belief (``RealisationSet.largest_belief``) such that the cells below the
+    ground reaching it hold a group of at least that many cells, connected as target volumes are
+    (``volume_stack.target_components``). ``None`` for a set built without the largest beliefs
+    or where no such group forms at any belief above nought."""
+
+    from mining_pipeline.core.interpretation.volume_stack import target_components
+
+    most = model.largest_belief
+    if most is None:
+        return None
+    below = np.asarray(model.below_ground, bool).reshape(-1)
+    values = np.where(below, np.nan_to_num(np.asarray(most, float), nan=0.0), 0.0)
+    levels = np.unique(values[values > 0])[::-1]
+
+    def forms(level: float) -> bool:
+        mask = (values >= level).reshape(model.grid.shape)
+        return bool(target_components(mask, minimum_cells=minimum_cells)[1])
+
+    # Lowering the level only adds cells, so whether a volume forms changes once, from no to
+    # yes, down the levels: the first level at which it does is found by halving.
+    low, high = 0, len(levels)
+    while low < high:
+        middle = (low + high) // 2
+        if forms(float(levels[middle])):
+            high = middle
+        else:
+            low = middle + 1
+    return float(levels[low]) if low < len(levels) else None
+
+
+def target_attainability(model: RealisationSet, minimum_cells: int | None = None) -> dict[str, Any]:
     """Whether the run's sources could make a target: the record ``Target_Summary.json`` keeps
-    under ``target_attainability``, with its ``statement`` in plain words."""
+    under ``target_attainability``, with its ``statement`` in plain words. With the declared
+    ``minimum_cells`` of a target volume it gives the highest cutoff at which one could form
+    (:func:`volume_cutoff`)."""
 
     cutoff = float(model.belief_threshold)
     largest = dict(model.source_largest_target)
@@ -107,6 +154,9 @@ def target_attainability(model: RealisationSet) -> dict[str, Any]:
         "families": families,
         "basis": ATTAINABILITY_BASIS,
     }
+    if minimum_cells is not None:
+        record["minimum_cells"] = int(minimum_cells)
+        record["volume_cutoff"] = volume_cutoff(model, int(minimum_cells))
     record["statement"] = statement(record)
     return record
 
@@ -175,17 +225,20 @@ def statement(record: Mapping[str, Any]) -> str:
         )
     elif not record["reached"]:
         words = (
-            f"A target could be reached with the declared trusts (up to {one_cell:.3f} in one "
-            f"cell against the cutoff of {cutoff:g}; {masses}), but no realisation brought the "
-            f"sources together there: the highest combined belief any cell reached was "
-            f"{reached:.3f}."
+            f"A target could be reached with the declared trusts (up to {bound:.3f} with every "
+            f"source at its strongest, {one_cell:.3f} in any one cell of this ground, against the "
+            f"cutoff of {cutoff:g}; {masses}), but no realisation brought the sources together "
+            f"there: the highest combined belief any cell reached was {reached:.3f}."
         )
     else:
         words = (
-            f"A target can be reached with the declared trusts: up to {one_cell:.3f} in one cell "
-            f"against the cutoff of {cutoff:g} ({masses}), and the highest combined belief any "
-            f"cell reached was {reached:.3f}."
+            f"A target can be reached with the declared trusts: up to {bound:.3f} with every "
+            f"source at its strongest, {one_cell:.3f} in any one cell of this ground, against the "
+            f"cutoff of {cutoff:g} ({masses}), and the highest combined belief any cell reached "
+            f"was {reached:.3f}."
         )
+    if "volume_cutoff" in record:
+        words += " " + _volume_words(record)
     short = [family for family in record["families"] if not family["reaches_cutoff"]]
     if record["attainable"] and short:
         words += (
@@ -193,6 +246,28 @@ def statement(record: Mapping[str, Any]) -> str:
             f"can be reached: {'; '.join(_short_families(record['families'], short))}."
         )
     return words
+
+
+def _volume_words(record: Mapping[str, Any]) -> str:
+    """The highest cutoff at which a target volume could form (:func:`volume_cutoff`), in
+    words."""
+
+    size, highest = record["minimum_cells"], record["volume_cutoff"]
+    if highest is None:
+        return (
+            f"No target volume of {size} cells could form at any cutoff: no realisation brings "
+            "that many connected cells above nought."
+        )
+    if highest < record["belief_cutoff"]:
+        return (
+            f"No target volume of {size} cells could form at a cutoff above {highest:.3f}: above "
+            "it, the cells any realisation brings to the cutoff make no connected group that "
+            "large."
+        )
+    return (
+        f"A target volume of {size} cells could form at a cutoff up to {highest:.3f}, where the "
+        "cells some realisation brings to it make a connected group that large."
+    )
 
 
 def _split_family(label: str) -> tuple[str | None, str]:

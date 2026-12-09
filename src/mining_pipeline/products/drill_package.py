@@ -52,6 +52,7 @@ from mining_pipeline.core.drilling.package_tiers import (
     NOT_TARGET_NOTE,
     body_size_lines,
     chance,
+    crossing_chance,
     expected_target,
     meets_no_target,
     programme_heading,
@@ -397,6 +398,7 @@ def design_rows(S: PackageScene):
             "end_northing": round(float(d["n"][-1]), 1),
             "end_rl_m": round(float(d["z"][-1]), 1),
             "hit_fraction": round(num(row.get("hit_fraction")), 3),
+            "crossing_chance": round(crossing_chance(row), 3),
             "expected_target_m": round(num(row.get("expected_target_m")), 1),
             **drill_package_outputs.value_of(d),
         }
@@ -527,7 +529,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
                 "azimuth": f"{r['azimuth_grid_deg']:.0f} grid / {r['azimuth_true_deg']:.1f} true / {r['azimuth_magnetic_deg']:.1f} mag",
                 "geometry": f"dip {r['dip_deg']:.0f}, {r['planned_depth_m']:.0f} m ({r['end_vertical_depth_m']:.0f} m vertical)",
-                "hit": f"{r['hit_fraction']:.2f}",
+                "hit": f"{r['crossing_chance']:.2f}",
                 "entry": f"{fmt_q(triple(r, 'entry_along_m'), '.1f')} along; {fmt_q(triple(r, 'entry_vertical_m'), '.1f')} vertical",
                 "exit": f"{fmt_q(triple(r, 'exit_along_m'), '.1f')} along; {fmt_q(triple(r, 'exit_vertical_m'), '.1f')} vertical",
                 "minerals": r["expected_minerals"],
@@ -543,7 +545,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         (f"Collar (EPSG:{S.epsg})", 0.085, "collar"),
         ("Azimuth", 0.08, "azimuth"),
         ("Dip, depth", 0.07, "geometry"),
-        ("Hit frac.", 0.04, "hit"),
+        ("Chance of crossing", 0.04, "hit"),
         ("Entry p10/p50/p90 (m)", 0.09, "entry"),
         ("Exit p10/p50/p90 (m)", 0.09, "exit"),
         ("Expected minerals", 0.085 if valued else 0.13, "minerals"),
@@ -572,8 +574,10 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             if S.settings.declared
             else "Programme holes first, then the Pareto-optimal design options by the run's median utility. "
         )
-        + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
-        "realisations in which the hole meets the target. Full columns in the CSV."
+        + "Entry and exit along the hole and in vertical depth below the collar. Chance of crossing: the share of "
+        "plausible realisations in which the hole meets the target, over its deviated paths where the run forecast "
+        "them; for a deposit-body hole, the share of its deviated paths that run the minimum target metres through "
+        "the body's own cells. Full columns in the CSV."
         + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
         + (f" {drill_package_outputs.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
@@ -1164,7 +1168,7 @@ def write_hole_data(
                 "Dip": d["dip"],
                 "Length (m)": d["length"],
                 "Target along hole (m, p50)": f"{d['entry'][1]:.0f}-{d['exit'][1]:.0f}",
-                "Hit fraction": round(num(d["row"].get("hit_fraction")), 2),
+                "Chance of crossing": round(crossing_chance(d["row"]), 2),
                 "IP line(s)": ", ".join(lines),
                 "Magnetic model(s)": ", ".join(models),
             }
