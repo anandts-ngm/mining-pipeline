@@ -12,6 +12,44 @@ from mining_pipeline.core.remote_sensing import satellite_common as common
 from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
 
 
+def continuum_depth(
+    left: np.ndarray, centre: np.ndarray, right: np.ndarray, fraction: float
+) -> np.ndarray:
+    """``1 - R_centre / R_continuum``, the continuum the straight line between the shoulders at
+    ``fraction`` of the way from the left one; NaN where a reflectance is missing or negative or
+    the continuum is not positive."""
+
+    continuum = left + (right - left) * fraction
+    valid = np.isfinite(left) & np.isfinite(centre) & np.isfinite(right)
+    valid &= (left >= 0) & (centre >= 0) & (right >= 0) & (continuum > 0)
+    depth = np.full(np.shape(left), np.nan)
+    depth[valid] = 1 - centre[valid] / continuum[valid]
+    return depth
+
+
+def continuum_depth_sigma(
+    reflectance: tuple[np.ndarray, np.ndarray, np.ndarray],
+    sigma: tuple[np.ndarray, np.ndarray, np.ndarray],
+    fraction: float,
+) -> np.ndarray:
+    """The standard deviation of :func:`continuum_depth` from the standard deviations ``sigma``
+    of its left, centre and right reflectances, to first order with the bands' errors taken as
+    independent (JCGM 100:2008, the Guide to the expression of uncertainty in measurement,
+    5.1.2): the depth falls by 1/R_continuum for a rise in the centre and rises by
+    R_centre (1 - fraction) / R_continuum^2 and R_centre fraction / R_continuum^2 for a rise in
+    the left and right shoulders. NaN where the depth is."""
+
+    left, centre, right = reflectance
+    sigma_left, sigma_centre, sigma_right = sigma
+    continuum = left + (right - left) * fraction
+    with np.errstate(invalid="ignore", divide="ignore"):
+        variance = (sigma_centre / continuum) ** 2 + (centre / continuum**2) ** 2 * (
+            ((1 - fraction) * sigma_left) ** 2 + (fraction * sigma_right) ** 2
+        )
+    out = np.sqrt(variance)
+    return np.where(np.isfinite(continuum_depth(left, centre, right, fraction)), out, np.nan)
+
+
 def continuum_band_depth(record: dict, definition: dict, output_dir: Path) -> dict:
     """Measure a declared three-band absorption against its linear reflectance continuum.
 
@@ -80,12 +118,9 @@ def continuum_band_depth(record: dict, definition: dict, output_dir: Path) -> di
                     [index + 1 for index, _ in selected], window=window, masked=True
                 ).astype(float)
                 left, centre, right = data.filled(np.nan)
-                continuum = left + (right - left) * fraction
-                valid = np.isfinite(left) & np.isfinite(centre) & np.isfinite(right)
-                valid &= (left >= 0) & (centre >= 0) & (right >= 0) & (continuum > 0)
-                depth = np.full(left.shape, -9999, dtype="float32")
-                depth[valid] = 1 - centre[valid] / continuum[valid]
-                target.write(depth, 1, window=window)
+                depth = continuum_depth(left, centre, right, fraction)
+                valid = np.isfinite(depth)
+                target.write(np.where(valid, depth, -9999).astype("float32"), 1, window=window)
                 valid_pixels += int(valid.sum())
             target.set_band_unit(1, "1")
             target.set_band_description(1, name)

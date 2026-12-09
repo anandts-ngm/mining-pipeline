@@ -12,7 +12,7 @@ import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core.remote_sensing import indicator_floor
+from mining_pipeline.core.remote_sensing import indicator_floor, mineral_inputs
 from mining_pipeline.core.remote_sensing import mineral_systems as ms
 from tests.helpers.rasters import write_raster
 
@@ -21,10 +21,11 @@ EPSG = 32649
 X0, Y1, CELL, SIZE = 600000.0, 5403000.0, 30.0, 100
 
 
-def _raster(tmp_path, name, values, bands_from="AST_07XT", surface=True):
+def _raster(tmp_path, name, values, bands_from="AST_07XT", surface=True, acquisition=None):
     """An ASTER index on the grid. By default its bands are crosstalk-corrected surface
     reflectance, so the band-5 indices are read and featureless values hold; the L1B case is
-    tested on its own."""
+    tested on its own. Each index is its own acquisition unless one is named, so the feature
+    rules are tested apart from the rule that one acquisition counts once."""
 
     path = tmp_path / f"{name}.tif"
     write_raster(
@@ -36,7 +37,7 @@ def _raster(tmp_path, name, values, bands_from="AST_07XT", surface=True):
     )
     return ms.Product(
         "geology", "ASTER_TEST", "ASTER L1B", name, path, "0" * 64,
-        surface=surface, bands_from=bands_from,
+        surface=surface, bands_from=bands_from, acquisition=acquisition or f"ASTER {name}",
     )  # fmt: skip
 
 
@@ -100,7 +101,6 @@ def test_the_shipped_library_declares_every_system_the_owner_named():
     cited = {
         "IronOxideIndex_B04B02": "van der Werff and van der Meer 2016",
         "FerricIndex_B11B08": "van der Werff and van der Meer 2016",
-        "FerrousIndex_B12B08": "van der Werff and van der Meer 2016",
         **{
             i.key: "Clark and Roush 1984"
             for g in library.groups.values()
@@ -108,12 +108,25 @@ def test_the_shipped_library_declares_every_system_the_owner_named():
             if i.key.startswith("EMIT_")
         },
     }
-    assert len(cited) == 8
+    assert len(cited) == 7
     bases = {i.key: i.basis for g in library.groups.values() for i in g.indicators}
     for key, source in cited.items():
         assert source in bases[key], key
-    for author in ("van der Werff", "Clark, R.N. and Roush", "Benjamini"):
+    for author in ("van der Werff", "Clark, R.N. and Roush", "Benjamini", "Theiler", "Saura"):
         assert any(reference.startswith(author) for reference in library.references)
+    # No multispectral indicator measures ferrous iron: the group is declared, so the systems
+    # holding it count it as not shown, with the reason and the product it no longer reads.
+    ferrous = library.groups["ferrous_iron"]
+    assert not ferrous.indicators and ferrous.unmapped
+    assert ferrous.not_read == ["FerrousIndex_B12B08"]
+    assert all("ferrous_iron" in library.systems[name].groups for name in ("skarn", "vms", "bif"))
+
+
+def test_a_group_without_indicators_says_why():
+    library = json.loads(LIBRARY.read_text(encoding="utf-8"))
+    del library["groups"]["ferrous_iron"]["unmapped"]
+    with pytest.raises(ValueError, match="unmapped"):
+        ms.Library.model_validate(library)
 
 
 def test_a_system_naming_an_undeclared_group_is_refused():
@@ -162,11 +175,11 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert len(trends) == 1
     assert trends.grid_azimuth_deg.iloc[0] == pytest.approx(90.0, abs=5.0)
     assert trends.length_m.iloc[0] == pytest.approx(40 * CELL, rel=0.1)
-    # As many anomalous cells placed at random draw no trend, so this one is not chance; the
-    # rasters are at the grid's own 30 m, so a random map is placed cell by cell.
+    # Surrogates of the silica map that keep how far its anomalies cluster but no direction
+    # draw no trend this long, so this one is not chance.
     chance = summary["silica_trend_null"]
-    assert (chance["trends"], chance["block_cells"], chance["null_p95"]) == (1, 1, 0.0)
-    assert chance["p_value"] == pytest.approx(1 / (chance["draws"] + 1))
+    assert (chance["trends"], chance["null_p95"]) == (1, 0.0)
+    assert chance["p_value"] < 0.01
     assert "not evidence of structure" in chance["reading"]
     assert chance["reading"] in summary["qualification"]
     # The ranking calls the block's assemblage most like porphyry and keeps it a ranking.
@@ -174,9 +187,9 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     # The zone shows white mica, kaolinite, chlorite and ferric iron: four of porphyry's five
     # groups and nothing porphyry does not predict, so 4/5; greisen shares two groups but leaves
     # two shown groups unexplained (2/5).
-    assert zone["most_like"] == "porphyry" and zone["most_like_share"] == pytest.approx(
-        4 / 5, abs=1e-3
-    )
+    assert zone["most_like"] == zone["most_like_systems"] == "porphyry"
+    assert zone["most_like_share"] == pytest.approx(4 / 5, abs=1e-3)
+    assert "porphyry" in zone["candidate_systems"].split(", ")
     assert zone["runner_up"] and zone["shared_groups"]
     assert "not that a deposit exists" not in summary["qualification"]
     assert "never that a deposit exists" in summary["qualification"]
@@ -388,7 +401,7 @@ def test_a_ratio_with_distant_shoulders_stands_on_the_area_median_not_on_one(tmp
     }
     assert {
         "SWIR_Argillic_Proxy", "SWIR_Alunite_Index", "IronOxideIndex_B04B02",
-        "FerricIndex_B11B08", "FerrousIndex_B12B08",
+        "FerricIndex_B11B08",
     } <= without  # fmt: skip
     rng = np.random.default_rng(8)
     flat = 1.25 + 0.01 * rng.standard_normal((SIZE, SIZE))
@@ -489,9 +502,10 @@ def test_a_system_no_indicator_observes_is_recorded_as_untested_not_as_nan(tmp_p
     assert written["systems"]["skarn"]["coverage"] == skarn
 
 
-def test_coverage_and_zones_are_reported_against_shifted_feature_maps(tmp_path):
-    """Aligned anomalies cover more than shifted ones; the record says by how much, where the
-    observed value falls among the shifted sets, and the same seed gives the same answer."""
+def test_coverage_and_zones_are_reported_against_surrogate_maps(tmp_path):
+    """Aligned anomalies cover more than the surrogates' do; the record says by how much, where
+    the observed value falls among the surrogate sets, and the same seed gives the same
+    answer."""
 
     library = ms.load_library(LIBRARY)
     summary = ms.map_mineral_systems(
@@ -504,18 +518,24 @@ def test_coverage_and_zones_are_reported_against_shifted_feature_maps(tmp_path):
     # Where chance never reaches the minimum, the ratio has no denominator and is not given.
     assert porphyry["coverage_over_chance"] is None or porphyry["coverage_over_chance"] > 2
     null = summary["null"]
-    assert (null["shifts"], null["seed"]) == (library.null.shifts, library.null.seed)
+    assert (null["draws"], null["seed"]) == (library.null.draws, library.null.seed)
     assert null["zones"] == len(summary["assemblage_zones"]) >= 1
     zone = summary["assemblage_zones"][0]
-    assert zone["null_percentile"] is not None and zone["null_median_share"] is not None
+    # The scene's background is white noise, whose surrogates scatter each group's anomalies
+    # apart: chance draws no zone, so a zone's share has no chance zones to stand among, and the
+    # record says the zones themselves are rarer than chance.
+    assert null["null_zones_p95"] == 0 and null["null_best_share_p95"] is None
+    assert zone["null_percentile"] is None and zone["p_value"] is None
+    from mining_pipeline.products.mineral_systems_sheets import _null_statement
+
+    assert "No surrogate set draws a zone" in _null_statement(summary)
     # Two systems and every zone are tested at once: each p-value stands beside its value
     # adjusted for the tests made together, and the zones above the null's 95th percentile
     # beside the number chance alone would put there.
     greisen = summary["systems"]["greisen"]["coverage"]
     assert porphyry["p_value"] <= porphyry["p_value_adjusted"] <= 2 * porphyry["p_value"]
     assert greisen["p_value"] <= greisen["p_value_adjusted"] <= 1.0
-    assert zone["p_value"] <= zone["p_value_adjusted"] <= 1.0
-    assert 0 <= null["zones_expected_above_null_p95"] <= 0.05 * null["zones"] + 0.05
+    assert null["zones_expected_above_null_p95"] is None
     ranked = gpd.read_file(tmp_path / "out" / "Mineral_Systems.gpkg", layer="assemblage_ranking")
     assert {"p_value", "p_value_adjusted"} <= set(ranked.columns)
     again = ms.map_mineral_systems(
@@ -738,7 +758,10 @@ def test_a_system_without_a_candidate_and_an_empty_area_are_said_on_one_page(tmp
     label = summary["systems"]["bif"]["label"]
     (reason,) = [note for note in said if note.startswith(f"{label}: ")]
     assert "where at least 2 of its 3 groups are anomalous cover" in reason
-    assert "in connected patches each smaller than the 2 ha a candidate area needs" in reason
+    assert (
+        "in connected patches each smaller than the 2 ha or the 4 of its sensors' own pixels a "
+        "candidate area needs" in reason
+    )
     assert reason.endswith("; no indicator observes ferrous-iron over the area.")
     assert any(
         note.startswith("Empty ground holds none of the area's ranked zones") for note in said
@@ -1074,10 +1097,11 @@ def test_band_5_indices_are_read_only_from_crosstalk_corrected_swir(tmp_path):
         assert "crosstalk" in summary["qualification"]
     # The scene record says where each telescope's bands came from.
     corrected = {"corrected_products": [{"band": b, "product": "AST_07XT"} for b in "456789"]}
-    assert ms.aster_bands_from(corrected, "SWIR_Kaolinite_Index") == "AST_07XT"
-    assert ms.aster_bands_from(corrected, "VNIR_Ferric_Proxy") == "ASTER L1B"
-    assert ms.aster_bands_from({"corrected_products": []}, "SWIR_AlOH_Proxy") == "ASTER L1B"
-    assert ms.aster_bands_from(corrected, "TIR_Quartz_Index") is None
+    bands_from = mineral_inputs.aster_bands_from
+    assert bands_from(corrected, "SWIR_Kaolinite_Index") == "AST_07XT"
+    assert bands_from(corrected, "VNIR_Ferric_Proxy") == "ASTER L1B"
+    assert bands_from({"corrected_products": []}, "SWIR_AlOH_Proxy") == "ASTER L1B"
+    assert bands_from(corrected, "TIR_Quartz_Index") is None
 
 
 def test_a_featureless_value_holds_only_on_surface_reflectance(tmp_path):
@@ -1155,15 +1179,16 @@ def test_a_group_takes_its_most_specific_observing_indicator_at_each_cell():
     from mining_pipeline.core.remote_sensing.mineral_features import GroupMap, Reading
 
     shape = (40, 40)
-    everywhere, nowhere = np.ones(shape, bool), np.zeros(shape, bool)
-    west = np.zeros(shape, bool)
+    everywhere = np.ones(shape, bool)
+    west, patch = np.zeros(shape, bool), np.zeros(shape, bool)
     west[:, :20] = True
+    patch[5:9, 5:9] = True
     group = GroupMap.of(
-        shape, [Reading(("specific",), [west], [nowhere]), Reading(("broad",), [everywhere], [everywhere])]
+        shape, [Reading(("specific",), [west], [patch]), Reading(("broad",), [everywhere], [everywhere])]
     )  # fmt: skip
     assert group.observed.all()
-    assert not group.anomalous[:, :20].any() and group.anomalous[:, 20:].all()
-    assert not group.responses[("specific",)].any()
+    assert (group.anomalous[:, :20] == patch[:, :20]).all() and group.anomalous[:, 20:].all()
+    assert (group.responses[("specific",)] == patch).all()
     rng = np.random.default_rng(14)
     readings = [Reading((f"f{k}",), [everywhere], [rng.random(shape) > 0.95]) for k in range(4)]
     union = np.logical_or.reduce([reading.agreed() for reading in readings])
@@ -1172,12 +1197,87 @@ def test_a_group_takes_its_most_specific_observing_indicator_at_each_cell():
         readings[0].agreed().mean()
     )
     library = ms.load_library(LIBRARY)
-    first = {name: group.indicators[0].key for name, group in library.groups.items()}
+    first = {
+        name: group.indicators[0].key for name, group in library.groups.items() if group.indicators
+    }
     assert first["sericite"] == "EMIT_AlOH_Sericite_2p20um"
     assert first["ferric_oxide"] == "EMIT_Ferric_0p88um"
     assert first["carbonate"] == "emissivity_carbonate_index"
     assert first["silica"] == "emissivity_quartz_index"
     assert library.groups["ferric_oxide"].indicators[-1].key == "FerricIndex_B11B08"
+
+
+def test_an_indicator_that_detects_nothing_does_not_overrule_the_next():
+    """At Nudengiin Khar the ASTER GED and AST05 carbonate indices called no cell anomalous and,
+    observing every cell first, held the ASTER calcite index's 2,752 anomalous cells to one: a
+    reading whose floor lies above every value it read says only that the group is below what
+    it can see."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import GroupMap, Reading
+
+    shape = (40, 40)
+    everywhere, nowhere = np.ones(shape, bool), np.zeros(shape, bool)
+    calcite = np.zeros(shape, bool)
+    calcite[10:30, 10:30] = True
+    group = GroupMap.of(
+        shape, [Reading(("co3",), [everywhere], [nowhere]), Reading(("mgoh",), [everywhere], [calcite])]
+    )  # fmt: skip
+    assert (group.anomalous == calcite).all() and group.observed.all()
+    assert list(group.responses) == [("mgoh",)]
+
+
+def test_groups_read_from_one_acquisition_count_once(tmp_path):
+    """The 2.20 um and 0.88 um depths of one EMIT scene share its illumination, atmosphere and
+    surface on the day, so they do not corroborate each other: two groups seen only in one
+    acquisition are one, and two when a second acquisition shows one of them."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import (
+        ACQUISITION,
+        shared_acquisitions,
+    )
+
+    emit = ACQUISITION + "EMIT 2026-06-07T03:20:02"
+    sericite, ferric = ("aloh_2p20um", emit), ("fe_crystal_field_0p9um", emit)
+    assert ms.independent_count({"sericite": {sericite}, "ferric_oxide": {ferric}}) == 1
+    other = ("fe3_charge_transfer", ACQUISITION + "SENTINEL2 2026-09-14T04:32:31")
+    assert ms.independent_count({"sericite": {sericite}, "ferric_oxide": {ferric, other}}) == 2
+    assert shared_acquisitions({"sericite": {sericite}, "ferric_oxide": {ferric}}) == (
+        "EMIT 2026-06-07T03:20:02 (sericite, ferric_oxide)"
+    )
+    # The acquisition is the instrument's overpass to the second, from the contract's ids or the
+    # scene's name: ASTER's L1B indices and its AST05 emissivities of one overpass are one.
+    assert ms.acquisition_of("ASTER L1B", (), "ASTER_20000923T045041") == ms.acquisition_of(
+        "ASTER", ["2000-09-23T04:50:41Z"], "AST05_20000923T045041"
+    ) == "ASTER 2000-09-23T04:50:41"  # fmt: skip
+    assert ms.acquisition_of("ASTER_GED", ["AG100.v003.46.096.0001"], "AG100_46_096") == (
+        "ASTER_GED AG100.v003.46.096.0001"
+    )
+    rng = np.random.default_rng(21)
+
+    def block():
+        values = 1.0 + 0.05 * rng.random((SIZE, SIZE))
+        values[20:35, 20:35] = 2.0
+        return values
+
+    one = [
+        _raster(tmp_path, name, block(), acquisition="ASTER 2000-09-23T04:50:41")
+        for name in ("SWIR_AlOH_Proxy", "SWIR_Argillic_Proxy")
+    ]
+    library = ms.load_library(LIBRARY)
+    summary = ms.map_mineral_systems(
+        _spec(systems=["epithermal"]), library, _area(), one, tmp_path / "one", read_vector=None
+    )
+    assert summary["systems"]["epithermal"]["candidates"] == 0
+    assert set(summary["systems"]["epithermal"]["area_ha_by_groups_anomalous"]) == {"1"}
+    apart = [
+        _raster(tmp_path / "apart", name, block())
+        for name in ("SWIR_AlOH_Proxy", "SWIR_Argillic_Proxy")
+        if (tmp_path / "apart").mkdir(exist_ok=True) is None
+    ]
+    summary = ms.map_mineral_systems(
+        _spec(systems=["epithermal"]), library, _area(), apart, tmp_path / "two", read_vector=None
+    )
+    assert summary["systems"]["epithermal"]["candidates"] == 1
 
 
 def test_no_group_is_read_as_jarosite_and_no_system_counts_the_feoh_depth():
@@ -1244,3 +1344,127 @@ def test_the_dry_vegetation_screen_fires_on_clay_ground(tmp_path):
     with rasterio.open(out / "groups" / "sericite.tif") as raster:
         sericite = raster.read(1)
     assert (sericite[clay] == 1).all() and (sericite[littered] == 255).all()
+
+
+def _group(shape, response, anomalous, pixel=float("nan")):
+    from mining_pipeline.core.remote_sensing.mineral_features import GroupMap, Reading
+
+    seen = np.ones(shape, bool)
+    return GroupMap.of(shape, [Reading(response, [seen], [anomalous], pixel_m=pixel)])
+
+
+def test_a_zone_is_labelled_only_by_systems_with_a_candidate_area_there_and_ties_stay_ties():
+    """Nudengiin Khar's ranking broke equal shares by the systems' names and labelled zones with
+    systems whose own criterion they did not meet. A zone now takes only a system with a
+    candidate area in it, and an equal share is a tie between the systems that hold it."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import zones
+    from mining_pipeline.products.mineral_systems import zone_counts
+
+    shape = (30, 30)
+    block = np.zeros(shape, bool)
+    block[5:15, 5:15] = True
+    maps = {
+        "a": _group(shape, ("fa", "acquisition: one"), block),
+        "b": _group(shape, ("fb", "acquisition: two"), block),
+        "c": _group(shape, ("fc", "acquisition: three"), np.zeros(shape, bool)),
+    }
+    declared = {"skarn": ["a", "b"], "porphyry": ["a", "b"], "bif": ["a", "b"], "vms": ["a", "c"]}
+    candidates = {"skarn": block, "porphyry": block, "bif": np.zeros(shape, bool)}
+    _, (zone,) = zones(declared, maps, candidates)
+    # Bif matches as well as the two others, but has no candidate area here.
+    assert zone.best == 1.0 and zone.most_like == ("skarn", "porphyry")
+    assert set(zone.candidates) == {"skarn", "porphyry"}
+    frame = gpd.GeoDataFrame({"most_like_systems": ["skarn, porphyry", "skarn"]})
+    assert zone_counts(frame) == {"skarn": 2, "porphyry": 1}
+
+
+def test_a_candidate_area_must_hold_four_of_its_coarsest_sensors_own_pixels():
+    """Twenty-three 30 m cells make 2 ha, but read from 100 m ASTER GED pixels they rest on two
+    of them: an area that small is two measurements, not a mapped patch."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import (
+        Limits,
+        candidate_cells,
+        native_weights,
+    )
+
+    shape = (30, 30)
+    patch = np.zeros(shape, bool)
+    patch[5:10, 5:10] = True
+    limits = Limits(23, 4.0)
+    for pixel, kept in ((30.0, True), (100.0, False)):
+        maps = {
+            "a": _group(shape, ("fa", "acquisition: one"), patch, pixel),
+            "b": _group(shape, ("fb", "acquisition: two"), patch, 30.0),
+        }
+        weights = native_weights(["a", "b"], maps, 900.0)
+        assert weights[patch].sum() == pytest.approx(25 * 900.0 / pixel**2)
+        keep = candidate_cells(["a", "b"], 2, maps, np.ones(shape, bool), 900.0, limits)[0]
+        assert keep.any() == kept, pixel
+
+
+def test_the_providers_reflectance_uncertainty_carries_into_the_band_depth():
+    """EMIT's L2A product gives each reflectance its uncertainty; the depth's standard deviation
+    follows from it to first order, and matches the spread of depths drawn from it."""
+
+    from mining_pipeline.core.remote_sensing.spectral_features import (
+        continuum_depth,
+        continuum_depth_sigma,
+    )
+
+    reflectance = (np.array([0.30]), np.array([0.25]), np.array([0.32]))
+    sigma = (np.array([0.004]), np.array([0.003]), np.array([0.005]))
+    rng = np.random.default_rng(0)
+    drawn = [r + s * rng.standard_normal(200_000) for r, s in zip(reflectance, sigma, strict=True)]
+    left, centre, right = drawn
+    spread = np.nanstd(continuum_depth(left, centre, right, 0.4))
+    assert continuum_depth_sigma(reflectance, sigma, 0.4)[0] == pytest.approx(spread, rel=0.02)
+    missing = (np.array([np.nan]), *reflectance[1:])
+    assert np.isnan(continuum_depth_sigma(missing, sigma, 0.4)[0])
+    # The floor takes the provider's uncertainty where it is the larger, and the image's noise
+    # elsewhere; the image's floor alone where the provider records none.
+    noise = indicator_floor.Noise(0.01, 60.0, 1.0)
+    provider = np.array([0.005, 0.02, np.nan])
+    floor = indicator_floor.indicator_floor(np.zeros(3), 0.0, noise, 3, provider=provider)
+    assert floor.cells == pytest.approx([0.03, 0.06, 0.03])
+    assert floor.value == pytest.approx(0.03)
+
+
+def test_the_zone_table_prints_each_p_value_beside_its_adjusted_value():
+    """The review found the chance tests in the summary alone; each zone's row now carries its
+    p-value and, in brackets, the value adjusted for the zones tested together."""
+
+    from mining_pipeline.products.mineral_systems_sheets import _p_value, _zone_rows
+
+    assert _p_value({"p_value": 0.004, "p_value_adjusted": 0.028}) == "0.004 (0.028)"
+    assert _p_value({"p_value": None, "p_value_adjusted": None}) == ""
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "zone_id": ["ZONE-001"],
+            "most_like_systems": ["skarn, porphyry"],
+            "most_like_share": [0.5],
+            "p_value": [0.012],
+            "p_value_adjusted": [0.03],
+            "runner_up": ["bif"],
+            "runner_up_share": [0.25],
+            "area_ha": [4.2],
+            "ranking": ["skarn 0.50, porphyry 0.50, bif 0.25"],
+        },
+        geometry=[box(X0, Y1 - 300, X0 + 300, Y1)],
+        crs=EPSG,
+    )
+    (row,) = _zone_rows(frame)
+    assert row[1:4] == ("skarn = porphyry", "0.50", "0.012 (0.03)")
+
+
+def test_a_product_the_library_no_longer_reads_says_so_in_its_title():
+    """The Sentinel-2 B12/B08 ratio rises on ferric iron, vegetation and moisture as much as on
+    ferrous iron, so no group reads it; its page says what it measures and that."""
+
+    from mining_pipeline.products.satellite_readings import not_read
+
+    library = ms.load_library(LIBRARY)
+    group = not_read("FerrousIndex_B12B08", library)
+    assert group is library.groups["ferrous_iron"] and group.unmapped
+    assert not_read("FerricIndex_B11B08", library) is None

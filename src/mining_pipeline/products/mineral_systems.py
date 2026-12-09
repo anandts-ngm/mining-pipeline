@@ -22,6 +22,7 @@ from typing import Any, cast
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
+from mining_pipeline.core.remote_sensing.mineral_systems import TIE
 from mining_pipeline.products import (
     geology_map,
     map_sheets,
@@ -51,6 +52,9 @@ SYSTEM_COLOURS = {
     "bif": ("iron formation", "148,35,78"),
     "greisen": ("greisen", "178,119,186"),
 }
+#: A zone whose best share several systems share is a tie, drawn in one neutral colour; the
+#: tied systems are named in its ``most_like_systems``.
+ZONE_COLOURS = {**SYSTEM_COLOURS, TIE: ("tie between systems", "128,128,128")}
 #: The opacity a ranked zone is filled with.
 ZONE_OPACITY = 0.8
 CANDIDATE_COLOUR = "#1f2a5a"
@@ -110,8 +114,27 @@ def read_run(folder: Path) -> MappingRun:
 
     folder, run_id = sheet_package.run_folder(Path(folder), MAPPING, SUMMARY_FILE)
     summary = cast(dict[str, Any], load_json(folder / SUMMARY_FILE, label="mineral systems"))
+    if "minimum_native_pixels" not in summary:
+        raise ValueError(
+            f"the mapping of run {run_id} was made before zones were labelled only with systems "
+            "that have a candidate area in them, ties reported and the chance test drawn from "
+            "surrogates (mineral-system library 1.4.0); map it again before drawing it"
+        )
     area = read_layer_as_written(folder / summary["package"], "area")
     return MappingRun(folder, run_id, summary, to_target_crs(area, int(summary["epsg"])))
+
+
+def zone_counts(zones) -> dict[str, int]:
+    """How many ranked zones each system is most like, a tied zone counting for each of the
+    systems it ties."""
+
+    from collections import Counter
+
+    if zones is None:
+        return {}
+    return dict(
+        Counter(name for names in zones["most_like_systems"] for name in str(names).split(", "))
+    )
 
 
 def system_classes(groups: int, minimum: int) -> dict[int, tuple[str, float, str]]:
@@ -229,8 +252,9 @@ GROUPS_TITLE = "Mineral groups"
 
 MAP_TIPS = {
     "candidates": '[% "candidate_id" %]: [% "groups_anomalous" %] ([% round("area_ha", 1) %] ha)',
-    "assemblage_ranking": '[% "zone_id" %]: most like [% "most_like" %] ([% "most_like_share" %]), '
-    'then [% "runner_up" %] ([% "runner_up_share" %]); shared: [% "shared_groups" %]',
+    "assemblage_ranking": '[% "zone_id" %]: most like [% "most_like_systems" %] '
+    '([% "most_like_share" %]), then [% "runner_up" %] ([% "runner_up_share" %]); shared: '
+    '[% "shared_groups" %]',
 }
 
 
@@ -303,7 +327,7 @@ def layers(
                     f"{colour},{round(255 * ZONE_OPACITY)}", f"{colour},255", 0.2
                 ),
             )
-            for name, (label, colour) in SYSTEM_COLOURS.items()
+            for name, (label, colour) in ZONE_COLOURS.items()
         ]
         found.append(
             package_outputs.Layer(
@@ -354,7 +378,7 @@ def tables(
 
     cell_ha = summary["grid"]["resolution_m"] ** 2 / 10000.0
     zones = frames.get("assemblage_ranking")
-    most = zones["most_like"].value_counts().to_dict() if zones is not None else {}
+    most = zone_counts(zones)
     systems, by_count, candidates = [], [], []
     for name, item in summary["systems"].items():
         frame = frames.get(f"{name}_candidates")
@@ -431,7 +455,7 @@ def _detail_rows(summary, frames, details) -> Any:
         if zones is not None:
             rows += [
                 {"detail_area": area, "layer": "assemblage_ranking", "feature": row.zone_id,
-                 "system": row.most_like}
+                 "system": row.most_like_systems}
                 for row in zones[zones.intersects(geometry)].itertuples()
             ]  # fmt: skip
         for name in summary["systems"]:

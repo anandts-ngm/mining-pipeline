@@ -22,11 +22,8 @@ from pydantic import Field, model_validator
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-from mining_pipeline.core.remote_sensing.mineral_systems import (
-    SUMMARY_FILE,
-    Grid,
-    array_on_grid,
-)
+from mining_pipeline.core.remote_sensing.mineral_inputs import Grid, array_on_grid
+from mining_pipeline.core.remote_sensing.mineral_systems import SUMMARY_FILE
 
 __all__ = ["BELIEF_RULE", "SatelliteSource", "assemblage_columns", "read_assemblage"]
 

@@ -609,6 +609,7 @@
         "resolution_m": 30.0,
         "percentile": 95.0,
         "minimum_polygon_area_m2": 20000.0,
+        "minimum_native_pixels": 4.0,
         "vegetation_ndvi": 0.3,
         "minimum_valid_pixels": 100,
         "silica_trend": {
@@ -619,10 +620,11 @@
       "basis": {
         "resolution_m": "One 30 m grid, the ASTER SWIR and Sentinel-2 SWIR support.",
         "percentile": "Judgement: an indicator is anomalous above its 95th percentile inside the area, the strongest twentieth of its own values, and above its physical floor (the library's anomaly). No published source sets the share; the floor, each group's recorded anomalous share and the chance test show what the choice gives in an area.",
-        "minimum_polygon_area_m2": "Judgement: a candidate area is at least 2 ha, about 22 cells of the 30 m grid and two and a half 90 m thermal pixels, so that one thermal pixel or a few scattered cells do not make an area; no published source sets the area.",
+        "minimum_polygon_area_m2": "Judgement: a candidate area, zone or silica trend is at least 2 ha, 23 cells of the 30 m grid (the area rounded up to whole cells), so that a few scattered cells do not make an area; the native pixels it must also span are minimum_native_pixels. No published source sets the area.",
+        "minimum_native_pixels": "Judgement: a candidate area, zone or silica trend also spans at least four of its coarsest sensor's own pixels, two by two: 2 ha are 23 cells of the 30 m grid but only two 100 m ASTER GED pixels or two and a half 90 m thermal pixels, and an area resting on one or two pixels is one or two measurements, whatever the cells it is drawn on. A sensor's pixel is its independent pixel, the larger of its delivered pixel and the band sampling it records; at each cell the coarsest among the indicators that make the area's groups anomalous there counts. The minimum mapping unit decides which patches a map keeps and changes their number and size (Saura 2002, International Journal of Remote Sensing 23, 4853-4880); no published rule sets it in pixels.",
         "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. An ASTER L1B indicator is masked where its own scene's NDVI exceeds it.",
         "minimum_valid_pixels": "Judgement: an indicator with fewer than 100 cells in the area is not used, because its 95th percentile would then rest on fewer than five cells; no published source sets the number.",
-        "silica_trend": "Judgement: a silica anomaly is an elongate trend where its principal axis is at least 300 m long and three times its width; no published source sets either limit. Four 90 m thermal pixels in a row or on a diagonal already pass them, so randomly placed anomalies draw trends too, and the mapping records the count beside the counts that as many randomly placed thermal pixels draw (silica_trend_null)."
+        "silica_trend": "Judgement: a silica anomaly is an elongate trend where its principal axis is at least 300 m long and three times its width; no published source sets either limit. Four 90 m thermal pixels in a row or on a diagonal already pass the length and elongation, so clustered anomalies draw trends by chance too, and the mapping records the count beside the counts drawn by surrogates of the silica map that keep how far its anomalies cluster and lose any preferred direction (silica_trend_null)."
       }
     },
     "geology.package": {
@@ -766,7 +768,7 @@
         "grid.window_radius_m": "Judgement: a disc 500 m across (19.6 ha). It holds a body the catalogue calls small (size.small_below_m, 250 m) twice over, and about twenty soil stations at the coarsest spacing held (Zuun, 99 m), enough for the geochemistry rule's share of a tenth to be read, and about 220 of the mineral-systems run's 30 m cells against its minimum of ten. No published source sets it.",
         "grid.depth_from_m": "The catalogue's areas are read from the ground down to each kind's area_depth_m; a map reads its windows the same way.",
         "magnetics.models": "See magnetics.basis.",
-        "validation?.draws": "999 permutations of the holes' labels and 999 shifts of the map, the draws the mineral-systems chance test makes (library null.shifts); a p-value then resolves 0.001.",
+        "validation?.draws": "999 permutations of the holes' labels and 999 shifts of the map, the draws the mineral-systems chance test makes (library null.draws); a p-value then resolves 0.001.",
         "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references."
       }
     },

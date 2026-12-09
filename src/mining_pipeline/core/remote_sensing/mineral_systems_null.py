@@ -48,10 +48,10 @@ from mining_pipeline.core.remote_sensing.mineral_features import (
     GroupMap,
     Limits,
     Reading,
+    candidate_cells,
     elongate_parts,
     feature_support,
-    large_parts,
-    native_weights,
+    pixel_weights,
     zones,
 )
 
@@ -194,30 +194,6 @@ def _drawn(
         )
         for group, m in maps.items()
     }
-
-
-def candidate_cells(
-    groups: list[str],
-    minimum: int,
-    maps: dict[str, GroupMap],
-    inside: np.ndarray,
-    cell_area: float,
-    limits: Limits,
-    support: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """A system's candidate areas: connected cells observed inside the area where at least
-    ``minimum`` of its ``groups`` are anomalous, each feature and acquisition counted once
-    (``support``, counted here where not given), that reach ``limits`` in cells and in native
-    pixels (``mineral_features.large_parts``); where they lie, the labels and their number."""
-
-    observed = np.zeros(inside.shape, bool)
-    for group in groups:
-        observed |= maps[group].observed
-    if support is None:
-        support = feature_support(groups, maps, inside.shape)
-    return large_parts(
-        observed & inside & (support >= minimum), native_weights(groups, maps, cell_area), limits
-    )
 
 
 def _observed(groups: list[str], maps: dict[str, GroupMap], grid: Any) -> np.ndarray:
@@ -398,10 +374,7 @@ def trend_null(
     are more elongate than clusters of their size without a preferred direction.
     """
 
-    pixel = silica.pixel if silica.pixel is not None else np.full(silica.observed.shape, np.nan)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        weights = cell_area / pixel**2
-    weights = np.where(np.isfinite(weights), weights, 1.0)
+    weights = pixel_weights(silica.pixel, cell_area, silica.observed.shape)
     count = len(
         elongate_parts(silica.anomalous, limits, minimum_length, minimum_elongation, weights)[1]
     )

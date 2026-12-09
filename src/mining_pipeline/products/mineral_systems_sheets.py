@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.remote_sensing.mineral_systems import TIE
 from mining_pipeline.products import (
     color_ramps,
     map_sheets,
@@ -44,9 +45,11 @@ from mining_pipeline.products.mineral_systems import (
     SYSTEM_COLOURS,
     TREND_COLOUR,
     UNOBSERVED,
+    ZONE_COLOURS,
     ZONE_OPACITY,
     class_rgba,
     system_classes,
+    zone_counts,
 )
 from mining_pipeline.strict_json import write_json
 
@@ -58,8 +61,8 @@ _MAP = (0.05, 0.09, 0.52, 0.80)
 #: heading, and the height a sheet gives it, as a share of the sheet's: what 50 rows of one line
 #: take under a heading of one.
 _ZONE_SIZE = 6.4
-_ZONE_WIDTHS = (0.07, 0.09, 0.04, 0.05, 0.09, 0.04, 0.05, 0.11, 0.45)
-_ZONE_HEADER = ("Zone", "Most like", "Share", "Chance pct", "Runner-up", "Share", "Area ha",
+_ZONE_WIDTHS = (0.07, 0.11, 0.04, 0.09, 0.10, 0.04, 0.05, 0.11, 0.37)
+_ZONE_HEADER = ("Zone", "Most like", "Share", "p (adjusted)", "Runner-up", "Share", "Area ha",
                 "Centre E, N", "All")  # fmt: skip
 _ZONE_ROOM = sheet_tables.table_line(_ZONE_SIZE) * (1 + sheet_tables.HEADING_GAP + 50)
 #: Characters a line of a map's key holds. A mapped line layer's name is wrapped at it, not
@@ -313,17 +316,24 @@ def _methods(summary: dict[str, Any]) -> list[str]:
         "pixels a cell averages). An indicator read on several dates is anomalous where at "
         "least half of the dates observing a cell, and at least two where two or more observe "
         "it, call it so. At each cell a mineral group takes the answer of its most specific "
-        "indicator that observes the cell.",
+        "indicator that observes the cell and detects anything in the area; an indicator that "
+        "calls no cell anomalous does not overrule the next. Where the provider records each "
+        "band's uncertainty (EMIT), a band depth's floor stands on the larger of that "
+        "uncertainty, carried through the depth, and the image's noise.",
         str((summary.get("crosstalk") or {}).get("basis") or ""),
         "A system's map counts the anomalous groups of its assemblage in each cell, each "
-        "absorption feature once: groups seen only through one shared feature count as one. A "
-        "candidate area is a connected patch where the count reaches the system's minimum, of at "
-        f"least {_hectares(summary.get('minimum_polygon_area_m2'))}; a group belongs to it where "
-        "it is anomalous in at least a tenth of the patch's cells.",
-        "Each ranked zone, a patch where any deposit system reaches its minimum, carries the "
-        "system whose assemblage best overlaps the groups it shows: the groups both hold over "
-        "the groups either holds (Jaccard similarity), each feature counted once.",
+        "absorption feature and each acquisition once: groups seen only through one shared "
+        "feature, or read only from one satellite overpass, count as one. A candidate area is a "
+        "connected patch where the count reaches the system's minimum, of at least "
+        f"{_hectares(summary.get('minimum_polygon_area_m2'))} and "
+        f"{_pixels(summary)} of its coarsest sensor's own pixels; a group belongs to it where it "
+        "is anomalous in at least a tenth of the patch's cells.",
+        "Each ranked zone, a connected part of the deposit systems' candidate areas, carries the "
+        "system with a candidate area in it whose assemblage best overlaps the groups it shows: "
+        "the groups both hold over the groups either holds (Jaccard similarity), each feature "
+        "and acquisition counted once. Systems sharing the best share are reported as a tie.",
         _null_statement(summary),
+        NOT_SCORED,
         str((summary.get("dry_vegetation") or {}).get("unscreened") or ""),
         "An elongate silica anomaly is a connected silica anomaly at least "
         f"{trend['minimum_length_m']:g} m long and {trend['minimum_elongation']:g} times longer "
@@ -350,16 +360,19 @@ def _summary_sheet(c: _Context):
         f"the area where it also exceeds its featureless value, or the area's median, by "
         f"{_multiple(s)} times the noise of a cell's value; read on several dates, where at "
         "least half of them and at least two call it so. At each cell a mineral group takes "
-        "the answer of its most specific indicator that observes the cell. ASTER indices that "
-        "measure SWIR band 5 are read only from crosstalk-corrected SWIR.",
-        "A system's map counts its anomalous groups in every cell, each absorption feature once. "
-        "A candidate area is a connected patch where the count reaches the system's minimum, at "
-        f"least {_hectares(s.get('minimum_polygon_area_m2'))}.",
-        "Each ranked zone carries the system whose declared assemblage best overlaps the groups "
-        "the zone shows: the groups both hold over the groups either holds, so 1.00 is the "
-        "system's assemblage exactly and a zone showing groups a system does not predict scores "
-        "that system lower.",
+        "the answer of its most specific indicator that observes the cell and detects anything. "
+        "ASTER indices that measure SWIR band 5 are read only from crosstalk-corrected SWIR.",
+        "A system's map counts its anomalous groups in every cell, each absorption feature and "
+        "each satellite overpass once. A candidate area is a connected patch where the count "
+        f"reaches the system's minimum, at least {_hectares(s.get('minimum_polygon_area_m2'))} "
+        f"and {_pixels(s)} of its coarsest sensor's own pixels.",
+        "Each ranked zone carries the system with a candidate area in it whose declared "
+        "assemblage best overlaps the groups the zone shows: the groups both hold over the "
+        "groups either holds, so 1.00 is the system's assemblage exactly and a zone showing "
+        "groups a system does not predict scores that system lower. Systems sharing the best "
+        "share are a tie.",
         _null_statement(s),
+        NOT_SCORED,
         "Anomalies are relative to the area: the maps show where in the area each assemblage is "
         "best expressed. Thermal pixels of 70-100 m resolve silicified zones and vein swarms "
         "rather than single veins.",
@@ -374,9 +387,9 @@ def _summary_sheet(c: _Context):
     )
     figure.text(0.04, 0.50, "Sources", fontsize=10, fontweight="bold", va="top")
     map_sheets.wrapped(figure, sources, x=0.04, y=0.47, width=92, bottom=0.07, size=7.2)
-    zones = c.layers.get("assemblage_ranking")
-    most = Counter(zones["most_like"]) if zones is not None else Counter()
-    rows = [("System", "Groups (min)", "Candidates", "Candidate ha", "Zones", "x chance (pct)")]
+    most = zone_counts(c.layers.get("assemblage_ranking"))
+    rows = [("System", "Groups (min)", "Candidates", "Candidate ha", "Zones", "x chance",
+             "p (adjusted)")]  # fmt: skip
     for name, item in s["systems"].items():
         candidates = c.layers.get(f"{name}_candidates")
         hectares = float(candidates["area_ha"].sum()) if candidates is not None else 0.0
@@ -387,13 +400,15 @@ def _summary_sheet(c: _Context):
                 str(item["candidates"]),
                 f"{hectares:,.1f}",
                 str(most.get(name, "")) if name in SYSTEM_COLOURS else "",
-                _chance(item.get("coverage")),
+                _over_chance(item.get("coverage")),
+                _p_value(item.get("coverage")),
             )
         )
     figure.text(0.5, 0.86, "Systems", fontsize=10, fontweight="bold", va="top")
     bottom = sheet_tables.table(
-        figure, rows, x=0.5, y=0.83, widths=(0.15, 0.065, 0.07, 0.065, 0.04, 0.09), size=7.2
-    )
+        figure, rows, x=0.5, y=0.83, widths=(0.13, 0.06, 0.055, 0.06, 0.035, 0.045, 0.08),
+        size=7.2,
+    )  # fmt: skip
     groups = [
         f"{_group(name)}: observed over {100 * item['observed_fraction']:.1f} % of the area, "
         f"{anomalous_words(item['anomalous_cells'], c.cell_ha)}"
@@ -415,7 +430,7 @@ def _ranking_sheet(c: _Context):
     )
     axes = _map(figure, c, _MAP, c.licence_frame)
     counts = Counter(zones["most_like"])
-    for name, (_label, colour) in SYSTEM_COLOURS.items():
+    for name, (_label, colour) in ZONE_COLOURS.items():
         for geometry in zones.loc[zones["most_like"] == name, "geometry"]:
             _fill(axes, geometry, _rgb(colour), alpha=ZONE_OPACITY, edge=_rgb(colour), zorder=2)
     _trend_axes(axes, c)
@@ -425,7 +440,7 @@ def _ranking_sheet(c: _Context):
     map_sheets.north_arrow(figure, x=0.6, y=0.12, height=0.06)
     handles = [
         Patch(facecolor=_rgb(colour), edgecolor=_rgb(colour), label=f"{label} ({counts[name]})")
-        for name, (label, colour) in SYSTEM_COLOURS.items()
+        for name, (label, colour) in ZONE_COLOURS.items()
         if counts.get(name)
     ]
     handles += _context_handles(c, trends=True)
@@ -434,9 +449,10 @@ def _ranking_sheet(c: _Context):
         frameon=False, title="Zone most like (zones)", title_fontsize=7.5, alignment="left",
     )  # fmt: skip
     notes = [
-        "A zone is a connected patch where any deposit system reaches its minimum groups. Its "
-        "colour is the system whose declared assemblage best overlaps the groups it shows "
-        "(groups both hold over groups either holds). The fifteen largest zones are labelled.",
+        "A zone is a connected part of the deposit systems' candidate areas. Its colour is the "
+        "system with a candidate area in it whose declared assemblage best overlaps the groups "
+        "it shows (groups both hold over groups either holds); grey where systems tie for it. "
+        "The fifteen largest zones are labelled.",
         *(
             f"{row['zone_id']} ({row['area_ha']:.1f} ha): {row['ranking']}."
             for row in largest.to_dict("records")
@@ -623,7 +639,7 @@ def _detail_sheet(c: _Context, name: str, geometry):
     near = zones[zones.intersects(_box(frame))] if zones is not None else None
     if near is not None:
         for row in near.to_dict("records"):
-            colour = _rgb(SYSTEM_COLOURS[row["most_like"]][1])
+            colour = _rgb(ZONE_COLOURS[row["most_like"]][1])
             _fill(axes, row["geometry"], colour, alpha=0.75, edge=colour, zorder=2)
     trends = c.layers.get("silica_trends")
     if trends is not None:
@@ -637,8 +653,8 @@ def _detail_sheet(c: _Context, name: str, geometry):
     map_sheets.north_arrow(figure, x=0.6, y=0.12, height=0.06)
     shown = Counter(near["most_like"]) if near is not None else Counter()
     handles = [
-        Patch(facecolor=_rgb(colour), label=f"most like {label}")
-        for key, (label, colour) in SYSTEM_COLOURS.items()
+        Patch(facecolor=_rgb(colour), label=f"most like {label}" if key != TIE else label)
+        for key, (label, colour) in ZONE_COLOURS.items()
         if shown.get(key)
     ]
     handles += [Patch(facecolor="none", edgecolor=DETAIL_COLOUR, lw=1.4, label=name)]
@@ -768,7 +784,7 @@ def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
         why = (
             f"the cells where {where} anomalous cover {reaching:,.2f} ha in all, in connected "
             f"patches each smaller than the {_hectares(summary.get('minimum_polygon_area_m2'))} "
-            "a candidate area needs"
+            f"or the {_pixels(summary)} of its sensors' own pixels a candidate area needs"
         )
     elif by_count:
         most = max(by_count)
@@ -786,18 +802,26 @@ def _no_candidate(item: dict[str, Any], summary: dict[str, Any]) -> str:
     return why
 
 
+def _system_names(names) -> str:
+    """Systems named in a zone's column (``, ``-joined), each by its short label, a tie joined
+    by ``=``."""
+
+    if not isinstance(names, str) or not names:
+        return ""
+    return " = ".join(SYSTEM_COLOURS.get(name, (name, ""))[0] for name in names.split(", "))
+
+
 def _zone_rows(zones) -> list[tuple[str, ...]]:
     rows = []
     for row in zones.to_dict("records"):
         centre = row["geometry"].representative_point()
-        percentile = row.get("null_percentile")
         rows.append(
             (
                 row["zone_id"],
-                SYSTEM_COLOURS.get(row["most_like"], (row["most_like"], ""))[0],
+                _system_names(row["most_like_systems"]),
                 f"{row['most_like_share']:.2f}",
-                "" if percentile is None or percentile != percentile else f"{percentile:.0f}",
-                SYSTEM_COLOURS.get(row["runner_up"], (row["runner_up"] or "", ""))[0],
+                _p_value(row),
+                _system_names(row["runner_up"]),
                 f"{row['runner_up_share']:.2f}" if row["runner_up"] else "",
                 f"{row['area_ha']:.1f}",
                 f"{centre.x:.0f}, {centre.y:.0f}",
@@ -819,33 +843,76 @@ def _multiple(summary: dict[str, Any]) -> str:
     return f"{float(summary.get('noise_multiple') or 0):g}"
 
 
-def _chance(record: dict[str, Any] | None) -> str:
-    """A system's coverage over the null's median, with where it falls in the null."""
+#: What the mapping is for, said on its sheets: the owner's decision of 9 December 2026 keeps
+#: the satellite out of both integrators (``evidence_contract.SATELLITE_SET_ASIDE``).
+NOT_SCORED = (
+    "The mapping is descriptive: neither the deposit maps nor the deposit hypotheses score it, "
+    "and it never says that a deposit exists."
+)
 
-    if not record or record.get("null_percentile") is None:
+
+def _pixels(summary: dict[str, Any]) -> str:
+    return f"{float(summary.get('minimum_native_pixels') or 0):g}"
+
+
+def _over_chance(record: dict[str, Any] | None) -> str:
+    """A system's coverage over the null's median."""
+
+    ratio = (record or {}).get("coverage_over_chance")
+    return "" if ratio is None else f"{ratio:.2f}"
+
+
+def _number(value) -> float | None:
+    return None if value is None or value != value else float(value)
+
+
+def _p_value(record: dict[str, Any] | None) -> str:
+    """A p-value with its Benjamini-Hochberg adjusted value in brackets; empty where untested."""
+
+    p = _number((record or {}).get("p_value"))
+    if p is None:
         return ""
-    ratio = record.get("coverage_over_chance")
-    return f"{'-' if ratio is None else f'{ratio:.2f}'} ({record['null_percentile']:.0f})"
+    adjusted = _number((record or {}).get("p_value_adjusted"))
+    return f"{p:.3g}" + ("" if adjusted is None else f" ({adjusted:.3g})")
 
 
 def _null_statement(summary: dict[str, Any]) -> str:
-    """What the permutation null says, for the Methods and summary sheets."""
+    """What the chance test says, for the Methods and summary sheets."""
 
     null = summary.get("null") or {}
     if not null:
         return ""
     share = null.get("null_best_share_p95")
     expected = null.get("zones_expected_above_null_p95")
+    if share is None:
+        return (
+            f"Against chance: {null['draws']} surrogate sets (seed {null['seed']}) replace every "
+            "indicator's values by a surrogate that keeps the values, their spatial "
+            "autocorrelation and their correlation with every other indicator, and loses only "
+            "where they lie; the mapping is repeated on each. A system's coverage is given as a "
+            "multiple of the surrogates' median, with its p-value. No surrogate set draws a zone"
+            + (
+                f", so the area's {null['zones']} zones have no chance zones to be placed among: "
+                f"a zone at all is rarer than chance (p < {1 / (null['draws'] + 1):.2g})"
+                if null["zones"]
+                else ", nor does the area"
+            )
+            + ". The tables give each p-value and, in brackets, its value adjusted for the "
+            "systems tested together (Benjamini-Hochberg)."
+        )
     return (
-        f"Against chance: each feature's anomaly map was shifted at random as a whole "
-        f"{null['shifts']} times (seed {null['seed']}) and the mapping repeated. A system's "
-        "coverage is given as a multiple of the shifted sets' median with the percentile of the "
-        "shifted sets it beats; each zone's best share is placed among the best shares of the "
-        f"zones chance draws (95th percentile {'-' if share is None else f'{share:.2f}'}). "
+        f"Against chance: {null['draws']} surrogate sets (seed {null['seed']}) replace every "
+        "indicator's values by a surrogate that keeps the values, their spatial "
+        "autocorrelation and their correlation with every other indicator, and loses only where "
+        "they lie; the mapping is repeated on each. A system's coverage is given as a multiple "
+        "of the surrogates' median, with its p-value; each zone's best share is placed among the "
+        "best shares of the zones chance draws (95th percentile "
+        f"{'-' if share is None else f'{share:.2f}'}). "
         f"{null['zones_above_null_p95']} of {null['zones']} zones exceed it"
         + ("" if expected is None else f", where chance alone would put {expected:g} there")
         + f"; chance draws {null['null_zones_median']:g} zones in the median set. The tables "
-        "give each p-value beside its value adjusted for the systems or zones tested together."
+        "give each p-value and, in brackets, its value adjusted for the systems or zones tested "
+        "together (Benjamini-Hochberg)."
     )
 
 

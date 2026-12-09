@@ -1,7 +1,7 @@
 """How noisy one grid cell's value of a mineral-system indicator is, and the floor an anomaly
-must clear: the support pixel's noise scaled to the cell (``cell_noise``) and the larger of the
-indicator's percentile and its featureless value plus a multiple of that noise
-(``indicator_floor``).
+must clear: the support pixel's noise scaled to the cell (``cell_noise``), or the provider's own
+uncertainty where it records one and it is larger, and the larger of the indicator's percentile
+and its featureless value plus a multiple of that noise (``indicator_floor``).
 """
 
 from __future__ import annotations
@@ -89,18 +89,33 @@ def cell_noise(
 class Floor:
     """An indicator's physical floor: ``featureless`` (or the area median, ``baseline``, where
     the indicator has none or is not read from a surface quantity, ``basis`` saying which) plus
-    ``multiple`` times the ``noise`` of one grid cell's value."""
+    ``multiple`` times the noise of one grid cell's value: the ``noise`` measured on the image,
+    or, cell by cell, the standard deviation the provider's own uncertainty gives the value
+    (``provider``, on the grid; none where the provider records none) where that is larger."""
 
     featureless: float | None
     baseline: float
     noise: Noise
     multiple: float
     basis: str = "featureless value"
+    provider: np.ndarray | None = None
 
     @property
     def value(self) -> float:
+        """The floor on the image's noise alone."""
+
         cell = self.noise.cell
         return self.baseline + self.multiple * cell if math.isfinite(cell) else math.inf
+
+    @property
+    def cells(self) -> np.ndarray | float:
+        """The floor at each cell, the provider's uncertainty taken where it is the larger; the
+        image's floor alone where the provider records none."""
+
+        if self.provider is None:
+            return self.value
+        noise = np.fmax(self.provider, self.noise.cell)
+        return np.where(np.isfinite(noise), self.baseline + self.multiple * noise, math.inf)
 
 
 def indicator_floor(
@@ -110,18 +125,20 @@ def indicator_floor(
     multiple: float,
     *,
     surface: bool = True,
+    provider: np.ndarray | None = None,
 ) -> Floor:
     """The floor of an indicator over its values on the grid. The featureless value holds only
     for an indicator computed from surface reflectance or emissivity (``surface``); otherwise,
     and where it has none, the floor stands on the area median. An indicator whose noise cannot
-    be measured has an infinite floor, so it calls nothing anomalous rather than everything."""
+    be measured has an infinite floor, so it calls nothing anomalous rather than everything,
+    except where ``provider`` gives its value's uncertainty."""
 
     if featureless is not None and surface:
-        return Floor(featureless, float(featureless), noise, multiple)
+        return Floor(featureless, float(featureless), noise, multiple, provider=provider)
     finite = values[np.isfinite(values)]
     basis = (
         "area median: no featureless value"
         if featureless is None
         else "area median: read from top-of-atmosphere reflectance"
     )
-    return Floor(None, float(np.median(finite)), noise, multiple, basis)
+    return Floor(None, float(np.median(finite)), noise, multiple, basis, provider)

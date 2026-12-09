@@ -506,7 +506,11 @@ def methods(d: Drawing, pages: Sequence[Page]) -> list[str]:
         f"What each product measures and does not is quoted from the mineral-system library "
         f"{library.version} (its indicators' bases, the features they are built to measure, its "
         "dry-vegetation screen and its ASTER crosstalk rule) and from the limitations the run "
-        "recorded with the product; a product the library does not read says so.",
+        "recorded with the product; a product the library does not read says so. A page's title "
+        "says what its product measures (an absorption depth at its centre wavelength, or a "
+        "ratio of two bands) and the mineral group the library reads it for.",
+        "The package is descriptive: neither the deposit maps nor the deposit hypotheses score "
+        "the satellite products or the mineral-system mapping read from them.",
         *(["References: " + " ".join(cited)] if cited else []),
         "The run records: " + sentences(d.run.limitations) if d.run.limitations else "",
     ]

@@ -12,6 +12,7 @@ import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon, box
 
+from mining_pipeline.core.remote_sensing import mineral_inputs
 from mining_pipeline.core.remote_sensing import mineral_systems as ms
 from tests.helpers.rasters import write_raster
 from tests.test_mineral_systems import CELL, EPSG, LIBRARY, SIZE, X0, Y1, _evidence_runs, _scene
@@ -77,8 +78,8 @@ def _sealed_mapping(project, monkeypatch, tmp_path):
     config, register, work = project
     satellite, geology = _evidence_runs(tmp_path)
     products = _scene(tmp_path)
-    monkeypatch.setattr(ms, "satellite_products", lambda run: products)
-    monkeypatch.setattr(ms, "geology_products", lambda run: [])
+    monkeypatch.setattr(mineral_inputs, "satellite_products", lambda run: products)
+    monkeypatch.setattr(mineral_inputs, "geology_products", lambda run: [])
     systems, package = _licence(work / "licence")
     invocation = _invoke(
         work, "mapping", systems, {"satellite_run": str(satellite), "geology_run": str(geology)}
@@ -150,7 +151,10 @@ def _combined_drawing(systems: Path, satellite: Path, geology: Path, output: Pat
         spec,
         ms.load_library(Path(spec.library)),
         area,
-        [*ms.satellite_products(satellite), *ms.geology_products(geology)],
+        [
+            *mineral_inputs.satellite_products(satellite),
+            *mineral_inputs.geology_products(geology),
+        ],
         output,
         read_vector=read_vector,
     )

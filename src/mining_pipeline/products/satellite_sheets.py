@@ -34,7 +34,14 @@ from mining_pipeline.products import (
 )
 from mining_pipeline.products.mineral_systems import class_rgba
 from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM, srgb_image
-from mining_pipeline.products.satellite_readings import reading, recorded, sentences, wavelengths
+from mining_pipeline.products.satellite_readings import (
+    measure,
+    reading,
+    recorded,
+    sentences,
+    title,
+    wavelengths,
+)
 from mining_pipeline.products.satellite_run import Product, SatelliteRun, Scene
 
 __all__ = [
@@ -390,12 +397,13 @@ def _analytical(d: Drawing) -> list[Page]:
                 scalars.setdefault(product.name, []).append(product)
         for name, products in scalars.items():
             ordered = by_completeness(d, products)
-            group = f"{name}, {run.scene(ordered[0].scene).source}"
+            heading = title(ordered[0], d.library)
+            group = f"{heading}, {run.scene(ordered[0].scene).source}"
             for product, page_name in _dated(d, ordered, name):
                 pages.append(
                     Page(
                         name=page_name,
-                        title=name,
+                        title=heading,
                         place=_source(run.scene(product.scene)),
                         kind="scalar",
                         products=(product,),
@@ -963,7 +971,7 @@ def product_sheet(d: Drawing, page: Page):
     sheet_package.side_column(
         drawing,
         colour_scale=scale,
-        scale_title=f"{product.name}{_unit(product)}",
+        scale_title=f"{measure(product)}{_unit(product)}",
         scale_notes=_scale_notes(d, page),
         notes=notes,
     )

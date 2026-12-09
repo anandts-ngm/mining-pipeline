@@ -1,4 +1,6 @@
-"""``remote-sensing.package``: a finished satellite run drawn as A4 sheets."""
+"""``remote-sensing.package``: a finished satellite run drawn as A4 sheets; with the
+mineral-system mapping read from it, where one is named, refused unless the mapping read this
+run."""
 
 from __future__ import annotations
 
@@ -22,7 +24,10 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     refuse_parameters(operation, "satellite package settings belong in the native source_spec")
     return satellite_package.execute(
-        native_path(operation), operation.path("satellite_run"), output
+        native_path(operation),
+        operation.path("satellite_run"),
+        output,
+        mineral_systems_run=operation.path("mineral_systems_run", optional=True),
     )
 
 
@@ -36,8 +41,8 @@ OPERATION = ScientificOperation(
     id="remote-sensing.package",
     phase_id="02",
     run=_run,
-    input_keys=("satellite_run",),
-    run_folder_inputs=("satellite_run",),
+    input_keys=("satellite_run", "mineral_systems_run"),
+    run_folder_inputs=("satellite_run", "mineral_systems_run"),
     native_spec=True,
     native_keys=frozenset(
         {

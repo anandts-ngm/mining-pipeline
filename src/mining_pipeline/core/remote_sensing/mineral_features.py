@@ -41,11 +41,13 @@ __all__ = [
     "Reading",
     "Response",
     "Zone",
+    "candidate_cells",
     "elongate_parts",
     "feature_support",
     "independent_count",
     "large_parts",
     "native_weights",
+    "pixel_weights",
     "shared_acquisitions",
     "shared_features",
     "shown_by_part",
@@ -243,22 +245,31 @@ def feature_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.n
     return out
 
 
+def pixel_weights(pixel: np.ndarray | None, cell_area: float, shape) -> np.ndarray:
+    """Per cell, how many native pixels of ``pixel`` metres it holds: the grid cell's area over
+    the pixel's (one where the pixel is unknown). A patch's weights sum to the native pixels it
+    spans, so a patch of 23 cells of 30 m drawn from 100 m ASTER GED pixels spans two."""
+
+    if pixel is None:
+        return np.ones(shape)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        weights = cell_area / pixel**2
+    return np.where(np.isfinite(weights), weights, 1.0)
+
+
 def native_weights(
     groups: Sequence[str], maps: dict[str, GroupMap], cell_area: float
 ) -> np.ndarray:
-    """Per cell, how many native pixels it holds: the grid cell's area over the area of the
-    coarsest native pixel among the indicators that make the ``groups`` anomalous there (one
-    where none is anomalous or the pixel is unknown). A patch's weights sum to the native pixels
-    it spans, so a patch of 23 cells of 30 m drawn from 100 m ASTER GED pixels spans two."""
+    """:func:`pixel_weights` of the coarsest native pixel among the indicators that make the
+    ``groups`` anomalous at each cell."""
 
-    coarsest = np.full(next(iter(maps.values())).observed.shape, np.nan)
+    shape = next(iter(maps.values())).observed.shape
+    coarsest = np.full(shape, np.nan)
     for group in groups:
         found = maps[group]
         if found.pixel is not None:
             coarsest = np.fmax(coarsest, np.where(found.anomalous, found.pixel, np.nan))
-    with np.errstate(invalid="ignore", divide="ignore"):
-        weights = cell_area / coarsest**2
-    return np.where(np.isfinite(weights), weights, 1.0)
+    return pixel_weights(coarsest, cell_area, shape)
 
 
 class Limits(NamedTuple):
@@ -284,6 +295,30 @@ def large_parts(
     keep = (size >= limits.cells) & (pixels >= limits.pixels - 1e-9)
     keep[0] = False
     return keep[labels], labels, count
+
+
+def candidate_cells(
+    groups: list[str],
+    minimum: int,
+    maps: dict[str, GroupMap],
+    inside: np.ndarray,
+    cell_area: float,
+    limits: Limits,
+    support: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """A system's candidate areas: connected cells observed inside the area where at least
+    ``minimum`` of its ``groups`` are anomalous, each feature and acquisition counted once
+    (``support``, counted here where not given), that reach ``limits`` in cells and in native
+    pixels (:func:`large_parts`); where they lie, the labels and their number."""
+
+    observed = np.zeros(inside.shape, bool)
+    for group in groups:
+        observed |= maps[group].observed
+    if support is None:
+        support = feature_support(groups, maps, inside.shape)
+    return large_parts(
+        observed & inside & (support >= minimum), native_weights(groups, maps, cell_area), limits
+    )
 
 
 def shown_by_part(

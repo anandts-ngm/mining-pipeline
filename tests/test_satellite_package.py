@@ -252,6 +252,7 @@ def test_a_product_of_several_dates_has_a_page_per_date_on_one_stretch_most_comp
     index, 6 December 2026); each date is now a page of its own, the date holding a value over
     more of the licence first, both on one stretch, and each page says where the other is."""
 
+    from mining_pipeline.products.satellite_readings import title
     from mining_pipeline.products.satellite_sheets import by_completeness, plan, prepare, sheets
 
     run, _, _, _ = built
@@ -262,7 +263,7 @@ def test_a_product_of_several_dates_has_a_page_per_date_on_one_stretch_most_comp
     assert [p.scene for p in by_completeness(drawing, products)] == [fixture.CLEAR, fixture.CLOUDY]
     pages = plan(drawing)
     prepare(drawing, pages)
-    iron = [page for page in pages if page.group.startswith("IronOxideIndex_B04B02")]
+    iron = [page for page in pages if page.name.startswith("IronOxideIndex_B04B02")]
     assert [page.name for page in iron] == [
         "IronOxideIndex_B04B02_2026-10-04",
         "IronOxideIndex_B04B02_2026-09-14",
@@ -275,9 +276,12 @@ def test_a_product_of_several_dates_has_a_page_per_date_on_one_stretch_most_comp
     assert "one stretch for the dates drawn" in words
     assert "on 2 dates, each on a page of its own, the most complete first" in words
     assert "(this page)" in words
-    # The scene is the place the page's title is for, in the one title format of every package.
+    # The scene is the place the page's title is for, in the one title format of every package;
+    # the title says what the product measures and the group it is read for, not its identifier.
     scene = drawing.run.scene(fixture.CLOUDY)
-    assert f"{scene.source} 2026-09-14: IronOxideIndex_B04B02" in words
+    heading = title(products[0], drawing.library)
+    assert heading.startswith("Band ratio B04/B02 (") and "IronOxideIndex" not in heading
+    assert f"{scene.source} 2026-09-14: {heading}" in words
 
 
 def test_every_page_is_a_map_page_of_the_shared_layout(built):
@@ -386,7 +390,8 @@ def test_the_operation_accepts_exactly_the_package_settings(built):
     _, spec, _, _ = built
     operation = operation_spec("remote-sensing.package")
     assert operation.native_keys == set(PackageSpec.model_fields)
-    assert operation.run_folder_inputs == ("satellite_run",) and operation.phase_id == "02"
+    assert operation.run_folder_inputs == ("satellite_run", "mineral_systems_run")
+    assert operation.phase_id == "02"
     document = json.loads(spec.read_text(encoding="utf-8"))
     bound = {path.name for path in source_paths(document, spec.parent)}
     assert bound == {"licence.gpkg", "areas.gpkg", "dem.tif", "mineral_systems.json"}
@@ -403,3 +408,47 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
     assert maps and not [(panel.sheet, panel.title) for panel in maps if panel.shrunk]
     (pdf,) = (tmp_path / "out" / "package").glob("*.pdf")
     assert a4_landscape(pdf)
+
+
+def _mapping(folder, satellite_run, version):
+    """A mineral-system mapping's scientific folder that read ``satellite_run`` with library
+    ``version``, as its operation records it."""
+
+    from mining_pipeline.core.remote_sensing.mineral_systems import SUMMARY_FILE
+
+    folder.mkdir(parents=True)
+    (folder / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.mineral-systems"}), encoding="utf-8"
+    )
+    (folder / "Operation_Spec.json").write_text(
+        json.dumps({"resolved_inputs": {"satellite_run": str(satellite_run)}}), encoding="utf-8"
+    )
+    (folder / SUMMARY_FILE).write_text(
+        json.dumps({"library": {"version": version}}), encoding="utf-8"
+    )
+    return folder
+
+
+def test_the_package_is_refused_beside_a_mapping_of_another_run(built, tmp_path):
+    """At Nudengiin Khar the package drew the 10 m run of 17 November and the mineral-system
+    mapping read the run of 13 November, so the two packages described different scenes. Named
+    together, the mapping must have read the run drawn, with the library the package quotes."""
+
+    from mining_pipeline.core.methodology import methodology_resource_path
+    from mining_pipeline.core.remote_sensing.mineral_systems import load_library
+    from mining_pipeline.engine.workflows.satellite_package import check_mapping, execute
+
+    run, _, _, _ = built
+    library = load_library(methodology_resource_path("mineral_systems.json"))
+    same = _mapping(tmp_path / "same" / "r1", run, library.version)
+    assert check_mapping(run, same, library) == "r1"
+    other = _mapping(tmp_path / "other" / "r2", tmp_path / "older_run", library.version)
+    with pytest.raises(ValueError, match="read the satellite run in .*older_run"):
+        check_mapping(run, other, library)
+    older = _mapping(tmp_path / "older" / "r3", run, "1.3.0")
+    with pytest.raises(ValueError, match="read library 1.3.0"):
+        check_mapping(run, older, library)
+    spec = fixture.inputs(tmp_path / "inputs")
+    with pytest.raises(ValueError, match="read the satellite run"):
+        execute(spec, run, tmp_path / "out", mineral_systems_run=other)
+    assert not (tmp_path / "out" / "package").exists()

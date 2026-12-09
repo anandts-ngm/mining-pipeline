@@ -77,7 +77,7 @@ def test_the_mapping_and_the_readers_of_its_run_take_a_scene_without_the_coincid
     """The geological mapping maps and draws the scene, and the mineral-system mapping and its
     package read the run's products, as they do a scene that has the count."""
 
-    from mining_pipeline.core.remote_sensing.mineral_systems import geology_products
+    from mining_pipeline.core.remote_sensing.mineral_inputs import geology_products
     from mining_pipeline.engine.workflows import geological_mapping
     from mining_pipeline.products.mineral_systems import evidence_rasters
 
@@ -110,6 +110,9 @@ def test_the_mapping_and_the_readers_of_its_run_take_a_scene_without_the_coincid
     assert any(gap.startswith("No thermal cell holds valid TIR") for gap in mapping["data_gaps"])
     read = {product.key for product in geology_products(run)}
     assert "TIR_Quartz_Index" in read and COINCIDENCE not in read
+    # The scene declares no surface product, so its optical indices are read from L1B and are
+    # named so (a scene whose bands come from AST_07XT is named ``ASTER AST_07XT``).
+    assert {product.sensor for product in geology_products(run)} == {"ASTER L1B"}
     rasters, _ = evidence_rasters(tmp_path / "package", geology_run=run)
     titles = {raster.title for raster in rasters}
     assert "ASTER_X: TIR Quartz Index" in titles

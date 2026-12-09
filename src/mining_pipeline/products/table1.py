@@ -1269,8 +1269,8 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
             return ""
         return (
             f"; coverage {record['coverage']:.4f} of the observed area against a chance median "
-            f"of {record['null_median']:.4f} (above {record['null_percentile']:g} % of shifted "
-            "sets)"
+            f"of {record['null_median']:.4f} (p {record['p_value']:g}, adjusted "
+            f"{record['p_value_adjusted']:g})"
         )
 
     systems = _listed(
@@ -1314,7 +1314,7 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
     null = s.get("null")
     if null and ranked:
         balanced += (
-            f" Against {null['shifts']} random shifts of the feature maps, "
+            f" Against {null['draws']} surrogate sets of the indicators' values, "
             f"{null['zones_above_null_p95']} of {null['zones']} zones have a best share above "
             "the 95th percentile of the zones chance draws"
             + (

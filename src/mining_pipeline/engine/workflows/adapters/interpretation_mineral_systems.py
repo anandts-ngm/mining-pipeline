@@ -53,6 +53,7 @@ OPERATION = ScientificOperation(
             "resolution_m",
             "percentile",
             "minimum_polygon_area_m2",
+            "minimum_native_pixels",
             "vegetation_ndvi",
             "minimum_valid_pixels",
             "structures",

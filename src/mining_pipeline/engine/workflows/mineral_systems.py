@@ -41,6 +41,7 @@ def execute(
     """Map the indicators of ``satellite_run`` and ``geology_run`` (scientific folders; at least
     one is needed) into ``output``."""
 
+    from mining_pipeline.core.remote_sensing import mineral_inputs
     from mining_pipeline.core.remote_sensing import mineral_systems as core
     from mining_pipeline.core.spatial.vector_io import read_boundary, read_layer_in, to_target_crs
 
@@ -52,8 +53,8 @@ def execute(
     library = core.load_library(beside(spec.library, base))
     area = to_target_crs(read_boundary(beside(spec.boundary, base)), spec.epsg)
     products = [
-        *(core.satellite_products(satellite_run) if satellite_run is not None else []),
-        *(core.geology_products(geology_run) if geology_run is not None else []),
+        *(mineral_inputs.satellite_products(satellite_run) if satellite_run is not None else []),
+        *(mineral_inputs.geology_products(geology_run) if geology_run is not None else []),
     ]
 
     def read_vector(path, layer):
