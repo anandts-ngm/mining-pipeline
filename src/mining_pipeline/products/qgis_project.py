@@ -368,7 +368,9 @@ def polygon_outline(color_rgba: str, width_mm: float, *, dash: bool = False):
 
 
 #: The brush styles a polygon fill may take: solid, or hatched with lines rising to the right.
-BRUSH_STYLES = ("solid", "b_diagonal")
+BRUSH_STYLES = (
+    "solid", "b_diagonal", "f_diagonal", "diagcross", "cross", "horizontal", "vertical",
+)  # fmt: skip
 
 
 def polygon_fill(

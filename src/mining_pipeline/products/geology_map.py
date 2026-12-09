@@ -11,6 +11,11 @@ code has one colour on every map, sheet, project and view of the licence. A pack
 project fills them beneath its points and lines, or draws their contacts above its grids
 (``package_outputs.geology_layers``). Nothing here computes from the map; it is drawn as
 delivered.
+
+A map may declare an overlay (:class:`MapOverlay`): polygons of classes that are not rock units
+but lie over them, such as the alteration zones Tsagaan Del's 2026 map cuts out of the units they
+alter while keeping each zone's unit in its own field. They are filled as their unit and hatched
+over it by class (:data:`HATCHES`), so the map reads both the rock and its alteration.
 """
 
 from __future__ import annotations
@@ -30,10 +35,12 @@ __all__ = [
     "CONTACTS",
     "FILLED",
     "GROUP",
+    "HATCHES",
     "STRUCTURES_GROUP",
     "UNDESCRIBED",
     "GeologyLayer",
     "GeologyMap",
+    "MapOverlay",
     "check_areas",
     "draw",
     "draw_sheet_maps",
@@ -65,15 +72,38 @@ FILLED = (
     "on the plans and in the QGIS project"
 )
 CONTACTS = "as their units' contacts over the grids, on the sheets and in the QGIS project"
+#: The overlay classes' hatchings, in their sorted order, as matplotlib draws them and as the
+#: QGIS brush style that draws the same lines; a seventh class takes the first again.
+HATCHES = (
+    ("////", "b_diagonal"), ("\\\\", "f_diagonal"), ("xxxx", "diagcross"), ("++", "cross"),
+    ("----", "horizontal"), ("||||", "vertical"),
+)  # fmt: skip
+#: The colour an overlay is hatched in, on the sheets and in the QGIS project.
+OVERLAY_COLOUR = "#7a1f1f"
+#: The class column of an overlay's layer.
+CLASS = "overlay"
+
+
+class MapOverlay(BaseModel):
+    """The polygons of a map drawn hatched over its units: those whose ``field`` holds one of
+    ``values`` (matched with surrounding spaces ignored), each class described by the source's
+    ``description`` field where one is declared, under the legend heading ``title``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1)
+    field: str = Field(min_length=1)
+    values: tuple[str, ...] = Field(min_length=1)
+    description: str | None = None
 
 
 class GeologyMap(BaseModel):
     """One geological map: the polygons of a vector layer, coloured by the unit code ``unit``
     names. ``description`` names the field in which the source map describes each unit, where
     it has one; the legends then give each code its description. ``area`` is the area on whose
-    sheets it is drawn, the licence's other sheets when none. Layer and field names are matched
-    with surrounding spaces ignored: Nudengiin Khar's Nogoon Tolgoi map ends its names in
-    spaces."""
+    sheets it is drawn, the licence's other sheets when none; ``overlay`` the classes drawn over
+    the units (:class:`MapOverlay`). Layer and field names are matched with surrounding spaces
+    ignored: Nudengiin Khar's Nogoon Tolgoi map ends its names in spaces."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -83,6 +113,17 @@ class GeologyMap(BaseModel):
     unit: str = Field(min_length=1)
     description: str | None = None
     area: str | None = None
+    overlay: MapOverlay | None = None
+
+
+@dataclass(frozen=True)
+class OverlayLayer:
+    """A map's overlay as read: its heading, its polygons with their class (:data:`CLASS`) and
+    each class's description where the overlay declares a description field."""
+
+    title: str
+    zones: Any
+    descriptions: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +138,7 @@ class GeologyLayer:
     units: Any
     colours: dict[str, str]
     descriptions: dict[str, str] | None = None
+    overlay: OverlayLayer | None = None
 
 
 def check_areas(items: Sequence[GeologyMap], areas: Sequence[str]) -> None:
@@ -149,12 +191,31 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
             for unit, values in described.groupby(polygons[UNIT])
             if (words := _description(unit, values))
         }
+    overlay = None
+    if item.overlay is not None:
+        classes = column(item.overlay.field)
+        chosen = keep & classes.isin([value.strip() for value in item.overlay.values])
+        zones = (
+            frame.loc[chosen, ["geometry"]]
+            .assign(**{CLASS: classes[chosen].astype(str)})[[CLASS, "geometry"]]
+            .reset_index(drop=True)
+        )
+        described = None
+        if item.overlay.description is not None:
+            words = column(item.overlay.description)[chosen].reset_index(drop=True)
+            described = {
+                code: text
+                for code, values in words.groupby(zones[CLASS])
+                if (text := _description(code, values))
+            }
+        overlay = OverlayLayer(item.overlay.title, zones, described)
     return GeologyLayer(
         item.title,
         item.area,
         polygons,
         color_ramps.geology_unit_colours(polygons[UNIT]),
         descriptions,
+        overlay,
     )
 
 
@@ -227,11 +288,13 @@ DESCRIPTION_WIDTH = 46
 LEGEND_TITLE_SIZE = 5.5
 
 
-def legend_label(layer: GeologyLayer, unit: str, *, width: int | None = DESCRIPTION_WIDTH) -> str:
-    """A unit's legend entry on a sheet: its code (:func:`unit_label`) and, where the map
-    declares descriptions, the source map's description of it, wrapped at ``width`` characters
-    (unwrapped where ``None``), or :data:`UNDESCRIBED`. Nothing is guessed for a code the source
-    leaves undescribed."""
+def legend_label(
+    layer: GeologyLayer | OverlayLayer, unit: str, *, width: int | None = DESCRIPTION_WIDTH
+) -> str:
+    """A unit's or an overlay class's legend entry on a sheet: its code (:func:`unit_label`)
+    and, where the map declares descriptions, the source map's description of it, wrapped at
+    ``width`` characters (unwrapped where ``None``), or :data:`UNDESCRIBED`. Nothing is guessed
+    for a code the source leaves undescribed."""
 
     label = unit_label(unit)
     if layer.descriptions is None:
@@ -305,6 +368,36 @@ def draw(axes, layers: Sequence[GeologyLayer], frame, *, fill: bool = True) -> l
         if not fill and len(present):
             handles.append(Line2D([], [], color=CONTACT_COLOUR, linewidth=0.6,
                                   label=f"Geological contacts: {layer.title}"))  # fmt: skip
+        if fill and layer.overlay is not None:
+            handles += _draw_overlay(axes, layer.overlay, frame)
+    return handles
+
+
+def _hatch(code: str, codes) -> tuple[str, str]:
+    """The hatching (matplotlib's and QGIS's) of overlay class ``code`` among ``codes``."""
+
+    return HATCHES[sorted(set(codes)).index(code) % len(HATCHES)]
+
+
+def _draw_overlay(axes, overlay: OverlayLayer, frame) -> list:
+    """An overlay's classes hatched over the units in ``frame``, and their legend handles."""
+
+    from matplotlib.patches import Patch, PathPatch
+
+    west, east, south, north = frame
+    zones = overlay.zones.assign(geometry=overlay.zones.clip_by_rect(west, south, east, north))
+    zones = zones[~zones.geometry.is_empty]
+    handles = []
+    for code in sorted(zones[CLASS].unique()):
+        path = _path(zones.loc[zones[CLASS] == code, "geometry"])
+        if path is None:
+            continue
+        hatch = _hatch(code, overlay.zones[CLASS])[0]
+        axes.add_patch(PathPatch(path, facecolor="none", edgecolor=OVERLAY_COLOUR, hatch=hatch,
+                                 linewidth=0.3, zorder=0.6))  # fmt: skip
+        handles.append(Patch(facecolor="none", edgecolor=OVERLAY_COLOUR, hatch=hatch,
+                             linewidth=0.3, label=f"{overlay.title}: "
+                             f"{legend_label(overlay, code)}"))  # fmt: skip
     return handles
 
 
@@ -410,6 +503,23 @@ def style(layer: GeologyLayer, *, fill: bool = True) -> str:
     return categorized_qml(UNIT, categories, geometry_type=2)
 
 
+def overlay_style(overlay: OverlayLayer) -> str:
+    """The QGIS style of a map's overlay: each class hatched as the sheets hatch it."""
+
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+
+    red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(OVERLAY_COLOUR))
+    colour = f"{red},{green},{blue},255"
+    categories = []
+    for code in sorted(set(overlay.zones[CLASS])):
+        label = code
+        if overlay.descriptions is not None:
+            label = f"{code}: {overlay.descriptions.get(code) or UNDESCRIBED}"
+        style = _hatch(code, overlay.zones[CLASS])[1]
+        categories.append((code, label, polygon_fill(colour, colour, 0.1, style=style)))
+    return categorized_qml(CLASS, categories, geometry_type=2)
+
+
 def statement(layers: Sequence[GeologyLayer], *, drawn: str = FILLED) -> tuple[str, ...]:
     """The Methods sentence of the maps, ``drawn`` saying how the sheets and the QGIS project
     show them (:data:`FILLED`, :data:`CONTACTS`); nothing without a map."""
@@ -417,7 +527,15 @@ def statement(layers: Sequence[GeologyLayer], *, drawn: str = FILLED) -> tuple[s
     if not layers:
         return ()
     maps = "; ".join(
-        f"{layer.title} ({len(layer.colours)} units{'' if layer.area is None else ', on the sheets of ' + layer.area})"
+        f"{layer.title} ({len(layer.colours)} units"
+        f"{'' if layer.area is None else ', on the sheets of ' + layer.area}"
+        + (
+            ""
+            if layer.overlay is None
+            else f", with {layer.overlay.title.lower()} ({len(set(layer.overlay.zones[CLASS]))} "
+            "classes) hatched over the units"
+        )
+        + ")"
         for layer in layers
     )
     return (f"Geology: the declared geological maps are drawn as delivered, {drawn}: {maps}.",)

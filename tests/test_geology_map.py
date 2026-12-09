@@ -120,6 +120,58 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
         geology_map.read(item.model_copy(update={"description": "lithology"}), path, EPSG)
 
 
+def test_an_overlay_is_hatched_over_the_units_it_lies_on(tmp_path):
+    """Tsagaan Del's 2026 map cuts its alteration zones (A01-A04) out of the units they alter,
+    keeping each zone's unit in ``geol_index``: drawn by ``negj_kod`` the map showed four
+    alteration colours and no rock beneath them. Drawn by ``geol_index`` with the zones as an
+    overlay, each zone is filled as its rock and hatched by its alteration class."""
+
+    path = tmp_path / "tsagaan_del.gpkg"
+    west, south = 271_000.0, 5_010_000.0
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "negj_kod": ["U07", "A01", "A03", "U04", "A02"],
+            "geol_index": ["D₁ul", "D₁ul", "D₁ul", "γ₂C₂b", "γ₂C₂b"],
+            "ner": ["basalt", "strong limonite", "moderate limonite", "granite", "silica"],
+        },
+        geometry=[box(west + 100 * k, south, west + 100 * (k + 1), south + 100) for k in range(5)],
+        crs=EPSG,
+    ).to_file(path, layer="TsagaanDel_polygon")  # fmt: skip
+    overlay = {"title": "Alteration", "field": "negj_kod", "values": ["A01", "A02", "A03", "A04"],
+               "description": "ner"}  # fmt: skip
+    item = geology_map.GeologyMap.model_validate(
+        {"title": "Tsagaan Del", "path": path.name, "unit": "geol_index", "overlay": overlay}
+    )
+
+    layer = geology_map.read(item, path, EPSG)
+
+    assert list(layer.colours) == ["D₁ul", "γ₂C₂b"]
+    assert layer.overlay is not None
+    assert list(layer.overlay.zones[geology_map.CLASS]) == ["A01", "A03", "A02"]
+    assert layer.overlay.descriptions == {
+        "A01": "strong limonite", "A02": "silica", "A03": "moderate limonite"
+    }  # fmt: skip
+    qml = geology_map.overlay_style(layer.overlay)
+    assert "A01: strong limonite" in qml
+    assert "b_diagonal" in qml and "f_diagonal" in qml and "diagcross" in qml
+    figure = map_sheets.new_sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
+    handles = geology_map.draw(axes, (layer,), (west, west + 500, south, south + 100))
+    labels = [handle.get_label() for handle in handles]
+    assert labels[:2] == ["D₁ul", "γ₂C₂b"]
+    assert labels[2:] == [
+        "Alteration: A01: strong limonite", "Alteration: A02: silica",
+        "Alteration: A03: moderate limonite",
+    ]  # fmt: skip
+    assert len({handle.get_hatch() for handle in handles[2:]}) == 3
+    # Drawn as contacts over a grid, the overlay is left out: hatching would hide the grid.
+    assert len(geology_map.draw(axes, (layer,), (west, west + 500, south, south + 100),
+                                fill=False)) == 1  # fmt: skip
+    written = package_outputs.geology_layers((layer,))
+    assert [item.name for item in written] == ["geology_1_overlay", "geology_1"]
+    assert "with alteration (3 classes) hatched" in geology_map.statement((layer,))[0]
+
+
 def test_the_units_legend_is_as_small_as_its_entries_and_stands_where_it_covers_least(tmp_path):
     """Nergui Undur's Zuun map joined its two maps' long titles on one line, a box across most of
     the map's width over its lower fifth, and its licence map set the box over Khargant's lines

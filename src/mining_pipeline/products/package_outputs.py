@@ -255,8 +255,9 @@ def outline_layers(boundary, areas, *, epsg: int, label: str = "name") -> list[L
 
 def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
     """Each declared geological map (``geology_map.GeologyLayer``) as a GeoPackage layer of the
-    package (``geology_<n>``) in the group ``geology_map.GROUP``, with its unit as the map tip.
-    None without a declared map, so the package is unchanged.
+    package (``geology_<n>``) in the group ``geology_map.GROUP``, with its unit as the map tip,
+    and a filled map's overlay (``geology_<n>_overlay``) hatched above it. None without a
+    declared map, so the package is unchanged.
 
     With ``fill`` each map is styled as the sheets fill it under the data; the group must then lie
     beneath the layers drawn over it. Without it each map is styled as its units' contacts, for a
@@ -265,17 +266,31 @@ def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
 
     from mining_pipeline.products import geology_map
 
-    return [
-        Layer(
-            name=f"geology_{number}",
-            frame=layer.units,
-            title=f"{'Geology' if fill else 'Geological contacts'}: {layer.title}",
-            group=geology_map.GROUP,
-            style=geology_map.style(layer, fill=fill),
-            tip=f'<b>[% "{geology_map.UNIT}" %]</b> ({layer.title})',
+    found = []
+    for number, layer in enumerate(layers, start=1):
+        # An overlay is listed before its map, so the project draws it above the units.
+        if fill and layer.overlay is not None:
+            found.append(
+                Layer(
+                    name=f"geology_{number}_overlay",
+                    frame=layer.overlay.zones,
+                    title=f"{layer.overlay.title}: {layer.title}",
+                    group=geology_map.GROUP,
+                    style=geology_map.overlay_style(layer.overlay),
+                    tip=f'<b>[% "{geology_map.CLASS}" %]</b> ({layer.overlay.title})',
+                )
+            )
+        found.append(
+            Layer(
+                name=f"geology_{number}",
+                frame=layer.units,
+                title=f"{'Geology' if fill else 'Geological contacts'}: {layer.title}",
+                group=geology_map.GROUP,
+                style=geology_map.style(layer, fill=fill),
+                tip=f'<b>[% "{geology_map.UNIT}" %]</b> ({layer.title})',
+            )
         )
-        for number, layer in enumerate(layers, start=1)
-    ]
+    return found
 
 
 # ---- sheets ----------------------------------------------------------------------------------

@@ -91,8 +91,10 @@ def _inputs(folder: Path) -> Path:
     }))  # fmt: skip
     terrain = folder / "terrain-run"
     terrain.mkdir()
+    # A geologist accepted two of the draft's lines and has not reviewed the third.
     _frame([LineString([(X0 + 100, Y0 + 1500 + 300 * i), (X0 + 2900, Y0 + 1600 + 300 * i)]) for i in range(3)],
-           length_m=[2800.0] * 3).to_file(terrain / "lineaments.gpkg", layer="lineament_draft")  # fmt: skip
+           length_m=[2800.0] * 3, review=["accepted", "accepted", ""],
+           ).to_file(terrain / "lineaments.gpkg", layer="lineament_draft")  # fmt: skip
     magnetics = folder / "magnetics-run"
     tilt = np.tile(np.linspace(-60.0, 60.0, 60, dtype="float32"), (60, 1))
     write_raster(
@@ -148,6 +150,7 @@ def test_the_package_writes_every_standard_output(built):
     assert set(result["lines_km"]) == {
         "mapped fault",
         "mapped vein",
+        "accepted lineament",
         "terrain lineament",
         "magnetic edge",
     }
@@ -182,11 +185,23 @@ def test_the_tables_hold_the_analysis_and_what_was_set_aside(built):
     folds = pd.read_csv(tables / "fold_axes.csv")
     licence = folds[(folds.area == "Licence") & (folds.fabric == "bedding")].iloc[0]
     assert (licence.trend_deg, licence.plunge_deg) == pytest.approx((30.0, 15.0), abs=2.0)
+    # Every bedding pole lies in West, whose own poles girdle about the same axis: one domain.
+    assert licence.determined and licence.status == "determined"
+    assert set(folds.fabric) == {"bedding"}
+    orientations = pd.read_csv(tables / "orientations.csv")
+    bedding = orientations[(orientations.area == "Licence") & (orientations.type == "bedding")]
+    assert bedding.form.item() == "girdle" and np.isnan(bedding.mean_dip_deg.item())
+    assert (tables / "sets.csv").is_file()
     aside = pd.read_csv(tables / "set_aside.csv")
     assert list(aside.identifier) == ["X1"] and "outside 0-90" in aside.reason.item()
     sources = pd.read_csv(tables / "sources.csv")
     field = sources[sources.title == "Field attitudes"].iloc[0]
-    assert json.loads(field.undeclared_type_values) == {"--- PLANAR (S) ---": 1}
+    # The heading row of a pattern legend holds no attitude: a station, not an untyped reading.
+    assert json.loads(field.no_attitude) == {"--- PLANAR (S) ---": 1}
+    assert json.loads(field.undeclared_type_values) == {}
+    # The terrain draft is not reviewed, so its lines are drawn but not counted as crossing.
+    pairs = pd.read_csv(tables / "crossing_pairs.csv")
+    assert "terrain lineament" not in set(pairs.source_a) | set(pairs.source_b)
     assert json.loads(field.merge_copies) == [] and json.loads(field.edit_conflicts) == []
     facts = json.loads((package / "Lic_Geology_Facts.json").read_text(encoding="utf-8"))
     assert facts["settings"]["bootstrap_samples"] == 100
@@ -249,13 +264,14 @@ def test_a_package_without_bends_or_magnetics_says_only_what_it_draws(tmp_path):
     pages = [page.extract_text() for page in PdfReader(package / "Lic_Geology.pdf").pages]
     flat = ["".join(text.split()) for text in pages]
     assert "Crossingsoffaultsandlineaments" in flat[2] and "bend" not in flat[2]
-    assert "Crossingscountedbetweenmappedfaultsandterrainlineaments," in flat[2]
+    assert "Crossingscountedbetweenmappedfaultsandacceptedlineaments," in flat[2]
     assert "Terrainlineamentsaremachinedrafts" in flat[1]
     assert not any("magneticedge" in text.lower() for text in flat[1:3])
     # Nor do the Methods, which Buduunkhad's still had count magnetic edges among the crossings
     # (documents re-audit of 5 December 2026, N-L4).
     methods = " ".join(text for text in flat if "Methods" in text)
-    assert "Crossingsofmappedfaultsandterrainlineamentsmeeting" in methods
+    assert "Crossingsofmappedfaultsandacceptedlineamentsmeeting" in methods
+    assert "Onlyacceptedlineamentsarecounted" in methods
     assert "magneticedge" not in methods.lower() and "bend" not in methods
 
 
@@ -414,3 +430,66 @@ def test_an_area_draws_a_stereonet_and_rose_only_for_types_measured_often_enough
     assert geology_sheets._rose_sets(drawing, "BT-1") == ["measured fault"]  # ty: ignore[invalid-argument-type]
     assert geology_sheets._map_only(drawing, "BT-2") == ["joint (2)", "vein (2)"]  # ty: ignore[invalid-argument-type]
     assert geology_sheets._map_only(drawing, "BT-1") == ["joint (3)", "terrain lineament (0.4 km)"]  # ty: ignore[invalid-argument-type]
+
+
+def test_an_area_with_only_machine_drawn_lines_has_no_pages_of_its_own():
+    """Nudengiin Khar's Shar Aarag, Khar Aarag and Ulaan Del had a structure map and roses of
+    nothing but terrain lineaments and magnetic edges, which cross every area: an area has pages
+    of its own only where it holds a measured attitude or a mapped structure."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import geology_sheets
+
+    def rose(area, name):
+        return {"area": area, "set": name, "kind": "lines", "count": 30, "length_km": 3.0}
+
+    analysis = SimpleNamespace(
+        orientations=pd.DataFrame([{"area": "Altan Jim", "type": "joint", "count": 16}]),
+        rose_summary=pd.DataFrame([
+            rose("Shar Aarag", "terrain lineament"), rose("Shar Aarag", "magnetic edge"),
+            rose("Nogoon Tolgoi", "mapped fault"), rose("Altan Jim", "terrain lineament"),
+        ]),
+    )  # fmt: skip
+    drawing = SimpleNamespace(analysis=analysis)
+    has = {area: geology_sheets._has_data(drawing, area)  # ty: ignore[invalid-argument-type]
+           for area in ("Shar Aarag", "Nogoon Tolgoi", "Altan Jim")}  # fmt: skip
+    assert has == {"Shar Aarag": False, "Nogoon Tolgoi": True, "Altan Jim": True}
+
+
+def test_attitudes_on_an_unverified_trench_georeference_are_hollow_and_counted_within_the_area():
+    """Nudengiin Khar's Altan Jim map counted every symbol its window showed, past the area's
+    outline, and drew the trench-log attitudes, placed from drawings no surveyed point checks,
+    as solid as the surveyed ones. The legend now says how many lie within the area, and those
+    attitudes are drawn hollow with their recorded uncertainty in the note."""
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geology_sheets, map_sheets
+
+    points = [(X0 + 300, Y0 + 300), (X0 + 400, Y0 + 300), (X0 + 1800, Y0 + 300)]
+    measurements = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"easting": [x for x, _ in points], "northing": [y for _, y in points],
+         "type": ["joint"] * 3, "strike_deg": 30.0, "dip_direction_deg": 120.0, "dip_deg": 60.0,
+         "georeference": ["recorded", "unverified", "unverified"],
+         "position_sd_m": [float("nan"), 0.5, 1.5]},
+        geometry=[Point(point) for point in points], crs=EPSG,
+    )  # fmt: skip
+    frame = (X0, X0 + 2000.0, Y0, Y0 + 2000.0)
+    figure = map_sheets.new_sheet()
+    try:
+        axes = figure.add_axes((0.05, 0.05, 0.6, 0.85))
+        handles, _, _ = geology_sheets._draw_attitudes(axes, measurements, frame, (), AREA)
+        widths = sorted(float(drawn.get_linewidths()[0]) for drawn in axes.collections)
+    finally:
+        plt.close(figure)
+    labels = [handle.get_label() for handle in handles]
+    assert labels == [
+        "joint: strike, tick to the dip (3 drawn, 2 within the area)",
+        "hollow: placed by an unverified trench georeference",
+    ]
+    # The solid symbols, and the hollow ones' white core drawn over their coloured stroke.
+    assert widths == [0.7, 0.9]
+    words = geology_sheets._unverified_words(measurements)
+    assert words.startswith("The 2 attitudes drawn hollow come from trench logs")
+    assert "within about 1.0 m (standard deviation; up to 1.5 m)" in words

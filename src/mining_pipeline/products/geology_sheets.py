@@ -10,6 +10,7 @@ compute nothing. Each structure type keeps one colour on every sheet and in the 
 from __future__ import annotations
 
 import math
+import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,17 +44,22 @@ LINE_STYLES: dict[str, tuple[str, float, tuple[float, float] | None]] = {
     "mapped foliation": ("#8c6d31", 0.35, (3.0, 2.0)),
     "mapped joint": ("#4d4d4d", 0.35, (1.0, 2.0)),
     "mapped undifferentiated": ("#4d4d4d", 0.5, (4.0, 2.0)),
+    "accepted lineament": ("#2c7fb8", 0.7, None),
     "terrain lineament": ("#7fa7c9", 0.45, (5.0, 3.0)),
     "magnetic edge": ("#3b528b", 0.45, (1.5, 1.5)),
 }
 #: Where the sheets say what each line set is.
 LINE_WORDS = {
+    "accepted lineament": "accepted lineament (terrain lineament a geologist accepted)",
     "terrain lineament": "terrain lineament (machine draft from the hillshades, not reviewed)",
     "magnetic edge": "magnetic edge (zero line of the tilt derivative)",
 }
 #: The line sets drawn across the whole licence by machine, which the areas' names are written
 #: over rather than kept off (:data:`sheet_labels.WRITTEN_OVER`).
-BACKGROUND_LINES = frozenset({"terrain lineament", "magnetic edge"})
+BACKGROUND_LINES = frozenset({"accepted lineament", "terrain lineament", "magnetic edge"})
+#: The georeference of a trench whose wall logs were placed from a drawing no surveyed point
+#: checks (``trench_logs``): its attitudes are drawn hollow.
+UNVERIFIED = "unverified"
 BEND_COLOURS = {"dextral": "#e41a1c", "sinistral": "#377eb8"}
 DENSITY_QUANTITY = "crossing_density"
 _MAP = (0.05, 0.08, 0.56, 0.80)
@@ -116,11 +122,19 @@ def sheets(d: Drawing) -> list[sheet_package.Sheet]:
 
 
 def _has_data(d: Drawing, area: str) -> bool:
+    """Whether ``area`` holds a measured attitude or a mapped structure: its own structure map
+    and nets are drawn only then. The machine-drawn line sets (lineaments, magnetic edges) cross
+    every area, so an area with nothing else would have a page of them alone (Nudengiin Khar's
+    Shar Aarag, Khar Aarag and Ulaan Del)."""
+
     a = d.analysis
-    return bool(
-        (len(a.orientations) and (a.orientations["area"] == area).any())
-        or (len(a.rose_summary) and (a.rose_summary["area"] == area).any())
+    measured = len(a.orientations) and (a.orientations["area"] == area).any()
+    summary = a.rose_summary
+    mapped = (
+        len(summary)
+        and ((summary["area"] == area) & summary["set"].astype(str).str.startswith("mapped ")).any()
     )
+    return bool(measured or mapped)
 
 
 def _area_sheets(d: Drawing, area: str) -> list[sheet_package.Sheet]:
@@ -225,16 +239,19 @@ def _draw_lines(axes, lines, frame) -> list:
 
 
 def _draw_attitudes(
-    axes, measurements, frame, elsewhere=()
+    axes, measurements, frame, elsewhere=(), within=None
 ) -> tuple[list, list[sheet_labels.Label], int]:
     """Each measurement as a strike line with a tick towards its dip, in its type's colour, and
     its dip as a label to write beside its symbol towards its dip where few enough are drawn to
-    read them. A measurement within one of the frames ``elsewhere`` (the areas drawn on their
-    own structure maps) has its dip written on that map alone: on the licence's map a cluster a
-    few millimetres across would fan its dips out on leaders too long to tell which symbol each
-    belongs to. Returns the legend entries, the dips to write and how many were left to those
-    maps."""
+    read them. A measurement placed by a trench's unverified georeference (:data:`UNVERIFIED`)
+    is drawn hollow. A measurement within one of the frames ``elsewhere`` (the areas drawn on
+    their own structure maps) has its dip written on that map alone: on the licence's map a
+    cluster a few millimetres across would fan its dips out on leaders too long to tell which
+    symbol each belongs to. The legend counts the symbols drawn and, where an area's outline
+    ``within`` is given and fewer lie inside it than the map's window shows, those within it.
+    Returns the legend entries, the dips to write and how many were left to those maps."""
 
+    from matplotlib import patheffects
     from matplotlib.collections import LineCollection
     from matplotlib.lines import Line2D
 
@@ -246,22 +263,34 @@ def _draw_attitudes(
     handles = []
     dips: list[sheet_labels.Label] = []
     deferred = 0
+    hollow = _unverified(shown)
     for kind in TYPES:
-        part = shown[shown["type"] == kind]
-        if not len(part):
+        chosen = (shown["type"] == kind).to_numpy()
+        if not chosen.any():
             continue
+        part = shown[chosen]
         x, y = part["easting"].to_numpy(float), part["northing"].to_numpy(float)
         strike = np.radians(part["strike_deg"].to_numpy(float))
         toward = np.radians(part["dip_direction_deg"].to_numpy(float))
         segments = [
-            [(xi - half * math.sin(s), yi - half * math.cos(s)), (xi + half * math.sin(s), yi + half * math.cos(s))]
-            for xi, yi, s in zip(x, y, strike, strict=True)
-        ] + [
-            [(xi, yi), (xi + tick * math.sin(t), yi + tick * math.cos(t))]
-            for xi, yi, t in zip(x, y, toward, strict=True)
+            [[(xi - half * math.sin(s), yi - half * math.cos(s)), (xi + half * math.sin(s), yi + half * math.cos(s))],
+             [(xi, yi), (xi + tick * math.sin(t), yi + tick * math.cos(t))]]
+            for xi, yi, s, t in zip(x, y, strike, toward, strict=True)
         ]  # fmt: skip
         colour = TYPE_COLOURS[kind]
-        axes.add_collection(LineCollection(segments, colors=colour, linewidths=0.9, zorder=6))
+        empty = hollow[chosen]
+        solid = [line for symbol, open_ in zip(segments, empty, strict=True) if not open_
+                 for line in symbol]  # fmt: skip
+        outlined = [line for symbol, open_ in zip(segments, empty, strict=True) if open_
+                    for line in symbol]  # fmt: skip
+        if solid:
+            axes.add_collection(LineCollection(solid, colors=colour, linewidths=0.9, zorder=6))
+        if outlined:
+            axes.add_collection(
+                LineCollection(outlined, colors="white", linewidths=0.7, zorder=6,
+                               path_effects=[patheffects.Stroke(linewidth=2.1, foreground=colour),
+                                             patheffects.Normal()])
+            )  # fmt: skip
         if len(shown) <= 150:
             mapped = np.zeros(len(x), dtype=bool)
             for west, east, south, north in elsewhere:
@@ -273,17 +302,22 @@ def _draw_attitudes(
                 for xi, yi, t, dip, there in zip(x, y, toward, part["dip_deg"], mapped, strict=True)
                 if not there
             ]  # fmt: skip
+        count = f"{len(part)}"
+        if within is not None:
+            inside = int(part.within(within).sum())
+            if inside != len(part):
+                count = f"{len(part)} drawn, {inside} within the area"
         handles.append(
-            Line2D(
-                [],
-                [],
-                color=colour,
-                lw=0.9,
-                marker="|",
-                ms=5,
-                label=f"{kind}: strike, tick to the dip ({len(part)})",
-            )  # fmt: skip
-        )
+            Line2D([], [], color=colour, lw=0.9, marker="|", ms=5,
+                   label=f"{kind}: strike, tick to the dip ({count})")
+        )  # fmt: skip
+    if hollow.any():
+        handles.append(
+            Line2D([], [], color="white", lw=0.7, marker="|", ms=5,
+                   path_effects=[patheffects.Stroke(linewidth=2.1, foreground="#555555"),
+                                 patheffects.Normal()],
+                   label="hollow: placed by an unverified trench georeference")
+        )  # fmt: skip
     return handles, dips, deferred
 
 
@@ -304,7 +338,8 @@ def _map_sheet(d: Drawing, area: str | None):
     axes = _base(figure, d, frame, area)
     handles = _draw_lines(axes, d.lines, frame)
     elsewhere = [] if area is not None else [d.frame(n) for n, _ in d.areas if _has_data(d, n)]
-    attitudes, dips, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere)
+    within = None if area is None else dict(d.areas)[area]
+    attitudes, dips, deferred = _draw_attitudes(axes, d.measurements, frame, elsewhere, within)
     handles += attitudes
     # The areas' names are written once the traces and symbols are drawn, so they keep off
     # them, and before the dips, which then keep off the names.
@@ -322,6 +357,11 @@ def _map_sheet(d: Drawing, area: str | None):
     drawn = _sources_in(d.lines, frame)
     if "terrain lineament" in drawn:
         notes.append("Terrain lineaments are machine drafts for geological review.")
+    if "accepted lineament" in drawn:
+        notes.append("Accepted lineaments are terrain lineaments a geologist's review accepted.")
+    unverified = _unverified_words(_in_frame(frame, d.measurements))
+    if unverified:
+        notes.append(unverified)
     if "magnetic edge" in drawn:
         notes.append(
             "Magnetic edges are the zero lines of the tilt derivative, the edges of magnetised "
@@ -329,8 +369,6 @@ def _map_sheet(d: Drawing, area: str | None):
         )
     few = _map_only(d, LICENCE if area is None else area)
     if few:
-        # The legend counts every symbol in the map's window, which reaches past an area's
-        # outline, so the note says the counts are the area's.
         within = "across the licence" if area is None else f"within {area}"
         notes.append(
             f"Too few {within} for a stereonet or a rose (fewer than {net_minimum(d)} "
@@ -348,6 +386,38 @@ def _map_sheet(d: Drawing, area: str | None):
         )
     map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
     return figure
+
+
+def _unverified(measurements) -> np.ndarray:
+    """Which ``measurements`` a trench's unverified georeference placed (:data:`UNVERIFIED`)."""
+
+    if "georeference" not in measurements.columns:
+        return np.zeros(len(measurements), dtype=bool)
+    return measurements["georeference"].astype(str).eq(UNVERIFIED).to_numpy()
+
+
+def _unverified_words(shown) -> str:
+    """The map's note on the attitudes it draws hollow (:data:`UNVERIFIED`), with how far their
+    trench logs record they may lie from where they are drawn; empty where none is drawn."""
+
+    if not len(shown):
+        return ""
+    open_ = shown[_unverified(shown)]
+    if not len(open_):
+        return ""
+    spread = open_["position_sd_m"].astype(float)
+    spread = spread[np.isfinite(spread)]
+    uncertain = (
+        f", within about {spread.median():.1f} m (standard deviation; up to {spread.max():.1f} m) "
+        "of where they are drawn"
+        if len(spread)
+        else ""
+    )
+    return (
+        f"The {len(open_)} attitude{'' if len(open_) == 1 else 's'} drawn hollow come from trench "
+        "logs placed by a georeference no surveyed point checks: each lies at its chainage along "
+        f"the trench as drawn{uncertain}."
+    )
 
 
 def _density_sheet(d: Drawing):
@@ -405,6 +475,19 @@ def _density_sheet(d: Drawing):
         f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
         "the circle's area. Near the frame's edge part of each circle lies outside the data.",
     ]
+    pairs = a.crossing_pairs
+    if len(pairs):
+        notes.append(
+            "By pair of line sets: "
+            + "; ".join(
+                f"{row['source_a']} with {row['source_b']} {row['crossings']:,} "
+                f"({row['share']:.0%}, at most {row['peak_per_km2']:.1f} per km²)"
+                + (" — an unreviewed draft" if row["draft"] else "")
+                for row in pairs.sort_values("crossings", ascending=False).to_dict("records")
+            )
+            + ". The segments of an unreviewed lineament draft are not counted crossing each "
+            "other: one pass of edge detection breaks one relief edge into many segments."
+        )
     if len(bends):
         notes.append(
             f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees "
@@ -484,6 +567,31 @@ def _project(vectors):
     return stats.net_positions(trends, plunges)
 
 
+def _form_words(stat: Mapping[Any, Any]) -> str:
+    """What a structure type's poles are on its net's title: a cluster's Fisher mean, or, for
+    any other form, the form and the orientation tensor's axis that describes it, flagged."""
+
+    count = f"{stat['count']} plane{'' if stat['count'] == 1 else 's'}"
+    form = stat["form"]
+    if form == stats.CLUSTER:
+        alpha = stat["alpha95_deg"]
+        return (
+            f"{count}, mean {stat['mean_dip_direction_deg']:03.0f}/{stat['mean_dip_deg']:.0f}"
+            + (f", a95 {alpha:.0f}, k {stat['k']:.0f}" if _finite(alpha) else "")
+        )
+    if form == stats.GIRDLE:
+        return (
+            f"{count} on a girdle (K {stat['woodcock_k']:.2f}), no mean; girdle pole "
+            f"{stat['e3_plunge_deg']:.0f} towards {stat['e3_trend_deg']:03.0f}"
+        )
+    if form == stats.UNIFORM:
+        return f"{count}, no preferred orientation (Bingham p {stat['bingham_p']:.2f}), no mean"
+    return (
+        f"{count}, too few to tell a cluster from a girdle, no mean; principal pole "
+        f"{stat['e1_plunge_deg']:.0f} towards {stat['e1_trend_deg']:03.0f}"
+    )
+
+
 def _nets(d: Drawing, area: str, kinds: Sequence[str]):
     a = d.analysis
     figure = map_sheets.new_sheet()
@@ -505,14 +613,7 @@ def _nets(d: Drawing, area: str, kinds: Sequence[str]):
         axes = figure.add_axes((0.04 + 0.31 * column, 0.50 - 0.40 * row, 0.27, 0.34))
         part = inside[inside["type"] == kind]
         stat = rows[kind]
-        alpha = stat["alpha95_deg"]
-        label = (
-            f"{kind}: {stat['count']} plane{'' if stat['count'] == 1 else 's'}, mean "
-            f"{stat['mean_dip_direction_deg']:03.0f}/"
-            f"{stat['mean_dip_deg']:.0f}"
-            + (f", a95 {alpha:.0f}, k {stat['k']:.0f}" if _finite(alpha) else "")
-        )
-        _net(axes, label)
+        _net(axes, "\n".join(textwrap.wrap(f"{kind}: {_form_words(stat)}", 60)))
         if (area, kind) in a.densities:
             _contours(axes, a.densities[(area, kind)], scale, sigma)
         else:
@@ -527,13 +628,14 @@ def _nets(d: Drawing, area: str, kinds: Sequence[str]):
             (part["dip_direction_deg"] + 180.0) % 360.0, 90.0 - part["dip_deg"]
         )
         axes.plot(px, py, "o", ms=2.4, mfc=colour, mec="black", mew=0.25, ls="", zorder=3)
-        mx, my = stats.net_positions([stat["pole_trend_deg"]], [stat["pole_plunge_deg"]])
-        axes.plot(mx, my, "s", ms=5, mfc="white", mec="black", mew=0.8, zorder=4)
+        if stat["form"] == stats.CLUSTER:
+            mx, my = stats.net_positions([stat["pole_trend_deg"]], [stat["pole_plunge_deg"]])
+            axes.plot(mx, my, "s", ms=5, mfc="white", mec="black", mew=0.8, zorder=4)
+        elif stat["form"] == stats.GIRDLE and kind not in FABRIC_TYPES:
+            gx, gy = stats.net_positions([stat["e3_trend_deg"]], [stat["e3_plunge_deg"]])
+            axes.plot(gx, gy, "^", ms=5, mfc="white", mec="black", mew=0.8, zorder=4)
         if kind in FABRIC_TYPES and _finite(folds.get(kind, {}).get("trend_deg")):
             _fold(axes, folds[kind])
-    both = folds.get(" and ".join(FABRIC_TYPES), {})
-    if _finite(both.get("trend_deg")) and all(kind in kinds for kind in FABRIC_TYPES):
-        figure.text(0.04, 0.055, _fold_words(both), fontsize=6.6)
     map_sheets.ramp_bar(figure, scale, (0.52, 0.90, 0.2, 0.018), horizontal=True,
                         title=f"Kamb density, standard deviations: lines every 2, filled above "
                               f"{sigma + 2:g} (uniform poles read {sigma:g})", size=6)  # fmt: skip
@@ -550,14 +652,18 @@ def _net_key(figure) -> None:
         Line2D([], [], marker="o", ls="", ms=3, mfc="#999999", mec="black", mew=0.25),
         Line2D([], [], color="#999999", lw=0.6),
         Line2D([], [], marker="s", ls="", ms=5, mfc="white", mec="black", mew=0.8),
+        Line2D([], [], marker="^", ls="", ms=5, mfc="white", mec="black", mew=0.8),
         Line2D([], [], marker="*", ls="", ms=9, mfc="gold", mec="black", mew=0.6),
+        Line2D([], [], marker="*", ls="", ms=9, mfc="white", mec="black", mew=0.6),
         Line2D([], [], color="black", lw=0.9, ls="--"),
     ]
     labels = [
         "pole to a plane",
         "the plane (great circle)",
-        "mean pole",
+        "mean pole, where the poles cluster",
+        "pole of the girdle, where the poles girdle",
         "fold axis: the pole of the best-fit girdle",
+        "fold axis undetermined",
         "best-fit girdle of the poles",
     ]
     figure.legend(handles, labels, loc="lower right", bbox_to_anchor=(0.96, 0.035), ncol=3,
@@ -591,7 +697,8 @@ def _fold(axes, fold: Mapping[Any, Any]) -> None:
     gx, gy = _project(stats.great_circle(fold["girdle_dip_direction_deg"], fold["girdle_dip_deg"]))
     axes.plot(gx, gy, color="black", lw=0.9, ls="--", zorder=4)
     fx, fy = stats.net_positions([fold["trend_deg"]], [fold["plunge_deg"]])
-    axes.plot(fx, fy, "*", ms=9, mfc="gold", mec="black", mew=0.6, zorder=5)
+    face = "gold" if fold["determined"] else "white"
+    axes.plot(fx, fy, "*", ms=9, mfc=face, mec="black", mew=0.6, zorder=5)
     axes.text(0.0, -1.14, _fold_words(fold), ha="center", va="top", fontsize=5.6)
 
 
@@ -599,6 +706,7 @@ def _fold_words(fold: Mapping[Any, Any]) -> str:
     return (
         f"Fold axis ({fold['fabric']}, {fold['count']} poles): plunge {fold['plunge_deg']:.0f} "
         f"towards {fold['trend_deg']:03.0f}, cone {fold['cone_deg']:.0f} deg"
+        + ("" if fold["determined"] else ", undetermined")
     )
 
 
@@ -655,37 +763,66 @@ def _set_colour(name: str) -> str:
 
 
 # ---- tables -------------------------------------------------------------------------------------
+def _reading_notes(sources: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What the summary says of the readings counted once though recorded more than once, and
+    of the readings read by a stated correction."""
+
+    notes = []
+    for s in sources:
+        merged = s.get("repeats_merged", 0)
+        if merged:
+            notes.append(
+                f"{s['title']}: {merged:,} drawn planes repeat a reading of their trench and "
+                "are counted with it, once."
+            )
+        replaced = [v for v in s.get("versions_replaced", [])
+                    if v.get("replaced_identifier") not in (None, "", v.get("identifier"))]  # fmt: skip
+        if replaced:
+            notes.append(
+                f"{s['title']}: one reading recorded under two identifiers is counted once, as "
+                "its later version: "
+                + ", ".join(f"{v['replaced_identifier']} as {v['identifier']}" for v in replaced)
+                + "."
+            )
+        if s.get("corrected"):
+            notes.append(
+                f"{s['title']}: read with its dip and strike fields swapped back, as entered "
+                f"in each other's fields: {', '.join(s['corrected'])}."
+            )
+    return notes
+
+
 def _summary(d: Drawing):
     a = d.analysis
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, d.project, "Geology: structural measurements and mapped structures")
-    rows = [("Source", "Kind", "Files", "Rows", "Kept", "Set aside", "Not declared")]
+    rows = [("Source", "Kind", "Files", "Rows", "Kept", "Set aside", "No attitude",
+             "Type not declared")]  # fmt: skip
     for s in d.sources:
         undeclared = sum(s.get("undeclared_type_values", {}).values())
         set_aside = s.get("set_aside")
         rows.append((s["title"], s["kind"], f"{s['files']:,}", f"{s['rows']:,}",
                      f"{s['kept']:,}", "-" if set_aside is None else f"{set_aside:,}",
-                     f"{undeclared:,}"))  # fmt: skip
-    y = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
-                           0.07, 0.08), size=6.8)  # fmt: skip
+                     f"{sum(s.get('no_attitude', {}).values()):,}", f"{undeclared:,}"))  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.08, 0.05, 0.05, 0.05,
+                           0.07, 0.08, 0.1), size=6.8)  # fmt: skip
     licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
-    rows = [("Type (licence)", "Planes", "Mean dip dir/dip", "Pole trend/plunge", "k", "a95",
+    rows = [("Type (licence)", "Planes", "Form", "Mean dip dir/dip", "Principal pole", "k", "a95",
              "Woodcock K")]  # fmt: skip
     rows += [
-        (r["type"], f"{r['count']:,}",
-         f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
-         f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
+        (r["type"], f"{r['count']:,}", r["form"], _mean_plane(r),
+         f"{r['e1_trend_deg']:03.0f}/{r['e1_plunge_deg']:.0f}", _number(r["k"]),
          _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
         for r in licence
     ]  # fmt: skip
-    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
-                           0.06, 0.08), size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.07, 0.12, 0.1,
+                           0.06, 0.06, 0.08), size=6.8)  # fmt: skip
     folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
     rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
     rows += [
         (r["fabric"], f"{r['count']:,}",
          f"{r['plunge_deg']:.0f}/{r['trend_deg']:03.0f}" if _finite(r.get("trend_deg")) else "-",
-         _number(r.get("cone_deg")), r["status"])
+         _number(r.get("cone_deg")), "\n".join(textwrap.wrap(r["status"], 105)))
         for r in folds
     ]  # fmt: skip
     y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
@@ -701,7 +838,7 @@ def _summary(d: Drawing):
     ]  # fmt: skip
     y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
                            size=6.8)  # fmt: skip
-    notes = list(a.notes)
+    notes = [*a.notes, *_reading_notes(d.sources)]
     if len(d.set_aside):
         counts = d.set_aside["check"].value_counts()
         notes.append(
@@ -715,6 +852,14 @@ def _summary(d: Drawing):
     return figure
 
 
+def _mean_plane(row: Mapping[str, Any]) -> str:
+    """A type's mean plane where its poles cluster, a dash where they have no mean."""
+
+    if row["form"] != stats.CLUSTER:
+        return "-"
+    return f"{row['mean_dip_direction_deg']:03.0f}/{row['mean_dip_deg']:.0f}"
+
+
 def _number(value) -> str:
     return f"{value:.0f}" if _finite(value) and abs(value) >= 10 else (
         f"{value:.2f}" if _finite(value) else map_sheets.MISSING
@@ -725,9 +870,9 @@ def _number(value) -> str:
 #: heading, and the height a sheet gives it, as a share of the sheet's: what 44 rows of one line
 #: take under a heading of one.
 _TABLE_SIZE = 6.8
-_TABLE_WIDTHS = (0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08)
-_TABLE_HEADER = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
-                 "Woodcock K")  # fmt: skip
+_TABLE_WIDTHS = (0.15, 0.11, 0.05, 0.07, 0.08, 0.08, 0.08, 0.05, 0.05, 0.05, 0.05, 0.07)
+_TABLE_HEADER = ("Area", "Type", "Planes", "Form", "Mean plane", "Principal pole", "Girdle pole",
+                 "k", "a95", "S1", "S3", "Woodcock K")  # fmt: skip
 _TABLE_ROOM = sheet_tables.table_line(_TABLE_SIZE) * (1 + sheet_tables.HEADING_GAP + 44)
 
 
@@ -735,13 +880,24 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
     table = d.analysis.orientations
     if not len(table):
         return []
-    rows = [
-        (r["area"], r["type"], str(r["count"]),
-         f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
-         f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
-         _number(r["alpha95_deg"]), _number(r["s1"]), _number(r["s3"]), _number(r["woodcock_k"]))
-        for r in table.to_dict("records")
-    ]  # fmt: skip
+    sets = d.analysis.sets
+    rows = []
+    for r in table.to_dict("records"):
+        rows.append(
+            (r["area"], r["type"], str(r["count"]), r["form"], _mean_plane(r),
+             f"{r['e1_trend_deg']:03.0f}/{r['e1_plunge_deg']:.0f}",
+             f"{r['e3_trend_deg']:03.0f}/{r['e3_plunge_deg']:.0f}", _number(r["k"]),
+             _number(r["alpha95_deg"]), _number(r["s1"]), _number(r["s3"]),
+             _number(r["woodcock_k"]))
+        )  # fmt: skip
+        own = sets[(sets["area"] == r["area"]) & (sets["type"] == r["type"])] if len(sets) else sets
+        rows += [
+            (r["area"], f"{r['type']} set {s['set']}", str(s["count"]),
+             f"silhouette {s['silhouette']:.2f}",
+             f"{s['mean_dip_direction_deg']:03.0f}/{s['mean_dip_deg']:.0f}", "-", "-",
+             _number(s["k"]), _number(s["alpha95_deg"]), "", "", "")
+            for s in own.to_dict("records")
+        ]  # fmt: skip
     pages = sheet_tables.table_pages(
         [_TABLE_HEADER, *rows], widths=_TABLE_WIDTHS, size=_TABLE_SIZE, room=_TABLE_ROOM
     )
@@ -756,7 +912,7 @@ def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
 
 def _orientation_table(d: Drawing, rows):
     figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, d.project, "Mean orientation of each structure type, by area")
+    map_sheets.titles(figure, d.project, "Orientation of each structure type, by area")
     sheet_tables.table(figure, [_TABLE_HEADER, *rows], x=0.04, y=0.86, widths=_TABLE_WIDTHS,
                        size=_TABLE_SIZE)  # fmt: skip
     return figure

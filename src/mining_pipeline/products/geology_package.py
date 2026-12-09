@@ -301,6 +301,7 @@ def tables(analysis, measurements, sources) -> list:
     )
     return [
         Table("orientations", analysis.orientations),
+        Table("sets", analysis.sets),
         Table("fold_axes", analysis.fold_axes),
         Table("rose_summary", analysis.rose_summary),
         Table("rose_bins", analysis.roses),
@@ -309,6 +310,7 @@ def tables(analysis, measurements, sources) -> list:
         Table("sources", source_table),
         Table("fault_pieces", bends),
         Table("crossings", crossing_table),
+        Table("crossing_pairs", analysis.crossing_pairs),
     ]
 
 
@@ -328,11 +330,30 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology, lines) -> list
         "declares whether it records the dip direction or the strike under the right-hand rule "
         "and the north its azimuths are read from; every attitude becomes the dip direction "
         "from grid north and dip of its plane. A row out of range, or whose strike and dip "
-        "direction disagree, is set aside with its reason. " + "; ".join(read) + ".",
-        "Each structure type's poles are summarised by their Fisher mean, its concentration k "
-        "and 95% cone of confidence (alpha95), each pole first turned into the hemisphere of "
-        "the principal eigenvector of the orientation tensor; Woodcock's K tells clusters "
-        "(K > 1) from girdles (K < 1). Kamb contours count the poles within a cone sized so "
+        "direction disagree, is set aside with its reason; a strike written as the dip "
+        "direction turned 180 degrees is its own check. A row whose dip field holds a strike of "
+        "its recorded dip direction and whose strike field holds a dip is read with the two "
+        "swapped, never edited in the source, and its field_correction column says so. A row "
+        "naming no structure is counted and not read: under 'No attitude' where it holds no "
+        "attitude number (a station, a pattern symbol), under 'Type not declared' where it does. "
+        "One reading is counted once: a record whose identifier was edited between syncs (the "
+        "same creation time, place and values) is one record, and planes of one type in one "
+        "trench that repeat one recorded attitude are one measurement at their mean position, "
+        "its merged_rows column counting the planes drawn. " + "; ".join(read) + ".",
+        "Each structure type's poles are first named by their form: uniform where Bingham's test "
+        f"does not reject uniform axes at {s.uniformity_p:g} (Bingham 1974; Mardia and Jupp "
+        f"2000, section 10.7), too few below {s.form_minimum} poles, and otherwise a cluster "
+        "(Woodcock's K > 1) or a girdle (K < 1; Woodcock 1977). Only a cluster has a Fisher "
+        "mean, with its concentration k and 95% cone of confidence (alpha95), each pole first "
+        "turned into the hemisphere of the principal eigenvector of the orientation tensor; a "
+        "mean of a girdle lies between its arms on no plane measured, so every form keeps the "
+        "eigenvectors instead (e1 the principal pole, e3 the pole of the girdle). A type with "
+        f"{s.set_minimum} poles or more is separated into two to {s.most_sets} sets by k-means "
+        "for axes (Hammah and Curran 1998), each set of at least "
+        f"{s.set_smallest} poles, kept where their mean silhouette reaches "
+        f"{s.set_silhouette:g} (Rousseeuw 1987; Kaufman and Rousseeuw 1990 read 0.5 as "
+        "reasonable structure); each set has its Fisher mean. Kamb contours count the poles "
+        "within a cone sized so "
         f"that uniform poles read {s.kamb_sigma:g} standard deviations, on the "
         f"lower-hemisphere equal-area net: lines every 2 standard deviations, filled above "
         f"{s.kamb_sigma + 2:g}. The cone covers {s.kamb_sigma:g}² / (n + {s.kamb_sigma:g}²) of "
@@ -342,9 +363,16 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology, lines) -> list
         f"times there (a line set, at least {s.kamb_minimum} pieces); a type measured fewer "
         "times is shown on the structure map only, each measurement with its dip.",
         "The fold axis is the pole of the best-fit great circle (pi-girdle) through the poles of "
-        "bedding, of foliation and of both: the eigenvector of the smallest eigenvalue. Its "
+        "bedding, and apart through those of foliation, which need not be parallel to bedding: "
+        "the eigenvector of the smallest eigenvalue. Its "
         f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples:,} resamplings of the "
-        f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed.",
+        f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed. An axis is "
+        "undetermined where the poles cluster more than they girdle (K > 1) or its cone is wider "
+        f"than {s.axis_cone_limit_deg:g} degrees, which holds axes at right angles to each "
+        "other. The licence's axis joins its areas into one fold, which holds only where the "
+        "fold is cylindrical across them (Ramsay and Huber 1987): it is undetermined unless the "
+        "poles of every area holding enough of them girdle about a determined axis of their own "
+        "and those axes agree within their cones.",
         f"Roses count strikes in {s.rose_bin_deg:g}-degree bins: measured planes one each, "
         f"traces and lineaments by length in {s.piece_m:g} m pieces.",
         *_crossing_words(analysis, lines),
@@ -357,6 +385,12 @@ def _crossing_words(analysis, lines) -> list[str]:
     has and draws alone, so a licence with no magnetic survey is not said to count its
     magnetic edges, and of bends only where a mapped fault is long enough to have them."""
 
+    from mining_pipeline.core.geology.structural_analysis import (
+        ACCEPTED_LINEAMENT,
+        DRAFT_SETS,
+        TERRAIN_LINEAMENT,
+    )
+
     s = analysis.settings
     if analysis.density is None:
         return []
@@ -365,8 +399,23 @@ def _crossing_words(analysis, lines) -> list[str]:
     words = [
         f"Crossings of {geology_sheets.listed(counted) or 'no line set'} meeting at "
         f"{s.crossing_minimum_angle_deg:g} degrees or more are counted within "
-        f"{s.density_radius_m:g} m of each {s.density_cell_m:g} m cell, per square kilometre."
+        f"{s.density_radius_m:g} m of each {s.density_cell_m:g} m cell, per square kilometre, "
+        "and per pair of line sets (tables/crossing_pairs.csv: each pair's count, its share and "
+        "the highest density it reaches alone)."
     ]
+    if present & {TERRAIN_LINEAMENT, ACCEPTED_LINEAMENT}:
+        drafts = "; ".join(sorted(set(s.density_sources) & DRAFT_SETS))
+        words.append(
+            "Terrain lineaments are machine drafts until a geologist's review, declared with the "
+            "terrain run, accepts or rejects each: accepted ones are 'accepted lineaments', "
+            "rejected ones are left out and the rest stay drafts. "
+            + (
+                f"The declared sets include the unreviewed draft ({drafts}), whose segments are "
+                "not counted crossing each other."
+                if drafts
+                else "Only accepted lineaments are counted; the drafts are drawn, not counted."
+            )
+        )
     bends = analysis.bends
     if len(bends) and bends["bend"].astype(bool).any():
         words.append(
@@ -407,10 +456,12 @@ def _facts(spec, analysis, measurements, lines, pages, runs, sources, created) -
         "areas": analysis.areas,
         "licence": {
             "orientations": records(analysis.orientations),
+            "sets": records(analysis.sets),
             "fold_axes": records(analysis.fold_axes),
             "roses": records(analysis.rose_summary),
         },
         "crossings": len(analysis.intersections),
+        "crossing_pairs": json.loads(analysis.crossing_pairs.to_json(orient="records")),
         "crossing_density_max_per_km2": None if density is None or not density["array"].size
         else round(float(density["array"].max()), 3),
         "fault_bends": {
