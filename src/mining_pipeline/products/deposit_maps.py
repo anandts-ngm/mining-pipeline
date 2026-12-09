@@ -801,11 +801,11 @@ def _reach_lines(
 ) -> list[str]:
     """Each surface population's radius, for the sheets, the population named as its run's
     records name it (``populations``, the run's record of what it read;
-    ``geochemistry_package.reader_name``), not by its key. Given the map's ``window`` radius,
+    ``geochemistry_sheets.reader_name``), not by its key. Given the map's ``window`` radius,
     only the populations read beyond it are listed, and the others said to keep it: the coverage
     sheet's short form, the Methods listing every population."""
 
-    from mining_pipeline.products.geochemistry_package import reader_name
+    from mining_pipeline.products.geochemistry_sheets import reader_name
 
     if not reach:
         return []

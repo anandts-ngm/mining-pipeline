@@ -430,7 +430,7 @@ def test_a_package_without_a_map_is_unchanged_and_with_one_draws_it(tmp_path):
         geology=[{"title": "Licence", "path": str(path), "layer": "geology_lithology",
                   "unit": "unit_code"}],
     )  # fmt: skip
-    assert pngs(drawn)["Test_02_Plan.png"] != pngs(without)["Test_02_Plan.png"]
+    assert pngs(drawn)["Test_04_Plan.png"] != pngs(without)["Test_04_Plan.png"]
     geology = [layer for layer in layers(drawn) if layer["group"] == geology_map.GROUP]
     assert [layer["title"] for layer in geology] == ["Geological contacts: Licence"]
     assert [layer for layer in layers(drawn) if layer["group"] != geology_map.GROUP] == layers(

@@ -273,11 +273,11 @@ def test_a_blank_is_judged_on_contamination_above_its_material_and_the_noise():
     )
     measured = pd.DataFrame(
         {
-            "code": ["BLK"] * 6,
-            "element": ["Mo", "Mo", "Zn", "Zn", "Zn", "Cu"],
-            "value_ppm": [30.0, 0.27, 2.0, 5.0, 1.0, 9.0],
-            "censored": [False, False, False, False, True, False],
-            "lower_detection_ppm": [0.05, 0.05, 1.0, 1.0, 1.0, 0.5],
+            "code": ["BLK"] * 8,
+            "element": ["Mo", "Mo", "Zn", "Zn", "Zn", "Cu", "Cu", "Cu"],
+            "value_ppm": [30.0, 0.27, 2.0, 5.0, 1.0, 9.0, 1.2, 0.5],
+            "censored": [False, False, False, False, True, False, False, True],
+            "lower_detection_ppm": [0.05, 0.05, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5],
         }
     )
     table = qc_controls.blank_contamination(measured, certified, detection_multiple=3.0)
@@ -286,7 +286,11 @@ def test_a_blank_is_judged_on_contamination_above_its_material_and_the_noise():
     assert table.contamination_ceiling_ppm.tolist()[:5] == pytest.approx(
         [0.275, 0.275, 3.0, 3.0, 3.0]
     )
-    assert table.verdict.tolist() == ["FAIL", "PASS", "PASS", "FAIL", "PASS", "NOT_CERTIFIED"]
+    # Cu, which the material's certificate does not state: the ceiling is never below three
+    # limits, so 1.2 ppm and a result below detection pass; 9 ppm could be the material's own.
+    assert table.verdict.tolist() == [
+        "FAIL", "PASS", "PASS", "FAIL", "PASS", "NOT_CERTIFIED", "PASS", "PASS"
+    ]  # fmt: skip
 
 
 def test_duplicate_rpd_bands_and_the_unassessable_pair():

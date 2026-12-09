@@ -337,3 +337,29 @@ def test_a_map_page_has_one_title_format_one_arrow_and_keys_only_what_its_map_dr
     (legend,) = edge.figure.legends
     assert [text.get_text() for text in legend.get_texts()] == [map_sheets.LICENCE_KEY]
     assert map_sheets.sheet_title("Grid") == "Grid"
+
+
+def test_a_key_too_long_for_the_side_column_is_set_smaller_and_ends_above_the_notes_floor():
+    from matplotlib.lines import Line2D
+
+    from mining_pipeline.products import color_ramps
+
+    def keyed(count: int):
+        page = sheet_package.map_page(
+            "Project", "Grid", (0.0, 1_000.0, 0.0, 1_000.0), epsg=32649
+        )  # fmt: skip
+        entries = [Line2D([], [], marker="o", ls="", label=f"Population {n}\nits laboratory")
+                   for n in range(count)]  # fmt: skip
+        scale = color_ramps.resolve_scale(
+            color_ramps.quantity_style("concentration_ppm", unit="ppm"), np.geomspace(1, 100, 50)
+        )
+        sheet_package.side_column(page, colour_scale=scale, key=entries)
+        (legend,) = page.figure.legends
+        extent = legend.get_window_extent(page.figure.canvas.get_renderer())
+        return legend, extent.transformed(page.figure.transFigure.inverted()).y0
+
+    short, _ = keyed(2)
+    assert short.get_texts()[0].get_fontsize() == sheet_package.KEY_SIZES[0]
+    long, lowest = keyed(9)
+    assert long.get_texts()[0].get_fontsize() < sheet_package.KEY_SIZES[0]
+    assert lowest >= sheet_package.NOTES_BOTTOM

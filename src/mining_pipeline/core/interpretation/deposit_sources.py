@@ -379,9 +379,7 @@ def judged_samples(
     return pd.concat(frames, ignore_index=True)
 
 
-def prefer_laboratory(
-    judged, laboratory: Sequence[str], units: Mapping[str, str] | None = None
-):
+def prefer_laboratory(judged, laboratory: Sequence[str], units: Mapping[str, str] | None = None):
     """``judged`` (:func:`judged_samples` or :func:`judged_rocks`) without the pXRF results of
     samples that a laboratory population (``laboratory``: their keys) also reports for the
     element, and one row per population and element with how many were left out.

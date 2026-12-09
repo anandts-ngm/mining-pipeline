@@ -3,11 +3,11 @@ one PDF of them all.
 
 The sheets draw what a sealed ``pxrf.process`` run and a sealed ``assays.process`` run wrote, with
 the shared colour standard as it is now: a summary of every population with its fences, a plan
-of every sample, each population's elements as maps, one element to a map page
-(``sheet_package.map_page``) in the package's order of elements, and each population's controls
-and duplicates, given a zonation run its zonation section (``products.geochemistry_zonation``), and
-closing with its Table 1 (``products.table1``) and the Methods and Sources sheets every package
-ends with. Beside the sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
+of every sample, the levels drawn, the deposit suites observed and the pXRF laboratory gate,
+each element across populations on one scale, each population's elements as small panels and its
+controls and duplicates (those sheets drawn by ``products.geochemistry_sheets``), given a zonation
+run its zonation section (``products.geochemistry_zonation``), and closing with its Table 1
+(``products.table1``) and the Methods and Sources sheets every package ends with. Beside the sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
 population with its values in a GeoPackage, the tables behind the sheets, a QGIS project drawing
 each element on its sheet's colours, the sources list and the index. A population is one instrument calibration or one laboratory programme on one
 medium, so each keeps its own colour stretch and fence and none is pooled with another. Nothing
@@ -20,7 +20,7 @@ from __future__ import annotations
 import itertools
 import json
 import textwrap
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +42,26 @@ from mining_pipeline.products import (
     sheet_tables,
     table1,
 )
+from mining_pipeline.products.geochemistry_sheets import (
+    MARGINAL_MARK,
+    NO_GATE,
+    PLAN_KEY_WIDTH,
+    common_elements,
+    common_sheet,
+    drawn_levels,
+    element_chunks,
+    element_scale,
+    elements_sheet,
+    gate_note,
+    gate_pages,
+    gate_sheet,
+    gate_state,
+    held_out_note,
+    levels_sheet,
+    package_page,
+    suite_rows,
+    suites_sheet,
+)
 
 __all__ = [
     "FOLDER",
@@ -50,37 +70,14 @@ __all__ = [
     "Population",
     "read_assay_run",
     "read_pxrf_run",
-    "reader_name",
     "write_package",
 ]
 
 FOLDER = "package"
 VERDICT_COLOURS = {"PASS": "#4d4d4d", "WARNING": "#f28e2b", "FAIL": "#d62728"}
-#: Characters on a line of the plan sheet's key: the key stands in the map page's side column,
-#: so a population's name and method are wrapped to stay clear of the north arrow beside it.
-PLAN_KEY_WIDTH = 34
 
 
 AreaOutline = sheet_package.AreaOutline
-
-
-def reader_name(name: str, method: str, medium: str = "soil") -> str:
-    """A population as a reader's page names it, from what its run records: its run's ``name``,
-    with its ``medium`` and the kind of its ``method`` (``pXRF``, ``laboratory``) added where
-    the name does not say them. Never its key (``assay/soil_2025``).
-
-    A pXRF run names a population by its area alone (``Urtiin Gol``), the same words as the
-    laboratory soils of that area, so it reads ``Urtiin Gol soil, pXRF``, and Nudengiin Khar's
-    ``Soil (Olympus Vanta, Geochem 3-beam)`` takes only the method. A laboratory run's name
-    already gives the laboratory and its methods in brackets (``Urtiin Gol soil (SGS IC40A,
-    IC40M and FAE303)``), which say how it was read, so it is kept whole."""
-
-    words = name.casefold()
-    kind = method.split("(", 1)[0].strip() or "laboratory"
-    said = kind.casefold() in words or (kind == "laboratory" and "(" in name)
-    return (
-        name + ("" if medium.casefold() in words else f" {medium}") + ("" if said else f", {kind}")
-    )
 
 
 class PackageSpec(sheet_package.PresentationSpec):
@@ -141,6 +138,9 @@ class Population:
     #: units' composites: each interval's sample id with the unit it lies along. Empty for a
     #: population of samples.
     units: dict[str, str] = field(default_factory=dict)
+    #: Whether a pXRF run judged its controls by the rules before 9 December 2026
+    #: (:data:`STALE_CONTROLS`); the package refuses to draw such a population.
+    stale_controls: bool = False
 
     @property
     def samples(self) -> pd.DataFrame:
@@ -242,11 +242,11 @@ def read_pxrf_run(folder: Path) -> list[Population]:
         )
         controls = pd.concat(
             [
-                _pxrf_crm(crm[crm.population == population]) if len(crm) else pd.DataFrame(),
-                _pxrf_blanks(blanks[blanks.population == population])
-                if len(blanks)
-                else pd.DataFrame(),
-            ],
+                _pxrf_controls(frame[frame.population == population], kind)
+                for frame, kind in ((crm, "crm"), (blanks, "blank"))
+                if len(frame)
+            ]
+            or [pd.DataFrame()],
             ignore_index=True,
         )
         populations.append(
@@ -271,16 +271,10 @@ def read_pxrf_run(folder: Path) -> list[Population]:
                 compared_with=compared_with,
                 gate=_gate(gates, str(population), values[values.population == population]),
                 record=records.get(str(population), {}),
+                stale_controls=_stale(crm, blanks),
             )
         )
     return populations
-
-
-#: Why an element of a pXRF run that records no laboratory gate is held out.
-NO_GATE = (
-    "the run records no laboratory gate (it was made before pXRF elements were judged against "
-    "the laboratory); run pxrf.process again"
-)
 
 
 def _gate(gates: pd.DataFrame, population: str, values: pd.DataFrame) -> pd.DataFrame:
@@ -377,7 +371,11 @@ def read_assay_run(folder: Path) -> list[Population]:
                 ).reset_index(drop=True),
                 fences=_fences(fences[fences.population == population]),
                 controls=_controls(
-                    mine.rename(columns={"value_ppm": "measured_ppm"}) if len(mine) else mine
+                    mine.rename(columns={"value_ppm": "measured_ppm"}).assign(
+                        reading=mine.laboratory_id if "laboratory_id" in mine else mine.sample_id
+                    )
+                    if len(mine)
+                    else mine
                 ),
                 duplicates=_pairs(
                     duplicates[duplicates.population == population]
@@ -394,15 +392,29 @@ def read_assay_run(folder: Path) -> list[Population]:
     return populations
 
 
-def _pxrf_crm(frame: pd.DataFrame) -> pd.DataFrame:
-    # Every pXRF reference reading is judged against its certificate where it has one.
-    return frame.assign(kind="crm", judges=True).rename(columns={"value_ppm": "measured_ppm"})
+def _pxrf_controls(frame: pd.DataFrame, kind: str) -> pd.DataFrame:
+    """A pXRF run's reference-material or blank readings, one row a reading and element, each
+    judged against its certificate where it has one."""
 
-
-def _pxrf_blanks(frame: pd.DataFrame) -> pd.DataFrame:
-    return frame.assign(kind="blank", judges=True).rename(
-        columns={"mean_detected_ppm": "measured_ppm", "certified_ceiling_ppm": "certified_ppm"}
+    reading = frame.reading_key if "reading_key" in frame else pd.Series(pd.NA, frame.index)
+    return frame.assign(kind=kind, judges=True, reading=reading).rename(
+        columns={"value_ppm": "measured_ppm"}
     )
+
+
+#: Why a pXRF run is refused: it judged its controls before 9 December 2026, its reference
+#: materials against the certificates' laboratory windows and its blanks without a multiple of
+#: the detection limit, so its verdicts are not those the Methods sheet states.
+STALE_CONTROLS = (
+    "judged its reference materials against the certificates' laboratory 2SD windows and its "
+    "blanks without a multiple of the detection limit (pxrf.process before 9 December 2026); "
+    "run pxrf.process again"
+)
+
+
+def _stale(crm: pd.DataFrame, blanks: pd.DataFrame) -> bool:
+    windowed = "criterion" in crm and crm.criterion.astype(str).str.contains("2SD window").any()
+    return bool(windowed or "certified_ceiling_ppm" in blanks)
 
 
 def _fences(frame: pd.DataFrame) -> pd.DataFrame:
@@ -414,7 +426,8 @@ def _fences(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _controls(frame: pd.DataFrame) -> pd.DataFrame:
     columns = [
-        "kind", "code", "element", "measured_ppm", "certified_ppm", "bias_pct", "verdict", "judges"
+        "kind", "code", "element", "reading", "measured_ppm", "certified_ppm", "bias_pct",
+        "verdict", "judges",
     ]  # fmt: skip
     if frame.empty:
         return pd.DataFrame(columns=columns)
@@ -437,6 +450,46 @@ def _pairs(frame: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
+#: Where a scoring run writes the levels it judged each population's elements at
+#: (``deposit_sources.judged_levels``), under its scientific folder.
+LEVELS_TABLE = Path("package") / "tables" / "geochemistry_levels.csv"
+#: The operations whose runs write :data:`LEVELS_TABLE`.
+LEVEL_OPERATIONS = ("interpretation.deposit-hypotheses", "interpretation.deposit-maps")
+
+
+@dataclass(frozen=True)
+class Levels:
+    """The levels a scoring run judged each surface population's elements at: one row per role
+    (``soil``, ``rock chip``), population key and element, with ``fence_rule`` and
+    ``fence_ppm`` (a soil), ``moderate_ppm`` and ``strong_ppm`` (a rock chip, its own
+    percentiles), ``judged``, ``results``, ``below_detection`` and ``reason`` where none was
+    judged."""
+
+    run_id: str
+    table: pd.DataFrame
+
+    def row(self, key: str, element: str) -> Mapping[Any, Any] | None:
+        rows = self.table[(self.table.population == key) & (self.table.element == element)]
+        return None if rows.empty else rows.iloc[0].to_dict()
+
+
+def read_levels(folder: Path) -> Levels:
+    """The levels of a finished deposit-hypotheses or deposit-maps run (its scientific
+    folder)."""
+
+    folder = Path(folder)
+    facts = folder / "Operation_Facts.json"
+    operation = (
+        json.loads(facts.read_text(encoding="utf-8")).get("operation")
+        if facts.is_file()
+        else LEVEL_OPERATIONS[0]
+    )
+    if operation not in LEVEL_OPERATIONS:
+        raise ValueError(f"{folder} is a {operation} run, not one that scores the geochemistry")
+    folder, run_id = sheet_package.run_folder(folder, operation, str(LEVELS_TABLE))
+    return Levels(run_id, _csv(folder / LEVELS_TABLE))
+
+
 @dataclass
 class _Context:
     spec: PackageSpec
@@ -447,6 +500,7 @@ class _Context:
     colours: dict[str, str]
     created: str
     geology: tuple = ()
+    levels: Levels | None = None
 
     def elements(self, population: Population) -> list[str]:
         """The package's elements the population reports and does not hold out: those it
@@ -474,6 +528,7 @@ def write_package(
     zonation: geochemistry_zonation.ZonationRun | None = None,
     geology: Sequence[Any] = (),
     background=None,
+    levels: Levels | None = None,
 ) -> dict[str, Any]:
     """Draw ``populations`` into ``output/package`` with the package's standard outputs.
     ``background``, a ``satellite_background.Background``, lies faded under every map and at the
@@ -486,12 +541,16 @@ def write_package(
     sheets, with its grids, layers and tables in the QGIS group ``Zonation``. ``geology``, the
     declared geological maps (``geology_map.GeologyLayer``), are drawn as their units' contacts
     over every map, so the samples' colours read through them, and written as layers of the
-    group ``Geology`` drawn so too. Returns the package's facts, also written beside
-    it.
+    group ``Geology`` drawn so too. ``levels``, a scoring run's (:func:`read_levels`), are
+    the levels each population's elements are drawn against; without them each run's own fence
+    is. Returns the package's facts, also written beside it.
     """
 
     if not populations:
         raise ValueError("a geochemistry package needs at least one population")
+    stale = sorted(p.key for p in populations if p.stale_controls)
+    if stale:
+        raise ValueError(f"the pXRF run of {', '.join(stale)} {STALE_CONTROLS}")
     keys = [population.key for population in populations]
     if len(set(keys)) != len(keys):
         raise ValueError(f"populations are listed more than once: {keys}")
@@ -523,11 +582,21 @@ def write_package(
         colours=dict(zip(keys, colours, strict=True)),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
         geology=tuple(geology),
+        levels=levels,
     )
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
+        ("Levels", lambda: levels_sheet(context)),
+        ("Suites", lambda: suites_sheet(context)),
         ("Plan", lambda: _plan_sheet(context)),
     ]
+    for page, rows in enumerate(gate_pages(context), start=1):
+        makers.append(
+            (
+                "pXRF_Gate" if page == 1 else f"pXRF_Gate_{page}",
+                lambda rows=rows: gate_sheet(context, rows),
+            )
+        )
     for page, rows in enumerate(_accuracy_pages(context), start=1):
         makers.append(
             (
@@ -535,14 +604,23 @@ def write_package(
                 lambda rows=rows: _accuracy_sheet(context, rows),
             )
         )
+    for element in common_elements(context):
+        makers.append(
+            (
+                f"All_{element}",
+                lambda element=element: common_sheet(context, element),
+            )
+        )
     for population in context.populations:
         stem = sheet_package.safe_name(population.key.replace("/", "_"), "Population")
-        for element in context.elements(population):
+        chunks = element_chunks(context.elements(population))
+        for number, chunk in enumerate(chunks, start=1):
+            part = f", elements {number} of {len(chunks)}" if len(chunks) > 1 else ", elements"
             makers.append(
                 (
-                    f"{stem}_{element}",
-                    lambda population=population, element=element: _element_sheet(
-                        context, population, element
+                    f"{stem}_Elements" + (f"_{number}" if len(chunks) > 1 else ""),
+                    lambda population=population, chunk=chunk, part=part: elements_sheet(
+                        context, population, chunk, part
                     ),
                 )
             )
@@ -580,6 +658,7 @@ def write_package(
         {population.run_id for population in populations}
         | {population.compared_with for population in populations if population.compared_with}
         | ({zonation.run_id} if zonation is not None else set())
+        | ({levels.run_id} if levels is not None else set())
     )
     pages = sheet_package.write_sheets(
         sheets,
@@ -609,6 +688,7 @@ def write_package(
             for population in populations
         },
         "elements": list(spec.elements),
+        "levels_drawn": f"scoring run {levels.run_id}" if levels is not None else "runs' fences",
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }
@@ -659,38 +739,35 @@ METHODS = (
     "drawn as its run wrote it: values, censoring, detection limits, fences, control verdicts and "
     "duplicate pairs are the runs' own, nothing is pooled across populations and nothing is "
     "recalculated.",
-    "Element maps: one element of a population to a page, in the order the package's "
-    "specification lists its elements; detected results coloured on the geochemistry palette "
-    "over the population's own detected values; results below detection as hollow grey marks; a "
-    "sample above the population's fence drawn larger and outlined. A fence is the Tukey upper "
-    "fence of the population's logarithmic values.",
-    "Controls: reference materials pass, warn or fail against their certified windows and blanks "
-    "against what their material may hold, as the runs judged them; duplicates as the runs paired "
-    "them. pXRF against the laboratory: the comparison the pXRF run measured between its "
-    "populations and the laboratory results of the same samples.",
+    "Element maps: a population's elements as small panels on one frame, in the order the "
+    "package's specification lists its elements, each coloured on the geochemistry palette over "
+    "the population's own detected values; results below detection as hollow grey marks; a "
+    "result past a level drawn larger and outlined. The levels are those the scoring run judged "
+    "at, where one is given (a soil's fence, or its 95th percentile where its run drew none; a "
+    "rock chip's own 75th and 90th percentiles, since chips of mineralised outcrop stand above "
+    "any background), else each run's own fence, the Tukey upper fence of the population's "
+    "logarithmic values. Levels are screening levels, not grades. An element two or more "
+    "populations map also has a sheet of its own across them, on one colour scale.",
+    "Controls: a laboratory's reference materials pass, warn or fail against their certified "
+    "windows; a pXRF reference reading passes within 20 % of its certified value (US EPA Method "
+    "6200, sections 9.4 and 10.2.1), whatever the certificate's laboratory window; a blank, "
+    "laboratory or pXRF, fails above both what its material may hold and three times the "
+    "detection limit (for pXRF without a recorded limit, the smallest value the population's "
+    "samples detect). Counts are of results of the mapped elements, one per element and "
+    "reading. Duplicates as the runs paired them. pXRF against the laboratory: the comparison "
+    "the pXRF run measured between its populations and the laboratory results of the same "
+    "samples.",
     "Laboratory gate: a pXRF element is fenced and mapped only where the pXRF run's comparison "
     "with the laboratory results of the same samples supports it as screening-level data (US EPA "
     "Method 6200: the correlation coefficient r of the least-squares line through enough pairs at "
     "least the company processing standard's level), or where its population declares that it "
     "takes the verdicts of another population read by the same instrument on the same medium. "
     "An element held out stays in the tables with the reason, and no sheet, layer or fence draws "
-    "it.",
+    "it. Each element's state is screening, below screening, marginal where the 95 % interval "
+    "of r (Fisher's z) spans the level, borrowed from another population, or too few pairs.",
     "GeoPackage: every sample of each population with each element's value, censoring, detection "
     "limit and fence verdict; the QGIS project draws each mapped element on its sheet's colours.",
 )
-
-
-def element_scale(population: Population, element: str) -> color_ramps.ColorScale | None:
-    """The colours an element of a population is drawn on: the geochemistry palette over the
-    population's detected values, or ``None`` where none is detected."""
-
-    rows = population.values[population.values.element == element]
-    detected = rows[~rows.censored & rows.value_ppm.notna()].value_ppm.to_numpy(float)
-    if not len(detected):
-        return None
-    return color_ramps.resolve_scale(
-        color_ramps.quantity_style("concentration_ppm", unit="ppm"), detected
-    )
 
 
 def _wide(population: Population) -> pd.DataFrame:
@@ -757,7 +834,7 @@ def _tables(c: _Context) -> list:
     for population in c.populations:
         elements = c.elements(population)
         mapped = population.values[population.values.element.isin(elements)]
-        reference, blanks = _judged(population)
+        reference, blanks = _judged(population, elements)
         summary.append(
             {
                 "population": population.name, "method": population.method,
@@ -778,28 +855,54 @@ def _tables(c: _Context) -> list:
         ]
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
+    gates = joined("gate")
+    if len(gates):
+        gates["state"] = [gate_state(row) for row in gates.to_dict("records")]
+    levels = [
+        {"population": p.name, "population_key": p.key, "element": element,
+         "source": (drawn := drawn_levels(c, p, element)).source, "levels": drawn.words,
+         **{f"{name}_ppm": level for name, level in drawn.levels}}
+        for p in c.populations
+        for element in c.elements(p)
+    ]  # fmt: skip
+    materials = [
+        _by_material(p, c.elements(p)).assign(population=p.name)
+        for p in c.populations
+        if len(p.controls)
+    ]
     return [
         package_outputs.Table("populations", pd.DataFrame(summary)),
         package_outputs.Table("fences", joined("fences")),
+        package_outputs.Table("levels_drawn", pd.DataFrame(levels)),
         package_outputs.Table("controls", joined("controls")),
+        package_outputs.Table(
+            "controls_by_material",
+            pd.concat(materials, ignore_index=True) if materials else pd.DataFrame(),
+        ),
         package_outputs.Table("duplicates", joined("duplicates")),
         package_outputs.Table("pxrf_vs_laboratory", joined("accuracy")),
-        package_outputs.Table("pxrf_element_gate", joined("gate")),
+        package_outputs.Table("pxrf_element_gate", gates),
+        package_outputs.Table("suites_observed", suite_rows(c)),
     ]
 
 
 # ---- summary ---------------------------------------------------------------------------------
 #: A control verdict that judged its result, by what it said. A reference material passes, warns
-#: or fails; a blank passes where it read within what its material may hold or below detection.
-#: Every other verdict (no certificate, not certified, unassessable) judged nothing.
+#: or fails; a blank passes or fails. Every other verdict (not certified, unassessable) judged
+#: nothing.
 CRM_JUDGED = ("PASS", "WARNING", "FAIL")
-BLANK_PASS = ("PASS", "WITHIN", "NON_DETECT")
-BLANK_FAIL = ("FAIL", "ABOVE_CERTIFIED")
+BLANK_PASS = ("PASS",)
+BLANK_FAIL = ("FAIL",)
 
 
-def _judged(population: Population) -> tuple[str, str]:
+def _judged(population: Population, elements: Sequence[str]) -> tuple[str, str]:
+    """The population's control results of ``elements`` a rule judged, as the summary counts
+    them: reference results passing, warning and failing, and blank results passing and failing
+    with how many blank readings they come from (one result per element and reading)."""
+
     controls = population.controls
-    judging = controls[controls.judges.astype(bool)] if len(controls) else controls
+    mine = controls[controls.element.isin(elements)] if len(controls) else controls
+    judging = mine[mine.judges.astype(bool)] if len(mine) else mine
     crm = judging[judging.kind == "crm"].verdict.astype(str)
     blank = judging[judging.kind == "blank"].verdict.astype(str)
     reference = map_sheets.MISSING
@@ -808,8 +911,48 @@ def _judged(population: Population) -> tuple[str, str]:
         reference = " / ".join(f"{int(counts.get(verdict, 0)):,}" for verdict in CRM_JUDGED)
     blanks = map_sheets.MISSING
     if blank.isin(BLANK_PASS + BLANK_FAIL).any():
-        blanks = f"{int(blank.isin(BLANK_PASS).sum()):,} / {int(blank.isin(BLANK_FAIL).sum()):,}"
+        readings = mine[mine.kind == "blank"].reading.dropna().nunique()
+        blanks = (
+            f"{int(blank.isin(BLANK_PASS).sum()):,} / {int(blank.isin(BLANK_FAIL).sum()):,}"
+            + (f" ({readings} reading{'s' if readings != 1 else ''})" if readings else "")
+        )
     return reference, blanks
+
+
+def _by_material(population: Population, elements: Sequence[str]) -> pd.DataFrame:
+    """Per control material and element of ``elements``: the results a rule judged, how many
+    passed, warned and failed, and the median bias of a reference material's readings."""
+
+    controls = population.controls
+    if controls.empty:
+        return pd.DataFrame(
+            columns=[
+                "kind",
+                "code",
+                "element",
+                "judged",
+                "pass",
+                "warning",
+                "fail",
+                "median_bias_pct",
+            ]
+        )
+    mine = controls[controls.element.isin(elements) & controls.judges.astype(bool)]
+    mine = mine[mine.verdict.astype(str).isin(CRM_JUDGED)]
+    rows = []
+    for (kind, code, element), block in mine.groupby(["kind", "code", "element"], sort=True):
+        verdicts = block.verdict.astype(str)
+        bias = pd.to_numeric(block.bias_pct, errors="coerce").dropna()
+        rows.append(
+            {
+                "kind": kind, "code": code, "element": element, "judged": len(block),
+                "pass": int(verdicts.eq("PASS").sum()),
+                "warning": int(verdicts.eq("WARNING").sum()),
+                "fail": int(verdicts.eq("FAIL").sum()),
+                "median_bias_pct": float(bias.median()) if len(bias) else None,
+            }
+        )  # fmt: skip
+    return pd.DataFrame(rows)
 
 
 def _duplicate_samples(population: Population) -> int:
@@ -826,14 +969,14 @@ def _summary_sheet(c: _Context):
     )
     rows: list[tuple[str, ...]] = [
         ("Population", "Method", "Samples", "Elements", "Fences", "Anomalous",
-         "CRM pass/warn/fail", "Blank pass/fail", "Duplicates")
+         "Reference results pass/warn/fail", "Blank results pass/fail", "Duplicates")
     ]  # fmt: skip
     for population in c.populations:
         elements = c.elements(population)
         fenced = [element for element in elements if population.fence(element) is not None]
         mapped = population.values[population.values.element.isin(elements)]
         anomalous = mapped[mapped.anomalous].sample_id.nunique()
-        reference, blanks = _judged(population)
+        reference, blanks = _judged(population, elements)
         duplicates = _duplicate_samples(population)
         rows.append(
             (
@@ -850,43 +993,22 @@ def _summary_sheet(c: _Context):
         )
     widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
     bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
-    elements = [
-        element
-        for element in c.spec.elements
-        if any(element in set(population.values.element) for population in c.populations)
-    ]
-    fence_rows: list[tuple[str, ...]] = [("Fence (ppm)", *elements)]
-    for population in c.populations:
-        held = set(population.values.element)
-        fence_rows.append(
-            (
-                population.name,
-                *(
-                    map_sheets.format_value(population.fence(element)) if element in held else ""
-                    for element in elements
-                ),
-            )
-        )
-    column = min(0.065, 0.66 / max(len(elements), 1))
-    bottom = sheet_tables.table(
-        figure, fence_rows, x=0.04, y=bottom - 0.04, widths=(0.25, *([column] * len(elements))),
-        size=7.0,
-    )  # fmt: skip
     notes = [
         "A population is one instrument calibration or one laboratory programme on one medium; "
         "each has its own colour stretch and fence, and none is pooled with another.",
         "A fence is the Tukey upper fence of the population's logarithmic values (results below "
         "detection enter as their limits where the run kept them); a sample above it is "
-        "anomalous. '-' marks an element the run drew no fence for, the reason being in its "
-        "fence table.",
-        "Reference and blank columns count the control results a rule judged: a reference "
-        "material passes, warns or fails against its certified window, a blank passes within what "
-        "its material may hold or below detection. Results with no certified value for the element "
-        "judge nothing and are not counted.",
+        "anomalous. The levels each element is drawn against follow on the next sheet.",
+        "Reference and blank columns count, over the mapped elements only, the control results a "
+        "rule judged, one per element and reading: a laboratory reference material passes, warns "
+        "or fails against its certified window and a pXRF one passes within 20 % of its certified "
+        "value (US EPA Method 6200); a blank passes below both what its material may hold and "
+        "three times the detection limit. Results with no certified value for the element judge "
+        "nothing and are not counted.",
     ]
     notes += [
         f"Held out of the fences and maps of {population.name} by the laboratory gate (kept in "
-        f"the tables): {_held_out_note(population, held)}."
+        f"the tables): {held_out_note(population, held)}."
         for population in c.populations
         if (held := c.held_out(population))
     ]
@@ -894,37 +1016,13 @@ def _summary_sheet(c: _Context):
     return figure
 
 
-def _held_out_note(population: Population, held: dict[str, str]) -> str:
-    """Each held-out element with the evidence against it, briefly; the reasons in full are in
-    the run's gate table."""
-
-    gate = population.gate.set_index("element") if len(population.gate) else pd.DataFrame()
-    parts = []
-    for element, reason in held.items():
-        row = gate.loc[element] if element in gate.index else pd.Series(dtype=object)
-        r, pairs = finite_float(row.get("r")), finite_float(row.get("pairs"))
-        source = row.get("borrowed_from")
-        taken = f" of {source}" if isinstance(source, str) and source else ""
-        if not np.isnan(r):
-            parts.append(f"{element} r {r:.2f} on {pairs:.0f} pairs{taken}")
-        elif not np.isnan(pairs) and pairs > 0:
-            parts.append(f"{element} {pairs:.0f} pairs")
-        elif reason == NO_GATE:
-            parts.append(f"{element} not judged (the run predates the gate)")
-        else:
-            parts.append(f"{element} no laboratory pair")
-    return "; ".join(parts)
-
-
 # ---- pXRF against the laboratory -------------------------------------------------------------
 #: The pXRF-against-laboratory table's type and its columns' widths, as shares of the sheet's
 #: width, and the height it may take above its notes, as a share of the sheet's: what 36 rows
 #: of one line take under a heading of one.
 ACCURACY_SIZE = 6.4
-ACCURACY_WIDTHS = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
+ACCURACY_WIDTHS = (0.16, 0.14, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.1)
 ACCURACY_ROOM = sheet_tables.table_line(ACCURACY_SIZE) * (1 + sheet_tables.HEADING_GAP + 36)
-#: What follows an r whose confidence interval spans the gate's level (the run's ``marginal``).
-MARGINAL_MARK = "*"
 
 
 def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
@@ -964,7 +1062,11 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
     for population in c.populations:
         if population.accuracy.empty:
             continue
-        held = population.excluded
+        states = (
+            {str(row["element"]): gate_state(row) for row in population.gate.to_dict("records")}
+            if len(population.gate)
+            else {}
+        )
         for laboratory, block in population.accuracy.groupby("laboratory_population", sort=False):
             block = block[block.element.isin(order)]
             block = block.sort_values(
@@ -982,7 +1084,7 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
                     share(row.get("within_window_after_factor")),
                     ratio(row.get("rank_correlation")),
                     fit(row),
-                    "held out" if str(row["element"]) in held else "used",
+                    states.get(str(row["element"]), map_sheets.MISSING),
                 )
                 for row in block.to_dict("records")
             ]
@@ -996,7 +1098,7 @@ def _accuracy_header() -> tuple[str, ...]:
 
     return (
         "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
-        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Element",
+        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r", "Gate state",
     )  # fmt: skip
 
 
@@ -1072,64 +1174,18 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
         "other pairs, what a single correction factor per population achieves on a sample it was "
         "not fitted to. Rank agreement is the Spearman correlation: whether the pXRF orders the "
         "samples as the laboratory does.",
-        _gate_note(c),
+        gate_note(c),
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.02, width=215, bottom=0.06, size=6.8)
     return figure
 
 
-def _gate_note(c: _Context) -> str:
-    """The laboratory gate as the pXRF run applied it."""
-
-    rule = next((g["rule"] for p in c.populations if (g := p.record.get("laboratory_gate"))), None)
-    if not rule:
-        return "Element: whether the pXRF run uses the element (no laboratory gate is recorded)."
-    return (
-        "r: the correlation coefficient of the least-squares line through the pairs, fitted to "
-        f"logarithms ('log') where the laboratory results span more than "
-        f"{float(rule['log_transform_span']):g} times (US EPA Method 6200, section 9.7). "
-        "Element: the element is used, fenced and mapped, as screening-level data, only where a "
-        f"comparison with at least {int(rule['minimum_pairs'])} pairs judges it and every such "
-        f"comparison reaches r {float(rule['minimum_r']):g}; otherwise it is held out (the "
-        "laboratory gate of the company processing standard). Definitive level is not claimed: "
-        "the equivalence test Method 6200 asks for it is not run. "
-        f"{MARGINAL_MARK} marks an r whose 95 % confidence interval (Fisher's z transform) spans "
-        "that level: the pairs do not settle which side of it the element lies on, and the run's "
-        "gate table gives the interval."
-    )
-
-
 # ---- maps ------------------------------------------------------------------------------------
-def _frame(c: _Context, samples: pd.DataFrame) -> tuple[float, float, float, float]:
-    """The samples' extent widened by the plan margin and by 6 % of its longer side (room for
-    the scale bar), at the shape of a map page's map."""
-
-    margin = c.spec.plan_margin_m
-    xs, ys = samples.easting.to_numpy(float), samples.northing.to_numpy(float)
-    frame = (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin)
-    return sheet_package.to_panel(sheet_package.padded(frame, 0.06), sheet_package.MAP_RECT)
-
-
-def _page(
-    c: _Context, title: str, samples: pd.DataFrame, *, place: str | None = None
-) -> sheet_package.MapPage:
-    """A map page of the package over ``samples`` titled ``title`` for ``place``
-    (``map_sheets.sheet_title``): on the hillshade and the satellite background, with the
-    geology's contacts, the licence and the areas."""
-
-    frame = _frame(c, samples)
-    return sheet_package.map_page(
-        c.spec.project, title, frame, epsg=c.spec.epsg, place=place, relief=c.shade(frame),
-        boundary=c.boundary, areas=c.areas, geology=geology_map.for_sheet(c.geology),
-        geology_fill=False,
-    )  # fmt: skip
-
-
 def _plan_sheet(c: _Context):
     from matplotlib.lines import Line2D
 
     every = pd.concat([population.samples for population in c.populations], ignore_index=True)
-    page = _page(c, "every sample", every, place="Surface geochemistry")
+    page = package_page(c, "every sample", every, place="Surface geochemistry")
     handles: list[Any] = []
     for population in c.populations:
         samples = population.samples
@@ -1151,152 +1207,6 @@ def _plan_sheet(c: _Context):
         )
     sheet_package.side_column(page, key=handles)
     return page.figure
-
-
-#: What an element's page says where the run screens against no fence, by a phrase of the run's
-#: reason (its fence table gives the reason in full).
-NO_FENCE_WORDS = (
-    ("at or above the observed maximum", "fence above every result"),
-    ("below detection", "no fence: quartiles below detection"),
-)
-
-
-def _fence_words(population: Population, element: str) -> str:
-    """An element's fence as its page gives it: its value, "fence by method" where each method
-    has its own (each result is then screened against its method's), or, where the run screens
-    against none, why in a few words (:data:`NO_FENCE_WORDS`), else "no fence"."""
-
-    fence = population.fence(element)
-    if fence is not None:
-        return f"fence {map_sheets.format_value(fence)}"
-    rows = population.fences[population.fences.element == element]
-    if rows.threshold_ppm.notna().any():
-        return "fence by method"
-    reasons = rows.reason.dropna().astype(str).tolist() if "reason" in rows else []
-    for phrase, words in NO_FENCE_WORDS:
-        if any(phrase in reason for reason in reasons):
-            return words
-    return "no fence"
-
-
-#: The marks of an element's map, in points: a result below detection (a hollow circle's
-#: diameter and line), a detected result and one above the fence (a filled circle's area, as
-#: matplotlib's scatter sizes it, and the fence's outline).
-BELOW_MS, BELOW_MEW = 3.0, 0.5
-DETECTED_S, ABOVE_S, ABOVE_EDGE = 11.0, 26.0, 0.7
-
-
-def _element_words(population: Population, element: str, detected: int, below: int,
-                   above: int | None) -> list[str]:  # fmt: skip
-    """What an element's page says beside its colour bar: its fence, or why it has none, with
-    how many results lie above it, and the results detected and below detection."""
-
-    fence = _fence_words(population, element)
-    fence = fence[0].upper() + fence[1:]
-    return [
-        f"{fence} ppm" + (f", {above} above." if above is not None else ".")
-        if population.fence(element) is not None
-        else f"{fence}.",
-        f"{detected} detected, {below} below detection.",
-    ]
-
-
-def _element_sheet(c: _Context, population: Population, element: str):
-    """One element of a population on a map page: its detected results coloured by value, those
-    above the fence larger and outlined, those below detection hollow, the fence and the counts
-    beside the colour bar. Where every detected result reads one value (Nudengiin Khar's 2025
-    soil Ag: one result of 798), a bar from that value to itself would label every tick alike,
-    so the page draws none and gives the value in words."""
-
-    page = _page(c, f"{element}, {population.method}", population.samples, place=population.name)
-    axes = page.axes
-    rows = population.values[population.values.element == element]
-    detected = rows[~rows.censored & rows.value_ppm.notna()]
-    below = rows[rows.censored]
-    axes.plot(below.easting, below.northing, "o", ms=BELOW_MS, mfc="none",
-              mec=map_sheets.BELOW_DETECTION, mew=BELOW_MEW, zorder=5)  # fmt: skip
-    scale = element_scale(population, element)
-    above = None
-    if scale is not None:
-        order = detected.sort_values("value_ppm")
-        rgba = color_ramps.colourize(order.value_ppm.to_numpy(float), scale) / 255.0
-        high = order.anomalous.to_numpy(bool)
-        axes.scatter(order.easting, order.northing, s=np.where(high, ABOVE_S, DETECTED_S), c=rgba,
-                     edgecolors=np.where(high, "black", "none"), linewidths=ABOVE_EDGE,
-                     zorder=6)  # fmt: skip
-        above = int(high.sum())
-    values = np.unique(detected.value_ppm.to_numpy(float))
-    stretch = []
-    if scale is not None and len(values) > 1:
-        stretch = [f"Stretch: {scale.limits_basis}."]
-    elif len(values) == 1:
-        stretch = [
-            f"{'The detected result reads' if len(detected) == 1 else 'Every detected result reads'}"
-            f" {map_sheets.format_value(values[0])} ppm, so no colour bar is drawn."
-        ]
-    sheet_package.side_column(
-        page,
-        colour_scale=scale if len(values) > 1 else None,
-        scale_title=f"{element} (ppm)",
-        scale_notes=[
-            *_element_words(population, element, len(detected), len(below), above),
-            *stretch,
-        ],
-        key=_symbol_handles(
-            detected=bool(len(detected)), above=bool(above), below=bool(len(below))
-        ),
-    )
-    return page.figure
-
-
-def _symbol_handles(*, detected: bool, above: bool, below: bool) -> list:
-    """The key's entries of the marks an element's map draws."""
-
-    from matplotlib.lines import Line2D
-
-    handles = []
-    if detected:
-        handles.append(
-            Line2D(
-                [],
-                [],
-                marker="o",
-                ls="",
-                ms=2 * (DETECTED_S / np.pi) ** 0.5,
-                mfc="#fd8d3c",
-                mec="none",
-                label="Detected, coloured by value",
-            )
-        )
-    if above:
-        handles.append(
-            Line2D(
-                [],
-                [],
-                marker="o",
-                ls="",
-                ms=2 * (ABOVE_S / np.pi) ** 0.5,
-                mfc="#fd8d3c",
-                mec="black",
-                mew=ABOVE_EDGE,
-                label="Above the fence",
-            )
-        )
-    if below:
-        handles.append(
-            Line2D(
-                [],
-                [],
-                marker="o",
-                ls="",
-                ms=BELOW_MS,
-                mfc="none",
-                mec=map_sheets.BELOW_DETECTION,
-                mew=BELOW_MEW,
-                label="Below detection",
-            )
-        )
-    return handles
 
 
 # ---- quality control -------------------------------------------------------------------------
@@ -1321,7 +1231,7 @@ def _quality_sheet(c: _Context, population: Population):
     crm = controls[
         (controls.kind == "crm") & controls.bias_pct.notna() & controls.element.isin(mapped)
     ]
-    left = figure.add_axes((0.07, 0.17, 0.4, 0.66))
+    left = figure.add_axes((0.07, 0.47, 0.4, 0.36))
     if len(crm):
         elements = list(dict.fromkeys(e for e in c.spec.elements if e in set(crm.element)))
         position = {element: index for index, element in enumerate(elements)}
@@ -1364,7 +1274,7 @@ def _quality_sheet(c: _Context, population: Population):
     ]
     left.legend(handles=handles, fontsize=6.8, loc="upper right", frameon=False)
 
-    right = figure.add_axes((0.58, 0.17, 0.36, 0.66))
+    right = figure.add_axes((0.58, 0.47, 0.36, 0.36))
     pairs = population.duplicates.dropna(subset=["original_ppm", "duplicate_ppm"])
     pairs = pairs[
         (pairs.original_ppm > 0)
@@ -1415,7 +1325,38 @@ def _quality_sheet(c: _Context, population: Population):
         fontsize=8.5,
         loc="left",
     )
-    _, blanks = _judged(population)
-    if blanks != map_sheets.MISSING:
-        figure.text(0.07, 0.1, f"Blanks judged (pass / fail): {blanks}.", fontsize=7.5)
+    _material_tables(figure, _by_material(population, c.elements(population)),
+                     [e for e in c.spec.elements if e in mapped])  # fmt: skip
     return figure
+
+
+def _material_tables(figure, table: pd.DataFrame, elements: Sequence[str]) -> None:
+    """Each control material's results of the mapped elements: passed of judged, with a
+    reference material's median bias."""
+
+    if table.empty:
+        figure.text(0.07, 0.38, "No control result of a mapped element was judged.", fontsize=7.5)
+        return
+    shown = [e for e in elements if e in set(table.element)]
+    keyed = {(row["kind"], row["code"], row["element"]): row for row in table.to_dict("records")}
+    rows: list[tuple[str, ...]] = [("Material", *shown)]
+    for (kind, code), _ in table.groupby(["kind", "code"], sort=True):
+        cells = []
+        for element in shown:
+            item = keyed.get((kind, code, element))
+            if item is None:
+                cells.append("")
+                continue
+            bias = finite_float(item["median_bias_pct"])
+            cells.append(f"{int(item['pass'])}/{int(item['judged'])}"
+                         + ("" if np.isnan(bias) else f", {bias:+.0f}%"))  # fmt: skip
+        rows.append((f"{'reference' if kind == 'crm' else 'blank'} {code}", *cells))
+    column = min(0.1, 0.72 / max(len(shown), 1))
+    bottom = sheet_tables.table(figure, rows, x=0.07, y=0.39, widths=(0.16, *([column] * len(shown))),
+                                size=6.6)  # fmt: skip
+    figure.text(
+        0.07, bottom - 0.02,
+        "Each cell: results passing of those judged, one per reading, and a reference "
+        "material's median bias against its certified value.",
+        fontsize=6.6,
+    )  # fmt: skip

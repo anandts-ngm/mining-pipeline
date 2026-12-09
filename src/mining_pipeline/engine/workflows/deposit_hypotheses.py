@@ -335,9 +335,7 @@ def read_samples(
         if rocks
         else None
     )
-    rocks_judged, rocks_left = prefer_laboratory(
-        rocks_judged, sorted(lab_keys & rock_keys), units
-    )
+    rocks_judged, rocks_left = prefer_laboratory(rocks_judged, sorted(lab_keys & rock_keys), units)
     left: dict[tuple[str, str, str], int] = {}
     for kind, counts in (("soil", soils_left), ("rock chip", rocks_left)):
         for item in counts.itertuples():

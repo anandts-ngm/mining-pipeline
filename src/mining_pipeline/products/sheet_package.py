@@ -243,6 +243,10 @@ ARROW_REACH = 0.49
 NOTES_TOP = 0.335
 NOTES_BOTTOM = 0.075
 NOTE_SIZE = 7.0
+#: The key's type sizes, largest first. A key too long for the column at one size is set in the
+#: next, so that it ends above the notes' floor (:data:`NOTES_BOTTOM`) and not off the sheet; the
+#: smallest is kept however long the key.
+KEY_SIZES = (8.0, 7.0, 6.0, 5.5)
 #: About 58 characters of the sheet font at 7 pt span the column from :data:`SIDE_X` to the
 #: page's edge; line identifiers and figures are wider than average text, and a wider wrap ran
 #: them off the sheet. Beside the colour bar the notes have 30.
@@ -328,6 +332,7 @@ def side_column(
     and the named areas as the map draws them (``map_sheets.outline_handles``), then the page's
     own entries ``key``. The north arrow stands right of the key, and the ``notes`` (empty ones
     left out) under both: those that fit whole above the arrow first, the rest under its words.
+    A key too long for the column is set in smaller type (:data:`KEY_SIZES`).
     ``status`` is written at the bottom right. Last, the areas are named outside their outlines,
     clear of everything the map holds (``sheet_labels.name_areas``)."""
 
@@ -348,12 +353,17 @@ def side_column(
     handles = [*map_sheets.outline_handles(licence=page.licence, areas=bool(page.areas)), *key]
     lowest = top
     if handles:
-        legend = figure.legend(
-            handles=handles, loc="upper left", bbox_to_anchor=(SIDE_X - 0.005, top), fontsize=8,
-            frameon=False,
-        )  # fmt: skip
-        extent = legend.get_window_extent(figure.canvas.get_renderer())
-        lowest = extent.transformed(figure.transFigure.inverted()).y0
+        renderer = figure.canvas.get_renderer()
+        for size in KEY_SIZES:
+            legend = figure.legend(
+                handles=handles, loc="upper left", bbox_to_anchor=(SIDE_X - 0.005, top),
+                fontsize=size, frameon=False,
+            )  # fmt: skip
+            extent = legend.get_window_extent(renderer)
+            lowest = extent.transformed(figure.transFigure.inverted()).y0
+            if lowest >= NOTES_BOTTOM or size == KEY_SIZES[-1]:
+                break
+            legend.remove()
     map_sheets.north_arrow(figure, x=ARROW[0], y=ARROW[1])
     start = lowest - 0.015
     above = _fitting(figure, notes, start - ARROW_REACH) if start > ARROW_REACH else 0

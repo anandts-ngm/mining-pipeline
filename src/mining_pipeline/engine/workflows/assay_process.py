@@ -55,7 +55,10 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
                 )
             )
             # The fence describes the units, so an interval is not screened against it.
-            kept = data.observations.assign(population=population.id, anomalous=pd.NA)
+            kept = data.observations.assign(
+                population=population.id,
+                anomalous=pd.Series(pd.NA, index=data.observations.index, dtype="boolean"),
+            )
         else:
             fence = element_fences(data.observations, spec.fence_rule)
             kept = data.observations.assign(

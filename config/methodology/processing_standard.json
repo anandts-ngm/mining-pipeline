@@ -450,7 +450,8 @@
         "populations[]": {
           "maximum_repeat_position_distance_m": 10.0
         },
-        "take_all_elements": true
+        "take_all_elements": true,
+        "blank_detection_multiple": 3.0
       },
       "basis": {
         "duplicate_good_pct": "Judgement: a field duplicate is a second sample of the same site, so its difference from the first holds the site's own variability and the sampling as well as the instrument's repeatability; a pair within 30 % relative difference is taken to agree. The figure is the field programmes' own QC convention, and no published limit is cited for it.",
@@ -459,7 +460,8 @@
         "fence_minimum_detections": "Judgement: eight detections put two values in each quarter of the population, the fewest taken to fix the two quartiles that set the fence; with fewer a population is not taken to describe its own background. No published minimum is cited for it.",
         "fence_iqr_multiple": "Tukey's upper fence, 1.5 interquartile ranges above the upper quartile, on the logarithms of the population's values because geochemical populations are lognormal. A sample below detection is part of the population: it is counted under its limit by the reverse Kaplan-Meier estimate, or under the smallest detected value where its limit was not recorded, and no fence is drawn where the lower quartile lies below detection. Unlike a percentile the fence does not call a fixed share of every population anomalous.",
         "populations[].maximum_repeat_position_distance_m": "Repeat readings of one sample are refused as conflicting where their recorded positions lie more than 10 m apart, the error of a handheld GPS; a larger spread means two samples share an id.",
-        "take_all_elements": "Owner's decision of 11 November 2026: a pXRF campaign takes every element its readings report, its declared elements first. Every element is judged by the laboratory gate (pxrf_laboratory_gate), and only one that passes is fenced, mapped, zoned or used as evidence, so taking an element costs nothing and leaving one out loses a judgement."
+        "take_all_elements": "Owner's decision of 11 November 2026: a pXRF campaign takes every element its readings report, its declared elements first. Every element is judged by the laboratory gate (pxrf_laboratory_gate), and only one that passes is fenced, mapped, zoned or used as evidence, so taking an element costs nothing and leaving one out loses a judgement.",
+        "blank_detection_multiple": "Judgement, the laboratory's rule (assays.process blank_basis), owner's decision of 9 December 2026: a pXRF blank fails only where a reading lies above both what its material may itself hold and three times the instrument's detection limit, below which a reading is not told from noise; no published multiple is cited for it. Where the instrument recorded no limit (an export writing only <LOD), the smallest value the population's samples detect stands in for it, as it does for the fence. Each reading of each element is judged on its own. A reference material is judged at the fixed ±20 % of US EPA Method 6200 (sections 9.4 and 10.2.1), not the certificate's laboratory window (qc_controls.PXRF_BIAS_LIMIT)."
       }
     },
     "assays.process": {
@@ -471,7 +473,8 @@
         "judging_detection_multiple": 5.0,
         "judging_basis": "Judgement: a reference material judges its batch only where its certified value exceeds five times the laboratory's lower detection limit. No published standard sets the multiple; it is the rule of the QA/QC workbook kept for Nergui Undur's SGS results of UB125399 and UB125400 (Element_Assessment). Closer to the limit the laboratory's reporting step is as wide as the certificate's window: OREAS 21f's W is certified at 0.11 ppm with a 3SD window of 0.03-0.19 ppm, which a laboratory reporting W in steps of 0.1 ppm from 0.1 ppm meets only by reading 0.1.",
         "blank_detection_multiple": 3.0,
-        "blank_basis": "Judgement: a blank tests contamination, not accuracy, so it fails only where it reads above both what its material may itself hold (its certified upper bound, or the top of its certificate's 3SD window) and three times the laboratory's lower detection limit. No published standard sets the multiple; it is the level above which the QA/QC workbook kept for Nergui Undur's SGS results counts a blank as detected (02_UT_SGS_Laboratory_QAQC.xlsx, Element_Verdict, Blank_Above_3xDL_N). Below it a reading in a blank certified near or under the limit is not told from the laboratory's noise."
+        "blank_basis": "Judgement: a blank tests contamination, not accuracy, so it fails only where it reads above both what its material may itself hold (its certified upper bound, or the top of its certificate's 3SD window) and three times the laboratory's lower detection limit. No published standard sets the multiple; it is the level above which the QA/QC workbook kept for Nergui Undur's SGS results counts a blank as detected (02_UT_SGS_Laboratory_QAQC.xlsx, Element_Verdict, Blank_Above_3xDL_N). Below it a reading in a blank certified near or under the limit is not told from the laboratory's noise.",
+        "unit_minimum_coverage": 0.5
       },
       "basis": {
         "duplicate_good_pct": "Judgement: a field duplicate is a second sample of the same site, so its difference from the first holds the site's own variability and the sampling as well as the laboratory's repeatability; a pair within 30 % relative difference is taken to agree. The figure is the field programmes' own QC convention, and no published limit is cited for it.",
@@ -479,7 +482,8 @@
         "fence_minimum_detections": "Judgement: eight detections put two values in each quarter of the population, the fewest taken to fix the two quartiles that set the fence; with fewer a population is not taken to describe its own background. No published minimum is cited for it.",
         "fence_iqr_multiple": "Tukey's upper fence, 1.5 interquartile ranges above the upper quartile, on the logarithms of the population's values because geochemical populations are lognormal. A result below detection is part of the population: it is counted under its limit by the reverse Kaplan-Meier estimate, and no fence is drawn where the lower quartile lies below detection. Unlike a percentile the fence does not call a fixed share of every population anomalous.",
         "judging_detection_multiple": "Judgement: see judging_basis. The multiple rests on the QA/QC workbook kept for the licence's SGS results, not on a published standard.",
-        "blank_detection_multiple": "Judgement: see blank_basis. The multiple rests on the QA/QC workbook kept for the licence's SGS results, not on a published standard."
+        "blank_detection_multiple": "Judgement: see blank_basis. The multiple rests on the QA/QC workbook kept for the licence's SGS results, not on a published standard.",
+        "unit_minimum_coverage": "Judgement, the share drill composites are held to (core/drilling/drillholes.composites): a trench or channel line's composite stands only where at least half the length it was sampled over was analysed, so a few intervals do not speak for the whole unit. A unit's intervals lie side by side along one exposure and are one result of the ground there, not as many independent ones, so a population of intervals is fenced and scored as its units' length-weighted composites."
       }
     },
     "interpretation.geochemical-zonation": {
@@ -534,12 +538,14 @@
           "Bi",
           "As",
           "Sb",
+          "Te",
+          "Cd",
           "Fe"
         ],
         "plan_margin_m": 150.0
       },
       "basis": {
-        "elements": "The porphyry, skarn, epithermal and greisen pathfinders every licence's package maps, in one order, wherever a population reports them and the laboratory gate lets a pXRF element through.",
+        "elements": "The porphyry, skarn, epithermal and greisen pathfinders every licence's package maps, in one order, wherever a population reports them and the laboratory gate lets a pXRF element through. Te and Cd since the owner's decision of 9 December 2026: the deposit catalogue's suites score them (Te in intrusion-related gold; Cd in Fe-Zn skarn, polymetallic vein and Cu-Zn VMS), so the package draws what the scoring reads.",
         "plan_margin_m": "Each map is widened by 150 m around its samples."
       }
     },

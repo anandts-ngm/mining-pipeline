@@ -449,8 +449,8 @@ def _variogram_record(
 def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict[str, Any]:
     """The surface's blocked cross-validation (:func:`blocked_cross_validation`) as its run
     records it, in blocks as wide as the fitted range; a range at the longest lag read is a lower
-    limit, so its blocks are the narrowest the data allow and say so. Holds the prediction
-    under ``cross_validation`` for the caller to score."""
+    limit, so the autocorrelation may reach past its blocks, and the record says so. Holds the
+    prediction under ``cross_validation`` for the caller to score."""
 
     side = float(variogram["range_m"])
     found = blocked_cross_validation(xy, values, model, block_m=side)
@@ -458,8 +458,8 @@ def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict
         "basis": "kriging of each sample with its whole block left out, blocks as wide as the "
         "variogram's range (Roberts et al. 2017)"
         + (
-            "; the range reaches the longest lag read, so the blocks are at least as narrow as "
-            "the autocorrelation"
+            "; the range reaches the longest lag read and is a lower limit, so the "
+            "autocorrelation may reach past a block and the blocked skill is an upper bound"
             if variogram.get("range_reaches_longest_lag")
             else ""
         ),

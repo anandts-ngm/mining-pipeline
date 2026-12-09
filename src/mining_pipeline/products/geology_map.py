@@ -344,7 +344,6 @@ def draw(axes, layers: Sequence[GeologyLayer], frame, *, fill: bool = True) -> l
     the units' outlines over a grid that would hide an underlay. Returns the legend handles of
     the units drawn, in their sorted order."""
 
-    from matplotlib.lines import Line2D
     from matplotlib.patches import Patch, PathPatch
 
     west, east, south, north = frame
@@ -369,8 +368,7 @@ def draw(axes, layers: Sequence[GeologyLayer], frame, *, fill: bool = True) -> l
                                          linewidth=CONTACT_WIDTH_PT, alpha=CONTACT_ALPHA,
                                          zorder=2.5))  # fmt: skip
         if not fill and len(present):
-            handles.append(Line2D([], [], color=CONTACT_COLOUR, linewidth=0.6,
-                                  label=f"Geological contacts: {layer.title}"))  # fmt: skip
+            handles.append(contact_handle(layer))
         if fill and layer.overlay is not None:
             handles += _draw_overlay(axes, layer.overlay, frame)
     return handles
@@ -402,6 +400,22 @@ def _draw_overlay(axes, overlay: OverlayLayer, frame) -> list:
                              linewidth=0.3, label=f"{overlay.title}: "
                              f"{legend_label(overlay, code)}"))  # fmt: skip
     return handles
+
+
+def contact_handle(layer: GeologyLayer, width: int | None = None):
+    """The key's entry of ``layer`` drawn as its units' contacts (:func:`draw` without fill),
+    for a map's legend or, under small panels that carry none, their sheet's key, its words
+    wrapped at ``width`` characters where a narrow key needs it."""
+
+    import textwrap
+
+    from matplotlib.lines import Line2D
+
+    label = f"Geological contacts: {layer.title}"
+    return Line2D(
+        [], [], color=CONTACT_COLOUR, linewidth=0.6,
+        label=label if width is None else textwrap.fill(label, width),
+    )  # fmt: skip
 
 
 def _path(geometries):

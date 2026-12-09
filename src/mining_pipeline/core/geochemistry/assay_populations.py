@@ -168,7 +168,7 @@ class Register(TableSource):
     def intervals(self) -> bool:
         """Whether each routine sample is an interval along a unit."""
 
-        return _INTERVAL_COLUMNS <= set(self.columns)
+        return set(self.columns) >= _INTERVAL_COLUMNS
 
     @model_validator(mode="after")
     def declared_roles(self) -> Self:
@@ -904,9 +904,7 @@ def unit_composites(observations: pd.DataFrame, *, minimum_coverage: float) -> p
     if observations.empty or observations.unit_id.isna().all():
         return pd.DataFrame(columns=columns)
     frame = observations[observations.unit_id.notna()].assign(
-        method=lambda f: f.routine_method.fillna(f.method)
-        if "routine_method" in f
-        else f.method,
+        method=lambda f: f.routine_method.fillna(f.method) if "routine_method" in f else f.method,
     )
     rows = []
     for (unit_id, element, method), block in frame.groupby(

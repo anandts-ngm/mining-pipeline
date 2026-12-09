@@ -422,8 +422,10 @@ def blank_contamination(
     limit stated (a pXRF ``<LOD``) passes where ``detection_multiple`` is at least one, since it
     lies under the instrument's limit and so under any multiple of it. A detected reading above
     the material's own level with no limit known is UNASSESSABLE: nothing tells its noise from
-    contamination. A blank whose material has no certified value for the element is
-    NOT_CERTIFIED, because its own content cannot be told from contamination. ``measured``
+    contamination. Where the blank's material has no certified value for the element, a result
+    at or below ``detection_multiple`` times its limit still passes, since the ceiling is never
+    lower; one above it is NOT_CERTIFIED, because the material's own content cannot be told
+    from contamination. ``measured``
     carries ``code``, ``element``, ``value_ppm`` (a limit or ceiling where the result is
     bounded), the bounding flags and ``limit_column``.
     """
@@ -456,7 +458,19 @@ def blank_contamination(
             row["verdict"] = "UNASSESSABLE"
             row["criterion"] = "a finite measured control concentration is required"
             continue
+        limit = pd.to_numeric(source.get(limit_column), errors="coerce")
+        known = bool(pd.notna(limit) and limit > 0)
         if record is None:
+            # The ceiling is never below the multiple of the limit, whatever the material holds,
+            # so a reading at or under that multiple passes without a certificate; above it the
+            # material's own content cannot be told from contamination.
+            noise = detection_multiple * float(limit) if known else None
+            if unstated or (noise is not None and not over and value <= noise):
+                row["verdict"] = "PASS"
+                row["criterion"] = (
+                    f"at or below {detection_multiple:g} times the detection limit, under any "
+                    "level the material may hold"
+                )
             continue
         if record.upper_limit_ppm is not None:
             own = record.upper_limit_ppm
@@ -464,8 +478,6 @@ def blank_contamination(
             own = record.high_2sd_ppm + record.sd1_ppm
         else:
             own = float(record.value_ppm or 0.0)
-        limit = pd.to_numeric(source.get(limit_column), errors="coerce")
-        known = bool(pd.notna(limit) and limit > 0)
         ceiling = max(own, detection_multiple * float(limit)) if known else own
         row["certified_ppm"] = record.value_ppm if record.value_ppm is not None else own
         row["contamination_ceiling_ppm"] = ceiling if known else None

@@ -1097,7 +1097,7 @@ def test_the_surface_populations_are_named_by_their_runs_records_not_their_keys(
     method added."""
 
     from mining_pipeline.products.deposit_maps import _reach_lines
-    from mining_pipeline.products.geochemistry_package import reader_name
+    from mining_pipeline.products.geochemistry_sheets import reader_name
 
     reach = [
         {"population": "assay/soil_2025", "role": "soil", "stations": 798,

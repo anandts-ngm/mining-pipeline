@@ -103,7 +103,7 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     spec = _runs(tmp_path)
-    # The package's order of elements, not the alphabet's, orders the element pages.
+    # The package's order of elements, not the alphabet's, orders the element panels.
     declared = json.loads(spec.read_text(encoding="utf-8"))
     spec.write_text(json.dumps(declared | {"elements": ["Zn", "Cu", "Mo"]}), encoding="utf-8")
     result = execute(
@@ -116,10 +116,12 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
         )
     )
     sheets = [page["sheet"] for page in facts["pages"]]
-    assert sheets[:2] == ["Summary", "Plan"] and sheets[-2:] == ["Methods", "Sources"]
-    # One element to a page, in the package's order, then the population's controls.
+    assert sheets[:4] == ["Summary", "Levels", "Suites", "Plan"]
+    assert sheets[-2:] == ["Methods", "Sources"]
+    assert facts["levels_drawn"] == "runs' fences"
+    # A population's elements as small panels on one sheet, then its controls.
     soil = [sheet for sheet in sheets if sheet.startswith("assay_soil_")]
-    assert soil == ["assay_soil_Zn", "assay_soil_Cu", "assay_soil_Mo", "assay_soil_QAQC"]
+    assert soil == ["assay_soil_Elements", "assay_soil_QAQC"]
     # The package's standard outputs lie beside its sheets.
     package = tmp_path / "out" / "package"
     index = json.loads(
@@ -177,7 +179,9 @@ def test_a_named_satellite_run_lies_faded_beneath_the_maps_and_the_project(tmp_p
     assert layers[-1]["group"] == "Background"
     assert layers[-1]["source"] == f"rasters/background_{CLEAR}.tif"
     assert (package / layers[-1]["source"]).is_file()
-    assert [page["sheet"] for page in facts["pages"]][:2] == ["Summary", "Plan"]
+    assert [page["sheet"] for page in facts["pages"]][:4] == [
+        "Summary", "Levels", "Suites", "Plan"
+    ]  # fmt: skip
 
 
 def _table1(package: Path) -> pd.DataFrame:
@@ -256,6 +260,7 @@ def test_the_operations_take_their_declared_settings_and_runs():
         "assay_run",
         "zonation_run",
         "satellite_run",
+        "levels_run",
     }
     assert set(package.input_keys) == set(package.run_folder_inputs)
     # The laboratory run comes first; the pXRF run is judged against it.
@@ -270,10 +275,12 @@ def test_only_control_results_a_rule_judged_are_counted():
 
     controls = pd.DataFrame(
         {
-            "kind": ["crm", "crm", "crm", "blank", "blank", "blank", "blank"],
+            "kind": ["crm", "crm", "crm", "blank", "blank", "blank", "blank", "blank"],
+            "element": ["Cu", "Cu", "Cu", "Cu", "Cu", "Cu", "Cu", "Ni"],
+            "reading": ["R1", "R2", "R3", "B1", "B2", "B3", "B3", "B1"],
             "verdict": [
-                "PASS", "NOT_CERTIFIED", "FAIL", "NON_DETECT", "ABOVE_CERTIFIED", "NO_CERTIFICATE",
-                "UNASSESSABLE",
+                "PASS", "NOT_CERTIFIED", "FAIL", "PASS", "FAIL", "NO_CERTIFICATE",
+                "UNASSESSABLE", "FAIL",
             ],
         }
     )  # fmt: skip
@@ -287,16 +294,123 @@ def test_only_control_results_a_rule_judged_are_counted():
         _controls(controls),
         pd.DataFrame(),
     )
-    assert _judged(population) == ("1 / 0 / 1", "1 / 1")
-    unjudged = controls.assign(verdict=["NOT_CERTIFIED"] * 3 + ["NO_CERTIFICATE"] * 4)
+    # Only the mapped elements count (Ni is not mapped), one result per element and reading,
+    # and the blanks say how many readings their results come from.
+    assert _judged(population, ["Cu"]) == ("1 / 0 / 1", "1 / 1 (3 readings)")
+    assert _judged(population, ["Cu", "Ni"]) == ("1 / 0 / 1", "1 / 2 (3 readings)")
+    unjudged = controls.assign(verdict=["NOT_CERTIFIED"] * 3 + ["NO_CERTIFICATE"] * 5)
     population.controls = _controls(unjudged)
-    assert _judged(population) == ("-", "-")
+    assert _judged(population, ["Cu"]) == ("-", "-")
     # Buduunkhad's 2026 soils counted "1174 / 2 / 3" reference results (documents audit of 5
     # December 2026, N-L12): a count is written with its thousands separated.
-    many = pd.DataFrame({"kind": ["crm"] * 1176 + ["blank"], "verdict": ["PASS"] * 1174
-                         + ["FAIL"] * 2 + ["PASS"]})  # fmt: skip
+    many = pd.DataFrame({"kind": ["crm"] * 1176 + ["blank"], "element": "Cu",
+                         "verdict": ["PASS"] * 1174 + ["FAIL"] * 2 + ["PASS"]})  # fmt: skip
     population.controls = _controls(many)
-    assert _judged(population) == ("1,174 / 0 / 2", "1 / 0")
+    assert _judged(population, ["Cu"]) == ("1,174 / 0 / 2", "1 / 0")
+
+
+def test_each_control_material_is_counted_element_by_element():
+    """Nudengiin Khar's QA page gave one pass and fail count over every element and material
+    (review of 9 December 2026). The package counts each material's mapped elements apart,
+    with a reference material's median bias."""
+
+    from mining_pipeline.products.geochemistry_package import Population, _by_material, _controls
+
+    controls = _controls(
+        pd.DataFrame(
+            {
+                "kind": ["crm"] * 5 + ["blank"] * 2,
+                "code": ["OREAS 1"] * 3 + ["OREAS 2"] * 2 + ["SiO2"] * 2,
+                "element": ["Cu", "Cu", "Zn", "Cu", "Ni", "Cu", "Cu"],
+                "reading": ["R1", "R2", "R1", "R3", "R3", "B1", "B2"],
+                "bias_pct": [5.0, 25.0, -10.0, 2.0, 1.0, np.nan, np.nan],
+                "verdict": ["PASS", "FAIL", "PASS", "PASS", "PASS", "PASS", "FAIL"],
+            }
+        )
+    )
+    population = Population("pxrf/x", "X", "pXRF", "r1", pd.DataFrame(), pd.DataFrame(),
+                            controls, pd.DataFrame())  # fmt: skip
+    table = {
+        (row["code"], row["element"]): row
+        for row in _by_material(population, ["Cu", "Zn"]).to_dict("records")
+    }
+    assert set(table) == {("OREAS 1", "Cu"), ("OREAS 1", "Zn"), ("OREAS 2", "Cu"), ("SiO2", "Cu")}
+    first = table[("OREAS 1", "Cu")]
+    assert (first["judged"], first["pass"], first["fail"]) == (2, 1, 1)
+    assert first["median_bias_pct"] == pytest.approx(15.0)
+    assert pd.isna(table[("SiO2", "Cu")]["median_bias_pct"])
+
+
+def test_a_pxrf_run_that_judged_its_controls_by_the_old_rules_is_refused(tmp_path):
+    """Before 9 December 2026 a pXRF run judged its reference materials against the
+    certificates' laboratory 2SD windows and its blanks against their certified ceiling alone.
+    Such a run's verdicts are not those the package's Methods states, so it is refused."""
+
+    from mining_pipeline.products.geochemistry_package import (
+        STALE_CONTROLS,
+        Population,
+        _stale,
+        write_package,
+    )
+
+    assert _stale(pd.DataFrame({"criterion": ["within certified 2SD window"]}), pd.DataFrame())
+    assert _stale(pd.DataFrame(), pd.DataFrame({"certified_ceiling_ppm": [1.0]}))
+    assert not _stale(
+        pd.DataFrame({"criterion": ["±20% bias (certified value)"]}),
+        pd.DataFrame({"contamination_ceiling_ppm": [3.0]}),
+    )
+    old = Population("pxrf/field", "Field", "pXRF", "r1", pd.DataFrame(), pd.DataFrame(),
+                     pd.DataFrame(), pd.DataFrame(), stale_controls=True)  # fmt: skip
+    with pytest.raises(ValueError, match="run pxrf.process again") as raised:
+        write_package(tmp_path / "out", None, [old])  # ty: ignore[invalid-argument-type]
+    assert STALE_CONTROLS in str(raised.value)
+
+
+def test_the_gate_sheets_split_their_rows_so_every_table_ends_above_its_notes():
+    from types import SimpleNamespace
+
+    from mining_pipeline.products import geochemistry_sheets as sheets
+    from mining_pipeline.products import sheet_tables
+
+    elements = [f"E{n}" for n in range(40)]
+    gate = pd.DataFrame(
+        [{"element": element, "passes": True, "pairs": 40, "r": 0.9, "r_low": 0.8, "r_high": 0.95,
+          "marginal": False, "judging_comparisons": 1} for element in elements]
+    )  # fmt: skip
+    populations = [
+        SimpleNamespace(name=f"Altan Jim channel samples (Olympus Vanta, Geochem 3-beam) {n}",
+                        gate=gate)
+        for n in range(3)
+    ]  # fmt: skip
+    context = SimpleNamespace(spec=SimpleNamespace(elements=elements), populations=populations)
+    pages = sheets.gate_pages(context)  # ty: ignore[invalid-argument-type]
+    assert len(pages) > 1 and sum(len(page) for page in pages) == 120
+    for page in pages:
+        height = sheet_tables.table_height([sheets.GATE_HEADER, *page], size=sheets.GATE_SIZE)
+        assert height <= sheets.GATE_ROOM
+
+
+def test_an_element_s_gate_state_names_how_its_pairs_judged_it():
+    """The package said only "used" or "held out" of a pXRF element, so Zn at r 0.70 and Cu
+    at 0.69 read as settled either way (review of 9 December 2026)."""
+
+    from mining_pipeline.products.geochemistry_sheets import NO_GATE, gate_fit, gate_state
+
+    screening = {"passes": True, "level": "screening", "r": 0.82, "r_low": 0.71,
+                 "r_high": 0.9, "pairs": 40, "marginal": False}  # fmt: skip
+    assert gate_state(screening) == "screening"
+    assert gate_fit(screening) == ("0.82", "0.71 to 0.90")
+    zinc = screening | {"r": 0.702, "r_low": 0.52, "r_high": 0.82, "marginal": True}
+    assert gate_state(zinc) == "screening, marginal"
+    copper = zinc | {"passes": False, "level": "below screening", "r": 0.69}
+    assert gate_state(copper) == "below screening, marginal"
+    assert gate_state(copper | {"marginal": False}) == "below screening"
+    assert gate_state({"passes": False, "r": None, "pairs": 4}) == "too few pairs (4)"
+    assert gate_state({"passes": False, "r": None, "pairs": 0}) == "no laboratory pair"
+    assert gate_state(screening | {"borrowed_from": "soil"}) == "screening, borrowed from soil"
+    assert gate_state({"passes": False, "reason": NO_GATE}).startswith("not judged")
+    # Read back from a CSV, flags are words.
+    assert gate_state(zinc | {"passes": "True", "marginal": "True"}) == "screening, marginal"
 
 
 def test_an_element_panel_names_its_fence_or_why_it_has_none():
@@ -304,7 +418,8 @@ def test_an_element_panel_names_its_fence_or_why_it_has_none():
     "fence -" (documents audit of 5 December 2026): a panel gives the fence, says each method has
     its own, or says briefly why the run screens against none."""
 
-    from mining_pipeline.products.geochemistry_package import Population, _fence_words
+    from mining_pipeline.products.geochemistry_package import Population
+    from mining_pipeline.products.geochemistry_sheets import fence_words
 
     fences = pd.DataFrame(
         {
@@ -322,12 +437,12 @@ def test_an_element_panel_names_its_fence_or_why_it_has_none():
     empty = pd.DataFrame()
     population = Population("assay/soil_2025", "Soil 2025", "laboratory", "r1", empty, fences,
                             empty, empty)  # fmt: skip
-    assert _fence_words(population, "Cu") == "fence 120"
-    assert _fence_words(population, "Mo") == "fence by method"
-    assert _fence_words(population, "Pb") == "fence above every result"
-    assert _fence_words(population, "Sn") == "no fence: quartiles below detection"
-    assert _fence_words(population, "Bi") == "no fence"
-    assert _fence_words(population, "Au") == "no fence"
+    assert fence_words(population, "Cu") == "fence 120"
+    assert fence_words(population, "Mo") == "fence by method"
+    assert fence_words(population, "Pb") == "fence above every result"
+    assert fence_words(population, "Sn") == "no fence: quartiles below detection"
+    assert fence_words(population, "Bi") == "no fence"
+    assert fence_words(population, "Au") == "no fence"
 
 
 def test_a_zonation_that_read_no_hole_says_so():
@@ -401,6 +516,7 @@ def test_the_package_counts_pairs_of_samples_and_only_controls_that_judge():
         pd.DataFrame(
             {
                 "kind": ["crm", "crm", "blank"],
+                "element": "Cu",
                 "verdict": ["PASS", "FAIL", "PASS"],
                 "judges": [True, False, True],
             }
@@ -419,7 +535,7 @@ def test_the_package_counts_pairs_of_samples_and_only_controls_that_judge():
         "assay/x", "X", "laboratory", "r1", pd.DataFrame(), pd.DataFrame(), controls, pairs
     )
     # The failing reference material judges nothing (its level is within the limit's reach).
-    assert _judged(population) == ("1 / 0 / 0", "1 / 0")
+    assert _judged(population, ["Cu"]) == ("1 / 0 / 0", "1 / 0")
     assert _duplicate_samples(population) == 2
     assert set(pairs.comparison_kind) == {"field_duplicate"}
 
@@ -542,7 +658,7 @@ def test_a_pxrf_population_is_compared_with_the_laboratory_of_the_same_samples(t
     context = SimpleNamespace(populations=[field, soil], spec=SimpleNamespace(elements=("Cu",)))
     rows = _accuracy_blocks(context)[0]  # ty: ignore[invalid-argument-type]
     assert rows[0][:6] == (soil.name, "Field (Bruker)", "Cu", "IC40A", str(len(copper)), "0.70")
-    assert rows[0][-2:] == ("1.00", "used")
+    assert rows[0][-2:] == ("1.00", "screening")
     # An r whose confidence interval spans the gate's level is marked on the sheet.
     field.accuracy = field.accuracy.assign(r=0.72, marginal=True)
     assert _accuracy_blocks(context)[0][0][-2] == "0.72*"  # ty: ignore[invalid-argument-type]
@@ -598,7 +714,7 @@ def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
     def pages(*blocks: pd.DataFrame) -> list[list[tuple[str, ...]]]:
         population = SimpleNamespace(
             key="pxrf/field", name="Field", accuracy=pd.concat(blocks, ignore_index=True),
-            excluded={},
+            excluded={}, gate=pd.DataFrame(),
         )  # fmt: skip
         context = SimpleNamespace(populations=[population], spec=SimpleNamespace(elements=elements))
         return _accuracy_pages(context)  # ty: ignore[invalid-argument-type]
@@ -804,7 +920,9 @@ def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
     del spec["standard_exceptions"]["grid.minimum_index_quantities"]
     run = section.read_zonation_run(
         zonation_run(
-            tmp_path, quantities=spec["quantities"][:1], grid=spec["grid"],
+            tmp_path,
+            quantities=spec["quantities"][:1],
+            grid=spec["grid"],
             standard_exceptions=spec["standard_exceptions"],
         )  # fmt: skip
     )
@@ -864,7 +982,7 @@ def test_the_zonation_summary_marks_a_range_at_the_longest_lag_and_gives_the_blo
 def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
     """Buduunkhad's geochemistry summary cut its populations to "Soil, 8-11 June 2026 (Olympus
     Vanta 840502, Geo..." and their methods likewise (documents audit of 5 December 2026,
-    NU-L8): both tables wrap a long name instead."""
+    NU-L8): the summary's and the levels' tables wrap a long name instead."""
 
     from dataclasses import replace
 
@@ -879,11 +997,11 @@ def test_the_package_summary_names_each_population_and_method_whole(tmp_path):
         spec=spec, populations=[soil], boundary=[], areas=[], shade=None,  # ty: ignore[invalid-argument-type]
         colours={}, created="2026-12-05",
     )  # fmt: skip
-    figure = package._summary_sheet(context)
-    drawn = [" ".join(text.get_text().split()) for text in figure.texts]
-    plt.close(figure)
-    assert drawn.count(long) == 2
-    assert not [text for text in drawn if text.endswith("...")]
+    for figure in (package._summary_sheet(context), package.levels_sheet(context)):
+        drawn = [" ".join(text.get_text().split()) for text in figure.texts]
+        plt.close(figure)
+        assert drawn.count(long) == 1
+        assert not [text for text in drawn if text.endswith("...")]
 
 
 def _element_context(tmp_path, geology=()):
@@ -905,61 +1023,61 @@ def _element_context(tmp_path, geology=()):
     return context, soil
 
 
-def test_an_element_is_a_map_page_of_its_own_with_its_fence_and_counts_beside_it(tmp_path):
-    """Nudengiin Khar's element maps were six small panels to a page under filled geology, the
-    dots hard to read (the owner's request of 7 December 2026). Each element is now a map page
-    of its own, its map the size and place of the magnetics maps (``sheet_package.MAP_RECT``),
-    its fence and counts beside its colour bar in the side column, off the map, and the
-    symbols kept: detected results coloured by value, those above the fence larger with a black
-    edge, those below detection hollow grey."""
+def _panels(figure):
+    """A sheet's map panels, in the order drawn."""
+
+    return [axes for axes in figure.axes if axes.get_aspect() != "auto"]
+
+
+def _key(figure) -> list[str]:
+    return [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+
+
+def test_a_population_s_elements_are_small_panels_on_one_frame_with_their_fence_and_counts(
+    tmp_path,
+):
+    """Nudengiin Khar's package drew 91 single-element pages of 110 (review of 9 December
+    2026). A population's elements are now small panels on one frame, six to a sheet, each
+    headed by its level and counts, the symbols kept: detected results coloured by value, those
+    above the fence larger with a black edge, those below detection hollow grey. The key lists
+    the marks the panels draw, and no other."""
 
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_hex
 
-    from mining_pipeline.products import geochemistry_package as package
-    from mining_pipeline.products import map_sheets, sheet_package
+    from mining_pipeline.products import geochemistry_sheets as sheets
+    from mining_pipeline.products import map_sheets
 
     context, soil = _element_context(tmp_path)
-    figure = package._element_sheet(context, soil, "Mo")
-    (axes,) = [axes for axes in figure.axes if axes.get_aspect() != "auto"]
-    assert tuple(axes.get_position(original=True).bounds) == pytest.approx(sheet_package.MAP_RECT)
-    figure.canvas.draw()
-    assert tuple(axes.get_position().bounds) == pytest.approx(sheet_package.MAP_RECT, abs=1e-3)
+    figure = sheets.elements_sheet(context, soil, ["Mo", "Cu"], ", elements")
+    molybdenum, copper = _panels(figure)
+    assert molybdenum.get_xlim() == copper.get_xlim() and molybdenum.get_ylim() == copper.get_ylim()
     rows = soil.values[soil.values.element == "Mo"]
     detected = rows[~rows.censored & rows.value_ppm.notna()]
     below = rows[rows.censored]
     above = int(detected.anomalous.sum())
-    words = " ".join(text.get_text() for text in figure.texts)
-    fence = package._fence_words(soil, "Mo")
-    assert fence.startswith("fence ") and fence[:1].upper() + fence[1:] in words
-    assert f"{above} above" in words
-    assert f"{len(detected)} detected, {len(below)} below detection" in words
-    # The words stand beside the map, not on it.
-    assert not [text for text in axes.texts if "detected" in text.get_text()]
-    (dots,) = [c for c in axes.collections if len(c.get_offsets()) == len(detected)]
+    title = molybdenum.get_title(loc="left")
+    fence = sheets.fence_words(soil, "Mo")
+    assert title.startswith(f"Mo (ppm): {fence}, {above} above")
+    assert f"{len(detected)} detected, {len(below)} below detection" in title
+    (dots,) = [c for c in molybdenum.collections if len(c.get_offsets()) == len(detected)]
     sizes = dots.get_sizes()
     edges = [to_hex(colour) for colour in dots.get_edgecolors()]
     high = detected.sort_values("value_ppm").anomalous.to_numpy(bool)
-    assert (sizes[high] == package.ABOVE_S).all() and (sizes[~high] == package.DETECTED_S).all()
+    assert (sizes[high] == sheets.DETECTED_S[2]).all()
+    assert (sizes[~high] == sheets.DETECTED_S[0]).all()
     assert all(edge == "#000000" for edge, h in zip(edges, high, strict=True) if h)
-    (hollow,) = [line for line in axes.lines if line.get_marker() == "o"]
+    (hollow,) = [line for line in molybdenum.lines if line.get_marker() == "o"]
     assert hollow.get_markerfacecolor() == "none"
     assert to_hex(hollow.get_markeredgecolor()) == map_sheets.BELOW_DETECTION
     assert len(hollow.get_xdata()) == len(below)
-    # The key lists the marks the map draws, and no other.
-    keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
-    drawn = [("Detected, coloured by value", len(detected)), ("Above the fence", above),
-             ("Below detection", len(below))]  # fmt: skip
-    assert keys == [label for label, count in drawn if count]
+    assert _key(figure) == ["Detected, coloured by value", "Above the level drawn",
+                            "Below detection"]  # fmt: skip
+    # An element without a fence says why over its panel.
+    assert sheets.fence_words(soil, "Cu") in copper.get_title(loc="left")
     plt.close(figure)
-    # An element without a fence says why in its column, and its key lists no fence.
-    figure = package._element_sheet(context, soil, "Cu")
-    words = " ".join(text.get_text() for text in figure.texts)
-    copper = package._fence_words(soil, "Cu")
-    assert copper[:1].upper() + copper[1:] in words
-    keys = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
-    assert "Above the fence" not in keys
-    plt.close(figure)
+    # Six panels to a sheet: a population of eight elements takes two.
+    assert sheets.element_chunks(list("ABCDEFGH")) == [list("ABCDEF"), list("GH")]
 
 
 def test_an_element_detected_at_one_value_draws_no_colour_bar(tmp_path):
@@ -972,6 +1090,10 @@ def test_an_element_detected_at_one_value_draws_no_colour_bar(tmp_path):
     import matplotlib.pyplot as plt
 
     from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import geochemistry_sheets as sheets
+
+    def bars(figure):
+        return [axes for axes in figure.axes if axes.get_position(original=True).height < 0.02]
 
     context, soil = _element_context(tmp_path)
     values = soil.values.copy()
@@ -979,22 +1101,179 @@ def test_an_element_detected_at_one_value_draws_no_colour_bar(tmp_path):
     values.loc[copper[1:], "censored"] = True
     values.loc[copper[1:], "value_ppm"] = np.nan
     one = dataclasses.replace(soil, values=values)
-    figure = package._element_sheet(context, one, "Cu")
+    figure = sheets.elements_sheet(context, one, ["Cu"], ", elements")
     value = values.loc[copper[0], "value_ppm"]
     words = " ".join(text.get_text() for text in figure.texts)
-    assert f"The detected result reads {package.map_sheets.format_value(value)} ppm" in words
-    bars = [
-        axes for axes in figure.axes
-        if np.allclose(axes.get_position(original=True).bounds, package.sheet_package.BAR_RECT)
-    ]  # fmt: skip
-    assert bars == []
+    assert f"the detected result reads {package.map_sheets.format_value(value)} ppm" in words
+    assert bars(figure) == []
     plt.close(figure)
-    figure = package._element_sheet(context, soil, "Cu")
-    assert [
-        axes for axes in figure.axes
-        if np.allclose(axes.get_position(original=True).bounds, package.sheet_package.BAR_RECT)
-    ]  # fmt: skip
+    figure = sheets.elements_sheet(context, soil, ["Cu"], ", elements")
+    assert len(bars(figure)) == 1
     plt.close(figure)
+
+
+def _levels(rows):
+    from mining_pipeline.products.geochemistry_package import Levels
+
+    return Levels("hypotheses-r1", pd.DataFrame(rows))
+
+
+def test_the_maps_draw_the_levels_scoring_judged_at(tmp_path):
+    """Nudengiin Khar's rock-chip Cu page drew a background fence of 138,278 ppm against a
+    10,000 ppm maximum, while scoring judged rock chips at their own 75th and 90th
+    percentiles, and soil Au had no fence drawn while scoring used its 95th percentile (review
+    of 9 December 2026). Given the scoring run, each panel draws the levels it judged at."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import geochemistry_sheets as sheets
+
+    context, soil = _element_context(tmp_path)
+    detected = soil.values[(soil.values.element == "Mo") & ~soil.values.censored]
+    low, high = np.percentile(detected.value_ppm, [75, 90])
+    levels = _levels(
+        [
+            {"role": "rock chip", "population": "assay/soil", "element": "Mo",
+             "fence_rule": "percentiles", "moderate_ppm": low, "strong_ppm": high, "judged": 40},
+            {"role": "rock chip", "population": "assay/soil", "element": "Cu",
+             "fence_rule": "percentiles", "moderate_ppm": np.nan, "strong_ppm": np.nan,
+             "judged": 0, "reason": "too few results to draw its percentiles (0 of 4 results "
+             "below detection)"},
+            {"role": "soil", "population": "assay/soil", "element": "Zn",
+             "fence_rule": "percentile", "fence_ppm": 80.0, "judged": 40},
+        ]
+    )  # fmt: skip
+    context = dataclasses.replace(context, levels=levels)
+    drawn = sheets.drawn_levels(context, soil, "Mo")
+    assert drawn.source == "scoring" and [name for name, _ in drawn.levels] == ["P75", "P90"]
+    figure = sheets.elements_sheet(context, soil, ["Mo", "Cu", "Zn"], ", elements")
+    molybdenum, copper, zinc = _panels(figure)
+    values = np.sort(detected.value_ppm.to_numpy(float))
+    moderate, strong = int((values >= low).sum()), int((values >= high).sum())
+    assert f"{moderate} ≥ P75, {strong} ≥ P90" in molybdenum.get_title(loc="left")
+    (dots,) = [c for c in molybdenum.collections if len(c.get_offsets()) == len(values)]
+    expected = np.where(values >= high, 2, np.where(values >= low, 1, 0))
+    assert (dots.get_sizes() == np.take(sheets.DETECTED_S, expected)).all()
+    assert "not judged: too few results" in " ".join(copper.get_title(loc="left").split())
+    assert zinc.get_title(loc="left").startswith("Zn (ppm): P95 80")
+    # A reason long enough to cross into the next panel is wrapped within its own.
+    from matplotlib.text import Text
+
+    renderer = figure.canvas.get_renderer()
+    for axes in (molybdenum, copper, zinc):
+        words = axes.get_title(loc="left")
+        (title,) = [a for a in axes.get_children() if isinstance(a, Text) and a.get_text() == words]
+        assert title.get_window_extent(renderer).x1 <= axes.get_window_extent(renderer).x1 + 1
+    key = _key(figure)
+    assert "At or above the lower level (P75)" in key
+    assert "At or above the higher level (P90)" in key
+    words = " ".join(text.get_text() for text in figure.texts)
+    assert "hypotheses-r1" in words
+    plt.close(figure)
+    assert sheets.level_cell(context, soil, "Mo") == (
+        f"{package.map_sheets.format_value(low)} / {package.map_sheets.format_value(high)}"
+    )
+    assert sheets.level_cell(context, soil, "Zn") == (
+        f"{package.map_sheets.format_value(80.0)} (P95)"
+    )
+    assert sheets.level_cell(context, soil, "Cu") == "-"
+
+
+def test_a_levels_run_is_read_from_a_scoring_run_and_no_other(tmp_path):
+    from mining_pipeline.products.geochemistry_package import LEVELS_TABLE, read_levels
+
+    run = tmp_path / "hyp-r1" / "phases" / "deposit_hypotheses" / "scientific"
+    (run / LEVELS_TABLE).parent.mkdir(parents=True)
+    pd.DataFrame(
+        {"role": ["soil"], "population": ["assay/soil"], "element": ["Cu"],
+         "fence_rule": ["run"], "fence_ppm": [120.0]}
+    ).to_csv(run / LEVELS_TABLE, index=False)  # fmt: skip
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-maps"}), encoding="utf-8"
+    )
+    levels = read_levels(run)
+    assert levels.run_id == "hyp-r1"
+    copper = levels.row("assay/soil", "Cu")
+    assert copper is not None and copper["fence_ppm"] == 120.0
+    assert levels.row("assay/soil", "Mo") is None
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "geochemistry.package"}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="not one that scores the geochemistry"):
+        read_levels(run)
+
+
+def test_an_element_two_populations_map_has_a_sheet_on_one_scale(tmp_path):
+    """Each population took its own colour stretch, so campaigns could not be compared (review
+    of 9 December 2026). An element two or more populations map is drawn on one sheet over
+    them all, on one stretch of their pooled detected values, each population its own mark."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import geochemistry_sheets as sheets
+
+    context, soil = _element_context(tmp_path)
+    richer = dataclasses.replace(
+        soil, key="assay/rock", name="Rock chips",
+        values=soil.values.assign(value_ppm=soil.values.value_ppm * 10),
+    )  # fmt: skip
+    context = dataclasses.replace(context, populations=[soil, richer], colours={})
+    assert sheets.common_elements(context) == [
+        e for e in context.spec.elements if e in context.elements(soil)
+    ]
+    figure = sheets.common_sheet(context, "Mo")
+    (axes,) = _panels(figure)
+    markers = {
+        collection.get_paths()[0].vertices.shape[0] for collection in axes.collections
+        if len(collection.get_offsets())
+    }  # fmt: skip
+    assert len(markers) == 2
+    pooled = np.concatenate([
+        p.values[(p.values.element == "Mo") & ~p.values.censored].value_ppm.to_numpy(float)
+        for p in (soil, richer)
+    ])  # fmt: skip
+    scale = package.color_ramps.resolve_scale(
+        package.color_ramps.quantity_style("concentration_ppm", unit="ppm"), pooled
+    )
+    words = " ".join(text.get_text() for text in figure.texts)
+    assert "One stretch over every population's detected Mo" in words
+    (bar,) = [a for a in figure.axes if a is not axes and "log" in (a.get_xscale(), a.get_yscale())]
+    limits = bar.get_xlim() if bar.get_xscale() == "log" else bar.get_ylim()
+    assert limits == pytest.approx((scale.minimum, scale.maximum))
+    plt.close(figure)
+
+
+def test_the_suites_sheet_names_the_elements_each_population_observes(tmp_path):
+    """Soil Ag was detected in 1 of 798 samples, so the suites that hold Ag lost it unsaid
+    (review of 9 December 2026). The package says which of each suite's elements each
+    population observes."""
+
+    import dataclasses
+
+    from mining_pipeline.products import geochemistry_sheets as sheets
+
+    context, soil = _element_context(tmp_path)
+    rows = sheets.suite_rows(context).set_index("model")
+    detected = set(soil.evidence[~soil.evidence.censored].element)
+    porphyry = rows.loc["porphyry_cu_mo"]
+    assert porphyry.suite == "Cu Mo Au Bi W"
+    assert porphyry.observed.split() == [e for e in porphyry.suite.split() if e in detected]
+    # A scoring run that judged none of a population's Mo makes it unobserved there.
+    levels = _levels([{"role": "soil", "population": "assay/soil", "element": "Mo",
+                       "fence_rule": "none", "judged": 0}])  # fmt: skip
+    judged = sheets.suite_rows(dataclasses.replace(context, levels=levels))
+    assert "Mo" not in judged.set_index("model").loc["porphyry_cu_mo"].observed.split()
+    # A population the scoring run did not read observes nothing for it.
+    other = _levels([{"role": "soil", "population": "assay/other", "element": "Mo",
+                      "fence_rule": "run", "fence_ppm": 3.0, "judged": 40}])  # fmt: skip
+    unread = sheets.suite_rows(dataclasses.replace(context, levels=other))
+    assert (unread.observed == "").all()
 
 
 def test_an_element_page_draws_the_geology_as_its_units_contacts(tmp_path):
@@ -1009,6 +1288,7 @@ def test_an_element_page_draws_the_geology_as_its_units_contacts(tmp_path):
     from shapely.geometry import box
 
     from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import geochemistry_sheets as sheets
     from mining_pipeline.products import geology_map
 
     context, soil = _element_context(tmp_path)
@@ -1024,17 +1304,15 @@ def test_an_element_page_draws_the_geology_as_its_units_contacts(tmp_path):
         "Test map", None, units, {"granite": "#e07070", "schist": "#70a070"}
     )
     context = context.__class__(**{**context.__dict__, "geology": (layer,)})
-    figure = package._element_sheet(context, soil, "Cu")
-    (axes,) = [axes for axes in figure.axes if axes.get_aspect() != "auto"]
+    figure = sheets.elements_sheet(context, soil, ["Cu"], ", elements")
+    (axes,) = _panels(figure)
     units_drawn = [patch for patch in axes.patches if isinstance(patch, PathPatch)]
     contacts = [p for p in units_drawn if to_hex(p.get_edgecolor()) == geology_map.CONTACT_COLOUR]
     assert len(contacts) == 2
     assert all(patch.get_facecolor()[3] == 0 for patch in contacts)
-    keys = [
-        text.get_text() for legend in axes.get_children() if isinstance(legend, Legend)
-        for text in legend.get_texts()
-    ]  # fmt: skip
-    assert keys == ["Geological contacts: Test map"]
+    # A small panel carries no legend; the sheet's key names the contacts once.
+    assert not [child for child in axes.get_children() if isinstance(child, Legend)]
+    assert _key(figure)[-1] == "Geological contacts: Test map"
     plt.close(figure)
     (words,) = geology_map.statement((layer,), drawn=package.GEOLOGY_DRAWN)
     assert "as their units' contacts, not filled" in words
@@ -1052,8 +1330,8 @@ def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     assert not any(page["sheet"].startswith("Zonation") for page in facts["pages"])
     assert not (package / "rasters").exists()
     assert sorted(path.stem for path in (package / "tables").glob("*.csv")) == [
-        "controls", "duplicates", "fences", "populations", "pxrf_element_gate",
-        "pxrf_vs_laboratory",
+        "controls", "controls_by_material", "duplicates", "fences", "levels_drawn", "populations",
+        "pxrf_element_gate", "pxrf_vs_laboratory", "suites_observed",
     ]  # fmt: skip
     assert (
         _held(_table1(package), "Other substantive exploration data") == "Not held in this package."
