@@ -54,8 +54,8 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
     # The programme in its order; the option beside the first is the package's to list.
     assert [trench["id"] for trench in trenches] == ["TR-01", "TR-02"]
     assert runs == [{"run": "drill", "drawn": ["TR-01", "TR-02"]}]
-    blue = list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR))
-    assert [trench["colour"] for trench in trenches] == [blue, blue]
+    colour = list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR))
+    assert [trench["colour"] for trench in trenches] == [colour, colour]
     first = trenches[0]
     assert list(first["geometry"].coords) == [(E0 - 100.0, N0), (E0 - 20.0, N0)]
     assert first["pieces"] == [(0.0, 40.0, "trench"), (50.0, 80.0, "stepped trench")]
@@ -86,7 +86,7 @@ def test_a_runs_programme_trenches_are_cut_into_the_ground_in_one_colour(tmp_pat
          "colour": color_ramps.PROPOSED_TRENCH_COLOUR}
     ]  # fmt: skip
     trench = layer["trench"]
-    assert trench["id"] == "TR-01" and trench["outline_rgb"] == blue
+    assert trench["id"] == "TR-01" and trench["outline_rgb"] == colour
     assert trench["start"][:2] == [E0 - 100.0, N0] and trench["line"] == [
         [E0 - 100.0, N0],
         [E0 - 20.0, N0],
@@ -441,7 +441,7 @@ def test_the_view_draws_the_programme_trenches_and_no_proposed_survey(tmp_path):
 def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
     """The one proposed-trench colour lies far (CIEDE2000) from the hole colours, the dug trench's
     brown rim and dark walls, the deposit colours, the barren grey and the white glow, the
-    coincidence blue, the surveys, the boundary and areas, and no nearer than 12.5 to any palette
+    coincidence blue, the surveys, the boundary and areas, and no nearer than 16 to any palette
     data or shells are drawn in; the distances its comment states."""
 
     import matplotlib
@@ -454,7 +454,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
     def lab(colours):
         return rgb2lab(np.asarray(colours, float).reshape(-1, 1, 3)).reshape(-1, 3)
 
-    blue = lab([color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)])
+    trench = lab([color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)])
 
     def nearest(colours) -> float:
         colours = [
@@ -463,7 +463,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
             for c in colours
         ]  # fmt: skip
         other = lab(colours)
-        return float(deltaE_ciede2000(np.repeat(blue, len(other), 0), other).min())
+        return float(deltaE_ciede2000(np.repeat(trench, len(other), 0), other).min())
 
     def ramp(key):
         return [color_ramps.sample(key, t) for t in np.linspace(0, 1, 129)]
@@ -482,36 +482,36 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
         matplotlib.colormaps["terrain"](0.25 + 0.75 * t)[:3] for t in np.linspace(0, 1, 129)
     ]
     expected = {
-        "current holes": ([color_ramps.DRILL_TRACE_COLOUR], 29.9),
-        "historical holes": ([color_ramps.HISTORICAL_HOLE_COLOUR], 49.8),
-        "proposed holes": ([color_ramps.PROPOSED_HOLE_COLOUR], 64.8),
-        "trench brown": ([color_ramps.TRENCH_COLOUR], 60.8),
-        "dug walls": ([dug_trenches.FLOOR_COLOUR, dug_trenches.UNLOGGED_COLOUR], 39.5),
-        "deposit models": (list(color_ramps.DEPOSIT_MODEL_COLOURS.values()), 32.65),
-        "barren grey": ([color_ramps.DEPOSIT_BARREN_COLOUR], 25.2),
-        "white glow": ([color_ramps.DEPOSIT_GLOW_COLOUR], 59.7),
-        "coincidence": ([color_ramps.COINCIDENCE_COLOUR], 46.3),
-        "surveys": (list(color_ramps.PROPOSED_SURVEY_COLOURS.values()), 40.1),
-        "boundary": ([map_sheets.BOUNDARY_COLOUR], 46.3),
-        "areas": ([map_sheets.AREA_COLOUR], 47.1),
+        "current holes": ([color_ramps.DRILL_TRACE_COLOUR], 56.2),
+        "historical holes": ([color_ramps.HISTORICAL_HOLE_COLOUR], 45.0),
+        "proposed holes": ([color_ramps.PROPOSED_HOLE_COLOUR], 71.6),
+        "trench brown": ([color_ramps.TRENCH_COLOUR], 24.1),
+        "dug walls": ([dug_trenches.FLOOR_COLOUR, dug_trenches.UNLOGGED_COLOUR], 17.0),
+        "deposit models": (list(color_ramps.DEPOSIT_MODEL_COLOURS.values()), 27.2),
+        "barren grey": ([color_ramps.DEPOSIT_BARREN_COLOUR], 30.4),
+        "white glow": ([color_ramps.DEPOSIT_GLOW_COLOUR], 62.0),
+        "coincidence": ([color_ramps.COINCIDENCE_COLOUR], 65.2),
+        "surveys": (list(color_ramps.PROPOSED_SURVEY_COLOURS.values()), 21.3),
+        "boundary": ([map_sheets.BOUNDARY_COLOUR], 18.5),
+        "areas": ([map_sheets.AREA_COLOUR], 39.1),
         "package holes": (
             [
                 *color_ramps.PROPOSED_HOLE_COLOURS,
                 color_ramps.PROPOSED_OPTION_COLOUR,
                 REGION_COLOUR,
             ],
-            12.6,
+            24.5,
         ),
-        "YlOrRd": (ramp("geochemistry"), 37.4),
-        "viridis": (ramp("resistivity"), 16.2),
-        "plasma": (ramp("chargeability"), 12.7),
-        "rainbow": (ramp("magnetic_field"), 12.7),
-        "RdBu_r": (ramp("signed_geophysics"), 18.2),
-        "cividis": (ramp("magnitude"), 19.5),
-        "greys": (ramp("hillshade"), 32.6),
-        "terrain": (terrain_ramp, 37.1),
-        "geology": (geology, 14.7),
-        "shells": (shells, 14.67),
+        "YlOrRd": (ramp("geochemistry"), 21.0),
+        "viridis": (ramp("resistivity"), 40.5),
+        "plasma": (ramp("chargeability"), 32.0),
+        "rainbow": (ramp("magnetic_field"), 23.3),
+        "RdBu_r": (ramp("signed_geophysics"), 20.1),
+        "cividis": (ramp("magnitude"), 28.9),
+        "greys": (ramp("hillshade"), 23.5),
+        "terrain": (terrain_ramp, 18.3),
+        "geology": (geology, 16.4),
+        "shells": (shells, 25.1),
     }
     for name, (colours, distance) in expected.items():
         assert nearest(colours) == pytest.approx(distance, abs=0.06), name
@@ -519,7 +519,7 @@ def test_the_trench_colour_stands_apart_from_everything_a_view_or_sheet_draws():
 
 #: Run in the page before its first frame: the tree, the label, the legend and the details of a
 #: proposed trench, the ground cut open over it close up, given back when it is hidden, and its
-#: blue rim far off.
+#: rim far off.
 CHANNEL_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
@@ -546,14 +546,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const pixel=(e,n,z)=>{const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   // Close up, looking straight down into its first dug stretch with the ground opaque: its floor
-  // in the trench's blue, the ground 6 m beside it, beyond its lip.
+  // in the trench's colour, the ground 6 m beside it, beyond its lip.
   showGround=showFloor=false;camera.orient(0,0);
   const o=t.openings[0],a=o.line[0],b=o.line[o.line.length-1],e=(a[0]+b[0])/2,n=(a[1]+b[1])/2,z=terrainZ(e,n);
   camera.frame([e-O[0],n-O[1],(z-3-O[2])*vexag],14);draw();
   result.opacity=groundOpacity;result.floor=pixel(e,n,z-3);result.beside=pixel(e,n+6,terrainZ(e,n+6));
   // Hidden, the trench gives the ground back.
   texturedVisible[m.toggle]=false;draw();result.hidden=pixel(e,n,z-3);texturedVisible[m.toggle]=true;
-  // Far off its rim keeps a few pixels' width in the trench's blue, and not once it is hidden.
+  // Far off its rim keeps a few pixels' width in the trench's colour, and not once it is hidden.
   camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
   const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.outline_rgb.map(v=>Math.round(v*255));let found=0;
@@ -569,9 +569,9 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_hidden(tmp_path):
     """In the page a proposed trench is a row under Drilling, Proposed trenches, labelled with its
     id, one legend entry for every trench, planned and not dug; its details say so and give its
-    dimensions. Looking down into it with the ground opaque its floor shows in its blue, the
-    ground beside its lip; hiding it gives the ground back; far off its blue rim keeps a few
-    pixels' width."""
+    dimensions. Looking down into it with the ground opaque its floor shows in its colour, the
+    ground beside its lip; hiding it gives the ground back; far off its rim keeps a few pixels'
+    width."""
 
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps
@@ -624,13 +624,13 @@ def test_the_page_cuts_a_proposed_trench_into_the_ground_and_gives_it_back_when_
     }
     assert result["lines"] == 2 * ([rim] * 4 + [line]), result["lines"]
     assert result["uncut"] == {"ground": True, "dashed": [True] * 4, "far": 0}
-    blue = np.array(
+    colour = np.array(
         [round(255 * c) for c in color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR)]
     )
     floor = np.array(result["floor"])
-    # Lit from above, the floor is the trench's blue a little darkened: blue over red and green.
-    assert floor[2] > 150 and floor[2] > 3 * max(floor[0], floor[1]), result
-    assert np.abs(floor - blue).max() < 60, result
+    # Lit from above, the floor is the trench's brown a little changed: red over green over blue.
+    assert floor[0] > floor[1] > floor[2], result
+    assert np.abs(floor - colour).max() < 60, result
     assert np.abs(np.array(result["beside"]) - floor).max() > 40, result
     assert np.abs(np.array(result["hidden"]) - floor).max() > 40, result
     assert result["opacity"] == 1

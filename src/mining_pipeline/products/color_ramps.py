@@ -141,8 +141,8 @@ DRILL_TRACE_COLOUR = "#ff00ff"
 #: against the view's dark backdrop: dark olives and browns lie up to 20 from everything but
 #: vanish there. It lies 58 from the current holes' magenta; 15.3 from the nearest deposit-model
 #: colour (the polymetallic vein's sea green; a hole's stretch inside a deposit body is drawn in
-#: that body's colour) and 21 from the barren grey; 27 from the proposed holes' aquamarine; 50 from the proposed
-#: trenches' blue; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence
+#: that body's colour) and 21 from the barren grey; 27 from the proposed holes' aquamarine; 45 from the proposed
+#: trenches' brown; 31 from the coincidence blue, 32 from the trench brown, 50 from the licence
 #: boundary's red and 30 from the areas' green; and 27 from YlOrRd, 14 from viridis, 32 from
 #: plasma, 15 from the geophysics rainbow, 23 from RdBu_r, 18 from the terrain palette and 14
 #: from the hillshade greys and the nearest geology unit colour (tab20c's grey), and 14 from the
@@ -166,8 +166,8 @@ TRENCH_COLOUR = "#bf731a"
 #: as a continuous line, not dashed. A search over the sRGB
 #: cube on 1 December 2026, against everything a view draws, found it the bright colour farthest
 #: (CIEDE2000) from all of it: 58 from the current holes' magenta and 27 from the historical
-#: holes' sage; 55 from the trench brown and 66 from a dug trench's unlogged walls and floor; 65
-#: from the proposed trenches' blue; 27 from the coincidence blue, 17.8 from the nearest
+#: holes' sage; 55 from the trench brown and 66 from a dug trench's unlogged walls and floor; 72
+#: from the proposed trenches' brown; 27 from the coincidence blue, 17.8 from the nearest
 #: deposit-model colour (porphyry Mo's teal), 42 from the barren grey and 26 from the white glow; 78 from the licence
 #: boundary's red and 50 from the areas' green; 22 from viridis (resistivity), 37 from plasma
 #: (chargeability), 17 from the geophysics rainbow (magnetic drapes and susceptibility), 22 from
@@ -212,35 +212,35 @@ def proposed_hole_colour(rank: int | None) -> str:
 
 #: The trenches a drill calculation proposes (``06_designs/Trench_Designs.csv``), in its trench
 #: package and every 3-D view, where each is cut into the ground as a channel: every programme
-#: trench one electric blue (the owner's request of 30 November 2026; each trench is labelled
-#: with its id, so no colour of its own is needed). Searched over the sRGB cube among saturated
-#: colours (CIELAB chroma 60 and more, every 8 levels, then every 3 about the best), it lies
-#: farthest (CIEDE2000) from everything else a view or sheet draws: 30 from the current holes'
-#: magenta and 50 from the historical holes' sage; 65 from the proposed holes' aquamarine; 61
-#: from the trench brown that rims a dug trench and 40 from a dug trench's unlogged walls and
-#: floor, so a planned trench never reads as a dug one; 33 from
-#: the nearest deposit-model colour, 25 from the barren grey and 60 from the white glow; 46 from
-#: the coincidence blue; 40, 54 and 55 from the maroon, jade and salmon surveys; 46 from the
-#: licence boundary's red and 47 from the areas' green; 37 from YlOrRd, 16 from viridis, 13
-#: from plasma and the geophysics rainbow (their blue ends), 18 from RdBu_r, 20 from cividis, 33
-#: from the hillshade greys, 37 from the terrain palette, 15 from the nearest geology unit colour
-#: and 14.7 from the nearest colour a 3-D shell can take; 13 from the drill packages' slate
-#: blue, their seventh programme hole. Every saturated colour lies 14 or less from something (crimson, drawn
-#: before, 8 from YlOrRd, the rainbow, RdBu_r and the geology colours, and for a deuteranope 2 in
-#: OKLab x 100 from the trench brown); a trench is labelled with its id wherever it is drawn, so
-#: it is never read as a value.
-PROPOSED_TRENCH_COLOUR = "#3028ff"
+#: trench one brown, the colour of a trench dug in earth (the owner's choice of 9 December 2026
+#: over the electric blue of 30 November; each trench is labelled with its id, so no colour of
+#: its own is needed). Searched over the browns (CIELCh hue 25 to 75 degrees, lightness 25 to
+#: 65) for the one farthest (CIEDE2000) from everything else a view or sheet draws and from the
+#: ground the views drape, it lies 24 from the trench brown that rims a dug trench, 17 from a dug
+#: trench's unlogged walls and 25 from its floor, and 14 or more from each for a protanope or a
+#: deuteranope, so a planned trench does not read as a dug one; 56 from the current holes'
+#: magenta, 45 from the historical holes' sage and 72 from the proposed holes' aquamarine; 27
+#: from the nearest deposit-model colour (the Fe-Zn skarn's), 30 from the barren grey and 62
+#: from the white glow; 65 from the coincidence blue; 21 from the nearest survey colour; 18.5
+#: from the licence boundary's red on the sheets (3 for a protanope, for whom the trench's label
+#: tells the two apart) and 39 from the areas' green; 24.5 from the drill packages' nearest hole
+#: colour; 21 from YlOrRd, 40 from viridis, 32 from plasma, 23 from the geophysics rainbow, 20
+#: from RdBu_r, 29 from cividis, 23.5 from the hillshade greys, 18 from the terrain palette, 16
+#: from the nearest geology unit colour, 25 from the nearest colour a 3-D shell can take and 16
+#: from the Sentinel-2 natural-colour ground at Altan Jim. A trench is labelled with its id
+#: wherever it is drawn, so it is never read as a value.
+PROPOSED_TRENCH_COLOUR = "#733600"
 #: The surveys a drill calculation values over the ground that came close to a target
 #: (``06_designs/Survey_Options.csv``), in its drill package (the 3-D view proposes no survey),
 #: by kind: an IP line maroon, magnetic infill jade and soil infill salmon. They are drawn over
 #: the near-miss shading in the persistence palette and the hillshade greys, beside the
 #: packages' programme and drilled holes, area outline and historical trenches, so they are
 #: kept far (CIEDE2000) from all of these. Maroon: 49 from the current holes' magenta and 57
-#: from the historical holes' sage, 94 from the proposed holes' aquamarine, 40 from the proposed
-#: trenches' blue, 42 from the trench brown, 78 from the coincidence blue, at least 27 from every
+#: from the historical holes' sage, 94 from the proposed holes' aquamarine, 21 from the proposed
+#: trenches' brown, 42 from the trench brown, 78 from the coincidence blue, at least 27 from every
 #: other package hole, option, volume and outline colour, 31 from the persistence palette and 23
-#: from the greys. Jade: 52 and 16; 29; 54; 44; 39; 22 (the area's dark green outline); 23 and
-#: 25. Salmon: 37 and 38; 54; 55; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
+#: from the greys. Jade: 52 and 16; 29; 51; 44; 39; 22 (the area's dark green outline); 23 and
+#: 25. Salmon: 37 and 38; 54; 47; 26; 48; 23 (chocolate); 27 and 22. The three lie at least 54
 #: from one another; a recommended survey is labelled with its id, so none is read as a value.
 PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ffaa99"}
 #: Every surveyed DC/IP line (its electrodes' line, not a proposed survey) on every map page and
@@ -250,7 +250,7 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: other lines and over grids, so it is kept far (CIEDE2000) from every other line colour and
 #: every palette data is drawn in: searched over the sRGB cube, it is the colour farthest from
 #: all of them, 19.5 from the current holes' magenta (the nearest), 32 from the historical
-#: holes' sage, 45 from the trench brown, 38 from the proposed trenches' blue, 49 from the
+#: holes' sage, 45 from the trench brown, 53 from the proposed trenches' brown, 49 from the
 #: proposed holes' aquamarine, 53, 44 and 27 from the maroon, jade and salmon proposed surveys,
 #: 43 from the licence boundary's red, 51 from the areas' green and 47 from the magnetic
 #: coverage navy; 37 from YlOrRd, 35 from viridis, 24 from plasma (chargeability), 26 from the
@@ -268,7 +268,7 @@ IP_LINE_COLOUR = "#c396d2"
 #: the nearest conductor or resistor (the scales' teals); 15.0 from the nearest deposit-model
 #: colour (porphyry Mo's teal); 55 from the current
 #: holes' magenta, 31 from the historical holes' sage and 27 from the proposed holes'
-#: aquamarine; 46 from the proposed trenches' blue, 53 from the trench brown and 63 from the
+#: aquamarine; 65 from the proposed trenches' brown, 53 from the trench brown and 63 from the
 #: licence boundary's red. It lies nearer the ground images' palettes (8 from RdBu_r's blues, 14
 #: from the geophysics rainbow), which are drawn on the ground and not as solids.
 COINCIDENCE_COLOUR = "#40c8ff"
@@ -315,7 +315,7 @@ COINCIDENCE_COLOUR = "#40c8ff"
 #: and the Cu-Au skarn), and 6.2 for tritan vision (the Fe-Zn skarn and the VMS). Each lies 28.4
 #: or more from the white glow, 15.0 from the coincidence blue, 15.1 from the current holes'
 #: magenta, 15.3 from the historical holes' sage, 17.8 from the proposed holes' aquamarine, 15.3
-#: from the trench brown, 32.6 from the proposed trenches' blue, 24.8 from the barren grey, 22.7
+#: from the trench brown, 27.2 from the proposed trenches' brown, 24.8 from the barren grey, 22.7
 #: from the relief grey, 17.3 from the licence boundary's red, 30.0 from the backdrop's top and
 #: 21.3 from the natural-colour terrain's median. The shells take every hue of their scales
 #: (:data:`SHELL_SCALES`), so some lie near a model's colour as drawn (:func:`solid_colour`):
@@ -463,7 +463,7 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 #: within a hue window that keeps its palette's intent (OKLCH 94 to 114 degrees for the yellow,
 #: 18 to 40 for the red, 128 to 160 for the green), for the largest smallest CIEDE2000 to the
 #: other two, to every colour the view keeps for one meaning (:data:`RESERVED_SCENE_COLOURS`), to
-#: the trench brown, the proposed trenches' blue, the licence boundary's red
+#: the trench brown, the proposed trenches' colour, the licence boundary's red
 #: (:data:`LICENCE_BOUNDARY_SCENE_COLOUR`) and the backdrop's two ends
 #: (:data:`BACKDROP_TOP_COLOUR`, :data:`BACKDROP_BOTTOM_COLOUR`), for normal
 #: vision and for protan and deutan vision as Machado, Oliveira and Fernandes (2009) simulate it.

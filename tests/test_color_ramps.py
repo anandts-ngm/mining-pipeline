@@ -500,7 +500,7 @@ def test_the_deposit_colours_stay_apart_for_every_reader_and_from_what_they_are_
         color_ramps.HISTORICAL_HOLE_COLOUR: 15.0,
         color_ramps.PROPOSED_HOLE_COLOUR: 17.5,
         color_ramps.TRENCH_COLOUR: 15.0,
-        color_ramps.PROPOSED_TRENCH_COLOUR: 30.0,
+        color_ramps.PROPOSED_TRENCH_COLOUR: 27.0,
         color_ramps.DEPOSIT_BARREN_COLOUR: 24.5,
         map_sheets.BOUNDARY_COLOUR: 17.0,
         color_ramps.RELIEF_COLOUR: 22.0,
