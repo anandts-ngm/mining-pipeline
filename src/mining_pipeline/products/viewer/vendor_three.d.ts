@@ -9,7 +9,7 @@ type VendorThreeNames =
     | "LinearSRGBColorSpace" | "Matrix4" | "Mesh" | "MeshLambertMaterial" | "NearestFilter" | "NoBlending" | "NotEqualStencilFunc"
     | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "RGBAFormat" | "RGBAIntegerFormat" | "RGFormat"
     | "RawShaderMaterial" | "Raycaster" | "RedIntegerFormat"
-    | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "Texture" | "UnsignedByteType" | "UnsignedInt248Type" | "Vector2"
+    | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "ShapeUtils" | "Texture" | "UnsignedByteType" | "UnsignedInt248Type" | "Vector2"
     | "WebGLRenderTarget" | "WebGLRenderer" | "ZeroFactor";
 type VendorBvhNames = "acceleratedRaycast" | "computeBoundsTree" | "disposeBoundsTree";
 type VendorMeshoptNames = "MeshoptDecoder";

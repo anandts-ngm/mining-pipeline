@@ -9,14 +9,14 @@
    is shown.
 
    The page builds the entries (scene_page.updateLegend), each with the selectors of the ticks
-   that show its layers in the tree, or its own way to hide and show them (the ground image's).
+   that show its layers in the tree.
    While an entry is hidden it keeps the ticks it turned off (``remembered``), which the page
    reads to go on drawing the entry for them. */
 const SceneLegend = (() => {
     function install(options) {
         const { host, actions } = options;
         const hidden = new Map(), shown = new Map();
-        const switchable = (entry) => !!entry.own || !!entry.ticks?.length;
+        const switchable = (entry) => !!entry.ticks?.length;
         // While an entry switches its ticks one after another, the legend built after each must
         // not take the ticks still on for a reader's choice in the tree.
         let switching = false;
@@ -49,18 +49,12 @@ const SceneLegend = (() => {
             const held = hidden.get(key), entry = shown.get(key);
             if (held) {
                 hidden.delete(key);
-                batch(() => { if (held.own)
-                    held.own.on();
-                else
-                    set(held.ticks, true); });
+                batch(() => set(held.ticks, true));
             }
             else if (entry && switchable(entry)) {
                 const on = (entry.ticks || []).filter(selector => options.tick(selector)?.checked);
-                hidden.set(key, entry.own ? { ticks: [], own: entry.own } : { ticks: on });
-                batch(() => { if (entry.own)
-                    entry.own.off();
-                else
-                    set(on, false); });
+                hidden.set(key, { ticks: on });
+                batch(() => set(on, false));
             }
             options.refresh();
             host.querySelector(`[data-legend="${CSS.escape(key)}"]`)?.focus();
@@ -68,12 +62,8 @@ const SceneLegend = (() => {
         function showAll() {
             const all = [...hidden.values()];
             hidden.clear();
-            batch(() => { for (const held of all) {
-                if (held.own)
-                    held.own.on();
-                else
-                    set(held.ticks, true);
-            } });
+            batch(() => { for (const held of all)
+                set(held.ticks, true); });
             options.refresh();
         }
         /** Writes ``entries`` (in the tree's order by ``order``) after ``prefix``; an entry of a key
@@ -116,7 +106,7 @@ const SceneLegend = (() => {
             event.preventDefault();
             toggle(item.dataset.legend);
         });
-        return { render, remembered, prune, toggle, showAll, forget: (key) => { hidden.delete(key); }, get hidden() { return [...hidden.keys()]; } };
+        return { render, remembered, prune, toggle, showAll, get hidden() { return [...hidden.keys()]; } };
     }
     return { install };
 })();

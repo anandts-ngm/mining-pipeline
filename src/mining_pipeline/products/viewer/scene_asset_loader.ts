@@ -8,16 +8,11 @@ window.SceneAssets = (() => {
         promise: Promise<unknown>; finish: (error: unknown, value?: unknown) => void; timeout: ReturnType<typeof setTimeout>;
     };
     const pending = new Map<string, Entry>(), scripts = new WeakMap<object, Entry>();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "value_grid", "model_cells"]);
-    // The fields of a ground image's value grid (scene_transport.VALUE_GRID_FIELDS), and the
-    // spaces its steps may be cut in (VALUE_GRID_SPACES), named by an optional ``space``.
-    const valueFields = ["encoding", "width", "height", "offset", "step", "unit", "data"];
-    const valueSpaces = ["linear", "log10"];
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells"]);
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
-    // shell's surface, its solid inside the depth of investigation, its part beyond it and its
-    // faint whole, a textured mesh's vertices, triangles and texture coordinates.
-    const geometryFields = new Set(["vertices", "faces", "uv", "doi_solid", "beyond_doi", "display_shell"]);
-    const surfaceFields = new Set(["doi_solid", "beyond_doi", "display_shell"]);
+    // textured mesh's vertices, triangles and texture coordinates. A body carries its cells on
+    // its record (cell_mask), never in a file of its own.
+    const geometryFields = new Set(["vertices", "faces", "uv"]);
     const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;
     const maximumPayloadBytes = 16 * 1024 * 1024;
@@ -104,30 +99,12 @@ window.SceneAssets = (() => {
     function validGeometry(value: unknown) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
         const entries = Object.entries(value);
-        return entries.length > 0 && entries.every(([key, item]) => {
-            if (!geometryFields.has(key)) return false;
-            if (!surfaceFields.has(key)) return typeof item === "string" && base64Pattern.test(item);
-            const surface = item as Record<string, unknown> | null;
-            return !!surface && typeof surface === "object" && !Array.isArray(surface) &&
-                ["vertices", "faces"].every(name => typeof surface[name] === "string" && base64Pattern.test(surface[name] as string));
-        });
-    }
-
-    function validValues(value: unknown) {
-        if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-        const grid = value as Record<string, unknown>, held = Object.keys(grid).filter(field => field !== "space");
-        if (Object.hasOwn(grid, "space") && !valueSpaces.includes(grid.space as string)) return false;
-        return held.length === valueFields.length && valueFields.every(field => Object.hasOwn(grid, field)) &&
-            grid.encoding === "deflate_uint16" && typeof grid.unit === "string" &&
-            ["width", "height"].every(field => Number.isInteger(grid[field]) && (grid[field] as number) > 0) &&
-            ["offset", "step"].every(field => typeof grid[field] === "number" && Number.isFinite(grid[field])) &&
-            typeof grid.data === "string" && base64Pattern.test(grid.data);
+        return entries.length > 0 && entries.every(([key, item]) => geometryFields.has(key) && typeof item === "string" && base64Pattern.test(item));
     }
 
     // A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS): the octree's frame, and its codes
-    // and each cell's value, flags, DOI index, tent reaches and cuts as base64 text. A record
-    // written before the cells carried their DOI index has none, and is read as it was.
-    const modelFields = ["encoding", "origin", "finest_m", "roots", "depth", "count", "tree", "values", "flags", "reach", "cuts"];
+    // and each cell's value and flags as base64 text, with its DOI index where it records one.
+    const modelFields = ["encoding", "origin", "finest_m", "roots", "depth", "count", "tree", "values", "flags"];
     function validModelCells(value: unknown) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
         const cells = value as Record<string, unknown>, whole = (item: unknown) => Number.isInteger(item) && (item as number) >= 0;
@@ -139,14 +116,10 @@ window.SceneAssets = (() => {
             typeof cells.finest_m === "number" && cells.finest_m > 0 &&
             Array.isArray(cells.roots) && cells.roots.length === 3 && cells.roots.every(item => whole(item) && item > 0) &&
             whole(cells.depth) && whole(cells.count) &&
-            ["tree", "values", "flags", "reach", "cuts"].every(field => typeof cells[field] === "string" && base64Pattern.test(cells[field] as string));
+            ["tree", "values", "flags"].every(field => typeof cells[field] === "string" && base64Pattern.test(cells[field] as string));
     }
 
     function validateShape(value: unknown, kind: string) {
-        if (kind === "value_grid") {
-            if (!validValues(value)) throw new Error("Scene value grid payload has an invalid shape");
-            return value;
-        }
         if (kind === "model_cells") {
             if (!validModelCells(value)) throw new Error("Scene model cells payload has an invalid shape");
             return value;
@@ -284,5 +257,15 @@ window.SceneAssets = (() => {
         }
     }
 
-    return Object.freeze({load, receive});
+    /** The bytes a base64 text holds. */
+    function bytes(text: string) { const raw = atob(text), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
+    /** The bytes a base64 text of deflated data (RFC 1950, as Python's zlib writes it) holds,
+        inflated by the browser's own zlib (DecompressionStream). */
+    async function inflate(text: string) {
+        if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot inflate the view's data");
+        const stream = new Blob([bytes(text)]).stream().pipeThrough(new DecompressionStream("deflate"));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+
+    return Object.freeze({load, receive, bytes, inflate});
 })();

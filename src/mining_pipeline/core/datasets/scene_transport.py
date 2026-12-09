@@ -15,6 +15,12 @@ from mining_pipeline.strict_json import parse_json
 MAX_SCENE_ASSET_PAYLOAD_BYTES = 16 * 1024 * 1024
 _PREFIX = "window.SceneAssets.receive("
 _SUFFIX = ");\n"
+#: A view written before the owner's decisions of 9 December 2026 holds ground images
+#: (``surfaces``) with value grids, shells drawn as surfaces (``GEOMETRY_FIELDS``) and model
+#: cells with tents (``EARLIER_MODEL_CELL_FIELDS``). No view is written with them now, but the
+#: pages written then are still recorded deliverables (``config/deliverables``) that ``site
+#: publish`` reads and copies with their assets, so the transport reads them until each is
+#: replaced.
 _FIELDS = (
     ("surfaces", "image", "raster_image"),
     ("surfaces", "values", "value_grid"),
@@ -27,22 +33,24 @@ _FIELDS = (
 )
 #: How a 3-D model's cells are written (``products.scene_model_cells``), and the fields of the
 #: record: the encoding, the octree's lowest corner, finest side, root cells along each axis,
-#: depth and cell count, and as base64 text its node codes and each cell's value, flags, tent
-#: reaches and the pairs of cells whose tents cut another's.
+#: depth and cell count, and as base64 text its node codes and each cell's value, flags and
+#: depth-of-investigation index.
 MODEL_CELLS_ENCODING = "octree_cells"
 MODEL_CELL_FIELDS = (
-    "encoding", "origin", "finest_m", "roots", "depth", "count",
-    "tree", "values", "flags", "doi", "reach", "cuts",
+    "encoding", "origin", "finest_m", "roots", "depth", "count", "tree", "values", "flags", "doi",
 )  # fmt: skip
-_MODEL_CELL_ARRAYS = ("tree", "values", "flags", "doi", "reach", "cuts")
-#: The fields of a ground image's value grid (``products.scene_values.value_grid``): its encoding,
-#: cells across and up, least value, step and unit, and the deflated steps as base64 text; and,
-#: for a grid cut into steps of its log10, its ``space`` (``VALUE_GRID_SPACES``).
+#: The fields of a view written before 9 December 2026, which also held each cell's tent reaches
+#: and the pairs of cells whose tents cut another's.
+EARLIER_MODEL_CELL_FIELDS = (*MODEL_CELL_FIELDS, "reach", "cuts")
+_MODEL_CELL_ARRAYS = ("tree", "values", "flags", "doi")
+#: The fields of an earlier view's ground image's value grid: its encoding, cells across and up,
+#: least value, step and unit, and the deflated steps as base64 text; and, for a grid cut into
+#: steps of its log10, its ``space`` (``VALUE_GRID_SPACES``).
 VALUE_GRID_FIELDS = ("encoding", "width", "height", "offset", "step", "unit", "data")
 VALUE_GRID_SPACES = ("linear", "log10")
-#: The record fields a ``layer_geometry`` asset holds, by collection: a shell's surface, its
-#: solid inside the depth of investigation, its part beyond it and its faint whole, and a
-#: textured mesh's vertices, triangles and texture coordinates. The asset's reference names the
+#: The record fields a ``layer_geometry`` asset holds, by collection: a textured mesh's
+#: vertices, triangles and texture coordinates, and an earlier view's shell's surface, its solid
+#: inside the depth of investigation, its part beyond it and its faint whole. The asset's reference names the
 #: ones it holds (``fields``), and reading the scene puts them back on the record in place of the
 #: reference.
 GEOMETRY_FIELDS = {
@@ -176,7 +184,10 @@ def _validate_values(value):
 
 
 def _validate_model_cells(value):
-    if not isinstance(value, dict) or set(value) != set(MODEL_CELL_FIELDS):
+    if not isinstance(value, dict) or set(value) not in (
+        set(MODEL_CELL_FIELDS),
+        set(EARLIER_MODEL_CELL_FIELDS),
+    ):
         raise ValueError("model cells asset requires exactly a model's cell fields")
     if value["encoding"] != MODEL_CELLS_ENCODING:
         raise ValueError("model cells asset has an unknown encoding")
@@ -200,7 +211,7 @@ def _validate_model_cells(value):
         or not whole(value["count"])
     ):
         raise ValueError("model cells asset requires a finite octree frame")
-    for name in _MODEL_CELL_ARRAYS:
+    for name in (*_MODEL_CELL_ARRAYS, *(set(value) - set(MODEL_CELL_FIELDS))):
         if not isinstance(value[name], str) or not _BASE64.fullmatch(value[name]):
             raise ValueError("model cell arrays must be base64 text")
 

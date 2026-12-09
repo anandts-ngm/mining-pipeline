@@ -1,8 +1,8 @@
 """The colours a mineral-system mapping is drawn in, and the files its package holds beside its
 sheets.
 
-The class colours and outline colours are shared by the package's sheets, its QGIS project and the
-3-D view, so a cell or an outline is the same colour wherever it is drawn. The package's standard
+The class colours and outline colours are shared by the package's sheets and its QGIS project,
+so a cell or an outline is the same colour wherever it is drawn. The package's standard
 outputs (``products.package_outputs``) are the GeoPackage of every vector the sheets draw, each
 table carrying the style it is drawn in; the class rasters the sheets draw; the tables of the
 numbers behind the sheets; and a QGIS project of them all, grouped and coloured as the sheets are.

@@ -1,9 +1,11 @@
 """The sealed runs of a licence in one offline 3-D view, coloured as the 2-D packages colour them.
 
-The view computes nothing. Its ground is the packages' terrain raster under their grey hillshade.
-The magnetic and IP shells are the bodies their runs wrote. A 2.5-D IP section hangs below its line
-as the IP package draws it: chargeability and resistivity on the line's own stretches in full
-colour, the run's depth of investigation a black line across it, re-hung from the inversion's surface onto the view's terrain.
+The view computes nothing. Its ground is the packages' terrain raster drawn as grey shaded
+relief, with no image laid on it. The magnetic and IP shells are drawn as their models' own cells
+at the levels their runs wrote. A 2.5-D IP section hangs below its line as its model's own cells:
+chargeability and resistivity, each cell a flat block of its value's colour, the cells beyond the
+run's depth of investigation faint and the boundary of those inside it a black line stepping with
+the cells, re-hung from the inversion's surface onto the view's terrain.
 Soil and pXRF samples sit on the ground on their population's own stretch, as the geochemistry
 package colours them. The drill holes carry their database logs, the logged alteration
 assemblages and, where a model check is given, the intervals it read. Historical holes stand where
@@ -20,7 +22,6 @@ import fnmatch
 import json
 import math
 import re
-import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,12 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
-from mining_pipeline.products import color_ramps, map_sheets
-from mining_pipeline.products.image_kinds import ImageKind
-from mining_pipeline.products.scene_compose import ground_image, png_data_uri, textured_mesh
+from mining_pipeline.products import color_ramps
+from mining_pipeline.products.scene_compose import (
+    BEYOND_DOI_OPACITY,
+    png_data_uri,
+    textured_mesh,
+)
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
 
 __all__ = [
@@ -40,12 +44,9 @@ __all__ = [
     "GROUND_OPACITY_OVER_SOLIDS",
     "MODEL_CHECK_TABLE",
     "LICENCE_WIDE_GROUND",
-    "ONE_LEVEL_BASIS",
     "area_overlay",
     "assemblage_channels",
-    "covered_area",
     "geochemistry_layers",
-    "hillshade_drape",
     "layer_area",
     "licence_wide",
     "licence_wide_ground",
@@ -55,17 +56,12 @@ __all__ = [
     "model_check_channels",
     "name_scopes",
     "name_fits",
-    "open_drape",
     "open_shells",
     "outline_overlay",
     "scope_heading",
     "section_layers",
 ]
 
-#: The most pixels along either side of the hillshade drape, which is otherwise one pixel a
-#: terrain cell: 8,192 is the largest texture side nearly every WebGL device takes, and the page
-#: shrinks a larger image itself, averaging its pixels.
-HILLSHADE_MAX_PIXELS = 8192
 #: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
 SECTION_COLUMNS = 240
 #: Colour (RGBA) of a hung section's depth-of-investigation line.
@@ -134,91 +130,9 @@ def legend(scale: color_ramps.ColorScale, *, note: str = "") -> dict[str, Any]:
     )
 
 
-def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
-    """The packages' grey hillshade over ``extent`` (west, south, east, north), as a drape.
-
-    It is shaded on the terrain raster's own cells, every cell the extent touches
-    (``terrain_sampling.terrain_cells``; a terrain in another CRS warped bilinearly), with the
-    packages' sun (``map_sheets.hillshade``), one pixel a cell. It is a picture
-    (``ImageKind.PICTURE``), so the page magnifies it linearly between its pixels, as the sheets
-    draw it bilinearly. A terrain over more than ``HILLSHADE_MAX_PIXELS`` cells along either side
-    is shaded on blocks of the fewest whole cells that fit, each the mean of its cells, and its
-    legend says so. Cells without a value are clear."""
-
-    from mining_pipeline.core.terrain.terrain_sampling import terrain_cells
-
-    elevation, bounds, cell = terrain_cells(terrain, extent, epsg, bilinear=True)
-    if not np.isfinite(elevation).any():
-        return None
-    block = math.ceil(max(elevation.shape) / HILLSHADE_MAX_PIXELS)
-    if block > 1:
-        rows, columns = (math.ceil(size / block) * block for size in elevation.shape)
-        padded = np.full((rows, columns), np.nan)
-        padded[: elevation.shape[0], : elevation.shape[1]] = elevation
-        blocks = padded.reshape(rows // block, block, columns // block, block)
-        with np.errstate(invalid="ignore"), warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            elevation = np.nanmean(blocks, axis=(1, 3))
-        west, south, east, north = bounds
-        bounds = (west, north - rows * cell[1], west + columns * cell[0], north)
-        cell = (cell[0] * block, cell[1] * block)
-    relief = map_sheets.hillshade(elevation, (cell[0] + cell[1]) / 2.0)
-    held = np.isfinite(elevation) & np.isfinite(relief)
-    positions = np.where(held, relief, 0.0)
-    rgba = np.empty((*elevation.shape, 4), np.uint8)
-    rgba[..., :3] = color_ramps.lut("hillshade", 257)[np.round(positions * 256).astype(int)]
-    rgba[..., 3] = np.where(held, 255, 0)
-    note = (
-        f"Relief shading of {Path(terrain).name} on its own cells, one pixel a cell, drawn "
-        "bilinearly: a picture, not data."
-    )
-    if block > 1:
-        note = (
-            f"Relief shading of {Path(terrain).name} on blocks of {block} by {block} of its "
-            f"cells, each the mean of its block, drawn bilinearly: the view draws at most "
-            f"{HILLSHADE_MAX_PIXELS} pixels a side."
-        )
-    return {
-        "name": "Terrain hillshade (sun 315/45)",
-        "extent": [float(value) for value in bounds],
-        **ground_image(rgba, bounds, kind=ImageKind.PICTURE),
-        "block_cells": block,
-        "role": "terrain_context",
-        "legend": legend_record(
-            "hillshade",
-            minimum=0.0,
-            maximum=1.0,
-            units="illumination",
-            normalization="linear",
-            note=note,
-            colours=["#000000", "#ffffff"],
-        ),
-    }
-
-
 #: The share of an area's ground a geophysical grid's drawn cells must cover for the grid to be
 #: that area's: more than half of it, so a survey is its area's when it measured most of it.
 AREA_COVER = 0.5
-
-
-def covered_area(drawn: np.ndarray, transform, areas: Sequence[tuple[str, Any]]) -> str | None:
-    """The one area of ``areas`` more than ``AREA_COVER`` of whose ground the cells ``drawn``
-    cover (a grid's cells with a value, on its ``transform``), or ``None`` where they cover
-    several areas or none: a survey of one area is that area's, a survey over several or between
-    them is not. An area is judged by its own ground, not by the grid's: a licence-wide survey
-    holds little of its cells in any one area yet covers every area."""
-
-    from rasterio.features import geometry_mask
-
-    cell = abs(transform.a * transform.e - transform.b * transform.d)
-    covered = []
-    for name, outline in areas:
-        if outline is None or outline.is_empty or outline.area <= 0:
-            continue
-        inside = geometry_mask([outline], out_shape=drawn.shape, transform=transform, invert=True)
-        if np.count_nonzero(drawn & inside) * cell > AREA_COVER * outline.area:
-            covered.append(name)
-    return covered[0] if len(covered) == 1 else None
 
 
 def model_shells(
@@ -399,9 +313,9 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
 def licence_wide(footprint, areas: Sequence[tuple[str, Any]]) -> bool:
     """Whether an inversion whose ``footprint`` this is models the licence rather than one of its
     areas: the view has at least two areas and the footprint covers more than ``AREA_COVER`` of
-    the ground of every one of them, as a survey's grid is licence-wide by its cover
-    (:func:`covered_area`). A model of a block or an area covers one area, or some, and is that
-    area's or the nearest one's."""
+    the ground of every one of them. An area is judged by its own ground, not by the model's: a
+    licence-wide model holds little of its ground in any one area yet covers every area. A model
+    of a block or an area covers one area, or some, and is that area's or the nearest one's."""
 
     outlines = [
         outline
@@ -429,9 +343,9 @@ def licence_wide_ground(shells: Sequence[dict]) -> None:
     :func:`name_scopes`) to its footprint less the ground the view's other magnetic models
     cover (``drawn_within_wkt``, with ``drawn_within_basis``), so the page opens with it shown
     over the whole licence, beyond the areas too, and leaves it out only where an area's own
-    model shows the ground (the owner's decision of 4 December 2026). The solids and the
-    certainty shells are contoured within that ground (``scene_solids.doi_solids``,
-    ``scene_certainty``); the run's shells and footprint stay as they are. A view with no other
+    model shows the ground (the owner's decision of 4 December 2026). The cells of its shells and
+    certainty shells are drawn within that ground (``scene_solids.shell_cells``); the run's
+    shells and footprint stay as they are. A view with no other
     magnetic model leaves the licence-wide one whole."""
 
     from shapely import wkt
@@ -466,30 +380,25 @@ def open_shells(
     magnetic: Sequence[Any] = (),
     hidden_runs: Mapping[str, str] | None = None,
 ) -> None:
-    """The shells the view opens with: one level of each quantity of each inversion (the owner's
-    decision of 3 December 2026; every level before), each drawn solid. Each 3-D IP model's
-    chargeability shells, its classes of chargeable ground by resistivity, its conductors and its
-    resistors are listed at every level its run drew, and each magnetic model's shells at the
-    levels ``magnetic`` (the view's ``magnetic_shells``) declares. The level a quantity opens at
-    is its leading shell (``leading``): the shell at its first fixed level where it has one, else
-    at its 90th percentile, else its first by rank. Its other levels open hidden, a choice away
-    in the layer list, which shows one level of a quantity at a time (``ONE_LEVEL_BASIS``).
+    """The shells the view opens with: every one, each model at every level its run drew (the
+    owner's decision of 9 December 2026, where one level of each quantity of an inversion opened
+    at a time and the conductors and resistors opened hidden): each magnetic model's shells at
+    the levels ``magnetic`` (the view's ``magnetic_shells``) declares, each 3-D IP model's
+    chargeability shells, its classes of chargeable ground by resistivity, its conductors and
+    its resistors. The leading shell of each quantity (``leading``) is its first fixed level
+    where it has one, else its 90th percentile, else its first by rank.
 
     A shell of a run whose id matches a pattern of ``hidden_runs`` (the view's) opens hidden
-    whatever it is, and records why, as do the conductors and resistors (context, not deposit
-    candidates); a magnetic level declared not shown opens hidden too. Where the leading shell
-    opens hidden so, the first other level that is not hidden so opens in its place. Shells open
-    even where their campaign or fit keeps them from planning, as a diagnostic magnetic model's
-    do."""
+    whatever it is, and records why; a magnetic level declared not shown opens hidden too.
+    Shells open even where their campaign or fit keeps them from planning, as a diagnostic
+    magnetic model's do."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for group in groups.values():
-        eligible: list[dict] = []
         for shell in group:
             declared = _declared_level(shell, magnetic)
-            shown = declared is None or bool(declared.shown)
             held = next(
                 (
                     basis
@@ -499,16 +408,9 @@ def open_shells(
                 None,
             )
             if held is not None:
-                shown = False
                 shell["hidden_at_opening"] = held
-            elif declared is None and _shell_kind(shell)[0] in CONTEXT_QUANTITIES:
-                # Conductors and resistors are context, never scored as deposit candidates, so
-                # they start hidden, a tick away (the owner's decision of 2 December 2026).
-                shown = False
-                shell["hidden_at_opening"] = CONTEXT_HIDDEN_BASIS
-            shell["visible_default"] = False
-            if shown:
-                eligible.append(shell)
+            shell["visible_default"] = held is None and (declared is None or bool(declared.shown))
+            shell["shown_despite_exclusion"] = shell["visible_default"]
         for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
             levels = [shell for shell in group if _shell_kind(shell)[0] == quantity]
             lead = (
@@ -516,26 +418,8 @@ def open_shells(
                 or _first_shell(group, quantity, "percentile", 90.0)
                 or min(levels, key=lambda shell: int(shell.get("rank") or 0))
             )
-            opening = next(
-                (shell for shell in [lead, *levels] if any(shell is item for item in eligible)),
-                None,
-            )
             for shell in levels:
                 shell["leading"] = shell is lead
-                if shell is opening:
-                    shell["visible_default"] = True
-                    shell["shown_despite_exclusion"] = True
-                elif any(shell is item for item in eligible):
-                    shell["hidden_at_opening"] = ONE_LEVEL_BASIS
-
-
-#: Why a shell opens hidden that would otherwise open shown: another level of its quantity in its
-#: inversion opens instead (``open_shells``).
-ONE_LEVEL_BASIS = (
-    "One level of each quantity of an inversion is shown at a time, each drawn solid: the page "
-    "opens at its run's fixed threshold where it has one, else at its 90th percentile, and "
-    "choosing another level hides this one (the owner's decision of 3 December 2026)."
-)
 
 
 def magnetic_levels(
@@ -690,39 +574,6 @@ AREA_OUTLINE_COLOUR = "#000000"
 AREA_OUTLINE_STYLE = "dashed"
 
 
-def open_drape(drapes: Sequence[dict]) -> None:
-    """The one ground image the view opens with, since the page shows one at a time, drawn at
-    the ground opacity's full 1 and at ``GROUND_OPACITY_OVER_SOLIDS`` over what lies beneath the
-    ground: the Sentinel-2 natural-colour image shaded by the terrain
-    (``scene_imagery.relief_shaded``; the owner's request of 16 November 2026), else the terrain
-    hillshade (the owner's choice of 12 November 2026), else the licence's own geological map
-    (the first declared for no area). Every other image (the plain hillshade and natural colour,
-    the geological maps, the magnetic grids, satellite, mineral-system and zonation maps) opens
-    hidden, one choice away in its ground image list (the magnetic grids' under Magnetics)."""
-
-    from mining_pipeline.products.geology_map import GROUP
-
-    opening = (
-        next((drape for drape in drapes if drape.get("shaded_by_terrain")), None)
-        or next((drape for drape in drapes if drape.get("role") == "terrain_context"), None)
-        or next(
-            (drape for drape in drapes if drape.get("group") == GROUP and not drape.get("area")),
-            None,
-        )
-    )
-    for drape in drapes:
-        drape["visible_default"] = drape is opening
-
-
-#: The shells of a joint 3-D IP model that are context rather than evidence a deposit model
-#: scores: its conductors and its resistors, hidden when the page opens.
-CONTEXT_QUANTITIES = frozenset({"conductivity", "resistivity"})
-CONTEXT_HIDDEN_BASIS = (
-    "Conductors and resistors are context, not deposit candidates: hidden when the page opens, "
-    "shown by their tick (the owner's decision of 2 December 2026)."
-)
-
-
 def _shell_kind(shell: dict) -> tuple[str, str, float | None]:
     return (
         str(shell.get("quantity") or "").casefold(),
@@ -852,33 +703,53 @@ def _core_outline(scope_dir: Path, scope: str):
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     """A 2.5-D section hung below its line as two textured curtains, chargeability and
-    resistivity, each with the run's depth of investigation as a black line (:func:`doi_trace`).
-    Each is drawn on the fixed scale the view's shells of its quantity are coloured on, in the
-    shells' colours (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour
-    hold the same value; its ``stretch_image`` is the same section on the line's own 2nd-98th
-    percentile stretch in full colour, as the IP packages draw it, which the page draws instead
+    resistivity, each drawn as its model's own cells (the owner's decision of 9 December 2026,
+    where the view drew sections interpolated between the cell centres): each pixel of its image
+    is the value of the model cell holding it, each column's uppermost cell drawn up to the
+    ground, and the page draws it by nearest pixel, so each cell is a flat block of its own
+    value's colour. It is coloured on the fixed scale the view's shells of its quantity are
+    coloured on (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour hold
+    the same value; its ``stretch_image`` is the same section on the line's own 2nd-98th
+    percentile stretch in full colour, as the IP packages colour it, which the page draws instead
     while the reader asks for each section's own stretch (``stretch_legend`` its legend).
 
-    The image is the IP package's display grid read in depth below the inversion's surface, and
-    the curtain hangs it the same depth below the view's terrain, so the section's top meets the
-    ground the holes and shells are drawn on. Each of its pixels takes the section pixel holding
-    its centre, interpolated between the model's cell centres as the packages draw it, each
-    column's uppermost cell drawn up to the ground (``ip_section_display.line_section``). Seen
-    close up the page draws it smooth, between its pixels (``interpolation`` ``linear``): the
-    view draws every value cell-true except IP sections, 3-D model sections and backgrounds, which
-    the owner has always seen smooth; a section coloured by classes would be drawn by nearest
-    pixel, so its classes never blend.
+    The cells beyond the run's depth of investigation, those its judged index does not admit
+    (``section_products.doi_constrained``, the mask the deposit evidence reads: chargeability by
+    the IP index, resistivity by the DC index), are drawn faint, at
+    ``scene_compose.BEYOND_DOI_OPACITY``, and the depth of investigation is the black line of
+    pixels along their boundary with the cells it admits (:func:`doi_steps`), stepping with the
+    cells. The curtain hangs from above the ground down to ``DEPTH_MARGIN`` of its height below
+    the deepest cell admitted (:func:`cell_window`), as deep as the IP package draws its sections
+    below their depth of investigation, the section's display grid (``section``,
+    ``ip_section_display.line_section``) re-hung the same depth below the view's terrain, so the
+    section's top meets the ground the holes and shells are drawn on.
     """
 
+    from mining_pipeline.core.ip.section_products import doi_constrained
+    from mining_pipeline.products.ip_section_display import cell_index, crop
+    from mining_pipeline.products.section_interpolation import up_to_ground
+
+    cells = line.cells
+    admitted = {
+        name: doi_constrained(cells, line.doi_threshold, quantities=(quantity,))
+        for name, quantity in (("chargeability", "ip"), ("resistivity", "dc"))
+    }
+    section = crop(section, *cell_window(section, cells, admitted.values()))
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
     ground = np.asarray(section.ground, float)
     step = float(z[1] - z[0]) if len(z) > 1 else 2.5
     deepest = float(np.nanmax(ground - z.min()))
     depths = np.arange(0.0, deepest, step)
+    # Each pixel takes the cell holding its own centre, not the cell at the display grid's
+    # nearest sample: the grid's samples lie on the cells' edges, where the nearest sample would
+    # hand a pixel the cell above it and draw every cell a pixel deep too low.
     centres = ground[None, :] - (depths[:, None] + step / 2)
-    rows = np.floor((centres - z[0]) / step + 0.5).astype(int)
-    inside = (rows >= 0) & (rows < len(z))
-    columns = np.broadcast_to(np.arange(len(x))[None, :], rows.shape)
+    pixel = cell_index(cells).at(x[None, :], centres).astype(float)
+    pixel[pixel < 0] = np.nan
+    # The uppermost cell of a column carried up to the ground.
+    pixel = up_to_ground(pixel, pixel, centres, ground, reach=step / 2)
+    found = np.isfinite(pixel)
+    number = np.where(found, pixel, 0).astype(int)
     stations = line.stations.station_m.to_numpy(float)
     eastings = np.interp(x, stations, line.stations.easting.to_numpy(float))
     northings = np.interp(x, stations, line.stations.northing.to_numpy(float))
@@ -895,20 +766,28 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     uv[1::2] = np.c_[u, np.ones(len(picked))]
     k = np.arange(len(picked) - 1) * 2
     faces = np.r_[np.c_[k, k + 1, k + 2], np.c_[k + 1, k + 3, k + 2]]
+    columns_of = {"chargeability": "chargeability_mv_v", "resistivity": "resistivity_ohm_m"}
+    words = (
+        "Each cell is a flat block of its own value's colour; the cells beyond the run's depth "
+        f"of investigation are faint, at {BEYOND_DOI_OPACITY:g} of the opacity, and the black "
+        "line steps along the boundary of the cells inside it."
+    )
     layers = []
-    for name, title in (("chargeability", "chargeability"), ("resistivity", "resistivity")):
-        field = np.asarray(section.fields[name], float)
-        values = np.where(inside, field[np.clip(rows, 0, len(z) - 1), columns], np.nan)
+    for name in ("chargeability", "resistivity"):
+        values = np.where(found, cells[columns_of[name]].to_numpy(float)[number], np.nan)
+        resolved = found & np.asarray(admitted[name], bool)[number]
+        line_pixels = doi_steps(resolved, found)
         scale = section.scales[name]
-        trace = doi_trace(depths, ground - np.asarray(section.doi[name], float))
         fixed = color_ramps.shell_scale_rgba(values, name, scale.unit)
         stretched = color_ramps.colourize(values, scale)
         for rgba in (fixed, stretched):
-            rgba[trace & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
+            faint = found & ~resolved & (rgba[..., 3] > 0)
+            rgba[faint, 3] = round(255 * BEYOND_DOI_OPACITY)
+            rgba[line_pixels & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
         shell_scale = color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[name]]
         layer = textured_mesh(
-            f"{line.line_id} {title}",
-            f"IP sections: {title}",
+            f"{line.line_id} {name}",
+            f"IP sections: {name}",
             points,
             faces,
             uv,
@@ -920,16 +799,15 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                     maximum=shell_scale.maximum,
                     units=shell_scale.unit,
                     normalization="log",
-                    note=f"On the fixed scale its quantity's shells are drawn on ({line.run_id}); "
-                    "the black line is the run's depth of investigation. Interpolated linearly "
-                    "between cell centres for display; the values are the model's cells'.",
+                    note=f"On the fixed scale its quantity's shells are drawn on ({line.run_id}). "
+                    + words,
                     colours=color_ramps.shell_scale_legend(color_ramps.SHELL_SCALE_OF[name])[
                         "colours"
                     ],
                 ),
                 "scale": color_ramps.SHELL_SCALE_OF[name],
             },
-            visible=visible and name == "chargeability",
+            visible=visible,
         )
         layer["stretch_image"] = png_data_uri(stretched)
         # The line the curtain hangs from, and its frame: its top along the ground, as deep as
@@ -942,29 +820,46 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
         }
         layer["stretch_legend"] = legend(
             scale,
-            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
-            "the black line is the run's depth of investigation. Interpolated linearly "
-            "between cell centres for display (resistivity in log10); the values are "
-            "the model's cells'.",
+            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}). " + words,
         )
         layers.append(layer)
     return layers
 
 
-def doi_trace(depths: np.ndarray, doi_depths: np.ndarray) -> np.ndarray:
-    """The cells of a hung section's image (depth rows by columns) its DOI line passes through:
-    in each column the first row at or below the DOI depth, joined down or up to the next
-    column's so the line has no gaps where the DOI steps. A column without a DOI has none."""
+def cell_window(section, cells, admitted) -> tuple[float, float]:
+    """The elevations a hung section spans: from above its highest ground down to
+    ``ip_section_display.DEPTH_MARGIN`` of that range below the base of the deepest cell any of
+    ``admitted`` (masks of ``cells``) holds inside the run's depth of investigation, or its whole
+    grid where none does."""
 
-    rows = np.searchsorted(depths, doi_depths)
-    held = np.isfinite(doi_depths) & (rows < len(depths))
-    trace = np.zeros((len(depths), len(doi_depths)), bool)
-    for column in np.flatnonzero(held):
-        low = high = rows[column]
-        if column + 1 < len(rows) and held[column + 1]:
-            low, high = min(low, rows[column + 1]), max(high, rows[column + 1])
-        trace[low : high + 1, column] = True
-    return trace
+    from mining_pipeline.products.ip_section_display import DEPTH_MARGIN, DISPLAY_STEP_M
+
+    top = float(np.max(section.ground))
+    floor = float(section.z[0]) - DISPLAY_STEP_M / 2
+    base = (cells.elevation_m - cells.cell_m / 2).to_numpy(float)
+    inside = np.zeros(len(cells), bool)
+    for mask in admitted:
+        inside |= np.asarray(mask, bool)
+    low = floor
+    if inside.any():
+        reach = float(base[inside].min())
+        low = max(reach - DEPTH_MARGIN * (top - reach), floor)
+    return low, top + max(10.0, 0.03 * (top - low))
+
+
+def doi_steps(resolved: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """The pixels of a hung section's image (depth rows by columns) its depth-of-investigation
+    line is drawn on: those holding a cell beyond the depth of investigation (``held`` and not
+    ``resolved``) beside one holding a cell inside it, across a side, so the line steps with the
+    cells' edges and the cells inside keep their colours."""
+
+    beyond = held & ~resolved
+    beside = np.zeros_like(resolved)
+    beside[1:, :] |= resolved[:-1, :]
+    beside[:-1, :] |= resolved[1:, :]
+    beside[:, 1:] |= resolved[:, :-1]
+    beside[:, :-1] |= resolved[:, 1:]
+    return beyond & beside
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:
@@ -1104,7 +999,6 @@ def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible
                 + (f" ({fence:.4g} ppm)." if fence is not None else " (none drawn)."),
             ),
             visible=visible and element == elements[0],
-            nearest=True,
         )
         # The page grows the markers far off so that none shrinks below a few pixels; it reads
         # them four vertices a marker (``_markers``) and keeps the larger ones larger by this,
@@ -1248,13 +1142,7 @@ def layer_area(
       under its area wherever its collars lie;
     - a deposit-hypothesis body by the area its run assigns it to (``scope_area``), else by the
       area heading the inversion it was found in (``scene_deposits.deposit_bodies``);
-    - a sample population by the area holding every one of its samples, a draped image by the
-      area holding its whole extent (``within``), or a geological map by the area it is
-      ``declared`` for;
-    - a geophysical grid's image by the one area more than half of whose ground its drawn cells
-      cover (:func:`covered_area`, which ``scene_magnetic_drapes.magnetic_field_drapes`` gives as its ``declared``
-      area), else as any draped image, so a survey of one area is listed under it and a survey
-      over several areas licence-wide;
+    - a sample population by the area holding every one of its samples (``within``);
     - the outlines (areas, IP lines, candidate areas, trend axes) and the licence boundary span
       the licence, and are licence-wide without asking.
 

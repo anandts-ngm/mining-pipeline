@@ -14,8 +14,8 @@
    The fields, each optional but the version: v (the record's version), c (the point the camera
    turns about, easting, northing and RL in metres, then its yaw and tilt in radians, its
    distance and its lens shift), x (the vertical exaggeration), l (the language), p (the panel
-   open, or none), g (the ground image shown, or none), o (the ground opacity), on and off (the
-   layers shown that open hidden, and hidden that open shown). */
+   open, or none), and on and off (the layers shown that open hidden, and hidden that open
+   shown). */
 const SceneLink = (() => {
     const VERSION = "1";
     /** How long the view rests before the address follows it. */
@@ -42,10 +42,6 @@ const SceneLink = (() => {
             parts.push(`l=${state.language}`);
         if (state.panel !== undefined)
             parts.push(`p=${state.panel ?? "none"}`);
-        if (state.drape !== undefined)
-            parts.push(`g=${state.drape}`);
-        if (state.opacity !== undefined)
-            parts.push(`o=${fixed(state.opacity, 2)}`);
         if (state.on.length)
             parts.push(`on=${state.on.join(",")}`);
         if (state.off.length)
@@ -82,12 +78,6 @@ const SceneLink = (() => {
         const panel = fields.get("p");
         if (panel !== undefined && PANELS.has(panel))
             state.panel = panel === "none" ? null : panel;
-        const drape = fields.get("g");
-        if (drape !== undefined && (drape === "none" || TAG.test(drape)))
-            state.drape = drape;
-        const opacity = Number(fields.get("o"));
-        if (fields.has("o") && Number.isFinite(opacity) && opacity >= 0 && opacity <= 1)
-            state.opacity = opacity;
         return state;
     }
     /** The address of the page with ``hash`` in place of its own. */

@@ -8,12 +8,11 @@ on the row; in English and in Mongolian."""
 
 from __future__ import annotations
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour, shell_scale_place
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_colour_bars import colour_bar_view
-from tests.test_scene_deposit_glow import _sphere
+from tests.test_scene_deposit_glow import ball_cells
 
 #: The index of the licence-wide magnetic shell the view adds after colour_bar_view's seven
 #: deposit bodies and four shells.
@@ -25,15 +24,15 @@ def _view() -> dict:
     # The deposit bodies in the two areas, as scene_deposits places them.
     for k, body in enumerate(scene["bodies"][:7]):
         body["deposit"]["area"] = body["scope_area"] = "West" if k < 4 else "East"
-    # One level of the East chargeability model shown at opening, as the view opens it.
+    # The East chargeability model's higher level hidden, so its groups show some of their
+    # layers.
     scene["bodies"][8]["visible_default"] = False
-    points, faces = _sphere((0.0, -300.0, -200.0), 60.0)
     scene["bodies"].append(
         {"name": "licence susceptibility", "quantity": "susceptibility", "level": 0.01, "unit": "SI",
          "level_kind": "absolute", "colour": list(shell_colour("susceptibility", 0.01, "SI")),
          "category": "magnetics", "scope": "Licence model", "scope_method": "3-D", "licence_wide": True,
          "visible_default": True, "parts": [], **shell_scale_place("susceptibility", 0.01, "SI"),
-         **encode_display_surface(points, faces)}
+         "cell_mask": ball_cells((0.0, -300.0, -200.0))}
     )  # fmt: skip
     return scene
 
@@ -134,17 +133,16 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
         browser, tmp_path, page, "tree-result", window="1400,900", budget_ms=10000, timeout=120
     )
     assert "error" not in result, (result.get("error"), result)
-    # Every category and group holding a layer has a tick and a count of the layers it shows; a
-    # group of only a choice of ground image (Maps) or of the view's aids (Display, which holds
-    # the licence boundary and the sub-areas among them) has neither.
+    # Every category and group holding a layer has a tick and a count of the layers it shows,
+    # both IP sections among them; the group of the view's aids (Display, which holds the
+    # licence boundary and the sub-areas among them) has neither.
     assert result["categories"] == [
         ["Deposit hypotheses", "all", "7 of 7"],
         ["Drilling", "all", "1 of 1"],
-        ["Geophysics", "some", "4 of 7"],
-        ["Maps and remote sensing", None, None],
+        ["Geophysics", "some", "5 of 7"],
         ["Display", None, None],
     ]
-    assert result["untickable"] == ["layers-maps", "layers-display"]
+    assert result["untickable"] == ["layers-display"]
     # The deposit bodies by band, strongest first, then by area, each in its rank order; a body
     # whose run ranks barren ground first in the band of its leading model's evidence.
     porphyry = "Porphyry Cu-Mo(-Au) stockwork · weight"
@@ -172,9 +170,9 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
     assert result["licenceWide"] == "layers-magnetics-area-2"
     # A group's tick hides all its layers and shows again those it hid; a layer ticked by hand
     # moves its groups' ticks and counts at once.
-    assert result["ipBefore"] == ["some", "2 of 5"]
+    assert result["ipBefore"] == ["some", "3 of 5"]
     assert result["ipOff"] == ["none", "0 of 5", [False, False, False]]
-    assert result["ipBack"] == ["some", "2 of 5", True]
+    assert result["ipBack"] == ["some", "3 of 5", True]
     assert result["westOff"] == ["none", "0 of 1", "some"]
     # Right opens a group, then enters it; left leaves to its heading, then folds it; down and up
     # move through the headings and ticks shown.

@@ -52,7 +52,6 @@ def _terrain(tmp_path: Path, name: str = "dem.tif", rise: float = 0.0) -> Path:
 
 def test_a_package_draws_the_clearest_scene_of_the_run_it_names(tmp_path):
     from mining_pipeline.engine.workflows.package_layers import background as declared
-    from mining_pipeline.products.scene_imagery import natural_colour_drape
 
     assert declared(None) is None
     background = _background(tmp_path)
@@ -66,9 +65,6 @@ def test_a_package_draws_the_clearest_scene_of_the_run_it_names(tmp_path):
     statement = background.statement
     assert CLEAR in statement and "satellite-r1" in statement and "judgement" in statement
     assert "saturation cut to 50%" in statement and "50% opacity" in statement
-    # The 3-D view opens on the same scene.
-    drape = natural_colour_drape(tmp_path / "satellite-r1", "sat", EPSG, within=LICENCE)
-    assert drape is not None and drape["selection"]["scene"] == CLEAR
     # A run without a Sentinel-2 natural colour draws none; a folder of another kind is refused.
     (tmp_path / "emit").mkdir()
     (tmp_path / "emit" / "Satellite_Layer_Styles.json").write_text('{"layers": []}', "utf-8")
@@ -119,7 +115,7 @@ def test_a_scene_takes_the_date_its_run_declares_before_its_id(tmp_path):
     assert scene is not None and scene.acquired == "2025-10-12"
 
 
-def test_the_background_keeps_half_its_saturation_and_is_shaded_as_the_view_shades_it(tmp_path):
+def test_the_background_keeps_half_its_saturation_and_is_shaded_by_the_relief(tmp_path):
     background = _background(tmp_path)
     image = background.image(FRAME, EPSG, pixels=40)
     assert image is not None and image.shape == (40, 40, 4)

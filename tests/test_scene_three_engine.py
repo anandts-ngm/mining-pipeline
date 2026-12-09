@@ -3,8 +3,9 @@ page's canvas, multisampled, and reads each layer itself; it draws the deposit b
 glow, composes see-through shells without sorting and lays the ground at any opacity over them,
 finds what lies under the pointer, opens its details (a shell's piece where its record measures
 its pieces) and marks it in two tones while they are open, draws and picks every piece of a
-shell however small, gives a shell the box of its whole surface, lays the ground over a shell's
-face lying on it and draws an IP section on its own stretch and on the shells' scale. The light,
+shell however small, gives a shell the box of all its cells, those beyond its depth of
+investigation too, lays the ground over a shell's face lying on it and draws an IP section on its
+own stretch and on the shells' scale. The light,
 the edge smoothing and isolation's ghosts are tested in test_scene_lighting,
 test_scene_antialiasing and test_scene_isolation, as are
 the sample markers, trenches, drill logs, core pXRF tracks and the holes' stretches inside the
@@ -12,18 +13,14 @@ deposit bodies in their own tests."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
-import pandas as pd
 import pytest
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products import color_ramps
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
+from mining_pipeline.products.scene_compose import cell_mask, cell_record
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.test_scene_colour_bars import section_layers_of
 from tests.test_scene_deposit_glow import (
     BODIES,
     DEPTH,
@@ -33,7 +30,8 @@ from tests.test_scene_deposit_glow import (
     _scene,
     saturation,
 )
-from tests.test_scene_opening import _cube, _licence, _sheet, _terrain
+from tests.test_scene_frame_and_ground import _cells
+from tests.test_scene_opening import _licence, _terrain
 from tests.test_scene_solid_pieces import _pieces_view
 
 
@@ -115,7 +113,7 @@ def test_three_draws_the_deposit_bodies_and_their_glow(drawn) -> None:
     assert len(ring) == len(BODIES)
     centre = np.array(drawn["centre"])
     whiter = saturation(centre) - saturation(np.array(drawn["rim"]))
-    assert whiter[0] > whiter[1] > whiter[2] > 0.07, whiter
+    assert whiter[0] > whiter[1] > whiter[2] > 0.05, whiter
     # Colour bodies by deposit model, on when the page opens, fills the bodies in their models'
     # colours, and off their quantities' colours come back.
     assert drawn["byModelOn"], drawn
@@ -143,10 +141,18 @@ def test_three_picks_the_feature_under_the_pointer_and_outlines_it_while_its_det
     assert before == 0 and closed == 0 and opened > 100, result
 
 
-PIECES = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+#: Ahead of a test's checks: draws until every layer shown has been read.
+SETTLED = r"""
+const settled=()=>new Promise(next=>{const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}next();};wait();});
+"""
+
+PIECES = (
+    SETTLED
+    + r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
+  await settled();
   showGround=showFloor=false;camera.orient(0,1.2);camera.frame([20-O[0],0-O[1],(-10-O[2])*vexag],200);
   const panel=document.getElementById('feature-inspector'),context=canvas.getContext('webgl2');
   const outlined=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
@@ -160,6 +166,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const out=document.createElement('pre');out.id='pieces-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
 """
+)
 for name, value in zip("RGB", OUTLINE_RGB, strict=True):
     PIECES = PIECES.replace(f"__{name}__", str(value))
 
@@ -219,11 +226,14 @@ def test_three_draws_with_the_one_webgl2_context_on_a_multisampled_canvas(tmp_pa
     assert result["drawn"]["samples"] > 1, result
 
 
-EVERY_PIECE = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+EVERY_PIECE = (
+    SETTLED
+    + r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='pieces';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
+  await settled();
   const context=canvas.getContext('webgl2');
   const frame=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   // The pixels within 5 of the small block's middle that the shell changes.
@@ -238,24 +248,26 @@ window.addEventListener('load',()=>setTimeout(()=>{
  done();
 },300));
 """
+)
 
 
 def test_three_draws_and_picks_every_piece_of_a_shell(tmp_path) -> None:
-    """A shell of four pieces on a 25 m model: closed blocks of 100 m and 20 m and open sheets of
-    100 m and 20 m square, as a shell cut by the ground has. The small block, under the eight
-    cells a switch once left out (removed on the owner's request of 9 December 2026), is drawn
-    and picked like the rest, and no switch offers to hide it."""
+    """A shell of four pieces on a 25 m model: blocks of 100 m and of one cell, and slabs one
+    cell thick of 100 m and 50 m square. The one-cell block, under the eight cells a switch once
+    left out (removed on the owner's request of 9 December 2026), is drawn and picked like the
+    rest, and no switch offers to hide it."""
 
     browser = require_browser("every piece of a shell under three.js")
     scene = _licence()
-    pieces = [_cube((-300, 0, -40), 50.0), _cube((300, 0, -30), 10.0)]
-    pieces += [_sheet((0, 300, -20), 50.0), _sheet((0, -300, -20), 10.0)]
-    points, faces, offset = [], [], 0
-    for piece_points, piece_faces in pieces:
-        points.append(piece_points)
-        faces.append(piece_faces + offset)
-        offset += len(piece_points)
-    scene["bodies"][0].update(encode_display_surface(np.vstack(points), np.vstack(faces)))
+    centres = [
+        _block((-300.0, 0.0, -40.0), 50.0),
+        _block((300.0, 0.0, -30.0), 12.5),
+        _block((0.0, 300.0, -20.0), 50.0, thick=25.0),
+        _block((0.0, -300.0, -20.0), 25.0, thick=25.0),
+    ]
+    for key in ("vertices", "faces"):
+        scene["bodies"][0].pop(key, None)
+    scene["bodies"][0]["cell_mask"] = cell_record(np.vstack(centres), 25.0)
     scene["bodies"][0]["display_cell_m"] = 25.0
     page = before_first_draw(render_scene_html(scene), EVERY_PIECE)
     result = browser_result(browser, tmp_path, page, "pieces", window="1200,800", budget_ms=6000)
@@ -265,28 +277,40 @@ def test_three_draws_and_picks_every_piece_of_a_shell(tmp_path) -> None:
     assert result["changed"] > 20 and result["switch"] is False, result
 
 
-BOXES = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+BOXES = (
+    SETTLED
+    + r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
- try{draw();result.boxes=meshes.map(m=>m.bounds&&m.bounds.map(v=>Math.round(v)));}
+ try{await settled();result.boxes=meshes.map(m=>m.bounds&&m.bounds.map(v=>Math.round(v)));}
  catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='boxes';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
 """
+)
 
 
-def test_a_shells_box_is_its_whole_surface(tmp_path) -> None:
-    """A magnetic shell drawn as its solid above the depth of investigation keeps the box of its
-    whole surface, which reaches 60 m below the solid: the details, the legend's list of what is
-    on the screen and a row's zoom read it."""
-
-    from tests.test_scene_below_doi import _below_doi_view
+def test_a_shells_box_holds_all_its_cells(tmp_path) -> None:
+    """A shell's box holds all its cells, those beyond its depth of investigation, drawn faint,
+    as well as those inside: the details, the legend's list of what is on the screen and a row's
+    zoom read it. The first shell's cells below RL -20 are beyond it."""
 
     browser = require_browser("a shell's box")
-    page = before_first_draw(render_scene_html(_below_doi_view(beyond=False)), BOXES)
+    scene = _licence()
+    base = {
+        key: value for key, value in scene["bodies"][0].items() if key not in ("vertices", "faces")
+    }
+    held = np.ones((10, 8, 8), bool)
+    beyond = np.zeros_like(held)
+    beyond[:4] = True
+    scene["bodies"] = [
+        {**base, "name": "Half beyond", "cell_mask": cell_mask(held, (-40.0, -40.0, -60.0), 10.0, beyond=beyond)},
+        {**base, "name": "Inside", "level": 25.0, "cell_mask": _cells((75.0, 0.0, 0.0), 15.0, 10.0)},
+    ]  # fmt: skip
+    page = before_first_draw(render_scene_html(scene), BOXES)
     result = browser_result(browser, tmp_path, page, "boxes", window="1200,800", budget_ms=6000)
     assert "error" not in result, result
-    assert result["boxes"] == [[-40, -40, -60, 40, 40, 40], [60, -20, -20, 90, 20, 20]], result
+    assert result["boxes"] == [[-40, -40, -60, 40, 40, 40], [60, -15, -15, 90, 15, 15]], result
 
 
 SEE_THROUGH = r"""
@@ -323,18 +347,15 @@ def _see_through(tmp_path, reverse: bool) -> dict:
     browser = require_browser("see-through shells and ground under three.js")
     scene = _licence()
     _terrain(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (110, 110, 110, 255)
-    extent = (-1000, -500, 1000, 500)
-    picture = ground_image(rgba, extent, kind=ImageKind.PICTURE)
-    scene["surfaces"] = [{"name": "Ground", "extent": list(extent), **picture}]
-    base = scene["bodies"][0]
+    base = {
+        key: value for key, value in scene["bodies"][0].items() if key not in ("vertices", "faces")
+    }
     # Two shells of one quantity at two levels, B overlapping A in plan, both beneath the ground.
     shells = [
         {**base, "name": "A", "level": 12.5, "colour": [0.85, 0.13, 0.13],
-         **encode_display_surface(*_cube((-60.0, 0.0, -150.0), 60.0))},
+         "cell_mask": _cells((-60.0, 0.0, -150.0), 60.0, 10.0)},
         {**base, "name": "B", "level": 25.0, "colour": [0.13, 0.25, 0.85],
-         **encode_display_surface(*_cube((20.0, 0.0, -140.0), 50.0))},
+         "cell_mask": _cells((20.0, 0.0, -140.0), 50.0, 10.0)},
     ]  # fmt: skip
     scene["bodies"] = shells[::-1] if reverse else shells
     points = {key: list(value) for key, value in SEE_POINTS.items()}
@@ -410,18 +431,15 @@ def test_three_lays_the_ground_over_a_shell_face_lying_on_it(tmp_path) -> None:
     browser = require_browser("the ground over a shell's face lying on it under three.js")
     scene = _licence()
     _terrain(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (110, 110, 110, 255)
-    extent = (-1000, -500, 1000, 500)
-    picture = ground_image(rgba, extent, kind=ImageKind.PICTURE)
-    scene["surfaces"] = [{"name": "Ground", "extent": list(extent), **picture}]
-    base = scene["bodies"][0]
+    base = {
+        key: value for key, value in scene["bodies"][0].items() if key not in ("vertices", "faces")
+    }
     top = FACE_ABOVE_GROUND_M
     scene["bodies"] = [
         {**base, "name": "On the ground", "level": 12.5, "colour": [0.85, 0.13, 0.13],
-         **encode_display_surface(*_cube((-60.0, 0.0, top - 60.0), 60.0))},
+         "cell_mask": _cells((-60.0, 0.0, top - 60.0), 60.0, 10.0)},
         {**base, "name": "See-through", "level": 25.0, "colour": [0.13, 0.25, 0.85],
-         **encode_display_surface(*_cube((400.0, 0.0, -200.0), 40.0))},
+         "cell_mask": _cells((400.0, 0.0, -200.0), 40.0, 10.0)},
     ]  # fmt: skip
     page = before_first_draw(
         render_scene_html(scene), FACE_ON_THE_GROUND.replace("__TOP__", str(top))
@@ -467,29 +485,17 @@ SECTION_POINTS += [(540.0, 100.0, -175.0)]
 def _blocky_section() -> list[dict]:
     """The section of test_scene_colour_bars with 40 mV/V above 100 m depth and 3 mV/V below."""
 
-    from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import section_layers
+    return section_layers_of(lambda elevation: np.where(elevation > -100.0, 40.0, 3.0))
 
-    x = np.arange(0.0, 400.0, 20.0)
-    z = np.arange(-195.0, 0.0, 10.0)
-    ground = np.zeros(len(x))
-    field = np.tile(np.where(z > -100.0, 40.0, 3.0)[:, None], (1, len(x)))
-    scales = {
-        name: color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), values)
-        for name, unit, values in (
-            ("chargeability", "mV/V", field),
-            ("resistivity", "ohm m", field * 100),
-        )
-    }
-    section = SimpleNamespace(
-        x=x, z=z, ground=ground, fields={"chargeability": field, "resistivity": field * 100},
-        doi={"chargeability": ground - 150.0, "resistivity": ground - 150.0}, scales=scales,
-    )  # fmt: skip
-    line = SimpleNamespace(
-        line_id="L-07", run_id="run-l07",
-        stations=pd.DataFrame({"station_m": [0.0, 400.0], "easting": [200.0, 600.0], "northing": [100.0, 100.0]}),
-    )  # fmt: skip
-    return section_layers(line, section, lambda e, n: np.zeros(np.shape(e)), visible=True)
+
+def _block(centre, half: float, thick: float | None = None) -> np.ndarray:
+    """The centres of the 25 m cells of a block 2 x ``half`` square about ``centre`` and as
+    thick (or ``thick`` metres)."""
+
+    steps = np.arange(-half + 12.5, half, 25.0)
+    depth = steps if thick is None else np.arange(-thick / 2 + 12.5, thick / 2, 25.0)
+    east, north, up = np.meshgrid(steps, steps, depth)
+    return np.column_stack((east.ravel(), north.ravel(), up.ravel())) + centre
 
 
 def test_three_draws_an_ip_section_on_its_own_stretch_and_on_the_shells_scale(tmp_path):

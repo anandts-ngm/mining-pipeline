@@ -1,101 +1,215 @@
 // scene_cell_bodies.js is generated from scene_cell_bodies.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* How a deposit body drawn from its model cells is drawn: the choice Bodies from cells, under
-   Display. A deposit body is a set of model cells (its record's ``cell_mask``); ``contour``, the
-   choice the page opens with, draws the surface its record holds, contoured between the cells'
-   centres, which reads as the body's shape (the owner's request of 9 December 2026, where the
-   cells' faces, smooth-lit, read as blocks); ``blocky`` draws it on the cells' outer faces, flat
-   lit; ``smooth`` on the same faces lit with their normals smoothed over the faces round them
-   (SMOOTH_PASSES); and ``full`` (display only) moves the faces' corners toward their neighbours
-   (Taubin's smoothing, which does not shrink the body) but never more than half a cell from where
-   they were. None changes a value or a body's extent: its details read its cells
-   (``body_dimensions``) however it is drawn. */
+/* Every body and shell of the view is drawn as the model cells it holds (the owner's decision of
+   9 December 2026: blocks on the cells, exactly as inverted, nothing contoured or smoothed). Its
+   record's ``cell_mask`` (scene_compose.cell_mask) holds one bit a cell for the cells it holds and
+   one for those of them beyond its model's judged depth of investigation. The cells inside are
+   drawn as one closed solid, the outer faces of the inside cells; those beyond as the faces of
+   the beyond cells that face no held cell, which the page draws faint over the solid. Its pieces
+   are its cells joined through their faces, numbered as the pipeline numbers them
+   (scene_solids.cell_pieces), so a piece picked here is the record's piece of the same place.
+   Positions are absolute: the licence's grid, in metres. */
 const SceneCellBodies = (() => {
-    const OPENING = "contour";
-    const CHOICES = [
-        { value: "contour", label: "Contoured between cell centres" },
-        { value: "blocky", label: "Blocky, on the cells' faces" },
-        { value: "smooth", label: "Smooth-lit, on the cells' faces" },
-        { value: "full", label: "Fully smoothed (display only)" },
+    const bit = (bits, n) => (bits[n >> 3] >> (n & 7) & 1) === 1;
+    /** A record's cells, inflated by the browser's own zlib. */
+    async function read(mask) {
+        const [nx, ny, nz] = mask.shape, count = nx * ny * nz, bytes = Math.ceil(count / 8);
+        const held = await SceneAssets.inflate(mask.held), beyond = mask.beyond ? await SceneAssets.inflate(mask.beyond) : null;
+        if (held.length < bytes || (beyond && beyond.length < bytes))
+            throw new Error("A body's cells hold fewer bits than its shape");
+        return { origin: mask.origin, cell: mask.cell, nx, ny, nz, held, beyond };
+    }
+    const holds = (c, i, j, k) => i >= 0 && j >= 0 && k >= 0 && i < c.nx && j < c.ny && k < c.nz && bit(c.held, (k * c.ny + j) * c.nx + i);
+    const beyondAt = (c, n) => !!c.beyond && bit(c.beyond, n);
+    // Each face of a cell: the direction it faces and its four corners, counter-clockwise seen
+    // from outside, as offsets of whole cells from the cell's lower corner.
+    const FACES = [
+        [[-1, 0, 0], [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]], [[1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]],
+        [[0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]], [[0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]],
+        [[0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]]], [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]],
     ];
-    const SMOOTH_PASSES = 3, FULL_ITERATIONS = 12, TAUBIN = [0.5, -0.53];
-    /** A body's cells (``SceneBody.cell_mask``) as a closed surface on their faces, drawn as
-        ``variant`` asks: its corners (east, north, RL), its triangles wound outward, and the
-        normals each corner is lit by. */
-    function cellBody(mask, variant) {
-        const [nx, ny, nz] = mask.shape, c = mask.cell, bytes = Uint8Array.from(atob(mask.held), ch => ch.charCodeAt(0));
-        const held = (i, j, k) => {
-            if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz)
-                return false;
-            const bit = (k * ny + j) * nx + i;
-            return (bytes[bit >> 3] >> (bit & 7) & 1) === 1;
-        };
-        // Each open face of a cell: the direction it faces and its four corners, counter-clockwise
-        // seen from outside, as offsets of whole cells from the cell's lower corner.
-        const FACES = [
-            [[-1, 0, 0], [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]], [[1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]],
-            [[0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]], [[0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]],
-            [[0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]]], [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]],
-        ];
-        const flat = variant === "blocky", corners = new Map(), positions = [], normals = [], faces = [];
-        const corner = (i, j, k, facing) => {
-            if (!flat) {
-                const key = (k * (ny + 1) + j) * (nx + 1) + i, known = corners.get(key);
-                if (known !== undefined)
-                    return known;
-                corners.set(key, positions.length / 3);
-            }
-            positions.push(mask.origin[0] + i * c, mask.origin[1] + j * c, mask.origin[2] + k * c);
-            normals.push(facing[0], facing[1], facing[2]);
+    /** The faces of the cells ``member`` takes whose neighbour across the face ``open`` takes as
+        open (beyond the box or not held). Corners are shared within the shape, so its faces join
+        and a halo or an outline pushed out along its corners' normals stays closed. */
+    function faces(c, member, open) {
+        const corners = new Map(), positions = [], out = [];
+        const corner = (i, j, k) => {
+            const key = (k * (c.ny + 1) + j) * (c.nx + 1) + i, known = corners.get(key);
+            if (known !== undefined)
+                return known;
+            corners.set(key, positions.length / 3);
+            positions.push(c.origin[0] + i * c.cell, c.origin[1] + j * c.cell, c.origin[2] + k * c.cell);
             return positions.length / 3 - 1;
         };
-        for (let k = 0; k < nz; k++)
-            for (let j = 0; j < ny; j++)
-                for (let i = 0; i < nx; i++) {
-                    if (!held(i, j, k))
+        for (let k = 0, n = 0; k < c.nz; k++)
+            for (let j = 0; j < c.ny; j++)
+                for (let i = 0; i < c.nx; i++, n++) {
+                    if (!member(n))
                         continue;
                     for (const [facing, quad] of FACES) {
-                        if (held(i + facing[0], j + facing[1], k + facing[2]))
+                        if (!open(i + facing[0], j + facing[1], k + facing[2]))
                             continue;
-                        const [a, b, d, e] = quad.map(q => corner(i + q[0], j + q[1], k + q[2], facing));
-                        faces.push(a, b, d, a, d, e);
+                        const [a, b, d, e] = quad.map(q => corner(i + q[0], j + q[1], k + q[2]));
+                        out.push(a, b, d, a, d, e);
                     }
                 }
-        let v = new Float64Array(positions);
-        if (variant === "full")
-            v = taubin(v, faces, c / 2);
-        const lit = flat ? new Float32Array(normals) : SceneShading.smoothNormals(v, faces, SMOOTH_PASSES);
-        return { positions: v, faces: new Uint32Array(faces), normals: lit };
+        return out.length ? { positions: new Float64Array(positions), faces: new Uint32Array(out) } : null;
     }
-    /** ``positions`` smoothed over the corners each shares a triangle with (Taubin 1995, a step
-        ``TAUBIN[0]`` toward their mean and one ``TAUBIN[1]`` back, FULL_ITERATIONS times), each
-        corner kept within ``most`` metres of where it was. */
-    function taubin(positions, faces, most) {
-        const count = positions.length / 3, near = Array.from({ length: count }, () => new Set());
-        for (let f = 0; f < faces.length; f += 3)
-            for (let s = 0; s < 3; s++) {
-                const a = faces[f + s], b = faces[f + (s + 1) % 3];
-                near[a].add(b);
-                near[b].add(a);
+    /** What is drawn of a body: its cells inside the depth of investigation as one closed solid,
+        and its cells beyond it on the faces that face no held cell (the faces they share with
+        the inside cells are the solid's). Either is null where the body has no such cell. */
+    function surfaces(c) {
+        const at = (i, j, k) => (k * c.ny + j) * c.nx + i;
+        const inside = (n) => bit(c.held, n) && !beyondAt(c, n);
+        return {
+            inside: faces(c, inside, (i, j, k) => !holds(c, i, j, k) || beyondAt(c, at(i, j, k))),
+            beyond: c.beyond ? faces(c, n => bit(c.held, n) && beyondAt(c, n), (i, j, k) => !holds(c, i, j, k)) : null,
+        };
+    }
+    /** The box of the body's cells: west, south, lowest, east, north, highest. */
+    function bounds(c) {
+        const [x, y, z] = c.origin;
+        return [x, y, z, x + c.nx * c.cell, y + c.ny * c.cell, z + c.nz * c.cell];
+    }
+    /** The body's pieces: each held cell's piece (-1 for a cell not held), the cells joined
+        through their faces, numbered as scene_solids.cell_pieces numbers them: the piece of the
+        most cells first, pieces of as many cells in the order of their first cell (x fastest,
+        then y, then z), and how many cells each holds. */
+    function pieces(c) {
+        const total = c.nx * c.ny * c.nz, found = new Int32Array(total).fill(-1), counts = [], stack = [];
+        for (let start = 0; start < total; start++) {
+            if (found[start] >= 0 || !bit(c.held, start))
+                continue;
+            const label = counts.length;
+            let count = 0;
+            found[start] = label;
+            stack.push(start);
+            while (stack.length) {
+                const n = stack.pop(), i = n % c.nx, j = Math.floor(n / c.nx) % c.ny, k = Math.floor(n / (c.nx * c.ny));
+                count++;
+                for (const [di, dj, dk] of FACES.map(f => f[0])) {
+                    const a = i + di, b = j + dj, d = k + dk;
+                    if (!holds(c, a, b, d))
+                        continue;
+                    const m = (d * c.ny + b) * c.nx + a;
+                    if (found[m] < 0) {
+                        found[m] = label;
+                        stack.push(m);
+                    }
+                }
             }
-        let v = positions.slice();
-        const limit = most * (1 - 1e-6);
-        for (let pass = 0; pass < 2 * FULL_ITERATIONS; pass++) {
-            const step = TAUBIN[pass % 2], next = v.slice();
-            for (let p = 0; p < count; p++) {
-                if (!near[p].size)
-                    continue;
-                const mean = [0, 0, 0];
-                for (const q of near[p])
-                    for (let k = 0; k < 3; k++)
-                        mean[k] += v[3 * q + k] / near[p].size;
-                const moved = [0, 1, 2].map(k => v[3 * p + k] + step * (mean[k] - v[3 * p + k]) - positions[3 * p + k]), length = Math.hypot(...moved), scale = length > limit ? limit / length : 1;
-                for (let k = 0; k < 3; k++)
-                    next[3 * p + k] = positions[3 * p + k] + moved[k] * scale;
-            }
-            v = next;
+            counts.push(count);
         }
-        return v;
+        // Labels are given in the order of each piece's first cell, so a stable sort by size keeps
+        // pieces of as many cells in that order.
+        const order = counts.map((_, k) => k).sort((a, b) => counts[b] - counts[a] || a - b), rank = new Int32Array(counts.length);
+        order.forEach((label, k) => { rank[label] = k; });
+        for (let n = 0; n < total; n++)
+            if (found[n] >= 0)
+                found[n] = rank[found[n]];
+        return { labels: found, counts: order.map(label => counts[label]) };
     }
-    return { OPENING, CHOICES, SMOOTH_PASSES, cellBody, taubin };
+    /** The held cell holding ``point`` (absolute metres), else the held cell nearest it within
+        ``reach`` cells; null where none is. */
+    function cellAt(c, point, reach = 2) {
+        const f = [0, 1, 2].map(k => (point[k] - c.origin[k]) / c.cell), i0 = Math.floor(f[0]), j0 = Math.floor(f[1]), k0 = Math.floor(f[2]);
+        let best = null, least = Infinity;
+        for (let dk = -reach; dk <= reach; dk++)
+            for (let dj = -reach; dj <= reach; dj++)
+                for (let di = -reach; di <= reach; di++) {
+                    const i = i0 + di, j = j0 + dj, k = k0 + dk;
+                    if (!holds(c, i, j, k))
+                        continue;
+                    const d = (i + 0.5 - f[0]) ** 2 + (j + 0.5 - f[1]) ** 2 + (k + 0.5 - f[2]) ** 2;
+                    if (d < least) {
+                        least = d;
+                        best = (k * c.ny + j) * c.nx + i;
+                    }
+                }
+        return best;
+    }
+    /** The outer faces of piece ``piece`` alone (its cells against every cell not of it). */
+    function pieceSurface(c, labels, piece) {
+        return faces(c, n => labels[n] === piece, (i, j, k) => !holds(c, i, j, k) || labels[(k * c.ny + j) * c.nx + i] !== piece);
+    }
+    /** Where a line from ``start`` along the unit vector ``along`` (absolute metres) passes into
+        or out of the body's held cells, in metres from its start, nearest first, a start inside a
+        held cell giving 0 first: walked cell by cell (Amanatides and Woo, 1987). */
+    function crossings(c, start, along) {
+        const low = c.origin, n = [c.nx, c.ny, c.nz], high = [0, 1, 2].map(k => low[k] + n[k] * c.cell);
+        // The stretch of the line inside the box (slab test).
+        let enter = 0, leave = Infinity;
+        for (let k = 0; k < 3; k++) {
+            if (Math.abs(along[k]) < 1e-12) {
+                if (start[k] < low[k] || start[k] > high[k])
+                    return [];
+                continue;
+            }
+            const a = (low[k] - start[k]) / along[k], b = (high[k] - start[k]) / along[k];
+            enter = Math.max(enter, Math.min(a, b));
+            leave = Math.min(leave, Math.max(a, b));
+        }
+        if (!(enter < leave))
+            return [];
+        const out = [], at = [0, 1, 2].map(k => start[k] + along[k] * (enter + 1e-9));
+        const cell = [0, 1, 2].map(k => Math.min(n[k] - 1, Math.max(0, Math.floor((at[k] - low[k]) / c.cell))));
+        const step = [0, 1, 2].map(k => along[k] > 0 ? 1 : along[k] < 0 ? -1 : 0);
+        const next = [0, 1, 2].map(k => step[k] === 0 ? Infinity : (low[k] + (cell[k] + (step[k] > 0 ? 1 : 0)) * c.cell - start[k]) / along[k]);
+        const delta = [0, 1, 2].map(k => step[k] === 0 ? Infinity : c.cell / Math.abs(along[k]));
+        let was = false, t = enter;
+        for (;;) {
+            const now = holds(c, cell[0], cell[1], cell[2]);
+            if (now !== was) {
+                out.push(t);
+                was = now;
+            }
+            const axis = next[0] <= next[1] && next[0] <= next[2] ? 0 : next[1] <= next[2] ? 1 : 2;
+            t = next[axis];
+            if (t >= leave)
+                break;
+            cell[axis] += step[axis];
+            next[axis] += delta[axis];
+            if (cell[axis] < 0 || cell[axis] >= n[axis])
+                break;
+        }
+        if (was)
+            out.push(leave);
+        return out;
+    }
+    /** The middle of the top face of the held cell whose top lies least far below the ground
+        (``ground``, the RL of the view's ground at an easting and northing), the point a dropper
+        rises from; null where no top lies below the ground. Where several tops lie as shallow,
+        to within TIE_M (a flat top under flat ground), the one nearest their middle, so the
+        dropper rises from the middle of the body's top rather than its corner. */
+    const TIE_M = 0.001;
+    function top(c, ground) {
+        const tops = [];
+        let least = Infinity;
+        for (let j = 0; j < c.ny; j++)
+            for (let i = 0; i < c.nx; i++)
+                for (let k = c.nz - 1; k >= 0; k--) {
+                    if (!holds(c, i, j, k))
+                        continue;
+                    const e = c.origin[0] + (i + 0.5) * c.cell, n = c.origin[1] + (j + 0.5) * c.cell, z = c.origin[2] + (k + 1) * c.cell, below = ground(e, n) - z;
+                    if (below > 0) {
+                        tops.push([e, n, z, below]);
+                        least = Math.min(least, below);
+                    }
+                    break;
+                }
+        const level = tops.filter(t => t[3] <= least + TIE_M);
+        if (!level.length)
+            return null;
+        const middle = [0, 1].map(a => level.reduce((sum, t) => sum + t[a], 0) / level.length);
+        let best = level[0], nearest = Infinity;
+        for (const t of level) {
+            const far = Math.hypot(t[0] - middle[0], t[1] - middle[1]);
+            if (far < nearest) {
+                nearest = far;
+                best = t;
+            }
+        }
+        return [best[0], best[1], best[2]];
+    }
+    return { read, surfaces, bounds, pieces, cellAt, pieceSurface, crossings, top };
 })();

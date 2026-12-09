@@ -1,4 +1,5 @@
-"""A layer that opens hidden keeps its geometry beside the page until it is first shown."""
+"""A section that opens hidden keeps its geometry beside the page until it is first shown; a
+body, which holds its model's cells rather than a surface, keeps them on the page."""
 
 import copy
 import hashlib
@@ -18,22 +19,21 @@ from mining_pipeline.core.datasets.scientific_scene import (
 from mining_pipeline.engine.publication import headless
 from mining_pipeline.products import scene_assets
 from mining_pipeline.products.scene_assets import package_scene_assets, write_scene_document
-from mining_pipeline.products.scene_compose import textured_mesh
+from mining_pipeline.products.scene_compose import cell_mask, textured_mesh
 from mining_pipeline.products.scene_update import rebase_scene_links
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
-SHELL_FIELDS = ["vertices", "faces", "doi_solid", "display_shell"]
+SECTION_FIELDS = ["vertices", "faces", "uv"]
 
 
-def _square(west: float, east: float, z: float = 0.0, half: float = 30.0):
-    points = np.array([[west, -half, z], [east, -half, z], [east, half, z], [west, half, z]])
-    return points, np.array([[0, 1, 2], [0, 2, 3]])
+def _shell(name: str, west: float, *, visible: bool) -> dict:
+    """A judged shell: the model cells it holds, half of them beyond its depth of
+    investigation."""
 
-
-def _shell(name: str, west: float, east: float, *, visible: bool) -> dict:
-    """A judged shell: its surface, its solid inside the DOI and its faint whole."""
-
+    held = np.ones((2, 2, 6), dtype=bool)
+    beyond = np.zeros_like(held)
+    beyond[0] = True
     return {
         "name": name,
         "quantity": "chargeability",
@@ -42,9 +42,7 @@ def _shell(name: str, west: float, east: float, *, visible: bool) -> dict:
         "colour": [0.9, 0.7, 0.1],
         "parts": [],
         "visible_default": visible,
-        **encode_display_surface(*_square(west, east)),
-        "doi_solid": encode_display_surface(*_square(west + 10, east - 10)),
-        "display_shell": encode_display_surface(*_square(west, east)),
+        "cell_mask": cell_mask(held, (west, -10.0, -20.0), 10.0, beyond=beyond),
         "inside_doi_fraction": 0.5,
         "inside_doi_basis": "doi_ip_index at most 0.4",
     }
@@ -76,8 +74,8 @@ def _layers() -> dict:
     scene["drillholes"] = []
     scene["geology"] = []
     scene["bodies"] = [
-        _shell("Shown shell", -90.0, -30.0, visible=True),
-        {**_shell("Hidden shell", 30.0, 90.0, visible=False), "display_cell_m": 1.0},
+        _shell("Shown shell", -90.0, visible=True),
+        _shell("Hidden shell", 30.0, visible=False),
     ]
     scene["textured"] = [
         _section("chargeability", -95.0, visible=True),
@@ -93,42 +91,69 @@ def test_a_hidden_layer_keeps_its_geometry_beside_the_page_and_reads_back_whole(
     path.parent.mkdir()
     write_scene_document(path, scene, asset_threshold_bytes=0)
     transported = read_scene_payload(path, hydrate=False)
-    shown, hidden = transported["bodies"]
-    # A layer that opens shown is drawn from the page itself.
-    assert "geometry" not in shown and {"vertices", "faces", "doi_solid"} <= set(shown)
-    # One that opens hidden names the file holding its geometry and the fields it holds.
-    assert not set(SHELL_FIELDS) & set(hidden)
-    reference = hidden["geometry"]["scene_asset"]
-    assert reference["kind"] == "layer_geometry" and reference["fields"] == SHELL_FIELDS
-    assert reference["path"].startswith("Scene_Assets/")
-    # Its details stay on the page: the share inside the DOI, its basis and its parts.
-    assert hidden["inside_doi_basis"] == "doi_ip_index at most 0.4" and hidden["parts"] == []
+    # A body keeps its cells on the page, shown or hidden: they are a few bytes a cell.
+    for body, before in zip(transported["bodies"], original["bodies"], strict=True):
+        assert "geometry" not in body and body["cell_mask"] == before["cell_mask"]
+    # A section that opens shown is drawn from the page itself; one that opens hidden names the
+    # file holding its geometry and the fields it holds.
     section_shown, section_hidden = transported["textured"]
     assert "geometry" not in section_shown and "uv" in section_shown
-    assert section_hidden["geometry"]["scene_asset"]["fields"] == ["vertices", "faces", "uv"]
-    assert not {"vertices", "faces", "uv"} & set(section_hidden)
+    reference = section_hidden["geometry"]["scene_asset"]
+    assert reference["kind"] == "layer_geometry" and reference["fields"] == SECTION_FIELDS
+    assert reference["path"].startswith("Scene_Assets/")
+    assert not set(SECTION_FIELDS) & set(section_hidden)
     # Every view reading the page (the OMF writer, the drill logs, the native viewer) reads the
     # geometry back whole, in meshoptimizer's codecs as the page holds it.
     assert read_scene_payload(path) == compressed_geometry(original)
     assert scene == original
-    # Publishing takes the geometry files with the images: two shells' and sections' files,
-    # and the two section images.
+    # Publishing takes the hidden section's geometry file with the two section images.
     dependencies = scene_asset_dependencies(transported, path.parent)
-    assert len(dependencies) == 4
+    assert len(dependencies) == 3
     assert all(dependency.parent == path.parent / "Scene_Assets" for dependency in dependencies)
     # Written beside another folder, the references are copied with their declared fields and
     # rebased links still name the same files.
     other = tmp_path / "other" / "scene.html"
     other.parent.mkdir()
     copied = package_scene_assets(transported, other, source_parent=path.parent)
-    assert copied["bodies"][1]["geometry"] == hidden["geometry"]
+    assert copied["textured"][1]["geometry"] == section_hidden["geometry"]
     assert (other.parent / reference["path"]).read_bytes() == (
         path.parent / reference["path"]
     ).read_bytes()
     rebased = rebase_scene_links(transported, path.parent, tmp_path / "elsewhere")
-    assert rebased["bodies"][1]["geometry"]["scene_asset"]["path"] == (
+    assert rebased["textured"][1]["geometry"]["scene_asset"]["path"] == (
         "../view/" + reference["path"]
     )
+
+
+def test_an_earlier_views_hidden_shell_still_reads_back_whole(tmp_path):
+    """A view written before 9 December 2026 drew its shells as surfaces, and kept a hidden
+    shell's surface, its solid inside the depth of investigation and its faint whole beside the
+    page: every reader of the page still reads them back whole, and publishing still takes
+    their file."""
+
+    square = (np.array([[0.0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]]), [[0, 1, 2], [0, 2, 3]])
+    scene = _scene()
+    scene["drillholes"], scene["geology"], scene["textured"] = [], [], []
+    earlier = {
+        key: value for key, value in _shell("Earlier shell", 0.0, visible=False).items()
+        if key != "cell_mask"
+    }  # fmt: skip
+    earlier |= {
+        **encode_display_surface(*square),
+        "doi_solid": encode_display_surface(*square),
+        "display_shell": encode_display_surface(*square),
+    }
+    scene["bodies"] = [earlier]
+    original = copy.deepcopy(scene)
+    path = tmp_path / "view" / "scene.html"
+    path.parent.mkdir()
+    write_scene_document(path, scene, asset_threshold_bytes=0)
+    transported = read_scene_payload(path, hydrate=False)
+    (shell,) = transported["bodies"]
+    reference = shell["geometry"]["scene_asset"]
+    assert reference["fields"] == ["vertices", "faces", "doi_solid", "display_shell"]
+    assert read_scene_payload(path) == compressed_geometry(original)
+    assert scene_asset_dependencies(transported, path.parent) == [path.parent / reference["path"]]
 
 
 def test_a_small_view_stays_one_self_contained_page(tmp_path):
@@ -141,24 +166,23 @@ def test_a_small_view_stays_one_self_contained_page(tmp_path):
 
 def test_geometry_too_large_for_one_file_stays_on_the_page(tmp_path, monkeypatch):
     scene = _layers()
-    page_shell = compressed_geometry(scene)["bodies"][1]
-    hidden = json.dumps({key: page_shell[key] for key in SHELL_FIELDS}, separators=(",", ":"))
+    page_section = compressed_geometry(scene)["textured"][1]
+    hidden = json.dumps({key: page_section[key] for key in SECTION_FIELDS}, separators=(",", ":"))
     monkeypatch.setattr(scene_assets, "MAX_SCENE_ASSET_PAYLOAD_BYTES", len(hidden) - 1)
     path = tmp_path / "scene.html"
     write_scene_document(path, scene, asset_threshold_bytes=0)
     transported = read_scene_payload(path, hydrate=False)
-    # Never simplified to fit: the shell is drawn from the page, where the page's budget decides.
-    assert "geometry" not in transported["bodies"][1]
-    assert transported["bodies"][1]["display_shell"] == page_shell["display_shell"]
-    # The section's geometry, smaller than the bound, still goes beside the page.
-    assert "geometry" in transported["textured"][1]
+    # Never simplified to fit: the section is drawn from the page, where the page's budget
+    # decides.
+    assert "geometry" not in transported["textured"][1]
+    assert transported["textured"][1]["uv"] == page_section["uv"]
 
 
 def _packed(tmp_path):
     path = tmp_path / "scene.html"
     write_scene_document(path, _layers(), asset_threshold_bytes=0)
     transported = read_scene_payload(path, hydrate=False)
-    return path, transported, transported["bodies"][1]["geometry"]["scene_asset"]
+    return path, transported, transported["textured"][1]["geometry"]["scene_asset"]
 
 
 def _rewrite(path, transported):
@@ -179,7 +203,7 @@ def test_geometry_that_differs_from_its_reference_is_refused(tmp_path):
     # A reference naming fields its file does not hold, or none at all.
     for fields in (["vertices", "faces"], None, ["vertices", "vertices"], ["colour"]):
         changed = copy.deepcopy(transported)
-        declared = changed["bodies"][1]["geometry"]["scene_asset"]
+        declared = changed["textured"][1]["geometry"]["scene_asset"]
         if fields is None:
             del declared["fields"]
         else:
@@ -189,11 +213,11 @@ def test_geometry_that_differs_from_its_reference_is_refused(tmp_path):
             read_scene_payload(path)
     # A record holding inline a field its file holds too.
     changed = copy.deepcopy(transported)
-    changed["bodies"][1]["faces"] = transported["bodies"][0]["faces"]
+    changed["textured"][1]["faces"] = transported["textured"][0]["faces"]
     _rewrite(path, changed)
     with pytest.raises(ValueError, match="repeats"):
         read_scene_payload(path)
-    # A section's geometry under a shell, whose fields a shell does not hold.
+    # A section's geometry under a body, whose fields a body does not hold.
     changed = copy.deepcopy(transported)
     changed["bodies"][1]["geometry"] = transported["textured"][1]["geometry"]
     _rewrite(path, changed)
@@ -224,17 +248,15 @@ const tick=(box,on)=>{box.checked=on;box.dispatchEvent(new Event('change'));};
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={protocol:location.protocol};
  try{
-  const hidden=1,shellURL=assetURL(S.bodies[hidden].geometry),sectionURL=assetURL(S.textured[1].geometry);
+  const sectionURL=assetURL(S.textured[1].geometry);
   // The tree is rebuilt when the language changes, so its ticks are found afresh each time.
-  const shellBox=()=>document.querySelector(`input[data-i="${hidden}"]`);
   const sectionBox=()=>[...document.querySelectorAll('input[data-tx]')].find(box=>box.dataset.tx===textured[1].toggle);
-  // The page opens with its shown layers drawn from itself and nothing asked for the others:
-  // scene_three reads the layers, and the page holds no geometry of its own.
+  // The page opens with its shown layers drawn from itself and nothing asked for the others;
+  // a body's cells are on the page, shown or hidden.
   const context=canvas.getContext('webgl2');
-  expect(meshes[0].geometry==='ready'&&three.state('body:0')==='ready'&&three.state('textured:0')==='ready','a shown layer is not drawn from the page');
-  expect(three.state(`body:${hidden}`)==='idle'&&meshes[hidden].geometry==='idle','the hidden shell has geometry at opening');
+  expect(three.state('body:0')==='ready'&&three.state('textured:0')==='ready','a shown layer is not drawn from the page');
   expect(three.state('textured:1')==='idle'&&textured[1].geometry==='idle','the hidden section has geometry at opening');
-  expect(requests(shellURL)===0&&requests(sectionURL)===0,'a hidden layer was asked for at opening');
+  expect(requests(sectionURL)===0,'a hidden section was asked for at opening');
   expect(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
   expect(status()==='','the status speaks at opening');
   __SCENARIO__
@@ -249,30 +271,26 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 
 _LOADS = r"""
   // While its file is on its way the page says so, in the page's language.
-  layerProbe.paused.add(shellURL);tick(shellBox(),true);
-  expect(meshes[hidden].geometry==='loading','ticking the shell did not ask for it');
+  layerProbe.paused.add(sectionURL);tick(sectionBox(),true);
+  expect(textured[1].geometry==='loading','ticking the section did not ask for it');
   result.loading=status();SceneI18n.set('mn');result.loading_mn=status();SceneI18n.set('en');
-  layerProbe.release(shellURL);await wait(()=>meshes[hidden].geometry==='ready','the hidden shell');
-  expect(three.state('body:1')==='ready'&&meshes[hidden].bounds,'three.js has not drawn the loaded shell');
+  layerProbe.release(sectionURL);await wait(()=>textured[1].geometry==='ready'&&three.pending()===0,'the hidden section');
+  expect(three.state('textured:1')==='ready','three.js has not drawn the loaded section');
   expect(status()==='','the status stays after loading');
-  draw();const at=project(60,0,0);result.picked=inspector.pick(at.x,at.y)?.key;
   // Loaded once, it stays: hiding and showing it again asks for nothing.
-  tick(shellBox(),false);tick(shellBox(),true);
-  // A hidden section takes its geometry and its image when its group is ticked.
-  tick(sectionBox(),true);await wait(()=>textured[1].geometry==='ready'&&three.pending()===0,'the hidden section');
-  expect(three.state('textured:1')==='ready','the loaded section has no buffers');
-  result.requests=[requests(shellURL),requests(sectionURL)];
+  tick(sectionBox(),false);tick(sectionBox(),true);
+  result.requests=requests(sectionURL);
 """
 
 _REFUSED = r"""
   // A file that does not match its reference is refused, said so, and asked for again once the
-  // shell is switched off and on.
-  tick(shellBox(),true);await wait(()=>meshes[hidden].geometry==='error','the refused shell');
-  expect(three.state(`body:${hidden}`)==='error','a refused shell is drawn');
+  // section is switched off and on.
+  tick(sectionBox(),true);await wait(()=>textured[1].geometry==='error','the refused section');
+  expect(three.state('textured:1')==='error','a refused section is drawn');
   result.refused=status();SceneI18n.set('mn');result.refused_mn=status();SceneI18n.set('en');
-  tick(shellBox(),false);expect(meshes[hidden].geometry==='idle'&&status()==='','switching it off keeps the refusal');
-  tick(shellBox(),true);await wait(()=>meshes[hidden].geometry==='error','the shell asked for again');
-  result.requests=requests(shellURL);
+  tick(sectionBox(),false);expect(textured[1].geometry==='idle'&&status()==='','switching it off keeps the refusal');
+  tick(sectionBox(),true);await wait(()=>textured[1].geometry==='error','the section asked for again');
+  result.requests=requests(sectionURL);
 """
 
 
@@ -281,7 +299,7 @@ def _open(tmp_path, scenario: str, *, tamper: bool = False, served: bool = False
     path = tmp_path / "view.html"
     write_scene_document(path, _layers(), asset_threshold_bytes=0)
     if tamper:
-        reference = read_scene_payload(path, hydrate=False)["bodies"][1]["geometry"]
+        reference = read_scene_payload(path, hydrate=False)["textured"][1]["geometry"]
         asset = path.parent / reference["scene_asset"]["path"]
         asset.write_bytes(asset.read_bytes().replace(b"faces", b"facez", 1))
     page = path.read_text(encoding="utf8")
@@ -315,8 +333,7 @@ LOADED = {
     "passed": True,
     "loading": "Loading the layers switched on…",
     "loading_mn": "Асаасан давхаргуудыг ачаалж байна…",
-    "picked": "body:1",
-    "requests": [1, 1],
+    "requests": 1,
 }
 
 

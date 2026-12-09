@@ -14,7 +14,7 @@ beside them, the reason for each (``basis``, by the same dotted path), which are
 under anything. The reasons for the ``area`` values stand in ``area_basis``, by their dotted
 path under ``area``, outside the sections a config is laid over. A value without a published
 source says so: its reason begins "Judgement:". The pXRF laboratory gate is read by the code
-that applies it, the rules by which grids are drawn and contoured between their cell centres
+that applies it, the rules by which grids are drawn between their cell centres
 (``map_display``, a specification and its basis as an operation's section) by the code that
 draws them, and ``pending`` holds values decided for operations that do not read them yet, laid
 under nothing.
@@ -73,7 +73,7 @@ def processing_standard() -> dict[str, Any]:
         raise ValueError(f"{STANDARD_FILE}: operations must map operation ids to sections")
     for operation, section in operations.items():
         _check_section(operation, section)
-    # How grids are drawn between their cell centres and contoured: read by the code that draws
+    # How grids are drawn between their cell centres: read by the code that draws
     # them (``products.between_centres``), laid under nothing.
     if MAP_DISPLAY in document:
         _check_section(MAP_DISPLAY, document[MAP_DISPLAY])

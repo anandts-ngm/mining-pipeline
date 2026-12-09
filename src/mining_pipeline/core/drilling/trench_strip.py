@@ -136,7 +136,7 @@ def declared_traces(S: PackageScene):
     S.inputs += [
         (f"mapped traces: {item.title}", file, True)
         for item in spec.traces
-        for file in structures._files(item, path.parent)
+        for file in structures.layer_files(item, path.parent)
     ]
     return structures.read_traces(spec, path.parent, int(S.epsg)).frame
 

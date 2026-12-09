@@ -1,9 +1,10 @@
 """The data a licence's 3-D view draws, as an Open Mining Format (OMF v1) file.
 
 A geologist opens the file in Leapfrog or another OMF reader and finds what the view shows at the
-same absolute coordinates: the ground the view draws, each body's solid inside its depth of
-investigation and its whole shell, the cells of the 2.5-D IP sections and of the 3-D models the
-shells were contoured from, the surface samples, the drill-hole traces and the outlines. OMF v1
+same absolute coordinates: the ground the view draws, each body as the outer faces of its model
+cells inside its depth of investigation and, apart, beyond it, the cells of the 2.5-D IP sections
+and of the 3-D models the shells were read from, the surface samples, the drill-hole traces and
+the outlines. OMF v1
 has no field for a coordinate system, so the project's and every element's description state the
 CRS, the vertical datum where the view records one, the units and the view's run.
 
@@ -250,18 +251,21 @@ def _terrain_surface(scene: dict, grid) -> Iterator[_Element]:
 
 
 def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
-    """Each body's solid inside its depth of investigation, where it has one that is not empty,
-    and its whole shell: the faint shell the view draws around the solid, else the run's shell."""
+    """Each body as the view draws it, on its model cells' outer faces
+    (``scene_compose.mask_surface``): its cells inside its model's judged depth of investigation,
+    and apart from them its cells beyond it, which the view draws faint."""
 
-    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
-    from mining_pipeline.core.spatial.model_surfaces import has_triangles
+    from mining_pipeline.products.scene_compose import mask_surface
 
     for body in bodies:
+        mask = body.get("cell_mask")
+        if not mask:
+            continue
         run = body.get("run_id")
         label = str(body.get("name") or body.get("stem") or "shell")
         name = f"{run}: {label}" if run else label
         level = optional_finite(body.get("level"))
-        facts = (
+        facts = body.get("description") or (
             f"Shell of {body.get('quantity') or 'the model'} at or above "
             + (f"{level:g} {body.get('unit') or ''}".strip() if level is not None else "its level")
             + (f" ({body['level_tag']})" if body.get("level_tag") else "")
@@ -274,51 +278,33 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
             if body.get("colour")
             else None
         )
-        # A surface the view contoured itself (a certainty shell, a coincidence volume) is one
-        # element, described by the view.
-        if body.get("description"):
-            if has_triangles(body):
-                points, faces = decode_display_surface(body)
-                yield _Element("surface", name, body["description"], points, faces, colour=colour)
-            continue
-        solid = body.get("doi_solid") or {}
-        if has_triangles(solid):
-            share = optional_finite(body.get("inside_doi_fraction"))
-            points, faces = decode_display_surface(solid)
+        share = optional_finite(body.get("inside_doi_fraction"))
+        basis = body.get("inside_doi_basis")
+        points, faces = mask_surface(mask, "inside")
+        if len(faces):
             yield _Element(
                 "surface",
-                f"{name} (inside the DOI)",
-                f"{facts} The closed solid its model makes inside its depth of investigation "
-                f"({body.get('inside_doi_basis')})"
-                + (
-                    f"; {share:.0%} of the shell's voxels above the level are resolved"
-                    if share is not None
-                    else ""
-                )
+                name if not mask.get("beyond") else f"{name} (inside the DOI)",
+                f"{facts} The outer faces of its model cells"
+                + (f" inside the depth of investigation ({basis})" if basis else "")
+                + (f"; {share:.0%} of its cells" if share is not None and basis else "")
                 + ".",
                 points,
                 faces,
                 colour=colour,
             )
-        faint = body.get("display_shell") or {}
-        whole = faint if has_triangles(faint) else body
-        if not has_triangles(whole):
-            continue
-        points, faces = decode_display_surface(whole)
-        yield _Element(
-            "surface",
-            f"{name} (whole shell)",
-            facts
-            + (
-                " The whole shell, contoured from the same field as the solid without the depth "
-                "of investigation, as the view draws it faint around the solid."
-                if whole is faint
-                else " The shell as its run wrote it."
-            ),
-            points,
-            faces,
-            colour=colour,
-        )
+        if mask.get("beyond"):
+            points, faces = mask_surface(mask, "beyond")
+            yield _Element(
+                "surface",
+                f"{name} (beyond the DOI)",
+                f"{facts} The outer faces of its model cells beyond the depth of investigation "
+                f"({basis}), which the model holds but the readings constrain too weakly to draw "
+                "as a body; the view draws them faint.",
+                points,
+                faces,
+                colour=colour,
+            )
 
 
 def _model_cells(bodies: Sequence[dict]) -> Iterator[_Element]:

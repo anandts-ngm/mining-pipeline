@@ -48,6 +48,7 @@ export {
   ReplaceStencilOp,
   Scene,
   ShaderMaterial,
+  ShapeUtils,
   Texture,
   UnsignedByteType,
   UnsignedInt248Type,

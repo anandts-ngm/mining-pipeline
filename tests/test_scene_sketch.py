@@ -1,34 +1,26 @@
 """The hole sketch in the 3-D view: a collar placed on the ground, a straight hole turned, tilted
-and lengthened, the stretches of it inside the bodies shown read from the drawn surfaces, and
-whether the hole passes or breaks each rule its drill calculation holds a hole to, read with the
-calculation's own values (the cell of its Collar slope and Vehicle reach layers holding the
-collar, and the rigs it declared) and said in one line before the download; the holes downloaded
-as the list the drill calculation scores under ``designs.declared``; in English and in
-Mongolian."""
+and lengthened, the stretches of it inside the bodies shown read from their cells, and whether
+the hole passes or breaks each rule its drill calculation holds a hole to that the view can read
+(the rigs it declared and the licence; the collar's slope is the calculation's to read, and the
+panel gives its limit), read by the calculation whose proposed holes are aimed at the region the
+hole names, and said in one line before the download; the holes downloaded as the list the
+drill calculation scores under ``designs.declared``; in English and in Mongolian."""
 
 from __future__ import annotations
 
 import base64
 import json
-import math
 import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import rasterio
-from rasterio.transform import from_origin
 
-from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.collar_sites import extent_terrain
 from mining_pipeline.core.drilling.contracts import Rig
-from mining_pipeline.core.drilling.planning import collar_slopes
-from mining_pipeline.core.drilling.site_reach import REACH_CLASSES, REACHED
 from mining_pipeline.engine.workflows.drill_declared import DECLARED_HOLE_KEYS, check_declared
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
-from mining_pipeline.products.scene_sites import collar_rules, site_drapes
+from mining_pipeline.products.scene_compose import cell_mask
+from mining_pipeline.products.scene_sites import collar_rules
 from tests.helpers.browser import (
     FIRST_DRAW,
     browser_result,
@@ -37,8 +29,7 @@ from tests.helpers.browser import (
     run_node,
     viewer_scripts,
 )
-from tests.helpers.proposed import RIGS, drill_run, with_collar_ground, with_rigs
-from tests.helpers.rasters import write_raster
+from tests.helpers.proposed import RIGS, drill_run, with_rigs
 from tests.helpers.scenes import _scene
 
 SKETCH = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_sketch.ts"
@@ -85,20 +76,6 @@ def test_the_sketch_takes_a_rig_for_a_hole_as_rig_accepts_does(tmp_path):
     assert any(any(row) for row in taken) and not all(all(row) for row in taken)
 
 
-def _box(west: float, south: float, top: float, east: float, north: float, bottom: float):
-    """A closed box's eight corners and twelve outward triangles."""
-
-    corners = np.array(
-        [[x, y, z] for z in (bottom, top) for y in (south, north) for x in (west, east)], "<f4"
-    )
-    faces = np.array(
-        [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
-         [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]],
-        "<u4",
-    )  # fmt: skip
-    return corners, faces
-
-
 def _proposed(hole_id: str, run: str, region: str, tier: str) -> dict:
     """A proposed vertical hole outside the licence, of drill run ``run`` aimed at ``region``."""
 
@@ -115,45 +92,20 @@ def _proposed(hole_id: str, run: str, region: str, tier: str) -> dict:
     }  # fmt: skip
 
 
-def _terrain(path: Path, west: float, rise: float) -> Path:
-    """A plane rising ``rise`` metres a metre eastwards over five-metre cells from ``west`` and
-    300 m north, 600 m each way."""
-
-    east = west + 2.5 + 5.0 * np.arange(120)
-    return write_raster(
-        path,
-        np.tile(1000.0 + rise * (east - west), (120, 1)).astype("float32"),
-        crs=f"EPSG:{EPSG}",
-        transform=from_origin(west, 300.0, 5.0, 5.0),
-        units="metre",
-    )
-
-
 def _runs(tmp_path: Path) -> tuple[Path, Path]:
-    """Two drill runs, each with its collar ground and rigs. ``drill-a`` searched its collars
-    west of easting 100 on ground rising one in three (18.43 degrees, steeper than its 15-degree
-    limit), which a vehicle reaches east of easting 0 alone, with the rigs of ``RIGS``; ``drill-b``
-    east of it on level ground a vehicle reaches everywhere, with a rig rated from 45 degrees."""
+    """Two drill runs: ``drill-a`` with the rigs of ``RIGS``, ``drill-b`` with a rig rated from
+    45 degrees."""
 
     a = drill_run(tmp_path / "drill-a", 0.0, 0.0, epsg=EPSG)
-    reach = np.where(np.arange(12) < 8, 4, REACHED)
-    a = with_collar_ground(
-        a, _terrain(tmp_path / "a.tif", -300.0, 1 / 3), np.tile(reach, (16, 1)).astype("uint8"),
-        west=-200.0, north=200.0, bounds=(-200.0, -200.0, 100.0, 200.0),
-    )  # fmt: skip
     b = drill_run(tmp_path / "drill-b", 200.0, 0.0, epsg=EPSG)
-    b = with_collar_ground(
-        b, _terrain(tmp_path / "b.tif", 0.0, 0.0), np.full((16, 8), REACHED, "uint8"),
-        west=100.0, north=200.0, bounds=(100.0, -200.0, 300.0, 200.0),
-    )  # fmt: skip
     return with_rigs(a), with_rigs(b, [LF90])
 
 
 def _view(runs: tuple[Path, Path]) -> dict:
-    """Flat ground at RL 0 west of easting 100 rising at one in two east of it, over a closed
-    body 100 m square in plan from 20 m to 80 m deep, in a licence 200 m square; with a target
-    hole of the first drill run and a deposit-body hole of the second, and each run's collar
-    ground and rules. The view's ground is not either run's terrain."""
+    """Flat ground at RL 0 west of easting 100 rising at one in two east of it, over a body of
+    10 m cells 100 m square in plan from 20 m to 80 m deep, in a licence 200 m square; with a
+    target hole of the first drill run and a deposit-body hole of the second, and each run's
+    rules. The view's ground is not either run's terrain."""
 
     scene = _scene()
     nx, ny, extent = 51, 41, [-200, -200, 300, 200]
@@ -169,18 +121,6 @@ def _view(runs: tuple[Path, Path]) -> dict:
         "min": 0.0,
         "max": float(ground.max()),
     }
-    # The view draws its ground only under a map draped on it.
-    colours = np.zeros((2, 4, 4), np.uint8)
-    colours[...] = (90, 140, 200, 255)
-    drapes, _ = site_drapes(list(runs), epsg=EPSG)
-    scene["surfaces"] = [
-        {
-            "name": "Hillshade",
-            "extent": extent,
-            **ground_image(colours, extent, kind=ImageKind.PICTURE),
-        },
-        *drapes,
-    ]
     scene["collar_rules"] = collar_rules(list(runs))
     scene["bounds"] = {
         "emin": -200,
@@ -191,12 +131,10 @@ def _view(runs: tuple[Path, Path]) -> dict:
         "zmax": 100,
     }
     scene["boundary"] = [[[-100, -100], [100, -100], [100, 100], [-100, 100], [-100, -100]]]
-    corners, faces = _box(-50, -50, -20, 50, 50, -80)
-    scene["bodies"][0].update(
-        name="Test IP body",
-        vertices=base64.b64encode(corners.tobytes()).decode(),
-        faces=base64.b64encode(faces.tobytes()).decode(),
-    )
+    body = scene["bodies"][0]
+    for key in ("vertices", "faces"):
+        body.pop(key)
+    body["cell_mask"] = cell_mask(np.ones((6, 10, 10), bool), (-50.0, -50.0, -80.0), 10.0)
     scene["drillholes"] = [
         _proposed("AR-01", "drill-a", "TV01", "target"),
         _proposed("AR-DB01", "drill-b", "DB01", "deposit body"),
@@ -204,33 +142,22 @@ def _view(runs: tuple[Path, Path]) -> dict:
     return scene
 
 
-def _calculation(run: Path, east: float, north: float, dip: float, length: float) -> dict:
-    """What the drill calculation of ``run`` reads for a hole collared at ``east``, ``north``:
-    its collar slope on the run's terrain (planning.collar_slopes), whether a vehicle reaches
-    its cell, and the rigs that drill it (Rig.accepts)."""
+def _rigs(run: Path, dip: float, length: float) -> list[str]:
+    """The rigs the drill calculation of ``run`` drills an HQ hole of ``dip`` and ``length`` with
+    (``Rig.accepts``)."""
 
-    spec = json.loads((run / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
-    terrain = extent_terrain(spec, lambda value: Path(beside(value, run)))
-    slope = float(collar_slopes(terrain, np.array([east]), np.array([north]))[0])
-    with rasterio.open(run / "06_designs" / "Reachable_Ground.tif") as dataset:
-        row, col = dataset.index(east, north)
-        code = int(dataset.read(1)[row, col])
     equipment = json.loads((run.parents[4] / "config/equipment/rigs.json").read_text("utf-8"))
     rigs = [Rig(**item) for item in equipment["rigs"]]
-    return {
-        "slope_deg": slope,
-        "reach": REACH_CLASSES[code][0].upper() + REACH_CLASSES[code][1:],
-        "reachable": code == REACHED,
-        "rigs": [rig.name for rig in rigs if rig.accepts("HQ", round(-dip, 6), length)],
-    }
+    return [rig.name for rig in rigs if rig.accepts("HQ", round(-dip, 6), length)]
 
 
-#: Run once the first frame is drawn: the sketch opened, a collar placed and moved to the west of
-#: the body, the hole set by its fields, its preview read for an inclined and a vertical hole with
-#: each rule its drill calculation holds it to, a second hole east of the licence read by the run
-#: whose region it is aimed at, and the download caught.
+#: Run once the first frame is drawn and the body's cells read: the sketch opened, a collar
+#: placed and moved to the west of the body, the hole set by its fields and read before it is
+#: aimed at a region, then aimed and read for an inclined and a vertical hole with each rule its
+#: drill calculation holds it to, a second hole east of the licence read by the run whose region
+#: it is aimed at, and the download caught.
 CHECKS = r"""
-decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(async () => {
+decoderReady.then(() => new Promise(next => {const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}next();};wait();})).then(async () => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  const panel=document.getElementById('sketch-panel'),text=()=>panel.textContent;
  const click=q=>{canvas.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:q.x,clientY:q.y}));canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:q.x,clientY:q.y}));};
@@ -265,8 +192,17 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(async () 
   check(facts()['Licence boundary']==='Collar inside; the trace leaves the licence in plan','a longer hole leaves the licence');
   const drawn=sketch.drawings();
   check(drawn.length===1&&drawn[0].current&&drawn[0].sleeves.length===1&&drawn[0].dashes.length===15,'the hole is drawn with its sleeve and dashes: '+JSON.stringify(drawn.map(d=>[d.sleeves.length,d.dashes.length])));
+  set('sketch-length-value',200,'input');
+  // The download waits for the region, which the reader picks from the regions of every
+  // tier the view's proposed holes are aimed at.
+  check(document.getElementById('sketch-download').disabled,'no download without a region');
+  const offered=[...document.querySelectorAll('#sketch-regions option')].map(o=>[o.value,o.textContent]);
+  check(JSON.stringify(offered)===JSON.stringify([['TV01','drill-a'],['DB01','drill-b']]),'every tier is offered: '+JSON.stringify(offered));
+  set('sketch-region','TV01','input');set('sketch-region','TV01');
+  result.aimed=await settled();
+  check(!document.getElementById('sketch-download').disabled,'a hole with its region can be downloaded');
   // Steeper, the hole is one both rigs drill; longer, one rig, then none.
-  set('sketch-length-value',200,'input');set('sketch-dip-value',-70,'input');
+  set('sketch-dip-value',-70,'input');
   result.steep=await settled();
   set('sketch-length-value',1000,'input');result.long=await settled();
   set('sketch-length-value',1500,'input');result.longer=await settled();
@@ -274,21 +210,12 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(async () 
   const vertical=rows();
   check(vertical.length===1,'the vertical hole crosses the body once: '+JSON.stringify(vertical));
   result.vertical=vertical[0].slice(1);
-  result.reached=await settled();
   // Shorter than the body's top, the hole crosses nothing.
   set('sketch-length-value',15,'input');
   check(!rows().length&&text().includes('Crosses none of the shells and bodies shown.'),'a short hole crosses nothing');
   set('sketch-east',-60);set('sketch-dip-value',-45,'input');set('sketch-length-value',200,'input');
-  // The download waits for the region, which the reader picks from the regions of every
-  // tier the view's proposed holes are aimed at.
-  check(document.getElementById('sketch-download').disabled,'no download without a region');
-  const offered=[...document.querySelectorAll('#sketch-regions option')].map(o=>[o.value,o.textContent]);
-  check(JSON.stringify(offered)===JSON.stringify([['TV01','drill-a'],['DB01','drill-b']]),'every tier is offered: '+JSON.stringify(offered));
-  set('sketch-region','TV01','input');set('sketch-region','TV01');
-  result.aimed=(await settled()).facts['Drill calculation'];
-  check(!document.getElementById('sketch-download').disabled,'a hole with its region can be downloaded');
   // A second hole on the steep ground east of the licence takes the first one's angles and
-  // region: aimed at the first run's target, it stands beyond that run's collar ground.
+  // region, and is read by the first run.
   document.getElementById('sketch-new').click();
   click(project(200,0,50));
   set('sketch-east',200);set('sketch-north',0);
@@ -347,26 +274,36 @@ def test_a_hole_sketched_in_the_view_reads_its_drill_calculations_rules_and_down
     assert result["inclined"] == ["28.3–113.1", "20.0–80.0"]
     assert result["vertical"] == ["20.0–80.0", "20.0–80.0"]
 
-    # Aimed at no region yet, the hole is read by the run whose collar ground holds it, with
-    # the values that run's calculation reads for it (as AJ-SK01 was at Altan Jim on 8 December
-    # 2026): its collar too steep, though the view's own ground is level there; no vehicle
-    # reaching it; and no rig drilling a hole as flat as -45 degrees.
-    first = _calculation(a, -60.0, 0.0, -45.0, 200.0)
-    # The terrain is stored in single precision.
-    assert math.isclose(first["slope_deg"], math.degrees(math.atan(1 / 3)), abs_tol=1e-3)
-    assert not first["reachable"] and first["rigs"] == []
-    slope = f"{first['slope_deg']:.1f}"
+    # Aimed at no region yet, the hole is read by no drill calculation: its rules are not read,
+    # though the licence is.
+    unread = (
+        "No drill calculation's proposed holes in this view are aimed at the region the hole names"
+    )
     assert result["first"]["facts"] == {
-        "Drill calculation": "drill-a, whose collar ground holds the collar",
+        "Drill calculation": unread,
         "Collar RL": "0.0 m on the view's ground",
-        "Collar slope": f"{slope}° in the collar's 25 m cell: steeper than the 15° limit",
-        "Vehicle reach": first["reach"],
-        "Rigs": "None at HQ: C1300 flatter than -60°; C1800G flatter than -60°",
+        "Collar slope": unread,
+        "Rigs": "The view holds no record of the run's rigs",
         "Licence boundary": "Collar inside; the whole trace inside in plan",
     }
     assert result["first"]["verdict"] == (
-        f"As sketched: too steep at the collar ({slope}° > 15°), not reached by a vehicle, "
-        "no rig can drill -45° (flatter than -60°), inside the licence."
+        "As sketched: collar slope not read, rigs not read, inside the licence."
+    )
+    # Aimed at the first run's target, it is read by that run: the collar's slope is the
+    # calculation's to read, at its 15-degree limit; no rig of the run drills a hole as flat as
+    # -45 degrees.
+    limit = "Read by the drill calculation, which holds a collar to at most 15°"
+    assert _rigs(a, -45.0, 200.0) == []
+    assert result["aimed"]["facts"] == {
+        "Drill calculation": "drill-a, whose region the hole is aimed at",
+        "Collar RL": "0.0 m on the view's ground",
+        "Collar slope": limit,
+        "Rigs": "None at HQ: C1300 flatter than -60°; C1800G flatter than -60°",
+        "Licence boundary": "Collar inside; the whole trace inside in plan",
+    }
+    assert result["aimed"]["verdict"] == (
+        "As sketched: collar slope not read, no rig can drill -45° (flatter than -60°), "
+        "inside the licence."
     )
     # At -70 degrees both rigs drill it; 1000 m long, only the one drilling 1300 m of HQ; 1500 m
     # long, neither: each as Rig.accepts finds it.
@@ -381,38 +318,29 @@ def test_a_hole_sketched_in_the_view_reads_its_drill_calculations_rules_and_down
         ),
     ):
         assert read["facts"]["Rigs"] == rigs
-        assert ", ".join(_calculation(a, -60.0, 0.0, -70.0, length)["rigs"]) in rigs
+        assert ", ".join(_rigs(a, -70.0, length)) in rigs
         assert f", {said}, " in read["verdict"]
-    # East of easting 0 a vehicle reaches the first run's ground.
-    reached = _calculation(a, 10.0, 0.0, -90.0, 100.0)
-    assert reached["reachable"] and result["reached"]["facts"]["Vehicle reach"] == reached["reach"]
-    assert ", reached by a vehicle, drilled by C1300, C1800G, " in result["reached"]["verdict"]
-    assert result["aimed"] == "drill-a, whose region the hole is aimed at"
-    # The second hole, aimed at the first run's target, stands beyond the ground that run
-    # searched its collars in, which the panel says rather than reading another run's cells.
+    # The second hole, east of the licence on the view's ground at RL 50, is read by the first
+    # run, whose region it is aimed at.
     beyond = result["beyond"]
     assert beyond["facts"]["Drill calculation"] == "drill-a, whose region the hole is aimed at"
-    assert beyond["facts"]["Collar slope"] == "Outside the ground the run searched its collars in"
-    assert beyond["facts"]["Vehicle reach"] == "Outside the ground the run searched its collars in"
+    assert beyond["facts"]["Collar slope"] == limit
     assert beyond["verdict"] == (
-        "As sketched: collar slope not read, vehicle reach not read, no rig can drill -45° "
-        "(flatter than -60°), collar outside the licence."
+        "As sketched: collar slope not read, no rig can drill -45° (flatter than -60°), "
+        "collar outside the licence."
     )
-    # Aimed at the second run's deposit body, it is read by that run: its level ground, which
-    # its vehicle reaches, and its rig rated from 45 degrees.
-    body = _calculation(b, 200.0, 0.0, -45.0, 200.0)
-    assert body["slope_deg"] == 0.0 and body["reachable"] and body["rigs"] == ["LF90"]
+    # Aimed at the second run's deposit body, it is read by that run and its rig rated from 45
+    # degrees.
+    assert _rigs(b, -45.0, 200.0) == ["LF90"]
     assert result["body"]["facts"] == {
         "Drill calculation": "drill-b, whose region the hole is aimed at",
         "Collar RL": "50.0 m on the view's ground",
-        "Collar slope": "0.0° in the collar's 25 m cell: within the 15° limit",
-        "Vehicle reach": body["reach"],
+        "Collar slope": limit,
         "Rigs": "LF90 drill it at HQ",
         "Licence boundary": "Collar outside the licence",
     }
     assert result["body"]["verdict"] == (
-        "As sketched: collar slope within the 15° limit (0.0°), reached by a vehicle, drilled by "
-        "LF90, collar outside the licence."
+        "As sketched: collar slope not read, drilled by LF90, collar outside the licence."
     )
     # In Mongolian the rows and the line are the dictionary's; the run, rig and core size are
     # data and stay as recorded.
@@ -421,12 +349,12 @@ def test_a_hole_sketched_in_the_view_reads_its_drill_calculations_rules_and_down
         "Өрөмдлөгийн тооцоо",
         "Амсрын өндөр",
         "Амсрын налуу",
-        "Тээврийн хэрэгслийн хүртээмж",
         "Өрмийн машинууд",
         "Тусгай зөвшөөрлийн хил",
     ]
     assert mongolian["facts"]["Өрмийн машинууд"] == "LF90 үүнийг HQ хэмжээгээр өрөмдөнө"
-    assert mongolian["verdict"].startswith("Ноорог ёсоор: амсрын налуу 15°-ын хязгаарт багтана")
+    assert re.search("[\u0400-\u04ff]", mongolian["facts"]["Амсрын налуу"]), mongolian
+    assert mongolian["verdict"].startswith("Ноорог ёсоор: амсрын налуу уншигдаагүй")
     assert re.fullmatch(
         r"Inspection_test_Sketched_Holes_EPSG32649_\d{4}-\d{2}-\d{2}\.json", result["name"]
     )

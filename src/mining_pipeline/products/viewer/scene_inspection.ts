@@ -394,16 +394,19 @@ const SceneInspection = (() => {
         }
         return bounds;
     }
-    // How the surface drawn for a shell was made (scene_compose.drawn_surface): the grid it was
-    // contoured on, the smoothing of its model before and of its surface after.
-    function surfaceRows(drawn: SceneSurfaceSmoothing | null | undefined): DetailRow[] {
-        if(!drawn)return [];
-        const refine=Number(drawn.refine)||1,sigma=Number(drawn.model_sigma_cells)||0,taubin=Number(drawn.taubin_iterations)||0;
-        return [
-            ["Contouring grid",refine>1?format("{0} times finer than the model's cells, interpolated linearly between their centres",refine):say("The model's own cells")],
-            ["Model smoothing",sigma>0?format("Gaussian, σ = {0} × cell size, before contouring",number(sigma,2)):say("None: the model as inverted")],
-            ["Surface smoothing",taubin>0?format("{0} Taubin iterations, pass band {1}",taubin,number(drawn.taubin_pass_band,3)):say("None: left as contoured")],
-        ];
+    // The share of full opacity the view draws a model's cells beyond its judged depth of
+    // investigation at (the scene document's ``faint``), set when the details are installed.
+    let faintBeyond = 0.3;
+    // How the view draws a shell or body: as the model cells it holds, as inverted, those beyond
+    // its model's judged depth of investigation faint (the owner's decisions of 9 December 2026).
+    function cellRows(body: SceneBody): DetailRow[] {
+        const mask = body.cell_mask;
+        if (!mask) return [];
+        const rows: DetailRow[] = [["Drawn as", format("Its model's cells of {0} m, as inverted; none smoothed", number(mask.cell, 1))]];
+        if (finite(body.inside_doi_fraction)) rows.push(["Inside the depth of investigation", body.inside_doi_basis
+            ? format("{0} of its cells, by {1}", percentOf(body.inside_doi_fraction), say(body.inside_doi_basis)) : format("{0} of its cells", percentOf(body.inside_doi_fraction))]);
+        if (mask.beyond) rows.push(["Beyond the depth of investigation", format("Its cells beyond the judged depth of investigation are drawn faint, at {0} %: the readings constrain them too weakly to draw as a body", number(100 * faintBeyond, 0))]);
+        return rows;
     }
     const percentOf = (share: number | null | undefined) => finite(share) ? `${number(100 * share, 0)} %` : say("Unknown");
     // How many members of the model's sensitivity ensemble draw a body, counted on its cells.
@@ -436,7 +439,7 @@ const SceneInspection = (() => {
             ["Share of the chargeable body", percentOf(c.chargeable_share)], ["Share inside both depths of investigation", percentOf(c.inside_both_doi_share)],
             ...(c.characteristics ? SceneBodyCharacteristics.essentials(c.characteristics) : [])];
         const characterised = c.characteristics ? SceneBodyCharacteristics.sections(c.characteristics, c) : [];
-        const drawn: DetailRow[] = [["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...surfaceRows(body.surface_smoothing)];
+        const drawn: DetailRow[] = [["Pieces", String(c.pieces)], ["Cells", format("{0} cells of {1} m", c.cells, c.cell_m)], ...cellRows(body)];
         const side = (item: SceneCoincidenceBody, digits: number): DetailRow[] => [["Body", item.id], ["Inversion", heading(item) || item.model], ["Model", item.model],
             ["Level", number(item.level, digits, item.unit)], ["Level basis", say(item.level_basis)], ["Body volume", number(item.volume_m3, 0, "m³")]];
         const decision = decisionRows(body);
@@ -526,7 +529,7 @@ const SceneInspection = (() => {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
-            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...surfaceRows(body.surface_smoothing), ...decisionRows(body)];
+            ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...cellRows(body), ...decisionRows(body)];
         const named = lead ? say(lead.label) : say("no deposit model ranked");
         // A body with its characteristics gives its size among them (SceneBodyCharacteristics).
         const size: DetailSection[] = d.characteristics ? SceneBodyCharacteristics.sections(d.characteristics, depositDimensions(d), depositSize(d)) : [{title: "Size and depth", open: true, rows: depositSize(d)}];
@@ -555,59 +558,14 @@ const SceneInspection = (() => {
             vertical_extent_m: pieces.vertical_extent_m[k], mean_vertical_thickness_m: pieces.mean_vertical_thickness_m[k], plan_length_m: pieces.plan_length_m[k],
             plan_width_m: pieces.plan_width_m[k], long_axis_bearing_deg: pieces.long_axis_bearing_deg[k]};
     }
-    // The square of the distance from ``p`` to the triangle ``a``, ``b``, ``c``: to the nearest
-    // point of it, found by the region of the triangle's plane ``p`` projects into (Ericson,
-    // Real-Time Collision Detection, 2005, 5.1.5).
-    function triangleDistance(a: number[], b: number[], c: number[], p: ArrayLike<number>) {
-        const sub = (u: ArrayLike<number>, v: ArrayLike<number>) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
-        const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-        const away = (q: number[]) => { const d = sub(p, q); return dot(d, d); };
-        const along = (from: number[], step: number[], share: number) => away([from[0] + step[0] * share, from[1] + step[1] * share, from[2] + step[2] * share]);
-        const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
-        if (d1 <= 0 && d2 <= 0) return away(a);
-        const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
-        if (d3 >= 0 && d4 <= d3) return away(b);
-        const vc = d1 * d4 - d3 * d2;
-        if (vc <= 0 && d1 >= 0 && d3 <= 0) return along(a, ab, d1 / (d1 - d3));
-        const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
-        if (d6 >= 0 && d5 <= d6) return away(c);
-        const vb = d5 * d2 - d1 * d6;
-        if (vb <= 0 && d2 >= 0 && d6 <= 0) return along(a, ac, d2 / (d2 - d6));
-        const va = d3 * d6 - d5 * d4;
-        if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return along(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
-        const total = va + vb + vc;
-        // A triangle with no area is as near as its nearest corner.
-        if (!(Math.abs(total) > 0)) return Math.min(away(a), away(b), away(c));
-        const v = vb / total, w = vc / total;
-        return away([a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]);
-    }
-    /** The piece of a shell's drawn surface that a point on it lies on: the place among
-        ``pieces`` (its record's solid_pieces) of the piece holding the triangle nearest ``point``.
-        ``vertices`` (three per point) and ``point`` are in one frame and ``faces`` (three per
-        triangle) run as the pieces count them; null where they do not. It reads no graphics
-        state, so whatever draws the shell and finds the point under the pointer names the piece
-        by it. */
-    function pieceAt(vertices: ArrayLike<number>, faces: ArrayLike<number>, pieces: SceneSolidPieces, point: ArrayLike<number>): number | null {
-        const triangles = pieces.faces.reduce((sum, count) => sum + count, 0);
-        if (!triangles || triangles * 3 !== faces.length || point.length < 3) return null;
-        const corner = (index: number) => [vertices[3 * index], vertices[3 * index + 1], vertices[3 * index + 2]];
-        let nearest = -1, distance = Infinity;
-        for (let t = 0; t < triangles; t++) {
-            const d = triangleDistance(corner(faces[3 * t]), corner(faces[3 * t + 1]), corner(faces[3 * t + 2]), point);
-            if (d < distance) { distance = d; nearest = t; }
-        }
-        for (let k = 0, end = 0; k < pieces.faces.length; k++) { end += pieces.faces[k]; if (nearest < end) return k; }
-        return null;
-    }
     /** A shell's details; with ``part``, one part of its run's whole shell, from the parts table;
-        with ``piece``, the place of one piece of its drawn solid among its record's solid_pieces,
+        with ``piece``, the place of one piece of its cells among its record's solid_pieces,
         picked: that piece's length, width, thickness and depth below ground first, measured on
-        the model cells whose centres it encloses, as drawn inside the depth of investigation,
-        then the whole shell's. */
+        its cells, then the whole shell's. */
     function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null,piece: number | null=null): Details {
         if(body.deposit)return depositDetails(body,epsg,bounds);
         if(body.coincidence)return coincidenceDetails(body,epsg,bounds);
-        const pieces=piece!=null&&piece<(body.solid_pieces?.faces.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
+        const pieces=piece!=null&&piece<(body.solid_pieces?.cells.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
         const character=pieces?.characteristics?.[piece!]??null;
         const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
         const unit=pending?(calibration?.source_unit||say('unit unknown')):(body.unit||'');
@@ -621,8 +579,7 @@ const SceneInspection = (() => {
         const shape=part?partRows(part):[];
         if(part)rows.push(...shape.filter(([label])=>label==="Volume"||label==="Top depth"));
         else if(pieces&&size){
-            if(size.cells)rows.push(...sizeEssentials(size),...(character?SceneBodyCharacteristics.essentials(character):[]),["Measured on",format("The {0} model cells of {1} m whose centres the piece encloses, as drawn inside the depth of investigation",size.cells,number(pieces.cell_m,1))]);
-            else rows.push(["Size",say("Not measured: the piece is thinner than a model cell and encloses no cell's centre")]);
+            if(size.cells)rows.push(...sizeEssentials(size),...(character?SceneBodyCharacteristics.essentials(character):[]),["Measured on",format("The piece's {0} model cells of {1} m",size.cells,number(pieces.cell_m,1))]);
             if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of the whole shell's volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
         }
         else {
@@ -641,7 +598,7 @@ const SceneInspection = (() => {
         if(body.exclusion_reason) model.push(["Exclusion reason",body.exclusion_reason]);
         if(body.planning_use) model.push(["Planning",body.planning_use]);
         const drawn: DetailRow[]=body.render_method?[["Surface",body.render_method]]:[];
-        drawn.push(...surfaceRows(body.surface_smoothing));
+        drawn.push(...cellRows(body));
         if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) drawn.push(["Surface limits",body.boundary_closure]);
         if(body.drawn_within_basis) drawn.push(["Drawn within",say(body.drawn_within_basis)]);
@@ -654,19 +611,12 @@ const SceneInspection = (() => {
         if(body.parts?.length)shell.push(["Components",String(body.parts.length)]);
         const measured: DetailSection[]=!size?.cells?[]:character?SceneBodyCharacteristics.sections(character,size,sizeRows(size)):[{title:"Size and depth",open:true,rows:sizeRows(size)}];
         const whole: DetailSection[]=pieces&&size?[...measured,
-            {title:"Whole shell",open:true,rows:[...shell,["Pieces drawn",String(pieces.faces.length)]]}]:[];
-        const named=part?` · ${format("Part {0}",part.part)}`:pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.faces.length)}`:"";
+            {title:"Whole shell",open:true,rows:[...shell,["Pieces drawn",String(pieces.cells.length)]]}]:[];
+        const named=part?` · ${format("Part {0}",part.part)}`:pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.cells.length)}`:"";
         return {title:(shellName(body) || say("Model body"))+named,exploration:true,subtitle:"Inversion body",rows,
             sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),
                 ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),...whole,{title:"Model and fit",open:true,rows:model},
                 ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part||pieces?[]:parts),...evidenceSections(body)]};
-    }
-    // A magnetic shell's part beyond its depth of investigation, picked while it is drawn: the
-    // shell's own details, saying which part of it was picked and how it is drawn.
-    function beyondDetails(body: SceneBody,epsg: number | null | undefined,bounds: number[] | null=null): Details {
-        const details=bodyDetails(body,epsg,null,bounds);
-        details.rows.splice(2,0,["Drawn",format("Dotted, below the depth of investigation ({0}): the model holds the shell's level there, but the readings constrain it too weakly to draw as a body",body.beyond_doi_basis||"")]);
-        return {...details,title:`${details.title} · ${say("below the depth of investigation")}`};
     }
     function featureDetails(overlay: SceneOverlay,feature: OverlayRing,epsg: number | null | undefined): Details {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
@@ -778,10 +728,10 @@ const SceneInspection = (() => {
     function install(options: InspectionOptions) {
         type Entry = {key: string; shown: () => boolean; details: () => Details};
         const {canvas, scene, meshes, geoMeshes, holes, overlays, state} = options;
+        faintBeyond = scene.faint?.beyond_doi ?? faintBeyond;
         const keys = new Map<string, Entry>();
         const add = (key: string, shown: () => boolean, details: () => Details) => { keys.set(key, {key, shown, details}); };
         meshes.forEach((mesh, i) => add(`body:${i}`, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
-        for (const part of options.beyond || []) add(`beyond:${part.body}`, part.shown, () => beyondDetails(scene.bodies[part.body], scene.epsg, meshes[part.body].bounds));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, () => state().geoVisible[i], () => ({title: mesh.name, rows: [["Type", say("Geological surface")], ["CRS", `EPSG:${scene.epsg}`]]})));
         // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
         const holeShown = (index: number | undefined) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
@@ -797,14 +747,14 @@ const SceneInspection = (() => {
             const record = scene.textured![trench.index].trench!;
             return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg);
         });
-        // A piece of a shell's drawn solid (piece:<shell>:<piece>, its place among the shell's
+        // A piece of a shell's cells (piece:<shell>:<piece>, its place among the shell's
         // solid_pieces) is made the first time it is asked for, since a licence's shells hold
         // thousands of pieces. It is shown while its shell is.
         const pieceEntries=new Map<string, Entry>();
         function entryOf(key: string): Entry | undefined {
             const known=keys.get(key),match=/^piece:(\d+):(\d+)$/.exec(key);if(known||!match)return known;
             const i=+match[1],k=+match[2],body=scene.bodies[i];
-            if(!body||!(k<(body.solid_pieces?.faces.length??0)))return undefined;
+            if(!body||!(k<(body.solid_pieces?.cells.length??0)))return undefined;
             if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,null,k)});
             return pieceEntries.get(key);
         }
@@ -946,5 +896,6 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, beyondDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, pieceAt, featureDetails, proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
+    return {drillDetails, historicalDetails, bodyDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
+ proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
 })();

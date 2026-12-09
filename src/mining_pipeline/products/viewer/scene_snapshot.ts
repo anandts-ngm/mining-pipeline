@@ -160,10 +160,11 @@ const SceneSnapshot = (() => {
     }
 
     // -------------------------------------------------------------------------------- the legend
-    /** A swatch as the legend panel draws it: its colour, the darker one of its stripes or dots,
-        its opacity, and how it is drawn (striped, dotted below the depth of investigation, a dot
-        as on a body's label, glowing, or an outline's dashes on a chip of light ground). */
-    type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; dots: boolean; round: boolean; glow: string; outline: string};
+    /** A swatch as the legend panel draws it: its colour, the darker one of its stripes, its
+        opacity (a faint swatch's, as faint as what it keys is drawn), and how it is drawn
+        (striped, a dot as on a body's label, glowing, or an outline's dashes on a chip of light
+        ground). */
+    type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; round: boolean; glow: string; outline: string};
     type Tick = {at: number; text: string; marked: boolean};
     type Line =
         | {kind: "title" | "group" | "words"; text: string}
@@ -181,11 +182,11 @@ const SceneSnapshot = (() => {
     const textOf = (el: Element) => (el.textContent || "").replace(/\s+/g, " ").trim();
     function swatch(el: HTMLElement): Swatch {
         const style = getComputedStyle(el), image = style.backgroundImage, painted = coloursOf(image).filter(c => !clear(c));
-        const base = clear(style.backgroundColor) ? "" : style.backgroundColor, dots = image.includes("radial-gradient"), stripes = image.includes("repeating-linear-gradient");
-        // A dotted swatch's first colour is its dots'; a striped one's its own, then its stripes'.
-        const dark = dots ? painted[0] : stripes ? painted[painted.length - 1] : "";
-        const colour = dots ? base || painted.find(c => c !== dark) || dark : stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
-        return {colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, dots, round: el.classList.contains("dot"),
+        const base = clear(style.backgroundColor) ? "" : style.backgroundColor, stripes = image.includes("repeating-linear-gradient");
+        // A striped swatch's first colour is its own, then its stripes'.
+        const dark = stripes ? painted[painted.length - 1] : "";
+        const colour = stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
+        return {colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, round: el.classList.contains("dot"),
             glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dashed") ? style.getPropertyValue("--dash").trim() : ""};
     }
     function scaleBar(el: HTMLElement): Line {
@@ -201,7 +202,7 @@ const SceneSnapshot = (() => {
         return [own, ...[...el.querySelectorAll(":scope>small")].map(textOf)].filter(Boolean).join(" · ");
     }
     /** What the page leaves out of a printed legend: an entry hidden from the legend, the notes
-        (in small type, or a ground image's said about it), details, tables and switches. */
+        (in small type or set aside), details, tables and switches. */
     const LEFT_OUT = ".legend-item.off,[hidden],details,table,label,button,pre,svg,small,.row,.note,.grpnote,.aside";
     /** The lines of the legend panel's entries in ``host``, in its order. */
     function legendLines(host: HTMLElement): Line[] {
@@ -214,7 +215,7 @@ const SceneSnapshot = (() => {
             else if (el.matches(".scale-bar")) { out.push(scaleBar(el)); el.querySelectorAll<HTMLElement>(":scope>.range").forEach(visit); }
             else if (el.matches(".ramp")) out.push({kind: "ramp", colours: coloursOf(getComputedStyle(el).backgroundImage), levels: [], decades: []});
             else if (first?.matches(".sw")) { const row = rowText(el); if (row) out.push({kind: "row", text: row, swatch: swatch(first as HTMLElement), faint: !!el.closest(".ghost")}); }
-            else if (!el.children.length || el.matches(".range,.terrain-range,.contour-words")) { if (words) out.push({kind: "words", text: words}); }
+            else if (!el.children.length || el.matches(".range")) { if (words) out.push({kind: "words", text: words}); }
             else for (const child of el.children) visit(child as HTMLElement);
         };
         // An entry whose lines are all notes keeps no title of its own.
@@ -324,10 +325,6 @@ const SceneSnapshot = (() => {
         if (s.stripes) {
             ctx.strokeStyle = s.dark; ctx.lineWidth = 0.2 * size;
             for (let k = -size; k < 2 * size; k += 0.5 * size) { ctx.beginPath(); ctx.moveTo(x + k, y + size); ctx.lineTo(x + k + size, y); ctx.stroke(); }
-        }
-        if (s.dots) {
-            ctx.fillStyle = s.dark;
-            for (const dx of [0.25, 0.75]) for (const dy of [0.25, 0.75]) { ctx.beginPath(); ctx.arc(x + dx * size, y + dy * size, 0.13 * size, 0, 2 * Math.PI); ctx.fill(); }
         }
         ctx.restore();
     }

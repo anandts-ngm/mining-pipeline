@@ -1,41 +1,24 @@
-"""A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranks, as
-solids, and a deposit-maps run's rasters, as ground images.
+"""A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranks.
 
 ``interpretation.deposit-hypotheses`` scores every body the body inventory draws
 (``body_inventory.volume_inventory``, base bodies) in the magnetic models and the joint 3-D IP
 chargeability fits it reads, and records each body's ranking of the deposit models with its plan
 footprint and depths, not its cells. The view finds each body in the same model of its own
 magnetic and joint 3-D IP runs, painted as the inventory paints it, and draws it only where the
-body found there has the footprint and depths the run recorded, so the solid is the ground the run
-scored. A body is contoured as a coincidence volume is (``scene_coincidence.cell_surface``): its
-model's value over the body's level, on a grid twice as fine as its cells interpolated linearly
-between their centres, neither the model nor the surface smoothed. Every body opens shown, solid
-in the colour of the quantity it was found in (``color_ramps.BODY_FILL_COLOURS``), its leading
+body found there has the footprint and depths the run recorded, so the drawn body is the ground
+the run scored. A body is drawn as its cells, as every body of the view is
+(``scene_compose.cell_record``), nothing contoured or smoothed. Every body opens shown, solid in
+the colour of the quantity it was found in (``color_ramps.BODY_FILL_COLOURS``), its leading
 deposit model's colour on its label, glowing white as strongly as the evidence for that model
-against barren ground is (``GLOW_RULE``). The bands are
-``core.interpretation.deposit_bands``', which the drill calculation reads too, proposing a hole
-through every glowing body its run ranks a deposit model first for. A body is a piece of a shell
-of the inversion it was found in, so the shells of that inversion open hidden (``SHELL_RULE``).
-
-An ``interpretation.deposit-maps`` run's rasters lie on the ground as its package draws them: each
-deposit model's log10 Bayes factor against the other models and against barren ground and each
-model's relative weight on the limits the run recorded, on the palette the colour standard now
-gives the quantity, and the model ranked first and the number of families of evidence observing
-each cell in the package's class colours. As on the package's pages they are drawn between the
-cell centres (``between_centres``, the owner's decision of 2 December 2026): a map is a surface
-(``ImageKind.SURFACE``) the page draws from its values between its cells' centres
-(``scene_value_drape``), a Bayes factor against barren ground and a relative weight contoured on
-it at the package's levels (:func:`map_contour_levels`), and the model ranked first and the
-families observing are drawn from the areas the package draws, at an eighth of a cell. The
-package's contours and areas are also outline layers (``deposit_map_outlines``), each model's
-Bayes factor against barren ground and relative weight together, as its sheets draw them over the
-model's maps, and the edges of the ground each model ranks first, all hidden when the page opens.
+against barren ground is (``GLOW_RULE``). The bands are ``core.interpretation.deposit_bands``',
+which the drill calculation reads too, proposing a hole through every glowing body its run ranks
+a deposit model first for. A body is a piece of a shell of the inversion it was found in, and
+both open shown (``SHELL_RULE``). A deposit-maps run's maps are not drawn in the view: they are
+interpolated surfaces, which stay in their package and its QGIS project.
 """
 
 from __future__ import annotations
 
-import json
-import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -53,22 +36,16 @@ from mining_pipeline.core.interpretation.deposit_bands import (
 
 __all__ = [
     "CROSSING_NOTE",
-    "DEPOSIT_MAPS_BETWEEN_NOTE",
-    "DEPOSIT_MAPS_NOTE",
     "DEPOSIT_METHOD",
     "DEPOSIT_NOTE",
     "EVIDENCE_BANDS",
     "GLOW_RULE",
     "OPENING_RULE",
     "SHELL_RULE",
-    "SOURCES_HIDDEN",
     "body_fill",
     "deposit_bodies",
-    "deposit_map_drapes",
-    "deposit_map_outlines",
     "evidence_band",
     "hole_crossings",
-    "map_contour_levels",
     "model_colour",
     "ranked_bodies",
 ]
@@ -108,23 +85,17 @@ GLOW_RULE = (
     "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
     "same rule; its details say barren ground is first."
 )
-#: How a shown body and the shells it came from are drawn (the owner's decision of 3 December
-#: 2026). A body is the body inventory's base body of its model, at the model's 90th percentile or
-#: its floor, so it lies on that model's own 90th-percentile and chargeable-threshold shells;
-#: drawn together, both solid, the two surfaces would cut through each other.
+#: How a shown body and the shells it came from are drawn (the owner's decision of 9 December
+#: 2026, where the shells of a body's inversion opened hidden, the decision of 3 December). A
+#: body is the body inventory's base body of its model, at the model's 90th percentile or its
+#: floor, so it lies on that model's own cells at its 90th-percentile and chargeable-threshold
+#: levels; both are drawn on the cells, the body over its shell where their faces meet.
 SHELL_RULE = (
     "A deposit-hypothesis body is a piece of a shell of the inversion it was found in (a "
     "magnetic run's block, or a joint 3-D IP run's chargeability fits and its conductor, resistor "
-    "and class shells), so the two occupy the same ground. The view opens with the bodies shown "
-    "and every shell of an inversion a body was found in hidden, a tick away; a shell switched on "
-    "is drawn solid, as every shell is."
-)
-#: Why a shell opens hidden whose inversion holds a body the view opens with (``SHELL_RULE``),
-#: recorded on the shell as ``hidden_at_opening``.
-SOURCES_HIDDEN = (
-    "A deposit-hypothesis body found in this inversion is shown when the page opens and occupies "
-    "the ground of its shells, so they open hidden, a tick away (the owner's decision of 3 "
-    "December 2026)."
+    "and class shells), so the two occupy the same cells. Both are shown when the page opens, "
+    "the body drawn over its shell where their faces meet; switching the shells off, or "
+    "lowering the opacity of bodies and shells, shows the body alone."
 )
 #: The note behind About on the bodies.
 DEPOSIT_NOTE = (
@@ -132,7 +103,7 @@ DEPOSIT_NOTE = (
     "inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
     "interpretable cells at or above the model's 90th percentile, or the model's floor where that "
     "is higher), found in the same model of this view's runs and drawn only where it holds the "
-    "footprint and depths the run recorded, contoured on its cells as a coincidence volume is. "
+    "footprint and depths the run recorded, drawn as its cells, as every body is. "
     "Each is labelled with its rank in its area, its leading deposit model, that model's Bayes "
     "factor against barren ground (BF) and the band of its evidence (very strong, strong, "
     "positive or weak, the bands of the glow below), and where bodies of equal evidence share a "
@@ -164,9 +135,9 @@ DEPOSIT_NOTE = (
     "than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative "
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
     "probability that a deposit exists. Lowering the opacity of bodies and shells, under "
-    "Display, draws them see-through, still glowing. A body is a piece of a shell of the inversion it was found in, so the two occupy the same "
-    "ground: the page opens with the bodies shown and their inversions' shells hidden, and a "
-    "shell switched on is drawn solid."
+    "Display, draws them see-through, still glowing. A body is a piece of a shell of the "
+    "inversion it was found in, so the two occupy the same cells: both are shown when the page "
+    "opens, the body drawn over its shell."
 )
 #: The note behind About on the holes drawn through the bodies (``hole_crossings``).
 CROSSING_NOTE = (
@@ -178,76 +149,22 @@ CROSSING_NOTE = (
     "cells), and a stretch runs from the top of its first sample inside to the base of its last. "
     "Each hole's details list its stretches with the body's rank, id and leading deposit model."
 )
-DEPOSIT_MAPS_NOTE = (
-    "Deposit maps lie on the ground as their package draws them, each cell scored as the centre "
-    "of a window treated as a detail area is: a deposit model's log10 Bayes factor against the "
-    "other models together and against barren ground, from -2 to 2 on one diverging scale, each "
-    "model's relative weight from 0 to 1, the model ranked first and how many families of "
-    "evidence observe each cell. A map is not the probability that a deposit exists."
-)
-#: What the view says of the deposit maps drawn between their cell centres.
-DEPOSIT_MAPS_BETWEEN_NOTE = (
-    "Deposit maps and their outlines are drawn between the cell centres, as their package "
-    "draws them (the owner's decision of 2 December 2026): each map's colours are blended "
-    "linearly between its cells' centres, the model ranked first and the families observing "
-    "are drawn as the areas the package contours there, and the outlines (each model's Bayes "
-    "factor against barren ground and relative weight at the processing standard's levels, each "
-    "named in its legend, and the edges of the ground each model ranks first) are contoured "
-    "between the centres, never into a cell nothing observes; a display only. The cells, in the "
-    "package's rasters, are the values."
-)
 #: Why a body of the run is not drawn, and the note behind About naming the bodies left out so.
 NOT_HELD = "no run of the view holds its model"
 NOT_READ = "its model could not be read"
 MOVED = "its model now draws other ground than the run scored"
-NO_SURFACE = "its cells make no closed surface"
 NO_MODEL = "its run ranks no deposit model for it"
 REASON_NOTES = {
     NOT_HELD: "Deposit-hypothesis bodies not drawn, since no run of the view holds their model: {0}.",
     NOT_READ: "Deposit-hypothesis bodies not drawn, since their model could not be read: {0}.",
     MOVED: "Deposit-hypothesis bodies not drawn, since their model now draws other ground than "
     "the run scored: {0}.",
-    NO_SURFACE: "Deposit-hypothesis bodies not drawn, since their cells make no closed surface: "
-    "{0}.",
     NO_MODEL: "Deposit-hypothesis bodies not drawn, since their run ranks no deposit model for "
     "them: {0}.",
 }
 #: The most a body's depths may differ from those the run recorded, in metres: they are measured
 #: from the same cells and terrain, so only a changed model moves them.
 DEPTH_TOLERANCE_M = 0.01
-MAP_NAMES = {
-    "against_others": "Bayes factor against the other models (log10)",
-    "against_barren": "Bayes factor against barren ground (log10)",
-    "weight": "relative weight",
-}
-MAP_NOTES = {
-    "against_others": "log10 of the Bayes factor of each cell's evidence under the model against "
-    "the licence's other models together, each weighted by its prior: 0 favours neither, 2 is a "
-    "factor of 100, where Jeffreys calls evidence decisive; larger factors saturate. Drawn "
-    "between the cell centres; the cells are the values.",
-    "against_barren": "log10 of the Bayes factor of each cell's evidence under the model against "
-    "barren ground: 0 favours neither, 2 is a factor of 100, where Jeffreys calls evidence "
-    "decisive; larger factors saturate. Drawn between the cell centres; the cells are the "
-    "values.",
-    "weight": "The model's relative weight under the catalogue's drafted likelihoods and the "
-    "licence's priors; not the probability that a deposit exists. Drawn between the cell "
-    "centres; the cells are the values.",
-}
-LEADING_MAP = "Deposit model ranked first"
-#: The outline layers of a deposit-maps run (``deposit_map_outlines``): a model's two kinds of
-#: contours, each named after the model, and the edges of the ground each model ranks first.
-FACTOR_CONTOURS = "Bayes factor against barren ground, contours"
-WEIGHT_CONTOURS = "relative weight, contours"
-LEADING_OUTLINES = "Deposit model ranked first, outlines"
-LEADING_NOTE = (
-    "The model with the greatest relative weight, its weight interpolated between the cell "
-    "centres; the cells are the values."
-)
-FAMILIES_MAP = "Families of evidence observing each cell"
-FAMILIES_NOTE = (
-    "How many families of evidence observe each cell's window, the count interpolated between "
-    "the cell centres; the cells are the values."
-)
 
 
 def body_fill(quantity: str) -> tuple[float, float, float]:
@@ -313,7 +230,7 @@ def _same_ground(body, row) -> bool:
     )
 
 
-def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, areas) -> dict:
+def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
     """A drawn body as the scene writer takes it, with what its details show (``deposit``)."""
 
     from mining_pipeline.core.interpretation.body_characteristics import (
@@ -323,8 +240,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
     from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.scene_coincidence import cell_record
-    from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, surface_smoothing
+    from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, cell_record
     from mining_pipeline.products.sheet_package import safe_name
 
     model = lattice.painted
@@ -388,7 +304,6 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
             f"barren ground ranked first, relative weight {ranking['barren_weight']:.2f}; {named}"
         )
     return {
-        "surface": (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]),
         "node_id": f"deposit:{hypotheses.run_id}:{target}",
         "stem": safe_name(target, "body"),
         "label": lattice.body_id,
@@ -406,7 +321,6 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "run_id": hypotheses.run_id,
         "depth_to_top_m": float(row.depth_from_m),
         "volume_m3": record["volume_m3"],
-        "drawn_surface": surface_smoothing(0.0, smoothed_surface=False, refine=refine),
         "cell_mask": cell_record(body.points, body.cell),
         "description": f"Body {lattice.body_id} of {model.label}, ranked {rank['rank']} of "
         f"{rank['ranked']} in {area or 'no area'} by {hypotheses.run_id}: {named}.",
@@ -425,31 +339,11 @@ def _inversion(run_id: str, scope: str) -> str:
     return f"{run_id}: {IP3D_SCOPE if scope.startswith(IP3D_SCOPE) else scope}"
 
 
-def _inversion_of(shell: dict) -> str:
-    """The inversion of one of the view's shells, which are headed ``<run>: <scope>`` and carry
-    their ``run_id``."""
-
-    scope = str(shell.get("scope") or "").rpartition(": ")[2]
-    return _inversion(str(shell.get("run_id") or ""), scope)
-
-
-def _hide_sources(shown: set[str], shells: Sequence[dict]) -> None:
-    """Open hidden each of the view's ``shells`` that would open shown in an inversion of
-    ``shown``, those holding a body the view opens with (``SHELL_RULE``), recording why; a shell
-    already hidden keeps its own reason."""
-
-    for shell in shells:
-        if shell.get("visible_default", True) and _inversion_of(shell) in shown:
-            shell["visible_default"] = False
-            shell["hidden_at_opening"] = SOURCES_HIDDEN
-
-
 def deposit_bodies(
     run: Path,
     magnetics_runs: Sequence[tuple[str, Path]],
     ip_volume_runs: Sequence[tuple[str, Path]],
     areas: Sequence[str],
-    shells: Sequence[dict] = (),
     headings: Mapping[str, Mapping[str, Any]] | None = None,
     cells: list[tuple[dict, np.ndarray]] | None = None,
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
@@ -461,8 +355,7 @@ def deposit_bodies(
     behind About. ``areas`` are the view's: a body is listed under the area the run assigned it
     to where the view has it, else under the area whose survey made it, the area heading the
     inversion it was found in (``headings``, by each inversion's ``<run>: <scope>``, as the view
-    heads its shells), else licence-wide. Each of the view's ``shells`` in the inversion of
-    a body shown opens hidden (``SHELL_RULE``). Every body opens shown (``OPENING_RULE``), solid
+    heads its shells), else licence-wide. Every body opens shown (``OPENING_RULE``), solid
     in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
     by the band of that model's factor (``GLOW_RULE``). Where ``cells`` is given, each drawn
     body's characteristics are added to it with the centres of its cells, for what the view's
@@ -470,7 +363,6 @@ def deposit_bodies(
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
-    from mining_pipeline.products.scene_coincidence import cell_surface
 
     hypotheses = read_results(Path(run))
     barren = str(hypotheses.facts["licence"]["barren"])
@@ -514,13 +406,7 @@ def deposit_bodies(
         if ranking["leading"] is None:
             not_drawn[target] = NO_MODEL
             continue
-        surface, refine = cell_surface(*lattice.field())
-        if surface is None:
-            not_drawn[target] = NO_SURFACE
-            continue
-        record = _record(
-            hypotheses, row, lattice, body, ranks[target], ranking, surface, refine, areas
-        )
+        record = _record(hypotheses, row, lattice, body, ranks[target], ranking, areas)
         if cells is not None:
             cells.append((record["deposit"]["characteristics"], body.points))
         inversions[record["node_id"]] = _inversion(source[0], model.model.scope)
@@ -528,8 +414,6 @@ def deposit_bodies(
             record["scope_area"] = heads[inversions[record["node_id"]]]
         records.append(record)
     shown = [record for record in records if record["visible_default"]]
-    hidden = {inversions[record["node_id"]] for record in shown}
-    _hide_sources(hidden, shells)
     notes = [DEPOSIT_NOTE] if records else []
     for reason, template in REASON_NOTES.items():
         left = [target for target, why in not_drawn.items() if why == reason]
@@ -555,7 +439,6 @@ def deposit_bodies(
         "inversions": {
             record["deposit"]["target"]: inversions[record["node_id"]] for record in records
         },
-        "hidden_at_opening": sorted(hidden & {_inversion_of(shell) for shell in shells}),
         "not_drawn": not_drawn,
         "unread": unread,
         "ranks": [{"target": target, **rank} for target, rank in ranks.items()],
@@ -718,286 +601,3 @@ def _united(stretches: list[dict]) -> list[dict]:
         else:
             united.append(dict(item))
     return sorted(united, key=lambda item: (item["from_m"], item["target"]))
-
-
-def _class_drape(name: str, group: str, extent, image, legend: dict) -> dict:
-    """A class map of the deposit maps as a ground image, hidden when the page opens."""
-
-    from mining_pipeline.products.scene_compose import ground_image
-
-    return {
-        "name": name,
-        "group": group,
-        "extent": extent,
-        **ground_image(image, extent, classes=True),
-        "role": "interpretation",
-        "legend": legend,
-        "visible_default": False,
-    }
-
-
-#: The edge each Bayes factor contour is drawn over, and each relative weight contour, as the
-#: package's sheets draw them (``deposit_maps._draw_contours``).
-FACTOR_HALO = "#202020"
-WEIGHT_HALO = "#ffffff"
-
-
-def map_contour_levels(quantity: str):
-    """The contours the page draws on a deposit model's map of ``quantity``
-    (``scene_value_drape``), at the levels the package contours its maps at
-    (``map_display.deposit_maps``): a Bayes factor against barren ground at the log10 of each
-    factor level, in the factor scale's colours over a dark edge, the strongest heavier; a
-    relative weight at each weight level in the weight scale's colours, dashed over a white edge;
-    none on the Bayes factor against the other models, which the package does not contour."""
-
-    from mining_pipeline.products import between_centres
-    from mining_pipeline.products.scene_value_drape import DrapeContours
-
-    levels = between_centres.display_standard().deposit_maps
-    if quantity == "against_barren":
-        factors = tuple(math.log10(level) for level in levels.factor_levels)
-        return DrapeContours(
-            factors,
-            tuple(level == max(factors) for level in factors),
-            colouring="scale",
-            halo=FACTOR_HALO,
-        )
-    if quantity == "weight":
-        weights = tuple(float(level) for level in levels.weight_levels)
-        return DrapeContours(
-            weights, (False,) * len(weights), colouring="scale", halo=WEIGHT_HALO, dashed=True
-        )
-    return None
-
-
-#: A model ranked first and a count of families are drawn on squares this many to a cell side,
-#: the image the areas between the cell centres are drawn on (``deposit_maps.map_contours``).
-AREA_PIXELS_PER_CELL = 8
-#: The longest side, in pixels, of an image drawn from those areas: a texture side every WebGL
-#: device accepts (``scene_imagery.GEOLOGY_DRAPE_PIXELS``).
-AREA_IMAGE_PIXELS = 4096
-
-
-def _transform(values: np.ndarray, extent):
-    from affine import Affine
-
-    west, south, east, north = (float(value) for value in extent)
-    rows, columns = values.shape
-    return Affine((east - west) / columns, 0.0, west, 0.0, -(north - south) / rows, north)
-
-
-def _area_image(areas: Sequence[tuple[int, Any]], shape, transform) -> tuple[np.ndarray, Any]:
-    """``areas`` (code, geometry) drawn as class codes on squares an
-    ``AREA_PIXELS_PER_CELL``-th of a cell across (fewer where the image would pass
-    ``AREA_IMAGE_PIXELS``), NaN where no area lies; with the image's transform."""
-
-    from affine import Affine
-    from rasterio.features import rasterize
-
-    rows, columns = shape
-    factor = max(1, min(AREA_PIXELS_PER_CELL, AREA_IMAGE_PIXELS // max(rows, columns)))
-    fine = Affine(transform.a / factor, 0.0, transform.c, 0.0, transform.e / factor, transform.f)
-    drawn = [(geometry, code) for code, geometry in areas if not geometry.is_empty]
-    out = np.full((rows * factor, columns * factor), np.nan)
-    if drawn:
-        codes = rasterize(
-            drawn, out_shape=out.shape, transform=fine, fill=-1, dtype="int32", all_touched=False
-        )
-        out = np.where(codes >= 0, codes.astype(float), np.nan)
-    return out, fine
-
-
-def deposit_map_drapes(run: Path, epsg: int) -> tuple[list[dict], str]:
-    """A deposit-maps run's rasters (its scientific folder) as ground images in the view's
-    ``epsg``, hidden when the page opens, with the run's id: each model's maps on the limits the
-    run recorded, drawn between their cell centres (``ImageKind.SURFACE``), then the model ranked
-    first and the families of evidence observing each cell in the package's classes, drawn from
-    the areas the package contours between the cell centres. Cells outside the licence and where
-    nothing is observed are clear."""
-
-    from mining_pipeline.products import between_centres, color_ramps, mineral_systems
-    from mining_pipeline.products.deposit_maps import SUMMARY_FILE, coverage_classes, map_contours
-    from mining_pipeline.products.licence_scene import legend
-    from mining_pipeline.products.map_sheets import raster_in_crs
-    from mining_pipeline.products.scene_imagery import class_legend
-    from mining_pipeline.products.scene_value_drape import surface_drape
-    from mining_pipeline.products.sheet_package import run_folder
-
-    folder, run_id = run_folder(Path(run), "interpretation.deposit-maps", SUMMARY_FILE)
-    summary = json.loads((folder / SUMMARY_FILE).read_text(encoding="utf-8"))
-    group = f"Deposit maps ({run_id})"
-    labels = {item["model"]: item["label"] for item in summary["models"]}
-    rasters = summary["rasters"]
-    drapes = []
-    for model in labels:
-        for quantity, name in MAP_NAMES.items():
-            if quantity not in rasters.get(model, {}):
-                continue
-            item = rasters[model][quantity]
-            values, extent = raster_in_crs(folder / item["path"], [1], epsg)
-            recorded = item["colour_scale"]
-            style = color_ramps.quantity_style(
-                recorded["quantity"],
-                unit=recorded["unit"],
-                signed=recorded["normalization"] == "symmetric",
-            )
-            scale = color_ramps.resolve_scale(
-                style, values[0], limits=(recorded["minimum"], recorded["maximum"])
-            )
-            drapes.append(
-                {
-                    "name": f"{labels[model]} · {name}",
-                    "group": group,
-                    "extent": extent,
-                    **surface_drape(
-                        values[0], extent, scale, contours=map_contour_levels(quantity)
-                    ),
-                    "role": "interpretation",
-                    "legend": legend(scale, note=MAP_NOTES[quantity]),
-                    "visible_default": False,
-                }
-            )
-    coverage = rasters.get("coverage") or {}
-    weights = _model_grids(folder, rasters, "weight", epsg)
-    areas: dict[str, list[tuple[int, Any]]] = {}
-    if weights:
-        grid, extent = next(iter(weights.values()))
-        transform = _transform(grid, extent)
-        contours = map_contours(
-            list(weights), _barren(summary), {},
-            {model: values for model, (values, _) in weights.items()}, transform,
-        )  # fmt: skip
-        # The codes of the run's leading-model raster (deposit_maps._leading_classes): barren
-        # ground 0, every other model its place among the run's models from 1.
-        order = list(labels)
-        barren = _barren(summary)
-        areas["leading_model"] = [
-            (0 if model == barren else order.index(model) + 1, region)
-            for model, region in contours.regions.items()
-        ]
-    if "families_observed" in coverage:
-        values, extent = raster_in_crs(folder / coverage["families_observed"], [1], epsg)
-        count = np.where(values[0] == 255, np.nan, values[0])
-        transform = _transform(count, extent)
-        areas["families_observed"] = [
-            (code, between_centres.band(count, transform, code - 0.5, code + 0.5))
-            for code, _label, _colour in coverage_classes(len(coverage.get("bands") or []))
-        ]
-    for key, name, note, found in (
-        ("leading_model", LEADING_MAP, LEADING_NOTE, coverage.get("leading_classes") or []),
-        (
-            "families_observed",
-            FAMILIES_MAP,
-            FAMILIES_NOTE,
-            coverage_classes(len(coverage.get("bands") or [])),
-        ),
-    ):
-        if key not in coverage or not found or key not in areas:
-            continue
-        values, extent = raster_in_crs(folder / coverage[key], [1], epsg)
-        codes, _fine = _area_image(areas[key], values[0].shape, _transform(values[0], extent))
-        classes = {int(code): (str(colour), 1.0, str(label)) for code, label, colour in found}
-        image = mineral_systems.class_rgba(codes, classes, np.isfinite(codes))
-        drapes.append(_class_drape(name, group, extent, image, class_legend(classes, note=note)))
-    return drapes, run_id
-
-
-def _barren(summary: dict) -> str:
-    """The model a deposit-maps run's record names barren ground: its licence's, else the one
-    model it mapped by its relative weight alone (the run maps no Bayes factor of barren ground
-    against itself)."""
-
-    named = (summary.get("licence") or {}).get("barren")
-    if named:
-        return str(named)
-    return next(
-        model
-        for model, items in summary["rasters"].items()
-        if model != "coverage" and "against_others" not in items
-    )
-
-
-def _model_grids(folder: Path, rasters: dict, quantity: str, epsg: int) -> dict[str, tuple]:
-    """Each model's raster of ``quantity`` the run recorded, in ``epsg``: (values, extent)."""
-
-    from mining_pipeline.products.map_sheets import raster_in_crs
-
-    found = {}
-    for model, items in rasters.items():
-        if model == "coverage" or quantity not in items:
-            continue
-        values, extent = raster_in_crs(folder / items[quantity]["path"], [1], epsg)
-        found[model] = (values[0], extent)
-    return found
-
-
-def deposit_map_outlines(run: Path, epsg: int) -> list[dict]:
-    """A deposit-maps run's contours and areas as outline layers on the ground, as its package
-    draws them between the cell centres (``deposit_maps.map_contours``, from the run's rasters
-    in the view's ``epsg``), all hidden when the page opens: per deposit model its Bayes factor
-    against barren ground at the processing standard's levels, in the colours of the factor
-    scale, and its relative weight, in the weight scale's; then the edges of the ground each model
-    ranks first, in the model's colour."""
-
-    from mining_pipeline.products import between_centres, color_ramps
-    from mining_pipeline.products.deposit_maps import (
-        SUMMARY_FILE,
-        contour_label,
-        factor_colour,
-        map_contours,
-        weight_colour,
-    )
-    from mining_pipeline.products.sheet_package import run_folder
-
-    folder, _run_id = run_folder(Path(run), "interpretation.deposit-maps", SUMMARY_FILE)
-    summary = json.loads((folder / SUMMARY_FILE).read_text(encoding="utf-8"))
-    labels = {item["model"]: item["label"] for item in summary["models"]}
-    barren = _barren(summary)
-    rasters = summary["rasters"]
-    weights = _model_grids(folder, rasters, "weight", epsg)
-    factors = _model_grids(folder, rasters, "against_barren", epsg)
-    if not weights:
-        return []
-    grid, extent = next(iter(weights.values()))
-    contours = map_contours(
-        list(weights), barren,
-        {model: values for model, (values, _) in factors.items()},
-        {model: values for model, (values, _) in weights.items()},
-        _transform(grid, extent),
-    )  # fmt: skip
-    layers = []
-    for model in contours.weights:
-        for quantity, found, colour_of, name in (
-            ("against_barren", contours.factors.get(model, []), factor_colour, FACTOR_CONTOURS),
-            ("weight", contours.weights[model], weight_colour, WEIGHT_CONTOURS),
-        ):
-            layers.append(
-                between_centres.outline_layer(
-                    f"{labels[model]} · {name}",
-                    [
-                        (
-                            f"{quantity}:{item.level:g}",
-                            contour_label(quantity, item.level),
-                            colour_of(item.level),
-                            item.geometry,
-                        )
-                        for item in found
-                    ],
-                )  # fmt: skip
-            )
-    layers.append(
-        between_centres.outline_layer(
-            LEADING_OUTLINES,
-            [
-                (
-                    model,
-                    labels[model],
-                    color_ramps.deposit_colour(model, barren=model == barren),
-                    region,
-                )
-                for model, region in contours.regions.items()
-            ],
-            line_width=between_centres.AREA_LINE_WIDTH,
-        )  # fmt: skip
-    )
-    return [layer for layer in layers if layer is not None]

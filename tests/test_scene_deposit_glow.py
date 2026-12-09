@@ -2,7 +2,8 @@
 shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
 choice of 7 December 2026), its leading deposit model's colour on its label's dot, glowing in one
 white as strongly as that model's Bayes factor against barren ground, none below 3, and solid
-whether it glows or not when the page opens (the owner's request of 9 December 2026); a body whose
+whether it glows or not when the page opens (the owner's request of 9 December 2026), drawn as the
+model cells it holds (the owner's decision of 9 December 2026); a body whose
 run ranks barren ground first is filled like the rest and glows by the same rule. Colour bodies by
 deposit model, under Display and on when the page opens (the owner's request of 9 December 2026),
 fills them in their models' colours. Lowering the opacity of bodies and shells draws them
@@ -14,12 +15,10 @@ import json
 
 import numpy as np
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.core.interpretation.deposit_bands import evidence_band, glow_band
 from mining_pipeline.products import color_ramps
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
+from mining_pipeline.products.scene_compose import cell_record
 from mining_pipeline.products.scene_deposits import body_fill, model_colour
 from tests.helpers.browser import (
     before_first_draw,
@@ -45,6 +44,9 @@ BODIES = [
 ]
 QUANTITIES = {"magnetic": "susceptibility", "electrical": "chargeability"}
 RADIUS = 60.0
+#: The side of the bodies' cells: each body is the cells of a ball of RADIUS whose centres it
+#: holds, drawn as those cells (the owner's decision of 9 December 2026).
+CELL = 10.0
 SPACING = 240.0
 FIRST = -720.0
 DEPTH = -120.0
@@ -56,6 +58,16 @@ def saturation(rgb: np.ndarray) -> np.ndarray:
     body's colour."""
 
     return (rgb.max(axis=1) - rgb.min(axis=1)) / np.maximum(rgb.max(axis=1), 1)
+
+
+def ball_cells(centre, radius: float = RADIUS, cell: float = CELL) -> dict:
+    """The cells of ``cell`` metres a side whose centres lie within ``radius`` of ``centre``, as
+    a body's record carries them (``scene_compose.cell_record``)."""
+
+    steps = np.arange(-radius + cell / 2, radius, cell)
+    offsets = np.stack(np.meshgrid(steps, steps, steps, indexing="ij"), -1).reshape(-1, 3)
+    offsets = offsets[np.linalg.norm(offsets, axis=1) <= radius]
+    return cell_record(np.asarray(centre, float) + offsets, cell)
 
 
 def _sphere(centre, radius, n=24):
@@ -89,9 +101,6 @@ def _scene() -> dict:
 
     scene = _licence()
     _terrain(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (110, 110, 110, 255)
-    scene["surfaces"] = [{"name": "Ground", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
     base, bodies = scene["bodies"][0], []
     for k, (model, factor, barren, method) in enumerate(BODIES):
@@ -109,14 +118,13 @@ def _scene() -> dict:
             "leading": leading, "top": barren_model if barren else leading,
             "barren_weight": 0.68 if barren else 0.25, "models": [leading, barren_model],
         }  # fmt: skip
-        points, faces = _sphere((FIRST + SPACING * k, 0.0, DEPTH), RADIUS)
         bodies.append({
             **{key: value for key, value in base.items() if key not in ("vertices", "faces")},
             "name": f"B{k}", "node_id": f"deposit:{k}", "quantity": "deposit_body",
             "level_kind": "absolute", "colour": list(body_fill(quantity)),
             "visible_default": True, "leading": True, "scope": "Deposit hypotheses: hypotheses",
             "scope_method": "deposit hypotheses", "deposit": deposit,
-            **encode_display_surface(points, faces),
+            "cell_mask": ball_cells((FIRST + SPACING * k, 0.0, DEPTH)),
         })  # fmt: skip
     scene["bodies"] = bodies
     return scene
@@ -126,7 +134,7 @@ GLOW = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='glow';out.textContent=JSON.stringify(result);document.body.append(out);};
- const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
+ const wait=()=>{try{draw();if(three?.pending()!==0){setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],1000);
   result.opened=S.bodies.map((_,i)=>visible[i]);result.opacity=S.bodies.map((_,i)=>bodyOpacity(i));
   // Colour bodies by deposit model opens on; the quantities' fills are read with it off.
@@ -140,9 +148,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const mean=(points)=>[0,1,2].map(c=>points.reduce((s,p)=>s+p[c],0)/points.length);
    const around=(c,r)=>mean([...Array(12).keys()].map(k=>{const a=k*Math.PI/6;return at(c.x+r*Math.cos(a),c.y+r*Math.sin(a));}));
    return S.bodies.map((_,i)=>{const x=__FIRST__+__SPACING__*i,c=project(x,0,__DEPTH__),edge=project(x+__RADIUS__,0,__DEPTH__),r=Math.hypot(edge.x-c.x,edge.y-c.y);
-    return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
+    return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r)};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
-  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.behind=hidden.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
+  result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.behind=hidden.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
@@ -221,19 +229,10 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert np.abs(centre[4] - centre[2]).max() < 16, centre
     assert np.abs(centre[5] - centre[3]).max() < 16, centre
     assert centre[6][2] < 0.85 * min(centre[6][0], centre[6][1]), centre[6]
-    # A glowing body is lit as every solid is, so its shape reads: halfway out toward the key
-    # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
-    # on the other side. The white toward its silhouette, the more the stronger its evidence,
-    # evens the two sides a little: the very strong body leads by 9, the strong one by 18.
-    lit = np.array(result["lit"], float)
-    for k in (0, 1, 2, 6):
-        toward_key, away = lit[k]
-        assert toward_key.sum() > away.sum() + 5, (k, lit[k])
-
-    # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
-    # saturation falls; a body below 3 turns no whiter.
+    # Toward its silhouette a glowing body's cells turn whiter, the more so the stronger its
+    # evidence: its saturation falls; a body below 3 turns no whiter.
     whiter = saturation(centre) - saturation(rim)
-    assert whiter[0] > whiter[1] > whiter[2] > 0.07, (whiter, centre, rim)
+    assert whiter[0] > whiter[1] > whiter[2] > 0.05, (whiter, centre, rim)
     assert whiter[3] < 0.03 and whiter[5] < 0.03, whiter
     # The deposit model is the dot on each body's label and in the layer tree, in its colour.
     models = {"rgb(245,141,88)", "rgb(244,174,30)"}
@@ -306,12 +305,11 @@ def test_the_bodies_their_legend_and_details_read_in_mongolian(tmp_path):
     scene = _scene()
     page = tmp_path / "glow.html"
     page.write_text(render_scene_html(scene), encoding="utf-8")
-    # The fixture's own names: its project, run, ground image, model and bodies.
+    # The fixture's own names: its project, run, model and bodies.
     data = {
         scene["project"],
         scene["run_id"],
         scene["status"],
-        "Ground",
         "hypotheses",
         "mag: model",
     }

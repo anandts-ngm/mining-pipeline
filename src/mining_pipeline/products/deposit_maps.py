@@ -11,24 +11,21 @@ model), ``package/`` holds, as every package does (``package_outputs``):
   ``rasters/<model>_weight.tif``: its relative weight; ``rasters/leading_model.tif``: the model
   ranked first; ``rasters/families_observed.tif`` and ``rasters/coverage.tif`` (one band per
   family): which families observed each cell. Float rasters hold NaN where no family observes
-  a cell and outside the licence; every raster is north-up in the licence's CRS, so the 3-D view
-  can drape it as it lies;
+  a cell and outside the licence; every raster is north-up in the licence's CRS;
 - the sheets (a summary with the leading model, the coverage, one map per model, the test on the
   drilled holes, Methods and Sources) as PNGs and one PDF;
 - the GeoPackage (licence, detail areas and the drilled holes tested), the tables, the QGIS
   project, the Facts, the Sources and the index.
 
-The sheets and the 3-D view draw the maps between the centres of their cells
-(``between_centres``, the owner's decision of 2 December 2026): a 50 m cell is the centre of a
-250 m window, so the cells drawn whole show the grid, not the evidence. Every map is a map page
-of the shared layout (``sheet_package.map_page``). Each model's map is drawn as an image
-interpolated bilinearly between the centres (``map_sheets.draw_surface``), the model ranked
-first as the model whose interpolated relative weight is the largest and the coverage as the
-interpolated count of families rounded (``map_sheets.draw_classes``), without contours: the
-3-D view alone contours the maps (:func:`map_contours`, the owner's request of 7 December 2026):
-each model's Bayes factor against barren ground at the bounds of Kass and Raftery's bands of
-evidence, its relative weight at the processing standard's levels, and where it ranks first.
-Every page says so, and the rasters keep the cells, the values.
+The sheets draw the maps between the centres of their cells (``between_centres``, the
+owner's decision of 2 December 2026): a 50 m cell is the centre of a 250 m window, so the cells
+drawn whole show the grid, not the evidence. Every map is a map page of the shared layout
+(``sheet_package.map_page``). Each model's map is drawn as an image interpolated bilinearly
+between the centres (``map_sheets.draw_surface``), the model ranked first as the model whose
+interpolated relative weight is the largest and the coverage as the interpolated count of
+families rounded (``map_sheets.draw_classes``), without contours. The 3-D view draws neither the
+maps nor their outlines (the owner's decisions of 9 December 2026). Every page says so, and the
+rasters keep the cells, the values.
 
 Nothing here computes a scientific quantity: the maps are ``core.interpretation.deposit_maps``'s
 and the test ``deposit_map_validation``'s. A Bayes factor is drawn as its log10 on one diverging
@@ -38,9 +35,7 @@ scale for every model, so a colour means the same factor on every sheet.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,13 +59,8 @@ __all__ = [
     "OUTSIDE",
     "QUALIFICATION",
     "SUMMARY_FILE",
-    "MapContours",
     "between_centres_note",
-    "contour_label",
     "coverage_classes",
-    "factor_colour",
-    "map_contours",
-    "weight_colour",
     "write_maps",
 ]
 
@@ -172,8 +162,8 @@ def _leading_classes(compiled, models: Sequence[str]) -> list[tuple[int, str, st
 
 
 def coverage_classes(families: int) -> list[tuple[int, str, str]]:
-    """The classes (code, label, colour) the families-observed raster is drawn in, by the
-    package and the 3-D view alike."""
+    """The classes (code, label, colour) the families-observed raster is drawn in, on the
+    sheets and in the QGIS project alike."""
 
     # A cell no family observes is drawn pale, so the ramp's darkest end is not read as evidence.
     colours = color_ramps.sample_colours("magnitude", families)
@@ -187,87 +177,14 @@ def _hex(rgb) -> str:
     return "#{:02x}{:02x}{:02x}".format(*(int(round(255 * part)) for part in rgb[:3]))
 
 
-# ---- the maps drawn between their cell centres ---------------------------------------------------
-@dataclass(frozen=True)
-class MapContours:
-    """What the 3-D view draws of the maps between their cell centres (``between_centres``),
-    where the sheets draw the maps as images alone: per deposit model
-    its contours of the Bayes factor against barren ground, each :class:`Contour` at its factor
-    (``factors``), and of its relative weight (``weights``); and, for every model barren ground
-    included, where it ranks first (``regions``), its relative weight interpolated between the
-    cell centres at least every other model's."""
-
-    factors: dict[str, list[between_centres.Contour]]
-    weights: dict[str, list[between_centres.Contour]]
-    regions: dict[str, Any]
-
-
-def map_contours(
-    models: Sequence[str],
-    barren: str,
-    against_barren: Mapping[str, np.ndarray],
-    weights: Mapping[str, np.ndarray],
-    transform,
-) -> MapContours:
-    """The contours and areas of the maps, each grid north row first on ``transform``, as the
-    3-D view draws them from the run's rasters (``scene_deposits.deposit_map_outlines``). The
-    levels are the processing standard's (``map_display.deposit_maps``)."""
-
-    levels = between_centres.display_standard().deposit_maps
-    factors: dict[str, list[between_centres.Contour]] = {}
-    for model in models:
-        if model == barren or model not in against_barren:
-            continue
-        found = between_centres.contour_lines(
-            against_barren[model], transform, [math.log10(level) for level in levels.factor_levels]
-        )
-        factors[model] = [
-            between_centres.Contour(float(round(10.0**item.level, 6)), item.geometry)
-            for item in found
-        ]
-    weighted = {
-        model: between_centres.contour_lines(weights[model], transform, levels.weight_levels)
-        for model in models
-        if model != barren and model in weights
-    }
-    ranked = [model for model in models if model in weights]
-    regions = between_centres.leading([weights[model] for model in ranked], transform)
-    return MapContours(factors, weighted, dict(zip(ranked, regions, strict=True)))
-
-
-def contour_label(quantity: str, level: float) -> str:
-    """A contour's words, as the 3-D view's legend gives them."""
-
-    if quantity == "against_barren":
-        from mining_pipeline.core.interpretation.deposit_bands import glow_band
-
-        return f"Bayes factor {level:g} against barren ground ({glow_band(level)} evidence)"
-    return f"relative weight {level:g}"
-
-
 def between_centres_note(cell_m: float) -> str:
     """What every map page drawn between the cell centres says of it."""
 
     return (
         "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
         f"{cell_m:g} m cells, never into a cell nothing observes; a display only, without "
-        "contours (the 3-D view contours the maps). The cells, the package's rasters, are the "
-        "values every number is read from."
+        "contours. The cells, the package's rasters, are the values every number is read from."
     )
-
-
-def factor_colour(level: float) -> str:
-    """The colour of a Bayes factor's contour in the 3-D view: the factor scale's at its
-    log10."""
-
-    return _hex(color_ramps.colourize(np.array([math.log10(level)]), _factor_scale([0.0]))[0] / 255)
-
-
-def weight_colour(level: float) -> str:
-    """The colour of a relative weight's contour in the 3-D view: the weight scale's at the
-    level."""
-
-    return _hex(color_ramps.colourize(np.array([level]), _weight_scale([0.0]))[0] / 255)
 
 
 def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict[str, Any]]]:
@@ -539,7 +456,7 @@ def _summary_sheet(context):
     # The model ranked first is drawn on the squares the maps are drawn on: each model's relative
     # weight interpolated between the cell centres, and each square in the colour of the model
     # whose weight is the largest there, so neighbouring models meet where two interpolated
-    # weights are equal, where the 3-D view draws the edge of the ground each ranks first.
+    # weights are equal.
     _image, drawn = map_sheets.draw_classes(
         page.axes, [context["grid"].spread(weights) for weights in values.weights],
         _extent(context), colours, frame=page.frame, alpha=MAP_OPACITY,
@@ -580,8 +497,8 @@ def _coverage_sheet(context):
     page = _page(context, "Which families of evidence observe each cell")
     classes = coverage_classes(len(FAMILIES))
     # A count's ground is where the count of families, interpolated between the cell centres,
-    # rounds to it (half-way counts round up, as the 3-D view's bands hold them): two
-    # neighbouring counts meet half-way between their cells' centres.
+    # rounds to it (half-way counts round up): two neighbouring counts meet half-way between
+    # their cells' centres.
     _image, drawn = map_sheets.draw_classes(
         page.axes, [context["grid"].spread(values.families_observed.astype(float))],
         _extent(context), {code: colour for code, _label, colour in classes},
@@ -868,17 +785,11 @@ def _methods(context) -> list[str]:
         context["set_aside_text"],
         "Each map is tested on the drilled holes (see the test sheet).",
         "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
-        "sheets and the 3-D view draw each map as an image interpolated bilinearly between the "
-        "cell centres, its weights taken over the centres that hold a value, never into a cell "
-        "nothing observes; the model ranked first is the model whose interpolated relative "
-        "weight is the largest, and the coverage the interpolated count of families rounded. "
-        "The sheets draw no contours; the 3-D view contours each deposit model's Bayes factor "
-        "against barren ground at "
-        + ", ".join(f"{level:g}" for level in context["display"].factor_levels)
-        + " (the bounds of Kass and Raftery's bands of evidence, 1995) and its relative weight "
-        "at "
-        + ", ".join(f"{level:g}" for level in context["display"].weight_levels)
-        + " (judgement). The rasters keep the cells, the values every number is read from.",
+        "sheets draw each map as an image interpolated bilinearly between the cell centres, its "
+        "weights taken over the centres that hold a value, never into a cell nothing observes; "
+        "the model ranked first is the model whose interpolated relative weight is the largest, "
+        "and the coverage the interpolated count of families rounded. Nothing is contoured. The "
+        "rasters keep the cells, the values every number is read from.",
     ]
 
 
@@ -1126,7 +1037,6 @@ def write_maps(
         "surface_reach": list(record.get("surface_reach") or []),
         "populations": list(record.get("populations") or []),
         "drilling": dict(record.get("drilling") or {}),
-        "display": between_centres.display_standard().deposit_maps,
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]
     sheets = [
@@ -1257,8 +1167,8 @@ def write_maps(
     }
     document = finite_or_none(facts)
     write_json(folder / f"{stem}_Facts.json", document)
-    # The run's own record, where the 3-D view and later operations read the maps; its raster
-    # paths are relative to the output folder, because the run is written to staging and moved.
+    # The run's own record; its raster paths are relative to the output folder, because the run
+    # is written to staging and moved.
     write_json(output / SUMMARY_FILE, document)
     package_outputs.write_index(folder, stem, project=spec.project, package="deposit maps")
     tested = [row for row in validation.get("results", []) if row.get("auc") is not None]

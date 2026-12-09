@@ -1,5 +1,6 @@
-"""The 3-D view's light keeps the legends: a body's face lit head-on is drawn in its swatch's
-colour, within a stated CIEDE2000, in a plan and a level view, by a matte light chosen for it
+"""The 3-D view's light keeps the legends: a body is blocks on its model's cells, lit face by
+face, and the face of a cell square to the view is drawn in its swatch's colour, within a stated
+CIEDE2000, its top seen from above and its side seen level, by a matte light chosen for it
 (scene_three.ts)."""
 
 from __future__ import annotations
@@ -10,10 +11,9 @@ import math
 import numpy as np
 import pytest
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import shell_colour
+from mining_pipeline.products.scene_compose import cell_mask, shell_colour
 from tests.helpers.browser import (
     FIRST_DRAW,
     browser_result,
@@ -23,11 +23,12 @@ from tests.helpers.browser import (
 )
 from tests.helpers.scenes import _scene
 
-#: The largest CIEDE2000 between a shell's swatch and its face lit head-on, and for a categorical
-#: colour (a quantity without a palette position), and the most on average, from level to plan.
-#: Measured: 1.16 at most in plan and 1.08 level, shells and categorical colours alike, 0.75 on
-#: average in plan and 0.85 level.
-DELTA_E00 = {"shell": 1.3, "categorical": 1.3, "mean": 0.9}
+#: The largest CIEDE2000 between a swatch and the face of a cell square to the view, a cell's top
+#: seen from straight above and its side seen level, and the most on average. The key light,
+#: from the viewer's upper right, meets such a face at 30 degrees, so a top takes 0.98 of the
+#: light a face square to the key would and a side, lit less by the sky, 0.86.
+#: Measured: 0.72 at most from above and 0.44 on average; 3.73 and 3.43 level.
+DELTA_E00 = {"plan": {"most": 0.9, "mean": 0.6}, "level": {"most": 4.0, "mean": 3.6}}
 #: The canvas's WebGL 2 context, which the checks read the canvas through.
 CONTEXT = "const context=canvas.getContext('webgl2');"
 #: The key light's direction in view space (scene_shading.ts), from the viewer's upper right.
@@ -68,57 +69,82 @@ def _quad(centre, normal, half=15.0):
     return np.array(corners), np.array([[0, 1, 2], [0, 2, 3]])
 
 
-@pytest.mark.parametrize("view", ["plan", "level"])
-def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view):
-    skimage_color = pytest.importorskip("skimage.color")
-    browser = require_browser("the light keeps the legends")
-    colours = legend_colours()
-    scene = _scene()
-    scene["drillholes"], scene["geology"] = [], []
-    # The view turns the world into view space: in plan view (yaw 0, pitch 0) not at all; in a
-    # level view looking north, a world normal (x, -z, y) faces view-space (x, y, z). Each quad
-    # faces the key light in the view it is measured in, 16 m across and 42 m apart.
-    light = KEY_LIGHT if view == "plan" else np.array([KEY_LIGHT[0], -KEY_LIGHT[2], KEY_LIGHT[1]])
-    base, bodies, centres = scene["bodies"][0], [], []
-    for k, (name, colour) in enumerate(colours.items()):
-        column, row = k % 9, k // 9
-        across, up = -168.0 + 42.0 * column, 126.0 - 42.0 * row
-        centre = (across, up, 0.0) if view == "plan" else (across, 0.0, up)
-        centres.append(centre)
-        bodies.append({**base, "name": name, "quantity": None, "level": None, "colour": list(colour),
-                       **encode_display_surface(*_quad(centre, light, half=8.0))})  # fmt: skip
-    scene["bodies"] = bodies
-    pitch = 0 if view == "plan" else 1.5707
-    checks = r"""
+#: The side of each cell the tests draw, in metres.
+CELL_M = 16.0
+
+
+def _cell_body(base: dict, name: str, colour, centre) -> dict:
+    """A body of one cell centred on ``centre``, in ``colour``."""
+
+    held = np.ones((1, 1, 1), dtype=bool)
+    corner = np.asarray(centre, dtype=float) - CELL_M / 2
+    body = {key: value for key, value in base.items() if key not in ("vertices", "faces")}
+    return {**body, "name": name, "quantity": None, "level": None, "colour": list(colour),
+            "visible_default": True, "cell_mask": cell_mask(held, tuple(corner), CELL_M)}  # fmt: skip
+
+
+#: Run before the first frame: for each pose (yaw, pitch and the points to read), the camera
+#: turned to it, looking at the middle of the points from 400 m, and the colour drawn at each
+#: point.
+POSES = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=false;camera.orient(0,__PITCH__);draw();__CONTEXT__
-  const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
-  result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];});
+  showGround=showFloor=false;const context=canvas.getContext('webgl2');
+  result.views=__POSES__.map(([yaw,pitch,points])=>{const middle=[0,1,2].map(a=>points.reduce((sum,p)=>sum+p[a],0)/points.length);
+   camera.orient(yaw,pitch);camera.frame([middle[0]-O[0],middle[1]-O[1],(middle[2]-O[2])*vexag],400);draw();
+   const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   return points.map(([e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];});});
   result.glError=context.getError();
  }catch(e){result.error=String(e);}
  const out=document.createElement('pre');out.id='light-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },100));
-""".replace("__PITCH__", str(pitch)).replace("__CENTRES__", json.dumps(centres))
-    checks = checks.replace("__CONTEXT__", CONTEXT)
-    page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
+"""
+
+
+def _drawn(tmp_path, scene: dict, poses: list) -> list:
+    browser = require_browser("the light keeps the legends")
+    page = render_scene_html(scene).replace(
+        FIRST_DRAW, POSES.replace("__POSES__", json.dumps(poses)) + FIRST_DRAW
+    )
     path = tmp_path / "light.html"
     result = browser_result(
         browser, tmp_path, page, "light-result", window="900,700", path=path, url=path.as_uri()
     )
     assert "error" not in result and result["glError"] == 0, result
+    return result["views"]
+
+
+@pytest.mark.parametrize("view", ["plan", "level"])
+def test_a_cells_face_square_to_the_view_shows_its_legend_colour(tmp_path, view):
+    skimage_color = pytest.importorskip("skimage.color")
+    colours = legend_colours()
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    # One cell of each colour, 42 m apart: seen from above, the middle of its top is read; seen
+    # level from the south, looking north, the middle of its south side.
+    centres, points = [], []
+    for k in range(len(colours)):
+        column, row = k % 9, k // 9
+        across, up = -168.0 + 42.0 * column, 126.0 - 42.0 * row
+        centre = (across, up, 0.0) if view == "plan" else (across, 0.0, up)
+        centres.append(centre)
+        offset = (0.0, 0.0, CELL_M / 2) if view == "plan" else (0.0, -CELL_M / 2, 0.0)
+        points.append([c + o for c, o in zip(centre, offset, strict=True)])
+    scene["bodies"] = [
+        _cell_body(scene["bodies"][0], name, colour, centre)
+        for (name, colour), centre in zip(colours.items(), centres, strict=True)
+    ]
+    (pixels,) = _drawn(tmp_path, scene, [[0, 0 if view == "plan" else 1.5707, points]])
     swatches = np.array([[round(v * 255) for v in colour] for colour in colours.values()]) / 255
-    drawn = np.array(result["pixels"]) / 255
+    drawn = np.array(pixels) / 255
     errors = skimage_color.deltaE_ciede2000(
         skimage_color.rgb2lab(swatches), skimage_color.rgb2lab(drawn)
     )
     report = {name: round(float(error), 2) for name, error in zip(colours, errors, strict=True)}
-    shells = [error for name, error in report.items() if not name.startswith("categorical")]
-    limits = DELTA_E00
-    assert max(shells) <= limits["shell"], report
-    assert max(report.values()) <= limits["categorical"], report
-    assert np.mean(list(report.values())) < limits["mean"], report
+    limits = DELTA_E00[view]
+    assert max(report.values()) <= limits["most"], report
+    assert np.mean(list(report.values())) <= limits["mean"], report
 
 
 def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
@@ -149,7 +175,6 @@ def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
                 rgba,
                 legend={},
                 visible=True,
-                nearest=True,
             )
         )
     checks = r"""
@@ -171,44 +196,32 @@ window.addEventListener('load',()=>setTimeout(async()=>{
     assert result["pixels"] == [[200, 60, 30], [200, 60, 30]], result
 
 
-def test_a_stair_of_faces_is_shaded_as_its_slope(tmp_path):
-    """A shell contoured on a model's cells is a stair of flat faces; its shading normals follow
-    the slope the stair approximates, not each tread and riser."""
+def test_a_bodys_corners_point_out_between_its_faces(tmp_path):
+    """A body is lit face by face; the normals at its corners, which push its halo out, are the
+    mean of the faces meeting there, out of the body: on a box of two cells by one by one, each
+    of its eight corners points out between the three faces it joins, a unit normal leaning out
+    of each, and a corner with no face points straight up."""
 
-    node = require_node("smooth shading normals")
-    # A stair rising 1 m for every 2 m across (treads drawn in two 1 m faces), 6 m deep, wound so
-    # its faces look up and toward -x.
-    profile = [(0.0, 0.0)]
-    for _ in range(8):
-        x, z = profile[-1]
-        profile += [(x, z + 1), (x + 1, z + 1), (x + 2, z + 1)]
-    depth = 6
-    points = [(x, y, z) for x, z in profile for y in range(depth + 1)]
-    at = lambda j, y: j * (depth + 1) + y  # noqa: E731
-    faces = []
-    for j in range(len(profile) - 1):
-        for y in range(depth):
-            a, b, c, d = at(j, y), at(j + 1, y), at(j + 1, y + 1), at(j, y + 1)
-            faces += [[a, b, c], [a, c, d]]
+    node = require_node("the normals at a body's corners")
+    points = [(x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 2)] + [(9.0, 9.0, 9.0)]
+    quads = [
+        (0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)
+    ]  # fmt: skip
+    faces = [index for a, b, c, d in quads for index in (a, b, c, a, c, d)]
     checks = f"""
-const points={json.dumps(np.ravel(points).tolist())},faces={json.dumps(np.ravel(faces).tolist())};
-console.log(JSON.stringify([0,SceneShading.NORMAL_PASSES].map(passes=>Array.from(SceneShading.smoothNormals(points,faces,passes)))));
+const points={json.dumps(np.ravel(points).tolist())},faces={json.dumps(faces)};
+console.log(JSON.stringify([SceneShading.outwardSign(points,faces),Array.from(SceneShading.cornerNormals(points,faces))]));
 """
     result = run_product_script(node, tmp_path, "viewer/scene_shading.js", checks)
-    raw, smoothed = (
-        np.reshape(n, (-1, 3)) for n in json.loads(result.stdout.strip().splitlines()[-1])
-    )
-    slope = np.array([-1.0, 0.0, 2.0]) / math.sqrt(5)
-    inner = [at(j, y) for j in range(4, len(profile) - 4) for y in range(2, depth - 1)]
-
-    def off_slope(normals):
-        return np.degrees(np.arccos(np.clip(normals[inner] @ slope, -1, 1))).max()
-
-    # A vertex in the middle of a tread takes the tread's normal alone, 27 degrees off the slope;
-    # smoothed over its neighbours every vertex lies within 10 degrees of it.
-    assert off_slope(raw) > 20
-    assert off_slope(smoothed) < 10
-    assert np.allclose(np.linalg.norm(smoothed, axis=1), 1, atol=1e-5)
+    sign, normals = json.loads(result.stdout.strip().splitlines()[-1])
+    normals = np.reshape(normals, (-1, 3))
+    centre = np.array([1.0, 0.5, 0.5])
+    corners = np.array(points[:8], float)
+    assert sign == 1
+    assert np.allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-6)
+    assert (np.sign(normals[:8]) == np.sign(corners - centre)).all()
+    assert (np.abs(normals[:8]) > 0.2).all()
+    assert normals[8].tolist() == [0.0, 0.0, 1.0]
 
 
 def _linear(value: float) -> float:
@@ -217,49 +230,38 @@ def _linear(value: float) -> float:
 
 
 def test_the_light_is_matte(tmp_path):
-    """A face turned halfway between the key light and the eye, where a highlight would lie, is no
-    brighter than one lit head-on, and a face turned from the key keeps a good share of its light
-    instead of falling nearly black."""
+    """A cell's top seen from two tilts at which the key light meets it alike is drawn alike,
+    though at the first it lies square to the halfway between the key light and the eye, where a
+    highlight would lie; and the side of a cell turned from the key keeps a good share of its
+    light instead of falling nearly black."""
 
-    browser = require_browser("matte light")
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
-    base = scene["bodies"][0]
-    # In plan view the view space is the world's, the eye straight above.
-    toward_eye = KEY_LIGHT + [0.0, 0.0, 1.0]
-    away = np.array([-0.8, -0.6, 0.4])
-    normals = {
-        "head-on": KEY_LIGHT,
-        "highlight": toward_eye / np.linalg.norm(toward_eye),
-        "turned away": away / np.linalg.norm(away),
-    }
-    assert float(np.dot(normals["turned away"], KEY_LIGHT)) < 0
-    centres = [(-60.0 + 60.0 * k, 0.0, 0.0) for k in range(len(normals))]
-    scene["bodies"] = [
-        {**base, "name": name, "quantity": None, "level": None, "colour": [0.6, 0.6, 0.6],
-         **encode_display_surface(*_quad(centre, normal, half=8.0))}
-        for (name, normal), centre in zip(normals.items(), centres, strict=True)
-    ]  # fmt: skip
-    checks = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
- try {
-  showGround=showFloor=false;camera.orient(0,0);draw();__CONTEXT__
-  const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
-  result.pixels=__CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return data[i+1];});
-
- }catch(e){result.error=String(e);}
- const out=document.createElement('pre');out.id='matte-result';out.textContent=JSON.stringify(result);document.body.append(out);
-},100));
-""".replace("__CENTRES__", json.dumps(centres)).replace("__CONTEXT__", CONTEXT)
-    page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
-    path = tmp_path / "matte.html"
-    result = browser_result(browser, tmp_path, page, "matte-result", path=path, url=path.as_uri())
-    assert "error" not in result, result
-    head_on, highlight, turned_away = (_linear(value) for value in result["pixels"])
-    # A highlight of any strength would lift the face between the key and the eye above the face
-    # square to the key; without one it gets a little less of the key's light.
-    assert highlight <= head_on, result
-    # The face turned from the key is lit by the sky and ground alone: 0.46 of the head-on face's
-    # light under the hemisphere light (0.47 against the head-on face's 1.03).
-    assert turned_away >= 0.3 * head_on, result
+    scene["bodies"] = [_cell_body(scene["bodies"][0], "grey", [0.6, 0.6, 0.6], (0.0, 0.0, 0.0))]
+    # Tilted by ``pitch``, a top faces (0, sin, cos) in view space: the key light meets it alike
+    # at the same angle either side of its own tilt, and the halfway between the key and the eye
+    # lies at the tilt below it.
+    toward_key = math.atan2(KEY_LIGHT[1], KEY_LIGHT[2])
+    halfway = KEY_LIGHT + [0.0, 0.0, 1.0]
+    highlight = math.atan2(halfway[1], halfway[2])
+    other = 2 * toward_key - highlight
+    top = [[0.0, 0.0, CELL_M / 2]]
+    # Turned 0.6 east of north and tilted 0.9 from straight down, the camera sees the cell's west
+    # side, which faces away from the key light.
+    yaw, pitch = 0.6, 0.9
+    c, s, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
+    west = np.array([-c, -cp * s, sp * s])
+    assert float(np.dot(west, KEY_LIGHT)) < 0 and west[2] > 0
+    views = _drawn(
+        tmp_path,
+        scene,
+        [[0, highlight, top], [0, other, top], [0, 0, top], [yaw, pitch, [[-CELL_M / 2, 0, 0]]]],
+    )
+    # Each point is on the grey cell, not the slate backdrop.
+    assert all(len(set(view[0])) == 1 for view in views), views
+    at_highlight, at_other, from_above, turned_away = (_linear(view[0][1]) for view in views)
+    # A highlight of any strength would lift the top where the eye sees it mirror the key.
+    assert at_highlight == pytest.approx(at_other, abs=0.01), views
+    # The side turned from the key is lit by the sky and ground alone: 0.43 of the light,
+    # against the 0.98 a top takes from straight above.
+    assert turned_away >= 0.3 * from_above, views

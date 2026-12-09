@@ -8,9 +8,7 @@ import numpy as np
 from shapely.geometry import box
 
 from mining_pipeline.products import licence_scene
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.test_scene_opening import _licence, _terrain
 
@@ -30,7 +28,7 @@ DOTS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='dots';out.textContent=JSON.stringify(result);document.body.append(out);};
- const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'||!overlayFeatures.length){draw();setTimeout(wait,20);return;}
+ const wait=()=>{try{draw();if(three?.pending()!==0||!overlayFeatures.length){setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(GZ(0,0)-O[2])*vexag],700);
   // The dark runs along the area's southern edge, a horizontal line on the screen in plan, how
   // many pixels across the line is at the middle of its first dash, and how many pixels beside
@@ -60,9 +58,6 @@ def test_the_dashes_keep_their_size_on_the_screen_as_the_camera_zooms(tmp_path):
     browser = require_browser("the sub-areas' dashed outline")
     scene = _licence()
     _terrain(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (220, 210, 190, 255)
-    scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
     overlay = licence_scene.area_overlay([("North", box(-600, 0, 600, 400))])
     assert overlay is not None
     scene["overlays"] = [{**overlay, "category": "context"}]
@@ -73,8 +68,8 @@ def test_the_dashes_keep_their_size_on_the_screen_as_the_camera_zooms(tmp_path):
     # The camera came in close: the same ground spans far more of the screen.
     assert near["span"] > 1.5 * far["span"] or near["span"] > 1000, result
     for view in (far, near):
-        # Many dashes, black, on 60 % of a period of ten to twenty pixels however near the camera
-        # is, one or two pixels across and no light casing beside them.
+        # Many dashes, black on the grey relief, on 60 % of a period of ten to twenty pixels
+        # however near the camera is, one or two pixels across and no light casing beside them.
         assert len(view["lengths"]) > 15, view
         assert 5 <= np.median(view["lengths"]) <= 13, view
         assert 9.5 <= _median_gap(view["starts"]) <= 21, view

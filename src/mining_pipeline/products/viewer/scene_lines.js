@@ -3,7 +3,7 @@
 /* Every line the 3-D view draws (the owner's "yes" of 8 December 2026 to redoing how lines are
    drawn): the licence boundary, the sub-areas' outlines, the IP lines with their station ticks
    and survey arrows, every other outline on the ground (trend axes, trench axes and rims,
-   candidate areas, contours), a drill hole's trace and sleeves, the frame's grid,
+   candidate areas), a drill hole's trace and sleeves, the frame's grid,
    floor and droppers, the slice's edges on the ground, an IP section's frame and the measured
    line. Before, an outline on the ground was a ribbon a fixed number of metres wide (a 1,200th
    of the view's span, 15 to 20 m at Nudengiin Khar), which read as a road close up and as a
@@ -29,7 +29,7 @@
    changes a value. */
 const SceneLines = (() => {
     // The hierarchy of lines, heaviest first (the drawing standard of the 3-D view: the survey
-    // lines over the tracks and routes, then the contours): each heavier line is wider in its core
+    // lines over the tracks and routes): each heavier line is wider in its core
     // and in its whole drawn width. ``frame`` is the view's own grid, floor and droppers and an IP
     // section's frame, hairlines. The licence boundary and the sub-areas' outlines stand outside
     // it: thin black lines without a casing, the boundary solid and the sub-areas dashed (the owner's
@@ -40,13 +40,12 @@ const SceneLines = (() => {
         area: { width: 1.5, casing: 0 },
         survey: { width: 2.25, casing: 1 },
         track: { width: 1.75, casing: 0.75 },
-        contour: { width: 1.25, casing: 0.5 },
         frame: { width: 1, casing: 0 },
         // A band under a line over the stretch where it crosses something it tests (a trench
         // over its deposit body), as a hole's sleeve is wider than its trace; outside the order.
         sleeve: { width: 6, casing: 1 },
     };
-    const ORDER = ["survey", "track", "contour", "frame"];
+    const ORDER = ["survey", "track", "frame"];
     // The dark casing round a light line (Blueprint's dark gray 1, #1c2127) and the light one
     // round a dark line (Blueprint's light gray 5, #f6f7f9). Not
     // Blueprint's black: that is the open feature's rim, kept for it alone
@@ -178,16 +177,13 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
     /** The half width a set of lines is drawn at on the screen, in CSS pixels, which picks it. */
     const reach = (weight) => weight.width / 2 + weight.casing;
     /** The weight a layer of outlines on the ground is drawn at, by what its lines are: the
-        sub-areas' outlines, the survey lines (the IP lines, flight or walking lines), contours (a
-        layer drawn narrower, ``line_width`` below a half), else tracks, routes, axes and every
-        other outline. */
+        sub-areas' outlines, the survey lines (the IP lines, flight or walking lines), else tracks,
+        routes, axes and every other outline. */
     function weightOf(overlay) {
         if (overlay.label_role === "area")
             return WEIGHTS.area;
         if (overlay.label_role === "line" || overlay.role === "survey")
             return WEIGHTS.survey;
-        if ((overlay.line_width ?? 1) < 0.5)
-            return WEIGHTS.contour;
         return WEIGHTS.track;
     }
     /** Which stations of a line carry their number: one at each whole ``step`` of metres of

@@ -1,15 +1,13 @@
-"""How the 3-D view looks, apart from what it shows, and its Display group (scene_cell_bodies.ts,
-scene_lines.ts, scene_page.ts): every line keeps one width on the screen at any zoom, by weight in
-the stated order, and a snapshot draws it as many times wider as its picture is larger; an IP line
-is ticked at each of its stations and numbered along its chainage; a body drawn from its cells
-lies on their faces or, fully smoothed, within half a cell of them; Display holds the view's aids
-with the licence boundary and the sub-areas, and none of the look switches the owner had removed
-on 9 December 2026; see-through layers are mixed by their opacity alone; and every word Display
-shows reads in Mongolian."""
+"""How the 3-D view looks, apart from what it shows, and its Display group (scene_lines.ts,
+scene_page.ts): every line keeps one width on the screen at any zoom, by weight in the stated
+order, and a snapshot draws it as many times wider as its picture is larger; an IP line is ticked
+at each of its stations and numbered along its chainage; a body is written as its cells, one bit
+each; Display holds the view's aids with the licence boundary and the sub-areas, and none of the
+switches the owner had removed on 9 December 2026; see-through layers are mixed by their opacity
+alone; and every word Display shows reads in Mongolian."""
 
 from __future__ import annotations
 
-import base64
 import json
 from types import SimpleNamespace
 
@@ -19,10 +17,8 @@ import pytest
 from shapely.geometry import LineString, box
 
 from mining_pipeline.products import color_ramps, licence_scene
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_coincidence import cell_record
-from mining_pipeline.products.scene_compose import ground_image
+from mining_pipeline.products.scene_compose import cell_record, mask_cells
 from tests.helpers.browser import (
     before_first_draw,
     browser_result,
@@ -43,22 +39,12 @@ def _ip_line():
 
 
 def _scene():
-    """The licence on a pale ground, with its boundary, an IP line and a track."""
+    """The licence on its grey relief, with its boundary, an IP line and a track."""
 
     scene = _licence()
     _terrain(scene)
-    # The boundary inside the pale ground, so a line across it has the ground on both sides.
+    # The boundary inside the ground, so a line across it has the ground on both sides.
     scene["boundary"] = [[[-900, -300], [900, -300], [900, 300], [-900, 300], [-900, -300]]]
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (220, 210, 190, 255)
-    extent = (-1000, -500, 1000, 500)
-    scene["surfaces"] = [
-        {
-            "name": "Pale",
-            "extent": list(extent),
-            **ground_image(rgba, extent, kind=ImageKind.PICTURE),
-        }
-    ]
     ip = licence_scene.line_overlay([_ip_line()])
     track = licence_scene.outline_overlay(
         "Tracks", [("T1", LineString([(-400, -200), (400, -200)]))], "#20a0ff"
@@ -80,20 +66,21 @@ def test_the_ip_lines_carry_their_stations_in_their_one_colour():
 
 
 #: Run before the first frame: the widths of the boundary (y = -300), the IP line (y = 200) and
-#: the track (y = -200) across x = 125, between the IP line's stations, each as the pixels that differ from the pale ground, at
-#: two zooms; the IP line's ticks along a row 3 pixels above its middle and the stations'
-#: places; and its numbers close up and far off.
+#: the track (y = -200) across x = 125, between the IP line's stations, each as the pixels that
+#: differ from the grey ground 20 pixels beside it, at two zooms; the IP line's ticks along a row
+#: 3 pixels above its middle and the stations' places; and its numbers close up and far off.
 LINES = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
-  const ready=()=>{const ground=surfaces[surfaceIndex];return ground&&ground.status==='ready'&&overlayVisible.every((on,i)=>!on||overlayRings[i]);};
+  const ready=()=>{return three.pending()===0&&overlayVisible.every((on,i)=>!on||overlayRings[i]);};
   for(let k=0;k<400&&!ready();k++){draw();await new Promise(r=>setTimeout(r,20));}
   showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(GZ(0,0)-O[2])*vexag],1400);
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);return data;};
   const at=(data,x,y)=>{const i=4*((canvas.height-1-y)*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
-  const ground=[220,210,190],off=p=>Math.abs(p[0]-ground[0])+Math.abs(p[1]-ground[1])+Math.abs(p[2]-ground[2])>60;
-  const across=(data,e,n)=>{const p=project(e,n,GZ(e,n)),x=Math.round(p.x),y=Math.round(p.y);let width=0;for(let dy=-12;dy<=12;dy++)if(off(at(data,x,y+dy)))width++;return width;};
+  const onScreen=(e,n)=>{const p=project(e,n,GZ(e,n));return [Math.round(p.x),Math.round(p.y)];};
+  const across=(data,e,n)=>{const [x,y]=onScreen(e,n),ground=at(data,x,y-20);let width=0;
+   for(let dy=-12;dy<=12;dy++){const p=at(data,x,y+dy);if(Math.abs(p[0]-ground[0])+Math.abs(p[1]-ground[1])+Math.abs(p[2]-ground[2])>60)width++;}return width;};
   const widths=()=>{const data=pixels();return {boundary:across(data,125,-300),ip:across(data,125,200),track:across(data,125,-200)};};
   result.far=widths();camera.zoom(-700);result.near=widths();
   result.span=[project(-400,200,GZ(-400,200)).x,project(400,200,GZ(400,200)).x];
@@ -217,56 +204,30 @@ def test_an_ip_line_is_ticked_at_each_of_its_stations_and_numbered_along_it(line
     assert all(n % 200 == 0 for n in far) and len(far) < len(numbers), lines
 
 
-def _cells_checks(variant_checks: str) -> str:
-    return f"""
-const fail=m=>{{throw Error(m);}};
-// A bent body of 3 by 2 by 2 cells of 25 m less one corner cell, its lower corner at (1000, 2000, 300).
-const nx=3,ny=2,nz=2,bits=new Uint8Array(2);const held=(i,j,k)=>!(i===2&&j===1&&k===1);
-for(let k=0;k<nz;k++)for(let j=0;j<ny;j++)for(let i=0;i<nx;i++)if(held(i,j,k)){{const b=(k*ny+j)*nx+i;bits[b>>3]|=1<<(b&7);}}
-const mask={{origin:[1000,2000,300],cell:25,shape:[nx,ny,nz],held:Buffer.from(bits).toString('base64')}};
-{variant_checks}
-"""
-
-
-def test_a_body_drawn_from_its_cells_lies_on_their_faces_or_within_half_a_cell(tmp_path):
-    node = require_node("the bodies drawn from cells")
-    checks = _cells_checks(r"""
-const blocky=SceneCellBodies.cellBody(mask,'blocky'),smooth=SceneCellBodies.cellBody(mask,'smooth'),full=SceneCellBodies.cellBody(mask,'full');
-// Every corner of the blocky and the smooth-lit body lies on the cells' lattice.
-for(const body of [blocky,smooth])for(let p=0;p<body.positions.length;p++){const v=(body.positions[p]-mask.origin[p%3])/25;if(Math.abs(v-Math.round(v))>1e-9)fail('a corner off the lattice');}
-// The smooth-lit body has the blocky one's corners, shared, and other normals.
-const key=(a,p)=>[a[p],a[p+1],a[p+2]].join(','),corners=new Set();for(let p=0;p<blocky.positions.length;p+=3)corners.add(key(blocky.positions,p));
-const shared=new Set();for(let p=0;p<smooth.positions.length;p+=3)shared.add(key(smooth.positions,p));
-if(corners.size!==shared.size||[...shared].some(c=>!corners.has(c)))fail('the smooth-lit body moved a corner');
-if(smooth.faces.length!==blocky.faces.length)fail('the smooth-lit body has other faces');
-// The fully smoothed body moves each corner at most half a cell, and some by more than a tenth.
-let most=0;for(let p=0;p<full.positions.length;p+=3){const d=Math.hypot(full.positions[p]-smooth.positions[p],full.positions[p+1]-smooth.positions[p+1],full.positions[p+2]-smooth.positions[p+2]);most=Math.max(most,d);if(d>12.5+1e-6)fail('a corner moved '+d);}
-if(most<2.5)fail('the full smoothing moved nothing: '+most);
-// Closed and wound outward: the signed volume is the cells' (11 of 25 m).
-const volume=b=>{let v=0;for(let f=0;f<b.faces.length;f+=3){const [a,c,d]=[0,1,2].map(s=>3*b.faces[f+s]),p=b.positions;
- v+=(p[a]*(p[c+1]*p[d+2]-p[c+2]*p[d+1])-p[a+1]*(p[c]*p[d+2]-p[c+2]*p[d])+p[a+2]*(p[c]*p[d+1]-p[c+1]*p[d]))/6;}return v;};
-if(Math.abs(volume(blocky)-11*25**3)>1e-3||Math.abs(volume(smooth)-11*25**3)>1e-3)fail('not the cells volume: '+volume(blocky));
-console.log(JSON.stringify({most}));
-""")
-    result = run_node(
-        node, tmp_path, viewer_scripts("scene_shading.js", "scene_cell_bodies.js") + checks
-    )
-    assert json.loads(result.stdout)["most"] <= 12.5
-
-
 def test_a_cell_record_holds_the_cells_it_was_given():
+    """A body's cells are written one bit each, x fastest, then y, then z, in the box of the
+    cells it holds, deflated, and read back as written."""
+
+    import base64
+    import zlib
+
     centres = np.array([[12.5, 12.5, 12.5], [37.5, 12.5, 12.5], [37.5, 37.5, 62.5]]) + [
         1000,
         2000,
         300,
     ]
     record = cell_record(centres, 25.0)
+    assert record["encoding"] == "deflate_bits" and "beyond" not in record
     assert record["origin"] == [1000.0, 2000.0, 300.0] and record["shape"] == [2, 2, 3]
     bits = np.unpackbits(
-        np.frombuffer(base64.b64decode(record["held"]), np.uint8), bitorder="little"
+        np.frombuffer(zlib.decompress(base64.b64decode(record["held"])), np.uint8),
+        bitorder="little",
     )
     held = bits[: 2 * 2 * 3].reshape(3, 2, 2)
     assert sorted(map(tuple, np.argwhere(held))) == [(0, 0, 0), (0, 0, 1), (2, 1, 1)]
+    read, beyond, origin, cell = mask_cells(record)
+    assert np.array_equal(read, held.astype(bool)) and not beyond.any()
+    assert origin.tolist() == [1000.0, 2000.0, 300.0] and cell == 25.0
 
 
 def test_the_lines_weights_and_the_display_words(tmp_path):
@@ -277,24 +238,21 @@ const W=SceneLines.WEIGHTS,order=SceneLines.ORDER.map(k=>W[k]);
 for(let k=1;k<order.length;k++)if(!(order[k-1].width+2*order[k-1].casing>order[k].width+2*order[k].casing))fail('weights out of order at '+SceneLines.ORDER[k]);
 // The licence boundary and the sub-areas: thin lines without a casing, beside the order.
 for(const k of ['boundary','area'])if(W[k].casing!==0||W[k].width>1.5||SceneLines.ORDER.includes(k))fail('not thin and uncased: '+k);
-if(SceneCellBodies.OPENING!=='contour')fail('bodies open '+SceneCellBodies.OPENING);
-if(SceneLines.weightOf({label_role:'area'})!==W.area||SceneLines.weightOf({label_role:'line'})!==W.survey||SceneLines.weightOf({})!==W.track||SceneLines.weightOf({line_width:0.3})!==W.contour)fail('weightOf');
+if(SceneLines.weightOf({label_role:'area'})!==W.area||SceneLines.weightOf({label_role:'line'})!==W.survey||SceneLines.weightOf({})!==W.track)fail('weightOf');
 const numbered=SceneLines.stationNumbers([0,50,100,150,200,250,300],1);if(numbered.step!==100||numbered.indices.join()!=='0,2,4,6')fail(JSON.stringify(numbered));
-const words=[...SceneCellBodies.CHOICES.map(c=>c.label),'Bodies from cells','Focus','Leave focus','Display','Opacity of bodies and shells','Licence boundary','Sub-areas'];
+const words=['Focus','Leave focus','Display','Opacity of bodies and shells','Licence boundary','Sub-areas'];
 SceneI18n.set('mn');const missing=words.filter(w=>SceneI18n.t(w)===w);if(missing.length)fail('no Mongolian: '+missing.join(' | '));
 if(SceneI18n.t('Sub-areas')!=='Участик')fail('Sub-areas reads '+SceneI18n.t('Sub-areas'));
 """
     run_node(
         node,
         tmp_path,
-        viewer_scripts("scene_lines.js", "scene_shading.js", "scene_cell_bodies.js", language="en")
-        + checks,
+        viewer_scripts("scene_lines.js", language="en") + checks,
     )
 
 
 #: The Display group's rows and the groups of the tree; the licence boundary's and the sub-areas'
-#: ticks, which show and hide them; the bodies' choice, which redraws a body from its cells. Then
-#: focus on the body from its details and leave it by Esc, the camera gliding there and back: the
+#: ticks, which show and hide them. Then focus on the body from its details and leave it by Esc, the camera gliding there and back: the
 #: page's clock and its frames are the test's, so each glide is run to its end at once.
 DISPLAY = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -312,8 +270,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const boundary=document.getElementById('bnd');boundary.click();result.boundary=[showBoundary];boundary.click();result.boundary.push(showBoundary);
   const area=display.querySelector('input[data-ov]'),index=+area.dataset.ov;result.area=[S.overlays[index].name,overlayVisible[index]];
   area.click();result.area.push(overlayVisible[index]);area.click();result.area.push(overlayVisible[index]);
-  const select=document.getElementById('look-bodies');select.value='contour';select.dispatchEvent(new Event('change'));draw();const before=three.stats().triangles;
-  select.value='blocky';select.dispatchEvent(new Event('change'));draw();result.bodies=[before,three.stats().triangles];
+  result.bodiesSelect=!!document.getElementById('look-bodies');
   result.glError=canvas.getContext('webgl2').getError();
   let clock=performance.now();const frames=[];performance.now=()=>clock;window.requestAnimationFrame=f=>frames.push(f);
   const pass=ms=>{clock+=ms;frames.splice(0).forEach(f=>f(clock));};
@@ -328,10 +285,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },300));
 """
 #: The ids of the switches Display held before the owner had them removed on 9 December 2026
-#: (shade drapes by terrain, the outlines, hiding small pieces and the look's eight switches),
-#: and the depth fog's, taken out on 3 December 2026.
+#: (shade drapes by terrain, the outlines, hiding small pieces, the look's eight switches and the
+#: choice of how bodies are drawn from their cells), and the depth fog's, taken out on 3 December
+#: 2026.
 REMOVED = ["shd", "outl", "pieces", "fog", "look-soft", "look-ao", "look-rim", "look-oit"]
-REMOVED += ["look-haze", "look-ground-light", "look-hidden-lines", "look-tubes"]
+REMOVED += ["look-haze", "look-ground-light", "look-hidden-lines", "look-tubes", "look-bodies"]
 DISPLAY = DISPLAY.replace("__REMOVED__", json.dumps(REMOVED))
 
 
@@ -340,7 +298,8 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     them (the owner's request of 9 December 2026, where they were a group of their own, Areas and
     lines, with the IP lines), and takes no group tick, as its sliders and switches are not
     layers; the IP lines are under Geophysics, IP. None of the switches the owner had removed is
-    left, nor the depth fog (as at the scale of a licence it faded the far side by a few percent
+    left (the choice of how bodies are drawn from their cells among them: every body is its
+    cells), nor the depth fog (as at the scale of a licence it faded the far side by a few percent
     and moved colours off their legends), and the opacity of bodies and shells opens at 100 %."""
 
     browser = require_browser("the Display group")
@@ -357,8 +316,7 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     assert "error" not in result and result["glError"] == 0, result
     rows = result["rows"]
     assert rows[:2] == ["Vertical exaggeration", "Opacity of bodies and shells"], rows
-    assert rows[2].startswith("Bodies from cells"), rows
-    assert rows[3:] == [
+    assert rows[2:] == [
         "Licence boundary",
         "Sub-areas",
         "Ground grid and coordinates",
@@ -372,7 +330,7 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     assert result["removed"] == [] and result["fog"] == "undefined", result
     assert result["boundary"] == [False, True], result
     assert result["area"] == ["Sub-areas", True, False, True], result
-    assert result["bodies"][0] != result["bodies"][1], result
+    assert result["bodiesSelect"] is False, result
     # Focus, offered after Isolate in the body's details, isolates the body, keeps its details
     # open and glides the camera to it; Esc leaves, shows all and glides back.
     assert result["offered"] == ["Isolate", "Focus"], result
@@ -411,18 +369,31 @@ def test_see_through_layers_mix_by_their_opacity_and_show_a_section_through_the_
     removed on 9 December 2026, is not drawn)."""
 
     from mining_pipeline.products.scene_compose import textured_mesh
-    from tests.test_scene_depth import _ground_scene, _shell
 
     browser = require_browser("the see-through layers")
-    scene = _ground_scene()
-    scene["terrain"]["extent"] = [-400, -400, 400, 400]
-    scene["surfaces"][0].update(extent=[-400, -400, 400, 400])
-    sheet = np.array([[-60, -60, 0], [60, -60, 0], [60, 60, 0], [-60, 60, 0]], float)
-    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    scene = _licence()
+    _terrain(scene)
+    scene["ground_opacity_over_solids"] = 0.3
+
+    def layer(name, colour, elevation):
+        centres = [[x, y, elevation] for x in range(-55, 60, 10) for y in range(-55, 60, 10)]
+        return {
+            "name": name,
+            "quantity": "chargeability",
+            "level": 5.0,
+            "unit": "mV/V",
+            "level_kind": "absolute",
+            "scope": "ip: IP_3D",
+            "colour": colour,
+            "parts": [],
+            "cell_mask": cell_record(centres, 10.0),
+        }
+
     scene["bodies"] = [
-        _shell("near", 5.0, [0.9, 0.1, 0.1], sheet + [0, 0, 150], faces),
-        _shell("far", 5.0, [0.1, 0.1, 0.9], sheet + [0, 0, -150], faces),
+        layer("near", [0.9, 0.1, 0.1], 150.0),
+        layer("far", [0.1, 0.1, 0.9], -150.0),
     ]
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
     section = np.array(
         [[-80, -150, -90], [80, -150, -90], [80, -150, -10], [-80, -150, -10]], float
     )

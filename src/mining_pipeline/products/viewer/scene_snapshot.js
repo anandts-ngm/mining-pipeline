@@ -219,11 +219,11 @@ const SceneSnapshot = (() => {
     const textOf = (el) => (el.textContent || "").replace(/\s+/g, " ").trim();
     function swatch(el) {
         const style = getComputedStyle(el), image = style.backgroundImage, painted = coloursOf(image).filter(c => !clear(c));
-        const base = clear(style.backgroundColor) ? "" : style.backgroundColor, dots = image.includes("radial-gradient"), stripes = image.includes("repeating-linear-gradient");
-        // A dotted swatch's first colour is its dots'; a striped one's its own, then its stripes'.
-        const dark = dots ? painted[0] : stripes ? painted[painted.length - 1] : "";
-        const colour = dots ? base || painted.find(c => c !== dark) || dark : stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
-        return { colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, dots, round: el.classList.contains("dot"),
+        const base = clear(style.backgroundColor) ? "" : style.backgroundColor, stripes = image.includes("repeating-linear-gradient");
+        // A striped swatch's first colour is its own, then its stripes'.
+        const dark = stripes ? painted[painted.length - 1] : "";
+        const colour = stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
+        return { colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, round: el.classList.contains("dot"),
             glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dashed") ? style.getPropertyValue("--dash").trim() : "" };
     }
     function scaleBar(el) {
@@ -239,7 +239,7 @@ const SceneSnapshot = (() => {
         return [own, ...[...el.querySelectorAll(":scope>small")].map(textOf)].filter(Boolean).join(" · ");
     }
     /** What the page leaves out of a printed legend: an entry hidden from the legend, the notes
-        (in small type, or a ground image's said about it), details, tables and switches. */
+        (in small type or set aside), details, tables and switches. */
     const LEFT_OUT = ".legend-item.off,[hidden],details,table,label,button,pre,svg,small,.row,.note,.grpnote,.aside";
     /** The lines of the legend panel's entries in ``host``, in its order. */
     function legendLines(host) {
@@ -265,7 +265,7 @@ const SceneSnapshot = (() => {
                 if (row)
                     out.push({ kind: "row", text: row, swatch: swatch(first), faint: !!el.closest(".ghost") });
             }
-            else if (!el.children.length || el.matches(".range,.terrain-range,.contour-words")) {
+            else if (!el.children.length || el.matches(".range")) {
                 if (words)
                     out.push({ kind: "words", text: words });
             }
@@ -418,15 +418,6 @@ const SceneSnapshot = (() => {
                 ctx.lineTo(x + k + size, y);
                 ctx.stroke();
             }
-        }
-        if (s.dots) {
-            ctx.fillStyle = s.dark;
-            for (const dx of [0.25, 0.75])
-                for (const dy of [0.25, 0.75]) {
-                    ctx.beginPath();
-                    ctx.arc(x + dx * size, y + dy * size, 0.13 * size, 0, 2 * Math.PI);
-                    ctx.fill();
-                }
         }
         ctx.restore();
     }

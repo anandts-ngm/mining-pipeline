@@ -9,9 +9,8 @@ titles, hillshade and satellite background, the geology's contacts, licence and 
 graticule, scale bar and footer), and writes beside the package's other outputs the grids it
 draws (each mapped quantity's P50 and relative kriging variance, and the proximity index), its
 arrows, highs, samples, hole medians, hole traces and affinity points as GeoPackage layers, and
-its tables, all in the QGIS group ``Zonation``. The sheets draw no contours: the 3-D view draws
-them. Nothing is recalculated:
-every value, state, verdict and high is the run's own.
+its tables, all in the QGIS group ``Zonation``. The sheets draw no contours. Nothing is
+recalculated: every value, state, verdict and high is the run's own.
 """
 
 from __future__ import annotations
@@ -1095,8 +1094,8 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
         "Drawn between cell centres: a surface is kriged on cells a quarter of the station "
         "spacing, finer than the samples resolve, so each map is drawn as an image interpolated "
         "bilinearly between its cell centres (a P50 in log10), never into an unmapped cell, "
-        "without contours: the 3-D view contours the surfaces. A display only: the rasters keep "
-        "the cells, the values every number is read from.",
+        "without contours. A display only: the rasters keep the cells, the values every number "
+        "is read from.",
         "The zonation's grids lie in rasters/ and its "
         + (
             "samples, arrows, highs, hole medians, hole traces and affinity points"
@@ -1127,8 +1126,7 @@ def zonation_sheets_note() -> str:
 
     return (
         "Drawn between cell centres: every zonation map an image interpolated bilinearly between "
-        "its cell centres, without contours (the 3-D view contours the surfaces); a display "
-        "only, the cells are the values."
+        "its cell centres, without contours; a display only, the cells are the values."
     )
 
 

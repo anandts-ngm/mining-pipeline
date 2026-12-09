@@ -8,8 +8,8 @@ every grid of the licence-wide field; and, for each declared detail area, the gr
 with the run's anomaly picks and Euler solutions there, closing with its Table 1
 (``products.table1``) and the Methods and Sources sheets every package ends with. Every map is a
 map page of the shared layout (``sheet_package.map_page``); grids are coloured and drawn by
-``products.magnetic_grids``, the renderer of the run's own sheets, as images alone, their
-contours left to the 3-D view. Beside the sheets lie the package's standard outputs
+``products.magnetic_grids``, the renderer of the run's own sheets, as images alone, without
+contours. Beside the sheets lie the package's standard outputs
 (``products.magnetics_package_layers``): every vector the sheets draw in a GeoPackage, every grid
 as its sheet draws it, the tables behind the sheets, a QGIS project of them, the sources list and
 the index. Nothing here computes a scientific quantity: the stretches, counts and medians
@@ -348,8 +348,8 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "distance from a reading are drawn blank, as on the run's own sheets." + relief,
         "Drawn between cell centres: a magnetic grid is an interpolated continuous surface, so "
         "every sheet draws it as an image interpolated bilinearly between its cell centres, "
-        "never into a blank cell, without contours (the 3-D view contours it). A display only: "
-        "the rasters keep the cells.",
+        "never into a blank cell, without contours. A display only: the rasters keep the "
+        "cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
         "on a flown block, the Euler solutions coloured by depth below ground. A field quantity "

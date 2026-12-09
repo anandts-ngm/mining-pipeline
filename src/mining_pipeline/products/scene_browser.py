@@ -45,8 +45,6 @@ VIEWER_SCRIPTS = (
     "scene_drill_logs.js",
     "scene_asset_loader.js",
     "scene_site.js",
-    "scene_probe.js",
-    "scene_value_drape.js",
     "scene_model_cells.js",
     "scene_section.js",
     "scene_volume.js",
@@ -92,8 +90,6 @@ PROVENANCE_ASSETS = (
     "viewer/scene_drill_logs.js",
     "viewer/scene_asset_loader.js",
     "viewer/scene_site.js",
-    "viewer/scene_probe.js",
-    "viewer/scene_value_drape.js",
     "viewer/scene_model_cells.js",
     "viewer/scene_section.js",
     "viewer/scene_volume.js",
@@ -520,10 +516,10 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend{width:300px;padding:0 12px 10px;font-size:var(--fs-body)}
 #legend .note{margin-top:8px;color:var(--muted);font-size:var(--fs-note)}
 #legend .entry{margin:8px 0 0}#legend .entry:has(>b){margin-top:10px}
-#legend .entry>b,#legend #surface-name{display:block;margin-bottom:3px;font-weight:600}
-#legend :is(.entry,.entry>div,#surface-legend>div):has(>.sw:first-child){display:grid;grid-template-columns:12px minmax(0,1fr);column-gap:8px;align-items:start;margin:2px 0}
-#legend :is(.entry,.entry>div,#surface-legend>div):has(>.sw:first-child)>:not(.sw){grid-column:2}
-#legend :is(.entry,.entry>div,#surface-legend>div):has(>.sw+.sw){display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:6px}
+#legend .entry>b{display:block;margin-bottom:3px;font-weight:600}
+#legend :is(.entry,.entry>div):has(>.sw:first-child){display:grid;grid-template-columns:12px minmax(0,1fr);column-gap:8px;align-items:start;margin:2px 0}
+#legend :is(.entry,.entry>div):has(>.sw:first-child)>:not(.sw){grid-column:2}
+#legend :is(.entry,.entry>div):has(>.sw+.sw){display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:6px}
 #legend .sw{margin-right:0}
 #legend .ramp{height:10px;margin:6px 0 4px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15)}
 #legend .scale-bar{margin:4px 0 6px}#legend .scale-bar .ramp{position:relative;margin:2px 0 0}
@@ -538,8 +534,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend .scale-decades>span::before{content:'';position:absolute;left:50%;top:-4px;width:1px;height:3px;background:var(--muted)}
 #legend .scale-decades>span.start{transform:none}#legend .scale-decades>span.start::before{left:0}
 #legend .scale-decades>span.end{transform:translateX(-100%)}#legend .scale-decades>span.end::before{left:auto;right:0}
-#legend .range,#surface-legend>div:not(.ramp){color:var(--text-2);font-size:var(--fs-note);overflow-wrap:anywhere}
-#legend .terrain-range{color:var(--muted)}
+#legend .range{color:var(--text-2);font-size:var(--fs-note);overflow-wrap:anywhere}
 #legend details{margin-top:4px}#legend details>summary{font-size:var(--fs-note);color:var(--muted)}
 #legend:has(table.classes){width:min(480px,46vw)}
 #legend table.classes{border-collapse:collapse;margin:4px 0}#legend table.classes th,#legend table.classes td{padding:1px 6px 1px 0;text-align:left;font-weight:400;vertical-align:top}
@@ -550,7 +545,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend-layers>.legend-item>.entry>b:first-child,#legend-layers>.entry>b:first-child{margin:-8px -10px 8px;padding:7px 10px;border-bottom:1px solid var(--rule);font-size:var(--fs-group)}
 #legend .legend-item{cursor:pointer}#legend .legend-item:hover{background:var(--bp-dark-gray-4)}#legend .legend-item:focus-visible{outline-offset:-2px}
 #legend .legend-item.off>.entry{opacity:.45}#legend .legend-item.off>.entry>b{text-decoration:line-through}
-#legend #legend-away{margin-top:10px}#legend #legend-layers #surface-name{margin-bottom:8px}#legend #legend-layers>.entry{margin-top:8px}
+#legend #legend-away{margin-top:10px}#legend #legend-layers>.entry{margin-top:8px}
 #legend-actions{margin-top:8px}
 #compass{position:fixed;right:12px;bottom:calc(var(--status-h) + 12px);display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;color:var(--text);font:var(--fs-note)/1.2 var(--font-ui);text-shadow:0 0 2px rgba(9,12,16,.95),0 0 5px rgba(9,12,16,.7)}
 #compass svg{width:44px;height:44px}

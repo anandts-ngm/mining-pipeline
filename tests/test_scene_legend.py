@@ -6,24 +6,22 @@ from the tree is an ordinary entry once more; in English and in Mongolian."""
 
 from __future__ import annotations
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_deposit_glow import _sphere
+from tests.test_scene_deposit_glow import ball_cells
 from tests.test_scene_search import _view
 
 
 def _legend_view() -> dict:
-    """The search box's view (seven deposit bodies, a historical hole, a hidden IP line layer,
-    the ground's picture) with a chargeability shell of a joint 3-D IP model besides."""
+    """The search box's view (seven deposit bodies, a historical hole, a hidden IP line layer)
+    with a chargeability shell of a joint 3-D IP model besides."""
 
     scene = _view()
-    points, faces = _sphere((400.0, 300.0, -150.0), 80.0)
     scene["bodies"].append(
         {"name": "Chargeability shell", "quantity": "chargeability", "level": 12.5, "unit": "mV/V",
          "level_kind": "absolute", "colour": [0.97, 0.88, 0.15], "category": "ip", "scope": "joint",
          "scope_area": "East", "scope_method": "3-D IP", "visible_default": True, "parts": [],
-         **encode_display_surface(points, faces)}
+         "cell_mask": ball_cells((400.0, 300.0, -150.0), 80.0)}
     )  # fmt: skip
     return scene
 
@@ -52,9 +50,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // Show the hidden entries: the deposit bodies shown again.
   document.getElementById('legend-show-hidden').click();
   result.allShown=[S.bodies.map((_,i)=>visible[i]).slice(0,7).every(v=>v),button(),keys().filter(([,pressed])=>pressed==='false').length];
-  // The ground image's entry hides the image (None in its list) and shows it again.
-  item('ground').click();result.groundOff=[surfaceIndex,document.getElementById('drape').value,item('ground').getAttribute('aria-pressed'),document.getElementById('surface-name').textContent];
-  item('ground').click();result.groundOn=[surfaceIndex,document.getElementById('drape').value];
   // A layer hidden from the legend and shown again from the tree is an ordinary entry again.
   item(`body:${shell}`).click();const own=document.querySelector(`#hud input[data-i="${shell}"]`);own.checked=true;own.dispatchEvent(new Event('change'));
   result.fromTree=[item(`body:${shell}`).getAttribute('aria-pressed'),button()];
@@ -78,13 +73,12 @@ def test_the_legend_switches_the_layers_it_explains(tmp_path):
     )
     assert "error" not in result, result["error"]
     shell = "body:7"
-    # In the tree's order: the deposit bodies, the drilled holes, the IP model's shell, the ground
-    # image (under Maps and remote sensing).
+    # In the tree's order: the deposit bodies, the drilled holes and the IP model's shell; the
+    # ground carries no image, so it has no entry.
     assert result["opening"] == [
         ["deposits", "true"],
         ["holes", "true"],
         [shell, "true"],
-        ["ground", "true"],
     ]
     assert result["hint"] == "A press on an entry hides its layers; another shows them again."
     assert result["roles"] == ["button", 0]
@@ -92,11 +86,9 @@ def test_the_legend_switches_the_layers_it_explains(tmp_path):
     assert result["depositsOff"] == [True, "false", True, "Show the hidden entries (2)"]
     assert result["shellOn"] == [True, True, "true", "Show the hidden entries (1)"]
     assert result["allShown"] == [True, None, 0]
-    assert result["groundOff"] == [-1, "-1", "false", "Ground"]
-    assert result["groundOn"] == [0, "0"]
     assert result["fromTree"] == ["true", None]
     assert result["treeHidden"] is None
-    assert result["withLines"] == ["deposits", "holes", "ground", "outline:IP lines"]
+    assert result["withLines"] == ["deposits", "holes", "outline:IP lines"]
     assert result["mongolian"] == [
         "Тэмдэглэгээн дээр дарвал түүний давхаргууд нуугдана; дахин дарвал буцаж харагдана.",
         "Нуусан тэмдэглэгээнүүдийг харуулах (1)",
@@ -120,7 +112,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // screen and leave the legend once the camera settles, a note saying how many.
   camera.orient(0,0);camera.frame([-500-O[0],250-O[1],(-150-O[2])*vexag],160);draw();
   result.moving=keys();await sleep(700);
-  const counted=[...S.bodies.keys()].filter(i=>isOn(i)&&!inView(`body:${i}`)).length+textured.filter(m=>texturedVisible[m.toggle]&&!inView(texturedKey(m))).length;
+  const counted=[...S.bodies.keys()].filter(i=>visible[i]&&!inView(`body:${i}`)).length+textured.filter(m=>texturedVisible[m.toggle]&&!inView(texturedKey(m))).length;
   result.close=[keys(),away(),counted,[7,8,9].map(i=>inView(`body:${i}`))];
   SceneI18n.set('mn');await sleep(50);result.mongolian=away();SceneI18n.set('en');await sleep(50);
   // Back to the opening view: every shown layer listed again.
@@ -166,14 +158,14 @@ def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path):
         "scale:susceptibility",
         "scale:chargeability",
         "group:IP sections: chargeability",
-        "ground",
+        "group:IP sections: resistivity",
     ]
     assert result["opening"] == [shown, None]
     # While the camera moves the legend stays; settled close over the western shell, the eastern
     # shells, the sections and the deposit bodies off the screen leave it, counted in a note.
     assert result["moving"] == shown
     keys, note, counted, in_view = result["close"]
-    assert keys == ["holes", "scale:susceptibility", "ground"]
+    assert keys == ["holes", "scale:susceptibility"]
     assert in_view == [False, False, True]
     assert note == f"{counted} layers shown lie outside the view and are not listed."
     assert result["mongolian"] == (
@@ -215,5 +207,5 @@ def test_a_link_that_opens_close_lists_only_the_layers_on_the_screen(tmp_path):
         url=path.as_uri() + "#v=1&c=-500,250,-150,0,0,400,0,0&p=legend",
     )
     assert "error" not in result, (result.get("error"), result)
-    assert result["keys"] == ["holes", "scale:susceptibility", "ground"]
+    assert result["keys"] == ["holes", "scale:susceptibility"]
     assert result["away"] and result["away"].endswith("lie outside the view and are not listed.")

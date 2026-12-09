@@ -938,8 +938,8 @@ def areas_sheet(d: Drawing, page: Page):
         notes.append(
             f"The natural colour of {scene.date} ({scene.id}), the Sentinel-2 scene whose "
             "usable-pixel mask is clearest over the licence, the later of two as clear (the "
-            "scene the packages' backgrounds and the 3-D view open on), drawn as on the "
-            "natural-colour sheet at its own pixels."
+            "scene the packages' backgrounds are drawn from), drawn as on the natural-colour "
+            "sheet at its own pixels."
         )
     notes += [
         f"The frame is the area's outline widened to at least {AREA_SPAN_M:,.0f} m and by a "

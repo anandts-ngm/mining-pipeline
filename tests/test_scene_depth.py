@@ -1,6 +1,6 @@
-"""Depth in the 3-D view: surfaces that share faces are drawn in a fixed order rather than
-fighting over their pixels as the camera moves (z-fighting), and the near plane follows the
-drawn scene, so depth is resolved finely at licence scale."""
+"""Depth in the 3-D view: bodies drawn on the same model cells, whose faces coincide, are drawn
+in a fixed order rather than fighting over their pixels as the camera moves (z-fighting), and the
+near plane follows the drawn scene, so depth is resolved finely at licence scale."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ import json
 
 import numpy as np
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
+from mining_pipeline.products.scene_compose import cell_record
 from tests.helpers.browser import (
     before_first_draw,
     browser_result,
@@ -20,6 +19,7 @@ from tests.helpers.browser import (
     run_product_script,
 )
 from tests.helpers.scenes import _scene
+from tests.test_scene_frame_and_ground import _cells
 
 
 def test_the_near_plane_follows_the_drawn_box_when_the_eye_is_outside_it(tmp_path):
@@ -41,14 +41,7 @@ console.log(JSON.stringify({{outside,inside}}));
     assert ranges["inside"]["near"] == max(0.3, far * 1e-4)
 
 
-def _cube(centre, half):
-    corners = np.array([[x, y, z] for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)], float)
-    faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
-             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
-    return np.asarray(centre) + half * corners, np.array(faces)
-
-
-def _shell(name, level, colour, points, faces, **extra):
+def _shell(name, level, colour, cells, **extra):
     return {
         "name": name,
         "quantity": "chargeability",
@@ -58,7 +51,7 @@ def _shell(name, level, colour, points, faces, **extra):
         "scope": "ip: IP_3D",
         "colour": colour,
         "parts": [],
-        **encode_display_surface(points, faces),
+        "cell_mask": cells,
         **extra,
     }
 
@@ -92,36 +85,36 @@ def _frames(tmp_path, scene, setup: str = ""):
 
 
 def test_coincident_shells_of_one_inversion_are_drawn_higher_level_first(tmp_path):
-    """Two shells of one inversion on the same faces (a chargeable threshold and a percentile
-    level that fell together, or a solid's cut shared by every level): the higher level is drawn
-    on every pixel of them, in every frame, not a speckle of both."""
+    """Two shells of one inversion holding the same cells (a chargeable threshold and a
+    percentile level that fell together, or the cells every level holds): the higher level is
+    drawn on every pixel of them, in every frame, not a speckle of both."""
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
-    points, faces = _cube((0, 0, 0), 60.0)
+    cells = _cells((0.0, 0.0, 0.0), 60.0, 20.0)
     scene["bodies"] = [
-        _shell("low", 5.0, [0.9, 0.1, 0.1], points, faces),
-        _shell("high", 8.0, [0.1, 0.1, 0.9], points, faces),
+        _shell("low", 5.0, [0.9, 0.1, 0.1], cells),
+        _shell("high", 8.0, [0.1, 0.1, 0.9], cells),
     ]
     for counts in _frames(tmp_path, scene):
         assert counts["red"] == 0 and counts["blue"] > 1500, counts
 
 
-def test_a_shell_over_the_deposit_body_it_lies_on_covers_or_tints_it_alike_everywhere(tmp_path):
-    """A deposit-hypothesis body and its inversion's shell on the same faces, the shell switched on
-    by the reader (the view opens with it hidden): drawn solid, the shell covers every pixel of the
-    body, in every frame; at an opacity of bodies and shells the reader lowered, both are
-    see-through and every pixel mixes them alike."""
+def test_a_deposit_body_over_the_shell_it_lies_on_covers_or_tints_it_alike_everywhere(tmp_path):
+    """A deposit-hypothesis body and its inversion's shell on the same cells, both shown as the
+    view opens: drawn solid, the body covers every pixel of the shell, in every frame, so the
+    body reads where it lies on its shell; at an opacity of bodies and shells the reader lowered,
+    both are see-through and every pixel mixes them alike."""
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
-    points, faces = _cube((0, 0, 0), 60.0)
+    cells = _cells((0.0, 0.0, 0.0), 60.0, 20.0)
     lead = {"rank": 1, "model": "porphyry_mo", "label": "Porphyry Mo(-W-Cu) stockwork, low fluorine", "barren": False, "bayes_factor_vs_barren": 30.0, "factor_text": "30", "relative_weight": 0.6}  # fmt: skip
     deposit = {"run": "hyp", "target": "t", "body": "IP3D-01", "area": None, "rank": 1, "ranked": 1, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
     scene["bodies"] = [
-        _shell("shell", 5.0, [0.9, 0.1, 0.1], points, faces),
+        _shell("shell", 5.0, [0.9, 0.1, 0.1], cells),
         {
-            **_shell("IP3D-01", 5.0, [0.1, 0.1, 0.9], points, faces),
+            **_shell("IP3D-01", 5.0, [0.1, 0.1, 0.9], cells),
             "quantity": "deposit_body",
             "node_id": "body-node",
             "deposit": deposit,
@@ -129,15 +122,16 @@ def test_a_shell_over_the_deposit_body_it_lies_on_covers_or_tints_it_alike_every
         },
     ]
     for counts in _frames(tmp_path, scene):
-        # Both solid: the shell's red on every pixel, never a speckle of the body's blue.
-        assert counts["blue"] == 0 and counts["red"] > 1500, counts
+        # Both solid: the body's blue on every pixel, never a speckle of the shell's red.
+        assert counts["red"] == 0 and counts["blue"] > 1500, counts
     for counts in _frames(tmp_path, scene, "bodyAlpha=0.4;"):
         # The body's blue and the shell's red, both at 40 %: neither colour alone on any pixel.
         assert counts["red"] == 0 and counts["blue"] == 0 and counts["other"] > 1500, counts
 
 
 def _ground_scene():
-    """Flat ground under a red image, and a body whose top lies on it."""
+    """Flat ground, and a body whose top lies on it: 20 m cells from 60 m west to 60 m east and
+    south to north, from 20 m below the ground up to it."""
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -152,19 +146,44 @@ def _ground_scene():
         "min": 0.0,
         "max": 0.0,
     }
-    rgba = np.zeros((4, 4, 4), np.uint8)
-    rgba[...] = (230, 40, 40, 255)
-    scene["surfaces"] = [{"name": "Ground", "extent": [-100, -100, 100, 100], **ground_image(rgba, (-100, -100, 100, 100))}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
-    top = np.array([[-60, -60, 0], [60, -60, 0], [60, 60, 0], [-60, 60, 0]], float)
-    scene["bodies"] = [_shell("top", 5.0, [0.1, 0.1, 0.9], top, np.array([[0, 1, 2], [0, 2, 3]]))]
+    top = [
+        (x, y, -10.0) for x in np.arange(-50.0, 60.0, 20.0) for y in np.arange(-50.0, 60.0, 20.0)
+    ]
+    scene["bodies"] = [_shell("top", 5.0, [0.1, 0.1, 0.9], cell_record(top, 20.0))]
     return scene
 
 
-def test_the_ground_drawn_over_a_body_tints_its_top_alike_everywhere(tmp_path):
-    """A body whose top lies on the ground: the ground drawn over it at its opacity tints every
-    pixel of the top, in every frame."""
+#: Three frames a hundredth of a degree apart: how many pixels over the body's top are drawn as
+#: they are with the ground not drawn (within 3 of each channel), and how many are not.
+TINTED = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ const wait=()=>{try{draw();if(three?.pending()!==0){setTimeout(wait,20);return;}
+  showFloor=false;
+  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);return data;};
+  const frame=turn=>{camera.rotate(turn,0);const over=pixels();const opacity=groundOpacity;groundOpacity=0;const bare=pixels();groundOpacity=opacity;
+   const p=project(0,0,0),counts={alone:0,tinted:0};
+   for(let dy=-40;dy<=40;dy+=2)for(let dx=-40;dx<=40;dx+=2){const x=Math.round(p.x+dx),y=canvas.height-1-Math.round(p.y+dy),i=4*(y*canvas.width+x);
+    counts[[0,1,2].every(c=>Math.abs(over[i+c]-bare[i+c])<=3)?'alone':'tinted']++;}
+   return counts;};
+  result.frames=[frame(0),frame(0.02),frame(0.02)];
+  result.glError=canvas.getContext('webgl2').getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='tinted-result';out.textContent=JSON.stringify(result);document.body.append(out);};
+ wait();
+},300));
+"""
 
-    for counts in _frames(tmp_path, _ground_scene()):
-        # 30 % of the ground's red over the body's blue: never the body's blue alone.
-        assert counts["blue"] == 0 and counts["other"] + counts["red"] > 1500, counts
+
+def test_the_ground_drawn_over_a_body_tints_its_top_alike_everywhere(tmp_path):
+    """A body whose top lies on the ground: the grey relief drawn over it at its opacity tints
+    every pixel of the top, in every frame."""
+
+    browser = require_browser("the ground over a body's top")
+    page = before_first_draw(render_scene_html(_ground_scene()), TINTED)
+    result = browser_result(browser, tmp_path, page, "tinted-result", window="900,700")
+    assert "error" not in result and result["glError"] == 0, result
+    for counts in result["frames"]:
+        # 30 % of the ground over the body: never the body alone.
+        assert counts["alone"] == 0 and counts["tinted"] > 1500, counts

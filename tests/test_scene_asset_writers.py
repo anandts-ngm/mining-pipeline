@@ -42,6 +42,18 @@ def test_public_model_scene_writer_packages_original_images_and_hidden_features(
         "role": "observation",
         "scientific_metadata": {"decision_use": "diagnostic_only", "vertical_datum": "unknown"},
     }
+    corners = [[500000.0, 5100000.0, 900.0], [500010.0, 5100000.0, 900.0],
+               [500010.0, 5100010.0, 900.0], [500000.0, 5100010.0, 900.0]]  # fmt: skip
+    section = scene_compose.textured_mesh(
+        "Original section",
+        "IP sections: chargeability",
+        corners,
+        [[0, 1, 2], [0, 2, 3]],
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        pixels,
+        legend={"name": "Chargeability"},
+        visible=True,
+    )
     path = scene_compose.write_scene_html(
         tmp_path,
         "Test",
@@ -49,20 +61,19 @@ def test_public_model_scene_writer_packages_original_images_and_hidden_features(
         run_id="frozen-source",
         epsg=32649,
         bodies=[],
-        surface_rgb=pixels,
-        surface_extent=(500000, 5100000, 500010, 5100010),
         surface_elevation_m=900,
         boundary=None,
         status="DIAGNOSTIC ONLY",
         overlays=[overlay],
+        textured=[section],
     )
     transport = scene_transport.read_scene_payload(path, hydrate=False)
-    assert isinstance(transport["surfaces"][0]["image"], dict)
+    assert isinstance(transport["textured"][0]["image"], dict)
     assert isinstance(transport["overlays"][0]["rings"], dict)
     assert calls == [path]
     assert len(scene_transport.scene_asset_dependencies(transport, path.parent)) == 2
     canonical = ScientificScene.read(path).payload
-    assert canonical["surfaces"][0]["image"] == scene_compose.png_data_uri(pixels)
+    assert canonical["textured"][0]["image"] == scene_compose.png_data_uri(pixels)
     assert canonical["overlays"][0]["rings"] == features
     assert canonical["overlays"][0]["scientific_metadata"] == overlay["scientific_metadata"]
     assert canonical["epsg"] == 32649

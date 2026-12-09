@@ -4,15 +4,14 @@
    ground, turns and tilts a straight hole and sets its length, and the panel previews what the
    hole would pass through: each shell and deposit body shown that it crosses, with the depths in
    and out along the hole and vertically below the collar. The crossings are read from the
-   geometry the view draws (the engine's crossings of each shown body's surface,
+   model cells the view draws each shown body as (the engine's crossings of each one's cells,
    SceneEngineApi.cross); they are not a score. The panel also says whether the hole passes or
-   breaks each rule its drill calculation holds a hole to, with the calculation's own values,
-   not the view's: the collar's slope and vehicle reach in the calculation's Collar slope and
-   Vehicle reach layers (scene_sites), in the cell holding the collar; whether a rig the
-   calculation declared drills the hole (scene_sites.collar_rules, the bounds of Rig.accepts);
-   and whether the hole stands inside the licence. The calculation read is the one whose proposed
-   holes are aimed at the region the hole names, or failing that the one whose ground holds the
-   collar. The sketched holes are downloaded as the list the drill calculation reads under
+   breaks each rule its drill calculation holds a hole to that the view can read, with the
+   calculation's own values: whether a rig the calculation declared drills the hole
+   (scene_sites.collar_rules, the bounds of Rig.accepts) and whether the hole stands inside the
+   licence; the collar's slope is the calculation's to read, and the panel gives its limit. The
+   calculation read is the one whose proposed holes are aimed at the region the hole names. The
+   sketched holes are downloaded as the list the drill calculation reads under
    ``designs.declared`` (drill_declared.check_declared), which scores each as it scores its own
    designs on the region the hole names, of any tier. Positions here are absolute: the licence's
    grid (the page's EPSG), in metres. */
@@ -124,28 +123,13 @@ const SceneSketch = (() => {
         // types.
         const regions = [...new Map((S.drillholes || []).flatMap(h => h.proposal
             ? [[`${h.proposal.region_id}\n${h.proposal.drill_run}`, {region: h.proposal.region_id, run: h.proposal.drill_run}] as const] : [])).values()];
-        const rules = S.collar_rules || [], surfaces = S.surfaces || [];
-        /** The view's surface of a drill calculation's layer, by its name; -1 where none. */
-        const layerOf = (run: string, name: string | null) => name === null ? -1 : surfaces.findIndex(s => s.run_id === run && s.name === name);
-        const holds = (index: number, east: number, north: number) => {
-            const s = surfaces[index];
-            return !!s && SceneProbe.cellOf(s.extent, s.pixels?.[0] ?? 1, s.pixels?.[1] ?? 1, east, north) !== null;
-        };
-        /** The drill calculation a hole is read by: of those whose proposed holes are aimed at the
-            region it names, the one whose Collar slope layer holds its collar, else the first;
-            where none names it, the one whose Collar slope layer holds the collar; else none. */
-        function ruling(h: Hole): {rules: SceneCollarRules; aimed: boolean} | null {
-            const on = (r: SceneCollarRules) => holds(layerOf(r.run_id, r.slope_layer), h.easting, h.northing);
+        const rules = S.collar_rules || [];
+        /** The drill calculation a hole is read by: the first of those whose proposed holes are
+            aimed at the region it names; none where none is. */
+        function ruling(h: Hole): SceneCollarRules | null {
             const named = new Set(regions.filter(r => r.region === h.region_id.trim()).map(r => r.run));
-            const aimed = rules.filter(r => named.has(r.run_id));
-            if (aimed.length) return {rules: aimed.find(on) ?? aimed[0], aimed: true};
-            const found = rules.find(on);
-            return found ? {rules: found, aimed: false} : null;
+            return rules.find(r => named.has(r.run_id)) ?? null;
         }
-        // The two layers are read the way the status bar reads them under the pointer, each
-        // reader keeping one layer's cells; the preview is drawn again once they are in.
-        const slopeReader = SceneProbe.drapeReader(surfaces, () => options.changed());
-        const reachReader = SceneProbe.drapeReader(surfaces, () => options.changed());
         let open = false, holes: Hole[] = [], current = -1, mode: "collar" | "move" | "aim" | null = null, message = "", press: number[] | null = null;
         let previewKey = "";
         const hole = () => holes[current] ?? null;
@@ -196,29 +180,11 @@ const SceneSketch = (() => {
         /** Each rule's reading for the hole as the download writes it: the row the preview gives
             it and the words the summary line says of it. */
         type Check = [row: string, summary: string];
-        const unread = (reading: {kind: string}, what: string): Check | null => reading.kind === "loading" ? [say("Reading…"), format("{0} not read yet", what)]
-            : reading.kind === "outside" ? [say("Outside the ground the run searched its collars in"), format("{0} not read", what)] : null;
-        function slopeCheck(r: SceneCollarRules | undefined, hole: Hole): Check {
-            const index = r ? layerOf(r.run_id, r.slope_layer) : -1;
-            if (!r || index < 0) return [say("No drill calculation's collar slope in this view holds the collar"), format("{0} not read", say("collar slope"))];
-            const reading = slopeReader.read(index, hole.easting, hole.northing), limit = r.maximum_terrain_slope_deg;
-            const pending = unread(reading, say("collar slope"));
-            if (pending) return pending;
-            if (reading.kind !== "value") return [say("The collar's cell holds no slope"), format("{0} not read", say("collar slope"))];
-            const value = fixed(reading.number), cell = plain(surfaces[index].cell_m?.[0] ?? 0);
-            return reading.number <= limit
-                ? [format("{0}° in the collar's {1} m cell: within the {2}° limit", value, cell, plain(limit)), format("collar slope within the {0}° limit ({1}°)", plain(limit), value)]
-                : [format("{0}° in the collar's {1} m cell: steeper than the {2}° limit", value, cell, plain(limit)), format("too steep at the collar ({0}° > {1}°)", value, plain(limit))];
-        }
-        function reachCheck(r: SceneCollarRules | undefined, hole: Hole): Check {
-            if (r && r.reach_layer === null) return [say("The run declared no vehicle reach"), say("no vehicle reach declared")];
-            const index = r ? layerOf(r.run_id, r.reach_layer) : -1;
-            if (!r || index < 0) return [say("No drill calculation's vehicle reach in this view holds the collar"), format("{0} not read", say("vehicle reach"))];
-            const reading = reachReader.read(index, hole.easting, hole.northing);
-            const pending = unread(reading, say("vehicle reach"));
-            if (pending) return pending;
-            if (reading.kind !== "class") return [say("The collar's cell holds no reach class"), format("{0} not read", say("vehicle reach"))];
-            return [say(reading.label), reading.label === r.reached ? say("reached by a vehicle") : say("not reached by a vehicle")];
+        // The collar's slope is read by the calculation on its own terrain, which the view does
+        // not carry: the panel gives the limit it will hold the collar to.
+        function slopeCheck(r: SceneCollarRules | undefined): Check {
+            if (!r) return [say("No drill calculation's proposed holes in this view are aimed at the region the hole names"), format("{0} not read", say("collar slope"))];
+            return [format("Read by the drill calculation, which holds a collar to at most {0}°", plain(r.maximum_terrain_slope_deg)), format("{0} not read", say("collar slope"))];
         }
         function rigCheck(r: SceneCollarRules | undefined, hole: Hole): Check {
             if (!r || r.rigs === null) return [say("The view holds no record of the run's rigs"), format("{0} not read", say("rigs"))];
@@ -251,12 +217,12 @@ const SceneSketch = (() => {
             if (h && !collar) html = `<p>${escapeHTML(say("No ground at the collar in this view"))}</p>`;
             else if (h && collar) {
                 // The rules read the hole as the download writes it, as the calculation will.
-                const written = {...h, ...declared([h])[0]}, toe = toeOf(written, collar), ruled = ruling(written), r = ruled?.rules;
-                const checks = [slopeCheck(r, written), reachCheck(r, written), rigCheck(r, written), licenceCheck(collar, toe)];
-                let rows = row(say("Drill calculation"), !ruled ? say("No drill calculation's collar ground in this view holds the collar")
-                    : ruled.aimed ? format("{0}, whose region the hole is aimed at", ruled.rules.run_id) : format("{0}, whose collar ground holds the collar", ruled.rules.run_id));
+                const written = {...h, ...declared([h])[0]}, toe = toeOf(written, collar), r = ruling(written) ?? undefined;
+                const checks = [slopeCheck(r), rigCheck(r, written), licenceCheck(collar, toe)];
+                let rows = row(say("Drill calculation"), !r ? say("No drill calculation's proposed holes in this view are aimed at the region the hole names")
+                    : format("{0}, whose region the hole is aimed at", r.run_id));
                 rows += row(say("Collar RL"), format("{0} m on the view's ground", fixed(collar[2])));
-                const labels = [say("Collar slope"), say("Vehicle reach"), say("Rigs"), say("Licence boundary")];
+                const labels = [say("Collar slope"), say("Rigs"), say("Licence boundary")];
                 checks.forEach(([text], k) => { rows += row(labels[k], text); });
                 html = `<dl>${rows}</dl>`;
                 summary = `<b>${escapeHTML(format("As sketched: {0}.", checks.map(([, words]) => words).join(", ")))}</b>`;
@@ -307,7 +273,7 @@ const SceneSketch = (() => {
                     + field("basis", say("Basis"), h.basis);
                 html += `<div class="actions"><button type="button" class="button" id="sketch-move">${escapeHTML(say("Move the collar"))}</button><button type="button" class="button" id="sketch-aim">${escapeHTML(say("Aim at a point"))}</button></div>`;
                 html += `<div id="sketch-preview"></div>`;
-                html += `<p class="note">${escapeHTML(say("A preview, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), as it scores its own designs on the region the hole names: a target volume, near miss, deposit-hypothesis body or best exploration ground. The crossings are read from the bodies this view draws. The collar's slope and vehicle reach are read from the calculation's own Collar slope and Vehicle reach layers, in the cell holding the collar, and the rigs are those it declared. The calculation reads the slope again at the collar itself, which can differ from its cell's by a degree or so, so for a collar near the limit the calculation decides."))}</p>`;
+                html += `<p class="note">${escapeHTML(say("A preview, not a score: the drill calculation scores a hole once it is declared in its specification (designs.declared), as it scores its own designs on the region the hole names: a target volume, near miss, deposit-hypothesis body or best exploration ground. The crossings are read from the bodies this view draws. The view does not carry the calculation's terrain, so the collar's slope is left to the calculation, which holds it to the limit it gives; the rigs are those it declared."))}</p>`;
                 html += `<p id="sketch-verdict"></p>`;
                 const blocked = !holes.every(each => each.hole_id.trim() && each.region_id.trim()) || new Set(holes.map(each => each.hole_id.trim())).size !== holes.length;
                 html += `<div class="actions"><button type="button" class="button" id="sketch-download"${blocked ? " disabled" : ""}>${escapeHTML(say("Download for the drill calculation"))}</button></div>`;
@@ -369,8 +335,8 @@ const SceneSketch = (() => {
         // otherwise it does what it does without the sketch. A click the sketch takes goes no
         // further, so it opens no details (SceneInspection reads its clicks on the document).
         function place(x: number, y: number) {
-            // A view draws its ground only under a map draped on it; where none is drawn, the
-            // collar stands on the view's ground under whatever is clicked.
+            // The collar stands where the ground is clicked; where the ground is not drawn (its
+            // opacity at 0), on the view's ground under whatever is clicked.
             const at = options.pick(x, y, key => key === "ground") ?? options.pick(x, y);
             if (!at) { message = say("Click the ground to place the collar."); render(); return; }
             const east = at.point[0] + O[0], north = at.point[1] + O[1], before = hole();

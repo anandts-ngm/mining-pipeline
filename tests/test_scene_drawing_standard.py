@@ -13,7 +13,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.products import color_ramps, drill_style, dug_trenches, licence_scene
+from mining_pipeline.products import (
+    color_ramps,
+    drill_style,
+    dug_trenches,
+    licence_scene,
+    scene_compose,
+)
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour
 from tests.helpers.colour_vision import ciede2000, simulated
@@ -267,8 +273,9 @@ def test_every_body_stands_apart_from_the_barren_grey():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="The barren grey (#6e7276) lies 12.6 CIEDE2000 from the relief grey (#8f8a80), so a "
-    "deposit map's barren cells read as bare relief at the map's edge (BACKLOG.md, 3-D view).",
+    reason="The barren grey (#6e7276) lies 12.6 CIEDE2000 from the relief grey (#8f8a80), so the "
+    "dot of a body whose run ranks barren ground first reads as the relief behind its label "
+    "(BACKLOG.md, 3-D view).",
 )
 def test_barren_ground_stands_apart_from_the_relief():
     barren, relief = color_ramps.DEPOSIT_BARREN_COLOUR, color_ramps.RELIEF_COLOUR
@@ -434,6 +441,44 @@ def test_below_detection_takes_one_grey_that_means_nothing_else():
     samples = tuple(v / 255 for v in licence_scene.BELOW_DETECTION_RGB)
     assert samples == pytest.approx(style["qualified_color"], abs=0.51 / 255)
     assert style["missing_color"] != style["qualified_color"]
+
+
+def test_what_the_data_hold_less_firmly_is_faint_by_two_fixed_fractions():
+    """A model's cells beyond the depth of investigation its inversion judged are drawn at 0.3 of
+    the opacity of bodies and shells, and a shell's certain core and widest extent at 0.35 (the
+    owner's decisions of 9 December 2026): every page carries both (the scene's ``faint``), and
+    the page and its three.js engine read them, falling back to the same where a page lacks
+    them."""
+
+    assert (scene_compose.BEYOND_DOI_OPACITY, scene_compose.ENSEMBLE_OPACITY) == (0.3, 0.35)
+    for name in ("scene_page.ts", "scene_three.ts"):
+        code = re.sub(r"\s+", "", (VIEWER / name).read_text(encoding="utf-8"))
+        assert "S.faint?.beyond_doi??0.3" in code and "S.faint?.ensemble??0.35" in code, name
+
+
+def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
+    """The view draws model cells, measurements and mapped or designed vectors raw (the owner's
+    decisions of 9 December 2026): its scene builders contour and smooth nothing; a body is lit
+    face by face, so each cell's faces read flat; every picture laid on a mesh, a section or a
+    trench's walls, is drawn pixel by pixel close up, never blended between its pixels; and the
+    view reads no run of a field interpolated or derived on the ground (the satellite scenes,
+    the mineral systems, the zonation and the deposit maps), whose outlines it no longer draws."""
+
+    from mining_pipeline.engine.phase_registry import operation_spec
+
+    products = VIEWER.parent
+    builders = [*products.glob("scene_*.py"), products / "licence_scene.py"]
+    smoothing = re.compile(r"marching_cubes|taubin|refine_grid|gaussian_filter|\.contour\(")
+    for builder in builders:
+        assert not smoothing.search(builder.read_text(encoding="utf-8")), builder.name
+    three = (VIEWER / "scene_three.ts").read_text(encoding="utf-8")
+    assert "flatShading: true" in three
+    for name in ("scene_three.ts", "scene_section.ts"):
+        code = (VIEWER / name).read_text(encoding="utf-8")
+        assert "magFilter" in code and not re.search(r"magFilter\s*=\s*THREE\.Linear", code), name
+    inputs = operation_spec("interpretation.scene").run_folder_inputs
+    for run in ("satellite_run", "mineral_systems_run", "zonation_run", "deposit_maps_run"):
+        assert run not in inputs, run
 
 
 def test_dots_are_kept_for_concealed_ground():

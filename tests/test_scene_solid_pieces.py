@@ -1,19 +1,17 @@
-"""The pieces of a shell's drawn solid in the 3-D view (the owner's request of 4 December 2026):
-each separate piece measured where the solid is made, on the model cells it encloses, as drawn
-inside the depth of investigation; the page names the piece a click lands on with its length,
-width, thickness and depth below ground, and a deposit body's details lead with the same."""
+"""The pieces of a shell's cells in the 3-D view (the owner's request of 4 December 2026, the
+cells drawn as inverted since the owner's decisions of 9 December 2026): each set of cells joined
+through their faces is a piece, the largest first, measured on its own cells; the page names the
+piece a click lands on with its length, width, thickness and depth below ground, and a deposit
+body's details lead with the same."""
 
 from __future__ import annotations
-
-import json
 
 import numpy as np
 import pytest
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.core.interpretation.body_dimensions import of_cells
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_solids import PIECE_DIMENSIONS, solid_pieces
+from mining_pipeline.products.scene_solids import PIECE_DIMENSIONS, cell_pieces
 from tests.helpers.browser import (
     before_first_draw,
     browser_result,
@@ -22,7 +20,8 @@ from tests.helpers.browser import (
     run_node,
     viewer_scripts,
 )
-from tests.test_scene_below_doi import GROUND_M, _below_doi_view, _box, _ground, _magnetic_shells
+from tests.helpers.scenes import _scene
+from tests.test_scene_below_doi import DOI_M, GROUND_M, _ground, _magnetic_shells
 
 CELL = 20.0
 ORIGIN = (1000.0, 2000.0, 0.0)
@@ -40,26 +39,26 @@ def _flat_ground(east, north):
     return np.full(np.shape(east), 30 * CELL)
 
 
-def _grid() -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """A model at 10 inside its bodies and 0 elsewhere, with the cells each piece holds."""
+def _cells() -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """The cells a shell holds, and those of each of its pieces."""
 
-    grid = np.zeros((30, 40, 50))
+    held = np.zeros((30, 40, 50), bool)
     for part in (BLOCK, CUBE, BODY, ISLAND):
-        grid[part] = 10.0
-    hollow = np.zeros(grid.shape, bool)
+        held[part] = True
+    hollow = np.zeros(held.shape, bool)
     hollow[HOLLOW] = True
     hollow[ISLAND] = False
-    grid[hollow] = 0.0
-    cells = {}
+    held[hollow] = False
+    pieces = {}
     for name, part in (("block", BLOCK), ("cube", CUBE), ("island", ISLAND)):
-        mask = np.zeros(grid.shape, bool)
+        mask = np.zeros(held.shape, bool)
         mask[part] = True
-        cells[name] = mask
-    body = np.zeros(grid.shape, bool)
+        pieces[name] = mask
+    body = np.zeros(held.shape, bool)
     body[BODY] = True
     body[HOLLOW] = False
-    cells["body"] = body
-    return grid, cells
+    pieces["body"] = body
+    return held, pieces
 
 
 def _centres(mask: np.ndarray) -> np.ndarray:
@@ -67,82 +66,72 @@ def _centres(mask: np.ndarray) -> np.ndarray:
     return np.asarray(ORIGIN) + (np.column_stack((i, j, k)) + 0.5) * CELL
 
 
-@pytest.mark.parametrize(("refine", "smooth"), [(1, False), (2, False), (2, True)])
-def test_each_piece_of_a_solid_is_measured_on_the_cells_it_encloses(refine, smooth):
-    """A solid's pieces come largest first, each measured as a body of the cells whose centres
-    it encloses is (``body_dimensions.of_cells``): a hollow's cells belong to no piece and its
-    inner face to the body around it, an island inside the hollow is a piece of its own. The
-    surface keeps every triangle, regrouped so each piece's triangles and points run together."""
+def test_the_pieces_are_the_cells_joined_through_faces_largest_first():
+    """A hollow's cells belong to no piece, and an island inside it is a piece of its own; cells
+    meeting only along an edge or at a corner are two pieces; pieces of as many cells come in the
+    order of their first cell, x fastest, then y, then z, as the page scans them."""
 
-    from mining_pipeline.core.magnetics import isosurfaces
+    held, pieces = _cells()
+    found = cell_pieces(held)
+    order = ("body", "block", "cube", "island")
+    assert [len(flat) for flat in found] == [988, 240, 27, 18]
+    for flat, name in zip(found, order, strict=True):
+        assert np.array_equal(flat, np.flatnonzero(pieces[name]))
+    touching = np.zeros((2, 2, 3), bool)
+    touching[0, 0, 0] = touching[1, 1, 1] = touching[0, 0, 2] = True
+    assert [flat.tolist() for flat in cell_pieces(touching)] == [[0], [2], [10]]
+    assert cell_pieces(np.zeros((2, 2, 2), bool)) == []
 
-    grid, cells = _grid()
-    fine, start, step = isosurfaces.contour_samples(grid, ORIGIN, CELL, refine)
-    surface = isosurfaces.extract_isosurface(fine, start, step, 5.0, smooth=smooth)
-    points, faces = np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:]
-    (drawn, triangles), record = solid_pieces(
-        (points, faces), (ORIGIN, CELL, grid.shape), _flat_ground
-    )
 
+def test_each_piece_is_measured_on_the_cells_it_holds():
+    """Each piece is measured as a body of its cells is (``body_dimensions.of_cells``)."""
+
+    from mining_pipeline.products.scene_solids import _pieces
+
+    held, pieces = _cells()
+    record, flats = _pieces(held, (ORIGIN, CELL), _flat_ground)
     assert record["cell_m"] == CELL
     order = ("body", "block", "cube", "island")
-    assert record["cells"] == [int(cells[name].sum()) for name in order] == [988, 240, 27, 18]
+    assert record["cells"] == [int(pieces[name].sum()) for name in order] == [988, 240, 27, 18]
     for k, name in enumerate(order):
-        expected = of_cells(_centres(cells[name]), CELL, terrain_of=_flat_ground).record()
+        expected = of_cells(_centres(pieces[name]), CELL, terrain_of=_flat_ground).record()
         for field in PIECE_DIMENSIONS:
             assert record[field][k] == pytest.approx(expected[field], abs=0.05), (name, field)
     assert record["depth_to_top_m"][:2] == [340.0, 120.0]
     assert record["mean_vertical_thickness_m"][0] == pytest.approx(988 * CELL / 121, abs=0.05)
-    # Every triangle is kept, and each piece's triangles use only its own run of points.
-    assert sum(record["faces"]) == len(triangles) == len(faces)
-    assert sum(record["vertices"]) == len(drawn) == len(points)
-    before = {tuple(sorted(map(tuple, np.round(points[f], 6)))) for f in faces}
-    after = {tuple(sorted(map(tuple, np.round(drawn[f], 6)))) for f in triangles}
-    assert before == after
-    face_end, point_end = np.cumsum(record["faces"]), np.cumsum(record["vertices"])
-    for k in range(len(record["faces"])):
-        run = triangles[face_end[k] - record["faces"][k] : face_end[k]]
-        assert run.min() >= point_end[k] - record["vertices"][k] and run.max() < point_end[k]
+    assert len(record["characteristics"]) == len(flats) == 4
+    assert "faces" not in record and "vertices" not in record
 
 
-def test_a_piece_too_thin_to_hold_a_cell_centre_is_listed_without_dimensions():
-    tetrahedron = np.array([[5.0, 5.0, 5.0], [9.0, 5.0, 5.0], [5.0, 9.0, 5.0], [5.0, 5.0, 9.0]])
-    faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
-    (_, kept), record = solid_pieces(
-        (tetrahedron, faces), ((0.0, 0.0, 0.0), CELL, (3, 3, 3)), _flat_ground
-    )
-    assert len(kept) == 4
-    assert record["faces"] == [4] and record["vertices"] == [4] and record["cells"] == [0]
-    assert all(record[field] == [None] for field in PIECE_DIMENSIONS)
-    _, empty = solid_pieces(
-        (np.zeros((0, 3)), np.zeros((0, 3), int)), ((0.0, 0.0, 0.0), CELL, (3, 3, 3)), _flat_ground
-    )
-    assert empty["faces"] == [] and empty["cells"] == []
-
-
-def test_a_shells_pieces_are_of_its_solid_cut_at_the_depth_of_investigation(tmp_path):
-    """Each shell's solid gains its pieces, measured as drawn: the solid stops at the depth of
-    investigation, so its base lies there, where the run's whole shell, measured on its own
-    surface (``part_metrics``), reaches deeper. A certainty shell, drawn as its solid, keeps
-    them, and the page carries them beside the solid."""
+def test_a_shells_pieces_are_of_all_its_cells_inside_and_beyond_the_doi(tmp_path):
+    """Each shell's pieces are measured on all its cells, nothing cut at the depth of
+    investigation, so a piece reaches below it, and say what share of their cells lie inside it;
+    each piece names the pieces of the model's other level it shares cells with. A certainty
+    shell keeps its pieces, and the page carries them."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.products import scene_certainty, scene_compose
-    from mining_pipeline.products.scene_solids import doi_solids
-    from tests.test_scene_below_doi import DOI_M, EPSG
+    from mining_pipeline.products.scene_compose import mask_cells
+    from mining_pipeline.products.scene_solids import shell_cells
+    from tests.test_scene_below_doi import EPSG
 
     shells = _magnetic_shells(tmp_path)
     certain = [{**shell, "certainty": "core", "certainty_of": "shell"} for shell in shells]
-    doi_solids([*shells, *certain], _ground, magnetic=0.2)
+    shell_cells([*shells, *certain], _ground, magnetic=0.2)
     for shell in shells:
-        pieces, (points, faces) = shell["solid_pieces"], shell["doi_solid"]
-        assert sum(pieces["faces"]) == len(faces) and sum(pieces["vertices"]) == len(points)
-        assert pieces["cells"][0] > 0 and pieces["cell_m"] == 20.0
-        assert pieces["depth_to_base_m"][0] == GROUND_M - DOI_M
-        assert 0 <= pieces["depth_to_top_m"][0] < pieces["depth_to_base_m"][0]
-        assert max(part["depth_to_base_m"] for part in shell["parts"]) > GROUND_M - DOI_M + 20
+        pieces = shell["solid_pieces"]
+        held, _, _, _ = mask_cells(shell["cell_mask"])
+        assert sum(pieces["cells"]) == int(held.sum()) and pieces["cell_m"] == 20.0
+        assert pieces["depth_to_base_m"][0] > GROUND_M - DOI_M
+        assert 0 <= pieces["depth_to_top_m"][0] < GROUND_M - DOI_M
+        share = pieces["characteristics"][0]["inside_doi_share"]
+        assert share == pytest.approx(shell["inside_doi_fraction"], abs=0.001)
+    low, high = (shell["solid_pieces"]["characteristics"][0]["levels"] for shell in shells)
+    assert [item["level"] for item in low] == [0.02] and low[0]["pieces"] == 1
+    assert [item["level"] for item in high] == [0.01] and high[0]["pieces"] == 1
     for candidate in scene_certainty.finish_certainty(certain):
-        assert sum(candidate["solid_pieces"]["faces"]) == len(candidate["surface"][1])
+        held, _, _, _ = mask_cells(candidate["cell_mask"])
+        assert sum(candidate["solid_pieces"]["cells"]) == int(held.sum())
     page = scene_compose.write_scene_html(
         tmp_path / "view",
         "PIECES",
@@ -150,22 +139,20 @@ def test_a_shells_pieces_are_of_its_solid_cut_at_the_depth_of_investigation(tmp_
         run_id="pieces",
         epsg=EPSG,
         bodies=shells,
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=GROUND_M,
         boundary=None,
         status="TEST",
     )
     records = read_scene_payload(page)["bodies"]
-    assert [record["solid_pieces"] for record in records] == [
-        json.loads(json.dumps(shell["solid_pieces"])) for shell in shells
+    assert [record["solid_pieces"]["cells"] for record in records] == [
+        shell["solid_pieces"]["cells"] for shell in shells
     ]
 
 
 DETAILS = r"""
 const assert=require('node:assert/strict');
-const pieces={cell_m:10,faces:[12,12,4],vertices:[8,8,4],cells:[640,48,0],depth_to_top_m:[0,20,null],depth_to_base_m:[100,60,null],
- vertical_extent_m:[100,40,null],mean_vertical_thickness_m:[100,40,null],plan_length_m:[80,40,null],plan_width_m:[80,30,null],long_axis_bearing_deg:[null,90,null]};
+const pieces={cell_m:10,cells:[640,48,1],depth_to_top_m:[0,20,190],depth_to_base_m:[100,60,200],
+ vertical_extent_m:[100,40,10],mean_vertical_thickness_m:[100,40,10],plan_length_m:[80,40,10],plan_width_m:[80,30,10],long_axis_bearing_deg:[null,90,null]};
 const agreement={members:9,level:0.01,volume_m3:1e6,core_volume_m3:3.4e5,widest_volume_m3:2e6,all_members_share:0.34,mean_agreement:0.7,basis:'model cells'};
 const body={name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',volume_m3:2e6,depth_to_top_m:12.5,scope:'mag-r1: block',
  parts:[{part:1,volume_m3:2e6,depth_to_top_m:12.5}],member_agreement:agreement,solid_pieces:pieces};
@@ -173,33 +160,19 @@ const first=SceneInspection.bodyDetails(body,32649,null,null,0);
 assert.equal(first.title,'Magnetic susceptibility ≥ 0.01 SI (fixed cutoff) · Piece 1 of 3');
 assert.deepEqual(first.rows,[['Type','Magnetic susceptibility'],['Threshold','0.01 SI'],['Length','80 m'],['Width','80 m'],
  ['Thickness','100 m, mean vertical'],['Depth below ground','0–100 m, top to base'],['Height','100 m'],['Volume','640,000 m³'],
- ['Measured on','The 640 model cells of 10 m whose centres the piece encloses, as drawn inside the depth of investigation'],
+ ['Measured on',"The piece's 640 model cells of 10 m"],
  ['Certainty',"All 9 ensemble inversions agree on 34 % of the whole shell's volume"]]);
 assert.deepEqual(first.sections.map(s=>s.title),['How certain the body is','Size and depth','Whole shell','Model and fit','Location']);
 const within=(details,title)=>Object.fromEntries(details.sections.find(s=>s.title===title).rows);
 assert.deepEqual(within(first,'Whole shell'),{Volume:'2,000,000 m³','Top depth':'12.5 m',Components:'1','Pieces drawn':'3'});
 assert.equal(within(first,'Size and depth')['Long-axis bearing'],'None: nearly round in plan');
 assert.equal(within(SceneInspection.bodyDetails(body,32649,null,null,1),'Size and depth')['Long-axis bearing'],'90 °');
-const sliver=SceneInspection.bodyDetails(body,32649,null,null,2);
-assert.deepEqual(sliver.rows.slice(2,3),[['Size','Not measured: the piece is thinner than a model cell and encloses no cell\'s centre']]);
-assert.ok(!sliver.sections.some(s=>s.title==='Size and depth'));
+const single=SceneInspection.bodyDetails(body,32649,null,null,2);
+assert.deepEqual(single.rows.find(([label])=>label==='Measured on'),['Measured on',"The piece's 1 model cells of 10 m"]);
 // The whole shell is as it was, and a piece its record lacks opens the whole shell.
 const whole=SceneInspection.bodyDetails(body,32649);
 assert.deepEqual(whole.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth','Components','Certainty']);
 assert.deepEqual(SceneInspection.bodyDetails(body,32649,null,null,7).rows,whole.rows);
-// The piece a point lies on: two closed boxes and a sliver, their triangles in the order the
-// pieces count them, and a point on each face of the first two.
-const box=(x0,y0,z0,x1,y1,z1)=>[[x0,y0,z0],[x1,y0,z0],[x0,y1,z0],[x1,y1,z0],[x0,y0,z1],[x1,y0,z1],[x0,y1,z1],[x1,y1,z1]];
-const cube=[[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
-const points=[...box(-40,-40,-60,40,40,40),...box(60,-20,-20,90,20,20),[0,0,-200],[1,0,-200],[0,1,-200],[0,0,-199]];
-const faces=[...cube.flat(),...cube.flat().map(i=>i+8),...[[0,2,1],[0,1,3],[0,3,2],[1,2,3]].flat().map(i=>i+16)];
-const vertices=points.flat();
-assert.equal(SceneInspection.pieceAt(vertices,faces,pieces,[0,-40,-10]),0);
-assert.equal(SceneInspection.pieceAt(vertices,faces,pieces,[40,0,0]),0);
-assert.equal(SceneInspection.pieceAt(vertices,faces,pieces,[75,-20.5,0]),1);
-assert.equal(SceneInspection.pieceAt(vertices,faces,pieces,[60,0,1]),1);
-assert.equal(SceneInspection.pieceAt(vertices,faces,pieces,[0.2,0.2,-199.9]),2);
-assert.equal(SceneInspection.pieceAt(vertices,faces.slice(3),pieces,[0,-40,-10]),null);
 // A deposit body leads with the same rows, and one of a page written before 2 December 2026,
 // which records no plan dimensions, with its depth and volume.
 const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
@@ -228,23 +201,57 @@ def test_a_piece_s_details_lead_with_its_size_and_depth_in_both_languages(tmp_pa
     run_node(node, tmp_path, scripts + DETAILS, name="pieces.cjs", timeout=20)
 
 
-def _pieces_view() -> dict:
-    """The fixture's magnetic shell drawn as a solid of two pieces, a block standing at the
-    ground and a smaller one east of it, with the pieces the solid's maker records; and its
-    chargeability shell, whose record has none."""
+def _block(west, south, bottom, east, north, top, cell=10.0) -> list[list[float]]:
+    return [
+        [x, y, z]
+        for x in np.arange(west + cell / 2, east, cell)
+        for y in np.arange(south + cell / 2, north, cell)
+        for z in np.arange(bottom + cell / 2, top, cell)
+    ]
 
-    scene = _below_doi_view(beyond=False)
-    big, small = _box(-40, -40, -60, 40, 40, 40), _box(60, -20, -20, 90, 20, 20)
-    surface = (np.vstack((big[0], small[0])), np.vstack((big[1], small[1] + len(big[0]))))
-    solid, pieces = solid_pieces(
-        surface,
-        ((-100.0, -100.0, -100.0), 10.0, (20, 20, 20)),
-        lambda e, n: np.full(np.shape(e), 40.0),
-    )
-    scene["bodies"][0] |= {"doi_solid": encode_display_surface(*solid), "solid_pieces": pieces}
-    # The IP shell steps aside so each block of the magnetic solid is clicked on its own.
-    scene["bodies"][1] |= encode_display_surface(*_box(-90, -20, -20, -60, 20, 20))
-    scene["bodies"][1].pop("doi_solid")
+
+def _pieces_view() -> dict:
+    """A magnetic shell of two pieces, a block standing at the ground (40 m) and a smaller one
+    east of it, with the pieces measured on their cells; and a chargeability shell beside them,
+    whose record has none."""
+
+    from mining_pipeline.products.scene_compose import cell_record, mask_cells
+    from mining_pipeline.products.scene_solids import _pieces
+
+    scene = _scene()
+    scene["drillholes"], scene["geology"] = [], []
+    common = {"level_kind": "absolute", "parts": [], "scope_area": "North", "visible_default": True}
+    mask = cell_record(_block(-40, -40, -60, 40, 40, 40) + _block(60, -20, -20, 90, 20, 20), 10.0)
+    held, _, origin, cell = mask_cells(mask)
+    pieces, _ = _pieces(held, (origin, cell), lambda e, n: np.full(np.shape(e), 40.0))
+    magnetic = {
+        **common,
+        "name": "Susceptibility 0.01",
+        "quantity": "susceptibility",
+        "level": 0.01,
+        "unit": "SI",
+        "category": "magnetics",
+        "scope": "mag-r1: block_GROUND_A",
+        "scope_method": "ground magnetics",
+        "colour": [0.85, 0.13, 0.13],
+        "leading": True,
+        "cell_mask": mask,
+        "solid_pieces": pieces,
+    }
+    chargeable = {
+        **common,
+        "name": "Chargeability 12.5",
+        "quantity": "chargeability",
+        "level": 12.5,
+        "unit": "mV/V",
+        "category": "ip",
+        "scope": "ip-r1: IP_3D",
+        "scope_method": "3-D IP",
+        "colour": [0.97, 0.88, 0.15],
+        "leading": True,
+        "cell_mask": cell_record(_block(-90, -20, -20, -60, 20, 20), 10.0),
+    }
+    scene["bodies"] = [magnetic, chargeable]
     return scene
 
 

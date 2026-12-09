@@ -12,13 +12,13 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products import color_ramps
+from mining_pipeline.products.ip_section_display import line_section
 from mining_pipeline.products.licence_scene import section_layers
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour, shell_scale_place
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_deposit_glow import _sphere
+from tests.test_scene_deposit_glow import ball_cells
 from tests.test_scene_search import _view
 
 #: The shells the view adds to the search box's seven deposit bodies: quantity, level, unit,
@@ -31,30 +31,31 @@ SHELLS = (
 )
 
 
-def _section():
-    """A 2.5-D section on a line from (200, 100) to (600, 100), its chargeability rising with
-    depth from 2 to 60 mV/V, hung from flat ground at 0 m."""
+def section_layers_of(chargeability=None) -> list[dict]:
+    """A 2.5-D section on a line from (200, 100) to (600, 100), its 20 m cells' chargeability
+    rising with depth from 2 to 60 mV/V (or ``chargeability`` of each cell's RL), inside the
+    depth of investigation down to 140 m, hung from flat ground at 0 m and drawn as the IP
+    package draws it (``line_section``)."""
 
-    x = np.arange(0.0, 400.0, 20.0)
-    z = np.arange(-195.0, 0.0, 10.0)
-    ground = np.zeros(len(x))
-    field = np.tile(np.geomspace(60.0, 2.0, len(z))[:, None], (1, len(x)))
-    scales = {
-        "chargeability": color_ramps.resolve_scale(
-            color_ramps.quantity_style("chargeability", unit="mV/V"), field
-        ),
-        "resistivity": color_ramps.resolve_scale(
-            color_ramps.quantity_style("resistivity", unit="ohm m"), field * 100
-        ),
-    }
-    section = SimpleNamespace(
-        x=x, z=z, ground=ground, fields={"chargeability": field, "resistivity": field * 100},
-        doi={"chargeability": ground - 150.0, "resistivity": ground - 150.0}, scales=scales,
+    along, elevation = np.meshgrid(np.arange(10.0, 400.0, 20.0), np.arange(-190.0, 0.0, 20.0))
+    charge = (
+        np.geomspace(60.0, 2.0, elevation.shape[0])[:, None] * np.ones(along.shape)
+        if chargeability is None
+        else chargeability(elevation)
+    )
+    index = np.where(elevation > -150.0, 0.1, 0.9)
+    cells = pd.DataFrame(
+        {"along_m": along.ravel(), "elevation_m": elevation.ravel(), "depth_m": -elevation.ravel(),
+         "cell_m": 20.0, "chargeability_mv_v": charge.ravel(),
+         "resistivity_ohm_m": 100.0 * charge.ravel(), "doi_index": index.ravel(),
+         "doi_dc_index": index.ravel()}
     )  # fmt: skip
     line = SimpleNamespace(
-        line_id="L-07", run_id="run-l07",
+        line_id="L-07", run_id="run-l07", cells=cells, doi_threshold=0.4, bounds=None,
+        electrode_from=0.0, electrode_to=400.0,
         stations=pd.DataFrame({"station_m": [0.0, 400.0], "easting": [200.0, 600.0], "northing": [100.0, 100.0]}),
     )  # fmt: skip
+    section = line_section(line)
     layers = section_layers(line, section, lambda e, n: np.zeros(np.shape(e)), visible=True)
     for layer in layers:
         layer.update(area="East", category="ip")
@@ -64,18 +65,17 @@ def _section():
 def colour_bar_view() -> dict:
     scene = _view()
     for quantity, level, unit, area, centre, shown in SHELLS:
-        points, faces = _sphere(centre, 60.0)
         scene["bodies"].append(
             {"name": f"{quantity} {level}", "quantity": quantity, "level": level, "unit": unit,
              "level_kind": "absolute", "colour": list(shell_colour(quantity, level, unit)),
              "category": "magnetics" if quantity == "susceptibility" else "ip", "scope": f"{area} model",
              "scope_area": area, "scope_method": "3-D", "visible_default": shown, "parts": [],
-             **shell_scale_place(quantity, level, unit), **encode_display_surface(points, faces)}
+             **shell_scale_place(quantity, level, unit), "cell_mask": ball_cells(centre)}
         )  # fmt: skip
     scene["shell_scales"] = {
         name: color_ramps.shell_scale_legend(name) for name in color_ramps.SHELL_SCALES
     }
-    scene["textured"] = _section()
+    scene["textured"] = section_layers_of()
     return scene
 
 
@@ -152,14 +152,15 @@ def test_the_legend_draws_a_colour_bar_for_each_scale_shown(tmp_path):
     )
     assert "error" not in result, result["error"]
     # One entry for each scale a shell shown is on (the resistivity shell opens hidden), in the
-    # tree's order, the IP sections and the switch of their stretch after the IP shells.
+    # tree's order, the IP sections, both shown at opening, and the switch of their stretch after
+    # the IP shells; the ground, which carries no image, has none.
     assert result["keys"] == [
         "deposits",
         "holes",
         "scale:susceptibility",
         "scale:chargeability",
         "group:IP sections: chargeability",
-        "ground",
+        "group:IP sections: resistivity",
     ]
     opening = result["opening"]
     assert opening[:4] == [True, True, True, False], opening

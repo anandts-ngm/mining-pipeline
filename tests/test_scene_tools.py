@@ -1,27 +1,33 @@
-"""The view's tools: shells drawn solid inside their depth of investigation, view presets, going
-to an area, the slice, the measuring tape, the language toggle and the snapshot."""
-
-import base64
+"""The view's tools: shells drawn as their cells, solid inside their depth of investigation and
+faint beyond it, view presets, going to an area, the slice, the measuring tape, the language
+toggle and the snapshot."""
 
 import numpy as np
 
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import cell_mask
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
+
+
+def _halved_shell(body: dict) -> None:
+    """The base scene's shell as the 5 m cells of its 200 m square, their tops at its height:
+    those south-east of its diagonal inside the depth of investigation, the rest beyond it."""
+
+    for key in ("vertices", "faces"):
+        body.pop(key, None)
+    i, j = np.meshgrid(np.arange(40), np.arange(40), indexing="xy")
+    held = np.ones((1, 40, 40), bool)
+    beyond = (i < j)[None]
+    body["cell_mask"] = cell_mask(held, (-100.0, -100.0, -5.0), 5.0, beyond=beyond)
 
 
 def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
     browser = require_browser("the view's slice, measure, presets and language toggle")
     scene = _scene()
     body = scene["bodies"][0]
-    # The shell is two triangles; the solid its model makes inside the depth of investigation is
-    # the south-east one.
-    solid = np.array([[-100, -100, 0], [100, -100, 0], [100, 100, 0]], dtype="<f4")
+    _halved_shell(body)
     body.update(
-        doi_solid={
-            "vertices": base64.b64encode(solid.tobytes()).decode(),
-            "faces": base64.b64encode(np.array([0, 1, 2], dtype="<u4").tobytes()).decode(),
-        },
         inside_doi_fraction=0.5,
         inside_doi_basis="sensitivity_doi_ip_index at most 0.4",
         scope_area="Zuun",
@@ -35,9 +41,9 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
     scene["translations"] = {"mn": {"Zuun": "Зүүн", "Inspection test": "Шалгалт"}}
     page = render_scene_html(scene)
     # The checks start once three.js has read the surfaces, which waits for meshoptimizer's decoder
-    # (scene_page.decoderReady) and then for the tasks its readiness queues.
+    # (scene_page.decoderReady), and the shell's cells.
     checks = r"""
-decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
+decoderReady.then(() => new Promise(next => {const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}next();};wait();})).then(() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  const near=(a,b,tolerance)=>Math.abs(a-b)<=tolerance;
  try{
@@ -49,18 +55,25 @@ decoderReady.then(() => new Promise(next => setTimeout(next, 0))).then(() => {
   const level=row.closest('details.level-group'),area=level&&level.parentElement.closest('details.area-group');
   check(area&&area.querySelector(':scope>summary').textContent==='Zuun'&&level.querySelector(':scope>summary').textContent==='Chargeability (chargeable threshold)','shells listed by area and level');
   check(row.textContent.startsWith('3-D IP'),'a shell under its level named by its survey: '+row.textContent);
-  // A judged shell is drawn as its solid inside the DOI alone, and no switch draws more of it.
+  // A judged shell is drawn as all its cells, those beyond the DOI faint, and no switch
+  // draws more or less of it.
   check(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
   const struck=(e,n)=>{draw();const p=project(e,n,0);return threePick(p.x,p.y,key=>key==='body:0')?.key??null;};
-  check(struck(50,-50)==='body:0'&&struck(-50,50)===null,'the solid inside the DOI alone is drawn');
+  check(struck(50,-50)==='body:0'&&struck(-50,50)==='body:0','every cell of the shell is drawn');
   document.querySelector('[data-view="plan"]').click();
+  {const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);return data;};
+   const rgb=(data,e,n)=>{const p=project(e,n,0),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];};
+   const shown=pixels();visible[0]=false;const bare=pixels();visible[0]=true;draw();
+   const change=(e,n)=>rgb(shown,e,n).reduce((s,v,c)=>s+Math.abs(v-rgb(bare,e,n)[c]),0);
+   result.change=[change(50,-50),change(-50,50)];
+   check(result.change[1]>10&&result.change[1]<0.6*result.change[0],'the cells beyond the DOI are drawn faint: '+result.change);}
   check(camera.yaw===0&&camera.pitch===0,'plan view looks straight down, north up');
   check(near(compassAngle,0,0.01),'the north arrow points up in plan');
   check(/m · scale at the view centre/.test(document.getElementById('scale-text').textContent),'scale bar labelled');
   check(document.getElementById('coords').textContent.includes('EPSG:32649')&&document.getElementById('coords').textContent.includes('VE ×1.0'),'status bar names the coordinate system and exaggeration');
   const inside=project(50,-50,0),outside=project(-50,50,0);
   check(inspector.pick(inside.x,inside.y)?.key==='body:0','the solid part of a shell is picked');
-  check(inspector.pick(outside.x,outside.y)?.key!=='body:0','the part beyond the DOI is never picked');
+  check(inspector.pick(outside.x,outside.y)?.key==='body:0','the faint part beyond the DOI opens the same shell');
   const drawn=pointAt(inside.x,inside.y),at=drawn&&drawn.map((v,k)=>v+O[k]);
   check(at&&near(at[0],50,2)&&near(at[1],-50,2)&&near(at[2],0,2),'the depth pick finds the drawn point: '+JSON.stringify(at));
   // Measuring: two clicks on the shell; the inspector stays closed while measuring.
@@ -142,15 +155,17 @@ CURSOR = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={readings:[]};
  const done=()=>{const out=document.createElement('pre');out.id='cursor-result';out.textContent=JSON.stringify(result);document.body.append(out);};
- try{
-  draw();let step=0;
+ const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}move();};
+ const move=()=>{try{
+  let step=0;
   const timer=setInterval(()=>{
    const q=project(-40+6*step,-60,0);
    canvas.dispatchEvent(new PointerEvent('pointermove',{clientX:q.x,clientY:q.y,bubbles:true}));
    result.readings.push(document.querySelector('#coords .here')?.textContent||'');
    if(++step>=20){clearInterval(timer);setTimeout(()=>{result.rest=document.querySelector('#coords .here')?.textContent||'';done();},200);}
   },20);
- }catch(e){result.error=String(e&&e.stack||e);done();}
+ }catch(e){result.error=String(e&&e.stack||e);done();}};
+ wait();
 },100));
 """
 
@@ -165,12 +180,8 @@ def test_the_cursor_reading_follows_the_pointer_while_it_moves(tmp_path):
 
     browser = require_browser("the cursor reading")
     scene = _scene()
-    solid = np.array([[-100, -100, 0], [100, -100, 0], [100, 100, 0]], dtype="<f4")
+    _halved_shell(scene["bodies"][0])
     scene["bodies"][0].update(
-        doi_solid={
-            "vertices": base64.b64encode(solid.tobytes()).decode(),
-            "faces": base64.b64encode(np.array([0, 1, 2], dtype="<u4").tobytes()).decode(),
-        },
         inside_doi_fraction=0.5,
         inside_doi_basis="sensitivity_doi_ip_index at most 0.4",
     )

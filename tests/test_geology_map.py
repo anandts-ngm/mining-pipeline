@@ -341,9 +341,7 @@ def test_the_underlay_is_drawn_only_where_declared(tmp_path):
     assert axes.get_xlim() == frame[:2]
 
 
-def test_each_map_is_a_styled_package_layer_and_a_drape_in_its_colours(tmp_path):
-    from mining_pipeline.products import scene_imagery
-
+def test_each_map_is_a_styled_package_layer_in_its_colours(tmp_path):
     path = _map(tmp_path / "geology.gpkg")
     layer = geology_map.read(
         geology_map.GeologyMap(title="Licence", path=str(path), unit="unit_code"), path, EPSG
@@ -358,41 +356,6 @@ def test_each_map_is_a_styled_package_layer_and_a_drape_in_its_colours(tmp_path)
     assert contacts.name == "geology_1" and contacts.group == geology_map.GROUP
     assert contacts.title == "Geological contacts: Licence"
     assert _is_contacts(contacts.style)
-
-    item = geology_map.GeologyMap(title="Licence", path=path.name, unit="unit_code")
-    extent = (270_000.0, 5_009_000.0, 272_500.0, 5_013_000.0)
-    (drape,) = scene_imagery.geology_drapes((item,), tmp_path, EPSG, extent)
-    assert drape["group"] == geology_map.GROUP and drape["image"].startswith("data:image/png")
-    assert drape["extent"] == [271_000.0, 5_010_000.0, 272_500.0, 5_012_000.0]
-    # A map of 1.5 by 2 km is drawn at 0.5 m, its units never blended into one another.
-    assert drape["pixels"] == [3000, 4000] and drape["cell_m"] == [0.5, 0.5]
-    assert drape["interpolation"] == "nearest" and drape["classes"]
-    assert [item["label"] for item in drape["legend"]["classes"]] == ["U01", "U02"]
-    # A licence map names no area; an area's map names its area, which the 3-D view lists it by.
-    assert "area" not in drape
-    north = item.model_copy(update={"area": "North"})
-    (own,) = scene_imagery.geology_drapes((north,), tmp_path, EPSG, extent)
-    assert own["area"] == "North"
-    assert scene_imagery.geology_drapes((item,), tmp_path, EPSG, (0.0, 0.0, 10.0, 10.0)) == []
-    assert scene_imagery.geology_drapes((), tmp_path, EPSG, extent) == []
-
-
-def test_a_geological_drape_is_drawn_at_half_a_metre_up_to_the_texture_side_every_device_takes(
-    tmp_path, monkeypatch
-):
-    from mining_pipeline.products import scene_imagery
-
-    assert scene_imagery.GEOLOGY_DRAPE_CELL_M == 0.5 and scene_imagery.GEOLOGY_DRAPE_PIXELS == 4096
-    # An area's map is drawn at 0.5 m; a licence-wide one (Nudengiin Khar's view is 13.2 km
-    # across) at its extent over 4,096 pixels.
-    assert scene_imagery.geology_cell(0.0, 0.0, 1_500.0, 900.0) == 0.5
-    assert scene_imagery.geology_cell(0.0, 0.0, 13_200.0, 7_300.0) == pytest.approx(13_200 / 4096)
-    path = _map(tmp_path / "geology.gpkg")
-    item = geology_map.GeologyMap(title="Licence", path=path.name, unit="unit_code")
-    monkeypatch.setattr(scene_imagery, "GEOLOGY_DRAPE_PIXELS", 500)
-    extent = (270_000.0, 5_009_000.0, 272_500.0, 5_013_000.0)
-    (drape,) = scene_imagery.geology_drapes((item,), tmp_path, EPSG, extent)
-    assert drape["pixels"] == [375, 500] and drape["cell_m"] == [4.0, 4.0]
 
 
 def _is_contacts(qml: str | None) -> bool:

@@ -1,6 +1,6 @@
 """A 3-D model's cells as the licence view carries them for its sections and volumes
-(``scene_model_cells``): every cell at its own size with its value, what the view's solids judge
-of it and its tent, read back exactly, and moved beside the page."""
+(``scene_model_cells``): every cell at its own size with its value and what the view's shells
+judge of it, read back exactly, and moved beside the page."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from mining_pipeline.core.datasets.scene_transport import MODEL_CELL_FIELDS
 from mining_pipeline.products.scene_model_cells import (
     FLAG_BEYOND,
     FLAG_INSIDE,
@@ -113,15 +114,13 @@ def _rank_of(read, low: np.ndarray) -> np.ndarray:
 
 def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp_path):
     """Every cell comes back at its own corner and size, with its value, its DOI index and the
-    level and running median a section's line of it is drawn by, its tent's reach on each side
-    and the cells cutting its tent as ``section_interpolation.tents`` works them out, and its
-    flags as the view's solids judge it."""
+    level a section's line of it is drawn by, and its flags as the view's shells judge it. A
+    section is drawn as the cells themselves (the owner's decision of 9 December 2026), so no
+    cell carries a tent, nor the line a running median."""
 
     import pyvista as pv
 
-    from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
-    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_HALF_WIDTH_M
-    from mining_pipeline.products.section_interpolation import tents
+    from mining_pipeline.core.spatial.model_cells import cell_boxes
 
     path = _magnetic_model(tmp_path)
     notes: list[str] = []
@@ -134,7 +133,8 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     assert notes == []
     assert record["key"] == "run-1: block_GROUND_B01|susceptibility"
     assert record["scale"] == "susceptibility" and record["log"] is False
-    assert record["beyond_doi"] is True
+    assert not {"beyond_doi", "doi_median"} & set(record)
+    assert set(record["cells"]) == set(MODEL_CELL_FIELDS)
     mesh = pv.read(path)
     low, high = cell_boxes(mesh)
     read = read_model_cells(record["cells"])
@@ -146,13 +146,7 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     assert np.array_equal(read.values[rank], raw.astype(np.float32).astype(float), equal_nan=True)
     index = np.asarray(mesh.cell_data["sensitivity_doi_index"], dtype=np.float32)
     assert np.array_equal(read.doi[rank], index.astype(float), equal_nan=True)
-    assert record["doi_level"] == DOI_LEVEL and record["doi_median_m"] == DOI_MEDIAN_HALF_WIDTH_M
-    shape = tents(CellsAround(np.arange(len(low)), low, high, {}))
-    assert read.below[rank] == pytest.approx(shape.below)
-    assert read.above[rank] == pytest.approx(shape.above)
-    owners = np.repeat(np.arange(len(low)), np.diff(shape.cut_indptr))
-    cuts = {(int(rank[a]), int(rank[b])) for a, b in zip(owners, shape.cut_indices, strict=True)}
-    assert cuts and {tuple(pair) for pair in read.cuts.tolist()} == cuts
+    assert record["doi_level"] == DOI_LEVEL
     # A cell is inside where it has a value, is resolved, lies under the ground, above the core
     # depth and inside the footprint; beyond where only the depth of investigation leaves it out.
     centres = (low + high) / 2.0
@@ -235,8 +229,8 @@ def test_each_model_carries_its_own_stretch_over_its_cells_inside_in_its_palette
 
 def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10(tmp_path):
     """A joint 3-D IP model gives a model for each quantity its shells were drawn on, judged by
-    its own index, whose part beyond the depth of investigation the view does not draw, and a
-    resistivity of zero or less is no value the section weighs."""
+    its own index, its cells beyond the depth of investigation marked to be drawn faint, and a
+    resistivity of zero or less is no value the section colours."""
 
     centres = _centres()
     resistivity = np.full(len(centres), 300.0)
@@ -261,7 +255,6 @@ def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10
     assert records["resistivity"]["key"] == "ip-run: IP_3D_Resistors|resistivity"
     chargeability = read_model_cells(records["chargeability"]["cells"])
     resistive = read_model_cells(records["resistivity"]["cells"])
-    assert not any(record["beyond_doi"] for record in records.values())
     assert records["chargeability"]["unit"] == "mV/V"
     assert records["resistivity"]["unit"] == "ohm m"
     for read in (chargeability, resistive):
@@ -302,7 +295,9 @@ def test_a_model_that_is_no_octree_is_not_carried_and_the_view_says_so(tmp_path)
 def test_a_view_s_model_cells_wait_beside_the_page_and_read_back_whole(tmp_path):
     """However small the view, a model's cells are written to a file of their own beside the
     page, read only when asked for, and read back as written; a record missing a field is
-    refused."""
+    refused. A view written before 9 December 2026 carried each cell's tent too (its reaches and
+    the cells cutting it): its record is still read, for the recorded deliverables that hold it,
+    but one holding only part of the tent is refused."""
 
     from mining_pipeline.core.datasets import scene_transport
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
@@ -326,6 +321,13 @@ def test_a_view_s_model_cells_wait_beside_the_page_and_read_back_whole(tmp_path)
     assert (page.parent / reference["path"]).is_file()
     assert read_scene_payload(page)["models"] == models
     broken = dict(models[0]["cells"])
-    del broken["cuts"]
+    del broken["doi"]
     with pytest.raises(ValueError, match="cell fields"):
         scene_transport._validate_payload(broken, "model_cells")
+    earlier = models[0]["cells"] | {"reach": "AAAA", "cuts": "AAAA"}
+    assert set(earlier) == set(scene_transport.EARLIER_MODEL_CELL_FIELDS)
+    scene_transport._validate_payload(earlier, "model_cells")
+    with pytest.raises(ValueError, match="cell fields"):
+        scene_transport._validate_payload(models[0]["cells"] | {"reach": "AAAA"}, "model_cells")
+    with pytest.raises(ValueError, match="base64"):
+        scene_transport._validate_payload(earlier | {"cuts": "not base64!"}, "model_cells")

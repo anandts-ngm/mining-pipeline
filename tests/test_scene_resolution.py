@@ -5,16 +5,17 @@ where it is drawn; the page offers no lower resolution."""
 
 from __future__ import annotations
 
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_opening import _cube, _licence
+from tests.test_scene_frame_and_ground import _cells
+from tests.test_scene_opening import _licence
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
- try {
-  draw();result.density=window.devicePixelRatio;result.css=[canvas.clientWidth,canvas.clientHeight];
+ const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}run();};
+ const run=()=>{try {
+  result.density=window.devicePixelRatio;result.css=[canvas.clientWidth,canvas.clientHeight];
   const size=()=>[canvas.width,canvas.height];result.rest=size();
   result.switch=!!document.getElementById('lowres');result.module=typeof SceneResolution;
   canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:7,button:0,buttons:1,clientX:300,clientY:300,bubbles:true}));
@@ -25,14 +26,18 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const top=project(-300,0,10);result.picked=inspector.pick(top.x,top.y)?.key||null;
   result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
- const out=document.createElement('pre');out.id='density-result';out.textContent=JSON.stringify(result);document.body.append(out);
+ const out=document.createElement('pre');out.id='density-result';out.textContent=JSON.stringify(result);document.body.append(out);};
+ wait();
 },300));
 """
 
 
 def test_the_view_is_drawn_at_the_screens_own_pixels_moving_or_still(tmp_path):
     scene = _licence()
-    scene["bodies"][0].update(encode_display_surface(*_cube((-300, 0, -40), 50.0)))
+    body = {
+        key: value for key, value in scene["bodies"][0].items() if key not in ("vertices", "faces")
+    }
+    scene["bodies"] = [{**body, "cell_mask": _cells((-300.0, 0.0, -40.0), 50.0, 10.0)}]
     page = before_first_draw(render_scene_html(scene), CHECKS)
     browser = require_browser("the resolution the view is drawn at")
     result = browser_result(

@@ -11,18 +11,15 @@ interpolated continuous surface already, which the owner agreed on 2 December 20
 between the centres of its cells: the deposit maps, the geochemical zonation's surfaces and the
 magnetic grids (``between_centres``). On a sheet it is drawn by
 ``map_sheets.draw_surface``, which interpolates the values themselves between the centres at
-the page's resolution; the 3-D view does the same at every screen pixel from the cells' values,
-colouring the interpolated value and contouring it there (``scene_value_drape``), its edge where
-the cells' validity interpolated alike falls to one half. Its raster stays data: moved between
-coordinate systems by cell and drawn in QGIS by nearest cell, the values every number is quoted
-from.
+the page's resolution; the 3-D view draws no surface (the owner's decisions of 9 December
+2026). Its raster stays data: moved between coordinate systems by cell and drawn in QGIS by
+nearest cell, the values every number is quoted from.
 
 A picture is context the data are read against, never read itself: the terrain's hillshade and
-the satellite natural colour beneath the maps and on the 3-D view's ground. Drawn cell for cell
-its pixels show as blocks that are not in the ground, so it is resampled bilinearly in every
-step (the owner's exception of 18 November 2026): moved between coordinate systems, sampled to
-shade another image, drawn on a sheet, in QGIS and magnified in the 3-D view. Nothing a product
-quotes is read from a picture.
+the satellite natural colour beneath the maps. Drawn cell for cell its pixels show as blocks
+that are not in the ground, so it is resampled bilinearly in every step (the owner's exception
+of 18 November 2026): moved between coordinate systems, sampled to shade another image, drawn on
+a sheet and in QGIS. Nothing a product quotes is read from a picture.
 """
 
 from __future__ import annotations
@@ -59,15 +56,6 @@ class ImageKind(StrEnum):
     @property
     def qgis_resampling(self) -> str:
         """The resampling of the image's QGIS layer (``qgis_project.RasterStyle``): a surface's
-        raster is its cells, the values, beside the contour layers drawn between them."""
+        raster is its cells, the values."""
 
         return "bilinear" if self is ImageKind.PICTURE else "nearest"
-
-    @property
-    def texture_filter(self) -> str:
-        """How the 3-D view magnifies the image (``scene_compose.ground_image``): ``linear``
-        between pixels for a picture and for a surface, whose pixels are its cells' centres
-        (a surface drawn from its values interpolates them, not colours:
-        ``scene_value_drape``), ``nearest`` pixel for data."""
-
-        return "nearest" if self is ImageKind.DATA else "linear"

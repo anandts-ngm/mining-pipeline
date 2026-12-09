@@ -3,10 +3,9 @@ so the ground beneath the data can be recognised.
 
 A package draws a background only from a sealed ``remote-sensing.process`` run it names
 (``satellite_run``); one that names none draws as before. The image is the run's Sentinel-2 L2A
-natural colour of the scene the 3-D view opens on (:func:`natural_colour_scene`): bands B4, B3
-and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma, multiplied by the
-terrain's relief shading as the view's opening image is (:func:`relief_shaded`). It is then kept
-subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn at
+natural colour of the scene clearest over the licence (:func:`natural_colour_scene`): bands B4,
+B3 and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma, multiplied by
+the terrain's relief shading. It is then kept subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn at
 ``BACKGROUND_OPACITY``. It is a picture, not data (``image_kinds.ImageKind.PICTURE``): moved
 between coordinate systems, shaded and drawn bilinearly on the sheets and in QGIS. Nothing here
 computes a scientific quantity.
@@ -35,7 +34,6 @@ __all__ = [
     "NaturalColourScene",
     "natural_colour_scene",
     "read_background",
-    "relief_shaded",
     "scene_date",
     "srgb_image",
 ]
@@ -76,15 +74,6 @@ class NaturalColourScene:
     basis: str
     acquired: str | None = None
 
-    @property
-    def date(self) -> str:
-        """The acquisition date, or the scene's id where none is recorded. The 3-D view names the
-        picture by it (``scene_imagery``): the view shows a run's id as recorded, but English
-        words in its place would be shown untranslated. A sheet's title prints ``acquired``, or
-        says the date is not recorded."""
-
-        return self.acquired or self.scene
-
     def selection(self) -> dict[str, Any]:
         return {
             "scene": self.scene,
@@ -99,7 +88,7 @@ def natural_colour_scene(run: Path, within=None) -> NaturalColourScene | None:
     """The Sentinel-2 L2A natural-colour layer (``NaturalRGB``) of a ``remote-sensing.process``
     run whose usable-pixel mask is clearest of cloud and shadow over ``within`` (a GeoDataFrame;
     the whole scene where none is given), the later scene where two are as clear; ``None`` where
-    the run holds none. The 3-D view and every package draw this one scene."""
+    the run holds none. Every package draws this one scene."""
 
     import rasterio
     from rasterio.features import geometry_mask
@@ -212,22 +201,13 @@ def srgb_image(linear: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return image
 
 
-def relief_shaded(terrain: Path, extent, epsg: int, shape: tuple[int, int]) -> np.ndarray:
-    """What an image of ``shape`` over ``extent`` (west, south, east, north) is multiplied by to
-    shade it by the terrain: the light the packages' hillshade (sun 315/45,
-    ``map_sheets.hillshade``) gives each cell over the light it gives flat ground. A Lambertian
-    surface reflects in proportion to that light, so flat ground keeps its colour, a slope facing
-    the sun brightens and one facing away darkens; it is a display of relief, not a correction of
-    the reflectance. One where the terrain holds no value."""
-
-    west, south, east, north = extent
-    light = map_sheets.frame_hillshade(terrain, (west, east, south, north), epsg, pixels=shape[1])
-    return np.ones(shape) if light is None else _shading(light, shape)
-
-
 def _shading(light: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """``light`` (a hillshade, 0 to 1) over the light flat ground receives, taken onto ``shape``
-    by the nearest cell; one where it holds no value."""
+    """What an image of ``shape`` is multiplied by to shade it by the terrain: ``light`` (a
+    hillshade, 0 to 1, sun 315/45, ``map_sheets.hillshade``) over the light flat ground receives,
+    taken onto ``shape`` by the nearest cell; one where it holds no value. A Lambertian surface
+    reflects in proportion to that light, so flat ground keeps its colour, a slope facing the sun
+    brightens and one facing away darkens; it is a display of relief, not a correction of the
+    reflectance."""
 
     light = np.ma.filled(np.ma.asarray(light, dtype=float), np.nan)
     for axis, size in enumerate(shape):

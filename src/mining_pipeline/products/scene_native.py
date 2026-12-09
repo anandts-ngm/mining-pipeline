@@ -199,7 +199,12 @@ class NativeScene:
         node = self.nodes[node_id]
         display = node["display"]
         record = self.scene.payload[display["collection"]][display["index"]]
-        points, faces = decode_display_surface(record)
+        if record.get("cell_mask"):
+            from mining_pipeline.products.scene_compose import mask_surface
+
+            points, faces = mask_surface(record["cell_mask"])
+        else:
+            points, faces = decode_display_surface(record)
         connectivity = np.column_stack((np.full(len(faces), 3), faces)).ravel()
         return pv.PolyData(points - self.origin, connectivity)
 

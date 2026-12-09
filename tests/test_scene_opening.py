@@ -1,10 +1,8 @@
 """How the 3-D view opens: on the licence filling four fifths of the screen beside the panels at
 the oblique angle, turning about its middle, Reset returning there; on a ground that is the
-terrain wherever it is drawn, opaque where nothing lies beneath it and see-through over what does,
-its image and grey relief faded alike by the ground opacity; over a slate backdrop rather than a
-black one; with sections filtered far off as the ground images are; with a shell's small
-pieces hidden, one switch away from shown; and, in a browser without WebGL 2, not at all, saying
-why."""
+terrain's grey relief wherever it is drawn, opaque where nothing lies beneath it and see-through
+over what does, faded whole by the ground opacity; over a slate backdrop rather than a black one;
+with sections filtered far off; and, in a browser without WebGL 2, not at all, saying why."""
 
 from __future__ import annotations
 
@@ -15,7 +13,7 @@ import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image, textured_mesh
+from mining_pipeline.products.scene_compose import textured_mesh
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
@@ -108,11 +106,10 @@ def _terrain(scene, height=0.0, cells=41):
 
 
 GROUND = r"""
-  const wait=guard(()=>{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
+  const wait=guard(()=>{if(three?.pending()!==0){draw();setTimeout(wait,20);return;}
    showGround=showFloor=false;camera.orient(0,0);draw();
-   // In the image, clear of the body; in the strip the image leaves clear; beyond the image's
-   // extent on the terrain; and over the body beneath the ground.
-   const read=()=>{const data=pixels();return {image:at(data,[-500,300,0]),slit:at(data,[50,300,0]),beyond:at(data,[1100,300,0]),body:at(data,[-500,-170,0])};};
+   // On the relief clear of the body, at the terrain's edge, and over the body beneath the ground.
+   const read=()=>{const data=pixels();return {relief:at(data,[-500,300,0]),edge:at(data,[1100,300,0]),body:at(data,[-500,-170,0])};};
    Object.assign(result,read());
    const data=pixels();result.backdrop=[rgb(data,canvas.width/2,2),rgb(data,canvas.width/2,canvas.height-3)];
    const slider=document.getElementById('alp');result.opacity=[groundOpacity,groundOverSolids,slider.value];
@@ -122,58 +119,45 @@ GROUND = r"""
    const slide=value=>{slider.value=String(value);slider.dispatchEvent(new Event('input'));};
    slide(0.5);result.half=read();result.picked.push(grounded());
    slide(0);result.none=read();result.picked.push(grounded());
-   // None in the image list: the grey relief alone, faded by the same control.
-   slide(1);const list=document.getElementById('drape');list.value='-1';list.dispatchEvent(new Event('change'));
-   result.relief=read();result.picked.push(grounded());slide(0.5);result.reliefHalf=read();slide(0);result.reliefNone=read();
-   result.picked.push(grounded());done();});
+   done();});
   wait();
 """
 
 
-def test_the_ground_has_no_holes_and_its_opacity_fades_all_of_it(tmp_path):
-    """A ground image clear along a strip (a satellite scene masked to a licence's excluded
-    corridor) and short of the terrain's edge: the strip and the terrain beyond show the
-    terrain's grey relief, not the background; the page opens at ground opacity 1, the image
-    drawn in its own colour where nothing lies beneath it and at the view's 30 % over a body
-    under the ground; the backdrop is a slate gradient, lighter at the top. The ground opacity
-    control fades the whole ground, image and relief alike (the owner's report of 25 November
-    2026 that at 0 the ground still showed): at 0.5 every pixel of the ground lies half way
-    between its colour and the backdrop's, at 0 no ground is drawn or picked and the body shows
-    whole. With None chosen the ground is the grey relief, faded by the same control."""
+def test_the_ground_is_grey_relief_and_its_opacity_fades_all_of_it(tmp_path):
+    """The ground is the terrain's grey relief wherever the terrain is drawn, with no image laid
+    on it (the owner's decision of 9 December 2026); the page opens at ground opacity 1, the
+    relief drawn whole where nothing lies beneath it and at the view's 30 % over a body under
+    the ground; the backdrop is a slate gradient, lighter at the top. The ground opacity control
+    fades the whole ground (the owner's report of 25 November 2026 that at 0 the ground still
+    showed): at 0.5 every pixel of the ground lies half way between its colour and the
+    backdrop's, at 0 no ground is drawn or picked and the body shows whole."""
+
+    from mining_pipeline.products.scene_compose import cell_record
 
     scene = _licence()
     _terrain(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (200, 60, 30, 255)
-    rgba[:, 10, 3] = 0
-    scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500))}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
-    body = np.array(
-        [[-560, -260, -40], [-440, -260, -40], [-440, -140, -40], [-560, -140, -40]], float
-    )
-    scene["bodies"][0].update(encode_display_surface(body, np.array([[0, 1, 2], [0, 2, 3]])))
+    centres = [[x, y, -50.0] for x in np.arange(-550.0, -440.0, 20.0) for y in (-250.0, -230.0)]
+    centres += [[x, y, -50.0] for x in np.arange(-550.0, -440.0, 20.0) for y in np.arange(-210.0, -140.0, 20.0)]  # fmt: skip
+    scene["bodies"][0]["cell_mask"] = cell_record(centres, 20.0)
     scene["bodies"][0]["colour"] = [0.1, 0.3, 0.9]
     result = _result(tmp_path, scene, GROUND, "ground-result")
     assert result["opacity"] == [1, 0.3, "1"] and result["label"] == "Ground opacity"
-    assert result["image"] == [200, 60, 30], result
-    # The relief: a neutral grey, lit from the north-west at 45 degrees.
-    for grey in (result["slit"], result["beyond"]):
+    # The relief: a neutral grey, lit from the north-west at 45 degrees, to the terrain's edge.
+    for grey in (result["relief"], result["edge"]):
         assert max(grey) - min(grey) < 20 and 80 < np.mean(grey) < 140, result
     # Over the body the ground is 30 % of its colour: the body's blue shows through it.
     red, green, blue = result["body"]
     assert blue > 90 and red < 200 and blue - 30 > green / 2, result
     top, bottom = result["backdrop"]
     assert np.mean(top) > np.mean(bottom) + 15 and np.mean(bottom) > 20, result
-    # At nothing no ground is drawn: the image, the strip and the terrain beyond show the
-    # backdrop (one row of the screen, so one shade of its gradient).
+    # At nothing no ground is drawn: the relief shows the backdrop (one row of the screen, so one
+    # shade of its gradient); half way every pixel of the ground lies half way between its colour
+    # and the backdrop's.
     half, none = result["half"], result["none"]
-    backdrop = np.array(none["image"])
-    for point in ("slit", "beyond"):
-        assert np.abs(np.array(none[point]) - backdrop).max() <= 3, result
-    assert np.abs(backdrop - np.array(result["image"])).max() > 60, result
-    # Half way every pixel of the ground, image and relief alike, lies half way between its
-    # colour and the backdrop's.
-    for point in ("image", "slit", "beyond"):
+    assert np.abs(np.array(none["relief"]) - np.array(result["relief"])).max() > 20, result
+    for point in ("relief", "edge"):
         expected = (np.array(result[point]) + np.array(none[point])) / 2
         assert np.abs(np.array(half[point]) - expected).max() <= 3, (point, result)
     # The body shows through more as the ground opacity is lowered, and whole at nothing.
@@ -181,14 +165,7 @@ def test_the_ground_has_no_holes_and_its_opacity_fades_all_of_it(tmp_path):
     assert blueness[0] < blueness[1] < blueness[2], result
     assert none["body"][2] > 150 and none["body"][0] < 60, result
     # The cursor, the measure and the camera pick the ground where it is drawn, not at nothing.
-    assert result["picked"] == [True, True, False, True, False], result
-    # None: the grey relief alone over the whole terrain, faded by the same control.
-    relief = np.array(result["beyond"])
-    for point in ("image", "slit", "beyond"):
-        assert np.abs(np.array(result["relief"][point]) - relief).max() <= 3, (point, result)
-        expected = (relief + np.array(none[point])) / 2
-        assert np.abs(np.array(result["reliefHalf"][point]) - expected).max() <= 3, result
-        assert np.abs(np.array(result["reliefNone"][point]) - none[point]).max() <= 3, result
+    assert result["picked"] == [True, True, False], result
 
 
 SECTIONS = r"""

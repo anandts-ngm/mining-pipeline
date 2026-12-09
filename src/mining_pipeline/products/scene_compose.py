@@ -1,29 +1,26 @@
-"""One offline WebGL scene composed from sealed results: model shells, draped images, hung
-sections, sample points and drill holes at true coordinates over one terrain."""
+"""One offline WebGL scene composed from sealed results: bodies and shells drawn from their model
+cells, hung sections, sample points, outlines and drill holes at true coordinates over one
+terrain drawn as grey shaded relief."""
 
 from __future__ import annotations
 
 import base64
 import io
 import math
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.bodies import (
     MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
     body_label,
     level_tag,
 )
-from mining_pipeline.core.magnetics.contour_levels import UNSMOOTHED_MODEL
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-from mining_pipeline.core.magnetics.isosurfaces import TAUBIN_ITERATIONS, TAUBIN_PASS_BAND
-from mining_pipeline.core.spatial.model_surfaces import read_surface
 from mining_pipeline.core.terrain.scene_grid import terrain_grid
-from mining_pipeline.products.image_kinds import ImageKind
 
 
 def write_scene_html(
@@ -34,13 +31,10 @@ def write_scene_html(
     run_id: str,
     epsg: int,
     bodies: Sequence[dict],
-    surface_rgb: np.ndarray | None,
-    surface_extent: tuple[float, float, float, float] | None,
     surface_elevation_m: float,
     boundary,
     status: str,
-    context_drapes: Sequence[tuple[str, np.ndarray, tuple[float, float, float, float]]] = (),
-    surface_name: str = "Residual magnetic field",
+    extent: tuple[float, float, float, float] | None = None,
     overlays: Sequence[dict] = (),
     drillholes: Sequence[dict] = (),
     geology: Sequence[dict] = (),
@@ -52,7 +46,6 @@ def write_scene_html(
     method: str = "magnetics",
     scene_notes: Sequence[str] = (),
     initial_focus=None,
-    drapes: Sequence[dict] = (),
     textured: Sequence[dict] = (),
     title: str | None = None,
     focus_areas: Sequence[dict] = (),
@@ -64,25 +57,24 @@ def write_scene_html(
     models: Sequence[dict] = (),
     collar_rules: Sequence[dict] = (),
 ) -> Path:
-    """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
+    """An offline WebGL view: bodies drawn from their model cells at true coordinates under the
+    terrain, drawn as grey shaded relief.
 
-    ``context_drapes`` are further named images over the same ground - satellite composite, DEM
-    hillshade, ASTER alteration ratios - that the page can swap in for the residual field, so the
-    bodies can be read against imagery as well as against the magnetics. ``drapes`` are draped
-    images already encoded (``name``, ``extent``, ``image``, ``legend``). ``textured`` are meshes
-    coloured by their own image (:func:`textured_mesh`): a section hung below its line, sample
-    points indexing a colour strip. ``focus_areas`` are the named places the page can go to
-    (``name``, ``bounds`` as west, south, east, north, ``elevation_m``); ``translations`` maps a
-    language code to the page's own words in it, for the project's names the page cannot know.
-    ``ground_opacity_over_solids`` is the ground's opacity over the shells, sections, surfaces
-    and holes beneath it when the page opens, which the page's image opacity control scales (the
-    page's own default where none is given). ``absent_shells`` name the declared levels an inversion has no
-    shell at, which the page lists under the inversion in place of a shell. ``ground`` is the
-    ground grid already made (:func:`scene_terrain`), for a caller that hung something from it.
-    ``models`` are the cells of the 3-D models the shells are drawn from
-    (``scene_model_cells.model_cells``), which the page draws its sections and volumes from.
-    ``collar_rules`` are what each drill programme drawn asks of a collar and a hole
-    (``scene_sites.collar_rules``), which the page's hole sketch reads a sketched hole by.
+    ``extent`` (west, south, east, north) is the ground the view draws, the bodies' box where none
+    is given. ``textured`` are meshes coloured by their own image (:func:`textured_mesh`): a
+    section hung below its line, sample points indexing a colour strip. ``focus_areas`` are the
+    named places the page can go to (``name``, ``bounds`` as west, south, east, north,
+    ``elevation_m``); ``translations`` maps a language code to the page's own words in it, for
+    the project's names the page cannot know. ``ground_opacity_over_solids`` is the ground's
+    opacity over the shells, sections, surfaces and holes beneath it when the page opens, which
+    the page's ground opacity control scales (the page's own default where none is given).
+    ``absent_shells`` name the declared levels an inversion has no shell at, which the page lists
+    under the inversion in place of a shell. ``ground`` is the ground grid already made
+    (:func:`scene_terrain`), for a caller that hung something from it. ``models`` are the cells
+    of the 3-D models the shells are drawn from (``scene_model_cells.model_cells``), which the
+    page draws its sections and volumes from. ``collar_rules`` are what each drill programme
+    drawn asks of a collar and a hole (``scene_sites.collar_rules``), which the page's hole
+    sketch reads a sketched hole by.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -98,26 +90,16 @@ def write_scene_html(
         record, points = _body_record(body, index, epsg=epsg)
         body_records.append(record)
         all_points.append(points)
-    if surface_extent is not None:
-        xmin, ymin, xmax, ymax = surface_extent
+    if extent is not None:
+        xmin, ymin, xmax, ymax = extent
         all_points.append(
-            np.array(
-                [
-                    [xmin, ymin, surface_elevation_m],
-                    [xmax, ymax, surface_elevation_m],
-                ]
-            )
+            np.array([[xmin, ymin, surface_elevation_m], [xmax, ymax, surface_elevation_m]])
         )
     for record in textured:
         low, high = record["extent_m"][:3], record["extent_m"][3:]
         all_points.append(np.array([low, high], dtype=float))
-    for record in drapes:
-        xmin, ymin, xmax, ymax = record["extent"]
-        all_points.append(
-            np.array([[xmin, ymin, surface_elevation_m], [xmax, ymax, surface_elevation_m]])
-        )
     if not all_points:
-        raise MagneticCampaignError("the 3-D scene has neither bodies nor a surface image")
+        raise MagneticCampaignError("the 3-D scene has neither bodies nor ground")
     stacked = np.vstack(all_points)
     origin = stacked.mean(axis=0)
     view_span_m = None
@@ -135,26 +117,6 @@ def write_scene_html(
         "zmin": float(stacked[:, 2].min()),
         "zmax": float(max(stacked[:, 2].max(), surface_elevation_m)),
     }
-    surfaces = []
-    if surface_rgb is not None and surface_extent is not None:
-        surfaces.append(
-            {
-                "name": str(surface_name),
-                "extent": [float(value) for value in surface_extent],
-                "image": png_data_uri(surface_rgb),
-            }
-        )
-    for name, rgb, extent in context_drapes:
-        if rgb is None:
-            continue
-        surfaces.append(
-            {
-                "name": str(name),
-                "extent": [float(value) for value in extent],
-                "image": png_data_uri(rgb),
-            }
-        )
-    surfaces.extend(dict(record) for record in drapes)
     boundary_lines = []
     if boundary is not None:
         for geometry in boundary.geometry:
@@ -181,7 +143,6 @@ def write_scene_html(
             ),
             None,
         ),
-        "surfaces": surfaces,
         "focus_areas": [
             {
                 "name": str(area["name"]),
@@ -194,11 +155,11 @@ def write_scene_html(
             str(language): {str(key): str(value) for key, value in words.items()}
             for language, words in (translations or {}).items()
         },
-        # The ground the page draws everything on. Sampled over the union of the draped images
-        # so every drape, outline and grid line sits on the same surface.
+        # The ground the page draws everything on: grey relief shaded from the terrain over the
+        # view's extent, so every outline and grid line sits on the same surface.
         "terrain": ground
         if ground is not None
-        else scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
+        else scene_terrain(terrain_of, extent or _box(bounds), terrain_name, cells=terrain_cells),
         # What the heights are measured from: the terrain's declared datum, or none recorded.
         "vertical_datum": vertical_datum,
         **(
@@ -206,6 +167,7 @@ def write_scene_html(
             if ground_opacity_over_solids is not None
             else {}
         ),
+        "faint": {"beyond_doi": BEYOND_DOI_OPACITY, "ensemble": ENSEMBLE_OPACITY},
         "absent_shells": [dict(item) for item in absent_shells],
         "boundary": boundary_lines,
         "overlays": list(overlays),
@@ -234,8 +196,8 @@ def write_scene_html(
             name: color_ramps.shell_scale_legend(name) for name in color_ramps.SHELL_SCALES
         },
         "textured": [dict(record) for record in textured],
-        # Geological model unit surfaces (GemPy), drawn solid as every layer is but by the reader's
-        # choice (the owner's decision of 3 December 2026).
+        # Geological model surfaces (GemPy units and modelled faults), drawn solid as every layer
+        # is but by the reader's choice (the owner's decision of 3 December 2026).
         "geology": [
             {
                 "node_id": str(unit.get("node_id") or f"geology:{unit['name']}"),
@@ -257,26 +219,27 @@ def write_scene_html(
     return write_scene_document(path, scene)
 
 
+def _box(bounds: dict) -> tuple[float, float, float, float]:
+    return (bounds["emin"], bounds["nmin"], bounds["emax"], bounds["nmax"])
+
+
 def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray]:
-    """The page's record of one shell (the ``index``-th of the view's bodies): its surface
-    shifted by its ``elevation_shift_m``, its colour and pattern, its solid inside the depth of
-    investigation and what its details say of it; with its shifted points, which the view's
-    bounds take in."""
+    """The page's record of one body or shell (the ``index``-th of the view's bodies): its model
+    cells (``cell_mask``) raised by its ``elevation_shift_m``, its colour and pattern and what
+    its details say of it; with the corners of its cells' box, which the view's bounds take in.
+    """
 
-    from mining_pipeline.core.datasets.scientific_scene import (
-        encode_display_surface,
-        scene_body_context,
-    )
+    from mining_pipeline.core.datasets.scientific_scene import scene_body_context
 
-    # A shell the view contoured itself (a certainty shell, a coincidence volume) carries its
-    # surface; every other is the file its run wrote.
-    points, faces = body["surface"] if "surface" in body else read_surface(body["path"])
-    stem = str(body.get("stem") or Path(body["path"]).stem)
+    mask = body.get("cell_mask")
+    if not mask:
+        raise ValueError(f"{body.get('node_id') or body.get('path')}: a body is drawn from cells")
+    stem = str(body.get("stem") or Path(body.get("path") or "body").stem)
     elevation_shift = float(body.get("elevation_shift_m", 0))
     if not np.isfinite(elevation_shift):
         raise ValueError("body elevation shift must be finite")
-    points = points.copy()
-    points[:, 2] += elevation_shift
+    origin = np.asarray(mask["origin"], dtype=float) + [0.0, 0.0, elevation_shift]
+    points = np.vstack([origin, origin + np.asarray(mask["shape"], float) * float(mask["cell"])])
     level_kind = str(body.get("level_kind") or "percentile")
     unit = (
         body["unit"]
@@ -295,24 +258,11 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "name": body.get("label") or body_label(body, body.get("field_nt")),
         "level_kind": level_kind,
         "level_tag": body.get("level_tag") or level_tag(body),
-        "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
+        "visible_default": bool(body.get("visible_default", True)),
         "colour": list(colour),
         **on_scale,
         **({"pattern": pattern} if pattern else {}),
-        **encode_display_surface(points, faces),
-        **_doi_solid(body, elevation_shift),
-        # A body drawn from its cells keeps them, shifted with its surface, so the view can draw
-        # it on their faces (Display > Bodies).
-        **(
-            {
-                "cell_mask": {
-                    **mask,
-                    "origin": [*mask["origin"][:2], mask["origin"][2] + elevation_shift],
-                }
-            }
-            if (mask := body.get("cell_mask"))
-            else {}
-        ),
+        "cell_mask": {**mask, "origin": [float(value) for value in origin]},
         **{
             key: body[key]
             for key in (
@@ -332,6 +282,9 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "deposit",
                 "description",
                 "solid_pieces",
+                "inside_doi_fraction",
+                "inside_doi_basis",
+                "hidden_at_opening",
             )
             if key in body
         },
@@ -350,8 +303,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         # reader picking a body off this list needs that body's number, not the block's.
         "doi_constrained_fraction": body.get("doi_constrained_fraction"),
         "doi_basis": body.get("doi_basis") or None,
-        "render_method": body.get("render_method"),
-        "surface_smoothing": drawn_surface(body),
         "boundary_closure": body.get("boundary_closure"),
         "display_cell_m": body.get("display_cell_m"),
         "parts": [
@@ -375,87 +326,146 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     return record, points
 
 
-def _doi_solid(body: dict, elevation_shift: float) -> dict:
-    """A shell's solid inside its model's depth of investigation (``doi_solid``, points and
-    triangles), encoded as the shell is and shifted with it, with the share of the shell it holds
-    and the DOI it was judged against; nothing for a shell no one judged. An empty solid (nothing
-    above the level resolved) is kept, so the page draws nothing rather than the whole shell and
-    lists the shell as lying wholly beyond the depth of investigation. A magnetic shell's part
-    beyond the depth of investigation (``beyond_doi``) is carried alike, with the index and level
-    it lies beyond, for the page to draw only when the reader asks."""
+#: How faint the page draws what is less certain than a body's cells inside its model's judged
+#: depth of investigation (the owner's decisions of 9 December 2026), as a fraction of the
+#: opacity of bodies and shells: the cells of a body or shell beyond that depth, which the model
+#: holds but the readings constrain too weakly to draw as a body, and a shell's certain core and
+#: widest extent (``scene_certainty``), so the shell itself reads first.
+BEYOND_DOI_OPACITY = 0.3
+ENSEMBLE_OPACITY = 0.35
+#: How a body's cells are written (``cell_mask``): one bit a cell in the order x fastest, then y,
+#: then z, packed little-endian (``numpy.packbits``), deflated (RFC 1950, which the browser
+#: undoes with its ``DecompressionStream``) and written as base64 text. A shell's mask holds
+#: millions of cells; deflated, the long runs of cells held and not held take a few bytes each.
+CELL_MASK_ENCODING = "deflate_bits"
 
-    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 
-    def encoded(surface) -> dict:
-        points, faces = (np.asarray(item) for item in surface)
-        if not len(faces):
-            return {
-                "vertices": "",
-                "faces": "",
-                "encoding": "local_float32",
-                "render_origin_m": [0.0, 0.0, 0.0],
-            }
-        points = points.astype(float).copy()
-        points[:, 2] += elevation_shift
-        return encode_display_surface(points, faces)
+def cell_mask(held: np.ndarray, origin, cell: float, *, beyond: np.ndarray | None = None):
+    """The cells ``held`` (a (z, y, x) boolean grid whose lower corner is ``origin``, x, y, z,
+    of cubes ``cell`` metres a side) as the page draws a body from them: the lower corner of the
+    box of held cells, the cell, the cells along x, y and z, and which of them are held
+    (``held``) and which of those lie beyond the model's judged depth of investigation
+    (``beyond``, only where one does), each in :data:`CELL_MASK_ENCODING`; ``None`` where no
+    cell is held."""
 
-    solid = body.get("doi_solid")
-    if solid is None:
-        return {}
-    # The page draws a judged shell as its solid: the data do not constrain the ground beyond
-    # the depth of investigation, so no part of a shell there is drawn as a body, and the whole
-    # contoured beside the solid (``display_shell``) is not carried. Only a magnetic shell's part
-    # beyond it is, drawn apart from the solid and only on demand.
-    beyond = body.get("beyond_doi")
-    return {
-        "doi_solid": encoded(solid),
-        "inside_doi_fraction": body.get("inside_doi_fraction"),
-        "inside_doi_basis": body.get("inside_doi_basis"),
-        **(
-            {"beyond_doi": encoded(beyond), "beyond_doi_basis": body.get("beyond_doi_basis")}
-            if beyond is not None and len(beyond[1])
-            else {}
-        ),
+    held = np.asarray(held, dtype=bool)
+    if not held.any():
+        return None
+    box = tuple(
+        slice(int(found[0]), int(found[-1]) + 1)
+        for found in (
+            np.flatnonzero(held.any(axis=tuple(a for a in range(3) if a != axis)))
+            for axis in range(3)
+        )
+    )
+    corner = np.array([box[2].start, box[1].start, box[0].start], dtype=float)
+    low = np.asarray(origin, dtype=float) + corner * cell
+    held = held[box]
+    record = {
+        "encoding": CELL_MASK_ENCODING,
+        "origin": [float(value) for value in low],
+        "cell": float(cell),
+        "shape": [int(held.shape[2]), int(held.shape[1]), int(held.shape[0])],
+        "held": _packed_bits(held),
     }
+    if beyond is not None:
+        part = np.asarray(beyond, dtype=bool)[box] & held
+        if part.any():
+            record["beyond"] = _packed_bits(part)
+    return record
 
 
-def surface_smoothing(model_sigma_cells: float, *, smoothed_surface: bool, refine: int = 1) -> dict:
-    """How a drawn surface was made, for the page to state beside it: ``refine``, how many times
-    finer than its model's cells it was contoured (1 on the cells themselves, else on samples
-    interpolated linearly between the cell centres), ``model_sigma_cells``, the Gaussian in cells
-    the model was smoothed by before contouring (0 for the model as inverted), and
-    ``taubin_iterations`` and ``taubin_pass_band``, the Taubin filter the surface then took
-    (``isosurfaces.TAUBIN_ITERATIONS``; none for a surface left as contoured)."""
-
-    return {
-        "refine": int(refine),
-        "model_sigma_cells": float(model_sigma_cells),
-        "taubin_iterations": TAUBIN_ITERATIONS if smoothed_surface else 0,
-        "taubin_pass_band": TAUBIN_PASS_BAND if smoothed_surface else 0.0,
-    }
+def _packed_bits(cells: np.ndarray) -> str:
+    packed = np.packbits(cells.ravel(), bitorder="little").tobytes()
+    return base64.b64encode(zlib.compress(packed, 9)).decode("ascii")
 
 
-def drawn_surface(body: dict) -> dict:
-    """How the surface the page draws for a shell was made (:func:`surface_smoothing`): as a
-    surface the view contoured itself records it (``drawn_surface``, a certainty shell or a
-    coincidence volume), its solid's where the view redrew it inside the depth of investigation
-    (``doi_solid_surface``), else the run's own. A run contours its shell on samples as many times
-    finer than the model's cells as the shell records (``contour_refine``; on the cells
-    themselves where it records none), a level of its model as inverted with the surface left as
-    contoured; any other level, and a shell recorded before its run recorded which model its
-    level is of, on the model smoothed by the run's ``smoothing_cells`` (one cell where the run
-    recorded none), its surface Taubin-filtered."""
+def cell_record(centres, cell: float) -> dict:
+    """The cells whose centres are ``centres`` (easting, northing, elevation; cubes ``cell``
+    metres a side on one lattice) as the page draws a body from them (:func:`cell_mask`)."""
 
-    if body.get("drawn_surface"):
-        return dict(body["drawn_surface"])
-    if body.get("doi_solid") is not None and body.get("doi_solid_surface"):
-        return dict(body["doi_solid_surface"])
-    refine = int(optional_finite(body.get("contour_refine")) or 1)
-    if body.get("level_model") == UNSMOOTHED_MODEL:
-        return surface_smoothing(0.0, smoothed_surface=False, refine=refine)
-    sigma = optional_finite(body.get("smoothing_cells"))
-    sigma = 1.0 if sigma is None else sigma
-    return surface_smoothing(sigma, smoothed_surface=sigma > 0, refine=refine)
+    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
+    low = centres.min(axis=0) - cell / 2
+    index = np.rint((centres - low) / cell - 0.5).astype(np.int64)
+    shape = index.max(axis=0) + 1
+    held = np.zeros((int(shape[2]), int(shape[1]), int(shape[0])), dtype=bool)
+    held[index[:, 2], index[:, 1], index[:, 0]] = True
+    record = cell_mask(held, low, cell)
+    if record is None:
+        raise ValueError("a body holds at least one cell")
+    return record
+
+
+def mask_cells(mask: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """A body's cells as :func:`cell_mask` wrote them: which cells of its box are held and which
+    of those lie beyond the depth of investigation, each a (z, y, x) boolean grid, with the
+    box's lower corner and the cell."""
+
+    nx, ny, nz = (int(value) for value in mask["shape"])
+
+    def unpacked(text: str | None) -> np.ndarray:
+        if not text:
+            return np.zeros((nz, ny, nx), dtype=bool)
+        bits = np.unpackbits(
+            np.frombuffer(zlib.decompress(base64.b64decode(text)), dtype=np.uint8),
+            bitorder="little",
+        )
+        return bits[: nx * ny * nz].astype(bool).reshape(nz, ny, nx)
+
+    return (
+        unpacked(mask["held"]),
+        unpacked(mask.get("beyond")),
+        np.asarray(mask["origin"], dtype=float),
+        float(mask["cell"]),
+    )
+
+
+#: Each face of a cell: the direction it faces (x, y, z) and its four corners counter-clockwise
+#: seen from outside, as offsets of whole cells from the cell's lower corner; the page's own
+#: table (``SceneCellBodies``), so a body exported is the body drawn.
+_CELL_FACES = (
+    ((-1, 0, 0), ((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0))),
+    ((1, 0, 0), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))),
+    ((0, -1, 0), ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1))),
+    ((0, 1, 0), ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0))),
+    ((0, 0, -1), ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0))),
+    ((0, 0, 1), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))),
+)
+
+
+def mask_surface(mask: dict, part: str = "held") -> tuple[np.ndarray, np.ndarray]:
+    """The outer faces of a body's cells as the page draws them, for a reader of the scene that
+    is not the page (Open Mining Format, a native scene): its corners (easting, northing,
+    elevation) and triangles wound outward. ``part`` is ``held`` (every cell, faces where no held
+    cell lies beyond), ``inside`` (the cells inside the depth of investigation, a closed solid)
+    or ``beyond`` (the cells beyond it, faces where no held cell lies beyond)."""
+
+    held, beyond, origin, cell = mask_cells(mask)
+    drawn = {"held": held, "inside": held & ~beyond, "beyond": beyond}[part]
+    against = drawn if part == "inside" else held
+    padded = np.pad(against, 1)
+    nz, ny, nx = drawn.shape
+    quads = []
+    for (dx, dy, dz), corners in _CELL_FACES:
+        beside = padded[1 + dz : 1 + dz + nz, 1 + dy : 1 + dy + ny, 1 + dx : 1 + dx + nx]
+        k, j, i = np.nonzero(drawn & ~beside)
+        if not len(k):
+            continue
+        quad = [((k + c[2]) * (ny + 1) + (j + c[1])) * (nx + 1) + (i + c[0]) for c in corners]
+        quads.append(np.column_stack(quad))
+    if not quads:
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
+    corners = np.vstack(quads)
+    keys, index = np.unique(corners.ravel(), return_inverse=True)
+    index = index.reshape(-1, 4)
+    i = keys % (nx + 1)
+    j = (keys // (nx + 1)) % (ny + 1)
+    k = keys // ((nx + 1) * (ny + 1))
+    points = origin + np.column_stack((i, j, k)).astype(float) * cell
+    # Columns taken by a list come out in column order, and OMF writes an array's buffer as it
+    # lies, which must run row by row.
+    faces = np.ascontiguousarray(np.vstack((index[:, [0, 1, 2]], index[:, [0, 2, 3]])))
+    return points, faces
 
 
 #: A pattern the 3-D view draws over a quantity's shells, so two quantities on one scale stay
@@ -520,23 +530,14 @@ def shell_scale_place(quantity=None, level=None, unit: str | None = None) -> dic
     }
 
 
-def scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int | None = None) -> dict | None:
-    """The terrain grid for a scene: over every drape, or over the bodies when there is none, at
-    ``cells`` nodes along its longer side or, without them, at the terrain's own cell
-    (``scene_grid.terrain_grid``)."""
+def scene_terrain(terrain_of, extent, name: str, cells: int | None = None) -> dict | None:
+    """The terrain grid for a scene over ``extent`` (west, south, east, north), at ``cells``
+    nodes along its longer side or, without them, at the terrain's own cell
+    (``scene_grid.terrain_grid``); ``None`` without a terrain."""
 
     if terrain_of is None:
         return None
-    boxes = [tuple(float(value) for value in item["extent"]) for item in surfaces]
-    if not boxes:
-        boxes = [(bounds["emin"], bounds["nmin"], bounds["emax"], bounds["nmax"])]
-    extent = (
-        min(box[0] for box in boxes),
-        min(box[1] for box in boxes),
-        max(box[2] for box in boxes),
-        max(box[3] for box in boxes),
-    )
-    return terrain_grid(terrain_of, extent, cells=cells, name=name)
+    return terrain_grid(terrain_of, tuple(float(value) for value in extent), cells=cells, name=name)
 
 
 def outline_rings(geometry):
@@ -576,48 +577,6 @@ def png_data_uri(rgb: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def ground_image(
-    rgba: np.ndarray,
-    extent,
-    *,
-    classes: bool = False,
-    kind: ImageKind = ImageKind.DATA,
-    values: np.ndarray | None = None,
-    unit: str = "",
-) -> dict:
-    """A draped image's own fields: the PNG at the image's own pixels, north row first, the
-    pixels across and up (``pixels``), the ground cell each stands for (``cell_m``, east and
-    north), whether it is data or a picture (``image_kind``), how the page draws it close up
-    (``interpolation``, :attr:`ImageKind.texture_filter`: data ``nearest``, each screen pixel the
-    colour of the image pixel it falls in, so every cell is drawn as it is and none is blended
-    with its neighbours; a picture, the hillshade or a natural colour, ``linear`` between its
-    pixels) and whether it is a class image (``classes``), which is read by its nearest pixel far
-    off too, so its classes never blend into a colour no class has, where a continuous image is
-    filtered between mipmap levels. An image of a quantity also carries the cells' ``values`` in
-    ``unit`` (``scene_values.value_grid``, one a pixel), which the page reads the cell under the
-    pointer from."""
-
-    from mining_pipeline.products.scene_values import value_grid
-
-    height, width = np.shape(rgba)[:2]
-    west, south, east, north = (float(value) for value in extent)
-    image = {
-        "image": png_data_uri(rgba),
-        "pixels": [int(width), int(height)],
-        "cell_m": [(east - west) / width, (north - south) / height],
-        "image_kind": kind.value,
-        "interpolation": kind.texture_filter,
-        "classes": bool(classes),
-    }
-    if values is not None:
-        if np.shape(values) != (height, width):
-            raise ValueError("a ground image's values are one for each of its pixels")
-        record = value_grid(values, unit)
-        if record is not None:
-            image["values"] = record
-    return image
-
-
 def textured_mesh(
     name: str,
     group: str,
@@ -628,14 +587,14 @@ def textured_mesh(
     *,
     legend: dict,
     visible: bool,
-    nearest: bool = False,
     alpha: float = 1.0,
 ) -> dict:
     """A display mesh coloured by its own image: each vertex samples ``rgba`` at its ``uv``.
 
-    ``group`` is the toggle the page lists it under; ``nearest`` draws each image pixel whole close
-    up, keeping a colour strip's swatches or a picture's classes apart instead of blending
-    neighbours. A section coloured by value is drawn smooth close up, without it.
+    ``group`` is the toggle the page lists it under. The page draws each image pixel whole close
+    up, never blending neighbours (the owner's decision of 9 December 2026: nothing is smoothed);
+    only far off, where several pixels fall in one pixel of the screen, does it average them, so
+    a distant section does not flicker in stripes.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
@@ -652,7 +611,6 @@ def textured_mesh(
         "image": png_data_uri(rgba),
         "legend": legend,
         "visible_default": bool(visible),
-        "interpolation": "nearest" if nearest else "linear",
         "alpha": float(alpha),
         "extent_m": [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()],
     }

@@ -775,31 +775,36 @@ def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
     assert metadata["chargeable_threshold_mv_v"] < 0.95 * HELD_CEILING_MV_V
 
 
-def _solids_lie_within_their_shells(shells) -> None:
-    """Each shell's solid, which the view draws in its place, is the part of the run's shell
-    inside the depth of investigation: contoured again from the model by what the shell
-    records, it reaches nowhere the run's shell does not, and at least one shell has one."""
+def _cells_lie_within_their_shells(shells) -> None:
+    """The model cells each shell holds inside its depth of investigation, which the view draws
+    solid in its place, are the run's shell's: read again from the model by what the shell
+    records, their centres lie nowhere the run's shell does not reach, give or take a cell, and
+    at least one shell holds some. The cells beyond it, which the run leaves out, the view
+    draws faint."""
 
     from mining_pipeline.core.spatial.model_surfaces import read_surface
+    from mining_pipeline.products.scene_compose import mask_cells
 
-    assert any(len(shell["doi_solid"][1]) for shell in shells)
+    assert any(shell.get("cell_mask") for shell in shells)
     for shell in shells:
+        if not shell.get("cell_mask"):
+            continue
         run_points, _ = read_surface(shell["path"])
-        drawn, faces = shell["doi_solid"]
-        cell = float(shell["display_cell_m"])
-        if len(faces):
-            assert (drawn.min(axis=0) >= run_points.min(axis=0) - cell).all()
-            assert (drawn.max(axis=0) <= run_points.max(axis=0) + cell).all()
-        # The whole the view once contoured beside the solid is not made: nothing draws it.
-        assert "display_shell" not in shell
+        held, beyond, origin, cell = mask_cells(shell["cell_mask"])
+        if not (held & ~beyond).any():
+            continue
+        k, j, i = np.nonzero(held & ~beyond)
+        centres = np.asarray(origin) + (np.column_stack((i, j, k)) + 0.5) * cell
+        assert (centres.min(axis=0) >= run_points.min(axis=0) - cell).all()
+        assert (centres.max(axis=0) <= run_points.max(axis=0) + cell).all()
 
 
-def test_the_view_contours_a_conductor_as_its_run_did(held):
-    """The view contours each conductor shell again from the model file by what the shell
-    records, so its solid is the run's shell inside the depth of investigation."""
+def test_the_view_reads_a_conductor_as_its_run_did(held):
+    """The view reads each conductor shell's cells again from the model file by what the shell
+    records, so they are the run's shell's."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.scene_solids import doi_solids
+    from mining_pipeline.products.scene_solids import shell_cells
 
     _result, out, (_oe, _on, z0), _block, _cc = held
     shells = [
@@ -807,8 +812,8 @@ def test_the_view_contours_a_conductor_as_its_run_did(held):
         for b in bodies.load_bodies(out / "inversion")
         if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
     ]
-    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
-    _solids_lie_within_their_shells(shells)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    _cells_lie_within_their_shells(shells)
 
 
 #: The resistivity ceiling the ``ceiling`` run is given, just under the 200 ohm m ground around
@@ -896,13 +901,13 @@ def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
     assert max(b["level"] for b in shells) < 0.95 * CEILING_OHM_M
 
 
-def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
-    """The view contours each resistor shell again from the model file by what the shell
-    records, leaving out the cells held at the ceiling, so its solid is the run's shell inside
-    the resistivity's own depth of investigation, which it is judged against."""
+def test_the_view_reads_a_resistor_as_its_run_did(ceiling):
+    """The view reads each resistor shell's cells again from the model file by what the shell
+    records, leaving out the cells held at the ceiling, so they are the run's shell's, judged
+    against the resistivity's own depth of investigation."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.scene_solids import doi_solids
+    from mining_pipeline.products.scene_solids import shell_cells
 
     _result, out, (_oe, _on, z0), _block, _cc = ceiling
     shells = [
@@ -911,23 +916,22 @@ def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
         if b["scope"] == ip_inversion_3d.IP3D_RESISTOR_SCOPE
     ]
     assert shells
-    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
-    _solids_lie_within_their_shells(shells)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    _cells_lie_within_their_shells(shells)
     for shell in shells:
         assert shell["inside_doi_basis"].startswith(("sensitivity_doi_dc_index", "doi_dc_index"))
 
 
 def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path):
     """A joint run from before the resistor shells holds chargeability and conductor bodies
-    only (and so none of the later class shells). The view loads it, contours it, heads it and
-    opens it as any joint model: its chargeability at its leading level and its conductors
-    hidden."""
+    only (and so none of the later class shells). The view loads it, reads its cells, heads it
+    and opens it as any joint model: every shell shown, at every level."""
 
     import shutil
 
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.products.licence_scene import name_scopes, open_shells
-    from mining_pipeline.products.scene_solids import doi_solids
+    from mining_pipeline.products.scene_solids import shell_cells
 
     _result, out, (_oe, _on, z0), _block, _cc = inverted
     shutil.copytree(
@@ -942,17 +946,15 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
     }
-    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
-    # Every shell is judged and gains its solid, which is empty where none of it is resolved.
-    assert all("doi_solid" in shell and "inside_doi_fraction" in shell for shell in shells)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    # Every shell that holds cells is judged against its depth of investigation.
+    assert any(shell.get("cell_mask") for shell in shells)
+    assert all("inside_doi_fraction" in shell for shell in shells if shell.get("cell_mask"))
     name_scopes(shells, [])
     open_shells(shells)
     assert {b["scope_method"] for b in shells} == {"3-D IP", "3-D IP conductors"}
-    # The chargeability opens at its leading level alone (the owner's decision of 3 December
-    # 2026) and the conductors hidden, a tick away, as context (that of 2 December 2026).
-    charge = [b for b in shells if b["quantity"] == "chargeability"]
-    assert [b for b in charge if b["visible_default"]] == [b for b in charge if b["leading"]]
-    assert not any(b["visible_default"] for b in shells if b["quantity"] == "conductivity")
+    # Every shell opens shown, the conductors too (the owner's decision of 9 December 2026).
+    assert all(b["visible_default"] for b in shells)
     assert {b["scope"] for b in shells if b["leading"]} == {
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,

@@ -32,7 +32,7 @@ class ProductSelection(BaseModel):
 
 
 #: The record of how a run's QGIS project styles each layer, beside the run's products; the
-#: 3-D view and the mineral-systems and satellite packages style the same layers from it.
+#: mineral-systems and satellite packages style the same layers from it.
 LAYER_STYLES = "Satellite_Layer_Styles.json"
 
 

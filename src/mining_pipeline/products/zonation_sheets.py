@@ -20,11 +20,8 @@ and lays it out.
   decision of 2 December 2026): a surface is kriged on cells a quarter of the station spacing,
   finer than the samples resolve, so drawn cell for cell it shows the grid. The sheets draw its
   colours interpolated bilinearly between the cell centres (a logarithmic scale in its log10) as
-  an image alone. Its contours (:func:`surface_contours`, :func:`index_contours`) are drawn in
-  the 3-D view only (``scene_imagery``; the owner's request of 7 December 2026), at the
-  processing standard's levels: a P50 at the median and the 90th percentile of its own mapped
-  cells, an exceedance probability at fixed probabilities, the proximity index at zero and at its
-  median and 90th percentile above zero. The cells are the values.
+  an image alone, without contours; the 3-D view draws neither the surface nor its outlines (the
+  owner's decisions of 9 December 2026). The cells are the values.
 """
 
 from __future__ import annotations
@@ -38,7 +35,6 @@ import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
 from mining_pipeline.products import (
-    between_centres,
     color_ramps,
     map_sheets,
     sheet_labels,
@@ -50,10 +46,6 @@ __all__ = [
     "VARIANCE_NOTE",
     "between_centres_note",
     "variance_notes",
-    "ZonationContour",
-    "grid_transform",
-    "index_contours",
-    "surface_contours",
     "AFFINITY_COLOURS",
     "REACH_COLOUR",
     "historical_traces",
@@ -111,8 +103,8 @@ def variance_notes(surface: Surface) -> list[str]:
 #: What every map of a zonation surface says of how it is drawn.
 BETWEEN_CENTRES_NOTE = (
     "Drawn between cell centres: colours interpolated bilinearly between the centres of the "
-    "{cell} m cells{log}, never into an unmapped cell; a display only, without contours (the "
-    "3-D view contours the surface). The cells are the values."
+    "{cell} m cells{log}, never into an unmapped cell; a display only, without contours. The "
+    "cells are the values."
 )
 
 
@@ -127,151 +119,6 @@ def between_centres_note(population: PopulationZonation, scale: color_ramps.Colo
 
 #: Notes a sheet writes beside its drawing, given the facts the drawing gathered.
 Notes = Callable[[dict[str, Any]], list[str]]
-
-
-@dataclass(frozen=True)
-class ZonationContour:
-    """One contour of a zonation surface between its cell centres, as the 3-D view draws it: of
-    ``quantity`` (a
-    quantity's name, or ``proximity_index``), of its ``layer`` (``p50``, ``probability`` or
-    ``proximity_index``) at ``level`` (in the layer's unit), set by ``rule`` (``fixed`` or the
-    quantile of the mapped cells it is), with the words of its legend (``label``) and its
-    colour on the surface's scale."""
-
-    quantity: str
-    layer: str
-    rule: str
-    level: float
-    label: str
-    colour: str
-    geometry: Any
-
-    @property
-    def key(self) -> str:
-        return f"{self.quantity}:{self.rule}"
-
-
-def grid_transform(population: PopulationZonation):
-    """The north-up transform of a population's grid drawn north row first (``np.flipud`` of
-    its layers)."""
-
-    from affine import Affine
-
-    west, _east, _south, north = grid_extent(population.xs, population.ys)
-    cell = float(population.xs[1] - population.xs[0]) if len(population.xs) > 1 else 1.0
-    return Affine(cell, 0.0, west, 0.0, -cell, north)
-
-
-def _quantile_rule(quantile: float) -> str:
-    return "median" if quantile == 0.5 else f"{100 * quantile:g}th percentile"
-
-
-def _rule_words(value: str, rule: str) -> str:
-    if rule == "fixed":
-        return value
-    return f"{value} ({rule} of the mapped cells)"
-
-
-def _colour(scale: color_ramps.ColorScale, level: float) -> str:
-    rgba = color_ramps.colourize(np.array([level]), scale)[0]
-    return "#{:02x}{:02x}{:02x}".format(*(int(part) for part in rgba[:3]))
-
-
-def surface_levels(surface: Surface) -> list[tuple[float, str]]:
-    """The levels a mapped surface is contoured at, each with the rule that set it: a P50 at the
-    processing standard's quantiles of its own mapped cells, an exceedance probability at the
-    standard's probabilities."""
-
-    standard = between_centres.display_standard().zonation
-    if surface.method == "normal_score":
-        values = surface.layers["p50"]
-        mapped = values[np.isfinite(values) & (values > 0)]
-        if not mapped.size:
-            return []
-        return [
-            (float(np.quantile(mapped, quantile)), _quantile_rule(quantile))
-            for quantile in standard.cell_quantiles
-        ]
-    if surface.method == "indicator":
-        return [
-            (float(level), f"probability {float(level):g}") for level in standard.probability_levels
-        ]
-    return []
-
-
-def surface_contours(population: PopulationZonation, surface: Surface) -> list[ZonationContour]:
-    """A mapped surface's contours between its cell centres at its levels (:func:`surface_levels`):
-    a P50 contoured in log10, as it is drawn."""
-
-    quantity = surface.quantity
-    transform = grid_transform(population)
-    found = []
-    if surface.method == "normal_score":
-        values = np.flipud(surface.layers["p50"])
-        scale = value_scale(quantity, surface, population.points)
-        for level, rule in surface_levels(surface):
-            for item in between_centres.contour_lines(values, transform, [level], log=True):
-                found.append(
-                    ZonationContour(
-                        quantity.name, "p50", rule, level,
-                        _rule_words(f"P50 {map_sheets.format_value(level)}", rule),
-                        _colour(scale, level), item.geometry,
-                    )
-                )  # fmt: skip
-    elif surface.method == "indicator":
-        values = np.flipud(surface.layers["probability"])
-        scale = color_ramps.resolve_scale(layer_style(quantity, "probability"), values)
-        levels = [level for level, _rule in surface_levels(surface)]
-        for item in between_centres.contour_lines(values, transform, levels):
-            found.append(
-                ZonationContour(
-                    quantity.name, "probability", f"probability {item.level:g}", item.level,
-                    f"probability {item.level:g}", _colour(scale, item.level), item.geometry,
-                )
-            )  # fmt: skip
-    return found
-
-
-def index_levels(population: PopulationZonation) -> list[tuple[float, str]]:
-    """The levels a population's proximity index is contoured at, each with the rule that set
-    it: the processing standard's fixed levels (``fixed``; 0, neither proximal nor distal) and
-    its quantiles of the mapped cells that lie above them."""
-
-    standard = between_centres.display_standard().zonation
-    mapped = population.index[np.isfinite(population.index)]
-    if not mapped.size:
-        return []
-    levels = [(float(level), "fixed") for level in standard.index_levels]
-    top = max(level for level, _ in levels)
-    levels += [
-        (float(np.quantile(mapped, quantile)), _quantile_rule(quantile))
-        for quantile in standard.cell_quantiles
-        if float(np.quantile(mapped, quantile)) > top
-    ]
-    return levels
-
-
-def index_contours(population: PopulationZonation) -> list[ZonationContour]:
-    """A population's proximity index contoured between its cell centres at its levels
-    (:func:`index_levels`)."""
-
-    values = np.flipud(population.index)
-    scale = index_scale(population)
-    found = []
-    for level, rule in index_levels(population):
-        for item in between_centres.contour_lines(values, grid_transform(population), [level]):
-            words = (
-                f"{level:g} (neither proximal nor distal)"
-                if rule == "fixed" and level == 0
-                else _rule_words(map_sheets.format_value(level), rule)
-            )
-            found.append(
-                ZonationContour(
-                    "proximity_index", "proximity_index", rule if rule != "fixed" else f"{level:g}",
-                    level, words, _colour(scale, level), item.geometry,
-                )
-            )  # fmt: skip
-    return found
 
 
 @dataclass(frozen=True)

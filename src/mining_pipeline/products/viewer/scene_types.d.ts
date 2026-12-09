@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry" | "value_grid" | "model_cells";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "model_cells";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -82,25 +82,18 @@ type SceneLayerGeometry = {
     vertices?: string;
     faces?: string;
     uv?: string;
-    doi_solid?: SceneMeshRecord;
-    beyond_doi?: SceneMeshRecord;
-    display_shell?: SceneMeshRecord;
 };
 
-/** How a drawn shell's surface was made: how many times finer than its model's cells it was
-    contoured, the Gaussian its model was smoothed by in cells (0 as inverted) and the Taubin
-    filter its surface then took (0 iterations for none). */
-type SceneSurfaceSmoothing = {
-    refine: number;
-    model_sigma_cells: number;
-    taubin_iterations: number;
-    taubin_pass_band: number;
-};
+/** The model cells a body or shell holds (``scene_compose.cell_mask``), which the view draws
+    on their faces (SceneCellBodies): the lower corner of their box (absolute metres, already
+    shifted by the body's elevation shift), the cell's side, the cells along x, y and z, and
+    which cells it holds and which of those lie beyond its model's judged depth of
+    investigation (absent where none does), each one bit a cell, x fastest, the bits packed
+    least significant first, deflated (zlib, RFC 1950) and in base64. */
+type SceneCellMask = {encoding: "deflate_bits"; origin: number[]; cell: number; shape: number[]; held: string; beyond?: string};
 
-/** A shell's vertices, faces, solid, part beyond the depth of investigation and faint whole are
-    on the record, or in the file its ``geometry`` names until the shell is first shown. */
-type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
-    geometry?: SceneAssetReference;
+/** A shell or body: drawn as the model cells it holds (``cell_mask``). */
+type SceneBody = EvidenceRecord & {
     name: string;
     colour: Colour;
     /** A pattern drawn over the shell (``scene_compose.SHELL_PATTERNS``): ``stripes``. */
@@ -138,12 +131,6 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     shown_despite_exclusion?: boolean;
     exclusion_reason?: string;
     planning_use?: string;
-    doi_solid?: SceneMeshRecord;
-    /** A magnetic shell's part beyond its depth of investigation, drawn dotted on demand, and the
-        index and level it lies beyond, which the record keeps while the part waits in a file. */
-    beyond_doi?: SceneMeshRecord;
-    beyond_doi_basis?: string;
-    display_shell?: SceneMeshRecord;
     inside_doi_fraction?: number | null;
     inside_doi_basis?: string;
     doi_constrained_fraction?: number | null;
@@ -159,16 +146,10 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
         calibration_offset?: number | null;
     } | null;
     render_method?: string;
-    /** How the surface drawn for the shell was made (``scene_compose.drawn_surface``). */
-    surface_smoothing?: SceneSurfaceSmoothing | null;
     display_cell_m?: number | null;
-    /** A body drawn from model cells (a deposit body): its cells, which the view draws on their
-        faces where the reader asks (``scene_coincidence.cell_record``, SceneCellBodies.cellBody): the
-        lower corner of their box, the cell, the cells along x, y and z, and which the body holds,
-        one bit each, x fastest, in base64. */
-    cell_mask?: {origin: number[]; cell: number; shape: number[]; held: string};
-    /** The pieces of the surface the shell is drawn as (its solid, or its own surface where that
-        is the solid), measured where they were made (``scene_solids.solid_pieces``). */
+    cell_mask?: SceneCellMask;
+    /** The pieces of the cells the shell holds, measured where they were made
+        (``scene_solids.solid_pieces``): its 6-connected groups of cells, most cells first. */
     solid_pieces?: SceneSolidPieces;
     boundary_closure?: string;
     fit_status?: string;
@@ -189,15 +170,13 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     deposit?: SceneDeposit;
 };
 
-/** The separate pieces of a shell's drawn surface, as columns, one entry per piece in the order
-    the surface's vertices and triangles run, the piece of the most cells first: its number of
-    triangles and of vertices, the cells of ``cell_m`` metres of the model's grid whose centres
-    it encloses, and its dimensions measured on those cells as a deposit body's are
-    (body_dimensions.of_cells). A piece that encloses no cell's centre has none of them (null). */
+/** The separate pieces of the cells a shell or body holds, as columns, one entry a piece: its
+    6-connected groups of held cells, the piece of the most cells first and pieces of as many
+    cells in the order their first cells come in the mask (z slowest, x fastest), as the page
+    numbers them (SceneCellBodies.pieces). For each, its count of cells of ``cell_m`` metres and
+    its dimensions measured on those cells as a deposit body's are (body_dimensions.of_cells). */
 type SceneSolidPieces = {
     cell_m: number;
-    faces: number[];
-    vertices: number[];
     cells: number[];
     depth_to_top_m: (number | null)[];
     depth_to_base_m: (number | null)[];
@@ -405,94 +384,6 @@ type SurfaceLegend = {
     note?: string;
 };
 
-type SceneSurface = EvidenceRecord & {
-    name: string;
-    extent: Extent;
-    /** Its picture; a surface drawn from its values (``value_drape``) has none. */
-    image?: string | SceneAssetReference;
-    group?: string;
-    category?: string;
-    /** The sub-area the layer tree lists it under; licence-wide without one. */
-    area?: string;
-    visible_default?: boolean;
-    legend?: SurfaceLegend;
-    /** What the image is (``image_kinds.ImageKind``): ``data`` (the default), drawn close up by
-        nearest pixel, each screen pixel the image pixel it falls in; a ``surface`` (the deposit
-        maps, the zonation's surfaces and the magnetic grids), drawn from its values between its
-        cells' centres where it carries a ``value_drape``, else magnified linearly between its
-        pixels, its cells' centres, and edged where its opacity reaches one half; or a ``picture`` of the ground
-        (the hillshade, a natural colour), magnified linearly between its pixels. */
-    image_kind?: 'data' | 'surface' | 'picture';
-    /** How the image is drawn close up, as its ``image_kind`` says: ``nearest`` or ``linear``. */
-    interpolation?: 'nearest' | 'linear';
-    /** A class image, read by its nearest pixel at every distance so its classes never blend. */
-    classes?: boolean;
-    /** The image's pixels across and up, and the ground cell each stands for in metres. */
-    pixels?: [number, number];
-    cell_m?: [number, number];
-    /** An image of a quantity: its cells' values, one a pixel (scene_values.value_grid), on the
-        record or in a file beside the page. */
-    values?: SceneValueGrid | SceneAssetReference;
-    /** How the page draws a surface from its ``values`` (scene_value_drape.surface_drape). */
-    value_drape?: SceneValueDrape;
-    /** The drill calculation a programme's collar ground is of (scene_sites). */
-    run_id?: string;
-};
-
-/** A surface the page draws from its values (scene_value_drape.ts): its palette as 256 red,
-    green and blue bytes in base64 from the palette's start to its end, its colour stretch, the
-    contours drawn on it, and the name its contours' outline layer knows it by (``contours_of``). */
-type SceneValueDrape = {
-    palette: string;
-    ramp: string;
-    normalization: 'linear' | 'symmetric' | 'log';
-    minimum: number;
-    maximum: number;
-    contours?: SceneDrapeContours;
-    key?: string;
-};
-
-/** The contours drawn on a surface (scene_value_drape.DrapeContours): its levels in order in the
-    grid's unit, whether each is heavier, their colours (red, green and blue from 0 to 1) or the
-    palette's colour at each level (``scale``), the edge drawn either side of them, which are
-    dashed, and the spacings the legend states. */
-type SceneDrapeContours = {
-    levels: number[];
-    heavier: boolean[];
-    colouring: 'fixed' | 'scale';
-    colour: [number, number, number];
-    heavier_colour: [number, number, number];
-    halo: [number, number, number] | null;
-    dashed_below: number | null;
-    dashed: boolean;
-    interval: number | null;
-    heavier_interval: number | null;
-    outer_interval: number | null;
-    unit: string;
-};
-
-/** A ground image's cell values (scene_values.value_grid): ``width`` by ``height`` 16-bit steps,
-    north row first, each ``offset`` plus that many ``step``s in ``unit``, 65535 where a cell has
-    none, deflated (zlib, RFC 1950) and in base64. */
-type SceneValueGrid = {
-    encoding: "deflate_uint16";
-    width: number;
-    height: number;
-    offset: number;
-    step: number;
-    unit: string;
-    data: string;
-    /** ``log10`` where the steps are cut in the log10 of the values (a logarithmic scale's
-        surface), each value 10 to the power of its step's; linear without it. */
-    space?: 'linear' | 'log10';
-};
-
-/** A ground image's cell values as the page holds them once inflated (SceneProbe.inflate):
-    ``width`` by ``height`` steps, north row first, SceneValueDrape.NO_VALUE where a cell has none,
-    each ``offset`` plus that many ``step``s in ``unit``, or ten to the power of that where
-    ``space`` is ``log10``. */
-type SceneValueCells = {width: number; height: number; offset: number; step: number; unit: string; steps: Uint16Array; space: string};
-
 type TexturedLegend = {
     colours?: string[];
     minimum?: number | null;
@@ -636,7 +527,6 @@ type SceneTextured = Partial<SceneMeshRecord> & {
         stretch, and the legend it has then. */
     stretch_image?: string | SceneAssetReference;
     stretch_legend?: TexturedLegend;
-    interpolation?: string;
     alpha?: number | null;
     visible_default?: boolean;
     legend?: TexturedLegend;
@@ -659,14 +549,16 @@ type SearchItem = {key: string; name: string; kind: string; also?: string[]; are
 
 /** The view a link records (SceneLink): the point the camera turns about (easting, northing and RL
     in metres), its yaw, tilt, distance (displayed metres) and lens shift; the vertical
-    exaggeration, language and panel open; the ground image (a layer tag, or ``none``) and its
-    opacity; and the tags of the layers shown that open hidden (``on``) and hidden that open
-    shown (``off``). */
+    exaggeration, language and panel open; and the tags of the layers shown that open hidden
+    (``on``) and hidden that open shown (``off``). */
 type LinkPose = {pivot: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]};
-type LinkState = {pose?: LinkPose; vexag?: number; language?: string; panel?: string | null; drape?: string; opacity?: number; on: string[]; off: string[]};
+type LinkState = {pose?: LinkPose; vexag?: number; language?: string; panel?: string | null; on: string[]; off: string[]};
 
 type OverlayRing = {
+    /** Its points (east, north); a filled layer's ring closed, its first point again last. */
     pts: number[][];
+    /** A filled layer's rings left open inside it, each closed. */
+    holes?: number[][][];
     /** An IP line's chainage at each of its points, in metres (licence_scene.line_overlay),
         which the view ticks and numbers. */
     stations?: number[];
@@ -785,12 +677,12 @@ type SceneOverlay = EvidenceRecord & {
     label_role?: 'area' | 'line' | 'trench' | 'feature';
     /** How its outlines are drawn: a dashed line (the areas'), else a solid line. */
     line_style?: 'dashed';
-    /** Below a half, its outlines are contours, drawn at the contours' weight
-        (SceneLines.weightOf): the contours drawn between a grid's cell centres. */
-    line_width?: number;
-    /** The ``value_drape.key`` of the surface whose contours these are: while that surface is
-        the ground image and the page draws its contours on it, these are left undrawn. */
-    contours_of?: string;
+    /** A layer of the mapped geology (``category`` ``geology``): the part of the Geology group
+        the layer tree lists it under, one of SceneGeologyGroups. */
+    geology_group?: string;
+    /** Its rings are closed areas, drawn filled on the ground in their class's colour with a
+        thin edge (a mapped unit, zone or occurrence); without it they are lines. */
+    fill?: boolean;
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
 };
@@ -887,7 +779,6 @@ type SceneDocument = {
     bodies: SceneBody[];
     blocks?: SceneBlock[];
     geology?: SceneGeologySurface[];
-    surfaces?: SceneSurface[];
     textured?: SceneTextured[];
     overlays?: SceneOverlay[];
     boundary?: number[][][];
@@ -900,9 +791,14 @@ type SceneDocument = {
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
     scene_notes?: string[];
     translations?: Record<string, Record<string, string>>;
-    /** The ground's opacity over the shells, sections, surfaces and holes beneath it, at the image
-        opacity the page opens with (1); the image opacity control scales it. */
+    /** The ground's opacity over the shells, sections, surfaces and holes beneath it, at the
+        ground opacity the page opens with (1); the Ground opacity control scales it. */
     ground_opacity_over_solids?: number;
+    /** How faint the view draws what it holds less firmly, as shares of the opacity it is
+        drawn at (the owner's decisions of 9 December 2026): model cells beyond their model's
+        judged depth of investigation, and a model's ensemble layers (its certain core and
+        widest extent). */
+    faint?: {beyond_doi: number; ensemble: number};
     /** The declared magnetic levels an inversion has no shell at. */
     absent_shells?: SceneAbsentShell[];
     /** The fixed scales the shells, and the sections drawn on them, are coloured on, by name. */
@@ -915,30 +811,25 @@ type SceneDocument = {
 /** A 3-D model's cells as the scene carries them (scene_model_cells): its octree's lowest
     corner, finest cell's side, root cells along each axis, depth and cell count, and as
     deflated base64 text its node codes (a byte a node, depth first) and, a cell at a time in
-    the octree's order, its value (float32), flags (a byte), tent reaches (six bytes, eighths
-    of its side: below and above its centre along each axis) and the pairs (uint32) of cells
-    whose tents cut another's. */
+    the octree's order, its value (float32) and flags (a byte). */
 type SceneModelCellsRecord = {
     encoding: "octree_cells"; origin: Vec3; finest_m: number; roots: [number, number, number]; depth: number; count: number;
-    tree: string; values: string; flags: string; reach: string; cuts: string;
+    tree: string; values: string; flags: string;
     /** Each cell's depth-of-investigation index (float32), absent on a page written before the
         cells carried it. */
     doi?: string;
 };
 /** A 3-D model the page can cut sections through and draw as a volume: its key (its shells'
     scope and quantity), quantity, unit, the shell scale it is coloured on, whether it is
-    drawn between centres in log10, the index and level its depth of investigation is judged
-    by, whether it has a part beyond it a volume draws on demand, how many of its cells are
-    inside, its own colour stretch and its cells, written into the page or in a file beside
-    it. */
+    coloured in log10, the index and level its depth of investigation is judged by, how many of
+    its cells are inside, its own colour stretch and its cells, written into the page or in a
+    file beside it. */
 type SceneModel = {
     key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
-    doi_basis: string; beyond_doi: boolean; inside: number;
-    /** The level its depth-of-investigation index is judged at, and how far either side of a
-        station the packages' running median of a section's DOI depth reaches, in metres
-        (ip_section_display.DOI_MEDIAN_HALF_WIDTH_M); absent on a page written before the
-        models carried them. */
-    doi_level?: number; doi_median_m?: number;
+    doi_basis: string; inside: number;
+    /** The level its depth-of-investigation index is judged at; absent on a page written
+        before the models carried it. */
+    doi_level?: number;
     /** The core depth its run drew its bodies to, below the ground; null for none, absent on a
         page written before the models carried it. */
     core_depth_m?: number | null;
@@ -959,19 +850,13 @@ type Colouring = {key: "stretch" | "shells"; band: Uint8Array; log: boolean; low
 
 /** A model's cells as the graphics card reads them (SceneModelCells.gpu), each array a texture
     ``width`` texels wide. */
-type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; lists: Int32Array; doi: Int32Array; width: number};
+type SceneModelGpu = {cellF: Float32Array; cellI: Int32Array; nodes: Int32Array; width: number};
 
 /** What a drill calculation asks of a collar and a hole (scene_sites.collar_rules). */
 type SceneCollarRules = {
     run_id: string;
-    /** The names of its collar slope and vehicle reach layers among the view's surfaces of
-        its ``run_id``; null where it has none. */
-    slope_layer: string | null;
-    reach_layer: string | null;
     /** The steepest collar it took, in degrees. */
     maximum_terrain_slope_deg: number;
-    /** The reach layer's label of a cell a vehicle reaches. */
-    reached: string;
     core_size: string;
     /** The rigs it declared; null where its equipment file is not the one it read. */
     rigs: SceneRig[] | null;
@@ -1373,9 +1258,6 @@ type InspectionOptions = {
     /** The dug trenches' channels, by their index among the scene's textured meshes, with
         whether each is shown. */
     trenches?: {index: number; shown: () => boolean}[];
-    /** Each magnetic shell's part beyond its depth of investigation, by the shell's index among
-        the scene's bodies, with whether it is drawn. */
-    beyond?: {body: number; shown: () => boolean}[];
     state: () => InspectionState;
     /** The key of the feature scene_three finds drawn at a point on the screen among those
         ``accept`` takes (SceneEngineApi.pick). */
@@ -1391,21 +1273,23 @@ type InspectionOptions = {
     narrow?: (key: string, clientX: number, clientY: number) => string | null;
 };
 
-/** An embedded image as a data URI, vector rings, a layer's geometry, a ground image's values or
-    a 3-D model's cells. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneValueGrid | SceneModelCellsRecord;
+/** An embedded image as a data URI, vector rings, a layer's geometry or a 3-D model's cells. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneModelCellsRecord;
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
-        rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a ground image's
-        values for ``value_grid``, a model's cells for ``model_cells``. An inline value resolves
-        as it is. */
+        rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a model's cells
+        for ``model_cells``. An inline value resolves as it is. */
     load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
+    /** Base64 text as its bytes. */
+    bytes(text: string): Uint8Array;
+    /** Base64 text of zlib-deflated bytes (RFC 1950) as the bytes inflated. */
+    inflate(text: string): Promise<Uint8Array>;
 };
 
 /** What a drawing engine found under a point on the screen: the layer's key, as the details
-    name it (``body:<i>``, ``beyond:<i>``, ``hole:<i>``, ``overlay:<i>:<ring>``, ``ground``), the
+    name it (``body:<i>``, ``hole:<i>``, ``overlay:<i>:<ring>``, ``ground``), the
     triangle of the layer's drawn surface it struck (-1 for an outline or a hole's trace, which
     are found by their distance on the screen) and the point, east, north and RL in true metres
     from the scene's origin. */
@@ -1469,8 +1353,8 @@ type SceneSnapshotState = {
 
 /** How the page talks to scene_three, which draws it: which layers are shown, what lies under a
     point, the camera, and drawing a frame. A layer's key is its details' key, or
-    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
-    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``textured:<i>`` (a
+    ``ground`` (the terrain's relief), ``overlay:<i>`` (an outline layer, or a filled layer of
+    the mapped geology), ``boundary`` (the licence boundary), ``textured:<i>`` (a
     section, a layer of sample markers or a
     trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown),
     ``crossing:<i>`` (a hole's stretch inside a deposit body), ``geology:<i>`` (a geological
@@ -1478,8 +1362,6 @@ type SceneSnapshotState = {
     upright edges) and ``arrows`` (the MVI directions). */
 type SceneEngineApi = {
     show(key: string, on: boolean): void;
-    /** The surface a layer draws changed: the engine reads it again. */
-    reshape(key: string): void;
     /** A body or a geological surface drawn see-through at ``alpha`` below 1 (the shells'
         opacity, isolation's ghosts), or the ground laid over what lies beneath it at ``alpha``; 1
         draws it solid. A body glows see-through as it does solid, unless it is an isolation's
@@ -1497,8 +1379,7 @@ type SceneEngineApi = {
     tileRow(row: number, k: number, copy: (column: number) => void): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
-    /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``, ``ground:<i>``): a
-        layer whose load failed is loaded again when it is next shown after being switched off. */
+    /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``): a
     state(key: string): GeometryState;
     /** The slice (SceneTools: a vertical slab, or everything above an elevation cut away), which
         nothing beyond is drawn or picked through. */
@@ -1507,9 +1388,9 @@ type SceneEngineApi = {
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
     /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
-        the surface of each shell, deposit body and part beyond the depth of investigation shown:
-        each one's key and the distance from ``start`` of every crossing of the whole line beyond
-        it, nearest first; and the keys of those shown whose surface is still loading. */
+        the cells of each shell and deposit body shown (SceneCellBodies.crossings): each one's
+        key and the distance from ``start`` of every crossing of the whole line beyond it,
+        nearest first; and the keys of those shown whose cells are still arriving. */
     cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
     /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
     sketch(drawings: SketchDrawing[]): void;
@@ -1558,13 +1439,8 @@ type ThreeEngineOptions = {
     decoderReady: Promise<void>;
     /** The page's ground mesh: its nodes across and up, which of its cells the terrain covers,
         and its nodes (east, north and RL, row by row from the south) with their normals, read
-        when the ground is first drawn; null without terrain. */
+        when the ground, or a filled layer on it, is drawn; null without terrain. */
     ground: {nx: number; ny: number; supported: Uint8Array; nodes: () => {positions: Float64Array; normals: Float32Array}} | null;
-    /** The ground's RL without terrain (the page's surface_elevation_m): a ground image then lies
-        flat over its extent there, and with no image chosen no ground is drawn. */
-    flat: number;
-    /** The surfaces the ground draws from their values, with their contours (SceneValueDrape.create). */
-    valueDrape: ReturnType<typeof SceneValueDrape.create>;
     /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
         upright edges and the MVI arrows, one pair of points each, and how the depth-to-top
         droppers are drawn, whose points the page gives as the bodies shown change. */
@@ -1577,22 +1453,19 @@ type ThreeEngineOptions = {
     /** The ground's height at an easting and northing (terrainZ), which picking reads. */
     groundZ: (east: number, north: number) => number;
     /** Points of a line (easting, northing) laid on the ground the page draws, ``lift`` metres
-        above it, with a point at every crossing of an edge of its triangles (scene_page drape). */
+        above it, with a point at every crossing of an edge of its triangles (scene_page onGround). */
     drape: (points: number[][], lift: number) => number[][];
     /** A deposit body's glow, 0 for none. */
     glow: (body: number) => number;
-    /** The page's GLSL for a shell's part beyond its depth of investigation dotted
-        (STIPPLE_GLSL, STIPPLE_PX); and the glow's halo (HALO_PX, HALO_ALPHA, and
-        HALO_FADE_GLSL's ``haloFade``). */
-    stipple: {glsl: string; px: number};
+    /** The glow's halo (HALO_PX, HALO_ALPHA, and HALO_FADE_GLSL's ``haloFade``). */
     halo: {px: number; alpha: number; glsl: string};
-    /** The steps of the depth buffer a body, and a shell's part beyond its depth of
-        investigation, is drawn behind the others by its rank (scene_page behind), so coincident
-        faces of nested shells show in the page's order. */
+    /** The steps of the depth buffer a body's cells inside its depth of investigation, and
+        those beyond it, are drawn behind the others by its rank (scene_page behind), so the
+        coincident faces of nested shells and bodies show in the page's order. */
     rank: {body: (body: number) => number; beyond: (body: number) => number};
-    /** A shell's drawn surface is in place: its box (west, south, low, east, north, high) and
-        the record it was drawn from (its solid, or its own surface where that is the solid). */
-    installed: (body: number, bounds: number[] | null, source: SceneMeshRecord) => void;
+    /** A shell's or body's cells are in place: their box (west, south, low, east, north, high)
+        and the cells (SceneCellBodies.read), which the page reads its top from. */
+    installed: (body: number, bounds: number[] | null, cells: Awaited<ReturnType<typeof SceneCellBodies.read>>) => void;
     /** The page's reading of its textured layers (sections, sample markers, trenches): a
         record's texture coordinates, a marker layer's offsets of its vertices from their markers'
         centres (scene_page markerOffsets), the GLSL that grows the markers far off (MARKER_GLSL,

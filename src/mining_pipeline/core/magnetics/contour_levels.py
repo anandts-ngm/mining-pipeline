@@ -1,9 +1,9 @@
 """What a shell's level is a level of: the values contoured, the model they are taken from and
 the cells a percentile is ranked over.
 
-The run that writes a model's bodies (``bodies.write_scope_bodies``) and a view that contours
-the model again (``licence_scene.doi_solids``) both take these rules from here and from what
-each body records, so the two wrap the same cells.
+The run that writes a model's bodies (``bodies.write_scope_bodies``) and the 3-D view, which
+draws the model's cells at each level (``scene_solids.shell_cells``), both take these rules from
+here and from what each body records, so the two hold the same cells.
 """
 
 from __future__ import annotations
@@ -71,10 +71,10 @@ def contour_values(values, *, scale: str = "linear", held=None) -> np.ndarray:
     ``held`` marks the cells the inversion held at a bound it was given (a resistivity floor or
     ceiling, a chargeability ceiling). Such a value is set by the limit, not by the readings, so
     the cell is blank: unknown, outside the percentile population, never inside a shell. The rest
-    are put on ``scale``. The run that writes the bodies (``bodies.write_scope_bodies``) and a
-    view that contours the model again (``licence_scene.doi_solids``) both prepare the values
-    here, from what the body records (``contour_scale``, ``held_at_bound_field``), so the two
-    contour the same cells on the same scale.
+    are put on ``scale``. The run that writes the bodies (``bodies.write_scope_bodies``) and the
+    3-D view, which draws the model's cells at each level (``scene_solids.shell_cells``), both
+    prepare the values here, from what the body records (``contour_scale``,
+    ``held_at_bound_field``), so the two read the same cells on the same scale.
     """
 
     values = np.asarray(values, dtype=float)

@@ -2,25 +2,20 @@
 and the depth droppers in their colours, a dropper on every shown body that records its top,
 labelled as the body is named; a geological surface drawn solid, picked, framed by its
 row's zoom and drawn as a ghost while another layer is isolated; the slice, beyond which nothing
-is drawn or picked, and the measured line, drawn through what lies in front of it;
-a ground image lying flat where there is no terrain and edged where it is a surface's; a lost
-graphics context, after which the page opens again as it was; and a device without blended transparency, on which see-through shells are drawn opaque and
-the page says so."""
+is drawn or picked, and the measured line, drawn through what lies in front of it; a lost
+graphics context, after which the page opens again as it was; and a device without blended
+transparency, on which see-through shells are drawn opaque and the page says so."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from shapely.geometry import box
 
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
-from mining_pipeline.products.image_kinds import ImageKind
-from mining_pipeline.products.licence_scene import outline_overlay
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
+from mining_pipeline.products.scene_compose import cell_record
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.test_scene_opening import _cube, _licence, _result, _sheet, _terrain
-from tests.test_scene_value_drape import _drape
+from tests.test_scene_opening import _licence, _result, _sheet, _terrain
 
 #: The colours the page gives its frame's lines (scene_page FRAME_LINES).
 FRAME_RGB = {
@@ -33,6 +28,24 @@ FRAME_RGB = {
 
 def _gap(a, b) -> float:
     return float(np.abs(np.asarray(a, float) - np.asarray(b, float)).max())
+
+
+def _cells(centre, half: float, cell: float, *, round_: bool = False) -> dict:
+    """The cells of ``cell`` metres a side filling a cube of side 2 x ``half`` about ``centre``,
+    or, ``round_``, the ball of radius ``half`` (each cell whose centre it holds)."""
+
+    steps = np.arange(-half + cell / 2, half, cell)
+    offsets = np.array([[x, y, z] for x in steps for y in steps for z in steps])
+    if round_:
+        offsets = offsets[np.linalg.norm(offsets, axis=1) <= half]
+    return cell_record(np.asarray(centre, float) + offsets, cell)
+
+
+#: The fields of a body drawn as a surface (``encode_display_surface``).
+SURFACE_KEYS = (
+    "vertices", "faces", "encoding", "face_encoding", "geometry_authority", "geometry_sha256",
+    "coordinate_rounding_m", "quantization_origin_m", "quantization_step_m", "render_origin_m",
+)  # fmt: skip
 
 
 def _frame_view() -> dict:
@@ -51,10 +64,10 @@ def _frame_view() -> dict:
     scene["bodies"] = [
         {"name": "West", "quantity": "susceptibility", "level": 0.01, "unit": "SI",
          "colour": [0.85, 0.15, 0.15], "parts": [part],
-         **encode_display_surface(*_cube((-300.0, 0.0, -200.0), 60.0))},
+         "cell_mask": _cells((-300.0, 0.0, -200.0), 60.0, 20.0)},
         {"name": "East", "quantity": "chargeability", "level": 12.5, "unit": "mV/V",
          "colour": [0.15, 0.3, 0.85], "parts": [],
-         **encode_display_surface(*_cube((300.0, 0.0, -200.0), 60.0))},
+         "cell_mask": _cells((300.0, 0.0, -200.0), 60.0, 20.0)},
     ]  # fmt: skip
     scene["geology"] = [
         {"name": "Granodiorite", "colour": [0.25, 0.6, 0.3], "visible_default": True,
@@ -119,27 +132,30 @@ def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame):
 
 
 def _dropper_view() -> dict:
-    """Three bodies without measured parts, each a sphere 60 m across whose top lies 240 m below
-    the flat ground, 400 m apart from west to east: a deposit body glowing for strong evidence, one
-    too weak to glow, and a body of no deposit run (as a coincidence volume is) that records its
-    top; and north of them a deposit body glowing for strong evidence whose top is at the
-    ground."""
+    """Three bodies without measured parts, each the 10 m cells of a ball of radius 60 m whose
+    top lies 240 m below the flat ground, 400 m apart from west to east: a deposit body glowing
+    for strong evidence, one too weak to glow, and a body of no deposit run (as a coincidence
+    volume is) that records its top; and north of them a deposit body glowing for strong evidence
+    whose top is at the ground."""
 
     from tests.test_scene_deposit_glow import _scene as _deposit_scene
-    from tests.test_scene_deposit_glow import _sphere
 
     scene = _deposit_scene()
-    strong, weak = scene["bodies"][1], scene["bodies"][3]
+    # The deposit scene's bodies are drawn as surfaces; these are drawn as their cells alone.
+    strong, weak = (
+        {key: value for key, value in body.items() if key not in SURFACE_KEYS}
+        for body in (scene["bodies"][1], scene["bodies"][3])
+    )
     plain = {key: value for key, value in strong.items() if key != "deposit"}
     plain.update(name="Coincidence", node_id="coincidence:0", quantity="coincidence")
     scene["bodies"] = [
         {**body, "depth_to_top_m": 240.0, "parts": [],
-         **encode_display_surface(*_sphere((x, 0.0, -300.0), 60.0))}
+         "cell_mask": _cells((x, 0.0, -300.0), 60.0, 10.0, round_=True)}
         for body, x in ((strong, -400.0), (weak, 0.0), (plain, 400.0))
     ]  # fmt: skip
     scene["bodies"].append(
         {**strong, "name": "At the ground", "node_id": "deposit:at-ground", "depth_to_top_m": 0.0,
-         "parts": [], **encode_display_surface(*_sphere((0.0, 300.0, -60.0), 60.0))}
+         "parts": [], "cell_mask": _cells((0.0, 300.0, -60.0), 60.0, 10.0, round_=True)}
     )  # fmt: skip
     return scene
 
@@ -147,21 +163,22 @@ def _dropper_view() -> dict:
 DROPPERS = r"""
   groundOpacity=0;showGround=showFloor=false;showDepths=false;
   camera.orient(0,1.25);camera.frame([0-O[0],0-O[1],(-150-O[2])*vexag],1400);
-  const middle=x=>[x,0,-120];
+  // Half way up each body's dropper, over the top it rises from.
+  const middle=i=>{const top=bodyTop(i);return [top[0],top[1],-120];};
   const change=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
   const near=(data,base,point)=>{const p=project(...point);let best=0;
    for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++)best=Math.max(best,change(rgb(data,p.x+dx,p.y+dy),rgb(base,p.x+dx,p.y+dy)));return best;};
   // The depths written: a body's own depth label, or a deposit body's name carrying its depth.
   const depths=()=>{draw();return [...document.querySelectorAll('#labels .depth, #labels .deposit')].map(l=>l.textContent).filter(t=>t.includes('240 m'));};
-  const xs=[-400,0,400],base=pixels();result.closed=depths();
-  showDepths=true;const data=pixels();result.drawn=xs.map(x=>near(data,base,middle(x)));result.labels=depths();
+  const base=pixels();result.closed=depths();
+  showDepths=true;const data=pixels();result.drawn=[0,1,2].map(i=>near(data,base,middle(i)));result.labels=depths();
   // The weak body's dropper is labelled while the pointer rests on it, while its details are open
   // and while Label everything is on, as its name is.
   hoverBody('body:1');result.hovered=depths();hoverBody(null);
   inspector.inspect('body:1');result.inspected=depths();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   labelEverything=true;result.everything=depths();labelEverything=false;
   // Hidden, a body takes its dropper with it.
-  visible[0]=false;const hidden=pixels();result.hidden=near(hidden,base,middle(-400));visible[0]=true;
+  visible[0]=false;const hidden=pixels();result.hidden=near(hidden,base,middle(0));visible[0]=true;
   result.table=!!document.getElementById('parts-table');result.atGround=bodyTop(3);
   done();
 """
@@ -265,76 +282,6 @@ def test_the_slice_cuts_away_what_lies_beyond_it_and_the_measured_line_shows_thr
     pairs = zip(result["measured"], result["unmeasured"], strict=True)
     drawn, hidden = max(pairs, key=lambda pair: _gap(*pair))
     assert _gap(drawn, hidden) > 60 and drawn[1] > 150 and drawn[1] - drawn[2] > 60, result
-
-
-def _flat_view() -> dict:
-    """No terrain: a surface's image over a square 800 m across, its west half a third opaque and
-    its east half four fifths, lying flat at the ground's RL; a picture of the same; and a grid
-    drawn from its values with its contours (test_scene_value_drape's), with the outline layer
-    of the same contours."""
-
-    scene = _licence()
-    scene["terrain"] = None
-    scene["surface_elevation_m"] = 0.0
-    scene["bodies"] = []
-    rgba = np.zeros((8, 8, 4), np.uint8)
-    rgba[...] = (40, 200, 220, 0)
-    rgba[:, :4, 3] = 90
-    rgba[:, 4:, 3] = 200
-    extent = (-400.0, -400.0, 400.0, 400.0)
-    _scale, grid = _drape()
-    scene["surfaces"] = [
-        {"name": "Surface", "extent": list(extent), **ground_image(rgba, extent, kind=ImageKind.SURFACE)},
-        {"name": "Picture", "extent": list(extent), "visible_default": False,
-         **ground_image(rgba, extent, kind=ImageKind.PICTURE)},
-        {**grid, "visible_default": False},
-    ]  # fmt: skip
-    ribbon = outline_overlay("Ribbon", [("edge", box(-250, 50, 250, 150))], "#ff0000")
-    assert ribbon is not None
-    scene["overlays"] = [
-        {**ribbon, "category": "magnetics", "visible_default": True, "contours_of": "grid"}
-    ]
-    return scene
-
-
-FLAT = r"""
-  groundOpacity=1;showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],0-O[2]],1400);
-  // In plan, along one row of the screen (one shade of the backdrop's gradient): in the image's
-  // west and east halves, and beyond it.
-  const read=()=>{const data=pixels();return {west:at(data,[-200,0,0]),east:at(data,[200,0,0]),beyond:at(data,[600,0,0])};};
-  const ready=(index,then)=>{surfaceIndex=index;const wait=guard(()=>{if(surfaces[index].status!=='ready'){draw();setTimeout(wait,20);return;}then();});wait();};
-  // The darkest of the pixels within two of a point, as a contour a pixel wide lying between two
-  // pixels darkens both by half.
-  const darkest=(data,e,n)=>{const p=project(e,n,0);let dark=255;for(let dx=-2;dx<=2;dx++)dark=Math.min(dark,Math.max(...rgb(data,p.x+dx,p.y)));return dark;};
-  ready(0,()=>{result.surface=read();
-   ready(1,()=>{result.picture=read();
-    ready(2,()=>{const data=pixels();result.contour={on:darkest(data,150,0),between:darkest(data,250,0),covered:valueDrape.covers(S.overlays[0],surfaceIndex)};
-     surfaceIndex=-1;result.none=read();done();});});});
-"""
-
-
-@pytest.fixture(scope="module")
-def flat(tmp_path_factory):
-    return _one(tmp_path_factory, _flat_view(), FLAT, "flat-result")
-
-
-def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat):
-    result = flat
-    surface, picture, none = (result[key] for key in ("surface", "picture", "none"))
-    backdrop = none["east"]
-    # Lying flat over its extent and nowhere beyond it; with None chosen there is no ground.
-    assert _gap(surface["beyond"], backdrop) < 12 and _gap(none["west"], backdrop) < 12, result
-    # A surface's image is edged where it is half opaque: its colour where it is more; where it
-    # is less, with no relief beneath it, nothing.
-    red, green, blue = surface["east"]
-    assert green > red + 80 and blue > red + 80, surface
-    assert _gap(surface["west"], backdrop) < 12, surface
-    # A picture is not edged: it is drawn wherever it is not wholly clear.
-    assert _gap(picture["west"], surface["east"]) < 12, picture
-    # A grid drawn from its values carries its contours, which stand in for the outline layer
-    # of the same contours: the heavier one at 45 nT, a black line north to south at 150 m east.
-    contour = result["contour"]
-    assert contour["covered"] is True and contour["on"] < 60 < contour["between"] - 60, contour
 
 
 LOST = r"""

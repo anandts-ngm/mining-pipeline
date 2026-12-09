@@ -273,22 +273,25 @@ def test_a_coincidence_volume_is_characterised_as_an_anomaly_body(tmp_path):
 def test_a_shells_pieces_say_how_they_move_with_the_level_and_the_depth_of_investigation(
     tmp_path,
 ):
-    """A piece of a shell's solid is read inside the depth of investigation it is cut at, so
-    its every cell is inside it and every column ends on it; and it gives the pieces of the
-    shell's other level it shares cells with: the 0.02 SI shell's one piece, smaller and no
-    shallower, for the 0.01 SI shell's, and the reverse."""
+    """A piece of a shell is read on the model cells it holds, those beyond the depth of
+    investigation with them, and says what share of them lies inside it; and it gives the
+    pieces of the shell's other level it shares cells with: the 0.02 SI shell's one piece,
+    smaller and no shallower, for the 0.01 SI shell's, and the reverse."""
 
-    from mining_pipeline.products.scene_solids import doi_solids
+    from mining_pipeline.products.scene_compose import mask_cells
+    from mining_pipeline.products.scene_solids import shell_cells
     from tests.test_scene_below_doi import _ground, _magnetic_shells
 
     shells = _magnetic_shells(tmp_path)
     cells: list = []
-    doi_solids(shells, _ground, magnetic=0.2, cells=cells)
+    shell_cells(shells, _ground, magnetic=0.2, cells=cells)
     (low,), (high,) = (shell["solid_pieces"]["characteristics"] for shell in shells)
     assert len(cells) == 2 and cells[0][0] is low and len(cells[0][1]) == low["cells"]
-    for found in (low, high):
+    for shell, found in zip(shells, (low, high), strict=True):
+        held, beyond, _, _ = mask_cells(shell["cell_mask"])
         assert found["kind"] == bc.ANOMALY_BODY and found["pieces"] == 1
-        assert found["inside_doi_share"] == 1.0 and found["open_base_share"] == 1.0
+        assert found["cells"] == held.sum()
+        assert found["inside_doi_share"] == pytest.approx(1.0 - beyond.sum() / held.sum())
     assert [item["level"] for item in low["levels"]] == [0.02]
     assert [item["level"] for item in high["levels"]] == [0.01]
     (other,) = low["levels"]

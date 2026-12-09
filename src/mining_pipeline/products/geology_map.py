@@ -141,16 +141,19 @@ class GeologyLayer:
     overlay: OverlayLayer | None = None
 
 
-def check_areas(items: Sequence[GeologyMap], areas: Sequence[str]) -> None:
-    """Refuse a map whose ``area`` is not one of ``areas``, the names of the areas the
-    specification declares. An area's map is drawn only on that area's sheets, so a map naming
-    an area that is misspelt, renamed or not declared would be drawn on no sheet at all."""
+def check_areas(
+    items: Sequence[Any], areas: Sequence[str], *, what: str = "geological map"
+) -> None:
+    """Refuse a map (or another declared layer with a ``title`` and an ``area``, named ``what``)
+    whose ``area`` is not one of ``areas``, the names of the areas the specification declares.
+    An area's map is drawn only on that area's sheets, so a map naming an area that is misspelt,
+    renamed or not declared would be drawn on no sheet at all."""
 
     names = list(areas)
     for item in items:
         if item.area is not None and item.area not in names:
             raise ValueError(
-                f"the geological map {item.title!r} is declared for the area {item.area!r}, "
+                f"the {what} {item.title!r} is declared for the area {item.area!r}, "
                 f"which is not one of the areas the specification declares: {names}"
             )
 

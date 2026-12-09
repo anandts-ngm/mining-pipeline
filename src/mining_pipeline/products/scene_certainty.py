@@ -6,11 +6,12 @@ A magnetic or IP run that inverts its sensitivity ensemble keeps each accepted m
 posterior) and, where every member was accepted, their least and greatest value in each cell
 (``<field>_ensemble_min`` and ``_max``). A cell is in every member's body where the least value
 is at or above the body's level, and in some member's where the greatest is. So a shell's
-certain core is its model's least member value contoured at the shell's level, and its widest
-extent the greatest, each made by the steps that make the shell's own solid
-(``scene_solids.doi_solids``): the same cells, masks, depth of investigation, smoothing and
-surface pass. The members are judged against the base model's depth of investigation, as the
-body inventory judges them, since a magnetic member's sensitivity index is the base model's.
+certain core is the cells whose least member value reaches the shell's level and its widest
+extent the cells whose greatest does, each taken by the steps that take the shell's own cells
+(``scene_solids.shell_cells``): the same lattice, masks and depth of investigation, the model as
+inverted, nothing smoothed. The members are judged against the base model's depth of
+investigation, as the body inventory judges them, since a magnetic member's sensitivity index is
+the base model's.
 """
 
 from __future__ import annotations
@@ -21,28 +22,29 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.products.scene_compose import ENSEMBLE_OPACITY
+
 __all__ = ["CERTAINTY_KINDS", "CERTAINTY_NOTE", "certainty_shells", "finish_certainty"]
 
-#: The two shells drawn for each body, and the member value each is contoured from.
+#: The two shells drawn for each body, and the member value each takes its cells by.
 CERTAINTY_KINDS = (("core", "min"), ("widest", "max"))
-#: How the view draws them (the owner's decision of 3 December 2026): a choice of the extent each
-#: such shell is drawn to, one at a time and each solid in the shell's own colour, never nested
-#: shells of which the outer ones are see-through.
+#: How the view draws them (the owner's decision of 9 December 2026, where the reader chose one
+#: extent at a time): each as a layer of its own under its shell's model, shown when the page
+#: opens and drawn faint (``scene_compose.ENSEMBLE_OPACITY``), so the shell itself reads first.
 CERTAINTY_NOTE = (
-    "How certain each body is (under Geophysics): for a shell whose model holds its sensitivity "
-    "ensemble, nine deterministic inversions with the readings' errors and the regularisation "
-    "length scaled (not a posterior), the certain core is the ground every member puts at or "
-    "above the shell's level and the widest extent the ground any member does, each contoured "
-    "from the members' least and greatest value in each cell exactly as the shell's own solid is: "
-    "the same cells and depth of investigation, a fixed level on the model as inverted and not "
-    "smoothed, a percentile level on the model smoothed by one cell with the shell's surface "
-    "pass. The reader chooses what every such shell is drawn as: the shell, its certain core or "
-    "its widest extent, one at a time, each solid in the shell's colour; the page opens on the "
-    "shell. Each shell's details give the share of its volume every member holds and the mean "
-    "share of members agreeing, counted on the model's cells."
+    "How certain each body is: for a shell whose model holds its sensitivity ensemble, nine "
+    "deterministic inversions with the readings' errors and the regularisation length scaled "
+    "(not a posterior), the certain core is the model cells every member puts at or above the "
+    "shell's level and the widest extent the cells any member does, taken from the members' "
+    "least and greatest value in each cell exactly as the shell's own cells are: the same "
+    "lattice and depth of investigation, the model as inverted, nothing smoothed. Each is a "
+    "layer of its own beside its shell, shown when the page opens and drawn faint, at "
+    f"{ENSEMBLE_OPACITY:g} of the opacity of bodies and shells, so the shell reads first. Each "
+    "shell's details give the share of its volume every member holds and the mean share of "
+    "members agreeing, counted on the model's cells."
 )
-#: What a certainty shell takes of its shell: what contouring its solid reads, how the view
-#: heads and qualifies it, and its colour's inputs. Its parts are not taken: it is no new body.
+#: What a certainty shell takes of its shell: what taking its cells reads, how the view heads and
+#: qualifies it, and its colour's inputs. Its parts are not taken: it is no new body.
 _COPIED = (
     "path",
     "authoritative_vtu",
@@ -56,8 +58,6 @@ _COPIED = (
     "label",
     "contour_scale",
     "held_at_bound_field",
-    "level_model",
-    "smoothing_cells",
     "display_cell_m",
     "core_depth_m",
     "footprint_wkt",
@@ -81,10 +81,10 @@ _COPIED = (
 def _agreement(
     mesh, shell: dict, model: Path, field: str, members: Sequence[str]
 ) -> dict[str, Any]:
-    """How many members hold each of the model's cells that its shell's solid can wrap: a value
+    """How many members hold each of the model's cells that its shell can hold: a value
     at or above the shell's level in a cell inside the model's core and depth core, inside the
     depth of investigation the shell is judged by and the run's footprint (a licence-wide
-    model's less the ground the view's area models cover, as its solid is drawn), at or above its
+    model's less the ground the view's area models cover, as its cells are drawn), at or above its
     sensitivity floor, not held at a bound. Volumes and shares are of the cells' own volumes."""
 
     from shapely import contains_xy, wkt
@@ -145,8 +145,8 @@ def _agreement(
 def certainty_shells(shells: Sequence[dict]) -> tuple[list[dict], list[str]]:
     """For each shell whose model holds its ensemble's least and greatest values and its members,
     the record of its body's agreement (``member_agreement``) and two shells for
-    ``scene_solids.doi_solids`` to contour: its certain core from the least member value and
-    its widest extent from the greatest (``certainty``, ``certainty_of`` its shell's
+    ``scene_solids.shell_cells`` to take the cells of: its certain core from the least member
+    value and its widest extent from the greatest (``certainty``, ``certainty_of`` its shell's
     ``node_id``, which this names where the shell has none). Also the inversions (``scope``)
     whose models hold no complete ensemble, so the view can say no certainty is drawn for them.
     """
@@ -178,7 +178,7 @@ def certainty_shells(shells: Sequence[dict]) -> tuple[list[dict], list[str]]:
 
 
 def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) -> list[dict]:
-    """A shell's agreement record, and its certain core and widest extent to be contoured."""
+    """A shell's agreement record, and its certain core and widest extent to be drawn."""
 
     shell.setdefault("node_id", f"body:{shell.get('scope') or ''}:{Path(shell['path']).stem}")
     shell["member_agreement"] = _agreement(mesh, shell, model, field, members)
@@ -200,31 +200,28 @@ def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) ->
 
 
 def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
-    """The certainty shells ``scene_solids.doi_solids`` gave a solid that is not empty, each
-    drawn as that solid (``surface``, made as ``drawn_surface`` says) and hidden when the page
-    opens. The model field it was contoured from is dropped, since the scene checks a shell's
-    field against its model's quantities."""
+    """The certainty shells ``scene_solids.shell_cells`` found cells for, each shown when the
+    page opens and drawn faint (``CERTAINTY_NOTE``). The model field its cells were taken from
+    is dropped, since the scene checks a shell's field against its model's quantities."""
 
     from mining_pipeline.core.magnetics.bodies import body_label
 
     finished = []
     for candidate in candidates:
-        solid = candidate.pop("doi_solid", None)
-        if solid is None or not len(solid[1]):
+        if not candidate.get("cell_mask"):
             continue
         candidate.pop("quantity_field", None)
         which = "every" if candidate["certainty"] == "core" else "any"
         named = candidate.get("label") or body_label(candidate)
         candidate.update(
             label=f"{named} ({'certain core' if which == 'every' else 'widest extent'})",
-            surface=solid,
-            drawn_surface=candidate.pop("doi_solid_surface"),
-            visible_default=False,
+            visible_default=True,
             leading=False,
-            description=f"The ground {which} member of its sensitivity ensemble puts at or above "
-            f"{candidate.get('level')} {candidate.get('unit') or ''} of "
-            f"{candidate.get('quantity')} in inversion {candidate.get('scope') or ''}, inside the "
-            "depth of investigation its shell is judged by.",
+            description=f"The model cells {which} member of its sensitivity ensemble puts at or "
+            f"above {candidate.get('level')} {candidate.get('unit') or ''} of "
+            f"{candidate.get('quantity')} in inversion {candidate.get('scope') or ''}, drawn "
+            f"faint at {ENSEMBLE_OPACITY:g} of the opacity of bodies and shells, those beyond the "
+            "depth of investigation its shell is judged by fainter still.",
         )
         finished.append(candidate)
     return finished

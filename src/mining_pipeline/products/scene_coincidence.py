@@ -2,10 +2,9 @@
 solids of their own (``core.interpretation.body_coincidence`` counts the cells).
 
 The view reads each magnetic run's susceptibility models and each joint 3-D IP run's chargeability
-fits as the body inventory reads them, intersects the bodies on the inventory's lattice and
-contours each coincidence as a shell at a fixed level is contoured: on its cells as the models
-hold them, on samples ``isosurfaces.CONTOUR_REFINE`` times finer interpolated linearly between the
-cell centres, neither the field nor the surface smoothed.
+fits as the body inventory reads them, intersects the bodies on the inventory's lattice and draws
+each coincidence as every body is drawn: as its cells (``scene_compose.cell_record``), nothing
+contoured or smoothed.
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ __all__ = [
     "COINCIDENCE_METHOD",
     "COINCIDENCE_NOTE",
     "COINCIDENCE_TAGS",
-    "cell_surface",
     "coincidence_layers",
 ]
 
@@ -40,11 +38,9 @@ COINCIDENCE_NOTE = (
     "at the model's floor (the lowest fixed level its run was given, 0.01 SI) where that is "
     "higher, the level the drill calculation reads. A chargeable body is the joint 3-D IP model's "
     "chargeability at or above the chargeable threshold its run recorded, inside the same kind of "
-    "ground. Pieces of fewer than 8 cells are left out. Each is contoured as a shell at a fixed "
-    "level is: on its cells, on a grid twice as fine interpolated linearly between their centres, "
-    "where the first of the two models falls below its level, neither the model nor the surface "
-    "smoothed. They open shown and take the opacity of bodies and shells, under Display, as "
-    "every body does."
+    "ground. Pieces of fewer than 8 cells are left out. Each is drawn as its cells' outer faces, "
+    "as every body is, nothing contoured or smoothed. They open shown and take the opacity of "
+    "bodies and shells, under Display, as every body does."
 )
 
 
@@ -111,6 +107,7 @@ def _chargeable(runs: Sequence[tuple[str, Path]], notes: list[str]) -> list:
         models = inventory.ip_volume_models(model_path, metadata)
         if not models:
             notes.append(f"{run_id}: its model holds no chargeability with depths below ground.")
+            continue
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             threshold = view.get("chargeable_threshold_mv_v")
             if threshold is None:
@@ -162,43 +159,6 @@ def _nearest_gap(magnetic, chargeable) -> float | None:
     return float(np.linalg.norm(apart, axis=1).min())
 
 
-def cell_surface(grid: np.ndarray, origin, cell: float):
-    """The surface at 1 of a field of whole lattice cells (``body_coincidence``'s ``field``), on
-    samples ``isosurfaces.contour_refine`` times finer interpolated linearly between the cell
-    centres, as a shell is contoured, so it closes at the face of the last cell it wraps, neither
-    the field nor the surface smoothed, or ``None`` where nothing reaches 1; with how many times
-    finer it was contoured."""
-
-    from mining_pipeline.core.magnetics import isosurfaces
-
-    refine = isosurfaces.contour_refine(grid)
-    fine, fine_origin, fine_cell = isosurfaces.contour_samples(grid, origin, cell, refine)
-    return isosurfaces.extract_isosurface(fine, fine_origin, fine_cell, 1.0, smooth=False), refine
-
-
-def cell_record(centres, cell: float) -> dict[str, Any]:
-    """A body's cells as the 3-D view draws it on their faces (Display > Bodies from cells,
-    ``SceneCellBodies.cellBody``): the lower corner of the box of whole cells round them, the cell, the
-    cells along x, y and z, and which of them the body holds, one bit each in x fastest, then y,
-    then z (``numpy.packbits`` little-endian), in base64. ``centres`` are the cells' centres."""
-
-    import base64
-
-    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
-    low = centres.min(axis=0) - cell / 2
-    index = np.rint((centres - low) / cell - 0.5).astype(np.int64)
-    shape = index.max(axis=0) + 1
-    held = np.zeros((int(shape[2]), int(shape[1]), int(shape[0])), dtype=bool)
-    held[index[:, 2], index[:, 1], index[:, 0]] = True
-    packed = np.packbits(held.ravel(), bitorder="little")
-    return {
-        "origin": [float(v) for v in low],
-        "cell": float(cell),
-        "shape": [int(v) for v in shape],
-        "held": base64.b64encode(packed.tobytes()).decode("ascii"),
-    }
-
-
 def _body(body, heading: Mapping[str, Any], unit: str) -> dict[str, Any]:
     return {
         "id": body.body_id,
@@ -237,7 +197,7 @@ def coincidence_layers(
         inventory_bodies,
     )
     from mining_pipeline.core.interpretation.body_dimensions import of_cells as measure
-    from mining_pipeline.products.scene_compose import surface_smoothing
+    from mining_pipeline.products.scene_compose import cell_record
 
     notes: list[str] = []
     magnetic = _magnetic(magnetics_runs, notes) if ip_volume_runs else []
@@ -274,12 +234,10 @@ def coincidence_layers(
                     "chargeable_body": _body(item.chargeable, chargeable_heading, "mV/V"),
                 }
                 volumes.append(facts)
-                grid, origin, cell = item.field()
-                surface, refine = cell_surface(grid, origin, cell)
-                facts["drawn"] = surface is not None
-                if surface is None:
+                cell, centres = item.cell, item.centres
+                facts["drawn"] = bool(len(centres))
+                if not len(centres):
                     continue
-                centres = item.centres
                 facts["depth_to_base_m"] = measure(centres, cell, terrain_of=terrain).record()[
                     "depth_to_base_m"
                 ]
@@ -294,10 +252,7 @@ def coincidence_layers(
                 name = f"{item.magnetic.body_id} × {item.chargeable.body_id}"
                 records.append(
                     {
-                        "surface": (
-                            np.asarray(surface.points, float),
-                            surface.faces.reshape(-1, 4)[:, 1:],
-                        ),
+                        "cell_mask": cell_record(centres, cell),
                         "node_id": f"coincidence:{left.label}:{item.magnetic.body_id}:"
                         f"{right.label}:{item.chargeable.body_id}",
                         "stem": f"{item.magnetic.body_id}_x_{item.chargeable.body_id}",
@@ -316,9 +271,6 @@ def coincidence_layers(
                         "depth_to_top_m": facts["depth_to_top_m"],
                         "volume_m3": facts["volume_m3"],
                         "coincidence": facts,
-                        "drawn_surface": surface_smoothing(
-                            0.0, smoothed_surface=False, refine=refine
-                        ),
                         "description": f"The ground the magnetic body {item.magnetic.body_id} "
                         f"({left.label}) and the chargeable body {item.chargeable.body_id} "
                         f"({right.label}) both hold: {facts['cells']} cells of {cell:g} m.",

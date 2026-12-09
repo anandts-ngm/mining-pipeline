@@ -9,25 +9,26 @@
 
    It draws the cells the view's shells are drawn from, those its solids hold (inside the depth of
    investigation, under the ground, above the core depth, in the footprint, above the sensitivity
-   floor and not held at a bound of the inversion); a magnetic model's cells beyond its depth of
-   investigation, dotted, while the reader shows them, as its shells' parts beyond are. The cells
-   are kept in order of value, highest first, so a cutoff draws the first of them and moves
-   with no work but counting. The count of cells and the cubic metres they fill are the model's
-   cells, not a tonnage, a grade or a resource (the JORC Code), and the page says so. The
-   presets are the levels the model's shells are drawn at, each named as its shell is. */
+   floor and not held at a bound of the inversion), solid, and those held by every limit but the
+   depth of investigation, faint, as the shells' own cells beyond it are. The cells are kept in
+   order of value, highest first, so a cutoff draws the first of them and moves with no work but
+   counting. The count of cells and the cubic metres they fill are the model's cells, not a
+   tonnage, a grade or a resource (the JORC Code), and the page says so. The presets are the
+   levels the model's shells are drawn at, each named as its shell is. */
 const SceneVolume = (() => {
     type Kit = ReturnType<typeof SceneThree.create>["layers"];
     type Cells = Awaited<ReturnType<typeof SceneModelCells.load>>;
     type Instanced = InstanceType<typeof THREE.InstancedMesh>;
-    /** One part of a volume: the cells inside the depth of investigation, or a magnetic model's
-        beyond it: in order of value, highest first, each value, the cubic metres the cells up to
-        each fill, and the meshes drawing them lit and, for the see-through pass, for their depth
-        alone. */
-    type Part = {order: Int32Array; values: Float64Array; filled: Float64Array; mesh: Instanced; ranked: Instanced};
+    /** One part of a volume: the cells inside the depth of investigation, or those beyond it: in
+        order of value, highest first, each value, the cubic metres the cells up to each fill,
+        and the meshes drawing them lit and, as its twin, the solid part's depth for the
+        see-through pass or the faint part's mark in the stencil. */
+    type Part = {order: Int32Array; values: Float64Array; filled: Float64Array; mesh: Instanced; twin: Instanced};
     /** What is drawn: the model (its key, or "" for none), its cutoff (null for its lowest
-        shell's level), whether a magnetic model's cells beyond its depth of investigation are
-        shown and whether its cells are coloured on its own stretch or its shells' scale. */
-    type State = {model: string; cutoff: number | null; beyond: boolean; stretched: boolean};
+        shell's level) and whether its cells are coloured on its own stretch or its shells'
+        scale. */
+    type State = {model: string; cutoff: number | null; stretched: boolean};
+
 
     const say = SceneI18n.t, format = SceneI18n.format, escape = SceneI18n.escapeHTML;
     // A cube a metre a side about its centre, each face with its own corners and normal.
@@ -96,12 +97,18 @@ const SceneVolume = (() => {
     const shown = (value: number) => Number(value.toPrecision(3)).toLocaleString("en-US", {maximumFractionDigits: 8});
 
     function create(kit: Kit, models: SceneModel[], shells: SceneBody[], scales: Record<string, ShellScaleLegend>, origin: Vec3, changed: () => void) {
-        let state: State = {model: "", cutoff: null, beyond: false, stretched: true}, status = "";
+        let state: State = {model: "", cutoff: null, stretched: true}, status = "";
         let built: {key: string; cells: Cells; inside: Part; beyond: Part | null; low: number; high: number; colouring: string} | null = null;
         const ready = new Map<string, Cells>(), failed = new Set<string>(), geometry = cube();
         const modelOf = (key: string) => models.find(model => model.key === key) ?? null;
+        // A volume whose cells beyond the depth of investigation are drawn takes the see-through
+        // pass, which draws them.
+        kit.seen(() => !!built?.beyond?.mesh.visible);
 
-        function part(cells: Cells, flag: number, dotted: boolean): Part {
+        // The cells beyond the depth of investigation (``faint``) are laid in the see-through
+        // pass at the view's faint share of full opacity, and mark the stencil so the ground over
+        // the solids is laid over them as over the rest.
+        function part(cells: Cells, flag: number, faint: boolean): Part {
             const order = ordered(cells, flag), n = order.length;
             const values = new Float64Array(n), filled = new Float64Array(n), matrices = new Float32Array(16 * Math.max(n, 1)), colours = new Float32Array(3 * Math.max(n, 1));
             let sum = 0;
@@ -110,16 +117,17 @@ const SceneVolume = (() => {
                 values[i] = cells.values[c]; sum += side ** 3; filled[i] = sum;
                 matrices.set([side, 0, 0, 0, 0, side, 0, 0, 0, 0, side, 0, cells.centre[3 * c], cells.centre[3 * c + 1], cells.centre[3 * c + 2], 1], 16 * i);
             });
-            const lit = kit.stencil(kit.bodyMaterial({colour: [1, 1, 1], glow: [0, 0, 1], stripes: false, dotted, see: false}), kit.MARKED, kit.MARKED);
-            const depth = kit.stencil(kit.material(DEPTH_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false}), kit.MARKED, kit.MARKED);
-            const mesh = new THREE.InstancedMesh(geometry, lit, Math.max(n, 1)), ranked = new THREE.InstancedMesh(geometry, depth, Math.max(n, 1));
+            const lit = kit.stencil(kit.bodyMaterial({colour: [1, 1, 1], glow: [0, 0, 1], stripes: false, see: faint}), kit.MARKED, kit.MARKED);
+            if (faint) (lit.userData.own as {alpha: {value: number}}).alpha.value = kit.faint.beyond;
+            const other = kit.stencil(kit.material(DEPTH_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, faint ? {colorWrite: false, depthWrite: false} : {colorWrite: false}), kit.MARKED, kit.MARKED);
+            const mesh = new THREE.InstancedMesh(geometry, lit, Math.max(n, 1)), twin = new THREE.InstancedMesh(geometry, other, Math.max(n, 1));
             mesh.instanceMatrix.array.set(matrices); mesh.instanceMatrix.needsUpdate = true;
             mesh.instanceColor = new THREE.InstancedBufferAttribute(colours, 3);
-            ranked.instanceMatrix = mesh.instanceMatrix;
-            for (const made of [mesh, ranked]) { made.frustumCulled = false; made.count = 0; }
-            kit.add(mesh, "", kit.ORDER.solid, kit.LAYER.first);
-            kit.add(ranked, "", kit.ORDER.solid, kit.LAYER.ranked);
-            return {order, values, filled, mesh, ranked};
+            twin.instanceMatrix = mesh.instanceMatrix;
+            for (const made of [mesh, twin]) { made.frustumCulled = false; made.count = 0; }
+            if (faint) { kit.add(mesh, "", kit.ORDER.solid, kit.LAYER.see); kit.add(twin, "", kit.ORDER.mark, kit.LAYER.first); }
+            else { kit.add(mesh, "", kit.ORDER.solid, kit.LAYER.first); kit.add(twin, "", kit.ORDER.solid, kit.LAYER.ranked); }
+            return {order, values, filled, mesh, twin};
         }
         /** Colours each cell of a part by its value on ``colouring``. */
         function paint(made: Part, cells: Cells, colouring: Colouring) {
@@ -140,14 +148,15 @@ const SceneVolume = (() => {
             if (!built) return;
             for (const made of [built.inside, built.beyond]) {
                 if (!made) continue;
-                for (const mesh of [made.mesh, made.ranked]) { kit.remove(mesh); (mesh.material as {dispose: () => void}).dispose(); mesh.dispose(); }
+                for (const mesh of [made.mesh, made.twin]) { kit.remove(mesh); (mesh.material as {dispose: () => void}).dispose(); mesh.dispose(); }
             }
             built = null;
         }
         function install(cells: Cells) {
             if (built?.key === cells.model.key) return;
             release();
-            const inside = part(cells, SceneModelCells.FLAG.inside, false), beyond = cells.model.beyond_doi ? part(cells, SceneModelCells.FLAG.beyond, true) : null;
+            const inside = part(cells, SceneModelCells.FLAG.inside, false), found = part(cells, SceneModelCells.FLAG.beyond, true), beyond = found.order.length ? found : null;
+            if (!beyond) for (const mesh of [found.mesh, found.twin]) { kit.remove(mesh); (mesh.material as {dispose: () => void}).dispose(); mesh.dispose(); }
             // The slider runs from the least value above nought the volume can draw to the greatest.
             let low = Infinity, high = 0;
             for (const made of [inside, beyond]) if (made) for (const value of made.values) if (value > 0) { low = Math.min(low, value); high = Math.max(high, value); }
@@ -164,11 +173,11 @@ const SceneVolume = (() => {
         function apply() {
             if (!built) return;
             const at = cutoff();
-            for (const [made, on] of [[built.inside, true], [built.beyond, state.beyond]] as const) {
+            for (const made of [built.inside, built.beyond]) {
                 if (!made) continue;
-                const count = on ? countAbove(made.values, at) : 0;
-                made.mesh.count = made.ranked.count = count;
-                made.mesh.visible = made.ranked.visible = count > 0;
+                const count = countAbove(made.values, at);
+                made.mesh.count = made.twin.count = count;
+                made.mesh.visible = made.twin.visible = count > 0;
             }
         }
         /** Draws what ``next`` asks for before the frame is drawn; a model whose cells have not
@@ -189,12 +198,12 @@ const SceneVolume = (() => {
             apply();
         }
         /** What the volume holds at its cutoff: the cells drawn inside the depth of investigation,
-            the cubic metres they fill and the least and greatest of their values, and, where
-            shown, the cells beyond it and the cubic metres they fill. */
+            the cubic metres they fill and the least and greatest of their values, and, where the
+            model has any, the cells beyond it and the cubic metres they fill. */
         function summary() {
             if (!built) return null;
             const at = cutoff(), inside = countAbove(built.inside.values, at);
-            const beyond = built.beyond && state.beyond ? countAbove(built.beyond.values, at) : null;
+            const beyond = built.beyond ? countAbove(built.beyond.values, at) : null;
             return {cutoff: at, cells: inside, cubic: inside ? built.inside.filled[inside - 1]! : 0,
                 least: inside ? built.inside.values[inside - 1]! : null, greatest: inside ? built.inside.values[0]! : null,
                 beyondCells: beyond, beyondCubic: beyond ? built.beyond!.filled[beyond - 1]! : beyond === null ? null : 0};
@@ -245,7 +254,7 @@ const SceneVolume = (() => {
             const unit = built!.cells.model.unit;
             let html = row("Cells", grouped(held.cells)) + row("Volume", `${grouped(held.cubic)} m³`);
             if (held.least !== null && held.greatest !== null) html += row("Values drawn", `${shown(held.least)}–${shown(held.greatest)} ${unit}`);
-            if (held.beyondCells !== null) html += row("Below the depth of investigation (dotted)", format("{0} cells, {1} m³", grouped(held.beyondCells), grouped(held.beyondCubic ?? 0)));
+            if (held.beyondCells !== null) html += row("Beyond the depth of investigation (faint)", format("{0} cells, {1} m³", grouped(held.beyondCells), grouped(held.beyondCubic ?? 0)));
             list.innerHTML = html;
         }
         return {sync, panel, summary, status: () => status, drawn: () => built?.key ?? "", presets: (key: string) => { const model = modelOf(key); return model ? presets(model, shells) : []; }};

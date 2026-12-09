@@ -147,23 +147,26 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     assert len(ground.geometry.triangles.array) == 2 * 31 * 28
     assert np.allclose(_data(ground)["elevation_m"], vertices[:, 2])
 
-    # Every body as the view names it: its whole shell, and its solid inside the DOI, which
-    # ends where the resolved ground (cell centres above 900 m) ends.
+    # Every body as the view draws it, on its model cells' outer faces: the cells inside the
+    # DOI, which end where the resolved ground (cell centres above 900 m) ends, and apart from
+    # them the cells beyond it, which reach deeper.
     bodies = page["bodies"]
     assert bodies and {body["run_id"] for body in bodies} == {"mag"}
-    solids = 0
+    split = 0
     for body in bodies:
-        whole = elements[f"mag: {body['name']} (whole shell)"]
-        assert type(whole).__name__ == "SurfaceElement"
-        assert "susceptibility" in whole.description and "run mag" in whole.description
-        assert whole.geometry.vertices.array[:, 0].min() > E0 - 1.0
-        solid = elements.get(f"mag: {body['name']} (inside the DOI)")
-        if solid is not None:
-            solids += 1
-            low = solid.geometry.vertices.array[:, 2].min()
-            assert low > 895.0 and whole.geometry.vertices.array[:, 2].min() < low
-            assert "sensitivity_doi_index at most 0.2" in solid.description
-    assert solids
+        name = f"mag: {body['name']}"
+        if not body["cell_mask"].get("beyond"):
+            assert type(elements[name]).__name__ == "SurfaceElement"
+            continue
+        split += 1
+        inside, beyond = elements[f"{name} (inside the DOI)"], elements[f"{name} (beyond the DOI)"]
+        assert "susceptibility" in inside.description and "run mag" in inside.description
+        assert inside.geometry.vertices.array[:, 0].min() > E0 - 1.0
+        low = inside.geometry.vertices.array[:, 2].min()
+        assert low > 895.0 and beyond.geometry.vertices.array[:, 2].min() < low
+        assert "sensitivity_doi_index at most 0.2" in inside.description
+        assert "faint" in beyond.description
+    assert split
 
     # The model the shells were contoured from: its cell centres inside its core, with its
     # value fields; the core flag itself is not a value.
@@ -211,36 +214,20 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     assert lines.geometry.vertices.array[:, 2].min() > 1000.0
 
 
-def test_an_empty_compressed_surface_writes_no_omf_element():
-    # A shell with nothing inside its depth of investigation keeps an empty solid. In
-    # meshoptimizer's codecs its encoded text is not empty (the codecs write a header), so a
-    # reader must ask for its triangles, not for text: the OMF file refuses an empty surface.
-    from mining_pipeline.core.datasets.scientific_scene import (
-        compressed_surface,
-        encode_display_surface,
-    )
-    from mining_pipeline.core.spatial.model_surfaces import has_triangles
+def test_a_body_writes_the_parts_of_its_cells_it_holds():
+    # A body wholly beyond its depth of investigation writes its beyond part alone, a body
+    # inside it writes one surface under its own name, and a body without cells writes nothing:
+    # the OMF file refuses an empty surface.
     from mining_pipeline.products import scene_omf
+    from mining_pipeline.products.scene_compose import cell_mask
 
-    triangle = encode_display_surface(
-        np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]), np.array([[0, 1, 2]])
-    )
-    empty = compressed_surface(
-        encode_display_surface(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
-    )
-    assert empty["faces"]
-    assert not has_triangles(empty)
-    assert has_triangles(compressed_surface(triangle))
-    assert not has_triangles(encode_display_surface(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
-    body = {
-        "name": "shell",
-        **compressed_surface(triangle),
-        "doi_solid": empty,
-        "display_shell": empty,
-    }
+    held = np.zeros((2, 2, 2), dtype=bool)
+    held[0, 0, 0] = held[1, 0, 0] = True
+    beyond_only = {"name": "deep", "cell_mask": cell_mask(held, (0.0, 0.0, 0.0), 10.0, beyond=held)}
+    inside = {"name": "near", "cell_mask": cell_mask(held, (0.0, 0.0, 0.0), 10.0)}
 
-    elements = list(scene_omf._shells([body]))
+    elements = list(scene_omf._shells([beyond_only, inside, {"name": "none"}]))
 
-    assert [element.name for element in elements] == ["shell (whole shell)"]
-    cells = elements[0].cells
-    assert cells is not None and cells.shape == (1, 3)
+    assert [element.name for element in elements] == ["deep (beyond the DOI)", "near"]
+    near = elements[1]
+    assert near.cells is not None and near.cells.shape == (2 * 10, 3)

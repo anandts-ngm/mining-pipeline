@@ -875,5 +875,4 @@ def channel_layer(
             ],
         },
         visible=True,
-        nearest=True,
     )

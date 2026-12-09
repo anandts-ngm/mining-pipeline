@@ -23,6 +23,11 @@ from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products.geology_map import GeologyMap, check_areas
+from mining_pipeline.products.scene_geology import (
+    GeologyLayerSpec,
+    IntrusiveContacts,
+    check_declarations,
+)
 from mining_pipeline.products.sheet_package import AreaOutline
 
 __all__ = ["SceneSpec", "execute", "source_paths"]
@@ -66,26 +71,28 @@ class TrenchDimensions(BaseModel):
 class SceneSpec(BaseModel):
     """What the view draws beside its runs; every setting is presentation.
 
-    ``terrain`` is the elevation raster the packages draw their hillshade from: the view's ground,
-    its hillshade and the height every section and sample hangs from. ``boundary`` is the licence
-    and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
+    ``terrain`` is the elevation raster the packages draw their hillshade from: the view's
+    ground, drawn as grey shaded relief, and the height every section and sample hangs from.
+    ``boundary`` is the licence and ``areas`` the named outlines. ``geology`` are the geological
+    maps the view draws as Lithology, ``geology_layers`` the mapped alteration, mineralisation and
+    structure sources it draws beside the geology package's structures, and
+    ``intrusive_contacts`` the intrusive units of a map whose contacts it draws as favourable
+    (``products.scene_geology``). ``elements`` are the surface sample elements drawn, the first
     shown when the page opens, and the elements a database's core pXRF is offered for as tracks
     on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
     level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``); every
-    other shell opens shown (``licence_scene.open_shells``).
+    other shell, at every level, opens shown (``licence_scene.open_shells``).
     ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
     hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
     same ground, for one, stays one click away rather than doubling them at opening.
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
-    solid where its model's DOI index is at most the level its own inversion judged its depth of
-    investigation at (``scene_models.recorded_doi_level``), cut there at the contouring grid's
-    last sample inside (``solid_cut`` ``cells``, the default) or between the samples, as the model's
-    values are read (``interpolated``, ``scene_solids.SOLID_CUTS``): the owner's choice of 23
-    November 2026, the cut faces stepping with the grid in the first and sloping as the depth of
-    investigation and the ground do in the second. ``translations`` maps a language
+    as its model's cells (``scene_solids.shell_cells``), those whose DOI index is at most the
+    level its own inversion judged its depth of investigation at
+    (``scene_models.recorded_doi_level``) at full opacity and the rest faint. ``translations``
+    maps a language
     the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
@@ -101,6 +108,8 @@ class SceneSpec(BaseModel):
     boundary: str = Field(min_length=1)
     areas: tuple[AreaOutline, ...] = ()
     geology: tuple[GeologyMap, ...] = ()
+    geology_layers: tuple[GeologyLayerSpec, ...] = ()
+    intrusive_contacts: tuple[IntrusiveContacts, ...] = ()
     elements: tuple[str, ...] = ("Cu", "Zn", "Pb", "Mo")
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int | None = Field(default=None, ge=16, le=1024)
@@ -115,12 +124,13 @@ class SceneSpec(BaseModel):
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
     hidden_runs: dict[str, str] = Field(default_factory=dict)
-    solid_cut: Literal["cells", "interpolated"] = "cells"
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _maps_name_declared_areas(self) -> Self:
-        check_areas(self.geology, [area.name for area in self.areas])
+        names = [area.name for area in self.areas]
+        check_areas(self.geology, names)
+        check_declarations(self.geology, self.geology_layers, self.intrusive_contacts, names)
         return self
 
 
@@ -146,13 +156,10 @@ def execute(
     historical_spec: Path | None = None,
     trenches: Path | None = None,
     trench_tables: Sequence[Path] = (),
-    satellite_run: Path | None = None,
-    mineral_systems_run: Path | None = None,
-    zonation_run: Path | None = None,
     drill_runs: Sequence[Path] = (),
     hole_value_runs: Sequence[Path] = (),
     deposit_hypotheses_run: Path | None = None,
-    deposit_maps_run: Path | None = None,
+    geology_run: Path | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
@@ -173,10 +180,14 @@ def execute(
     trenches are cut into the ground at their designs' dimensions (``proposed_trenches``). The surveys a drill run valued are left
     to its drill package: the view proposes no survey (the owner's decision of 24 November
     2026).
-    ``deposit_hypotheses_run`` draws the bodies a deposit-hypotheses run ranked and
-    ``deposit_maps_run`` lays a deposit-maps run's rasters on the ground
-    (``products.scene_deposits``). ``run_id`` is the view's own run, which the page names; a
-    view drawn outside a run names its output folder.
+    ``deposit_hypotheses_run`` draws the bodies a deposit-hypotheses run ranked
+    (``products.scene_deposits``). ``geology_run`` is the licence's sealed ``geology.package``
+    run, whose mapped structures, attitudes, lineament draft, fault crossings and bends the view's
+    Geology group draws beside the specification's maps and layers
+    (``products.scene_geology``). The view lays no image on its ground (the owner's decision of
+    9 December 2026): the satellite, mineral-system, zonation and deposit maps, the magnetic and
+    IP grids and their outlines stay in their packages and QGIS projects. ``run_id`` is the
+    view's own run, which the page names; a view drawn outside a run names its output folder.
     """
 
     from mining_pipeline.core.ip.package import read_runs
@@ -208,27 +219,10 @@ def execute(
     ground_mesh = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan, bilinear=True)
     boundary, areas, extent = _outlines(spec, base)
 
-    images = _images(
-        spec,
-        base,
-        terrain_path,
-        extent,
-        boundary,
-        satellite_run=satellite_run,
-        mineral_systems_run=mineral_systems_run,
-        zonation_run=zonation_run,
-        deposit_maps_run=deposit_maps_run,
-    )
-    drapes, hillshade, natural = images["drapes"], images["hillshade"], images["natural"]
     models = _models(
         magnetics_runs, ip_volume_runs, output, terrain, spec, areas, deposit_hypotheses_run
     )
     runs: dict[str, list[str]] = {"ip_lines": [], **models["runs"]}
-    drapes += _tagged(models["grids"], "magnetics")
-    licence_scene.open_drape(drapes)
-    # Each drill programme's collar ground (scene_sites), hidden when the page opens.
-    sites, site_facts = scene_sites.site_drapes(drill_runs, epsg=spec.epsg)
-    drapes += _tagged(sites, "drilling")
     collar_rules = scene_sites.collar_rules(drill_runs)
     shells, absent = models["shells"], models["absent"]
 
@@ -238,15 +232,11 @@ def execute(
     populations, samples = _sample_layers(spec, terrain, areas, assay_run, pxrf_run)
     textured += samples
 
-    # The page draws its ground as flat triangles between the nodes of a grid over its drapes,
-    # coarser than the raster where the vertex cap coarsens it; the trenches are hung from that
-    # same ground, made once here and given to the page, so their walls meet it at the lip.
-    ground_grid = (
-        scene_compose.scene_terrain(
-            ground_mesh, drapes, {}, terrain_path.name, cells=spec.terrain_cells
-        )
-        if drapes
-        else None
+    # The page draws its ground as flat triangles between the nodes of a grid over the view's
+    # extent, coarser than the raster where the vertex cap coarsens it; the trenches are hung from
+    # that same ground, made once here and given to the page, so their walls meet it at the lip.
+    ground_grid = scene_compose.scene_terrain(
+        ground_mesh, extent, terrain_path.name, cells=spec.terrain_cells
     )
     drawn_ground = scene_grid.drawn_ground(ground_grid) if ground_grid else ground_mesh
     history = drilled_history(
@@ -264,9 +254,18 @@ def execute(
         drill_runs, hole_value_runs, drawn_ground, areas, deposit_hypotheses_run, models["deposits"]
     )
     textured += [*past["dug"], *planned["layers"], *past["historical"]]
-    overlays = _overlays(
-        areas, lines, [*images["overlays"], *_tagged(models["contours"], "magnetics")]
+    from mining_pipeline.products.scene_geology import geology_overlays
+
+    geology, geology_facts, geology_notes = geology_overlays(
+        spec.geology,
+        spec.geology_layers,
+        geology_run,
+        base=base,
+        epsg=spec.epsg,
+        extent=extent,
+        intrusive_contacts=spec.intrusive_contacts,
     )
+    overlays = _overlays(areas, lines, geology)
     focus_areas = _focus_areas(spec, extent, areas, terrain)
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
@@ -281,28 +280,21 @@ def execute(
         ),
         register=register["register"] if register and register["origin"] else None,
         collars_only=bool(collars_only),
-        remote=satellite_run is not None or mineral_systems_run is not None,
-        zonation=zonation_run is not None,
-        deposit_maps=deposit_maps_run is not None,
-        hillshade=hillshade,
     )
     notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned["runs"]) + models["notes"]
-    notes += past["notes"]
-    if sites:
-        notes.append(scene_sites.SITES_NOTE)
+    notes += past["notes"] + geology_notes
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": run_id or _run_id(output),
         "epsg": spec.epsg,
         "bodies": models["bodies"],
         "models": models["models"],
-        "surface_rgb": None,
+        "extent": extent,
         "ground_opacity_over_solids": licence_scene.GROUND_OPACITY_OVER_SOLIDS,
         "drillholes": proposed,
         "collar_rules": collar_rules,
         "absent_shells": absent,
-        "surface_extent": None,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
         "boundary": boundary,
         "status": "sealed runs drawn; nothing recalculated",
@@ -314,7 +306,6 @@ def execute(
         "vertical_datum": declared_vertical_datum(terrain_path),
         "method": "licence",
         "scene_notes": notes,
-        "drapes": _placed(drapes, areas),
         "textured": textured,
         "geology": modelled_faults(drill_runs),
         "title": title,
@@ -382,29 +373,22 @@ def execute(
             "assays": _run_id(assay_run) if assay_run is not None else None,
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
-            **images["runs"],
             "drill": [item["run"] for item in proposals],
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
         "proposed_holes": proposals,
         **planned["facts"],
-        "collar_ground": site_facts,
         "collar_rules": collar_rules,
         **past["facts"],
         "deposit_crossings": crossings,
         "hidden_runs": _hidden_runs(spec, shells),
-        "natural_colour": natural["selection"] if natural is not None else None,
+        "geology": geology_facts,
         **models["facts"],
         "historical": _historical_facts(drill_specs, history, past["records"], trenches),
         "layers": {
             "shells": len(shells),
             "magnetic_levels_absent": absent,
             **models["layers"],
-            "drapes": [drape["name"] for drape in drapes],
-            "ground_images": _ground_images(drapes),
-            "ground_images_with_values": [
-                drape["name"] for drape in drapes if isinstance(drape.get("values"), dict)
-            ],
             "sections": sum(record["group"].startswith("IP sections") for record in textured),
             "sample_layers": sum(
                 record["group"].startswith("Surface samples") for record in textured
@@ -419,10 +403,6 @@ def execute(
             **planned["counts"],
             **past["counts"],
             "deposit_crossings": sum(len(items) for items in crossings.values()),
-            "remote_sensing_drapes": sum(
-                str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
-                for drape in drapes
-            ),
         },
     }
     licence_scene.write_facts(output / FACTS, facts)
@@ -579,96 +559,35 @@ def _hidden_runs(spec: SceneSpec, shells: Sequence[dict]) -> dict[str, dict[str,
     }
 
 
-def _ground_images(drapes) -> list[dict]:
-    """Each ground image's name, the area, group and run it is listed under where it records
-    them, its pixels, cell, whether it is data or a picture, interpolation and whether it is a
-    class image, as the view draws it, and what the status bar reads of the cell under the
-    pointer (``cursor``): the cell's value where the image carries its values (``values``: their
-    unit, encoding, the step they are read to and their range, ``scene_values.value_summary``),
-    the class its colour keys for a class image, and for any other image only what it is. A
-    surface the page draws from its values says how (``drawn_from_values``:
-    ``scene_value_drape.drape_summary``)."""
-
-    from mining_pipeline.products.scene_value_drape import drape_summary
-    from mining_pipeline.products.scene_values import value_summary
-
-    images = []
-    for drape in drapes:
-        image = {
-            key: drape[key]
-            for key in (
-                "name",
-                "area",
-                "group",
-                "run_id",
-                "pixels",
-                "cell_m",
-                "image_kind",
-                "interpolation",
-                "classes",
-            )
-            if key in drape
-        }
-        values = value_summary(drape.get("values"))
-        if values is not None:
-            image["values"] = values
-        drawn = drape_summary(drape)
-        if drawn is not None:
-            image["drawn_from_values"] = drawn
-        image["cursor"] = (
-            "value" if values is not None else "class" if drape.get("classes") else "image"
-        )
-        images.append(image)
-    return images
-
-
 def _notes(
     terrain: Path,
     *,
     historical: bool,
     register: str | None = None,
     collars_only: bool = False,
-    remote: bool,
-    zonation: bool,
-    deposit_maps: bool = False,
-    hillshade: dict | None = None,
 ) -> list[str]:
-    """The notes the page shows behind About, for what the view draws; ``hillshade`` is the
-    view's hillshade drape, whose note is repeated here where it was shaded on blocks of cells."""
+    """The notes the page shows behind About, for what the view draws."""
 
-    from mining_pipeline.core.magnetics.isosurfaces import (
-        CONTOUR_REFINE,
-        TAUBIN_ITERATIONS,
-        TAUBIN_PASS_BAND,
-    )
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_compose import BEYOND_DOI_OPACITY
 
     notes = [
-        f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
-        "Every ground image of data is drawn cell for cell, each pixel the value of the cell it "
-        "shows and drawn close up by nearest pixel, never blended with its neighbours, at its "
-        "source's own cells, except the deposit maps, the geochemical zonation's surfaces and "
-        "the magnetic grids, whose cells are finer than what they resolve or which are "
-        "interpolated surfaces already: as their packages draw them, they are drawn between the "
-        "cells' centres up to the edge of the mapped cells (the owner's decisions of 2 December "
-        "2026), from their values, each value interpolated linearly between the centres and only "
-        "then coloured, so every colour drawn is its palette's, and contoured where they are "
-        "drawn at their packages' levels, which a switch under the ground image turns off; their "
-        "contours are outlines of their own too, hidden when the page opens. The hillshade, shaded on the terrain raster's own cells, and the "
-        "satellite natural colour are pictures of the ground, not data, and are drawn "
-        "bilinearly. A section is interpolated linearly between its model's cell centres for "
-        "display (resistivity in log10); the values are the model's cells'. Ground images keep "
-        "their legend's colours, unlit.",
-        "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
-        "left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one "
-        f"cell, its surface then smoothed by {TAUBIN_ITERATIONS} Taubin iterations (pass band "
-        f"{TAUBIN_PASS_BAND:g}). A shell and its solid inside the depth of investigation are "
-        f"contoured on a grid {CONTOUR_REFINE} times finer than their model's cells, interpolated "
-        "linearly between their centres, the solid smoothed as its shell is, so where the ground, "
-        "the footprint, the core depth or the sensitivity floor ends a body both close at the "
-        "face of the last cell they wrap; a shell its run contoured on its model's own cells "
-        "closes at that cell's centre instead. Each shell's details say how its own surface was "
-        "drawn.",
+        f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief "
+        "shaded by its slopes, with no image laid on it (the owner's decision of 9 December "
+        "2026). The view draws model cells, measurements and mapped or designed vectors as they "
+        "are; only the terrain (flat triangles between the heights of its grid), the hole paths "
+        "(minimum-curvature desurvey) and the relief shading are interpolated, and nothing is "
+        "smoothed. The satellite, mineral-system, zonation and deposit maps and the magnetic and "
+        "IP grids, interpolated surfaces, and their outlines stay in their packages and QGIS "
+        "projects.",
+        "Shells and bodies: every magnetic and IP shell, at every level its run drew, and every "
+        "certain core, widest extent, coincidence volume and deposit-hypothesis body is drawn as "
+        "the outer faces of its model's own cells as inverted, each cell whose value reaches the "
+        "level held whole, nothing contoured or smoothed. A model's cells inside the depth of "
+        "investigation its own inversion judged are drawn at the opacity of bodies and shells; "
+        "those beyond it, which the model holds but the readings constrain too weakly to draw "
+        f"as a body, at {BEYOND_DOI_OPACITY:g} of it. Each shell's details give the share of its "
+        "cells inside the depth of investigation and the index it was judged by.",
         "Colours follow the shared colour standard "
         f"{color_ramps.STYLE_VERSION}: every shell is coloured by its value on one fixed "
         "logarithmic scale for the whole view (susceptibility and magnetisation amplitude, "
@@ -676,29 +595,28 @@ def _notes(
         "1 to 100 mV/V; resistivity, and a conductor by its resistivity, on viridis from 1 to "
         "100,000 ohm m), in the lightness and strength of colour the deposit bodies share, and "
         "so is every IP section, unless Stretch each section, in the legend, draws each on its "
-        "own stretch in its palette's full colour; magnetic field maps, sections and slices the "
-        "geophysics rainbow, magnetic derivatives RdBu_r, and every concentration, the core "
-        "pXRF classes too, YlOrRd.",
-        "A section hangs below its line from the view's terrain in its shells' colours, its run's depth "
-        "of investigation a black line across it. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
-        "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "
-        "the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground "
-        "every line speaks for, a line inverted for resistivity only included, solid where the "
-        "resistivity's depth of investigation reaches; and its resistors, the resistivity in "
-        "ohm m at or above its own 90th and 97th percentiles over the same ground, judged the "
-        "same way; silicification and quartz veining can read resistive. Conductors and "
-        "resistors are context, not deposit candidates, so they are hidden when the page opens "
-        "and shown by their tick. Where a run records them, "
-        "conductivity and "
-        "resistivity are contoured on a logarithmic scale, and a cell the inversion held at a "
-        "bound it was given (a resistivity floor or ceiling, the chargeability ceiling) is "
-        "unknown and inside no shell.",
+        "own stretch in its palette's full colour; magnetic sections and slices the geophysics "
+        "rainbow, and every concentration, the core pXRF classes too, YlOrRd.",
+        "A 2.5-D IP section hangs below its line from the view's terrain in its shells' colours, "
+        "as its model's own cells: each cell a flat block of its value's colour, the cells beyond "
+        f"its run's depth of investigation faint, at {BEYOND_DOI_OPACITY:g} of the opacity, and a "
+        "black line stepping along the boundary of the cells inside it, the cells the deposit "
+        "evidence reads as resolved. Shells are the levels each run drew. A joint 3-D IP model "
+        "draws its chargeability shells and, apart from them, its conductors: conductivity (1000 "
+        "divided by the resistivity, in mS/m) at or above its 90th and 97th percentiles over the "
+        "ground every line speaks for, a line inverted for resistivity only included, judged by "
+        "the resistivity's depth of investigation; and its resistors, the resistivity in ohm m "
+        "at or above its own 90th and 97th percentiles over the same ground, judged the same "
+        "way; silicification and quartz veining can read resistive. Conductors and resistors "
+        "are context, not deposit candidates. Where a run records them, conductivity and "
+        "resistivity levels are on a logarithmic scale, and a cell the inversion held at a bound "
+        "it was given (a resistivity floor or ceiling, the chargeability ceiling) is unknown and "
+        "inside no shell.",
         "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
         "it: the chargeability at or above its chargeable threshold in the cells below the "
         "model's median resistivity (chargeable, conductive) and in those at or above it "
-        "(chargeable, resistive), where both are resolved; both are shown when the page opens, "
-        "as is every chargeability shell. Where a model's lines measured chargeability over two "
-        "decay windows, each window's "
+        "(chargeable, resistive). Every model is shown when the page opens, at every level. "
+        "Where a model's lines measured chargeability over two decay windows, each window's "
         "lines are fitted on their own on the one resistivity, and their shells are named by "
         "those lines and drawn at their own levels.",
     ]
@@ -723,143 +641,24 @@ def _notes(
             "collar only: a short post standing on the ground at the collar, named as any hole, "
             "with nothing drawn below the ground."
         )
-    if remote:
-        notes.append(
-            "Satellite layers are drawn as their run styles them, a quantity on the palette the "
-            "colour standard now gives it; mineral-system and mineral-group maps in their "
-            "package's class colours."
-        )
-    if zonation:
-        notes.append(
-            "Geochemical zonation: each soil population's proximity index and mapped P50 "
-            "surfaces lie on the ground in the colours of the geochemistry package's zonation "
-            "section, drawn between their cell centres, and their contours are outlines at the "
-            "processing standard's levels, each named in its legend."
-        )
-    if deposit_maps:
-        from mining_pipeline.products.scene_deposits import (
-            DEPOSIT_MAPS_BETWEEN_NOTE,
-            DEPOSIT_MAPS_NOTE,
-        )
-
-        notes += [DEPOSIT_MAPS_NOTE, DEPOSIT_MAPS_BETWEEN_NOTE]
-    if hillshade is not None and int(hillshade.get("block_cells") or 1) > 1:
-        notes.append(hillshade["legend"]["note"])
     return notes
-
-
-def _images(
-    spec: SceneSpec,
-    base: Path,
-    terrain: Path,
-    extent,
-    boundary,
-    *,
-    satellite_run: Path | None,
-    mineral_systems_run: Path | None,
-    zonation_run: Path | None,
-    deposit_maps_run: Path | None,
-) -> dict[str, Any]:
-    """The view's ground images but the magnetic grids, each tagged with its part of the layer
-    list: the hillshade and the declared geological maps, then the images of the satellite,
-    mineral-systems, zonation and deposit-maps runs given (``drapes``); with the hillshade, the
-    mineral-systems, zonation and deposit-maps runs' outlines (``overlays``), the natural-colour scene chosen and each of
-    these runs' ids (``runs``)."""
-
-    from mining_pipeline.products import licence_scene, scene_imagery
-    from mining_pipeline.products.scene_deposits import deposit_map_drapes, deposit_map_outlines
-
-    drapes = []
-    hillshade = licence_scene.hillshade_drape(terrain, extent, spec.epsg)
-    if hillshade is not None:
-        drapes += _tagged([hillshade], "base")
-    drapes += _tagged(scene_imagery.geology_drapes(spec.geology, base, spec.epsg, extent), "base")
-    runs: dict[str, str | None] = {
-        "satellite": None,
-        "mineral_systems": None,
-        "zonation": None,
-        "deposit_maps": None,
-    }
-    overlays: list[dict] = []
-    natural = None
-    if satellite_run is not None:
-        runs["satellite"] = _run_id(satellite_run)
-        satellite, natural = _satellite(
-            Path(satellite_run), runs["satellite"], spec, boundary, terrain
-        )
-        drapes += _tagged(satellite, "remote_sensing")
-    if mineral_systems_run is not None:
-        label = runs["mineral_systems"] = _run_id(mineral_systems_run)
-        drapes += _tagged(
-            scene_imagery.mineral_system_drapes(Path(mineral_systems_run), label),
-            "remote_sensing",
-        )
-        overlays = _tagged(
-            scene_imagery.mineral_system_overlays(Path(mineral_systems_run), label),
-            "remote_sensing",
-        )
-    if zonation_run is not None:
-        label = runs["zonation"] = _run_id(zonation_run)
-        drapes += _tagged(scene_imagery.zonation_drapes(Path(zonation_run), label), "geochemistry")
-        overlays += _tagged(
-            scene_imagery.zonation_outlines(Path(zonation_run), label), "geochemistry"
-        )
-    if deposit_maps_run is not None:
-        maps, runs["deposit_maps"] = deposit_map_drapes(Path(deposit_maps_run), spec.epsg)
-        drapes += _tagged(maps, "targeting")
-        overlays += _tagged(deposit_map_outlines(Path(deposit_maps_run), spec.epsg), "targeting")
-    return {
-        "drapes": drapes,
-        "hillshade": hillshade,
-        "overlays": overlays,
-        "natural": natural,
-        "runs": runs,
-    }
-
-
-def _satellite(
-    run: Path, label: str, spec: SceneSpec, boundary, terrain: Path
-) -> tuple[list[dict], dict | None]:
-    """A satellite run's ground images: its Sentinel-2 natural-colour image shaded by the
-    ``terrain`` and plain first, then every layer the run shows; and the natural-colour image
-    with the record of the scene it chose."""
-
-    from mining_pipeline.products import scene_imagery
-
-    natural = scene_imagery.natural_colour_drape(
-        run, label, spec.epsg, within=boundary, terrain=terrain
-    )
-    drapes = []
-    if natural is not None:
-        drapes = [
-            natural["relief_shaded"],
-            {k: v for k, v in natural.items() if k not in ("selection", "relief_shaded")},
-        ]
-    return drapes + scene_imagery.satellite_drapes(run, label, spec.epsg), natural
 
 
 def _magnetics(
     runs: Sequence[Path], output: Path, terrain, spec: SceneSpec, areas
-) -> tuple[list[dict], list[dict], list[dict], dict[str, dict[str, Any]]]:
-    """The magnetics runs' shells, their 2-D grids as ground images, each placed in its area and
-    grouped by its survey, a grid two runs wrote drawn once, each grid's contours as an outline
-    layer, and each inversion scope with the quantities it modelled. A scope whose run drew no bodies is contoured here at its fixed levels
-    and the view's (``licence_scene.model_shells``)."""
+) -> tuple[list[dict], dict[str, dict[str, Any]]]:
+    """The magnetics runs' shells and each inversion scope with the quantities it modelled. A
+    scope whose run drew no bodies is given shells here at its fixed levels and the view's
+    (``licence_scene.model_shells``)."""
 
     from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products import licence_scene, scene_magnetic_drapes
+    from mining_pipeline.products import licence_scene
 
     shells: list[dict] = []
-    drapes: list[dict] = []
-    outlines: list[tuple[dict, dict]] = []
-    grids: set[str] = set()
     modelled: dict[str, dict[str, Any]] = {}
     levels_si = sorted({level.level_si for level in spec.magnetic_shells})
     for run in runs:
         run_id = _run_id(run)
-        drapes += scene_magnetic_drapes.magnetic_field_drapes(
-            Path(run), run_id, grids, areas, outlines=outlines
-        )
         written = bodies.load_bodies(Path(run) / "inversion")
         drawn = {record["scope"] for record in written}
         for scope_dir in sorted(
@@ -875,49 +674,23 @@ def _magnetics(
                 )
         shells += _shells(written, run_id)
         modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
-    drapes = _apart(drapes)
-    # Each grid's contours are named after its image, under the heading the image takes.
-    contours = []
-    for image, layer in outlines:
-        name = f"{image['group']} · {image['name']} · contours"
-        contours.append(
-            layer
-            | {"name": name, "title": name, **({"area": image["area"]} if "area" in image else {})}
-        )
-    return shells, drapes, contours, modelled
-
-
-def _apart(drapes: list[dict]) -> list[dict]:
-    """The runs' ground images, each named by its quantity alone under a heading of its area and
-    survey: where two runs' images would share a heading, each run's group also names its run,
-    so that no two images of one heading share a name."""
-
-    runs: dict[tuple[str | None, str], set[str]] = {}
-    for drape in drapes:
-        runs.setdefault((drape.get("area"), drape["group"]), set()).add(drape["run_id"])
-    for drape in drapes:
-        if len(runs[(drape.get("area"), drape["group"])]) > 1:
-            drape["group"] = f"{drape['group']} · {drape['run_id']}"
-    return drapes
+    return shells, modelled
 
 
 def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
     """Each 2.5-D line's chargeability and resistivity curtains, tagged with its area.
 
-    A curtain hangs only to the section's depth of investigation and a margin below it, as the IP
-    package draws it: the deeper model is the reference model, and hung to the mesh's floor the
-    curtains of neighbouring lines overlap as tall slabs."""
+    A curtain hangs only to the deepest cell inside the section's depth of investigation and a
+    margin below it (``licence_scene.cell_window``): the deeper model is the reference model, and
+    hung to the mesh's floor the curtains of neighbouring lines overlap as tall slabs."""
 
     from mining_pipeline.products import licence_scene
-    from mining_pipeline.products.ip_section_display import crop, doi_window, line_section
+    from mining_pipeline.products.ip_section_display import line_section
 
     textured: list[dict] = []
     for line in lines:
-        full = line_section(line)
         textured += _tagged(
-            licence_scene.section_layers(
-                line, crop(full, *doi_window(full)), terrain, visible=True
-            ),
+            licence_scene.section_layers(line, line_section(line), terrain, visible=True),
             "ip",
             licence_scene.layer_area(areas, declared=line.support.get("area"), trace=line.trace),
         )
@@ -941,18 +714,19 @@ def _ip_volumes(runs: Sequence[Path]) -> list[dict]:
 
 def _opening_shells(
     shells: list[dict], spec: SceneSpec, modelled, areas, terrain, cells: list | None = None
-) -> tuple[list[dict], list[dict], list[dict], list[str]]:
-    """The shells the view lists, each with its solid inside its depth of investigation (a
-    magnetic shell also with its part beyond it, which the page draws only on the reader's
-    demand, the owner's decision of 4 December 2026) and opened or hidden as the view opens
-    (``licence_scene.open_shells``), and the declared magnetic levels a model has no shell at.
-    An inversion is headed before its magnetic shells are narrowed to the view's levels, so a
-    model that reaches none of them is still headed by its area in the note saying so; a
-    licence-wide magnetic model is drawn outside the ground the area models cover
-    (``licence_scene.licence_wide_ground``). Also each
-    shell's certain core and widest extent, solidified with the shells (``scene_certainty``), and
-    the inversions without a complete ensemble. Each piece of a solid is characterised where it is
-    made, and added with its cells to ``cells`` where given."""
+) -> tuple[list[dict], list[dict], list[dict], list[str], list[str]]:
+    """The shells the view lists, each with its model cells (``scene_solids.shell_cells``: those
+    inside its depth of investigation and those beyond it, which the page draws faint) and opened
+    or hidden as the view opens (``licence_scene.open_shells``), and the declared magnetic levels
+    a model has no shell at. An inversion is headed before its magnetic shells are narrowed to
+    the view's levels, so a model that reaches none of them is still headed by its area in the
+    note saying so; a licence-wide magnetic model is drawn outside the ground the area models
+    cover (``licence_scene.licence_wide_ground``). Also each shell's certain core and widest
+    extent, taken with the shells (``scene_certainty``), the inversions without a complete
+    ensemble, and the shells left undrawn, each named with its run: a shell whose model is not at
+    hand or records no judged depth of investigation, or that holds no cell, has no cells to
+    draw. Each piece of a shell is characterised where it is found, and added with its cells to
+    ``cells`` where given."""
 
     from mining_pipeline.products import licence_scene, scene_certainty, scene_solids
 
@@ -960,15 +734,15 @@ def _opening_shells(
     licence_scene.licence_wide_ground(shells)
     shells, absent = licence_scene.magnetic_levels(shells, spec.magnetic_shells, modelled)
     candidates, without = scene_certainty.certainty_shells(shells)
-    scene_solids.doi_solids(
-        [*shells, *candidates],
-        terrain,
-        cut=spec.solid_cut,
-        beyond=licence_scene.MAGNETIC_QUANTITIES,
-        cells=cells,
-    )
-    licence_scene.open_shells(shells, spec.magnetic_shells, spec.hidden_runs)
-    return shells, absent, scene_certainty.finish_certainty(candidates), without
+    scene_solids.shell_cells([*shells, *candidates], terrain, cells=cells)
+    drawn = [shell for shell in shells if shell.get("cell_mask")]
+    undrawn = [
+        f"{shell.get('scope', '')} {shell.get('quantity', '')} at {shell.get('level')}"
+        for shell in shells
+        if not shell.get("cell_mask")
+    ]
+    licence_scene.open_shells(drawn, spec.magnetic_shells, spec.hidden_runs)
+    return drawn, absent, scene_certainty.finish_certainty(candidates), without, undrawn
 
 
 def _models(
@@ -980,8 +754,8 @@ def _models(
     areas,
     deposit_hypotheses_run: Path | None = None,
 ) -> dict[str, Any]:
-    """The view's 3-D models: their runs' ids (``runs``), the magnetic runs' grids (``grids``)
-    and every body the view draws (``bodies``): the runs' shells (``shells``, with ``absent``,
+    """The view's 3-D models: their runs' ids (``runs``) and every body the view draws
+    (``bodies``): the runs' shells (``shells``, with ``absent``,
     the declared magnetic levels a model has no shell at), each shell's certain core and widest
     extent where its model holds its sensitivity ensemble, the coincidence volumes of the
     magnetic and joint 3-D IP models (``products.scene_coincidence``) and the bodies a
@@ -998,10 +772,10 @@ def _models(
     from mining_pipeline.products.scene_deposits import deposit_bodies
     from mining_pipeline.products.scene_model_cells import MODEL_CELLS_NOTE, model_cells
 
-    shells, grids, contours, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
+    shells, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
     characterised: list = []
-    shells, absent, certain, without = _opening_shells(
+    shells, absent, certain, without, undrawn = _opening_shells(
         shells, spec, modelled, areas, terrain, characterised
     )
     unmodelled: list[str] = []
@@ -1022,7 +796,6 @@ def _models(
             magnetic,
             electrical,
             [name for name, _ in areas],
-            shells=shells,
             headings=headings,
             cells=characterised,
         )
@@ -1031,6 +804,12 @@ def _models(
     )
     unread = read_properties(characterised, magnetic, electrical)
     notes = [CERTAINTY_NOTE] if certain else []
+    if undrawn:
+        notes.append(
+            "These shells are not drawn, as their model is not at hand, records no depth of "
+            f"investigation its inversion judged, or holds no cell at their level: "
+            f"{', '.join(undrawn)}."
+        )
     if without:
         notes.append(
             "These inversions carry no complete sensitivity ensemble, so how certain their "
@@ -1055,7 +834,6 @@ def _models(
         ],
     }
     return {
-        "contours": contours,
         "runs": {
             "magnetics": [run_id for run_id, _ in magnetic],
             "ip_volume": [run_id for run_id, _ in electrical],
@@ -1063,7 +841,6 @@ def _models(
         },
         "shells": shells,
         "absent": _tagged(absent, "magnetics"),
-        "grids": grids,
         "bodies": [*shells, *certain, *coincident, *deposits],
         "deposits": deposits,
         "models": cells,
@@ -1073,6 +850,7 @@ def _models(
                 {"key": model["key"], "cells": model["cells"]["count"], "inside": model["inside"]}
                 for model in cells
             ],
+            "shells_not_drawn": undrawn,
             "coincidence": coincidence,
             "certainty": certainty,
             "deposit_hypotheses": deposit_facts,
@@ -1083,7 +861,7 @@ def _models(
             },
         },
         "layers": {
-            "shells_with_part_beyond_doi": sum("beyond_doi" in shell for shell in shells),
+            "shells_with_cells_beyond_doi": sum("beyond" in shell["cell_mask"] for shell in shells),
             "coincidence_volumes": len(coincident),
             "certainty_shells": len(certain),
             "deposit_bodies": len(deposits),
@@ -1214,21 +992,6 @@ def _tagged(records: Sequence[dict | None], category: str, area: str | None = No
             if area is not None:
                 record["area"] = area
     return list(records)
-
-
-def _placed(drapes: Sequence[dict], areas) -> list[dict]:
-    """The draped images, each with the area holding its whole extent or the area its map is
-    declared for (``licence_scene.layer_area``); the rest are licence-wide."""
-
-    from shapely.geometry import box
-
-    from mining_pipeline.products.licence_scene import layer_area
-
-    for drape in drapes:
-        area = layer_area(areas, declared=drape.pop("area", None), within=box(*drape["extent"]))
-        if area is not None:
-            drape["area"] = area
-    return list(drapes)
 
 
 def _samples(population):
@@ -1396,11 +1159,13 @@ def _log_specification(
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the specification names: the terrain, the licence boundary, the areas, the
-    geological maps, and the trench logs with the layouts they are read by."""
+    geological maps and geology layers, and the trench logs with the layouts they are read by."""
 
-    from mining_pipeline.core.geology import trench_logs
+    from mining_pipeline.core.geology import structures, trench_logs
     from mining_pipeline.engine.workflows.package_layers import source_paths as layer_paths
 
     sources = [TrenchLogSource.model_validate(item) for item in spec.get("trench_logs", [])]
     found = [*layer_paths(spec, base), *trench_logs.source_paths(sources, base)]
+    for item in spec.get("geology_layers", []):
+        found += structures.layer_files(GeologyLayerSpec.model_validate(item), base)
     return list(dict.fromkeys(found))

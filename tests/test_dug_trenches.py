@@ -262,7 +262,7 @@ def test_the_view_draws_each_dug_trench_under_drilling_in_its_area(tmp_path):
     scene = _payload(page)
     (record,) = [item for item in scene["textured"] if "trench" in item]
     assert record["category"] == "drilling" and record["area"] == "Block"
-    assert record["visible_default"] and record["interpolation"] == "nearest"
+    assert record["visible_default"]
     trench = record["trench"]
     assert trench["id"] == "NK26-CH901" and trench["georeference"]["status"] == "unverified"
     assert trench["georeference"]["position_sd_m"] == pytest.approx(0.5, abs=0.01)
@@ -489,11 +489,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   texturedVisible[m.toggle]=false;draw();result.hidden=pixel(e,n,z-1);texturedVisible[m.toggle]=true;
   // Far off, where the trench is far under a pixel, its rim and line still show around it, and
   // not once the trench is hidden: the pixels' worth of its orange, each pixel's share of it read
-  // from how much redder than blue it is, as the ground and the lines' casing are grey.
+  // from how much less blue it is than the ground's warm grey would be at its red. The sun only
+  // scales the ground's colour, so a ground pixel counts nothing however lit, nor does the lines'
+  // neutral grey casing.
   camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],3000);
   const rimmed=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),cx=Math.round(p.x),cy=canvas.height-1-Math.round(p.y),rim=t.footprint.outline_rgb.map(v=>Math.round(v*255));let found=0;
-   for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);found+=Math.max(0,Math.min(1,(data[i]-data[i+2])/(rim[0]-rim[2])));}return Math.round(found*100)/100;};
+   const excess=(red,blue)=>red*__BLUE_PER_RED__-blue;
+   for(let y=cy-8;y<=cy+8;y++)for(let x=cx-8;x<=cx+8;x++){const i=4*(y*canvas.width+x);found+=Math.max(0,Math.min(1,excess(data[i],data[i+2])/excess(rim[0],rim[2])));}return Math.round(found*100)/100;};
   result.rim=rimmed();texturedVisible[m.toggle]=false;result.rimHidden=rimmed();texturedVisible[m.toggle]=true;result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='cut-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -512,10 +515,12 @@ def test_the_ground_is_cut_away_over_a_trench_and_its_rim_shows_far_off(tmp_path
     _, page = _trench_view(tmp_path)
     browser = require_browser("the ground cut over a dug trench")
     path = page.with_name("cut.html")
+    red, _, blue = color_ramps.hex_to_rgb(color_ramps.RELIEF_COLOUR)
+    checks = CUT_CHECKS.replace("__BLUE_PER_RED__", f"{blue / red:.6f}")
     result = browser_result(
         browser,
         tmp_path,
-        before_first_draw(page.read_text(encoding="utf-8"), CUT_CHECKS),
+        before_first_draw(page.read_text(encoding="utf-8"), checks),
         "cut-result",
         window="900,700",
         budget_ms=6000,

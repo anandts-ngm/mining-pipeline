@@ -12,7 +12,7 @@ import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import compressed_geometry
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import png_data_uri
+from mining_pipeline.products.scene_compose import cell_record
 from tests.helpers.browser import (
     FIRST_DRAW,
     browser_result,
@@ -639,9 +639,26 @@ def test_browser_checks_honor_configured_executable(tmp_path, monkeypatch):
     assert commands[0][0] == str(configured)
 
 
+def _slab(shift=(0.0, 0.0, 0.0)) -> dict:
+    """The base scene's body as the cells it is drawn from: 10 m cells over its 200 m square,
+    their tops at its height, moved by ``shift``."""
+
+    steps = np.arange(-95.0, 100.0, 10.0)
+    centres = np.array([(x, y, -5.0) for x in steps for y in steps]) + np.asarray(shift)
+    return cell_record(centres, 10.0)
+
+
+def _cell_bodies(scene: dict, shift=(0.0, 0.0, 0.0)) -> None:
+    for body in scene["bodies"]:
+        for key in ("vertices", "faces"):
+            body.pop(key, None)
+        body["cell_mask"] = _slab(shift)
+
+
 def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp_path):
     browser = require_browser("browser picks holes and bodies and respects hidden layers and drags")
     scene = _scene()
+    _cell_bodies(scene)
     attack = '<img src=x onerror="document.body.dataset.injected=1">'
     scene["drillholes"].append(
         {
@@ -678,20 +695,6 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
     scene["run_id"] = attack
     scene["bodies"][0]["name"] = attack
     scene["blocks"] = [{"scope": "unused", "title": attack, "facts": attack, "note": attack}]
-    scene["surfaces"] = [
-        {
-            "name": "Observed TMI",
-            "extent": [-100, -100, 100, 100],
-            "image": png_data_uri(np.zeros((2, 2, 4), dtype="uint8")),
-            "legend": {
-                "minimum": -100,
-                "maximum": 200,
-                "units": "nT",
-                "colours": ["#0000ff", "#ff0000"],
-                "note": attack,
-            },
-        }
-    ]
     page = render_scene_html(scene)
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -701,7 +704,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
  // Virtual time can expire before a compositor frame under parallel test load.
  const frames=[];window.requestAnimationFrame=callback=>frames.push(callback);
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
- try{
+ // The body's cells are inflated before it is drawn or picked.
+ const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}run();};
+ const run=()=>{try{
   const symbols=three.holeSymbols();
   check(symbols.length&&symbols.every(s=>s.pieces[0].stretches>0&&s.pieces[0].width>=drillStyle.trace_minimum_px),'drill renders a line whose width is a display symbol');
   check(drillLogs.meshes.every(m=>m&&m.paths),'coloured depth intervals use the same tube renderer');
@@ -713,12 +718,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(panel.textContent.includes('DEM collar; surveyed RL and datum unknown'), 'drill picks retain vertical authority');
   check(panel.textContent.includes('No downhole survey; logged orientation read as grid north'), 'drill picks retain north and deviation authority');
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
-  const legend=document.querySelector('#surface-legend');
-  check(legend.textContent.includes('-100 to 200 nT')&&legend.textContent.includes('<img'),'raster legend shows units and safe note');
-  const selector=document.querySelector('#drape');selector.value='-1';selector.dispatchEvent(new Event('change'));
-  check(!legend.textContent,'hiding a drape clears its colour scale');
-  selector.value='0';selector.dispatchEvent(new Event('change'));
-  check(legend.textContent.includes('nT'),'switching restores its colour scale');
   const point=project(0,0,50),p=project(65,55,0);
   check(inspector.pick(point.x,point.y)?.key==='hole:0','hole GPU selection');
   check(inspector.pick(p.x,p.y)?.key==='body:0','body GPU selection');
@@ -792,7 +791,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   showHoles=true;draw();check(canvas.getContext('webgl2').getError()===0,'interval rendering preserves GL state');
   result.passed=true;
  }catch(error){result.error=String(error);}
- const output=document.createElement('pre');output.id='inspection-result';output.textContent=JSON.stringify(result);document.body.append(output);
+ const output=document.createElement('pre');output.id='inspection-result';output.textContent=JSON.stringify(result);document.body.append(output);};
+ wait();
 },100));
 """
     page = page.replace(
@@ -824,7 +824,8 @@ def test_browser_world_origin_preserves_local_gpu_positions_and_picking(tmp_path
     for key in scene["bounds"]:
         scene["bounds"][key] += shift[0 if key[0] == "e" else 1 if key[0] == "n" else 2]
     scene["surface_elevation_m"] += shift[2]
-    for record in scene["bodies"] + scene["geology"]:
+    _cell_bodies(scene, shift)
+    for record in scene["geology"]:
         points = np.frombuffer(base64.b64decode(record["vertices"]), dtype="<f4").reshape(-1, 3)
         faces = np.frombuffer(base64.b64decode(record["faces"]), dtype="<u4").reshape(-1, 3)
         record.update(encode_display_surface(points + shift, faces))
@@ -834,15 +835,17 @@ def test_browser_world_origin_preserves_local_gpu_positions_and_picking(tmp_path
     page = render_scene_html(scene)
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
- const result={};try{
-  draw();
+ const result={};
+ const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}run();};
+ const run=()=>{try{
   const p=project(O[0]+65,O[1]+55,O[2]);
   if(inspector.pick(p.x,p.y)?.key!=='body:0')throw Error('Large-world body picking failed');
   const h=project(O[0],O[1],O[2]+50);
   if(inspector.pick(h.x,h.y)?.key!=='hole:0')throw Error('Large-world hole picking failed');
   if(canvas.getContext('webgl2').getError()!==0)throw Error('WebGL error');result.passed=true;
  }catch(error){result.error=String(error);}
- const out=document.createElement('pre');out.id='precision-result';out.textContent=JSON.stringify(result);document.body.append(out);
+ const out=document.createElement('pre');out.id='precision-result';out.textContent=JSON.stringify(result);document.body.append(out);};
+ wait();
 },100));
 """
     page = page.replace(

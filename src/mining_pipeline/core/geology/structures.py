@@ -47,7 +47,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 
 import numpy as np
 import pandas as pd
@@ -70,15 +70,21 @@ __all__ = [
     "TYPES",
     "MeasurementLayer",
     "Measurements",
+    "SourceLayer",
     "StructureSpec",
     "TraceLayer",
     "Traces",
+    "ValueTypes",
+    "declared_types",
     "grid_convergence",
     "load",
     "plane_strike",
     "read_measurements",
+    "read_source",
     "read_traces",
     "source_paths",
+    "undeclared_values",
+    "value_label",
 ]
 
 MEASUREMENT_COLUMNS = (
@@ -99,27 +105,39 @@ SET_ASIDE_COLUMNS = (
 )  # fmt: skip
 
 
-class TypeField(BaseModel):
-    """The field holding each row's structure type and which of its values name each type.
-    Values are matched with surrounding spaces ignored; :data:`BLANK` names the empty field."""
+class ValueTypes[T: str](BaseModel):
+    """The field holding each row's type and which of its values name each type ``T`` (a
+    structure type here, a kind of the 3-D view's geology layers in ``products.scene_geology``),
+    which a refusal calls by ``_named``. Values are matched with surrounding spaces ignored;
+    :data:`BLANK` names the empty field."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+    _named: ClassVar[str] = "type"
 
     field: str = Field(min_length=1)
-    values: dict[StructureType, tuple[str, ...]]
+    values: dict[T, tuple[str, ...]]
 
     @model_validator(mode="after")
     def _one_type_per_value(self) -> Self:
         seen = Counter(value.strip() for values in self.values.values() for value in values)
         repeated = sorted(value for value, count in seen.items() if count > 1)
         if repeated:
-            raise ValueError(f"values naming more than one structure type: {repeated}")
+            raise ValueError(f"values naming more than one {self._named}: {repeated}")
         if not seen:
             raise ValueError("a type field must name at least one value")
         return self
 
 
-class _Layer(BaseModel):
+class TypeField(ValueTypes[StructureType]):
+    """The field holding each row's structure type and which of its values name each type."""
+
+    _named: ClassVar[str] = "structure type"
+
+
+class SourceLayer(BaseModel):
+    """One declared vector source: a layer of a file, or of every file a pattern matches below a
+    folder, read by :func:`read_source`."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     title: str = Field(min_length=1)
@@ -128,9 +146,12 @@ class _Layer(BaseModel):
     #: Every file below ``path`` matching this pattern is read and the copies of one record
     #: (device resyncs, extracted archives) are kept once, as QField captures are unioned.
     glob: str | None = None
-    type: StructureType | TypeField
     #: What the source is: field compass readings, attitudes digitised from a map, and so on.
     basis: str = ""
+
+
+class _Layer(SourceLayer):
+    type: StructureType | TypeField
 
 
 class MeasurementLayer(_Layer):
@@ -187,7 +208,9 @@ def load(path: Path) -> StructureSpec:
     return StructureSpec.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def _files(item: _Layer, base: Path) -> list[Path]:
+def layer_files(item: SourceLayer, base: Path) -> list[Path]:
+    """The files a source layer names: its path, or each file its glob matches beneath it."""
+
     root = beside(item.path, base)
     if item.glob is None:
         return [root]
@@ -200,7 +223,9 @@ def source_paths(spec: StructureSpec, base: Path) -> list[Path]:
 
     from mining_pipeline.core.geology import trench_logs
 
-    found = [path for item in (*spec.measurements, *spec.traces) for path in _files(item, base)]
+    found = [
+        path for item in (*spec.measurements, *spec.traces) for path in layer_files(item, base)
+    ]
     found += trench_logs.source_paths(spec.trench_logs, base)
     return list(dict.fromkeys(found))
 
@@ -234,9 +259,9 @@ def _column(frame, name: str) -> str:
     return found[0]
 
 
-def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
-    """The layer's rows in ``epsg`` with ``source_file`` and ``source_row``, the files read, and
-    what the merging of copies decided.
+def read_source(item: SourceLayer, base: Path, epsg: int, *, kind: str = ""):
+    """A declared source's rows in ``epsg`` with ``source_file`` and ``source_row``, the files
+    read, and what the merging of copies decided.
 
     Copies of one record read from several files, or merged twice into one file by QGIS's merge
     tool, are kept once (``field_mapping._deduplicate``)."""
@@ -251,7 +276,7 @@ def _read_layer(item: _Layer, base: Path, epsg: int, *, kind: str):
     )
     from mining_pipeline.core.spatial.vector_io import layer_named, read_layer_in
 
-    files = _files(item, base)
+    files = layer_files(item, base)
     if not files:
         raise FileNotFoundError(f"{item.title}: no file matches {item.glob!r} below {item.path}")
     root = beside(item.path, base)
@@ -308,18 +333,26 @@ def _merge_copy(copy: dict[str, str], root: Path) -> dict[str, str]:
     }
 
 
-def _types(item: _Layer, frame) -> tuple[pd.Series, pd.Series]:
-    """Each row's declared structure type (empty where its value is not declared) and its type
-    value as recorded (:data:`BLANK` for an empty field)."""
+def declared_types(declared: str | ValueTypes, frame) -> tuple[pd.Series, pd.Series]:
+    """Each row's type as ``declared`` names it, one type for every row or a :class:`ValueTypes`
+    reading a field (empty where its value is not declared), and its type value as recorded
+    (:data:`BLANK` for an empty field)."""
 
-    if isinstance(item.type, str):
-        return pd.Series(item.type, index=frame.index), pd.Series(item.type, index=frame.index)
-    raw = frame[_column(frame, item.type.field)].astype("string").str.strip().fillna(BLANK)
-    lookup = {value.strip(): kind for kind, values in item.type.values.items() for value in values}
+    if isinstance(declared, str):
+        return pd.Series(declared, index=frame.index), pd.Series(declared, index=frame.index)
+    raw = frame[_column(frame, declared.field)].astype("string").str.strip().fillna(BLANK)
+    lookup = {value.strip(): kind for kind, values in declared.values.items() for value in values}
     return raw.map(lambda value: lookup.get(value, "")).astype(str), raw.astype(str)
 
 
-def _value_label(value: str) -> str:
+def undeclared_values(kinds: pd.Series, values: pd.Series) -> Counter:
+    """How many rows hold each type value :func:`declared_types` names no type for, an empty
+    field counted as ``(blank)``."""
+
+    return Counter(value_label(value) for value in values[~kinds.astype(bool)])
+
+
+def value_label(value: str) -> str:
     return "(blank)" if value == BLANK else value
 
 
@@ -447,10 +480,10 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
     sources: list[dict[str, Any]] = []
     for item in spec.measurements:
         identifier_kind = (item.identifier or "").removesuffix("_id")
-        frame, files, merging = _read_layer(item, base, epsg, kind=identifier_kind)
+        frame, files, merging = read_source(item, base, epsg, kind=identifier_kind)
         if len(frame) and not frame.geom_type.isin(["Point"]).all():
             raise ValueError(f"{item.title}: a measurement layer holds single points")
-        kinds, values = _types(item, frame)
+        kinds, values = declared_types(item.type, frame)
         fields = {
             name: frame[_column(frame, getattr(item, name))].tolist()
             if getattr(item, name) is not None
@@ -479,10 +512,10 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
             if not any(math.isfinite(number) for number in recorded.values()) and (
                 value == BLANK or not kinds.iloc[position]
             ):
-                no_attitude[_value_label(value)] += 1
+                no_attitude[value_label(value)] += 1
                 continue
             if not kinds.iloc[position]:
-                untyped[_value_label(value)] += 1
+                untyped[value_label(value)] += 1
                 continue
             read += 1
             provenance = {
@@ -568,13 +601,13 @@ def read_traces(spec: StructureSpec, base: Path, epsg: int) -> Traces:
     frames = []
     sources = []
     for item in spec.traces:
-        frame, files, merging = _read_layer(item, base, epsg, kind="")
+        frame, files, merging = read_source(item, base, epsg)
         lines = frame.geom_type.isin(["LineString", "MultiLineString"])
         if not lines.all():
             raise ValueError(f"{item.title}: a trace layer holds lines, not {set(frame.geom_type)}")
-        kinds, values = _types(item, frame)
+        kinds, values = declared_types(item.type, frame)
         declared = kinds.astype(bool)
-        undeclared = Counter(_value_label(value) for value in values[~declared])
+        undeclared = undeclared_values(kinds, values)
         part = frame.loc[declared, ["geometry", "source_file", "source_row"]].assign(
             type=kinds[declared], source_type=values[declared], source_title=item.title
         )

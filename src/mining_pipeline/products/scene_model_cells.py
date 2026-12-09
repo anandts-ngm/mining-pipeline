@@ -3,31 +3,26 @@ its sections at any angle and its volumes (``viewer/scene_model_cells.ts``).
 
 A model is carried as its own cells, never resampled: the octree of its mesh (which cells it
 holds, at their own sizes), each cell's value of the shell's quantity as the model holds it, and
-what the view's solids judge of each cell (:data:`FLAG_VALUE` and the flags after it). The page
-draws a section through the model between the centres of its cells by the rule the packages draw
-their model sections by (``section_interpolation.between``), so each cell also carries how far
-its tent reaches along each axis on each side and which cells' tents cut its own: both are
-worked out here, once, by ``section_interpolation.tents`` itself, and the page only reads them.
-Which cells touch which the page finds from the octree.
+what the view's shells judge of each cell (:data:`FLAG_VALUE` and the flags after it). The page
+draws a section through the model as its cells (the owner's decision of 9 December 2026, where
+it drew sections between the cell centres): each point of the section takes the value of the
+cell holding it, so each cell is a flat block of its own value's colour.
 
-What the view's solids judge is read as they read it (``scene_models.shell_reading`` and
+What the view's shells judge is read as they read it (``scene_models.shell_reading`` and
 ``shell_values``): a cell is inside (:data:`FLAG_INSIDE`) where the shell's own values hold it
 (not held at a bound of the inversion, not below the sensitivity floor its run cut the model at),
 its depth-of-investigation index is at most the level its inversion judged it at, and its centre
 lies under the ground, above the core depth and inside the footprint the run drew its bodies
 within (``bodies.column_limits``). A cell held by all but the depth of investigation is beyond
-it (:data:`FLAG_BEYOND`): a volume draws a magnetic model's only on the reader's demand, as the
-view draws a magnetic shell's part beyond it, and an IP model's not at all, as it draws no part
-of an IP shell beyond it.
+it (:data:`FLAG_BEYOND`), which a volume draws faint, as the view draws the cells of every shell
+beyond it, magnetic or IP.
 
-A section is drawn as the packages draw a model (``ip_section_display.volume_section``, the IP
-package's depth slices, ``drill_package_sections``), not as the solids are cut: over every cell
+A section is drawn as the packages draw a model, not as the shells are cut: over every cell
 holding a value in the run's footprint reaching above its core depth (:data:`FLAG_SECTION`),
 whatever its depth of investigation, its sensitivity or a bound of the inversion, from the core
-depth below the ground the view draws up to that ground, both smooth as the packages' are, with the depth of investigation a line across it where resolved cells
-(:data:`FLAG_RESOLVED`) meet unresolved ones. Cut at each cell's own judgement, a section's
-outline was a field of notches and holes wherever a cell or its neighbour was left out, and on a
-dipping plane each cell's corner cut off became a triangle.
+depth below the ground the view draws up to that ground; the cells its depth of investigation
+does not admit (not :data:`FLAG_RESOLVED`) are drawn faint, and the depth of investigation is the
+line where they meet the cells it admits, stepping with the cells.
 
 Each model carries its own colour stretch (``stretch``): the shared 2nd-98th percentile stretch
 (``color_ramps.resolve_scale``, ``stretch_limits``) of the values of its cells inside, in its
@@ -73,7 +68,6 @@ __all__ = [
     "MODEL_CELLS_NOTE",
     "MODEL_QUANTITIES",
     "MODEL_STRETCH_NOTE",
-    "REACH_EIGHTHS",
     "SPLIT",
     "ModelCells",
     "Octree",
@@ -88,40 +82,33 @@ __all__ = [
 #: joint model's chargeable classes are drawn from the same models' resistivity and
 #: chargeability.
 MODEL_QUANTITIES = ("susceptibility", "mvi_amplitude", "chargeability", "resistivity")
-#: The quantities whose sections are drawn between centres in log10, as the packages draw them
-#: (``ip_section_display.LOG_INTERPOLATED``).
+#: The quantities coloured on a logarithm of their values, which hold a value only above zero.
 LOG_QUANTITIES = frozenset({"resistivity"})
 #: A node of the octree: a cell of the model, a cell split into eight, or ground no cell holds.
 LEAF, SPLIT, EMPTY = 0, 1, 2
-#: A cell's flags: it holds a value it is weighed by between centres (a resistivity above zero);
-#: it is inside what the view's solids hold; it is beyond the depth of investigation but held by
+#: A cell's flags: it holds a value the page can colour (a resistivity above zero); it is
+#: inside what the view's shells hold; it is beyond the depth of investigation but held by
 #: every other limit; its depth-of-investigation index is at most the level its inversion judged
 #: it at, which the section's line of the depth of investigation follows; a section draws it, a
 #: cell holding a value with its centre in its run's footprint and its top above its core depth,
 #: the ground and the core depth left to the section, which stops at the ground the view draws
 #: and at the core depth below it.
 FLAG_VALUE, FLAG_INSIDE, FLAG_BEYOND, FLAG_RESOLVED, FLAG_SECTION = 1, 2, 4, 8, 16
-#: A tent's reach along an axis on one side, in eighths of its cell's side: where cells across a
-#: face differ in size by at most a factor of two, as an inversion's octree's do, each reach is
-#: 6, 8 or 12 eighths (``section_interpolation.tents``). The page packs each in four bits, so a
-#: model whose reaches need more is not carried.
-REACH_EIGHTHS = 8
-_MOST_REACH = 15
 #: What the page says of its sections and volumes, behind About.
 MODEL_CELLS_NOTE = (
     "Sections through the 3-D models (Slice) and their volumes (Volume) are drawn from the "
     "models' own cells, each on its model's own 2nd-98th percentile stretch in its palette's "
     "full colour, as the packages draw them, or, with Stretch each section switched off in "
-    "the legend, on the shells' fixed scale. A section is drawn as the packages draw "
-    "their model sections: linearly between the centres of its model's cells, at each centre "
-    "that cell's value, between centres never beyond the values of the cells around, over "
-    "every cell holding a value in its run's footprint above its core depth, up to the ground, "
-    "its black line the depth of investigation, below which it goes on. A volume draws each "
-    "cell at or above its cutoff whole, at its own size, and leaves out what the shells leave "
-    "out: cells beyond the depth of investigation (a magnetic model's are drawn dotted on "
-    "demand, as its shells' are), above the ground, below the core depth, outside the "
-    "footprint, below the sensitivity floor or held at a bound of the inversion. A volume's "
-    "count of cells and cubic metres measure model cells, not tonnage or a resource."
+    "the legend, on the shells' fixed scale. A section is drawn as its model's cells: each "
+    "point the value of the cell holding it, each cell a flat block of its own value's colour, "
+    "nothing interpolated, over every cell holding a value in its run's footprint above its "
+    "core depth, up to the ground; the cells beyond the depth of investigation are drawn faint "
+    "and its black line steps along their boundary with the cells inside it. A volume draws "
+    "each cell at or above its cutoff whole, at its own size, the cells beyond the depth of "
+    "investigation faint, and leaves out what the shells leave out: cells above the ground, "
+    "below the core depth, outside the footprint, below the sensitivity floor or held at a "
+    "bound of the inversion. A volume's count of cells and cubic metres measure model cells, "
+    "not tonnage or a resource."
 )
 #: What a model's stretch says beside its colour bar.
 MODEL_STRETCH_NOTE = (
@@ -149,18 +136,14 @@ class Octree:
 @dataclass(frozen=True)
 class ModelCells:
     """A model's cells as the page reads them back (:func:`read_model_cells`), in the octree's
-    order: each cell's lowest corner and side, its value, its flags, its depth-of-investigation
-    index (NaN where it has none), its tent's reach below and above its centre along each axis
-    in metres, and the pairs (cell, cutting cell) of the cells whose tents cut another's."""
+    order: each cell's lowest corner and side, its value, its flags and its
+    depth-of-investigation index (NaN where it has none)."""
 
     low: np.ndarray
     side: np.ndarray
     values: np.ndarray
     flags: np.ndarray
     doi: np.ndarray
-    below: np.ndarray
-    above: np.ndarray
-    cuts: np.ndarray
 
 
 def octree(low, high) -> Octree:
@@ -283,49 +266,22 @@ def read_model_cells(record: dict[str, Any]) -> ModelCells:
     if record.get("encoding") != MODEL_CELLS_ENCODING:
         raise ValueError(f"model cells are written as {MODEL_CELLS_ENCODING}")
     low, side = _leaves(record)
-    count = len(side)
-    reach = _unpacked(record["reach"], np.uint8).reshape(count, 6) * side[:, None] / REACH_EIGHTHS
     return ModelCells(
         low=low,
         side=side,
         values=_unpacked(record["values"], "<f4").astype(float),
         flags=_unpacked(record["flags"], np.uint8),
         doi=_unpacked(record["doi"], "<f4").astype(float),
-        below=reach[:, :3],
-        above=reach[:, 3:],
-        cuts=_unpacked(record["cuts"], "<u4").astype(np.int64).reshape(-1, 2),
     )
 
 
 def _cells_record(
-    tree: Octree,
-    side: np.ndarray,
-    tents,
-    values: np.ndarray,
-    flags: np.ndarray,
-    doi: np.ndarray,
+    tree: Octree, values: np.ndarray, flags: np.ndarray, doi: np.ndarray
 ) -> dict[str, Any]:
-    """A model's cells as the page reads them: its octree with each cell's value, flags,
-    depth-of-investigation index (``doi``) and tent (``tents``: ``section_interpolation.Tents``
-    over every cell of the model, whose sides are ``side``), in the octree's order. The page
-    draws a section's line of the depth of investigation from the index as the packages draw
-    theirs (``scene_section.ts``)."""
+    """A model's cells as the page reads them: its octree with each cell's value, flags and
+    depth-of-investigation index (``doi``), in the octree's order."""
 
     order = tree.order
-    reach = np.concatenate([tents.below[order], tents.above[order]], axis=1)
-    eighths = reach / side[order, None] * REACH_EIGHTHS
-    codes = np.round(eighths)
-    if (
-        not np.allclose(eighths, codes, rtol=0.0, atol=1e-6)
-        or codes.min() < 1
-        or codes.max() > _MOST_REACH
-    ):
-        raise ValueError("a model's tents reach further than the page reads")
-    rank = np.empty(len(order), dtype=np.int64)
-    rank[order] = np.arange(len(order))
-    owner = np.repeat(np.arange(len(order)), np.diff(tents.cut_indptr))
-    pairs = np.column_stack((rank[owner], rank[tents.cut_indices])).reshape(-1, 2)
-    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
     return {
         "encoding": MODEL_CELLS_ENCODING,
         "origin": [float(value) for value in tree.origin],
@@ -337,8 +293,6 @@ def _cells_record(
         "values": _packed(np.asarray(values, dtype="<f4")[order]),
         "flags": _packed(np.asarray(flags, dtype=np.uint8)[order]),
         "doi": _packed(np.asarray(doi, dtype="<f4")[order]),
-        "reach": _packed(codes.astype(np.uint8)),
-        "cuts": _packed(pairs.astype("<u4")),
     }
 
 
@@ -375,11 +329,10 @@ def model_cells(
     and quantity of :data:`MODEL_QUANTITIES` (a joint 3-D IP model's chargeability fits apart, as
     their shells' scopes part them): its ``key`` (scope and quantity, as its shells record them),
     the unit of its values (its shell scale's: the models hold them in the scales' units), shell
-    scale, whether it is drawn between centres in log10, the index and level its depth of
-    investigation is judged by, whether a volume draws its part beyond it (a magnetic model's),
-    the count of its cells inside, the core depth its run drew its bodies to (None for none),
-    its own colour stretch over its cells inside (:func:`model_stretch`) and its ``cells``
-    (``scene_transport.MODEL_CELL_FIELDS``).
+    scale, whether it is coloured on a logarithm, the index and level its depth of investigation
+    is judged by, the count of its cells inside, the core depth its run drew its bodies to (None
+    for none), its own colour stretch over its cells inside (:func:`model_stretch`) and its
+    ``cells`` (``scene_transport.MODEL_CELL_FIELDS``).
 
     Each model is read as its first shell's solid reads it (``scene_models.shell_reading``;
     ``magnetic`` and ``ip`` stand for a level its model does not record, as for the solids),
@@ -392,12 +345,9 @@ def model_cells(
 
     from mining_pipeline.core.datasets.values import optional_finite
     from mining_pipeline.core.magnetics.bodies import column_limits
-    from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
+    from mining_pipeline.core.spatial.model_cells import cell_boxes
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_HALF_WIDTH_M
-    from mining_pipeline.products.licence_scene import MAGNETIC_QUANTITIES
     from mining_pipeline.products.scene_models import shell_model, shell_reading, shell_values
-    from mining_pipeline.products.section_interpolation import tents
 
     told = notes if notes is not None else []
     groups: dict[str, dict[tuple[str, str], dict]] = {}
@@ -410,8 +360,8 @@ def model_cells(
             groups.setdefault(str(path), {}).setdefault(
                 (str(shell.get("scope") or ""), quantity), shell
             )
-    # A run's scalar and MVI models share one mesh, whose octree and tents are worked out once.
-    shapes: dict[str, tuple[Octree, Any] | str] = {}
+    # A run's scalar and MVI models share one mesh, whose octree is worked out once.
+    shapes: dict[str, Octree | str] = {}
     records: list[dict[str, Any]] = []
     for path, models in groups.items():
         mesh = pv.read(path)
@@ -419,17 +369,14 @@ def model_cells(
         digest = hashlib.sha256(low.tobytes() + high.tobytes()).hexdigest()
         if digest not in shapes:
             try:
-                shapes[digest] = (
-                    octree(low, high),
-                    tents(CellsAround(np.arange(len(low)), low, high, {})),
-                )
+                shapes[digest] = octree(low, high)
             except ValueError as error:
                 shapes[digest] = str(error)
         shaped = shapes[digest]
         if isinstance(shaped, str):
             told.append(f"{Path(path).name}: its cells are not carried for sections ({shaped}).")
             continue
-        tree, shape = shaped
+        tree = shaped
         side = (high - low)[:, 0]
         centres = (low + high) / 2.0
         for (scope, quantity), shell in models.items():
@@ -471,12 +418,10 @@ def model_cells(
                 "log": quantity in LOG_QUANTITIES,
                 "doi_basis": f"{reading.doi_field} at most {reading.doi_level:g}",
                 "doi_level": float(reading.doi_level),
-                "doi_median_m": DOI_MEDIAN_HALF_WIDTH_M,
-                "beyond_doi": quantity in MAGNETIC_QUANTITIES,
                 "inside": int(inside.sum()),
                 "core_depth_m": optional_finite(shell.get("core_depth_m")),
                 "stretch": model_stretch(quantity, unit, raw[inside & weighed]),
-                "cells": _cells_record(tree, side, shape, raw, flags, index),
+                "cells": _cells_record(tree, raw, flags, index),
             }
             size = sum(len(str(value)) for value in record["cells"].values())
             if size > MAX_SCENE_ASSET_PAYLOAD_BYTES - 4096:

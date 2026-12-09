@@ -35,13 +35,10 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         historical_spec=operation.path("historical_spec", optional=True),
         trenches=operation.path("trenches", optional=True),
         trench_tables=operation.paths("trench_tables"),
-        satellite_run=operation.path("satellite_run", optional=True),
-        mineral_systems_run=operation.path("mineral_systems_run", optional=True),
-        zonation_run=operation.path("zonation_run", optional=True),
         drill_runs=operation.paths("drill_runs"),
         hole_value_runs=operation.paths("hole_value_runs"),
         deposit_hypotheses_run=operation.path("deposit_hypotheses_run", optional=True),
-        deposit_maps_run=operation.path("deposit_maps_run", optional=True),
+        geology_run=operation.path("geology_run", optional=True),
         run_id=ctx.run_id,
     )
 
@@ -78,13 +75,11 @@ def _extra_inputs(operation: OperationPhase):
 
         for source in historical_sources(register_of_record(historical), historical.parent):
             yield "historical_spec source", source
-    # Each drill run's collar slope is read from the terrain its collars stand on, and the rigs
-    # the hole sketch reads a sketched hole against from the equipment file it read.
-    from mining_pipeline.products.scene_sites import rule_paths, surface_paths
+    # The rigs the hole sketch reads a sketched hole against, from the equipment file each drill
+    # run read.
+    from mining_pipeline.products.scene_sites import rule_paths
 
     for run in operation.paths("drill_runs"):
-        for source in surface_paths(run):
-            yield "drill_runs terrain", source
         for source in rule_paths(run):
             yield "drill_runs equipment", source
     # A database's core pXRF is drawn on the methodology's element scales, whose upper anchors
@@ -112,13 +107,10 @@ OPERATION = ScientificOperation(
         "historical_spec",
         "trenches",
         "trench_tables",
-        "satellite_run",
-        "mineral_systems_run",
-        "zonation_run",
         "drill_runs",
         "hole_value_runs",
         "deposit_hypotheses_run",
-        "deposit_maps_run",
+        "geology_run",
     ),
     run_folder_inputs=(
         "database_run",
@@ -128,13 +120,10 @@ OPERATION = ScientificOperation(
         "assay_run",
         "pxrf_run",
         "model_check_run",
-        "satellite_run",
-        "mineral_systems_run",
-        "zonation_run",
         "drill_runs",
         "hole_value_runs",
         "deposit_hypotheses_run",
-        "deposit_maps_run",
+        "geology_run",
     ),
     native_spec=True,
     native_keys=frozenset(
@@ -146,6 +135,8 @@ OPERATION = ScientificOperation(
             "boundary",
             "areas",
             "geology",
+            "geology_layers",
+            "intrusive_contacts",
             "elements",
             "margin_m",
             "terrain_cells",
@@ -156,7 +147,6 @@ OPERATION = ScientificOperation(
             "trench_logs",
             "trench_dimensions",
             "hidden_runs",
-            "solid_cut",
         }
     ),  # fmt: skip
     native_sources=_sources,

@@ -10,9 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
-from mining_pipeline.products.scene_compose import ground_image
 from tests.helpers.browser import (
     before_first_draw,
     browser_result,
@@ -147,8 +145,8 @@ LOOK_AROUND = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  const done=()=>{const out=document.createElement('pre');out.id='look-around';out.textContent=JSON.stringify(result);document.body.append(out);};
- const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
-  draw();const rect=canvas.getBoundingClientRect();
+ const wait=()=>{try{draw();if(three?.pending()!==0){setTimeout(wait,20);return;}
+  const rect=canvas.getBoundingClientRect();
   const eyeOf=()=>{const v=camera.view(),t=[v[12],v[13],v[14]];return [0,1,2].map(j=>-(v[j*4]*t[0]+v[j*4+1]*t[1]+v[j*4+2]*t[2]));};
   const state=()=>{draw();const e=eyeOf(),q=project(...spot);return {spot:[q.x,q.y],pitch:camera.pitch,clear:e[2]/vexag+O[2]-GZ(e[0]+O[0],e[1]+O[1])};};
   // A point of the ground in the licence's west, far from the opening pivot.
@@ -181,9 +179,6 @@ def test_close_in_the_view_turns_about_the_place_looked_at_and_stays_above_the_g
     browser = require_browser("looking around close in")
     scene = _licence()
     _hilly(scene)
-    rgba = np.zeros((10, 20, 4), np.uint8)
-    rgba[...] = (200, 170, 120, 255)
-    scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
     scene["ground_opacity_over_solids"] = 0.3
     page = before_first_draw(render_scene_html(scene), LOOK_AROUND)
     result = browser_result(

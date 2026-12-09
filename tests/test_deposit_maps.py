@@ -745,10 +745,10 @@ def test_the_drilled_tests_counts_are_written_with_thousands_separators():
 
 
 def test_the_maps_are_drawn_as_images_and_the_cells_stay_the_values(mapped):
-    """The owner asked on 7 December 2026 for the maps' contours in the 3-D view alone: the
-    GeoPackage holds no contour or area layer, only the licence and the holes tested; the facts
-    and the Methods say the sheets draw images between the cell centres without contours; the
-    rasters hold the run's cells, and the ground each model ranks first is counted in them."""
+    """Nothing contours the maps: the GeoPackage holds no contour or area layer, only the
+    licence and the holes tested; the facts and the Methods say the sheets draw images between
+    the cell centres without contours; the rasters hold the run's cells, and the ground each
+    model ranks first is counted in them."""
 
     import rasterio
 
@@ -940,10 +940,10 @@ def test_the_summary_maps_key_lists_only_the_models_it_colours(tmp_path, monkeyp
 
 
 def test_every_map_is_drawn_as_an_image_without_contours(tmp_path, monkeypatch):
-    """On 7 December 2026 the owner asked for the deposit maps as images on the sheets and their
-    contours in the 3-D view alone: each model's map, the model ranked first and the coverage
-    are each one image drawn between the cell centres, with no contour line, filled area,
-    contour label or contour key; a missing value prints as every sheet prints it."""
+    """The deposit maps are images on the sheets, contoured nowhere: each model's map, the
+    model ranked first and the coverage are each one image drawn between the cell centres, with
+    no contour line, filled area, contour label or contour key; a missing value prints as every
+    sheet prints it."""
 
     from matplotlib.collections import LineCollection
     from matplotlib.patches import PathPatch

@@ -9,12 +9,9 @@ derives nothing.
 A grid is drawn between the centres of its cells (``between_centres``, the owner's decision of
 2 December 2026): a magnetic grid is an interpolated continuous surface, so its cells drawn whole
 show the grid, not the field. The sheets draw its colours interpolated bilinearly between the
-cell centres as an image alone, a map page of the shared layout (``sheet_package.map_page``).
-Its contours (:func:`grid_contours`) are drawn in the 3-D view only (``scene_magnetic_drapes``;
-the owner's request of 7 December 2026), at the interval the processing standard's rule gives
-its colour stretch, every fifth an index contour; a vertical derivative and the tilt are
-contoured at zero alone and the edge detectors not at all (:func:`contouring`). The GeoTIFF keeps
-the cells, the values.
+cell centres as an image alone, without contours, a map page of the shared layout
+(``sheet_package.map_page``); the 3-D view draws no magnetic grid (the owner's decisions of 9
+December 2026). The GeoTIFF keeps the cells, the values.
 """
 
 from __future__ import annotations
@@ -34,7 +31,7 @@ from mining_pipeline.core.magnetics.interpretation import (
     GridProduct,
     grid_product,
 )
-from mining_pipeline.products import between_centres, color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.map_sheets import SHEET_DPI
 
 #: The footer's reading of the campaign status, which the run's own status word would not give.
@@ -45,98 +42,10 @@ SHEET_FOOTER = "Provisional, non-scoring magnetic interpretation."
 #: The outline of the ground a survey covers, on a grid's sheet and in the QGIS project (points).
 COVERAGE_COLOUR = "#1f2a5a"
 COVERAGE_WIDTH = 0.9
-#: A grid's contours in the 3-D view: neutral dark lines, which read over every colour of its
-#: palette, an index contour darker.
-CONTOUR_COLOUR = "#3d3d3d"
-INDEX_COLOUR = "#111111"
-#: The grids contoured at zero alone. A vertical derivative and the tilt derivative change sign
-#: near the edges of sources magnetised along the field, so their zero is the one level that marks
-#: a boundary (Blakely 1995, Potential Theory in Gravity and Magnetic Applications, chapter 12;
-#: Miller and Singh 1994, Journal of Applied Geophysics 32: 213-217); their other levels trace the
-#: short-wavelength noise a derivative amplifies, and at the colour stretch's interval they drew
-#: Nergui Undur's second vertical derivative almost black (documents audit of 4 December 2026).
-ZERO_CONTOURED = frozenset(
-    {"first_vertical_derivative", "second_vertical_derivative", "tilt_derivative"}
-)
-#: The grids drawn without contours: the total horizontal derivative and the analytic signal
-#: (Nabighian 1972) are never below zero and mark the edges of sources by their highs, which
-#: their colours show; no level of theirs marks a boundary, and their contours ring every high.
-UNCONTOURED = frozenset({"horizontal_gradient", "analytic_signal"})
 #: What a sheet says of how its grid is drawn.
 BETWEEN_CENTRES_NOTE = (
     "Drawn between cell centres, never into a blank cell; the GeoTIFF holds the cells, the values."
 )
-
-
-@dataclass(frozen=True)
-class GridContours:
-    """A grid's contours between its cell centres, as the 3-D view draws them: each line with
-    its level and whether it is an index contour, the levels it is contoured at
-    (:func:`contour_levels`) and how (:func:`contouring`)."""
-
-    lines: tuple[tuple[float, bool, Any], ...]
-    levels: between_centres.GridLevels
-    contouring: str = "levels"
-
-    @property
-    def interval(self) -> float | None:
-        return self.levels.interval
-
-
-def unit_text(unit: str) -> str:
-    """A grid's unit as a contour class of the 3-D view writes it: degrees as their sign."""
-
-    return "°" if unit == "degrees" else f" {unit}"
-
-
-def contouring(product: str) -> str:
-    """How a grid product is contoured: at zero alone (:data:`ZERO_CONTOURED`), not at all
-    (:data:`UNCONTOURED`), else at the levels the processing standard's rule gives its colour
-    stretch (``levels``)."""
-
-    if product in UNCONTOURED:
-        return "none"
-    return "zero" if product in ZERO_CONTOURED else "levels"
-
-
-def contour_levels(
-    product: str, values, colour_scale: color_ramps.ColorScale
-) -> between_centres.GridLevels:
-    """The levels grid ``product`` is contoured at: its colour stretch's by the processing
-    standard's rule (``between_centres.grid_levels``), zero alone where the grid crosses zero
-    and is contoured there, or none. The zero contour is no index contour: a noisy derivative
-    crosses zero everywhere, and heavy lines would darken its map again."""
-
-    kind = contouring(product)
-    if kind == "levels":
-        return between_centres.grid_levels(values, colour_scale.minimum, colour_scale.maximum)
-    finite = np.asarray(values, dtype=float)
-    finite = finite[np.isfinite(finite)]
-    if kind == "zero" and finite.size and finite.min() < 0.0 < finite.max():
-        return between_centres.GridLevels((0.0,), (False,), None, None)
-    return between_centres.GridLevels((), (), None, None)
-
-
-def grid_contours(
-    values, extent, colour_scale: color_ramps.ColorScale, *, product: str
-) -> GridContours:
-    """The contours of grid ``product``'s ``values`` (row 0 the northern) over ``extent``
-    (left, right, bottom, top) at its levels (:func:`contour_levels`), contoured between the cell
-    centres and never into a blank cell."""
-
-    from affine import Affine
-
-    values = np.asarray(values, dtype=float)
-    left, right, bottom, top = (float(value) for value in extent)
-    rows, columns = values.shape
-    transform = Affine((right - left) / columns, 0.0, left, 0.0, -(top - bottom) / rows, top)
-    levels = contour_levels(product, values, colour_scale)
-    index = dict(zip(levels.levels, levels.index, strict=True))
-    lines = tuple(
-        (item.level, index[item.level], item.geometry)
-        for item in between_centres.contour_lines(values, transform, levels.levels)
-    )
-    return GridContours(lines, levels, contouring(product))
 
 
 _FILE_NAME = re.compile(r"_(upward_\d+m)_v01\.tif$")

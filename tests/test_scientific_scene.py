@@ -19,17 +19,16 @@ from mining_pipeline.products import scene_compose
 from mining_pipeline.products.scene_native import NativeScene
 from tests.helpers.rasters import write_raster as _write_test_raster
 
+#: A body of three 10 m cells in an L, the second of them beyond the depth of investigation.
+CELLS = scene_compose.cell_mask(
+    np.array([[[True, True], [True, False]]]),
+    (450000.0, 5100000.0, 90.0),
+    10.0,
+    beyond=np.array([[[False, True], [False, False]]]),
+)
 
-def _written_scene(tmp_path, monkeypatch, **fields):
-    points = np.array(
-        [
-            [450000.12, 5100000.24, 100.12],
-            [450000.13, 5100000.25, 100.13],
-            [450000.14, 5100000.27, 100.14],
-        ]
-    )
-    faces = np.array([[0, 1, 2]])
-    monkeypatch.setattr(scene_compose, "read_surface", lambda _: (points, faces))
+
+def _written_scene(tmp_path, **fields):
     path = scene_compose.write_scene_html(
         tmp_path,
         "Analytical",
@@ -42,21 +41,20 @@ def _written_scene(tmp_path, monkeypatch, **fields):
                 "quantity": "susceptibility",
                 "percentile": 90,
                 "level": 0.01,
+                "cell_mask": CELLS,
                 **fields,
             }
         ],
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=110,
         boundary=None,
         status="DIAGNOSTIC",
     )
     text = path.read_text(encoding="utf8")
     document = SceneDocument(text)
-    return json.loads(document.scene_json), points
+    return json.loads(document.scene_json)
 
 
-def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path, monkeypatch):
+def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path):
     qualification = {
         "fit_status": "FIT_TARGET_NOT_REACHED",
         "doi_state": "estimated",
@@ -65,12 +63,12 @@ def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path, monkeypatch):
         "planning_excluded": True,
         "exclusion_reason": "fit rejected",
     }
-    scene, _ = _written_scene(tmp_path, monkeypatch, **qualification)
+    scene = _written_scene(tmp_path, **qualification)
     assert {key: scene["bodies"][0].get(key) for key in qualification} == qualification
     assert scene["bodies"][0]["visible_default"] is False
 
 
-def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path, monkeypatch):
+def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path):
     qualification = {
         "fit_status": "FIT_TARGET_REACHED",
         "doi_state": "computed",
@@ -78,30 +76,17 @@ def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path, 
         "decision_basis": "Campaign provisional.",
         "planning_excluded": True,
     }
-    solid = (np.array([[450000.0, 5100000.0, 90.0], [450010.0, 5100000.0, 90.0],
-                       [450000.0, 5100010.0, 95.0]]), np.array([[0, 1, 2]]))  # fmt: skip
-    scene, _ = _written_scene(
-        tmp_path,
-        monkeypatch,
-        **qualification,
-        shown_despite_exclusion=True,
-        doi_solid=solid,
-        inside_doi_fraction=0.25,
+    scene = _written_scene(
+        tmp_path, **qualification, shown_despite_exclusion=True, inside_doi_fraction=2 / 3
     )
     body = scene["bodies"][0]
     # Opened, yet still excluded from planning, with its basis kept for the details.
     assert body["visible_default"] is True and body["planning_excluded"] is True
     assert body["decision_basis"] == "Campaign provisional."
-    points, faces = decode_display_surface(body["doi_solid"])
-    assert np.allclose(points, solid[0], atol=1e-3) and faces.tolist() == [[0, 1, 2]]
-    assert body["inside_doi_fraction"] == 0.25
-    # Nothing above the level resolved: an empty solid, so nothing is drawn in its place.
-    empty, _ = _written_scene(
-        tmp_path, monkeypatch, doi_solid=(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
-    )
-    empty_solid = empty["bodies"][0]["doi_solid"]
-    assert empty_solid["triangle_count"] == empty_solid["vertex_count"] == 0
-    assert decode_display_surface(empty_solid)[1].size == 0
+    assert body["cell_mask"] == CELLS and body["inside_doi_fraction"] == pytest.approx(2 / 3)
+    # A body is drawn from its cells: one without them is refused, not drawn empty.
+    with pytest.raises(ValueError, match="a body is drawn from cells"):
+        _written_scene(tmp_path, cell_mask=None)
 
 
 def test_scene_terrain_preserves_original_validity():
@@ -144,22 +129,22 @@ def test_the_drawn_ground_is_the_grid_in_the_page_s_two_triangles_a_cell():
     assert np.isnan(ground(np.array([-1.0]), np.array([50.0]))).all()
 
 
-def test_scene_gpu_encoding_holds_every_vertex_within_half_its_step(tmp_path, monkeypatch):
-    scene, points = _written_scene(tmp_path, monkeypatch)
-    record = scene["bodies"][0]
-    decoded, faces = decode_display_surface(record)
-    step = np.asarray(record["quantization_step_m"])
-    assert record["encoding"] == "quantized_uint16" and (step <= 0.05).all()
-    assert faces.tolist() == [[0, 1, 2]]
-    # A 2 cm triangle takes the least step there is, 2^-10 m, so it moves under half a millimetre.
-    assert np.max(np.abs(points - decoded)) <= step.max() / 2 <= 2**-11
-    assert record["coordinate_rounding_m"] == pytest.approx(np.max(np.abs(points - decoded)))
+def test_the_page_carries_a_bodys_cells_exactly_where_its_model_holds_them(tmp_path):
+    """A body's cells reach the page as its model holds them: the same cells and the same cells
+    beyond the depth of investigation, on a box whose corner is not rounded, raised by the
+    body's shift, its record's bounds the corners of that box."""
+
+    shifted = _written_scene(tmp_path, elevation_shift_m=5.0)["bodies"][0]
+    held, beyond, origin, cell = scene_compose.mask_cells(shifted["cell_mask"])
+    expected = scene_compose.mask_cells(CELLS)
+    assert np.array_equal(held, expected[0]) and np.array_equal(beyond, expected[1])
+    assert origin.tolist() == [450000.0, 5100000.0, 95.0] and cell == 10.0
+    assert "vertices" not in shifted and "quantization_step_m" not in shifted
 
 
-def test_scene_keeps_explicit_unknown_quantity_unit(tmp_path, monkeypatch):
-    scene, _ = _written_scene(
+def test_scene_keeps_explicit_unknown_quantity_unit(tmp_path):
+    scene = _written_scene(
         tmp_path,
-        monkeypatch,
         unit=None,
         scientific_metadata={"unit": None, "uncertainty": {"state": "unknown"}},
     )
@@ -430,7 +415,7 @@ def test_persisted_body_scene_and_native_keep_exact_model_qualification(tmp_path
         ],
     }
     (scope / "block_test_Inversion_Bodies_v01.json").write_text(json.dumps(manifest))
-    records = bodies.load_bodies(tmp_path)
+    records = [record | {"cell_mask": CELLS} for record in bodies.load_bodies(tmp_path)]
     page = scene_compose.write_scene_html(
         tmp_path,
         "Persisted",
@@ -438,8 +423,6 @@ def test_persisted_body_scene_and_native_keep_exact_model_qualification(tmp_path
         run_id="test",
         epsg=32646,
         bodies=records,
-        surface_rgb=None,
-        surface_extent=None,
         surface_elevation_m=160,
         boundary=None,
         status="TEST",

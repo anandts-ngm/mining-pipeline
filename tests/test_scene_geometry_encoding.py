@@ -143,33 +143,6 @@ def test_a_compressed_surface_holds_the_same_triangles_at_the_same_positions():
     )
 
 
-def test_each_run_keeps_its_triangles_and_the_vertices_they_use_together():
-    """A shell's solid lists its pieces as runs of its triangles and of the vertices they use
-    (scene_solids.solid_pieces). Compression reorders within each run alone, so each piece's
-    triangles and vertices stay one run, in the pieces' order; runs that do not count the
-    triangles are no pieces of the surface, and nothing is moved."""
-
-    rng = np.random.default_rng(17)
-    first, second = _mesh(800.0, rng), _mesh(600.0, rng)
-    points = np.vstack([first[0], second[0] + [1_000.0, 0.0, 0.0]])
-    faces = np.vstack([first[1], second[1] + len(first[0])])
-    record = encode_display_surface(points, faces)
-    before = decode_display_surface(record)
-    compressed = compressed_surface(record, runs=[len(first[1]), len(second[1])])
-    after_points, after_faces = decode_display_surface(compressed)
-    head, tail = after_faces[: len(first[1])], after_faces[len(first[1]) :]
-    assert sorted(corner_cycles(after_points, head)) == sorted(
-        corner_cycles(before[0], before[1][: len(first[1])])
-    )
-    assert sorted(corner_cycles(after_points, tail)) == sorted(
-        corner_cycles(before[0], before[1][len(first[1]) :])
-    )
-    assert head.max() + 1 == len(np.unique(head)) and tail.min() == len(np.unique(head))
-    kept_points, kept_faces = decode_display_surface(compressed_surface(record, runs=[1, 2]))
-    assert (kept_points == before[0]).all()
-    assert corner_cycles(kept_points, kept_faces) == corner_cycles(*before)
-
-
 def test_texture_coordinates_follow_their_vertices_and_markers_keep_their_order():
     """A textured mesh's coordinates are reordered with its vertices; a layer of sample markers,
     which the page reads in fours (scene_page.markerOffsets), keeps every vertex and triangle
@@ -192,54 +165,48 @@ def test_texture_coordinates_follow_their_vertices_and_markers_keep_their_order(
 
 
 def test_every_surface_a_scene_holds_is_compressed_for_its_page():
-    """A page and every scene document hold their surfaces in meshoptimizer's codecs: a shell's
-    own surface and its solid, its part beyond the depth of investigation and its faint whole,
-    each textured mesh and geological unit. A shell's solid keeps its pieces' runs and a marker
-    layer its order; the scene given is not changed."""
+    """A page and every scene document hold their surfaces in meshoptimizer's codecs: each
+    textured mesh and each geological surface. A marker layer keeps its order, a body, which
+    holds its model's cells rather than a surface, is left as it is, and the scene given is not
+    changed."""
 
     rng = np.random.default_rng(23)
-    first, second = _mesh(700.0, rng), _mesh(500.0, rng)
-    solid = encode_display_surface(
-        np.vstack([first[0], second[0]]), np.vstack([first[1], second[1] + len(first[0])])
-    )
     markers = encode_display_surface(*_mesh(300.0, rng))
     scene = _scene()
-    scene["bodies"][0] |= {
-        "doi_solid": solid,
-        "beyond_doi": encode_display_surface(*_mesh(400.0, rng)),
-        "solid_pieces": {"faces": [len(first[1]), len(second[1])]},
-    }
-    scene["textured"] = [{"name": "Samples", "marker_radius_m": 2.0, **markers}]
+    scene["textured"] = [
+        {"name": "Section", **encode_display_surface(*_mesh(700.0, rng))},
+        {"name": "Samples", "marker_radius_m": 2.0, **markers},
+    ]
     original = copy.deepcopy(scene)
     compressed = compressed_geometry(scene)
     assert scene == original
-    body = compressed["bodies"][0]
-    surfaces = [body, body["doi_solid"], body["beyond_doi"], *compressed["textured"]]
-    surfaces += compressed["geology"]
+    surfaces = [*compressed["textured"], *compressed["geology"]]
     assert all(surface["geometry_codec"] == "meshopt" for surface in surfaces)
-    pieces = decode_display_surface(body["doi_solid"])[1]
-    assert pieces[: len(first[1])].max() < len(np.unique(pieces[: len(first[1])]))
-    kept = decode_display_surface(compressed["textured"][0])[0]
+    assert compressed["bodies"] == original["bodies"]
+    kept = decode_display_surface(compressed["textured"][1])[0]
     assert (kept == decode_display_surface(markers)[0]).all()
     assert compressed_geometry(compressed) == compressed
 
 
 def test_the_page_decodes_what_the_pipeline_reads(tmp_path):
-    """The page reads a quantised shell, a float32 one and an older absolute float32 surface,
-    each compressed for its page, with meshoptimizer's decoder to exactly the positions and
-    triangles the pipeline's readers decode from the same bytes."""
+    """The page reads a quantised geological surface, a float32 one and an older absolute
+    float32 one, each compressed for its page, with meshoptimizer's decoder to exactly the
+    positions and triangles the pipeline's readers decode from the same bytes."""
 
     browser = require_browser("decoding compressed geometry")
     rng = np.random.default_rng(5)
     scene = _scene()
     scene["drillholes"] = []
-    base = scene["bodies"][0]
-    scene["bodies"] = [
-        {**base, "name": f"Body {k}", **encode_display_surface(*_mesh(span, rng))}
-        for k, span in enumerate((2_000.0, 5_000.0))
+    base = scene["geology"][0]
+    scene["geology"] = [
+        *(
+            {**base, "name": f"Fault {k}", **encode_display_surface(*_mesh(span, rng))}
+            for k, span in enumerate((2_000.0, 5_000.0))
+        ),
+        base,
     ]
     page_scene = compressed_geometry(scene)
-    records = [*page_scene["bodies"], page_scene["geology"][0]]
+    records = page_scene["geology"]
     assert [record.get("encoding") for record in records] == [
         "quantized_uint16",
         "local_float32",
@@ -253,7 +220,7 @@ def test_the_page_decodes_what_the_pipeline_reads(tmp_path):
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={points:[],faces:[]};
  try {
-  const expected=__EXPECTED__,records=[...S.bodies,S.geology[0]];
+  const expected=__EXPECTED__,records=S.geology;
   records.forEach((record,k)=>{const points=surfaceVertices(record),faces=meshFaces(record),want=expected[k];
    result.points.push(points.length===want.points.length&&points.every((v,i)=>v===want.points[i]));
    result.faces.push(faces.length===want.faces.length&&faces.every((v,i)=>v===want.faces[i]));});

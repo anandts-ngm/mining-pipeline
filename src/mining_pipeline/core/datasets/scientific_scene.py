@@ -13,7 +13,6 @@ from pathlib import Path
 import numpy as np
 from pyproj import CRS
 
-from mining_pipeline.core.datasets.scene_transport import _SURFACE_FIELDS
 from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
 from mining_pipeline.core.model_support import DIAGNOSTIC_ONLY, ModelSupport
 from mining_pipeline.core.spatial.model_surfaces import (
@@ -116,20 +115,18 @@ def encode_display_surface(points, faces):
     }
 
 
-def compressed_surface(record: Mapping, *, runs=None, keep_order: bool = False) -> dict:
+def compressed_surface(record: Mapping, *, keep_order: bool = False) -> dict:
     """``record``, a display surface in any encoding a scene has held, with its vertices and
     triangles in meshoptimizer's codecs (``MESHOPT_GEOMETRY``), which the page reads with
     meshoptimizer's own decoder. Each vertex keeps its stored numbers and the record its
     placement, so the positions are exactly those it held.
 
-    The triangles are put in meshoptimizer's order for the vertex cache within each run of
-    ``runs`` (triangle counts, in order; the whole surface where none), and the vertices in the
-    order the triangles first use them, leaving out any no triangle uses: on Nudengiin Khar's
-    shells that order halves the triangles' bytes. Each run keeps its triangles together, and the
-    vertices they use together, as a shell's solid pieces need. ``keep_order``, or runs that do
-    not count the surface's triangles, keep every vertex and triangle where it is: a layer of
-    sample markers reads its vertices in fours. Texture coordinates (``uv``, float32) follow
-    their vertices. A record already in the codecs is returned as it is."""
+    The triangles are put in meshoptimizer's order for the vertex cache, and the vertices in
+    the order the triangles first use them, leaving out any no triangle uses: on Nudengiin Khar's
+    shells that order halved the triangles' bytes. ``keep_order`` keeps every vertex and triangle
+    where it is: a layer of sample markers reads its vertices in fours. Texture coordinates
+    (``uv``, float32) follow their vertices. A record already in the codecs is returned as it
+    is."""
 
     from mining_pipeline.core.spatial import meshopt
 
@@ -137,22 +134,13 @@ def compressed_surface(record: Mapping, *, runs=None, keep_order: bool = False) 
         return dict(record)
     stored, faces = decode_surface(record)
     faces = faces.astype("<u4")
-    counts = [len(faces)] if runs is None else [int(count) for count in runs]
-    # Runs that do not count the surface's triangles are no pieces of it (the page then reads
-    # none either), and nothing is moved.
-    if keep_order or sum(counts) != len(faces) or min(counts, default=0) < 0:
+    if keep_order or not len(faces):
         used = np.arange(len(stored))
         triangles = faces.ravel()
     else:
-        ordered, start = [], 0
-        for count in counts:
-            part = faces[start : start + count]
-            start += count
-            if len(part):
-                low = int(part.min())
-                local = (part - low).ravel()
-                ordered.append(meshopt.vertex_cache_order(local, int(local.max()) + 1) + low)
-        flat = np.concatenate(ordered) if ordered else np.zeros(0, dtype="<u4")
+        low = int(faces.min())
+        local = faces.ravel() - low
+        flat = meshopt.vertex_cache_order(local, int(local.max()) + 1) + low
         first_seen, first = np.unique(flat, return_index=True)
         used = first_seen[np.argsort(first, kind="stable")]
         renumber = np.zeros(len(stored), dtype="<u4")
@@ -191,24 +179,12 @@ def _surface(record) -> bool:
 
 def compressed_geometry(scene: dict) -> dict:
     """``scene`` with every display surface its records hold in meshoptimizer's codecs
-    (:func:`compressed_surface`), as every scene document and page holds them: each
-    shell's own surface, its solid, its part beyond the depth of investigation and its faint
-    whole, each textured mesh and each geological unit. A shell's solid keeps its pieces' runs
-    (``solid_pieces``), and a layer of sample markers its order. A surface whose geometry waits
-    in a file beside the page stays as it is. ``scene`` itself is not changed."""
+    (:func:`compressed_surface`), as every scene document and page holds them: each textured
+    mesh and each geological unit. A layer of sample markers keeps its order. A surface whose
+    geometry waits in a file beside the page stays as it is. A body holds its model's cells
+    (``scene_compose.cell_mask``), not a surface. ``scene`` itself is not changed."""
 
     result = dict(scene)
-    if scene.get("bodies"):
-        bodies = []
-        for source in scene["bodies"]:
-            body = compressed_surface(source) if _surface(source) else dict(source)
-            for field in _SURFACE_FIELDS:
-                if _surface(body.get(field)):
-                    pieces = body.get("solid_pieces") if field == "doi_solid" else None
-                    runs = pieces.get("faces") if isinstance(pieces, dict) else None
-                    body[field] = compressed_surface(body[field], runs=runs)
-            bodies.append(body)
-        result["bodies"] = bodies
     for collection in ("textured", "geology"):
         if scene.get(collection):
             result[collection] = [
@@ -462,7 +438,6 @@ class ScientificScene:
                 )
         identifiers = [node["id"] for node in nodes]
         for collection, kind in (
-            ("surfaces", "raster"),
             ("overlays", "vector"),
             ("drillholes", "drill"),
         ):

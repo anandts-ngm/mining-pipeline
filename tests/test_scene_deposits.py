@@ -1,7 +1,8 @@
 """A licence's deposit hypotheses in its 3-D view: the bodies a deposit-hypotheses run ranked,
 drawn from the view's own models, every one shown when the page opens, in the colour of the
 quantity it was found in, its leading deposit model's colour on its label, and glowing as strongly
-as its evidence, and a deposit-maps run's rasters as hidden ground images."""
+as its evidence. A deposit-maps run's rasters are not drawn: the view lays no image on its ground
+(the owner's decision of 9 December 2026)."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ from shapely.geometry import box
 
 from tests.helpers import deposit_runs
 from tests.helpers.coincidence import CELL, joint_ip_run, magnetic_run
-from tests.helpers.value_drapes import image_of
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0
@@ -94,11 +94,12 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     magnetic body, which the run ranks barren ground first for, red,
     its leading model the skarn, each model's colour recorded for the body's label; the view
     records the opening and glow rules, the ranks, each body's bands and fill, the bodies barren
-    ground leads and what it drew, and opens every shell of both bodies' inversions hidden."""
+    ground leads and what it drew; each body is drawn as its own cells, and every shell of both
+    bodies' inversions opens shown too (the owner's decision of 9 December 2026)."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_compose import mask_cells
     from mining_pipeline.products.scene_deposits import (
         DEPOSIT_METHOD,
         DEPOSIT_NOTE,
@@ -149,8 +150,10 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
         assert body["visible_default"] is True
         assert body["scope_area"] == "Block" and body["scope_method"] == DEPOSIT_METHOD
         assert body["run_id"] == "hypotheses" and body["decision_use"] == "eligible"
-        assert body["surface_smoothing"]["refine"] == 2
-        assert body["surface_smoothing"]["taubin_iterations"] == 0
+        assert "surface_smoothing" not in body and "vertices" not in body
+        # Drawn as its own cells, every one of them, of the model's cell.
+        held, _, _, cell = mask_cells(body["cell_mask"])
+        assert int(held.sum()) == body["deposit"]["cells"] and cell == CELL
     deposit = chargeable["deposit"]
     assert deposit["evidence"] == "positive" and magnetic["deposit"]["evidence"] == "barren"
     assert (deposit["rank"], deposit["ranked"], deposit["method"]) == (1, 2, "electrical")
@@ -175,20 +178,14 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     # The magnetic body: barren ground first, its leading deposit model the skarn.
     assert magnetic["deposit"]["top"]["barren"] is True
     assert magnetic["deposit"]["leading"]["model"] == "cu_au_skarn"
-    # Each solid wraps its own cells: the magnetic body's five columns of 25 m cells, its surface
-    # crossing between their centres and the weak ground around them.
-    points, _faces = decode_display_surface(magnetic)
-    assert 125.0 < float(np.ptp(points[:, 0])) < 150.0
     assert DEPOSIT_NOTE in scene["scene_notes"]
-    # A body is a piece of a shell of its inversion; the view opens with both bodies shown, so
-    # every shell of both inversions opens hidden, saying why where nothing else hid it, and no
-    # shell names the bodies (which drew it translucent before 3 December 2026).
+    # A body is a piece of a shell of its inversion; both open shown, the body drawn over the
+    # shell, and no shell names the bodies (which drew it translucent before 3 December 2026).
     assert record["shell_rule"] == SHELL_RULE
     assert record["inversions"] == {
         "ip IP3D-01": "ip: IP_3D", "mag G01-SCALAR-01": "mag: block_GROUND_B01"
     }  # fmt: skip
-    assert record["hidden_at_opening"] == ["ip: IP_3D", "mag: block_GROUND_B01"]
-    assert "translucent_at_opening" not in record
+    assert "hidden_at_opening" not in record and "translucent_at_opening" not in record
     shells = [
         body
         for body in scene["bodies"]
@@ -196,8 +193,8 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     ]
     assert {shell["scope"].partition(":")[0] for shell in shells} == {"ip", "mag"}
     for shell in shells:
-        assert shell["visible_default"] is False, shell["node_id"]
-        assert "deposit_bodies" not in shell, shell["node_id"]
+        assert shell["visible_default"] is True, shell["node_id"]
+        assert "hidden_at_opening" not in shell and "deposit_bodies" not in shell, shell["node_id"]
     described = {
         element.name: element.description for element in _read(out / facts["omf"]).elements
     }
@@ -235,32 +232,6 @@ def test_a_body_its_run_ranks_in_no_area_is_listed_under_the_area_whose_survey_m
     bodies = [body for body in scene["bodies"] if "deposit" in body]
     assert len(bodies) == 2
     assert {(body["deposit"]["area"], body["scope_area"]) for body in bodies} == {(None, "Block")}
-
-
-def test_the_shells_of_a_shown_bodys_inversion_open_hidden_saying_why():
-    """Every shell of an inversion a shown body was found in opens hidden: a joint 3-D IP run's
-    chargeability fit and its conductor shells are one inversion, so both; a shell hidden already
-    keeps its own reason; another inversion's shells open as they were."""
-
-    from mining_pipeline.products.licence_scene import CONTEXT_HIDDEN_BASIS
-    from mining_pipeline.products.scene_deposits import SOURCES_HIDDEN, _hide_sources
-
-    shells = [
-        {"scope": "ip: IP_3D", "run_id": "ip", "visible_default": True},
-        {"scope": "ip: IP_3D_2", "run_id": "ip", "visible_default": True},
-        {
-            "scope": "ip: IP_3D_Conductors",
-            "run_id": "ip",
-            "visible_default": False,
-            "hidden_at_opening": CONTEXT_HIDDEN_BASIS,
-        },
-        {"scope": "mag: block_GROUND_B01", "run_id": "mag", "visible_default": True},
-    ]
-    _hide_sources({"ip: IP_3D"}, shells)
-    assert [shell["visible_default"] for shell in shells] == [False, False, False, True]
-    assert [shell.get("hidden_at_opening") for shell in shells] == [
-        SOURCES_HIDDEN, SOURCES_HIDDEN, CONTEXT_HIDDEN_BASIS, None
-    ]  # fmt: skip
 
 
 def test_a_body_the_view_cannot_find_as_the_run_scored_it_is_not_drawn_and_said_so(tmp_path):
@@ -359,147 +330,13 @@ def test_no_opening_threshold_is_declared_or_taken(tmp_path):
         SceneSpec.model_validate(read_specification(path, "interpretation.scene"))
 
 
-def test_the_deposit_maps_are_hidden_ground_images_on_their_own_scales(tmp_path):
-    """A deposit-maps run's rasters are listed among the ground images under the run, all
-    hidden: each model's two Bayes-factor maps on the run's -2 to 2 log10 scale and its relative
-    weight from 0 to 1, barren ground's weight, the model ranked first and the families
-    observing each cell in their classes; cells outside the licence are clear."""
-
-    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.engine.workflows.interpretation_scene import execute
-    from mining_pipeline.products.scene_deposits import DEPOSIT_MAPS_NOTE
-    from tests.test_interpretation_scene import _spec
-
-    maps = deposit_runs.deposit_maps_run(
-        tmp_path / "maps", (WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900)
-    )
-    facts = execute(_spec(tmp_path), tmp_path / "out", deposit_maps_run=maps)
-    assert facts["runs"]["deposit_maps"] == "maps"
-    scene = read_scene_payload(tmp_path / "out" / facts["html"])
-    drapes = {
-        item["name"]: item
-        for item in scene["surfaces"]
-        if item.get("group") == "Deposit maps (maps)"
-    }
-    label = "Porphyry Cu-Mo(-Au) stockwork"
-    assert list(drapes) == [
-        f"{label} · Bayes factor against the other models (log10)",
-        f"{label} · Bayes factor against barren ground (log10)",
-        f"{label} · relative weight",
-        "Barren rock unit · relative weight",
-        "Deposit model ranked first",
-        "Families of evidence observing each cell",
-    ]
-    assert not any(item["visible_default"] for item in drapes.values())
-    factor = drapes[f"{label} · Bayes factor against the other models (log10)"]
-    assert (factor["legend"]["minimum"], factor["legend"]["maximum"]) == (-2.0, 2.0)
-    assert (
-        factor["legend"]["normalization"] == "symmetric" and factor["legend"]["palette"] == "RdBu_r"
-    )
-    assert factor["pixels"] == [16, 16] and factor["cell_m"] == [50.0, 50.0]
-    # A map is a surface the page draws from its values between its cell centres (the owner's
-    # decisions of 2 and 3 December 2026): no picture, its palette as a table and its stretch.
-    assert factor["image_kind"] == "surface" and factor["interpolation"] == "linear"
-    assert factor["classes"] is False and "image" not in factor
-    assert factor["value_drape"]["normalization"] == "symmetric"
-    # The package contours a Bayes factor against barren ground at Kass and Raftery's bounds
-    # (in log10, as the map holds it) and a relative weight at its levels, dashed; it does not
-    # contour the factor against the other models.
-    from mining_pipeline.products.between_centres import display_standard
-
-    standard = display_standard().deposit_maps
-    barren = drapes[f"{label} · Bayes factor against barren ground (log10)"]["value_drape"]
-    assert barren["contours"]["levels"] == pytest.approx(
-        [np.log10(level) for level in standard.factor_levels]
-    )
-    assert barren["contours"]["colouring"] == "scale" and barren["contours"]["heavier"][-1]
-    weighted = drapes[f"{label} · relative weight"]["value_drape"]["contours"]
-    assert weighted["levels"] == pytest.approx(list(standard.weight_levels))
-    assert weighted["dashed"] and weighted["halo"] == [1.0, 1.0, 1.0]
-    assert "contours" not in factor["value_drape"]
-    weight = drapes[f"{label} · relative weight"]["legend"]
-    assert (weight["minimum"], weight["maximum"], weight["palette"]) == (0.0, 1.0, "cividis")
-    leading = drapes["Deposit model ranked first"]
-    # The classes are drawn from the areas contoured between the cell centres, on squares an
-    # eighth of a cell across, by nearest pixel so no two classes blend.
-    assert leading["classes"] is True and leading["pixels"] == [128, 128]
-    assert leading["image_kind"] == "data" and leading["interpolation"] == "nearest"
-    # A map of a quantity carries its cells' values, which the status bar reads; a class map
-    # says its class by its colour.
-    assert factor["values"]["unit"] == "log10" and "values" not in leading
-    images = {item["name"]: item for item in facts["layers"]["ground_images"]}
-    assert images[f"{label} · relative weight"]["cursor"] == "value"
-    assert images["Deposit model ranked first"]["cursor"] == "class"
-    assert [item["label"] for item in leading["legend"]["classes"]] == [
-        "Barren rock unit", label, "no family observes the cell"
-    ]  # fmt: skip
-    families = drapes["Families of evidence observing each cell"]["legend"]["classes"]
-    assert [item["label"] for item in families][:3] == ["no family", "1 family", "2 families"]
-    # The northern row is outside the licence: clear in every image.
-    for item in drapes.values():
-        image = image_of(item)
-        assert (image[0, :, 3] == 0).all() and (image[1:, :, 3] > 0).any()
-    assert DEPOSIT_MAPS_NOTE in scene["scene_notes"]
-    assert {item["name"] for item in facts["layers"]["ground_images"]} >= set(drapes)
-
-
-def test_the_deposit_maps_contours_and_areas_are_hidden_outlines_with_the_maps(tmp_path):
-    """A deposit-maps run's contours lie on the ground as outline layers, contoured from the
-    run's rasters between the cell centres as its package contours them: each deposit model's
-    Bayes factor against barren ground at Kass and Raftery's bounds, in the factor scale's
-    colours, and its relative weight, then the edges of the ground each model ranks first in the
-    models' colours, all hidden when the page opens and listed with the maps."""
-
-    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.engine.workflows.interpretation_scene import execute
-    from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.deposit_maps import factor_colour
-    from mining_pipeline.products.scene_deposits import (
-        DEPOSIT_MAPS_BETWEEN_NOTE,
-        deposit_map_outlines,
-    )
-    from tests.test_interpretation_scene import _spec
-
-    maps = deposit_runs.deposit_maps_run(
-        tmp_path / "maps", (WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900)
-    )
-    label = "Porphyry Cu-Mo(-Au) stockwork"
-    outlines = deposit_map_outlines(maps, deposit_runs.EPSG)
-    names = [layer["name"] for layer in outlines]
-    assert names == [
-        f"{label} · Bayes factor against barren ground, contours",
-        f"{label} · relative weight, contours",
-        "Deposit model ranked first, outlines",
-    ]
-    factors = outlines[0]["classes"]
-    # The fixture's factors run from 1/1000 to 1000 across the licence: every bound is crossed.
-    assert [item["key"] for item in factors] == [
-        "against_barren:3", "against_barren:20", "against_barren:150"
-    ]  # fmt: skip
-    assert factors[0]["label"] == "Bayes factor 3 against barren ground (positive evidence)"
-    assert factors[0]["colour"] == pytest.approx(color_ramps.hex_to_rgb(factor_colour(3.0)))
-    # No line enters the row outside the licence: every point lies south of the northern row's
-    # cells, at or below the centres of the row beneath it.
-    north = SOUTH + 900 - 50.0 - 25.0
-    assert all(y <= north + 1e-6 for ring in outlines[0]["rings"] for _x, y in ring["pts"])
-    leading = outlines[2]["classes"]
-    assert [item["label"] for item in leading][0] == label
-    assert not any(layer["visible_default"] for layer in outlines)
-    facts = execute(_spec(tmp_path), tmp_path / "out", deposit_maps_run=maps)
-    scene = read_scene_payload(tmp_path / "out" / facts["html"])
-    drawn = {item["name"]: item for item in scene["overlays"]}
-    assert set(names) <= set(drawn)
-    assert {drawn[name]["category"] for name in names} == {"targeting"}
-    assert DEPOSIT_MAPS_BETWEEN_NOTE in scene["scene_notes"]
-
-
 def test_a_view_without_deposit_runs_draws_and_records_none(tmp_path):
-    """Without a deposit-hypotheses or deposit-maps run the view draws no deposit body or map,
-    says nothing of them behind About, and records them as absent."""
+    """Without a deposit-hypotheses run the view draws no deposit body, says nothing of them
+    behind About, and records them as absent."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.engine.workflows.interpretation_scene import execute
-    from mining_pipeline.products.scene_deposits import DEPOSIT_MAPS_NOTE, DEPOSIT_NOTE
+    from mining_pipeline.products.scene_deposits import DEPOSIT_NOTE
     from tests.test_interpretation_scene import _spec
 
     facts = execute(
@@ -509,12 +346,9 @@ def test_a_view_without_deposit_runs_draws_and_records_none(tmp_path):
     )
     scene = read_scene_payload(tmp_path / "out" / facts["html"])
     assert not any("deposit" in body for body in scene["bodies"])
-    assert not any("Deposit maps" in str(item.get("group")) for item in scene["surfaces"])
-    assert (
-        DEPOSIT_NOTE not in scene["scene_notes"] and DEPOSIT_MAPS_NOTE not in scene["scene_notes"]
-    )
+    assert DEPOSIT_NOTE not in scene["scene_notes"]
     assert facts["deposit_hypotheses"] is None
-    assert facts["runs"]["deposit_hypotheses"] is None and facts["runs"]["deposit_maps"] is None
+    assert facts["runs"]["deposit_hypotheses"] is None and "deposit_maps" not in facts["runs"]
     assert facts["layers"]["deposit_bodies"] == facts["layers"]["deposit_bodies_shown"] == 0
 
 
@@ -533,20 +367,23 @@ def test_the_page_names_the_views_own_run(tmp_path):
     assert read_scene_payload(tmp_path / "loose" / facts["html"])["run_id"] == "loose"
 
 
-def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_path, monkeypatch):
+def test_the_operation_takes_the_hypotheses_run_as_a_run_folder_and_passes_its_run_id(
+    tmp_path, monkeypatch
+):
+    """The view takes a deposit-hypotheses run, and no deposit-maps run, whose rasters it no
+    longer lays on its ground."""
+
     from types import SimpleNamespace
 
     from mining_pipeline.engine.workflows import interpretation_scene
     from mining_pipeline.engine.workflows.adapters import interpretation_scene as adapter
 
-    for key in ("deposit_hypotheses_run", "deposit_maps_run"):
-        assert key in adapter.OPERATION.input_keys and key in adapter.OPERATION.run_folder_inputs
+    key = "deposit_hypotheses_run"
+    assert key in adapter.OPERATION.input_keys and key in adapter.OPERATION.run_folder_inputs
+    assert "deposit_maps_run" not in adapter.OPERATION.input_keys
     seen = {}
     monkeypatch.setattr(interpretation_scene, "execute", lambda spec, output, **kw: seen.update(kw))
-    given = {
-        "deposit_hypotheses_run": tmp_path / "hypotheses",
-        "deposit_maps_run": tmp_path / "maps",
-    }
+    given = {"deposit_hypotheses_run": tmp_path / "hypotheses"}
     operation = SimpleNamespace(
         source_spec=tmp_path / "scene.json",
         invocation=SimpleNamespace(parameters={}),
@@ -557,7 +394,7 @@ def test_the_operation_takes_both_runs_as_run_folders_and_passes_its_run_id(tmp_
     adapter._run(operation, SimpleNamespace(run_id="nkh-scene-r9"), tmp_path / "out")  # ty: ignore[invalid-argument-type]
     assert seen["run_id"] == "nkh-scene-r9"
     assert seen["deposit_hypotheses_run"] == tmp_path / "hypotheses"
-    assert seen["deposit_maps_run"] == tmp_path / "maps"
+    assert "deposit_maps_run" not in seen
 
 
 def test_every_deposit_model_has_a_colour_of_its_own():
@@ -678,12 +515,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.ticks=[...document.querySelectorAll('#layers-deposits input[data-i]')].map(t=>[+t.dataset.i,t.checked]);
   result.inGeophysics=[...document.querySelectorAll('#layers-geophysics input[data-i]')].map(t=>+t.dataset.i).filter(i=>i===top||i===other);
   result.visible=[visible[top],visible[other]];result.opacity=[bodyOpacity(top),bodyOpacity(other)];
-  // The shells of both inversions open hidden; one switched on is drawn solid.
+  // The shells of both inversions open shown with the bodies, solid; one switched off leaves the
+  // bodies drawn.
   const shells=S.bodies.map((_,i)=>i).filter(i=>!S.bodies[i].deposit&&!S.bodies[i].certainty&&S.bodies[i].quantity!=='coincidence');
-  result.shellsOpen=shells.filter(i=>visible[i]).length;
+  result.shellsOpen=[shells.filter(i=>visible[i]).length,shells.length];
   const shell=shells.find(i=>S.bodies[i].scope.startsWith('ip: '));
+  result.shellOn=[visible[shell],bodyOpacity(shell)];
   document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
-  result.shellOn=[visible[shell],bodyOpacity(shell),visible[top]];
+  result.shellOff=[visible[shell],visible[top]];
   document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
   const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
   result.labels=depositLabels();
@@ -729,8 +568,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
     rank with their leading model and weight, a magnetic body called in words; every body is shown
     when the page opens, solid whether it glows or not (the owner's request of 9 December 2026),
-    and the shells of their inversions hidden, a tick away and solid when switched
-    on (the owner's decision of 3 December 2026). Each is labelled by its rank, its leading
+    and the shells of their inversions shown with them, solid (the owner's decision of 9 December
+    2026, where they opened hidden). Each is labelled by its rank, its leading
     model's short name, and that model's Bayes factor against barren ground with its band of
     evidence (the full name, the weights and barren ground first on its label's hover), in one
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
@@ -768,8 +607,9 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
-    assert result["shellsOpen"] == 0
-    assert result["shellOn"] == [True, 1, True]
+    opened, shells = result["shellsOpen"]
+    assert opened == shells > 0
+    assert result["shellOn"] == [True, 1] and result["shellOff"] == [False, True]
     # At opening the body a deposit model leads, which glows, is named, and the barren-first one,
     # too weak to glow, is not (the owner's request of 9 December 2026): it is named while the
     # pointer rests on it and while its details are open, and with Label everything on.

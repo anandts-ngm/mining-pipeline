@@ -751,45 +751,18 @@ def test_a_zonation_map_names_its_areas_once_its_marks_are_drawn():
     assert not box(x0, y0, x1, y1).intersects(trace)
 
 
-def test_the_zonation_s_contours_are_the_3d_view_s_and_no_sheet_or_table_draws_them(tmp_path):
-    """Each population's surfaces and proximity index are contoured between their cell centres
-    for the 3-D view: a P50 at the median and 90th percentile of its own mapped cells, the index
-    at 0 and its quantiles above 0, entering no unmapped cell. The sheets draw the surfaces as
-    images alone (the owner's request of 7 December 2026): no map draws a contour line, label or
-    key entry, and neither the package's GeoPackage nor the zonation's own holds a table of
-    them."""
-
-    import shapely
-    from rasterio.features import shapes
-    from shapely.geometry import shape
+def test_no_sheet_or_table_contours_the_zonation(tmp_path):
+    """The sheets draw a zonation's surfaces and proximity index as images alone, and nothing
+    contours them (the 3-D view draws no outline of an interpolated field, the owner's decisions
+    of 9 December 2026): no map draws a contour line, label or key entry, and neither the
+    package's GeoPackage nor the zonation's own holds a table of them."""
 
     from mining_pipeline.engine.workflows.geochemistry_package import execute
-    from mining_pipeline.products import between_centres, zonation_sheets
-    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from mining_pipeline.products import zonation_sheets
     from tests.helpers.zonation import zonation_run
 
     spec = _runs(tmp_path)
     zonation = zonation_run(tmp_path)
-    run = read_zonation_run(zonation)
-    population, surface = run.mapped[0]
-    lines = zonation_sheets.surface_contours(population, surface)
-    p50 = np.flipud(surface.layers["p50"])
-    mapped = p50[np.isfinite(p50)]
-    quantiles = between_centres.display_standard().zonation.cell_quantiles
-    assert [line.level for line in lines] == pytest.approx(
-        [float(np.quantile(mapped, q)) for q in quantiles]
-    )
-    assert [line.rule for line in lines] == ["median", "90th percentile"]
-    transform = zonation_sheets.grid_transform(population)
-    area = shapely.union_all(
-        [shape(g) for g, v in shapes(np.isfinite(p50).astype("uint8"), transform=transform) if v]
-    )
-    for line in lines:
-        assert area.buffer(1e-6).contains(line.geometry)
-    index = zonation_sheets.index_contours(population)
-    assert index and index[0].level == 0.0 and all(line.level > 0 for line in index[1:])
-    assert not hasattr(zonation_sheets, "draw_contours")
-    assert not hasattr(zonation_sheets, "contour_table")
 
     figures = []
     original = zonation_sheets.sheet_package.side_column
@@ -798,16 +771,9 @@ def test_the_zonation_s_contours_are_the_3d_view_s_and_no_sheet_or_table_draws_t
         figures.append(page.figure)
         return original(page, **kwargs)
 
-    def refused(*args, **kwargs):
-        raise AssertionError("a sheet contoured a zonation surface")
-
     from unittest.mock import patch
 
-    with (
-        patch.object(zonation_sheets.sheet_package, "side_column", keeping),
-        patch.object(zonation_sheets, "surface_contours", refused),
-        patch.object(zonation_sheets, "index_contours", refused),
-    ):
+    with patch.object(zonation_sheets.sheet_package, "side_column", keeping):
         execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
     # The plan, the zonation's index, its two P50s and their two variances.
     assert len(figures) == 6
@@ -824,7 +790,7 @@ def test_the_zonation_s_contours_are_the_3d_view_s_and_no_sheet_or_table_draws_t
         (tmp_path / "out" / "package" / "Test_Geochemistry_Package_Facts.json").read_text("utf-8")
     )
     assert "Drawn between cell centres" in json.dumps(facts)
-    assert "the 3-D view contours the surfaces" in facts["zonation"]["between_centres"]["note"]
+    assert "without contours" in facts["zonation"]["between_centres"]["note"]
     # A reader is told how the map is drawn, not who chose it when.
     assert "owner" not in json.dumps(facts)
 

@@ -95,7 +95,6 @@ def test_the_mapping_run_holds_the_mapping_alone(project, monkeypatch, tmp_path)
     mapping's data reads them from it."""
 
     from mining_pipeline.core.interpretation.deposit_sources import system_rasters
-    from mining_pipeline.products import scene_imagery
 
     folder, *_ = _sealed_mapping(project, monkeypatch, tmp_path)
 
@@ -120,11 +119,9 @@ def test_the_mapping_run_holds_the_mapping_alone(project, monkeypatch, tmp_path)
     }
     assert {"area.gpkg", "structures.gpkg", "mineral_systems.json"} <= bound
     assert not {"dem.tif", "block.gpkg"} & bound
-    # The drill calculation's and the deposit maps' satellite source and the 3-D view read the
-    # mapping's own files.
+    # The drill calculation's and the deposit maps' satellite source reads the mapping's own
+    # files.
     assert system_rasters(folder, EPSG, ["porphyry"])["porphyry"].minimum_groups == 3
-    assert scene_imagery.mineral_system_drapes(folder, "ms-r1")
-    assert scene_imagery.mineral_system_overlays(folder, "ms-r1")
 
 
 def _combined_drawing(systems: Path, satellite: Path, geology: Path, output: Path, provenance):
@@ -287,15 +284,15 @@ def test_the_package_refuses_a_run_that_is_not_a_sealed_mapping(project, monkeyp
 
 
 def test_the_readers_of_a_mapping_read_the_mapping_and_the_licence_project_its_package():
-    """The deposit models, deposit maps and 3-D view read the mapping's data from the mapping's
-    run; the package reads one sealed mapping run; the licence project gathers packages, the
-    mineral-systems package among them."""
+    """The deposit models and deposit maps read the mapping's data from the mapping's run; the
+    3-D view, which drapes no map on the ground, does not read it; the package reads one sealed
+    mapping run; the licence project gathers packages, the mineral-systems package among them."""
 
     from mining_pipeline.engine.phase_registry import OPERATION_IDS, operation_spec
 
-    for reader in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps",
-                   "interpretation.scene"):  # fmt: skip
+    for reader in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps"):
         assert "mineral_systems_run" in operation_spec(reader).run_folder_inputs
+    assert "mineral_systems_run" not in operation_spec("interpretation.scene").run_folder_inputs
     package = operation_spec(PACKAGE)
     assert package.input_keys == package.run_folder_inputs == ("mineral_systems_run",)
     assert OPERATION_IDS.index(PACKAGE) == OPERATION_IDS.index(MAPPING) + 1

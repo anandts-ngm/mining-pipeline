@@ -89,16 +89,12 @@ CHECKS = r"""
   result.placed=[...new Set([...document.querySelectorAll('#hud input[data-i]')].map(t=>{const bd=S.bodies[+t.dataset.i];return `${bd.deposit?'deposit':bd.category}:${t.closest('details.method-group,#layers-deposits').id}`;}))].sort();
   for(const id of ['toolbar','action-bar','dock','hud','legend','labels','coords','compass','minimap'])sweep(id,document.getElementById(id));
   check('title',document.title);
-  // Every ground image of every list (Magnetics', IP's and the maps') with its legend, and every
-  // drill-log channel with its own.
-  result.groundLists=[...document.querySelectorAll('select[data-drape]')].map(drape=>[drape.id,drape.options.length]);
-  for(const drape of document.querySelectorAll('select[data-drape]'))for(const option of [...drape.options]){drape.value=option.value;drape.dispatchEvent(new Event('change'));sweep('legend '+option.value,document.getElementById('legend'));}
+  // Every drill-log channel with its legend.
   const channel=document.getElementById('drill-log-channel');
   for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
    for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
-  // The details of every shell, its part below the depth of investigation, part, hole, log
-  // reading, outline and dug trench.
-  const keys=[...S.bodies.map((_,i)=>'body:'+i),...S.bodies.flatMap((b,i)=>b.beyond_doi_basis?['beyond:'+i]:[]),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
+  // The details of every shell, part, hole, log reading, outline and dug trench.
+  const keys=[...S.bodies.map((_,i)=>'body:'+i),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
    ...drillLogs.picks.map(p=>p.key),...overlayFeatures.map(m=>`overlay:${m.ov}:${m.ri}`),
    ...(S.textured||[]).flatMap((t,i)=>t.trench?['trench:'+i]:[])];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
@@ -175,7 +171,13 @@ def _joint_ip_run(root: Path) -> Path:
         mesh.cell_data[field] = values
     for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index"):
         mesh.cell_data[name] = np.where(centres[:, 2] > 850.0, 0.1, 0.9)
+    mesh.cell_data["depth_below_surface_m"] = 1010.0 - centres[:, 2]
     mesh.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    # The level its inversion judged the depth of investigation at, which the view cuts each
+    # shell's cells by; a model recording none has no cells drawn.
+    (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"depth_of_investigation": {"threshold": 0.4}}), encoding="utf-8"
+    )
     for quantity, scope_name in (
         ("chargeability", "IP_3D"),
         ("conductivity", "IP_3D_Conductors"),
@@ -213,10 +215,10 @@ TRANSLATIONS = {
 def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     """Switched to Mongolian, a view of every kind of layer - magnetic and joint 3-D IP shells
     (chargeability, conductors and resistors), how certain the magnetic bodies are and where a
-    magnetic and a chargeable body coincide, IP sections and lines, samples, zonation,
+    magnetic and a chargeable body coincide, IP sections and lines, samples,
     historical holes with their logs, proposed holes classed and unclassed (a deposit-body hole
     among them), trenches, a geological
-    map, sub-areas, and the bodies and maps of the deposit hypotheses - shows no
+    map, sub-areas, and the bodies of the deposit hypotheses - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
 
@@ -233,7 +235,6 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         with_surveys,
         with_trenches,
     )
-    from tests.helpers.zonation import zonation_run
     from tests.test_drill_pxrf_tracks import database_run
     from tests.test_interpretation_scene import _area_view
     from tests.test_ip_package import E0, EPSG, N0
@@ -272,7 +273,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         members=lambda index, values: [values * factor for factor in np.linspace(0.6, 1.4, 9)],
     )
     # The south's magnetic body and a chargeable body west of it ranked by a deposit-hypotheses
-    # run, the chargeable one with a deposit model first, and a deposit-maps run over the licence.
+    # run, the chargeable one with a deposit model first.
     ranked = joint_ip_run(
         tmp_path / "joint-ranked",
         (E0 - 150.0, N0 - 275.0, 700.0),
@@ -296,9 +297,6 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             },
             "G01-SCALAR-01": {"magnetic": ["direct"], "intrusion_proximity": ["remote"]},
         },
-    )
-    maps = deposit_runs.deposit_maps_run(
-        tmp_path / "maps", (E0 - 200, N0 - 300, E0 + 700, N0 + 500), epsg=EPSG
     )
     facts, out = _area_view(
         tmp_path,
@@ -329,18 +327,13 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
             ),
             ranked,
         ],
-        zonation_run=zonation_run(tmp_path / "zonation"),
         database_run=database,
         deposit_hypotheses_run=hypotheses,
-        deposit_maps_run=maps,
         collar_only=True,
     )
     assert facts["layers"]["historical_collars_without_depth"] == 1
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
-    # The magnetic shells reach below their models' depth of investigation, so the switch that
-    # draws those parts, their legend row and their details are swept too.
-    assert facts["layers"]["shells_with_part_beyond_doi"]
     # Every deposit body opens shown; the checks switch every layer on before reading the page.
     assert facts["layers"]["deposit_bodies"] == facts["layers"]["deposit_bodies_shown"] == 2
     scene = read_scene_payload(out / facts["html"])
@@ -416,59 +409,13 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     ]
 
 
-def test_remote_sensing_in_mongolian_leaves_only_the_runs_own_labels(tmp_path):
-    """The satellite and mineral-system layers in Mongolian: their groups, legends and notes are
-    the dictionary's; the scenes', layers' and classes' names the runs record stay as they are."""
-
-    from tests.test_interpretation_scene import _mineral_systems_run, _satellite_run, _spec
-
-    spec = _spec(tmp_path)
-    declared = json.loads(spec.read_text(encoding="utf-8"))
-    declared["translations"] = {
-        "mn": {
-            "Test licence": "Туршилтын тусгай зөвшөөрөл",
-            "Block": "Блок",
-            "Porphyry Cu-Mo-Au": "Порфирын Cu-Mo-Au",
-            "Silica": "Цахиурлаг",
-        }
-    }
-    spec.write_text(json.dumps(declared), encoding="utf-8")
-    from mining_pipeline.engine.workflows.interpretation_scene import execute
-
-    facts = execute(
-        spec,
-        tmp_path / "out",
-        satellite_run=_satellite_run(tmp_path / "satellite"),
-        mineral_systems_run=_mineral_systems_run(tmp_path / "minerals"),
-    )
-    # The runs' own labels: their ids, the satellite scenes and layers and the provider's
-    # classes, and the candidate area's id.
-    data = {
-        "out",
-        "satellite",
-        "minerals",
-        "S2",
-        "EMIT",
-        "NaturalRGB",
-        "Ferric",
-        "MineralId",
-        "Provider code 0",
-        "Provider code 8",
-        "RGB wavelengths",
-        "um",
-        "Categorical provider codes",
-        "PORPHYRY-001",
-    }
-    result = _mongolian(tmp_path, tmp_path / "out" / facts["html"], data)
-    assert "error" not in result, result
-    assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
-
-
 #: Where the viewer's scripts write words of their own: what they hand the dictionary (``say``,
-#: ``format``), a details row's label, a table column's heading, a details title and the name a
-#: lookup table gives a key (a quantity's, a log status's, a drape group's).
+#: ``format``), a panel row's label (``row``, which hands it to the dictionary), a details row's
+#: label, a table column's heading, a details title and the name a lookup table gives a key (a
+#: quantity's, a log status's, a drape group's).
 VIEWER_WORDS = (
     re.compile(r"\b(?:say|format)\(\s*(['\"])((?:(?!\1).)+)\1"),
+    re.compile(r"\brow\(\s*(['\"])([A-Z][^'\"]*)\1"),
     re.compile(r"\[\s*(['\"])([A-Z][^'\"]*)\1\s*,"),
     re.compile(r"\[\s*(['\"])[a-z_0-9]+\1\s*,\s*(['\"])([A-Z][^'\"]*)\2\s*\]"),
     re.compile(r"\b(?:title|subtitle)\s*:\s*(['\"])([^'\"]+)\1"),
@@ -485,7 +432,9 @@ def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
     """The words the viewer's scripts write themselves, including those only a local hole log,
     a lost graphics device or an unlocated record shows, which no licence fixture reaches, and
     the words, tooltips and names the page's own markup gives its controls, are each in the
-    Mongolian dictionary."""
+    Mongolian dictionary. A word the dictionary's sentence rules change without translating
+    (``at most`` read as ``≤``) is still missing: its Mongolian holds no Mongolian letter though
+    its English holds an English word the page does not keep on purpose (``KEPT``)."""
 
     node = require_node("the viewer's dictionary")
     words = sorted(
@@ -503,8 +452,11 @@ def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
     assert "Back to the opening view" in words and "North arrow" in words
     checks = f"""
 const words={json.dumps(words, ensure_ascii=False)};
+const kept=new Set({json.dumps(KEPT)});
 const english=words.map(word=>SceneI18n.format(word));SceneI18n.set('mn');
-const missing=words.filter((word,i)=>SceneI18n.format(word)===english[i]&&SceneI18n.t(word)===word);
+const wordy=word=>(word.replace(/\\{{\\d+\\}}/g,' ').match(/[A-Za-z]+/g)||[]).some(token=>token.length>2&&/[a-z]/.test(token)&&!kept.has(token));
+const missing=words.filter((word,i)=>(SceneI18n.format(word)===english[i]&&SceneI18n.t(word)===word)
+ ||(wordy(word)&&!/[\\u0400-\\u04FF]/.test(SceneI18n.t(word)+SceneI18n.format(word))));
 if(missing.length){{console.error(JSON.stringify(missing,null,1));process.exit(1);}}
 """
     run_node(
@@ -525,31 +477,6 @@ const assert=require('node:assert/strict'),{t,format,letter}=SceneI18n;
 SceneI18n.configure({translations:{mn:{'South':'Өмнөд хэсэг','Soil, Vanta':'Хөрс, Vanta'}}});SceneI18n.set('mn');
 assert.equal(t('Surface samples: W'),'Гадаргын дээж: W');
 assert.equal(t('Reduced to the pole (nT) · walking survey · mag-r1'),'Туйлд шилжүүлсэн орон (nT) · явган зураглал · mag-r1');
-// A magnetic map's heading, its group told apart by its run, and its note with the cells left blank.
-assert.equal(t('Licence-wide · merged flown and walking field'),'Тусгай зөвшөөрлийн хэмжээнд · агаарын ба явган зураглалын нэгтгэсэн орон');
-assert.equal(t('South · merged field of the flown blocks · mag-r2'),'Өмнөд хэсэг · агаарын блокуудын нэгтгэсэн орон · mag-r2');
-assert.equal(t('XV_Ground_Magnetic_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it, between the cell centres.'),'mag-r1 ажиллагааны XV_Ground_Magnetic_tilt_derivative_v01.tif, соронзон багцын зурдагаар, нүдний төвүүдийн хооронд.');
-assert.equal(t("XV_Magnetic_Merged_tilt_derivative_v01.tif of run mag-r1, as the magnetics package draws it, between the cell centres. Cells more than 394 m from any reading (2,935 ha of 12,012 ha) are left blank, as on the run's sheets; the GeoTIFF keeps their values."),
- 'mag-r1 ажиллагааны XV_Magnetic_Merged_tilt_derivative_v01.tif, соронзон багцын зурдагаар, нүдний төвүүдийн хооронд. Аль ч уншилтаас 394 m-ээс хол нүднүүдийг (12,012 ha-гаас 2,935 ha) ажиллагааны зургуудын адил хоосон үлдээсэн; GeoTIFF файл тэдгээрийн утгыг хадгална.');
-// The contours drawn between a grid's cell centres (the owner's decisions of 2 December 2026):
-// a magnetic grid's outline named after its image, its two classes, and the deposit maps' and
-// the zonation's outlines and classes.
-assert.equal(t('walking survey · Residual total magnetic intensity (nT) · contours'),'явган зураглал · Үлдэгдэл бүрэн соронзон орон (nT) · контур');
-assert.equal(t('contour every 20 nT'),'контур 20 nT тутамд');
-assert.equal(t('index contour every 100 nT'),'тэргүүлэх контур 100 nT тутамд');
-assert.equal(t('Porphyry Cu-Mo(-Au) stockwork · Bayes factor against barren ground, contours'),'Порфирын Cu-Mo(-Au) штокверк · Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор, контур');
-assert.equal(t('Porphyry Cu-Mo(-Au) stockwork · relative weight, contours'),'Порфирын Cu-Mo(-Au) штокверк · харьцангуй жин, контур');
-assert.equal(t('Deposit model ranked first, outlines'),'Нэгдүгээр эрэмбэтэй ордын загвар, хүрээ');
-assert.equal(t('Bayes factor 3 against barren ground (positive evidence)'),'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор 3 (эерэг нотолгоо)');
-assert.equal(t('Bayes factor 150 against barren ground (very strong evidence)'),'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор 150 (маш хүчтэй нотолгоо)');
-assert.equal(t('relative weight 0.75'),'харьцангуй жин 0.75');
-assert.equal(t('Soil, Vanta: Cu/Zn P50, contours'),'Хөрс, Vanta: Cu/Zn P50, контур');
-assert.equal(t('Soil, Vanta: proximity index, contours'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс, контур');
-assert.equal(t('P50 0.541 (median of the mapped cells)'),'P50 0.541 (зураглагдсан нүднүүдийн медиан)');
-assert.equal(t('0.367 (90th percentile of the mapped cells)'),'0.367 (зураглагдсан нүднүүдийн 90-р перцентиль)');
-assert.equal(t('0 (neither proximal nor distal)'),'0 (ойр ч биш, хол ч биш)');
-assert.equal(t('probability 0.9'),'магадлал 0.9');
-assert.equal(t('Soil, Vanta: proximity index'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс');
 assert.equal(t('South · Geology'),'Өмнөд хэсэг · Геологи');
 assert.equal(t('doi_dc_index at most 0.4'),'doi_dc_index ≤ 0.4');
 assert.equal(format('top {0} m below ground',12),'орой газраас доош 12 m');

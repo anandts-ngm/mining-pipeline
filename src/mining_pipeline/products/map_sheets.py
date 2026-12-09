@@ -503,9 +503,9 @@ def draw_classes(
     each of ``layers`` (layers by rows by columns, row 0 the northern) over ``extent`` is
     interpolated between the cell centres on the same squares (``between_centres.fine``), and
     each square takes the class ``classify`` gives it from the interpolated layers (by default
-    the index of the largest, ties to the earlier, as ``numpy.argmax`` gives it and
-    ``between_centres.leading`` draws the areas), coloured as ``colours`` (class to colour)
-    gives it. A square where any layer holds no value, or whose class has no colour, is blank.
+    the index of the largest, ties to the earlier, as ``numpy.argmax`` gives it), coloured as
+    ``colours`` (class to colour) gives it. A square where any layer holds no value, or whose
+    class has no colour, is blank.
     Returns the image and the classes it colours, sorted (a key lists those and no other), or
     ``None`` and none where no cell lies in the frame."""
 
@@ -1251,16 +1251,13 @@ def raster_to_frame(
     return stack, (cell_x + cell_y) / 2.0
 
 
-def raster_in_crs(
-    path: Path, bands: Sequence[int], epsg: int, *, kind: ImageKind = ImageKind.DATA
-) -> tuple[np.ndarray, list[float]]:
+def raster_in_crs(path: Path, bands: Sequence[int], epsg: int) -> tuple[np.ndarray, list[float]]:
     """A raster's ``bands`` in ``epsg`` at its own grid, north row first, masked cells NaN, and
     its extent (west, south, east, north).
 
-    A data raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell
-    by nearest neighbour: a provider class code or a value is moved, never blended with its
-    neighbours into one the run did not hold. A picture (a natural colour) is warped bilinearly
-    (``ImageKind.warp``).
+    A raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell by
+    nearest neighbour: a provider class code or a value is moved, never blended with its
+    neighbours into one the run did not hold.
     """
 
     import rasterio
@@ -1285,7 +1282,7 @@ def raster_in_crs(
                 dst_transform=transform,
                 dst_crs=crs,
                 dst_nodata=np.nan,
-                resampling=kind.warp,
+                resampling=ImageKind.DATA.warp,
             )
     west, south, east, north = array_bounds(height, width, transform)
     return values.astype(float), [float(west), float(south), float(east), float(north)]
