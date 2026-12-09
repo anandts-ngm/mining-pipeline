@@ -32,7 +32,7 @@ from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
 from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
-from mining_pipeline.products import color_ramps, data_marks, map_sheets, pdf_map
+from mining_pipeline.products import color_ramps, data_marks, ip_fit_panels, map_sheets, pdf_map
 from mining_pipeline.products.ip_package_outputs import line_title
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
@@ -1359,55 +1359,16 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         footer="DC / IP model interpretation; inspect fit and DOI support.",
     )
     spacing = float(meta.get("electrode_spacing_m") or 50.0)
-    rho_values = readings["rho_a_ohm_m"].to_numpy(float)
-    rho_prediction = readings["rho_a_predicted_ohm_m"].to_numpy(float)
-    rho_scale = color_ramps.resolve_scale(
-        color_ramps.quantity_style("resistivity", unit="ohm-m"),
-        rho_values,
-        comparison_values=(rho_prediction,),
-    )
-    rho_obs = np.log10(np.where(rho_values > 0, rho_values, np.nan))
-    rho_pred = np.log10(np.where(rho_prediction > 0, rho_prediction, np.nan))
-    lim = tuple(np.log10([rho_scale.minimum, rho_scale.maximum]))
-    m_obs = readings["m_mv_v"].to_numpy(float)
-    m_pred = readings["m_predicted_mv_v"].to_numpy(float)
-    charge_scale = color_ramps.resolve_scale(
-        color_ramps.quantity_style(
-            "chargeability", unit="mV/V", signed=bool(np.any(np.r_[m_obs, m_pred] < 0))
-        ),
-        m_obs,
-        comparison_values=(m_pred,),
-    )
-    mlim = (charge_scale.minimum, charge_scale.maximum)
-    panels = (
-        ("Apparent resistivity, observed (log10 ohm-m)", rho_obs, rho_scale.palette, lim),
-        ("Apparent resistivity, predicted (log10 ohm-m)", rho_pred, rho_scale.palette, lim),
-        (
-            "Resistivity misfit / uncertainty",
-            readings["dc_normalised_residual"],
-            DIVERGING,
-            (-3, 3),
-        ),
-        ("Apparent chargeability, observed (mV/V)", m_obs, charge_scale.palette, mlim),
-        ("Apparent chargeability, predicted (mV/V)", m_pred, charge_scale.palette, mlim),
-        (
-            "Chargeability misfit / uncertainty",
-            readings["ip_normalised_residual"],
-            DIVERGING,
-            (-3, 3),
-        ),
-    )
     # Every reading is a mark of its own at its pseudo-location, along the line and in
     # pseudo-depth at one scale where the panel holds it (``data_marks``).
-    marks = data_marks.pseudosection_marks(
-        readings["pseudo_x_m"].to_numpy(float),
-        readings["pseudo_depth_m"].to_numpy(float),
-        order=readings["reading"].to_numpy() if "reading" in readings else None,
-    )
+    fitted = ip_fit_panels.fit_panels(readings)
+    marks = fitted.marks
+    rho_scale, charge_scale = fitted.panels[0].scale, fitted.panels[3].scale
     x0, d0, x1, d1 = marks.bounds()
     across, up = data_marks.true_scale(x1 - x0, d1 - d0, 300.0, 100.0, level=marks.height[0])
     scaled = data_marks.scale_statement(across, up)
-    for index, (title, values, ramp, (vmin, vmax)) in enumerate(panels):
+    for index, panel in enumerate(fitted.panels):
+        title, ramp, (vmin, vmax) = panel.title, panel.ramp, panel.limits
         left, top = 48.0 + (index // 3) * 400.0, 519.0 - (index % 3) * 130.0
         width, height = (x1 - x0) * across, (d1 - d0) * up
         content.extend(("0 0 0 rg", pdf_map.pdf_text(left, top + 6, f"{title}; {scaled}", 7)))
@@ -1417,7 +1378,7 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
                 top - (marks.y + marks.height / 2 - d0) * up,
                 marks.width * across,
                 marks.height * up,
-                data_marks.ramp_colours(np.asarray(values, float), ramp, vmin, vmax),
+                panel.colours(),
             )
         )
         content.extend(_rect(left, top - height, width, height))

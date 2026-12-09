@@ -265,12 +265,14 @@ const SceneModelCells = (() => {
         }
         return found ? base : 0;
     }
-    /** A running median over ``window`` values about each, the twin of
+    /** Each of ``values`` as the median of those whose ``positions`` (ascending, along a
+        line) lie within ``halfWidth`` metres of its own, the twin of
         ip_section_display.running_median: NaN where its window holds no number. */
-    function runningMedian(values: ArrayLike<number>, window: number) {
-        const half = Math.floor(window / 2), out: number[] = [];
-        for (let i = 0; i < values.length; i++) {
-            const part = Array.from(values).slice(Math.max(0, i - half), i + half + 1).filter(Number.isFinite).sort((a, b) => a - b), n = part.length;
+    function runningMedian(values: ArrayLike<number>, positions: ArrayLike<number>, halfWidth: number) {
+        // The same tolerance as the packages' keeps a neighbour exactly halfWidth away inside.
+        const reach = halfWidth + 1e-6, all = Array.from(values), out: number[] = [];
+        for (let i = 0; i < all.length; i++) {
+            const part = all.filter((value, k) => Math.abs(positions[k] - positions[i]) <= reach && Number.isFinite(value)).sort((a, b) => a - b), n = part.length;
             out.push(!n ? NaN : n % 2 ? part[(n - 1) / 2] : (part[n / 2 - 1] + part[n / 2]) / 2);
         }
         return out;

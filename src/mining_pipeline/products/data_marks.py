@@ -20,6 +20,7 @@ from mining_pipeline.products import color_ramps
 __all__ = [
     "MIN_LEVEL_PT",
     "Marks",
+    "fill_axes",
     "fill_commands",
     "observation_marks",
     "pseudosection_marks",
@@ -197,6 +198,35 @@ def fill_commands(left, bottom, width, height, colours) -> list[str]:
     if current is not None:
         commands.append("f")
     return commands
+
+
+def fill_axes(axes, marks: Marks, colours, *, across: float, up: float) -> None:
+    """The marks drawn into matplotlib ``axes`` whose data units are the marks' metres, each
+    rectangle in its own colour in the order given, as :func:`fill_commands` fills a PDF page:
+    one drawn at ``across`` and ``up`` points per metre narrower or shorter than ``MIN_MARK_PT``
+    is widened to it about its centre."""
+
+    from matplotlib.collections import PolyCollection
+
+    width = np.maximum(marks.width, MIN_MARK_PT / max(across, 1e-12))
+    height = np.maximum(marks.height, MIN_MARK_PT / max(up, 1e-12))
+    left, right = marks.x - width / 2, marks.x + width / 2
+    low, high = marks.y - height / 2, marks.y + height / 2
+    corners = np.stack(
+        (
+            np.column_stack((left, low)),
+            np.column_stack((right, low)),
+            np.column_stack((right, high)),
+            np.column_stack((left, high)),
+        ),
+        axis=1,
+    )
+    axes.add_collection(
+        PolyCollection(
+            list(corners), facecolors=np.asarray(colours, float), edgecolors="none",
+            antialiased=False,
+        )
+    )  # fmt: skip
 
 
 def scale_statement(across: float, up: float) -> str:

@@ -338,12 +338,18 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     facts = _facts(out)
     pages = facts["pages"]
     sheets = [page.split("_", 3)[-1] for page in pages]
+    # The fit confidence and the chargeable ground follow the summary; each line's data fit
+    # follows its sections. One receiver's lines have no receivers sheet.
     assert sheets == [
         "Summary.png",
+        "Fit_Confidence.png",
+        "Chargeable_Ground_01.png",
         "Licence_Plan.png",
         "Line_Notes.png",
         "Line_L1_Sections.png",
+        "Line_L1_Data_Fit.png",
         "Line_L2_Sections.png",
+        "Line_L2_Data_Fit.png",
         "Area_A_Plan.png",
         "Methods.png",
         "Sources.png",
@@ -361,12 +367,13 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         page.extract_text().replace(" ", "") for page in PdfReader(out / "package" / document).pages
     ]
     assert [next(name for name in [*pages, document] if name in text) for text in area] == [
-        pages[5],
+        pages[9],
         document,
-        pages[3],
-        *pages[6:],
+        pages[5],
+        pages[6],
+        *pages[10:],
     ]
-    package_notes = PdfReader(out / "package" / facts["pdf"]).pages[2].extract_text()
+    package_notes = PdfReader(out / "package" / facts["pdf"]).pages[4].extract_text()
     assert "L2" in package_notes.replace(" ", "")
     assert "NotestothelinepagesofAreaA" in area[1]
     assert "L1" in area[1] and "L2" not in area[1]
@@ -524,9 +531,117 @@ def test_a_chargeable_stretch_is_where_the_section_s_cells_reach_its_threshold_i
     assert (stretch["from_m"], stretch["to_m"]) == (25.0 - DISPLAY / 2, 47.5 + DISPLAY / 2)
     assert stretch["peak_mv_v"] == 20.0 and stretch["top_depth_m"] == 10.0
     assert 10.0 <= stretch["peak_depth_m"] <= 20.0
+    assert stretch["base_depth_m"] == 20.0 and stretch["median_mv_v"] == 20.0
+    # It ends 30 m above the DOI, so the readings see where it ends.
+    assert stretch["open_at_depth"] is False
     assert stretch["geometry"].bounds == pytest.approx(
         (E0 + 25.0 - DISPLAY / 2, N0, E0 + 47.5 + DISPLAY / 2, N0)
     )
+    # Chargeable ground down to the DOI line is open at depth: where it ends is not seen.
+    field[np.ix_((depth >= 10.0) & (depth <= 50.0), (x >= 25.0) & (x <= 47.5))] = 20.0
+    field[np.ix_((depth >= 30.0) & (depth <= 50.0), x == 40.0)] = 26.0
+    (deep,) = chargeable_stretches(section)  # ty: ignore[invalid-argument-type]
+    assert deep["open_at_depth"] is True and deep["base_depth_m"] == 50.0
+    assert deep["peak_mv_v"] == 26.0 and deep["median_mv_v"] == 20.0
+
+
+def test_the_chargeable_cells_below_a_sections_doi_line_are_counted():
+    from mining_pipeline.products.ip_package_outputs import chargeable_below_doi
+
+    cells = pd.DataFrame(
+        {
+            "along_m": [10.0, 10.0, 30.0, 30.0, 150.0],
+            "elevation_m": [990.0, 940.0, 940.0, 920.0, 920.0],
+            "chargeability_mv_v": [12.0, 12.0, 5.0, 11.0, 30.0],
+        }
+    )
+    line = SimpleNamespace(
+        cells=cells, chargeable_mv_v=10.0, electrode_from=0.0, electrode_to=100.0
+    )
+    x = np.arange(0.0, 100.1, DISPLAY)
+    section = SimpleNamespace(line=line, x=x, doi={"chargeability": np.full(x.size, 950.0)})
+    # Above the line (990 m), under the threshold (5 mV/V) and beyond the spread (150 m) are
+    # not counted.
+    assert chargeable_below_doi(section) == 2  # ty: ignore[invalid-argument-type]
+
+
+def test_a_lines_fit_confidence_is_read_from_its_runs_records():
+    from mining_pipeline.products.ip_package_outputs import fit_confidence
+
+    metadata = {
+        "dc": {"normalised_rms": 1.4, "objective_normalised_rms": 1.0, "large_residuals": 10,
+               "target_phi_d": 200, "status": "FIT_TARGET_REACHED"},
+        "ip": {"normalised_rms": 1.1, "objective_normalised_rms": 0.98, "large_residuals": 0,
+               "target_phi_d": 198, "status": "FIT_TARGET_REACHED"},
+        "sensitivity_ensemble": {"accepted_members": 6, "total_members": 9},
+        "depth_of_investigation": {"agreement": {"ip": {"agreeing_fraction": 0.9}}},
+    }  # fmt: skip
+    found = fit_confidence(SimpleNamespace(metadata=metadata))
+    assert found["dc_nrms"] == 1.4 and found["dc_robust_nrms"] == 1.0
+    assert found["dc_share_beyond_3"] == 0.05 and found["ip_share_beyond_3"] == 0.0
+    assert (found["ensemble_accepted"], found["ensemble_members"]) == (6, 9)
+    assert found["doi_agreement_ip"] == 0.9 and found["doi_agreement_dc"] is None
+    # A run with no ensemble and no fit record says so rather than a number.
+    bare = fit_confidence(SimpleNamespace(metadata={}))
+    assert bare["ensemble_members"] is None and bare["ip_share_beyond_3"] is None
+
+
+def test_the_threshold_rule_names_each_chargeability_definitions_floor():
+    from mining_pipeline.products.ip_package_outputs import threshold_rule_words
+
+    lines = [
+        SimpleNamespace(metadata={"chargeable_zones": {"definition": IRIS_M, "floor_mv_v": 8.0}}),
+        SimpleNamespace(
+            metadata={"chargeable_zones": {"definition": GDP32_MX, "floor_mv_v": 16.7}}
+        ),
+        SimpleNamespace(metadata={"chargeable_zones": {"definition": IRIS_M, "floor_mv_v": 8.0}}),
+    ]
+    words = threshold_rule_words(lines)
+    assert f"8 mV/V for {IRIS_M}; 16.7 mV/V for {GDP32_MX}" in words
+    assert words.endswith("90th percentile by area inside its IP depth of investigation")
+
+
+def test_the_doi_line_is_a_running_median_over_the_same_ground_on_every_line():
+    from mining_pipeline.products.ip_section_display import (
+        DOI_MEDIAN_HALF_WIDTH_M,
+        running_median,
+    )
+
+    assert DOI_MEDIAN_HALF_WIDTH_M == 100.0
+    depths = np.array([10.0, 10.0, 90.0, 10.0, 10.0, np.nan])
+    # 50 m stations: five stations within 100 m either side; the spike is gone.
+    fine = running_median(depths, np.arange(6) * 50.0, DOI_MEDIAN_HALF_WIDTH_M)
+    assert fine[2] == 10.0
+    # 100 m stations: three, so the same 200 m of ground.
+    coarse = running_median(depths, np.arange(6) * 100.0, DOI_MEDIAN_HALF_WIDTH_M)
+    assert coarse[1] == 10.0 and coarse[2] == 10.0
+    # Near an end the window holds the stations there are, and a station without a depth is
+    # left out of its neighbours' median.
+    assert coarse[5] == 10.0 and fine[0] == 10.0
+
+
+def test_the_notes_say_once_what_every_line_or_most_of_them_say_alike(monkeypatch):
+    from mining_pipeline.products import ip_package
+
+    def facts(_c, line):
+        return [
+            ("run", "Run r1."),
+            ("survey", f"{line.line_id} survey."),
+            ("array", "Pole-dipole." if line.line_id != "C" else "Dipole-dipole."),
+            ("instrument", "Receiver X."),
+            ("decision", "Decision use: eligible."),
+        ]
+
+    monkeypatch.setattr(ip_package, "_line_facts", facts)
+    lines = [SimpleNamespace(line_id=name) for name in "ABC"]
+    context = SimpleNamespace(lines=lines, area_of=lambda _line_id: "")
+    notes = ip_package._sections_notes(context)  # ty: ignore[invalid-argument-type]
+    shared = notes.index("Every line")
+    assert notes[shared + 1] == "  Run r1. Receiver X. Decision use: eligible."
+    usual = notes.index("Unless a line's record below says otherwise")
+    assert notes[usual + 1] == "  Pole-dipole."
+    each = notes[notes.index("Each line") + 1 :]
+    assert each == ["  A: A survey.", "  B: B survey.", "  C: C survey. Dipole-dipole."]
 
 
 def test_readings_set_aside_at_named_potential_electrodes_are_not_called_whole_injections():

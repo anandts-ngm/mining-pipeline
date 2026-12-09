@@ -66,7 +66,7 @@ from mining_pipeline.products.hole_value import (
     rig_time_statement,
     rig_time_words,
 )
-from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
+from mining_pipeline.products.ip_section_display import DOI_MEDIAN_WORDS
 
 __all__ = [
     "CLASS_NOTE",
@@ -1286,8 +1286,8 @@ def methods(D: PackageDrawing) -> list[str]:
         "Depth of investigation: each IP panel's as its line's IP package draws it "
         "(ip_section_display.line_section), chargeability by the IP index and resistivity by the "
         "DC index, a cell admitted where the index is at or below the level its IP run judged it "
-        "by, at every electrode station the base of the deepest admitted cell, a running median "
-        f"over {DOI_MEDIAN_STATIONS} stations, at the same depth below the package's ground; "
+        "by, at every electrode station the base of the deepest admitted cell, a "
+        f"{DOI_MEDIAN_WORDS}, at the same depth below the package's ground; "
         f"for magnetics the {magnetic_rule} {S.mag_doi_level:g} in every section column, a "
         f"running median over {DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. The models are drawn in "
         "full colour throughout, each depth of investigation as a thin line. The drill "

@@ -23,6 +23,7 @@ computes a scientific quantity.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -37,6 +38,7 @@ from mining_pipeline.products import (
     color_ramps,
     geology_map,
     ip_depth_slices,
+    ip_package_diagnostics,
     ip_package_outputs,
     map_sheets,
     package_frame,
@@ -55,7 +57,6 @@ from mining_pipeline.products.ip_package_outputs import (
     SECTIONS,
     VOLUMES,
     declared_notes,
-    fit_short,
     fit_words,
     line_title,
     reading_words,
@@ -69,7 +70,7 @@ from mining_pipeline.products.ip_section_display import (
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
     DOI_LINE,
-    DOI_MEDIAN_STATIONS,
+    DOI_MEDIAN_WORDS,
     FLUSH_WORDS,
     HALO,
     INTERPOLATED_WORDS,
@@ -160,6 +161,9 @@ class _Context:
     geology: tuple = ()
     #: The satellite background under the plans (``satellite_background.Background``), if any.
     background: Any = None
+    #: Each section's chargeable stretches (``ip_package_outputs.chargeable_stretches``), for
+    #: the sheets and the outputs alike; none in the IP 3-D package.
+    stretches: list[dict[str, Any]] = field(default_factory=list)
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
@@ -259,9 +263,28 @@ def write_package(
         )
     stem = sheet_package.safe_name(project, "area")
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
-    makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = (
-        [("Summary", lambda: _summary_sheet(context), ())] if kind == SECTIONS else []
-    )
+    makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = []
+    if kind == SECTIONS:
+        context.stretches = [
+            item
+            for line in lines
+            for item in ip_package_outputs.chargeable_stretches(context.sections[line.line_id])
+        ]
+        makers += [
+            ("Summary", lambda: _summary_sheet(context), ()),
+            ("Fit_Confidence", lambda: ip_package_diagnostics.fit_confidence_sheet(context), ()),
+        ]
+        factors, pairs = ip_package_diagnostics.receiver_comparison(lines)
+        if factors:
+            makers.append(
+                (
+                    "Receivers",
+                    lambda: ip_package_diagnostics.receiver_sheet(context, factors, pairs),
+                    (),
+                )
+            )
+        ground = ip_package_diagnostics.anomaly_sheets(context, context.stretches)
+        makers += [(sheet.name, sheet.draw, ()) for sheet in ground]
     makers.append(("Licence_Plan", lambda: _licence_sheet(context), ()))
     # The notes say once what every line's page draws, ahead of the line pages in the package's
     # document; each area's document has its own, of its lines alone (:func:`_area_notes`).
@@ -273,13 +296,15 @@ def write_package(
     for line in lines:
         owners = tuple(name for name, _, ids, _ in areas if line.line_id in ids)
         if kind == SECTIONS:
-            makers.append(
+            name = sheet_package.safe_name(line.line_id, "area")
+            makers += [
+                (f"Line_{name}_Sections", lambda line=line: _line_page(context, line), owners),
                 (
-                    f"Line_{sheet_package.safe_name(line.line_id, 'area')}_Sections",
-                    lambda line=line: _line_page(context, line),
+                    f"Line_{name}_Data_Fit",
+                    lambda line=line: ip_package_diagnostics.line_fit_sheet(context, line),
                     owners,
-                )
-            )
+                ),
+            ]
         for volume in context.volumes:
             if volume.owns(line.line_id):
                 makers += [
@@ -602,27 +627,63 @@ def _sections_notes(c: _Context, lines: Sequence[Any] | None = None) -> list[str
         "page's true scale, coordinate system and elevation datum.",
         "  Depth of investigation (black line): each quantity judged by its run's index (the "
         "reference-model pair where the run found it usable, else the sensitivity index) at or "
-        "below the run's threshold; the base of the deepest such cell at each electrode, running "
-        f"median over {DOI_MEDIAN_STATIONS} stations.",
+        "below the run's threshold; the base of the deepest such cell at each electrode, "
+        f"{DOI_MEDIAN_WORDS}.",
         f"  Colours: chargeability {_palette('chargeability')} on a linear scale, resistivity "
         f"{_palette('resistivity')} on a logarithmic one, each line on its own stretch over the "
         "2nd-98th percentiles of its cells inside its DOI (across its electrode spread where its "
         "DOI admits too few), named beside each colour bar; cells held at a resistivity bound of "
-        "the inversion are drawn at their values and left out of the stretch. Dashed contour: "
-        "the run's chargeable threshold, drawn where the chargeability above the DOI line reaches "
+        "the inversion are drawn at their values and left out of the stretch. The stretch is "
+        "computed inside the DOI alone, and below the DOI line the cells are drawn on it in full "
+        "colour: a strong colour there is the reference model's and the smoothing's, not the "
+        "readings'; each line's record counts its chargeable cells there. Dashed contour: the "
+        "run's chargeable threshold, drawn where the chargeability above the DOI line reaches "
         "it, with a dashed mark on the colour bar where it lies within the bar.",
         "  Ground: the model's surface; ticks: the electrodes. Top right: the line, black, on the "
         "licence, with the detail areas and the other lines.",
-        "Each line",
     ]
-    for line in c.lines if lines is None else lines:
-        notes.append("  " + " ".join(_line_notes(c, line)))
+    lines = list(c.lines if lines is None else lines)
+    facts = {line.line_id: dict(_line_facts(c, line)) for line in lines}
+    # What every line's record would say alike is said once, ahead of the lines; what most of
+    # them say alike is said once too, and a line's own record then says it only where it
+    # differs. Only a part every line's record holds is said so, so a line that holds none (a
+    # receiver its files do not name) is never read as holding the common one.
+    shared, usual = {}, {}
+    for key in SHAREABLE_FACTS:
+        held = [facts[line.line_id].get(key) for line in lines]
+        if len(lines) < 2 or None in held:
+            continue
+        text, count = Counter(held).most_common(1)[0]
+        if count == len(lines):
+            shared[key] = text
+        elif count > len(lines) / 2:
+            usual[key] = text
+    if shared:
+        notes += ["Every line", "  " + " ".join(shared.values())]
+    if usual:
+        notes += ["Unless a line's record below says otherwise", "  " + " ".join(usual.values())]
+    notes.append("Each line")
+    for line in lines:
+        area = c.area_of(line.line_id)
+        own = [
+            text
+            for key, text in facts[line.line_id].items()
+            if key not in shared and usual.get(key) != text
+        ]
+        notes.append(f"  {line.line_id}{f' ({area})' if area else ''}: " + " ".join(own))
     return notes
 
 
-def _line_notes(c: _Context, line) -> list[str]:
-    """What is a line's own: its run and survey, its readings and fits, how its depth of
-    investigation was judged, its ground and the decision use its run records."""
+#: The parts of a line's record (:func:`_line_facts`) the notes say once where every line, or
+#: most, say them alike; the others are each line's own numbers.
+SHAREABLE_FACTS = ("run", "array", "instrument", "doi", "ground", "decision")
+
+
+def _line_facts(c: _Context, line) -> list[tuple[str, str]]:
+    """What a line's record says, each part under a key so that a part every line shares is
+    said once: its run and survey, its readings and fits, how its depth of investigation was
+    judged, its chargeable threshold and the chargeable cells below its DOI line, its ground
+    and the decision use its run records."""
 
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
@@ -632,31 +693,56 @@ def _line_notes(c: _Context, line) -> list[str]:
     # receiver file's raw header, which for some files is a creation note rather than a name.
     instrument = support.get("instrument") or ""
     acquired = file_time(support.get("acquired_local") or "")
-    area = c.area_of(line.line_id)
     s = c.sections[line.line_id]
-    return [
-        f"{line.line_id}{f' ({area})' if area else ''}, run {line.run_id}:",
-        f"{line.length_m:,.0f} m along {len(line.stations)} stations; {meta.get('electrodes')} "
-        f"electrodes at {meta.get('electrode_spacing_m', 0):g} m, {meta.get('array', '')} array, "
-        f"separations to {meta.get('max_separation_m', 0):g} m"
-        + (f"; {instrument}" if instrument else "")
-        + (f"; receiver file dated {acquired}" if acquired else "")
-        + ".",
-        reading_words(qc),
-        f"DC fit: {fit_words(meta.get('dc', {}))}. IP fit: {fit_words(meta.get('ip', {}))}.",
-        f"DOI: chargeability by its {DOI_WORDS.get(str(bases.get('ip')), 'judged')} index, "
-        f"resistivity by its {DOI_WORDS.get(str(bases.get('dc')), 'judged')} index, each at or "
-        f"below {line.doi_threshold:g}.",
-        "Chargeability: "
-        + threshold_words(line.chargeable_mv_v, _threshold_marks(s), CHARGEABLE_WORDS)
-        + ".",
-        f"Ground: {Path(str(meta.get('terrain_source') or 'station elevations')).stem}.",
-        "Decision use: "
-        + str((meta.get("model_support") or {}).get("decision_use", "not recorded")).replace(
-            "_", " "
-        )
-        + ".",
+    below = ip_package_outputs.chargeable_below_doi(s)
+    decision = str((meta.get("model_support") or {}).get("decision_use", "not recorded"))
+    facts = [
+        ("run", f"Run {line.run_id}."),
+        (
+            "survey",
+            f"{line.length_m:,.0f} m along {len(line.stations)} stations, "
+            f"{meta.get('electrodes')} electrodes.",
+        ),
+        (
+            "array",
+            f"{str(meta.get('array', '')).capitalize()} array, electrodes "
+            f"{meta.get('electrode_spacing_m', 0):g} m apart, separations to "
+            f"{meta.get('max_separation_m', 0):g} m.",
+        ),
     ]
+    if instrument:
+        facts.append(("instrument", f"Receiver {instrument}."))
+    if acquired:
+        facts.append(("acquired", f"Receiver file dated {acquired}."))
+    fits = f"DC fit: {fit_words(meta.get('dc', {}))}. IP fit: {fit_words(meta.get('ip', {}))}."
+    facts += [
+        ("readings", reading_words(qc)),
+        ("fits", fits),
+        (
+            "doi",
+            f"DOI: chargeability by its {DOI_WORDS.get(str(bases.get('ip')), 'judged')} index, "
+            f"resistivity by its {DOI_WORDS.get(str(bases.get('dc')), 'judged')} index, each at "
+            f"or below {line.doi_threshold:g}.",
+        ),
+        (
+            "chargeability",
+            "Chargeability: "
+            + threshold_words(line.chargeable_mv_v, _threshold_marks(s), CHARGEABLE_WORDS)
+            + ".",
+        ),
+        (
+            "below_doi",
+            f"Chargeable cells below the DOI line: {below}."
+            if below
+            else "No chargeable cell below the DOI line.",
+        ),
+        (
+            "ground",
+            f"Ground: {Path(str(meta.get('terrain_source') or 'station elevations')).stem}.",
+        ),
+        ("decision", f"Decision use: {decision.replace('_', ' ')}."),
+    ]
+    return facts
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
@@ -749,8 +835,8 @@ def _volume_notes(c: _Context, volumes: Sequence[Any] | None = None) -> list[str
         "station axis states the page's true scale, coordinate system and elevation datum.",
         "  Black line: the depth of investigation by each run's rule; in the 3-D model the base "
         "of the cells from the ground down whose DOI index (IP for chargeability, DC for "
-        "resistivity) is at most the model's DOI threshold at each electrode, running median "
-        f"over {DOI_MEDIAN_STATIONS} stations. Dashed contour: each run's chargeable threshold, "
+        "resistivity) is at most the model's DOI threshold at each electrode, "
+        f"{DOI_MEDIAN_WORDS}. Dashed contour: each run's chargeable threshold, "
         "drawn where the chargeability above its DOI line reaches it.",
         f"  Colours: chargeability {_palette('chargeability')} on a linear scale, resistivity "
         f"{_palette('resistivity')} on a logarithmic one, over the 2nd-98th percentiles of the "
@@ -1154,7 +1240,7 @@ def _summary_sheet(c: _Context):
         "The depth of investigation is the run's own: each quantity's judged index (the "
         "reference-model pair where the run found it usable, else the sensitivity index) at or "
         "below the run's threshold. The dashed contour is the run's chargeable threshold: "
-        "8 mV/V or the line's 90th percentile inside its IP DOI, whichever is higher.",
+        f"{ip_package_outputs.threshold_rule_words(c.lines)}.",
     ]
     figure.text(0.04, 0.875, "Method", fontsize=10, fontweight="bold", va="top")
     map_sheets.wrapped(figure, method, x=0.04, y=0.85, width=210, bottom=0.72, size=7.0)
@@ -1162,7 +1248,7 @@ def _summary_sheet(c: _Context):
     table = [
         (
             "Line", "Area", "Length m", "Electrodes", "Readings", "Kept DC/IP", "Set aside",
-            "Down-wt.", "DC nRMS", "IP nRMS", "DOI IP/DC", "Chargeable", "Reciprocals",
+            "Down-wt.", "DOI IP/DC", "Chargeable", "Reciprocals",
         )
     ]  # fmt: skip
     for line in c.lines:
@@ -1181,8 +1267,6 @@ def _summary_sheet(c: _Context):
                 f"{qc.get('dc_used', '')} / {qc.get('ip_used', '')}",
                 set_aside_words(qc, short=True) or "none",
                 str(reason_count(qc, DOWNWEIGHTED)),
-                fit_short(meta.get("dc", {})),
-                fit_short(meta.get("ip", {})),
                 f"{DOI_SHORT.get(str(bases.get('ip')), '-')} / "
                 f"{DOI_SHORT.get(str(bases.get('dc')), '-')}",
                 f"{line.chargeable_mv_v:.1f}",
@@ -1192,14 +1276,15 @@ def _summary_sheet(c: _Context):
         )
     y = sheet_tables.table(
         figure, table, x=0.04, y=0.675,
-        widths=(0.055, 0.065, 0.05, 0.06, 0.05, 0.06, 0.195, 0.05, 0.07, 0.07, 0.065, 0.06, 0.06),
+        widths=(0.07, 0.08, 0.06, 0.07, 0.06, 0.07, 0.235, 0.06, 0.07, 0.07, 0.08),
         size=6.3,
     )  # fmt: skip
     notes = [
         "Set aside: readings in neither fit, by the run's QC rule. Down-wt.: readings kept with "
         "a larger IP uncertainty for their decay shape. DOI: the index each quantity is judged "
         "by, reference pair or sensitivity. Chargeable: the run's chargeable threshold in mV/V. "
-        "Reciprocals: the line's readings with a measured DC reciprocal, of all its readings.",
+        "Reciprocals: the line's readings with a measured DC reciprocal, of all its readings. "
+        "How well each line's models fit its readings is on the next sheet.",
         *declared_notes(c),
         *repeat_notes(c),
         "Runs: " + ", ".join(dict.fromkeys(line.run_id for line in c.lines)) + ".",

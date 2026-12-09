@@ -111,3 +111,51 @@ def test_a_pseudosection_is_at_true_scale_unless_its_levels_would_be_slivers(
         assert re.match(r"vertical exaggeration x\d+\.\d, 1:[\d,]+ along the line", statement)
     else:
         assert up == across and statement.startswith("true scale, 1:")
+
+
+def test_a_figure_page_draws_the_marks_as_the_pdf_fills_them_each_in_its_own_colour():
+    from matplotlib.figure import Figure
+
+    marks = data_marks.Marks(
+        np.array([0.0, 10.0]), np.array([5.0, 5.0]), np.array([10.0, 0.001]), np.array([10.0, 10.0])
+    )
+    axes = Figure().add_axes((0, 0, 1, 1))
+    colours = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    data_marks.fill_axes(axes, marks, colours, across=1.0, up=1.0)
+    (collection,) = axes.collections
+    first, second = (np.asarray(path.vertices, float) for path in collection.get_paths())
+    assert first[:, 0].max() - first[:, 0].min() == pytest.approx(10.0)
+    # A mark narrower than the smallest drawn is widened to it about its centre.
+    assert second[:, 0].max() - second[:, 0].min() == pytest.approx(data_marks.MIN_MARK_PT)
+    assert np.asarray(collection.get_facecolor())[:, :3] == pytest.approx(colours)
+
+
+def test_the_run_figure_and_the_package_draw_one_lines_fit_from_the_same_panels():
+    import pandas as pd
+
+    from mining_pipeline.products import ip_fit_panels
+
+    readings = pd.DataFrame(
+        {
+            "rho_a_ohm_m": [100.0, 1000.0, -5.0], "rho_a_predicted_ohm_m": [110.0, 900.0, 50.0],
+            "m_mv_v": [2.0, 8.0, 5.0], "m_predicted_mv_v": [2.5, 7.0, 5.0],
+            "dc_normalised_residual": [0.5, -4.0, 1.0], "ip_normalised_residual": [1.0, 0.0, 9.0],
+            "pseudo_x_m": [0.0, 50.0, 25.0], "pseudo_depth_m": [10.0, 10.0, 20.0],
+            "reading": [1, 2, 3],
+        }
+    )  # fmt: skip
+    fitted = ip_fit_panels.fit_panels(readings)
+    titles = [panel.title.split(" (")[0] for panel in fitted.panels]
+    assert titles == [
+        "Apparent resistivity, observed", "Apparent resistivity, predicted",
+        "Resistivity misfit / uncertainty", "Apparent chargeability, observed",
+        "Apparent chargeability, predicted", "Chargeability misfit / uncertainty",
+    ]  # fmt: skip
+    rho = fitted.panels[0]
+    # Resistivity is coloured in log10; a reading of no positive value is drawn in grey.
+    assert rho.values[:2] == pytest.approx([2.0, 3.0]) and np.isnan(rho.values[2])
+    assert rho.scale.normalization == "log"
+    assert tuple(rho.colours()[2]) == data_marks.NO_VALUE
+    for misfit in (fitted.panels[2], fitted.panels[5]):
+        assert misfit.limits == (-3.0, 3.0) and misfit.scale.minimum == -3.0
+    assert len(fitted.marks.x) == 3

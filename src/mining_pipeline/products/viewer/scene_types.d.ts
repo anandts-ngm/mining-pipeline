@@ -934,10 +934,11 @@ type SceneModelCellsRecord = {
 type SceneModel = {
     key: string; scope: string; quantity: string; unit: string; scale: string; log: boolean;
     doi_basis: string; beyond_doi: boolean; inside: number;
-    /** The level its depth-of-investigation index is judged at, and how many stations the
-        packages' running median of a section's DOI depth spans (ip_section_display
-        DOI_MEDIAN_STATIONS); absent on a page written before the models carried them. */
-    doi_level?: number; doi_median?: number;
+    /** The level its depth-of-investigation index is judged at, and how far either side of a
+        station the packages' running median of a section's DOI depth reaches, in metres
+        (ip_section_display.DOI_MEDIAN_HALF_WIDTH_M); absent on a page written before the
+        models carried them. */
+    doi_level?: number; doi_median_m?: number;
     /** The core depth its run drew its bodies to, below the ground; null for none, absent on a
         page written before the models carried it. */
     core_depth_m?: number | null;

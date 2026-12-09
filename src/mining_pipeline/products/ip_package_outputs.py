@@ -36,6 +36,7 @@ from mining_pipeline.core.ip.contracts import (
     IP3D_CONDUCTOR_SCOPE,
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
+    recorded_chargeable_floor,
 )
 from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
@@ -45,7 +46,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_package,
 )
-from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
+from mining_pipeline.products.ip_section_display import DOI_MEDIAN_WORDS
 
 if TYPE_CHECKING:
     from mining_pipeline.products.ip_package import _Context
@@ -58,8 +59,10 @@ __all__ = [
     "DOI_WORDS",
     "DOWNWEIGHTED",
     "REASONS",
+    "chargeable_below_doi",
     "chargeable_stretches",
     "declared_notes",
+    "fit_confidence",
     "fit_record",
     "fit_short",
     "fit_words",
@@ -69,6 +72,7 @@ __all__ = [
     "reason_count",
     "repeat_notes",
     "set_aside_words",
+    "threshold_rule_words",
     "write_outputs",
 ]
 
@@ -97,6 +101,7 @@ FIT_KEYS = (
     "data_loss",
     "target_phi_d",
     "phi_d",
+    "large_residuals",
 )
 QUANTITIES = (
     ("chargeability", "Chargeability", "doi_ip", "IP"),
@@ -112,8 +117,8 @@ SHELL_FOOTPRINTS = {
     IP3D_CLASS_SCOPE: ("class_footprints", "chargeable ground by resistivity", "classes"),
 }
 STRETCH_COLUMNS = (
-    "line_id", "run_id", "from_m", "to_m", "length_m", "peak_mv_v", "peak_depth_m",
-    "top_depth_m", "threshold_mv_v",
+    "line_id", "run_id", "from_m", "to_m", "length_m", "peak_mv_v", "median_mv_v",
+    "peak_depth_m", "top_depth_m", "base_depth_m", "open_at_depth", "threshold_mv_v",
 )  # fmt: skip
 
 
@@ -129,6 +134,59 @@ def fit_record(fit: dict) -> dict:
     """A fit's status, misfit and iterations as its run recorded them."""
 
     return {key: fit.get(key) for key in FIT_KEYS}
+
+
+def threshold_rule_words(lines) -> str:
+    """The chargeable threshold's rule as ``lines``' runs recorded it (``core.ip.contracts``):
+    the higher of the floor of each line's chargeability definition, named with its floor, and
+    the line's 90th percentile by area inside its IP depth of investigation."""
+
+    floors: dict[str, float] = {}
+    for line in lines:
+        meta = line.metadata
+        floor = recorded_chargeable_floor(meta)
+        definitions = meta.get("chargeability_definition") or []
+        label = (meta.get("chargeable_zones") or {}).get("definition") or (
+            definitions[0].get("label") if len(definitions) == 1 else ""
+        )
+        if floor is not None:
+            floors.setdefault(str(label or "chargeability as recorded"), float(floor))
+    named = "; ".join(f"{floor:g} mV/V for {label}" for label, floor in floors.items())
+    return (
+        "the higher of the floor of the line's chargeability definition"
+        + (f" ({named})" if named else "")
+        + " and the line's 90th percentile by area inside its IP depth of investigation"
+    )
+
+
+def fit_confidence(line) -> dict[str, Any]:
+    """How far a line's fits can be trusted, as its run recorded them: each quantity's plain
+    and robust normalised RMS (the root mean square of the misfits over their uncertainties,
+    and of the robust loss the fit was held to, whose 1.0 is its target), its share of readings
+    more than 3 uncertainties off, and how its fit ended; the members of its sensitivity
+    ensemble accepted, of those run; and the share of the cells whose two DOI indices (the
+    reference-model pair and the sensitivity) agree on whether the readings determine them.
+    ``None`` where the run recorded none."""
+
+    meta = line.metadata
+    found: dict[str, Any] = {}
+    for key in ("dc", "ip"):
+        fit = meta.get(key) or {}
+        large, fitted = fit.get("large_residuals"), fit.get("target_phi_d")
+        found |= {
+            f"{key}_nrms": fit.get("normalised_rms"),
+            f"{key}_robust_nrms": fit.get("objective_normalised_rms"),
+            f"{key}_share_beyond_3": large / fitted if large is not None and fitted else None,
+            f"{key}_status": fit.get("status"),
+        }
+    ensemble = meta.get("sensitivity_ensemble") or {}
+    agreement = (meta.get("depth_of_investigation") or {}).get("agreement") or {}
+    return found | {
+        "ensemble_accepted": ensemble.get("accepted_members"),
+        "ensemble_members": ensemble.get("total_members"),
+        "doi_agreement_ip": (agreement.get("ip") or {}).get("agreeing_fraction"),
+        "doi_agreement_dc": (agreement.get("dc") or {}).get("agreeing_fraction"),
+    }
 
 
 def methods(c: _Context) -> list[str]:
@@ -155,12 +213,12 @@ def methods(c: _Context) -> list[str]:
         "investigation and electrode spread.",
         "Depth of investigation: each quantity's judged index (the reference-model pair where the "
         "run found it usable, else the sensitivity index) at or below the run's threshold; on a "
-        "section, the base of the deepest such cell at each electrode, as a running median over "
-        f"{DOI_MEDIAN_STATIONS} stations.",
+        f"section, the base of the deepest such cell at each electrode, as a {DOI_MEDIAN_WORDS}.",
         "Chargeable stretches: where a section's cells reach its run's chargeable threshold "
-        "(8 mV/V or the line's 90th percentile inside its IP depth of investigation, whichever is "
-        "higher) between the ground and its IP depth of investigation, with the peak cell value, "
-        "its depth and the shallowest depth at the threshold.",
+        f"({threshold_rule_words(c.lines)}) between the ground and its IP depth of "
+        "investigation, with the peak cell value and its depth, the median by area of the "
+        "ground at or above the threshold, the shallowest and deepest depths at the threshold "
+        "and whether it reaches the depth of investigation.",
     ]
     statements.append(
         "GeoPackage: the lines, their electrodes with station chainage, the chargeable "
@@ -347,8 +405,11 @@ def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
     cell that reaches the threshold: the values are the cells' (``Section.cell_fields``), not
     those interpolated between their centres for the drawing. Each stretch runs from the first
     column's edge to the last's, within the electrode spread, and carries its peak value, the
-    peak's depth below ground and the shallowest depth at which the threshold is reached, with
-    its trace along the line in ``geometry``.
+    median by area of its ground at or above the threshold, the peak's depth below ground, the
+    shallowest and deepest depths at which the threshold is reached, whether that ground reaches
+    the depth of investigation (``open_at_depth``: the lowest point above the DOI line of one of
+    its columns reaches the threshold, so the readings do not see where it ends) and its trace
+    along the line in ``geometry``.
     """
 
     from shapely.geometry import LineString
@@ -377,6 +438,15 @@ def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
             s.ground[column] - s.z[np.flatnonzero(values[:, column] >= threshold).max()]
             for column in columns
         ]
+        bases = [
+            s.ground[column] - s.z[np.flatnonzero(values[:, column] >= threshold).min()]
+            for column in columns
+        ]
+        reached_values = values[:, columns][values[:, columns] >= threshold]
+        lowest = [int(np.flatnonzero(inside[:, column]).min()) for column in columns]
+        open_at_depth = any(
+            values[row, column] >= threshold for row, column in zip(lowest, columns, strict=True)
+        )
         chainage = np.unique(np.r_[begin, s.x[columns], end].clip(begin, end))
         trace = LineString(
             np.c_[
@@ -392,13 +462,35 @@ def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
                 "to_m": round(end, 2),
                 "length_m": round(end - begin, 2),
                 "peak_mv_v": round(float(peaks[peak]), 2),
+                "median_mv_v": round(float(np.median(reached_values)), 2),
                 "peak_depth_m": round(float(peak_depth), 1),
                 "top_depth_m": round(float(min(tops)), 1),
+                "base_depth_m": round(float(max(bases)), 1),
+                "open_at_depth": bool(open_at_depth),
                 "threshold_mv_v": round(threshold, 2),
                 "geometry": trace,
             }
         )
     return found
+
+
+def chargeable_below_doi(s: Section) -> int:
+    """How many of the model's cells within the electrode spread reach the run's chargeable
+    threshold with their centre below the section's drawn chargeability DOI line. They are drawn
+    in full colour like every cell, but the readings did not set them: below the line the model
+    holds what the inversion's reference model and smoothing put there."""
+
+    line = s.line
+    threshold = float(line.chargeable_mv_v)
+    if not math.isfinite(threshold) or len(s.x) < 2:
+        return 0
+    cells = line.cells
+    along = cells["along_m"].to_numpy(float)
+    spread = (along >= line.electrode_from) & (along <= line.electrode_to)
+    doi = np.interp(along, s.x, s.doi["chargeability"])
+    below = cells["elevation_m"].to_numpy(float) < doi
+    reached = cells["chargeability_mv_v"].to_numpy(float) >= threshold
+    return int((spread & below & reached).sum())
 
 
 # ---- the outputs ---------------------------------------------------------------------------------
@@ -431,11 +523,7 @@ def write_outputs(
     and facts. ``tables`` join the package's own: its Table 1, which the package assembled for
     its sheets."""
 
-    stretches = (
-        [item for line in c.lines for item in chargeable_stretches(c.sections[line.line_id])]
-        if c.kind == SECTIONS
-        else []
-    )
+    stretches = c.stretches
     slices = _write_rasters(c, folder)
     layers = _layers(c, stretches)
     title = f"{c.project}: " + (
@@ -809,14 +897,12 @@ def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
                 "readings_recorded": qc.get("input_readings"), "readings_dc_fit": qc.get("dc_used"),
                 "readings_ip_fit": qc.get("ip_used"),
                 "readings_downweighted": (qc.get("readings_by_reason") or {}).get(DOWNWEIGHTED, 0),
-                "dc_status": (meta.get("dc") or {}).get("status"),
-                "dc_nrms": (meta.get("dc") or {}).get("normalised_rms"),
-                "ip_status": (meta.get("ip") or {}).get("status"),
-                "ip_nrms": (meta.get("ip") or {}).get("normalised_rms"),
+                **fit_confidence(line),
                 "doi_threshold": line.doi_threshold, "doi_basis_ip": bases.get("ip"),
                 "doi_basis_dc": bases.get("dc"), "chargeable_threshold_mv_v": line.chargeable_mv_v,
                 "chargeable_stretches": len(own),
                 "chargeable_length_m": round(sum(item["length_m"] for item in own), 1),
+                "chargeable_cells_below_doi": chargeable_below_doi(s),
                 "reciprocal_pairs": line.reciprocity.get("paired_observations"),
                 "reciprocal_readings_assessed": line.reciprocity.get("observations"),
                 "cells_held_at_resistivity_bound": s.held_cells,

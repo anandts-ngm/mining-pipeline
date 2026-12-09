@@ -120,7 +120,7 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     import pyvista as pv
 
     from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
-    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
+    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_HALF_WIDTH_M
     from mining_pipeline.products.section_interpolation import tents
 
     path = _magnetic_model(tmp_path)
@@ -146,7 +146,7 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
     assert np.array_equal(read.values[rank], raw.astype(np.float32).astype(float), equal_nan=True)
     index = np.asarray(mesh.cell_data["sensitivity_doi_index"], dtype=np.float32)
     assert np.array_equal(read.doi[rank], index.astype(float), equal_nan=True)
-    assert record["doi_level"] == DOI_LEVEL and record["doi_median"] == DOI_MEDIAN_STATIONS
+    assert record["doi_level"] == DOI_LEVEL and record["doi_median_m"] == DOI_MEDIAN_HALF_WIDTH_M
     shape = tents(CellsAround(np.arange(len(low)), low, high, {}))
     assert read.below[rank] == pytest.approx(shape.below)
     assert read.above[rank] == pytest.approx(shape.above)

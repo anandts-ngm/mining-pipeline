@@ -35,7 +35,8 @@ __all__ = [
     "DEPTH_MARGIN",
     "DISPLAY_STEP_M",
     "DOI_LINE",
-    "DOI_MEDIAN_STATIONS",
+    "DOI_MEDIAN_HALF_WIDTH_M",
+    "DOI_MEDIAN_WORDS",
     "HALO",
     "BASE_LINE",
     "FLUSH_WORDS",
@@ -90,7 +91,17 @@ DOI_LINE: dict[str, Any] = {
     "lw": 0.8,
     "path_effects": [pe.withStroke(linewidth=1.9, foreground="white")],
 }
-DOI_MEDIAN_STATIONS = 5  # running median of the DOI depth over this many electrode stations
+#: The depth of investigation drawn at each station is the median of the stations' within this
+#: many metres either side of it along the line. Judgement: a window in metres keeps the same
+#: ground on every line, where one of a count of stations reached 500 m on Nudengiin Khar's
+#: 100 m lines and 200 m on its 50 m lines; 100 m either side is five stations of a 50 m line and
+#: three of a 100 m line, and never more than the 2 electrode spacings a cell beside the line is
+#: read over (``chargeability_groups.footprint_width``).
+DOI_MEDIAN_HALF_WIDTH_M = 100.0
+#: How a page names the DOI line's running median.
+DOI_MEDIAN_WORDS = (
+    f"running median over the stations within {DOI_MEDIAN_HALF_WIDTH_M:g} m either side"
+)
 #: The pixel of a section's display grid, along the line and in elevation.
 DISPLAY_STEP_M = 2.5
 #: The fields drawn interpolated between cell centres in log10, as they are drawn on a logarithmic
@@ -288,14 +299,22 @@ def stretch_words(s: Section, name: str) -> str:
     return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
 
 
-def running_median(values, window: int) -> np.ndarray:
+def running_median(values, positions, half_width: float) -> np.ndarray:
+    """Each of ``values`` as the median of those whose ``positions`` (ascending, along a line)
+    lie within ``half_width`` of its own, values that hold none left out; ``nan`` where none
+    there holds one. Near an end the window holds the values there are."""
+
     values = np.asarray(values, float)
-    half = window // 2
-    out = []
-    for i in range(len(values)):
-        part = values[max(0, i - half) : i + half + 1]
-        out.append(np.nanmedian(part) if np.isfinite(part).any() else np.nan)
-    return np.array(out)
+    positions = np.asarray(positions, float)
+    # A tolerance well under a millimetre keeps a neighbour exactly half_width away inside.
+    low = np.searchsorted(positions, positions - half_width - 1e-6, side="left")
+    high = np.searchsorted(positions, positions + half_width + 1e-6, side="right")
+    out = np.full(len(values), np.nan)
+    for index, (start, stop) in enumerate(zip(low, high, strict=True)):
+        part = values[start:stop]
+        if np.isfinite(part).any():
+            out[index] = np.nanmedian(part)
+    return out
 
 
 def column_doi_depth(column: pd.DataFrame, admitted, surface: str = "deepest") -> float:
@@ -788,7 +807,9 @@ def line_section(line) -> Section:
     ):
         admitted = doi_constrained(cells, line.doi_threshold, quantities=(quantity,))
         depths = running_median(
-            station_doi_depths(cells, admitted, stations, "deepest"), DOI_MEDIAN_STATIONS
+            station_doi_depths(cells, admitted, stations, "deepest"),
+            stations,
+            DOI_MEDIAN_HALF_WIDTH_M,
         )
         doi[name] = ground - np.interp(x, stations, depths)
         chosen = stretch_cells(keep, admitted)
@@ -948,8 +969,8 @@ def resolved_base(x, z, ground, stations, index: np.ndarray, level: float) -> np
     display grid (columns at ``x``, rows at elevations ``z``, under ``ground``), by the 2.5-D
     sections' rule: at each of ``stations`` (positions along the section), the base of the run
     of resolved cells (DOI index ``index`` at most ``level``) reached from the ground down (none
-    where the top cell is not resolved), then a running median over ``DOI_MEDIAN_STATIONS``
-    stations, interpolated between them."""
+    where the top cell is not resolved), then a running median over the stations within
+    ``DOI_MEDIAN_HALF_WIDTH_M`` either side, interpolated between them."""
 
     x, z, ground = (np.asarray(values, float) for values in (x, z, ground))
     stations = np.asarray(stations, float)
@@ -963,7 +984,7 @@ def resolved_base(x, z, ground, stations, index: np.ndarray, level: float) -> np
             row -= 1
         base = z[row] - DISPLAY_STEP_M / 2 if row >= 0 else ground[column]
         depths.append(ground[column] - base)
-    smoothed = running_median(depths, DOI_MEDIAN_STATIONS)
+    smoothed = running_median(depths, stations, DOI_MEDIAN_HALF_WIDTH_M)
     return ground - np.interp(x, stations, smoothed)
 
 

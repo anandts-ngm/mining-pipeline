@@ -157,9 +157,10 @@ def test_a_section_along_an_ip_line_is_the_ip_package_s_own_section_of_the_joint
 def test_a_section_s_depth_of_investigation_is_the_ip_package_s_line(tmp_path):
     """Along an IP line, the view's line of the depth of investigation lies where the package's
     section draws its own (``ip_section_display.volume_doi``): the base of the resolved cells
-    reached from the ground down each column, a running median over the line's stations, laid
-    between them, within half the package's display step, through a model whose depth of
-    investigation steps 50 m deeper for 200 m and is unresolved at the ground for 50 m."""
+    reached from the ground down each column, a running median over the line's stations within
+    100 m either side, laid between them, within half the package's display step, through a
+    model whose depth of investigation steps 50 m deeper for 200 m and is unresolved at the
+    ground for 50 m."""
 
     from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M
 
@@ -177,7 +178,7 @@ def test_a_section_s_depth_of_investigation_is_the_ip_package_s_line(tmp_path):
 const model={json.dumps(model)},stations={json.dumps(stations.tolist())};
 (async()=>{{const cells=await SceneModelCells.load(model,[{E0},{N0},{GROUND}]);
  const depths=stations.map(u=>SceneModelCells.resolvedDepth(cells,[u,{LINE_N - N0},0],[0,0,-1],400));
- require('node:fs').writeFileSync({json.dumps(str(tmp_path / "doi.json"))},JSON.stringify({{depths,smoothed:SceneModelCells.runningMedian(depths,model.doi_median)}}));}})()
+ require('node:fs').writeFileSync({json.dumps(str(tmp_path / "doi.json"))},JSON.stringify({{depths,smoothed:SceneModelCells.runningMedian(depths,stations,model.doi_median_m)}}));}})()
  .catch(error=>{{console.error(error);process.exitCode=1;}});
 """
     run_node(

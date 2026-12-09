@@ -394,7 +394,7 @@ def model_cells(
     from mining_pipeline.core.magnetics.bodies import column_limits
     from mining_pipeline.core.spatial.model_cells import CellsAround, cell_boxes
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
+    from mining_pipeline.products.ip_section_display import DOI_MEDIAN_HALF_WIDTH_M
     from mining_pipeline.products.licence_scene import MAGNETIC_QUANTITIES
     from mining_pipeline.products.scene_models import shell_model, shell_reading, shell_values
     from mining_pipeline.products.section_interpolation import tents
@@ -471,7 +471,7 @@ def model_cells(
                 "log": quantity in LOG_QUANTITIES,
                 "doi_basis": f"{reading.doi_field} at most {reading.doi_level:g}",
                 "doi_level": float(reading.doi_level),
-                "doi_median": DOI_MEDIAN_STATIONS,
+                "doi_median_m": DOI_MEDIAN_HALF_WIDTH_M,
                 "beyond_doi": quantity in MAGNETIC_QUANTITIES,
                 "inside": int(inside.sum()),
                 "core_depth_m": optional_finite(shell.get("core_depth_m")),

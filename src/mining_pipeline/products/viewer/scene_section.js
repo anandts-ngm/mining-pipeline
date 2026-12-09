@@ -26,9 +26,9 @@
 const SceneSection = (() => {
     const say = SceneI18n.t, F = SceneModelCells.FLAG;
     // The packages' section grid's step (ip_section_display.DISPLAY_STEP_M), which the line is
-    // sampled at along a section, and their running median's stations (DOI_MEDIAN_STATIONS) for
-    // a page whose models do not carry it.
-    const DISPLAY_STEP_M = 2.5, DOI_MEDIAN_STATIONS = 5;
+    // sampled at along a section, and how far either side of a station their running median
+    // reaches (DOI_MEDIAN_HALF_WIDTH_M) for a page whose models do not carry it.
+    const DISPLAY_STEP_M = 2.5, DOI_MEDIAN_HALF_WIDTH_M = 100;
     /** A value at ``x`` between the points ``known`` ([x, value], in order of x), held at its
         ends: numpy's interp, by which the packages lay a line's DOI between its stations. */
     function interpolated(x, known) {
@@ -360,8 +360,8 @@ void main(){float doiG=doiMode==1?doiOffset(at3):doiMode==2?doiContour(at3):1e30
             more) the running median of the base of the resolved cells along its columns, as an
             IP line's section draws it (ip_section_display.resolved_base): each column the
             plane's down-dip line from the ground, a station every finest cell's side along its
-            strike, the median over the model's ``doi_median`` stations, and between stations
-            the depth interpolated below the ground (``v``, its offset along the down-dip axis
+            strike, the median over the stations within ``doi_median_m`` either side, and
+            between stations the depth interpolated below the ground (``v``, its offset along the down-dip axis
             ``d`` from ``o`` at each of its samples, every ``du`` from ``u0`` along the strike
             axis ``e``; 1e30 where there is none). On a slice (a depth below the ground, an
             elevation, a plane flatter than 45 degrees) the contour of its DOI index at its
@@ -425,7 +425,7 @@ void main(){float doiG=doiMode==1?doiOffset(at3):doiMode==2?doiContour(at3):1e30
             for (let u = u0 + cells.finest / 2; u <= u1; u += cells.finest)
                 stations.push(u);
             const depths = stations.map(u => { const v = groundV(u); return v === null ? NaN : F.resolvedDepth(cells, point(u, v), d, v1 - v); });
-            const smoothed = F.runningMedian(depths, cells.model.doi_median ?? DOI_MEDIAN_STATIONS);
+            const smoothed = F.runningMedian(depths, stations, cells.model.doi_median_m ?? DOI_MEDIAN_HALF_WIDTH_M);
             const known = stations.map((u, k) => [u, smoothed[k]]).filter(([, depth]) => Number.isFinite(depth));
             const count = Math.max(2, Math.min(4096, Math.ceil((u1 - u0) / DISPLAY_STEP_M) + 1)), du = (u1 - u0) / (count - 1), v = new Float32Array(4 * count);
             for (let j = 0; j < count; j++) {

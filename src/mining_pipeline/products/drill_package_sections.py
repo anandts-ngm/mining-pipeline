@@ -527,7 +527,9 @@ class Section:
                     if len(rows)
                     else np.nan
                 )
-            self.fine[f"line:{doi}"] = self.fground - running_median(raw, window)
+            self.fine[f"line:{doi}"] = self.fground - running_median(
+                raw, self.fxs, (window // 2) * DISPLAY_STEP_M
+            )
         self.mag_points = None
 
     @property
