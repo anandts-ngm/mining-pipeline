@@ -219,10 +219,11 @@ def section_cells(line, source: str) -> Cells:
 
 
 #: The kind of evidence an inventory body of each method was drawn for, and the levels drawing it
-#: implies. The inventory cuts a body at the 90th percentile of its model's interpretable cells:
-#: a magnetic body is high ground through and through, so its magnetic level is ``direct``; a
-#: chargeable body's cells are chargeable, and whether they are conductive or resistive is not
-#: part of its selection.
+#: implies. The inventory cuts a magnetic body at the 90th percentile of its model's interpretable
+#: cells, so it is high ground through and through and its magnetic level is ``direct``. It cuts a
+#: chargeable body at its run's chargeable threshold, the higher of its chargeability
+#: definition's floor and the 90th percentile by volume inside the IP DOI, so its cells are
+#: chargeable, and whether they are conductive or resistive is not part of its selection.
 SELECTED_BY: dict[str, tuple[str, tuple[str, ...]]] = {
     "magnetic": ("magnetic", ("direct",)),
     "electrical": ("ip", ("chargeable_conductive", "chargeable_resistive")),

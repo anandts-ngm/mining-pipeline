@@ -580,9 +580,10 @@ def ip_level(
     """The chargeability level from the IP models' cells under the target, each cell judged by
     its own fit's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule).
 
-    Each fit's threshold is the 90th percentile of its own constrained cells, so about a tenth
-    of every fit's ground is chargeable by construction, and a target holding that share is
-    ordinary ground of its fit. As for the magnetic evidence, the target's chargeable share is
+    Each fit's threshold is the higher of its chargeability definition's floor and the 90th
+    percentile by volume of its own cells inside the IP DOI, so at most about a tenth of every
+    fit's ground is chargeable by construction, and a target holding that share is ordinary
+    ground of its fit. As for the magnetic evidence, the target's chargeable share is
     therefore judged against the share its fits hold in their interpretable ground outside the
     target (a 2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
@@ -1416,8 +1417,9 @@ def given_selection(item: Observation, kind: str, selection: tuple[str, ...]) ->
     """A body's observation of the kind of evidence it was drawn for, scored given its
     selection.
 
-    The likelihood rows say how often a target in general shows each level. A body drawn at its
-    model's 90th percentile shows its selection whatever the deposit model: every magnetic body
+    The likelihood rows say how often a target in general shows each level. A body cut at its
+    model's threshold (a magnetic body at the 90th percentile, a chargeable body at its run's
+    chargeable threshold) shows its selection whatever the deposit model: every magnetic body
     is magnetic and every chargeable body chargeable, so scoring that would credit the body with
     the property that defined it, once for each body. The observation is instead scored given
     the levels its selection implies (``posterior(..., given=...)``), so only a finer level
