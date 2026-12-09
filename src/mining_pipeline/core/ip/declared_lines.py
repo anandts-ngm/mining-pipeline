@@ -19,7 +19,10 @@ Several receiver files of one line are parts of one acquisition and are merged
 when its files do not say (a Zonge GDP-32 dump states neither its window times nor its unit);
 a line may declare its own. An IRIS receiver file states its own windows and unit, so a line
 read from one takes no declaration: the specification's applies to its GDP-32 lines only, and
-one the line declares itself is refused. ``receiver_line`` is the ``LINE`` every GDP-32
+one the line declares itself is refused. A declaration may also give the times of the decay
+windows the files store (``decay_windows_ms``, ``[start, end]`` per window in the order stored)
+and the mV/V of their stored unit (``decay_window_mv_v``), where its basis has settled them, so
+the decay can be re-expressed over another receiver's interval. ``receiver_line`` is the ``LINE`` every GDP-32
 reading must have been recorded under. The station table's CRS is the project's
 ``ip_survey.source_crs``.
 
@@ -57,10 +60,19 @@ class ChargeabilityDeclaration(BaseModel):
     unit: Literal["mV/V", "ms"]
     #: The evidence for the window and the unit, since the receiver files do not state them.
     basis: Text
+    #: The times of the decay windows the files store, and the mV/V of their stored unit,
+    #: where the basis has settled them (``ChargeabilityDefinition.decay_windows_ms``).
+    decay_windows_ms: tuple[tuple[float, float], ...] = ()
+    decay_window_mv_v: float | None = None
 
     def definition(self) -> ChargeabilityDefinition:
         return ChargeabilityDefinition(
-            receiver=self.receiver, window_ms=self.window_ms, unit=self.unit, basis=self.basis
+            receiver=self.receiver,
+            window_ms=self.window_ms,
+            unit=self.unit,
+            basis=self.basis,
+            decay_windows_ms=self.decay_windows_ms,
+            decay_window_mv_v=self.decay_window_mv_v,
         )
 
 

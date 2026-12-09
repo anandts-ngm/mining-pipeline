@@ -221,12 +221,20 @@ class ChargeabilityDefinition:
     readings carry theirs (``label``), and lines are inverted together only when the labels
     match. ``unit`` is the unit the receiver stored: ``mV/V`` is a mean over the interval, and
     ``ms`` an integral over it, which ``in_mv_v`` turns into the mean by dividing by its length.
+
+    A receiver whose files store each reading's decay windows (``window_values``) without their
+    times, as a GDP-32 dump does, may have them declared: ``decay_windows_ms``, each window's
+    start and end after turn-off in the order stored, and ``decay_window_mv_v``, the mV/V one
+    stored unit is. They let the decay be re-expressed over another definition's interval
+    (``receiver_comparison``); they change nothing the line's own chargeability is.
     """
 
     receiver: str
     window_ms: tuple[float, float]
     unit: str
     basis: str = ""
+    decay_windows_ms: tuple[tuple[float, float], ...] = ()
+    decay_window_mv_v: float | None = None
 
     def __post_init__(self):
         start, end = (float(value) for value in self.window_ms)
@@ -237,6 +245,16 @@ class ChargeabilityDefinition:
         if not str(self.receiver).strip():
             raise ValueError("a chargeability definition names its receiver")
         object.__setattr__(self, "window_ms", (start, end))
+        windows = tuple((float(a), float(b)) for a, b in self.decay_windows_ms)
+        if any(not (math.isfinite(a) and math.isfinite(b) and 0 <= a < b) for a, b in windows):
+            raise ValueError("each decay window runs from a start to a later end, in ms")
+        if bool(windows) != (self.decay_window_mv_v is not None):
+            raise ValueError("decay windows are declared with the mV/V of their stored unit")
+        if self.decay_window_mv_v is not None and not (
+            math.isfinite(self.decay_window_mv_v) and self.decay_window_mv_v > 0
+        ):
+            raise ValueError("decay_window_mv_v is a positive number of mV/V")
+        object.__setattr__(self, "decay_windows_ms", windows)
 
     @property
     def label(self) -> str:
@@ -254,6 +272,27 @@ class ChargeabilityDefinition:
             "window_ms": list(self.window_ms),
             "stored_unit": self.unit,
             "basis": self.basis,
+            **self._decay_windows(),
+        }
+
+    def _decay_windows(self) -> dict[str, Any]:
+        if not self.decay_windows_ms:
+            return {}
+        return {
+            "decay_windows_ms": [list(window) for window in self.decay_windows_ms],
+            "decay_window_mv_v": self.decay_window_mv_v,
+        }
+
+    def declaration(self) -> dict[str, Any]:
+        """The definition as a specification declares it (``declared_lines``), which
+        ``ChargeabilityDefinition(**declaration)`` reads back."""
+
+        return {
+            "receiver": self.receiver,
+            "window_ms": list(self.window_ms),
+            "unit": self.unit,
+            "basis": self.basis,
+            **self._decay_windows(),
         }
 
 

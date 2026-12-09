@@ -639,14 +639,7 @@ def line_record(
         if delivery.merged_receivers
         else "",
         "receiver_line": delivery.receiver_line or "",
-        "chargeability_declaration": json.dumps(
-            {
-                "receiver": delivery.chargeability.receiver,
-                "window_ms": list(delivery.chargeability.window_ms),
-                "unit": delivery.chargeability.unit,
-                "basis": delivery.chargeability.basis,
-            }
-        )
+        "chargeability_declaration": json.dumps(delivery.chargeability.declaration())
         if delivery.chargeability is not None
         else "",
         "chargeability": raw.get("chargeability", ""),
