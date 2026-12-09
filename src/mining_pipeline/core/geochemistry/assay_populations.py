@@ -58,7 +58,13 @@ __all__ = [
 ]
 
 _REQUIRED_COLUMNS = frozenset({"laboratory_id", "sample_id", "kind", "easting", "northing"})
-_OPTIONAL_COLUMNS = frozenset({"parent_id", "crs"})
+_OPTIONAL_COLUMNS = frozenset({"parent_id", "crs", "unit_id", "from_m", "to_m", "length_m"})
+#: The roles that make each routine row an interval along its unit (a trench or channel line):
+#: all named or none; ``length_m``, the length the register writes, is optional and checked.
+_INTERVAL_COLUMNS = frozenset({"unit_id", "from_m", "to_m"})
+#: How far an interval's recorded length may differ from its from and to, in metres: the
+#: register writes them to the centimetre.
+LENGTH_TOLERANCE_M = 0.01
 _ROLES = frozenset(
     {ControlKind.FIELD, ControlKind.CRM, ControlKind.BLANK, ControlKind.FIELD_DUPLICATE}
 )
@@ -109,6 +115,21 @@ class DeclaredControls(Contract):
         return kind
 
 
+class IntervalCorrection(Contract):
+    """The from and to of one interval where the register writes them wrongly, and why: the
+    raw register is never edited, so a typing error is corrected here, with its evidence."""
+
+    from_m: float = Field(ge=0)
+    to_m: float = Field(gt=0)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.to_m <= self.from_m:
+            raise ValueError("a corrected interval must end below where it starts")
+        return self
+
+
 class Register(TableSource):
     """The sample register that places and types every laboratory result.
 
@@ -124,6 +145,13 @@ class Register(TableSource):
     register gives none, from the duplicate's own sample id; the data that justify the rule
     belong in its basis. ``declared_controls`` adds the controls the table does not list
     (:class:`DeclaredControls`); an id the table lists cannot be declared again.
+
+    A register of channel or trench samples names ``unit_id`` (the trench or channel line),
+    ``from_m`` and ``to_m``, and may name ``length_m``: each routine sample is then an interval
+    along its unit, composited per unit (:func:`unit_composites`), and its position is where the
+    register places the interval. An interval must end below where it starts, agree with its
+    recorded length and overlap no other interval of its unit; ``interval_corrections`` (by
+    sample id) replaces the from and to of one the register writes wrongly.
     """
 
     kind_values: dict[str, ControlKind]
@@ -133,7 +161,14 @@ class Register(TableSource):
     laboratory_id_rewrite: IdentifierRewrite | None = None
     duplicate_parent_rule: IdentifierRewrite | None = None
     declared_controls: tuple[DeclaredControls, ...] = ()
+    interval_corrections: dict[str, IntervalCorrection] = Field(default_factory=dict)
     basis: str = Field(min_length=1)
+
+    @property
+    def intervals(self) -> bool:
+        """Whether each routine sample is an interval along a unit."""
+
+        return _INTERVAL_COLUMNS <= set(self.columns)
 
     @model_validator(mode="after")
     def declared_roles(self) -> Self:
@@ -143,6 +178,16 @@ class Register(TableSource):
         unknown = set(self.columns) - _REQUIRED_COLUMNS - _OPTIONAL_COLUMNS
         if unknown:
             raise ValueError(f"a sample register has no {sorted(unknown)} column role(s)")
+        named = _INTERVAL_COLUMNS & set(self.columns)
+        if named and named != _INTERVAL_COLUMNS:
+            raise ValueError(
+                f"an interval register names all of {sorted(_INTERVAL_COLUMNS)}, not only "
+                f"{sorted(named)}"
+            )
+        if "length_m" in self.columns and not named:
+            raise ValueError("a register names length_m only beside unit_id, from_m and to_m")
+        if self.interval_corrections and not named:
+            raise ValueError("interval corrections need a register of intervals")
         roles = set(self.kind_values.values())
         if self.blank_kind is not None:
             roles.add(self.blank_kind)
@@ -200,6 +245,9 @@ class AssaySpec(PopulationSpec[AssayPopulation]):
     judging_basis: str = Field(min_length=1)
     blank_detection_multiple: float = Field(default=3.0, gt=0)
     blank_basis: str = Field(min_length=1)
+    #: The share of a unit's sampled extent that must be analysed for its composite to stand
+    #: (:func:`unit_composites`).
+    unit_minimum_coverage: float = Field(default=0.5, gt=0, le=1)
 
     @field_validator("certified_values", mode="before")
     @classmethod
@@ -385,6 +433,9 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             "job": kept.job,
             "easting": kept.easting.astype(float),
             "northing": kept.northing.astype(float),
+            "unit_id": kept.unit_id,
+            "from_m": kept.from_m.astype(float),
+            "to_m": kept.to_m.astype(float),
             "element": kept.element,
             "method": kept.method,
             "reported_unit": kept.reported_unit,
@@ -463,7 +514,12 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             declared_controls=[
                 group.model_dump(mode="json") for group in declared.declared_controls
             ],
+            interval_corrections={
+                key: value.model_dump(mode="json")
+                for key, value in declared.interval_corrections.items()
+            },
         ),
+        "support": "unit composites" if declared.intervals else "samples",
         "certified_values": _certified_facts(spec, certified),
         "judging": {
             "detection_multiple": spec.judging_detection_multiple,
@@ -719,6 +775,7 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
         )
     easting = pd.to_numeric(frame.easting, errors="coerce")
     northing = pd.to_numeric(frame.northing, errors="coerce")
+    intervals = _intervals(frame, kind, sample.map(sample_ids.normalise), register)
     if "crs" in register.columns:
         declared = frame.crs.map(_text)
         located = np.isfinite(easting) & np.isfinite(northing)
@@ -734,6 +791,7 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
             "material": material,
             "easting": easting.astype(float),
             "northing": northing.astype(float),
+            **intervals,
         }
     ).reset_index(drop=True)
     routine = out[out.kind.eq(_ROUTINE)]
@@ -750,6 +808,9 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
                 "material": group.material.strip().casefold(),
                 "easting": np.nan,
                 "northing": np.nan,
+                "unit_id": None,
+                "from_m": np.nan,
+                "to_m": np.nan,
             }
             for group in register.declared_controls
             for laboratory_id in group.laboratory_ids
@@ -760,6 +821,146 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
     if listed:
         raise ValueError(f"{name}: declared control(s) {listed[:5]} are listed by the register")
     return pd.concat([out, declared], ignore_index=True) if len(declared) else out
+
+
+def _intervals(
+    frame: pd.DataFrame, kind: pd.Series, sample: pd.Series, register: Register
+) -> dict[str, pd.Series]:
+    """Each row's unit, from and to (empty where the register declares no intervals), every
+    routine interval checked and corrected as :class:`Register` says."""
+
+    name = register.path.name
+    if not register.intervals:
+        empty = pd.Series(np.nan, index=frame.index, dtype=float)
+        return {"unit_id": pd.Series(None, index=frame.index, dtype=object), "from_m": empty,
+                "to_m": empty.copy()}  # fmt: skip
+    unit = frame.unit_id.map(_text).map(sample_ids.normalise, na_action="ignore")
+    start = pd.to_numeric(frame.from_m, errors="coerce").astype(float)
+    end = pd.to_numeric(frame.to_m, errors="coerce").astype(float)
+    corrections = {sample_ids.normalise(k): v for k, v in register.interval_corrections.items()}
+    routine = kind.eq(_ROUTINE)
+    unknown = sorted(set(corrections) - set(sample[routine]))
+    if unknown:
+        raise ValueError(f"{name}: interval corrections name no routine sample {unknown[:5]}")
+    for sample_id, correction in corrections.items():
+        at = routine & sample.eq(sample_id)
+        start[at], end[at] = correction.from_m, correction.to_m
+    problems = []
+    for index in frame.index[routine]:
+        label = sample[index]
+        if unit[index] is None or not (np.isfinite(start[index]) and np.isfinite(end[index])):
+            problems.append(f"{label} has no unit, from or to")
+        elif end[index] <= start[index]:
+            problems.append(f"{label} runs from {start[index]:g} m to {end[index]:g} m")
+        elif "length_m" in register.columns and sample_ids.normalise(label) not in corrections:
+            length = pd.to_numeric(pd.Series([frame.length_m[index]]), errors="coerce").iloc[0]
+            if np.isfinite(length) and abs(end[index] - start[index] - length) > LENGTH_TOLERANCE_M:
+                problems.append(
+                    f"{label} runs from {start[index]:g} m to {end[index]:g} m but is recorded "
+                    f"{length:g} m long"
+                )
+    if not problems:
+        ordered = pd.DataFrame({"unit": unit, "start": start, "end": end, "sample": sample})[
+            routine
+        ].sort_values(["unit", "start"])
+        for unit_id, rows in ordered.groupby("unit", sort=True):
+            overlapping = rows.start.to_numpy()[1:] < rows.end.to_numpy()[:-1] - 1e-9
+            for later in rows["sample"].to_numpy()[1:][overlapping]:
+                problems.append(f"{later} overlaps the interval before it along {unit_id}")
+    if problems:
+        raise ValueError(
+            f"{name}: interval(s) the register writes wrongly (correct them in "
+            f"interval_corrections, with the basis): {'; '.join(problems[:8])}"
+        )
+    return {"unit_id": unit.where(routine), "from_m": start.where(routine),
+            "to_m": end.where(routine)}  # fmt: skip
+
+
+def unit_composites(observations: pd.DataFrame, *, minimum_coverage: float) -> pd.DataFrame:
+    """Each unit's results of each element as one length-weighted composite over the length it
+    was sampled, placed at the length-weighted mean of its intervals' positions.
+
+    The intervals of one trench lie side by side along one exposure, so they are one result of
+    the ground there, not as many independent ones: a population's results are its units.
+    ``observations`` are an interval population's kept routine results (``unit_id``, ``from_m``,
+    ``to_m``, ``element``, ``method``, ``value_ppm``, ``censored``, ``detection_limit_ppm``,
+    ``over_limit``). An ore-grade result stands at its own value under the routine method it
+    replaced, which names the composite. The composite is averaged by
+    ``hole_analyses.censored_composites`` over one length, from the unit's first sampled metre
+    to its last, and is withheld below ``minimum_coverage`` of that length analysed. Where part of
+    it lies below detection its value is known only to lie below its upper bound, so it is a
+    result below that bound (``censored``, ``detection_limit_ppm``), as a laboratory's ``<x``
+    is; where part is over range its value is at least its lower bound (``over_limit``). Its
+    ``low_ppm`` and ``high_ppm`` give the range either way (``high_ppm`` empty where a limit is
+    unknown)."""
+
+    from mining_pipeline.core.drilling.hole_analyses import censored_composites, composite_range
+
+    columns = [
+        "unit_id", "element", "method", "from_m", "to_m", "length_m", "sampled_m", "intervals",
+        "samples", "value_ppm", "censored", "detection_limit_ppm", "over_limit", "low_ppm",
+        "high_ppm", "censored_share", "coverage", "easting", "northing",
+    ]  # fmt: skip
+    if observations.empty or observations.unit_id.isna().all():
+        return pd.DataFrame(columns=columns)
+    frame = observations[observations.unit_id.notna()].assign(
+        method=lambda f: f.routine_method.fillna(f.method)
+        if "routine_method" in f
+        else f.method,
+    )
+    rows = []
+    for (unit_id, element, method), block in frame.groupby(
+        ["unit_id", "element", "method"], sort=True
+    ):
+        first, last = float(block.from_m.min()), float(block.to_m.max())
+        censored = block.censored.astype(bool)
+        analyses = pd.DataFrame(
+            {
+                # The compositing reads a unit as it reads a drill hole.
+                "hole_id": unit_id,
+                "element": element,
+                "source": method,
+                "from_m": block.from_m.to_numpy(float) - first,
+                "to_m": block.to_m.to_numpy(float) - first,
+                "value": block.value_ppm.where(~censored, 0.0).to_numpy(float),
+                "censored": censored.to_numpy(bool),
+                "detection_limit": block.detection_limit_ppm.to_numpy(float),
+            }
+        )
+        table = censored_composites(
+            analyses, length_m=last - first, minimum_coverage=minimum_coverage,
+            columns=("value",),
+        )  # fmt: skip
+        if table.empty:
+            continue
+        low, high = composite_range(table)
+        share = float(table.censored.iloc[0])
+        over = bool(block.over_limit.astype(bool).any())
+        weight = (block.to_m - block.from_m).to_numpy(float)
+        rows.append(
+            {
+                "unit_id": unit_id,
+                "element": element,
+                "method": method,
+                "from_m": first,
+                "to_m": last,
+                "length_m": last - first,
+                "sampled_m": float(weight.sum()),
+                "intervals": len(block),
+                "samples": ";".join(block.sample_id.astype(str)),
+                "value_ppm": float(low[0]) if share == 0 or over else math.nan,
+                "censored": bool(share > 0 and not over),
+                "detection_limit_ppm": float(high[0]) if share > 0 and not over else math.nan,
+                "over_limit": over,
+                "low_ppm": float(low[0]),
+                "high_ppm": float(high[0]),
+                "censored_share": share,
+                "coverage": float(table.value_coverage.iloc[0]),
+                "easting": float(np.average(block.easting.to_numpy(float), weights=weight)),
+                "northing": float(np.average(block.northing.to_numpy(float), weights=weight)),
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
 
 
 def _assessment(primary: pd.DataFrame, certified, spec: AssaySpec) -> pd.DataFrame:

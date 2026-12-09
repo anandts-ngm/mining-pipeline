@@ -137,6 +137,10 @@ class Population:
     #: Each batch's status for every element and method (``Assay_QC_Batches.csv``); empty for
     #: a pXRF population.
     batches: pd.DataFrame = field(default_factory=pd.DataFrame)
+    #: Of a population of intervals along trenches or channel lines, whose results are its
+    #: units' composites: each interval's sample id with the unit it lies along. Empty for a
+    #: population of samples.
+    units: dict[str, str] = field(default_factory=dict)
 
     @property
     def samples(self) -> pd.DataFrame:
@@ -194,7 +198,7 @@ class Population:
 #: Columns holding identifiers, read as text: a sample written ``0123`` must stay ``0123``.
 _IDS = (
     "population", "pxrf_population", "laboratory_population", "sample_id", "original_id",
-    "duplicate_id",
+    "duplicate_id", "unit_id",
 )  # fmt: skip
 
 
@@ -331,6 +335,7 @@ def read_assay_run(folder: Path) -> list[Population]:
     folder, run_id = sheet_package.run_folder(folder, "assays.process", "Assay_Summary.json")
     summary = json.loads((folder / "Assay_Summary.json").read_text(encoding="utf-8"))
     observations = _csv(folder / "Assay_Observations.csv")
+    composites = _csv(folder / "Assay_Unit_Composites.csv")
     fences = _csv(folder / "Assay_Fences.csv")
     controls = _csv(folder / "Assay_QC_Controls.csv")
     duplicates = _csv(folder / "Assay_QC_Duplicates.csv")
@@ -338,8 +343,17 @@ def read_assay_run(folder: Path) -> list[Population]:
     populations = []
     for population, facts in summary.get("populations", {}).items():
         rows = observations[observations.population == population]
-        censored = _flag(rows.censored)
         methods = sorted({str(value) for value in rows.method.dropna()})
+        units = {}
+        if facts.get("support") == "unit composites":
+            intervals = rows.drop_duplicates("sample_id")
+            units = dict(
+                zip(intervals.sample_id.astype(str), intervals.unit_id.astype(str), strict=True)
+            )
+            rows = composites[composites.population == population].rename(
+                columns={"unit_id": "sample_id"}
+            )
+        censored = _flag(rows.censored)
         mine = controls[controls.population == population] if len(controls) else controls
         populations.append(
             Population(
@@ -374,6 +388,7 @@ def read_assay_run(folder: Path) -> list[Population]:
                 batches=batches[batches.population == population].reset_index(drop=True)
                 if len(batches)
                 else pd.DataFrame(),
+                units=units,
             )
         )
     return populations

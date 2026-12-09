@@ -2,7 +2,11 @@
 
 Each population is read from its certificates and sample register and judged by its own controls
 (``core.geochemistry.assay_populations``), and each element gets its background fence over the
-routine results the controls kept. The workflow only orchestrates and writes the tables; a drill
+routine results the controls kept. A population of intervals along trenches or channel lines
+(its register names their units, from and to) is fenced and screened as its units' composites
+(``assay_populations.unit_composites``, written as ``Assay_Unit_Composites.csv``), its
+intervals kept beside them, unscreened, for the pXRF comparison. The workflow only orchestrates
+and writes the tables; a drill
 calculation reads the same populations through its surface stage, the geochemistry package
 draws this run, and ``pxrf.process`` and the zonation judge pXRF populations against its results
 (:func:`laboratory_results`).
@@ -29,20 +33,34 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         load_assay_spec,
         read_assay_population,
         screen_results,
+        unit_composites,
     )
     from mining_pipeline.strict_json import write_json
 
     spec = load_assay_spec(Path(spec_path), input_root=input_root)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    observations, fences, facts = [], [], {}
+    observations, fences, units, facts = [], [], [], {}
     tables: dict[str, list[pd.DataFrame]] = {name: [] for name in TABLES}
     for population in spec.populations:
         data = read_assay_population(spec, population)
-        fence = element_fences(data.observations, spec.fence_rule)
-        kept = data.observations.assign(
-            population=population.id, anomalous=screen_results(data.observations, fence)
-        )
+        if population.sample_register.intervals:
+            composites = unit_composites(
+                data.observations, minimum_coverage=spec.unit_minimum_coverage
+            )
+            fence = element_fences(composites, spec.fence_rule)
+            units.append(
+                composites.assign(
+                    population=population.id, anomalous=screen_results(composites, fence)
+                )
+            )
+            # The fence describes the units, so an interval is not screened against it.
+            kept = data.observations.assign(population=population.id, anomalous=pd.NA)
+        else:
+            fence = element_fences(data.observations, spec.fence_rule)
+            kept = data.observations.assign(
+                population=population.id, anomalous=screen_results(data.observations, fence)
+            )
         fence = fence.assign(population=population.id)
         observations.append(kept)
         fences.append(fence)
@@ -63,6 +81,7 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         }
     _write(output / "Assay_Observations.csv", observations)
     _write(output / "Assay_Fences.csv", fences)
+    _write(output / "Assay_Unit_Composites.csv", units)
     for name, frames in tables.items():
         _write(output / f"Assay_{name}.csv", frames)
     summary = {"name": spec.name, "epsg": spec.epsg, "populations": facts}

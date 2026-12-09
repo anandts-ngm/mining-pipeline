@@ -379,16 +379,20 @@ def judged_samples(
     return pd.concat(frames, ignore_index=True)
 
 
-def prefer_laboratory(judged, laboratory: Sequence[str]):
+def prefer_laboratory(
+    judged, laboratory: Sequence[str], units: Mapping[str, str] | None = None
+):
     """``judged`` (:func:`judged_samples` or :func:`judged_rocks`) without the pXRF results of
     samples that a laboratory population (``laboratory``: their keys) also reports for the
     element, and one row per population and element with how many were left out.
 
     A laboratory and a pXRF result of one sample are two measurements of the same material, so
     they are one result, not two, and the laboratory's is the better measurement of it. Samples
-    are matched by ``sample_ids.normalise``, the key the pXRF laboratory gate pairs them by. Only
-    a pXRF result gives way: two laboratory populations sharing an id are two campaigns that
-    may have numbered alike."""
+    are matched by ``sample_ids.normalise``, the key the pXRF laboratory gate pairs them by. A
+    laboratory population of intervals reports its units' composites, so a pXRF result of one
+    of its intervals (``units``: interval sample id to unit id) is matched as that unit and gives
+    way to the composite. Only a pXRF result gives way: two laboratory populations sharing an id
+    are two campaigns that may have numbered alike."""
 
     import pandas as pd
 
@@ -397,8 +401,10 @@ def prefer_laboratory(judged, laboratory: Sequence[str]):
     columns = ["population", "element", "left_for_laboratory"]
     if judged is None or not len(judged):
         return judged, pd.DataFrame(columns=columns)
+    along = {normalise(str(k)): normalise(str(v)) for k, v in (units or {}).items()}
     key = judged["sample_id"].astype(str).map(normalise)
     lab = judged["population"].astype(str).isin(set(laboratory)).to_numpy()
+    key = key.where(lab, key.map(lambda sample: along.get(sample, sample)))
     measured = set(zip(key[lab], judged["element"][lab].astype(str), strict=True))
     pairs = zip(key, judged["element"].astype(str), strict=True)
     drop = ~lab & np.fromiter((pair in measured for pair in pairs), dtype=bool, count=len(key))

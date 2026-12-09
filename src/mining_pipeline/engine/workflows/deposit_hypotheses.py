@@ -323,18 +323,21 @@ def read_samples(
         return p.evidence[~p.evidence.element.isin(gone)]
 
     lab_keys = {p.key for p in laboratory}
+    units = {sample: unit for p in laboratory for sample, unit in p.units.items()}
     samples = (
         judged_samples([(p.key, evidence(p), p.fences) for p in soils], cuts, reliability)
         if soils
         else None
     )
-    samples, soils_left = prefer_laboratory(samples, sorted(lab_keys & soil_keys))
+    samples, soils_left = prefer_laboratory(samples, sorted(lab_keys & soil_keys), units)
     rocks_judged = (
         judged_rocks([(p.key, evidence(p), p.fences) for p in rocks], cuts, reliability)
         if rocks
         else None
     )
-    rocks_judged, rocks_left = prefer_laboratory(rocks_judged, sorted(lab_keys & rock_keys))
+    rocks_judged, rocks_left = prefer_laboratory(
+        rocks_judged, sorted(lab_keys & rock_keys), units
+    )
     left: dict[tuple[str, str, str], int] = {}
     for kind, counts in (("soil", soils_left), ("rock chip", rocks_left)):
         for item in counts.itertuples():

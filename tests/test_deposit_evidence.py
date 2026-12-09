@@ -680,6 +680,23 @@ def test_a_pxrf_result_gives_way_to_the_laboratory_result_of_the_same_sample():
     assert len(kept[kept.population == "assay/soil"]) == 3
 
 
+def test_a_pxrf_interval_gives_way_to_the_laboratory_composite_of_its_trench():
+    cuts = CUTS.kind_cuts("geochemistry")
+    lab = _population("Zn", [500.0])
+    lab["sample_id"] = ["NK26-CH001"]
+    pxrf = _population("Zn", [480.0, 520.0, 900.0])
+    pxrf["sample_id"] = ["NK26-CH001-01", "nk26-ch001-02", "NK26-CH009-01"]
+    judged = sources.judged_rocks(
+        [("assay/channel", lab, _fences()), ("pxrf/channel", pxrf, _fences())], cuts
+    )
+    units = {"NK26-CH001-01": "NK26-CH001", "NK26-CH001-02": "NK26-CH001"}
+    kept, left = sources.prefer_laboratory(judged, ["assay/channel"], units)
+    assert left.to_dict("records") == [
+        {"population": "pxrf/channel", "element": "Zn", "left_for_laboratory": 2}
+    ]
+    assert sorted(kept.sample_id) == ["NK26-CH001", "NK26-CH009-01"]
+
+
 def test_the_levels_table_records_each_populations_fences_and_why_an_element_is_unjudged():
     cuts = CUTS.kind_cuts("geochemistry")
     soils = pd.concat(

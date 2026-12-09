@@ -171,6 +171,48 @@ def test_a_field_pxrf_reading_without_a_window_is_held_to_method_6200_s_twenty_p
     assert judged(850.0, censored=True)["verdict"] == "UNASSESSABLE"
 
 
+def test_without_certificate_windows_the_bias_limit_judges_every_reading():
+    """A field pXRF reading is held to Method 6200's ±20 %, not to the certificate's 2SD window
+    (900-1100 ppm): 1150 ppm is beyond 3SD yet 15 % high, and two readings beyond 2SD on one
+    side fail nothing by the 2-2s rule."""
+
+    certified = (_certified(),)
+    measured = pd.DataFrame(
+        {"code": "STD-1", "element": "Cu", "value_ppm": [1150.0, 1190.0, 1210.0, 790.0]}
+    )
+    table = qc_controls.crm_assessment(
+        measured, certified, bias_limit=qc_controls.PXRF_BIAS_LIMIT, certificate_windows=False
+    )
+    assert table.verdict.tolist() == ["PASS", "PASS", "FAIL", "FAIL"]
+    assert all("±20%" in text and "2SD" not in text for text in table.criterion)
+    # A limit under 80 % of the certified value cannot be the material.
+    bounded = qc_controls.crm_assessment(
+        pd.DataFrame([{"code": "STD-1", "element": "Cu", "value_ppm": 790.0, "censored": True}]),
+        certified,
+        bias_limit=qc_controls.PXRF_BIAS_LIMIT,
+        certificate_windows=False,
+    )
+    assert bounded.verdict.tolist() == ["FAIL"]
+
+
+def test_a_blank_without_a_known_limit_passes_below_detection_and_cannot_be_judged_above():
+    certified = (qc_controls.CertifiedValue("BLK", "Bi", None, 0.01, None, None, None),)
+    measured = pd.DataFrame(
+        {
+            "code": "BLK",
+            "element": "Bi",
+            "value_ppm": [float("nan"), 11.0, 11.0, 0.005],
+            "censored": [True, False, False, False],
+            "lower_detection_ppm": [float("nan"), float("nan"), 2.0, float("nan")],
+        }
+    )
+    table = qc_controls.blank_contamination(measured, certified, detection_multiple=3.0)
+    # Below a limit nobody wrote is below three times it; 11 ppm against a 0.01 ppm material is
+    # noise or contamination only a limit can tell, and with a 2 ppm limit it is contamination.
+    assert table.verdict.tolist() == ["PASS", "UNASSESSABLE", "FAIL", "PASS"]
+    assert table.contamination_ceiling_ppm.tolist()[2] == pytest.approx(6.0)
+
+
 def test_blank_upper_bound_and_uncertified_element_are_their_own_verdicts():
     certified = (
         _certified(

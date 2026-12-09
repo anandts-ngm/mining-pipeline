@@ -648,3 +648,98 @@ def test_an_ore_grade_result_replacing_several_routine_results_joins_one_fence()
     assert choice[("S3-SS", "Cu")] == ("IC40A", 10_000.0)
     # Cu is read by IC40A for most kept results, so S7's re-assay joins IC40A's fence.
     assert choice[("S7-SS", "Cu")] == ("IC40A", 10_000.0)
+
+
+def _channels(tmp_path: Path, **corrections) -> Path:
+    """The synthetic laboratory's 60 soils as intervals along six trenches, ten metres each:
+    sample n lies along trench T((n - 1) // 10) from (n - 1) % 10 to one metre further, with
+    ``corrections`` (sample number: (from, to)) written into the register instead."""
+
+    path = laboratory(tmp_path)
+    register = pd.read_excel(tmp_path / "register.xlsx")
+    routine = register.Type.eq("Soil") & register.Parent.isna() & register.SGS_ID.notna()
+    number = register.Field_ID.str.removeprefix("S").where(routine).astype(float)
+    register["Trench"] = ("t" + ((number - 1) // 10).astype("Int64").astype(str)).where(routine)
+    register["From"] = ((number - 1) % 10).where(routine)
+    register["To"] = register.From + 1
+    register["Length"] = register.To - register.From
+    for sample, (start, end) in corrections.items():
+        at = register.Field_ID.eq(f"S{sample}")
+        register.loc[at, ["From", "To"]] = (start, end)
+    register.to_excel(tmp_path / "register.xlsx", index=False)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["populations"][0]["sample_register"]["columns"] |= {
+        "unit_id": "Trench",
+        "from_m": "From",
+        "to_m": "To",
+        "length_m": "Length",
+    }
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+def test_a_trench_s_intervals_are_one_length_weighted_composite_and_its_fence_is_the_units(
+    tmp_path,
+):
+    from mining_pipeline.engine.workflows.assay_process import execute
+    from mining_pipeline.products.geochemistry_package import read_assay_run
+
+    execute(_channels(tmp_path / "lab"), tmp_path / "out")
+    out = tmp_path / "out"
+    units = pd.read_csv(out / "Assay_Unit_Composites.csv")
+    observations = pd.read_csv(out / "Assay_Observations.csv")
+    copper = units[units.element == "Cu"].set_index("unit_id")
+    assert sorted(copper.index) == [f"T{n}" for n in range(6)]
+    # Each trench's copper is the length-weighted mean of its ten one-metre intervals.
+    intervals = observations[observations.element == "Cu"]
+    first = intervals[intervals.unit_id == "T0"]
+    assert copper.loc["T0", "value_ppm"] == pytest.approx(first.value_ppm.mean())
+    assert copper.loc["T0", "intervals"] == 10 and copper.loc["T0", "length_m"] == 10
+    assert copper.loc["T0", "easting"] == pytest.approx(first.easting.mean())
+    # A trench with molybdenum below detection is known only to lie below its upper bound.
+    molybdenum = units[units.element == "Mo"].set_index("unit_id")
+    partly = molybdenum[molybdenum.censored_share > 0]
+    assert len(partly) and partly.censored.all() and partly.value_ppm.isna().all()
+    assert (partly.detection_limit_ppm == partly.high_ppm).all()
+    # Six units are too few for a fence, and an interval is screened against none.
+    fences = pd.read_csv(out / "Assay_Fences.csv").set_index("element")
+    assert fences.loc["Cu", "results"] == 6 and pd.isna(fences.loc["Cu", "threshold_ppm"])
+    assert observations.anomalous.isna().all()
+    summary = json.loads((out / "Assay_Summary.json").read_text(encoding="utf-8"))
+    assert summary["populations"]["soil"]["support"] == "unit composites"
+    (population,) = read_assay_run(out)
+    assert sorted(population.samples.sample_id) == [f"T{n}" for n in range(6)]
+    assert population.units["S1"] == "T0" and len(population.units) == 60
+
+
+def test_an_interval_the_register_writes_wrongly_is_refused_until_corrected(tmp_path):
+    # Sample 14 is written from 3.0 to 34.0 m, a slip for 3.0 to 4.0 m beside its 1 m length.
+    path = _channels(tmp_path, **{"14": (3.0, 34.0)})
+    with pytest.raises(ValueError, match="S14 runs from 3 m to 34 m but is recorded 1 m long"):
+        read_assay_population(load_assay_spec(path), load_assay_spec(path).populations[0])
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["populations"][0]["sample_register"]["interval_corrections"] = {
+        "S14": {"from_m": 3.0, "to_m": 4.0, "basis": "its length and its neighbours"}
+    }
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    loaded = load_assay_spec(path)
+    data = read_assay_population(loaded, loaded.populations[0])
+    corrected = data.observations[data.observations.sample_id == "S14"]
+    assert set(corrected.from_m) == {3.0} and set(corrected.to_m) == {4.0}
+    # An interval reaching into the next is refused too.
+    overlapping = _channels(tmp_path / "overlap", **{"15": (3.5, 4.5)})
+    overlapping_spec = json.loads(overlapping.read_text(encoding="utf-8"))
+    del overlapping_spec["populations"][0]["sample_register"]["columns"]["length_m"]
+    overlapping.write_text(json.dumps(overlapping_spec), encoding="utf-8")
+    loaded = load_assay_spec(overlapping)
+    with pytest.raises(ValueError, match="overlaps the interval before it along T1"):
+        read_assay_population(loaded, loaded.populations[0])
+
+
+def test_an_interval_register_names_its_unit_from_and_to_together(tmp_path):
+    path = _channels(tmp_path)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    del spec["populations"][0]["sample_register"]["columns"]["to_m"]
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(ValidationError, match="names all of"):
+        load_assay_spec(path)

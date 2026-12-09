@@ -20,6 +20,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     Source,
     TableSource,
 )
+from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import STAND_IN_LIMIT
 from mining_pipeline.products.pxrf import write_delivery
 from tests.helpers.pxrf_campaign import export, spec_for
 
@@ -242,7 +243,65 @@ def test_configured_qa_source_and_certificates_are_used(tmp_path):
     assert len(data.readings) == 2
     assert len(data.populations[0].qa.readings) == 5
     assert data.crm.verdict.tolist() == ["PASS"]
-    assert data.blanks.verdict.tolist() == ["ABOVE_CERTIFIED"]
+    # The blank's 5 ppm copper lies above its certified 3 ppm but within three times its 3 ppm
+    # limit, the instrument's three standard errors.
+    (blank,) = data.blanks.to_dict("records")
+    assert blank["verdict"] == "PASS"
+    assert blank["contamination_ceiling_ppm"] == pytest.approx(9.0)
+    assert blank["detection_limit_basis"] == "recorded"
+
+
+def test_a_pxrf_reference_reading_is_held_to_twenty_per_cent_even_inside_its_certificate_window(
+    tmp_path,
+):
+    """A field instrument is held to Method 6200's ±20 %, not to the laboratories' 2SD window
+    the certificate prints: 200 ppm against a certified 160 ppm (window 150-170) is 25 % high,
+    and 180 ppm 12.5 % high, beyond the window yet within the method's limit."""
+
+    export(tmp_path / "main.xlsx", values=(10, 30), ids=("A", "B"))
+    pd.DataFrame(
+        [{"code": "502d", "element": "Cu", "unit": "ppm", "value": 160, "bounded": False,
+          "low": 150, "high": 170}]
+    ).to_csv(tmp_path / "cert.csv", index=False)  # fmt: skip
+    verdicts = {}
+    for reading in (200, 180):
+        export(tmp_path / "qa.xlsx", values=(reading,), ids=("502d",))
+        spec = spec_for(
+            tmp_path,
+            sources=(
+                Source(id="main", path=Path("main.xlsx")),
+                Source(id="qa", path=Path("qa.xlsx"), role="qa"),
+            ),
+        ).model_copy(update={"certificates": TableSource(path=Path("cert.csv"))})
+        (row,) = process_campaign(spec).crm.to_dict("records")
+        verdicts[reading] = row["verdict"]
+        assert "Method 6200" in row["criterion"] and "2SD" not in row["criterion"]
+    assert verdicts == {200: "FAIL", 180: "PASS"}
+
+
+def test_a_pxrf_blank_fails_above_three_times_the_limit_and_passes_below_detection(tmp_path):
+    export(tmp_path / "main.xlsx", values=(10, 30), ids=("A", "B"))
+    # Without the instrument's error no limit is recorded, so the smallest copper the samples
+    # show, 10 ppm, stands in for it.
+    qa = export(tmp_path / "qa.xlsx", values=(31, 0), ids=("21f", "21f"))
+    qa.assign(**{"Cu Error1s": np.nan}).to_excel(tmp_path / "qa.xlsx", index=False)
+    pd.DataFrame(
+        [{"code": "21f", "element": "Cu", "unit": "ppm", "value": 3, "bounded": True}]
+    ).to_csv(tmp_path / "cert.csv", index=False)
+    spec = spec_for(
+        tmp_path,
+        sources=(
+            Source(id="main", path=Path("main.xlsx")),
+            Source(id="qa", path=Path("qa.xlsx"), role="qa"),
+        ),
+    ).model_copy(update={"certificates": TableSource(path=Path("cert.csv"))})
+    blanks = process_campaign(spec).blanks
+    # One row a reading: 31 ppm lies above three times the 10 ppm stand-in limit, and the
+    # reading below detection lies under any multiple of the limit.
+    assert len(blanks) == 2
+    assert sorted(blanks.verdict) == ["FAIL", "PASS"]
+    assert set(blanks.detection_limit_basis) == {STAND_IN_LIMIT}
+    assert blanks.contamination_ceiling_ppm.max() == pytest.approx(30.0)
 
 
 def test_a_reference_reading_whose_certificate_states_no_sd_is_held_to_twenty_per_cent(tmp_path):
