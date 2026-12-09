@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -277,6 +278,42 @@ def test_chargeable_ground_is_conductive_or_resistive_by_its_models_split(rho, l
     found = evidence.ip_level(AREA, [_ip(_hot, rho)], CUTS.kind_cuts("ip"))
     assert found.levels == (level,)
     assert found.measure["chargeable_share"] == pytest.approx(16 / 64)
+
+
+def test_the_ip_split_reads_only_chargeable_cells_inside_the_resistivity_doi():
+    from dataclasses import replace
+
+    # Conductive above 75 m and resistive below: the median of every chargeable cell under the
+    # area is resistive, of those inside a resistivity DOI reaching 75 m conductive.
+    deep = _ip(_hot, lambda x, y, d: np.where(d < 75.0, 50.0, 2000.0))
+    assert evidence.ip_level(AREA, [deep], CUTS.kind_cuts("ip")).levels == ("chargeable_resistive",)
+    shallow = replace(deep, dc_supported=deep.depth < 75.0)
+    found = evidence.ip_level(AREA, [shallow], CUTS.kind_cuts("ip"))
+    assert found.levels == ("chargeable_conductive",)
+    # Sixteen chargeable columns, three of their cells inside the DOI.
+    assert found.measure["split_cells"] == 16 * 3
+    outside = replace(deep, dc_supported=np.zeros(deep.depth.size, bool))
+    found = evidence.ip_level(AREA, [outside], CUTS.kind_cuts("ip"))
+    assert found.levels == evidence.SPLIT_BY_RESISTIVITY
+    assert "resistivity DOI" in found.reason
+
+
+def test_ip_fits_that_see_too_little_of_a_targets_plan_do_not_speak_for_it():
+    # A fit interpreting only the ground west of 425 m sees the western 2 of the area's 8
+    # lattice columns closer than 50 m: a quarter of its plan, under the half required.
+    strip = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: x < 425.0)
+    found = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
+    assert found.levels is None and "less than the 50 % needed" in found.reason
+    assert found.measure["covered_share"] == pytest.approx(2 / 8)
+    whole = evidence.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
+    assert whole.support.covered_share == whole.support.weight == pytest.approx(1.0)
+    assert whole.support.unit == "cells" and whole.source == ("model",)
+    # A magnetic model seeing part of a target counts as that part of one observation.
+    magnetic = _cells(_with_body(450, 550, 450, 550), supported=lambda x, y, d: x < 525.0)
+    found = evidence.magnetic_level(AREA, [magnetic], CUTS.kind_cuts("magnetic"))
+    assert found.observed
+    assert found.support.weight == pytest.approx(found.support.covered_share)
+    assert found.support.covered_share == pytest.approx(6 / 8)
 
 
 def test_chargeable_ground_without_resistivity_allows_both_and_nearby_ground_is_adjacent():
@@ -553,22 +590,134 @@ def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_targ
     assert found["quiet"].levels == ("absent",)
     # The gold samples lie outside the area: the suite is not observed there, not absent.
     assert found["au"].levels is None and "needed" in found["au"].reason
-    assert found["mo"].measure["elements"]["Mo"] == {"assay/soil": {"judged": 4, "anomalous": 2}}
+    mo = found["mo"].measure["elements"]["Mo"]
+    assert mo["populations"] == {"assay/soil": {"judged": 4, "anomalous": 2}}
+    assert (mo["results"], mo["anomalous_share"]) == (4, 0.5)
+    assert found["mo"].measure["elements_not_observed"] == {}
+    assert found["au"].measure["elements_not_observed"] == {"Au": "no judged result inside"}
+    # Four judged results per element against k = 10: the suite counts as 4 / 14 of one.
+    support = found["mo"].support
+    assert support is not None
+    assert support.count == 4.0
+    assert support.weight == pytest.approx(4 / 14)
+    assert found["mo"].source == ("assay/soil",)
 
 
-def test_a_populations_anomalies_are_never_diluted_by_another_populations_samples():
+def test_an_elements_judgements_are_pooled_over_its_populations_by_their_support():
     cuts = CUTS.kind_cuts("geochemistry")
     fences = _fences(("Au", "FAE303", 1.0, ""), ("Bi", "IC40M", 1.0, ""))
-    # Four gold-bearing stations of a detailed soil grid among a hundred of a regional one.
+    # Four gold-bearing stations of a detailed soil grid among a hundred of a regional one: four
+    # of the area's 104 gold results stand above their fences, below the share of a tenth.
     detail = pd.concat([_population("Au", [9.0] * 4), _population("Bi", [0.5] * 4)])
     regional = pd.concat([_population("Au", [0.5] * 100), _population("Bi", [0.5] * 100)])
     judged = sources.judged_samples(
         [("assay/soil_detail", detail, fences), ("assay/soil", regional, fences)], cuts
     )
     found = evidence.geochemistry_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
+    assert found["gold"].levels == ("absent",)
+    gold = found["gold"].measure["elements"]["Au"]
+    assert gold["populations"]["assay/soil"] == {"judged": 100, "anomalous": 0}
+    assert gold["anomalous_share"] == pytest.approx(4 / 104)
+    # Twelve regional results carrying gold make the share of the pooled 104 reach a tenth.
+    richer = pd.concat([_population("Au", [9.0] * 12 + [0.5] * 88), _population("Bi", [0.5] * 100)])
+    judged = sources.judged_samples(
+        [("assay/soil_detail", detail, fences), ("assay/soil", richer, fences)], cuts
+    )
+    found = evidence.geochemistry_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
     assert found["gold"].levels == ("strong",)
     assert found["gold"].measure["anomalous_elements"] == ["Au"]
-    assert found["gold"].measure["elements"]["Au"]["assay/soil"] == {"judged": 100, "anomalous": 0}
+
+
+def test_a_pxrf_result_counts_at_its_elements_reliability_in_the_pooled_share():
+    cuts = CUTS.kind_cuts("geochemistry")
+    fences = _fences(("Au", "FAE303", 1.0, ""))
+    # Ten laboratory results, none anomalous, and ten pXRF results, all anomalous, of other
+    # samples: whole, the pXRF results would make half the gold anomalous; at a reliability of
+    # 0.1 they make 1 of 11.
+    lab = _population("Au", [0.5] * 10)
+    pxrf = _population("Au", [9.0] * 10)
+    pxrf["sample_id"] = [f"P{i}" for i in range(10)]
+    judged = sources.judged_samples(
+        [("assay/soil", lab, fences), ("pxrf/soil", pxrf, fences)],
+        cuts,
+        {"pxrf/soil": {"Au": 0.1}},
+    )
+    assert set(judged.loc[judged.population == "pxrf/soil", "reliability"]) == {0.1}
+    assert set(judged.loc[judged.population == "assay/soil", "reliability"]) == {1.0}
+    found = evidence.geochemistry_levels(AREA.footprint, judged, {"gold": ["Au"]}, cuts)
+    gold = found["gold"].measure["elements"]["Au"]
+    assert gold["weighted"] == pytest.approx(11.0)
+    assert gold["anomalous_share"] == pytest.approx(1 / 11)
+    assert found["gold"].levels == ("absent",)
+    assert gold["populations"]["pxrf/soil"]["reliability"] == pytest.approx(0.1)
+    # The suite rests on 11 results' worth: it counts as 11 / 21 of one observation.
+    support = found["gold"].support
+    assert support is not None and support.weight == pytest.approx(11 / 21)
+
+
+def test_a_pxrf_result_gives_way_to_the_laboratory_result_of_the_same_sample():
+    cuts = CUTS.kind_cuts("geochemistry")
+    fences = _fences(("Au", "FAE303", 1.0, ""), ("Cu", "IC40A", 10.0, ""))
+    lab = _population("Au", [0.5, 0.5, 9.0])
+    lab["sample_id"] = ["NK26-001", "NK26-002", "NK26-003"]
+    pxrf = pd.concat([_population("Au", [9.0, 9.0, 9.0, 9.0]), _population("Cu", [50.0] * 2)])
+    # Two of the pXRF samples are the laboratory's, written differently; the copper result of
+    # one of them has no laboratory result to give way to.
+    pxrf["sample_id"] = ["nk26-001", "NK-26-002", "NK26-010", "NK26-011", "nk26-001", "NK26-012"]
+    judged = sources.judged_samples(
+        [("assay/soil", lab, fences), ("pxrf/soil", pxrf, fences)], cuts
+    )
+    kept, left = sources.prefer_laboratory(judged, ["assay/soil"])
+    assert left.to_dict("records") == [
+        {"population": "pxrf/soil", "element": "Au", "left_for_laboratory": 2}
+    ]
+    pxrf_gold = kept[(kept.population == "pxrf/soil") & (kept.element == "Au")]
+    assert sorted(pxrf_gold.sample_id) == ["NK26-010", "NK26-011"]
+    assert len(kept[(kept.population == "pxrf/soil") & (kept.element == "Cu")]) == 2
+    assert len(kept[kept.population == "assay/soil"]) == 3
+
+
+def test_the_levels_table_records_each_populations_fences_and_why_an_element_is_unjudged():
+    cuts = CUTS.kind_cuts("geochemistry")
+    soils = pd.concat(
+        [
+            _population("Au", np.arange(1.0, 31.0)),
+            _population("Ag", [1.0, 1.0, 1.0], censored=(0, 1, 2), limit=2.0),
+        ]
+    )
+    fences = _fences(("Au", "FAE303", np.nan, "below detection"), ("Ag", "IC40A", 0.5, ""))
+    judged_soils = sources.judged_samples([("assay/soil", soils, fences)], cuts)
+    chips = _population("Au", np.arange(1.0, 41.0))
+    judged_chips = sources.judged_rocks([("assay/rock_chip", chips, _fences())], cuts)
+    levels = sources.judged_levels(
+        judged_soils,
+        judged_chips,
+        left={("soil", "assay/soil", "Au"): 0, ("rock chip", "pxrf/channel", "Zn"): 7},
+        held_out={("soil", "pxrf/soil", "Zn"): "r 0.41 below 0.7"},
+    )
+    rows = {(row.role, row.population, row.element): row for row in levels.itertuples()}
+    gold = rows[("soil", "assay/soil", "Au")]
+    assert gold.fence_rule == "percentile"
+    assert gold.fence_ppm == pytest.approx(np.percentile(np.arange(1.0, 31.0), 95))
+    assert (gold.results, gold.judged, gold.anomalous) == (30, 30, 2)
+    silver = rows[("soil", "assay/soil", "Ag")]
+    assert silver.judged == 0 and "3 of 3 results below detection" in silver.reason
+    chip = rows[("rock chip", "assay/rock_chip", "Au")]
+    assert chip.moderate_ppm == pytest.approx(np.percentile(np.arange(1.0, 41.0), 75))
+    assert chip.strong_ppm == pytest.approx(np.percentile(np.arange(1.0, 41.0), 90))
+    assert "pXRF laboratory gate" in rows[("soil", "pxrf/soil", "Zn")].reason
+    # A pXRF element whose every result gave way to the laboratory's still has its row.
+    channel = rows[("rock chip", "pxrf/channel", "Zn")]
+    assert (channel.results, channel.left_for_laboratory) == (0, 7)
+    assert channel.fence_rule == "left for laboratory" and "7 results" in channel.reason
+    unjudged = sources.unjudged(levels, "soil")
+    assert set(unjudged) == {"Ag", "Zn"}
+    assert "below detection" in unjudged["Ag"]
+    # A suite whose silver is judged nowhere says why, from the licence's own populations.
+    found = evidence.geochemistry_levels(
+        AREA.footprint, judged_soils, {"silver": ["Ag", "Au"]}, cuts, unjudged=unjudged
+    )
+    assert "below detection" in found["silver"].measure["elements_not_observed"]["Ag"]
 
 
 def _chips():
@@ -598,7 +747,12 @@ def test_rock_chips_count_only_at_their_own_populations_higher_percentiles():
     # it; none of its bismuth reaches even the 75th.
     assert found["gold"].levels == ("strong",)
     assert found["gold"].measure["strong_elements"] == ["Au"]
-    assert found["gold"].measure["elements"]["Au"]["assay/rock_chip"]["strong_share"] == 0.4
+    gold = found["gold"].measure["elements"]["Au"]
+    assert gold["strong_share"] == 0.4
+    assert gold["populations"]["assay/rock_chip"] == {"judged": 10, "moderate": 10, "strong": 4}
+    # Ten chips against k = 1 / (1 - 0.9) = 10: the suite counts as half of one observation.
+    support = found["gold"].support
+    assert support is not None and support.weight == pytest.approx(0.5)
     quiet = evidence.rock_levels(AREA.footprint, judged, {"bismuth": ["Bi"]}, cuts)
     assert quiet["bismuth"].levels == ("absent",)
 
@@ -865,10 +1019,14 @@ def test_ip_and_resistivity_count_once_where_the_ip_reads_the_resistivity_split(
         "ip": evidence.Observation(ip, "test"),
         "resistivity": evidence.Observation(resistivity, "test"),
     }
-    weights = evidence.family_weights(observations)
-    assert weights.get("ip", 1.0) == weight
+    weights = evidence.weights(CUTS, observations)
+    assert weights["ip"] == weight
     if resistivity is not None:
-        assert weights.get("resistivity", 1.0) == weight
+        assert weights["resistivity"] == weight
+        group = "electrical" if weight < 1.0 else "ip"
+        assert evidence.dependency_group("ip", observations) == group
+    else:
+        assert "resistivity" not in weights
 
 
 def test_a_map_code_no_rock_unit_matches_is_refused():
@@ -959,12 +1117,19 @@ def test_the_suites_read_from_the_same_samples_count_together_as_one_observation
         "magnetic": evidence.Observation(("direct",), "test"),
         "ip": evidence.Observation(None, "no line"),
     }
-    assert evidence.family_weights(observations) == {
+    assert evidence.weights(compiled, observations) == {
         "geochemistry:porphyry_mo": 0.5,
         "geochemistry:cu_au_skarn": 0.5,
         "mineral_system:porphyry": 1.0,
+        "magnetic": 1.0,
     }
     scored = evidence.score(compiled, observations)
+    assert scored["groups"] == {
+        "geochemistry:porphyry_mo": "geochemistry",
+        "geochemistry:cu_au_skarn": "geochemistry",
+        "mineral_system:porphyry": "mineral_system",
+        "magnetic": "magnetic",
+    }
     expected = {
         key: model.priors[key]
         * (
@@ -1015,6 +1180,70 @@ def test_the_rock_chip_suites_together_weigh_the_declared_fraction_of_one_observ
     assert evidence.score(lighter, observations)["contributions"]["rock_geochemistry:cu_au_skarn"][
         "weight"
     ] == pytest.approx(0.1)
+
+
+def test_an_observations_weight_is_its_groups_share_times_its_support_and_reliability():
+    compiled = _compiled()
+    model = compiled.model
+    few = evidence.Support(4.0, "judged results per element", 0.4, "test")
+    half = evidence.Reliability(0.5, "test")
+    seen = evidence.Support(120.0, "cells", 0.8, "test", covered_share=0.8)
+    observations = {
+        "geochemistry:porphyry_mo": evidence.Observation(("strong",), "test", support=few),
+        "geochemistry:cu_au_skarn": evidence.Observation(("absent",), "test", reliability=half),
+        "magnetic": evidence.Observation(("direct",), "test", support=seen),
+    }
+    weights = evidence.weights(compiled, observations)
+    assert weights == pytest.approx(
+        {"geochemistry:porphyry_mo": 0.2, "geochemistry:cu_au_skarn": 0.25, "magnetic": 0.8}
+    )
+    scored = evidence.score(compiled, observations)
+    expected = {
+        key: model.priors[key]
+        * model.likelihoods["geochemistry:porphyry_mo"][key]["strong"] ** 0.2
+        * model.likelihoods["geochemistry:cu_au_skarn"][key]["absent"] ** 0.25
+        * model.likelihoods["magnetic"][key]["direct"] ** 0.8
+        for key in model.keys
+    }
+    total = sum(expected.values())
+    assert scored["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
+
+
+def test_an_observation_without_a_reliability_is_recorded_and_set_aside():
+    compiled = _compiled()
+    direct = evidence.Observation(("direct",), "test")
+    system = evidence.Observation(("strong",), "test", reliability=evidence.SATELLITE_SET_ASIDE)
+    observations = {"magnetic": direct, "mineral_system:porphyry": system}
+    assert (direct.status, system.status) == ("observed", "set aside")
+    assert system.observed and not system.scored and system.weight == 0.0
+    assert evidence.Observation(None, "test").status == "not observed"
+    assert set(evidence.weights(compiled, observations)) == {"magnetic"}
+    scored = evidence.score(compiled, observations)
+    alone = evidence.score(compiled, {"magnetic": direct})
+    assert set(scored["contributions"]) == {"magnetic"}
+    assert scored["probabilities"] == pytest.approx(alone["probabilities"])
+    with pytest.raises(ValueError, match="support weight"):
+        evidence.Support(3.0, "cells", 0.0, "test")
+    with pytest.raises(ValueError, match="reliability"):
+        evidence.Reliability(1.5, "test")
+
+
+def test_an_observation_is_read_back_from_its_record_exactly():
+    item = evidence.Observation(
+        ("strong",),
+        "test",
+        {"cells": 3},
+        given=("strong",),
+        support=evidence.Support(7.0, "judged results per element", 0.41, "b", covered_share=None),
+        source=("assay/soil", "pxrf/soil"),
+        reliability=evidence.Reliability(0.62, "a pXRF element"),
+    )
+    back = evidence.Observation.from_record(json.loads(json.dumps(item.record())))
+    assert back == replace(item, measure={})
+    aside = evidence.Observation(("weak",), "test", reliability=evidence.SATELLITE_SET_ASIDE)
+    assert evidence.Observation.from_record(aside.record()).status == "set aside"
+    unseen = evidence.Observation(None, "no run")
+    assert evidence.Observation.from_record(unseen.record()) == unseen
 
 
 # --------------------------------------------------------------------------- from runs
@@ -1246,6 +1475,10 @@ def test_a_mineral_systems_runs_rasters_are_read_with_the_runs_own_minimum(tmp_p
     found = evidence.mineral_system_levels(block, rasters, CUTS.kind_cuts("mineral_system"))
     assert found["porphyry"].levels == ("expressed",)
     assert math.isfinite(found["porphyry"].measure["ratio"])
+    # The satellite holds no reliability: the system is read and recorded, and set aside.
+    assert found["porphyry"].status == "set aside"
+    assert found["porphyry"].reliability == evidence.SATELLITE_SET_ASIDE
+    assert found["porphyry"].source and str(out) in found["porphyry"].source[0]
 
 
 def test_the_magnetic_level_keeps_what_does_not_depend_on_the_target_between_targets(monkeypatch):

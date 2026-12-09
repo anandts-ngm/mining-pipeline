@@ -219,17 +219,53 @@ def test_the_contributions_say_what_moved_each_ranking_and_unobserved_evidence_m
     unseen = observed[observed.status == "not observed"][["target", "evidence"]]
     joined = contributions.merge(unseen, on=["target", "evidence"])
     assert joined.empty
-    porphyry = contributions[
-        (contributions.target == "Porphyry") & (contributions.evidence == "mineral_system:porphyry")
-    ].set_index("model")
-    assert float(porphyry.loc["porphyry_cu_mo", "relative"]) > 1.0  # ty: ignore[invalid-argument-type]
-    assert float(porphyry.loc["barren_lithology", "relative"]) < 1.0  # ty: ignore[invalid-argument-type]
-    assert porphyry.loc["porphyry_cu_mo", "basis"]
-    # The three systems the satellite reads from the same groups count together as one.
-    systems = contributions[
-        (contributions.target == "Porphyry") & contributions.evidence.str.startswith("mineral_")
+    porphyry = contributions[contributions.target == "Porphyry"]
+    assert len(porphyry) and porphyry.basis.notna().all() and porphyry.group.notna().all()
+    scored = observed[(observed.target == "Porphyry") & (observed.status == "observed")]
+    assert set(porphyry.evidence) == set(scored.evidence)
+    assert scored.weight.between(0.0, 1.0, inclusive="right").all()
+    # The satellite systems carry no reliability: each is recorded with the levels it read and
+    # set aside, so none moves a ranking.
+    systems = observed[
+        (observed.target == "Porphyry") & observed.evidence.str.startswith("mineral_system:")
     ]
-    assert set(systems.weight) == {1 / 3}
+    assert set(systems.status) == {"set aside"}
+    assert systems.levels.notna().all()
+    assert systems.reliability.isna().all()
+    assert systems.reliability_basis.str.contains("owner's decision").all()
+    assert not contributions.evidence.str.startswith("mineral_system:").any()
+
+
+def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored_them(
+    scored, tmp_path
+):
+    """Every consumer of a finished run (the area ranking, the drilled update, the rank
+    stability) reads the area's evidence back through the contract: the levels, support,
+    source and reliability the run recorded, so the scorer gives back the run's own numbers."""
+
+    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.products import deposit_hypotheses
+
+    _result, folder = scored
+    (folder.parent / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-hypotheses"}), encoding="utf-8"
+    )
+    run = deposit_hypotheses.read_results(folder.parent)
+    compiled = run.barren_rows(load_licence(tmp_path / "test_deposit_priors.json"))
+    observed = _table(folder, "evidence_observed")
+    supported = []
+    for area in observed[observed.kind == "area"].target.unique():
+        back = run.observations(area)
+        rows = observed[(observed.target == area) & (observed.kind == "area")]
+        assert {name: item.status for name, item in back.items()} == dict(
+            zip(rows.evidence, rows.status, strict=True)
+        )
+        supported += [item for item in back.values() if item.support is not None]
+        found = deposit_evidence.score(compiled, back)["probabilities"]
+        assert found == pytest.approx(run.posteriors(area, "area"), rel=1e-9)
+    assert supported and all(item.source for item in supported)
+    assert any(item.support.weight < 1 for item in supported)
 
 
 def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):

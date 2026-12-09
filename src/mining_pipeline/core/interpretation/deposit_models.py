@@ -146,14 +146,17 @@ CUTS: dict[str, tuple[str, ...]] = {
         "direct_from_ratio",
         "halo_from_ratio",
         "area_depth_m",
+        "coverage_within_m",
     ),
     "ip": (
         "chargeable_minimum_share",
         "chargeable_from_ratio",
         "adjacent_within_m",
         "area_depth_m",
+        "coverage_within_m",
+        "minimum_coverage",
     ),
-    "resistivity": ("shell_minimum_share", "area_depth_m"),
+    "resistivity": ("shell_minimum_share", "area_depth_m", "coverage_within_m"),
     "geochemistry": (
         "sample_share",
         "minimum_samples",
@@ -178,7 +181,8 @@ CUTS: dict[str, tuple[str, ...]] = {
     "intrusion_proximity": ("proximal_within_m", "distal_within_m", "minimum_share"),
     "host_rock": ("minimum_share",),
 }
-#: Cut values that are percentiles, and those that are weights: each must lie in its range.
+#: Cut values that are percentiles, and those that are weights or shares: each must lie in its
+#: range.
 _PERCENTILES = frozenset(
     {
         "direct_from_percentile",
@@ -188,7 +192,7 @@ _PERCENTILES = frozenset(
         "rock_strong_percentile",
     }
 )
-_WEIGHTS = frozenset({"rock_family_weight"})
+_WEIGHTS = frozenset({"rock_family_weight", "minimum_coverage"})
 #: What a licence's prior may rest on: evidence the scoring never reads. The catalogue defines
 #: each (``priors.basis_kinds``) and must declare exactly these.
 PRIOR_BASES = ("regional_setting", "belt_deposits", "base_rate", "uninformative")
@@ -695,7 +699,7 @@ def compile_hypotheses(
             if name in _PERCENTILES and not 0.0 < value < 100.0:
                 raise ValueError(f"{kind}.{name} is a percentile and must lie in (0, 100)")
             if name in _WEIGHTS and not 0.0 < value <= 1.0:
-                raise ValueError(f"{kind}.{name} is a weight and must lie in (0, 1]")
+                raise ValueError(f"{kind}.{name} is a weight or share and must lie in (0, 1]")
     hypotheses = {
         key: {
             "label": catalogue.models[key].label,

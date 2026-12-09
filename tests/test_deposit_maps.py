@@ -1,7 +1,7 @@
 """interpretation.deposit-maps: every cell of a licence scored as the centre of a window read as
-a detail area is read, by the catalogue's own likelihoods, with the coverage of each family, the
-satellite systems at the reliability drilled intervals give them, and each map tested on the
-drilled holes it did not see."""
+a detail area is read, under the evidence contract the area ranking scores by, with the coverage
+of each family, the evidence without a reliability (the satellite systems) set aside, and each
+map tested on the drilled holes."""
 
 from __future__ import annotations
 
@@ -84,11 +84,7 @@ def mapped(tmp_path):
     from mining_pipeline.engine.workflows.deposit_maps import execute
 
     runs = _runs(tmp_path)
-    spec = _map_specification(
-        tmp_path,
-        satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"},
-        validation=VALIDATION,
-    )
+    spec = _map_specification(tmp_path, validation=VALIDATION)
     out = tmp_path / "out"
     result = execute(
         spec,
@@ -105,8 +101,8 @@ def mapped(tmp_path):
 
 
 def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
-    """With every satellite system at a reliability of one, a cell's log-likelihoods are the
-    area ranking's for its window: no number of the map's own enters."""
+    """A cell's log-likelihoods are the area ranking's for its window: the same readers, the same
+    weights, and no number of the map's own."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_sources import system_rasters
@@ -119,25 +115,36 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
     native = json.loads(spec.read_text(encoding="utf-8"))
     from mining_pipeline.engine.workflows.deposit_hypotheses import PopulationChoice
 
-    samples, rocks, _ = read_samples(
+    surface = read_samples(
         [Path(p) for p in runs["assay_runs"]], [Path(p) for p in runs["pxrf_runs"]],
         PopulationChoice.model_validate(native["geochemistry"]),
         compiled.kind_cuts("geochemistry"), notes,
     )  # fmt: skip
     systems = system_rasters(Path(runs["mineral_systems_run"]), EPSG, list(compiled.systems))
-    inputs = evidence.EvidenceInputs(samples=samples, rocks=rocks, systems=systems)
+    inputs = evidence.EvidenceInputs(
+        samples=surface.soils, rocks=surface.rocks, systems=systems, unjudged=surface.unjudged
+    )
     grid = maps.MapGrid.over(box(600_000, 5_399_800, 601_000, 5_402_400), 400.0, EPSG)
     cells = maps.evaluate(grid, inputs, compiled, radius_m=300.0)
     scores = maps.decompose(compiled, cells)
-    total = scores.log_likelihood(dict.fromkeys(scores.systems, 1.0))
+    total = scores.log_likelihood()
     for index, observations in enumerate(cells):
         expected = evidence.score(compiled, observations)["log_likelihood"]
         found = dict(zip(scores.models, total[:, index], strict=True))
         assert found == pytest.approx(expected), index
-    # Some window shows a soil suite and some a satellite system, so both paths are tested.
-    assert scores.observed["soils"].any() and scores.observed["satellite"].any()
+    # Some window shows a soil suite, scored with its support, and some a satellite system,
+    # which holds no reliability and is set aside in the map as in the area ranking.
+    assert scores.observed["soils"].any()
+    assert scores.set_aside["satellite"].any() and not scores.observed["satellite"].any()
+    index = int(np.flatnonzero(scores.observed["soils"])[0])
+    (suite,) = [
+        item
+        for name, item in cells[index].items()
+        if name.startswith("geochemistry:") and item.scored
+    ][:1]
+    assert suite.support is not None and 0 < suite.support.weight < 1
     # The window's Bayes factor against barren ground is the area ranking's, per model.
-    values = scores.maps(dict.fromkeys(scores.systems, 1.0))
+    values = scores.maps()
     index = int(np.flatnonzero(scores.observed["soils"])[0])
     factors = evidence.score(compiled, cells[index])["bayes_factors"]
     for row, model in enumerate(scores.models):
@@ -150,10 +157,9 @@ def test_the_bayes_factor_against_the_others_weighs_the_other_models_by_their_pr
         barren="barren",
         priors=np.array([0.2, 0.3, 0.5]),
         families={"geology": np.log(np.array([[0.6], [0.3], [0.1]]))},
-        systems={},
         observed={name: np.array([name == "geology"]) for name in maps.FAMILIES},
     )
-    total = scores.log_likelihood({})
+    total = scores.log_likelihood()
     others = 10 ** scores.against_others(total)[:, 0]
     assert others[0] == pytest.approx(0.6 / ((0.3 * 0.3 + 0.5 * 0.1) / 0.8))
     assert others[2] == pytest.approx(0.1 / ((0.2 * 0.6 + 0.3 * 0.3) / 0.5))
@@ -162,29 +168,28 @@ def test_the_bayes_factor_against_the_others_weighs_the_other_models_by_their_pr
     assert weights[0] == pytest.approx(0.12 / (0.12 + 0.09 + 0.05))
 
 
-def test_a_family_that_observes_nothing_leaves_the_cell_unscored():
-    families = {name: np.zeros((2, 3)) for name in maps.FAMILIES if name != maps.SATELLITE}
-    families["geology"][:, 1] = np.log([0.5, 0.25])
-    observed = {name: np.zeros(3, dtype=bool) for name in maps.FAMILIES}
-    observed["geology"][1] = True
-    satellite = {"porphyry": np.log(np.array([[0.0, 0.0, 0.9], [0.0, 0.0, 0.1]]) + 1e-300)}
-    scores = maps.Scores(
-        models=("a", "barren"), barren="barren", priors=np.array([0.5, 0.5]),
-        families=families, systems=satellite, observed=observed,
-        observed_systems={"porphyry": np.array([False, False, True])},
-        family_weight={name: np.zeros(3) for name in families},
-        system_weight={"porphyry": np.array([0.0, 0.0, 1.0])},
-    )  # fmt: skip
-    values = scores.maps({})
-    # Cell 0 holds nothing; cell 2 only an untested satellite system, which is not read.
+def test_a_family_that_observes_nothing_leaves_the_cell_unscored(tmp_path):
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+
+    _specification(tmp_path)
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    unseen = {name: evidence.Observation(None, "test") for name in compiled.model.likelihoods}
+    system = next(name for name in compiled.model.likelihoods if name.startswith("mineral_"))
+    cells = [
+        unseen,
+        {**unseen, "host_rock": evidence.Observation(("felsic_intrusive",), "test")},
+        # Only a satellite system, read without a reliability: set aside, so nothing scores.
+        {**unseen, system: evidence.Observation(
+            ("strong",), "test", reliability=evidence.SATELLITE_SET_ASIDE
+        )},
+    ]  # fmt: skip
+    scores = maps.decompose(compiled, cells)
+    values = scores.maps()
     assert np.isnan(values.against_barren[:, 0]).all() and np.isnan(values.weights[:, 2]).all()
-    assert list(values.leading) == [-1, 0, -1]
+    assert list(values.leading)[0] == -1 and list(values.leading)[2] == -1
     assert list(values.families_observed) == [0, 1, 0]
-    assert values.against_barren[0, 1] == pytest.approx(math.log10(2.0))
-    tested = scores.maps({"porphyry": 0.5})
-    assert tested.observed[maps.SATELLITE][2]
-    assert tested.against_barren[0, 2] == pytest.approx(0.5 * math.log10(9.0))
-    assert tested.family_weight[maps.SATELLITE][2] == pytest.approx(0.5)
+    assert list(scores.set_aside["satellite"]) == [False, False, True]
+    assert scores.family_weight["geology"][1] == pytest.approx(1.0)
 
 
 def test_a_square_grid_holds_its_stations_within_the_lattice_reach():
@@ -288,42 +293,41 @@ def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_pa
         licence_boundary(path, "licence_line", EPSG)
 
 
-def test_the_magnetic_grid_stands_in_only_where_no_inverted_model_observes(tmp_path):
-    from affine import Affine
+def test_ground_no_inverted_magnetic_model_covers_is_not_observed_by_the_magnetics(tmp_path):
+    """A map reads magnetics only from models allowed to score: a window none covers is
+    magnetics-unobserved, and a specification offering a 2-D grid in their place is refused."""
+
+    from pydantic import ValidationError
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.engine.workflows.deposit_maps import DepositMapsSpec
 
     _specification(tmp_path)
     compiled = load_licence(tmp_path / "test_deposit_priors.json")
-    values = np.full((40, 40), 1.0)
-    values[15:25, 15:25] = 50.0
-    transform = Affine(25.0, 0.0, 600_000.0, 0.0, -25.0, 5_001_000.0)
-    supported = np.ones_like(values, dtype=bool)
-    supported[:, :5] = False
-    grid_model = maps.grid_cells(values, transform, supported, "grid")
-    assert len(grid_model.x) == 40 * 35 and (grid_model.depth == 0).all()
     inverted = evidence.Cells(
         source="inverted", method="magnetic",
-        x=np.full(20, 600_490.0), y=np.linspace(5_000_400, 5_000_600, 20),
-        depth=np.linspace(10, 100, 20), value=np.linspace(0, 1, 20),
-        supported=np.ones(20, dtype=bool),
+        x=np.repeat(np.linspace(600_400, 600_600, 9), 9),
+        y=np.tile(np.linspace(5_000_400, 5_000_600, 9), 9),
+        depth=np.full(81, 50.0), value=np.linspace(0, 1, 81),
+        supported=np.ones(81, dtype=bool),
     )  # fmt: skip
     grid = maps.MapGrid.over(box(600_000, 5_000_000, 601_000, 5_001_000), 250.0, EPSG)
     cells = maps.evaluate(
-        grid, evidence.EvidenceInputs(magnetic=[inverted]), compiled, radius_m=150.0,
-        magnetic_grid=grid_model,
-    )  # fmt: skip
-    readers = [item["magnetic"].measure.get("read_from") for item in cells]
-    observed = [item["magnetic"].observed for item in cells]
+        grid, evidence.EvidenceInputs(magnetic=[inverted]), compiled, radius_m=150.0
+    )
     x, y = grid.centres()
-    near = (np.abs(x - 600_490) < 160) & (y > 5_000_250) & (y < 5_000_750)
-    for reader, seen, close in zip(readers, observed, near, strict=True):
-        if close and seen:
-            assert reader is None
-    assert "grid" in readers
-    # The grid's high block is direct ground in the windows over it.
-    centre = int(np.argmin((x - 600_500) ** 2 + (y - 5_000_500) ** 2))
-    assert cells[centre]["magnetic"].observed
+    far = (np.abs(x - 600_500) > 300) | (np.abs(y - 5_000_500) > 300)
+    assert far.any()
+    for item, away in zip(cells, far, strict=True):
+        if away:
+            assert not item["magnetic"].observed
+    native = json.loads(_map_specification(tmp_path).read_text(encoding="utf-8"))
+    for key, value in (
+        ("magnetic_grid", {"quantity": "analytic_signal", "scope": "ground"}),
+        ("satellite", {"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}),
+    ):
+        with pytest.raises(ValidationError, match=key):
+            DepositMapsSpec.model_validate({**native, key: value})
 
 
 def test_drilled_intervals_are_judged_against_their_cuts_and_label_the_holes():
@@ -467,35 +471,16 @@ def test_holes_reading_the_same_cells_are_one_place():
     )
 
 
-def test_a_satellite_system_counts_only_where_drilled_intervals_measure_it():
-    mineralised = np.array([True, True, False, False, False, False, False, False])
-    supports = {
-        "porphyry": np.array([1.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        "skarn": np.array([0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
-        "vms": np.full(8, np.nan),
-    }
-    fits = check.fit_satellite(supports, mineralised, declared=0.2, prior_count=2.0)
-    assert fits["porphyry"]["tested"] and fits["porphyry"]["weight"] > 0.2
-    # Skarn's support lies on barren intervals only: no lift, so it is not read.
-    assert fits["skarn"]["tested"] and fits["skarn"]["weight"] == 0.0
-    assert not fits["vms"]["tested"] and fits["vms"]["weight"] == 0.0
-    assert "observed" in fits["vms"]["reason"]
-    # Every interval mineralised: nothing tells the system from chance.
-    full = check.fit_satellite({"porphyry": np.ones(3)}, np.ones(3, bool), declared=0.2,
-                               prior_count=2.0)  # fmt: skip
-    assert full["porphyry"]["weight"] == 0.0 and "chance" in full["porphyry"]["reason"]
-
-
 def _scored_line(values: np.ndarray) -> maps.Scores:
     """One model and barren ground over a row of cells, the model favoured by ``values``."""
 
     count = len(values)
-    families = {name: np.zeros((2, count)) for name in maps.FAMILIES if name != maps.SATELLITE}
+    families = {name: np.zeros((2, count)) for name in maps.FAMILIES}
     families["geology"][0] = values
     observed = {name: np.full(count, name == "geology") for name in maps.FAMILIES}
     return maps.Scores(
         models=("model", "barren"), barren="barren", priors=np.array([0.5, 0.5]),
-        families=families, systems={}, observed=observed,
+        families=families, observed=observed,
     )  # fmt: skip
 
 
@@ -515,28 +500,18 @@ def _line_holes(reaching: list[bool]) -> pd.DataFrame:
     )
 
 
-def test_each_map_is_tested_on_held_out_holes_against_two_chance_references():
+def test_each_map_is_tested_on_the_drilled_holes_against_two_chance_references():
     grid = maps.MapGrid.over(box(0, 0, 2_000, 100), 100.0, EPSG)
     values = np.where(np.arange(20) < 10, 2.0, -2.0)
     scores = _scored_line(values)
     intervals = _line_holes([k < 4 for k in range(8)])
-    folds = []
-
-    def satellite(keep):
-        folds.append(keep.copy())
-        return {}
-
-    found = check.validate(
-        scores, grid, intervals, {"model": ("Zn",)}, cuts=["Zn"], satellite=satellite,
-        draws=199,
-    )  # fmt: skip
+    found = check.validate(scores, grid, intervals, {"model": ("Zn",)}, cuts=["Zn"], draws=199)
     (row,) = [r for r in found["results"] if r["score"] == "against_others"]
     assert row["auc"] == 1.0 and (row["reaching"], row["not_reaching"]) == (4, 4)
     assert row["permutation_p_value"] < 0.05 and row["permutation_median"] < 0.8
     assert 0.0 <= row["shift_p_value"] <= 1.0
     assert found["unit"] == "holes" and row["reaching_places"] == ["H0", "H1", "H2", "H3"]
-    # Each fold refits the satellite without its own hole.
-    assert len(folds) == 8 and all((~keep).sum() == 1 for keep in folds)
+    assert all("satellite_weights" not in place for place in found["places"])
 
 
 def test_each_outcome_needs_three_places_and_the_reason_names_the_few():
@@ -682,8 +657,9 @@ def test_the_maps_rasters_coverage_and_drilled_test_are_written(mapped):
     traces = gpd.read_file(gpkg, layer="drilled_hole_traces").set_index("hole_id")
     # GRANITE dips 60 degrees east over 100 m: its trace ends 50 m east of its collar.
     assert traces.loc["GRANITE"].geometry.length == pytest.approx(50.0)
-    satellite = summary["inputs"]["satellite"]
-    assert set(satellite["systems"]) and all("reason" in v for v in satellite["systems"].values())
+    assert "satellite" not in summary["inputs"] and "satellite_reliabilities" not in summary
+    levels = pd.read_csv(package / "tables" / "geochemistry_levels.csv")
+    assert {"role", "population", "element", "fence_rule", "judged", "reason"} <= set(levels)
     assert result["cells_scored"] == summary["grid"]["cells_scored"]
     index = json.loads((package / f"{STEM}_Index.json").read_text(encoding="utf-8"))
     titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
@@ -815,27 +791,20 @@ def test_the_licence_project_files_the_maps_under_targeting(mapped):
     assert (package.kind, package.category) == ("deposit maps", "Targeting")
 
 
-def test_without_drilling_the_satellite_is_not_read_and_the_maps_say_so(tmp_path):
+def test_the_satellite_is_read_and_set_aside_and_the_maps_say_so(tmp_path):
     from mining_pipeline.engine.workflows.deposit_maps import execute
 
     runs = _runs(tmp_path)
-    spec = _map_specification(
-        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
-    )
+    spec = _map_specification(tmp_path)
     result = execute(
         spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
         assay_runs=[Path(p) for p in runs["assay_runs"]],
         pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
     )  # fmt: skip
     summary = json.loads((tmp_path / "out" / "Deposit_Maps.json").read_text(encoding="utf-8"))
-    assert not any(
-        row["cells_observed"] for row in summary["families"] if row["family"] == "satellite"
-    )
-    assert summary["satellite_reliabilities"] == dict.fromkeys(
-        summary["satellite_reliabilities"], 0.0
-    )
+    (satellite,) = [row for row in summary["families"] if row["family"] == "satellite"]
+    assert satellite["cells_observed"] == 0 and satellite["cells_set_aside"] > 0
     assert result["validation_reason"] == "no drilling database was given for this licence"
-    assert any("satellite systems are not read" in note for note in result["notes"])
 
 
 def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
@@ -844,9 +813,7 @@ def test_every_map_takes_its_whole_panel(tmp_path, monkeypatch):
 
     panels = record(monkeypatch)
     runs = _runs(tmp_path)
-    spec = _map_specification(
-        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
-    )
+    spec = _map_specification(tmp_path)
     execute(
         spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
         assay_runs=[Path(p) for p in runs["assay_runs"]],
@@ -913,9 +880,7 @@ def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monke
 
     monkeypatch.setattr(sheet_package, "save_sheet", saving)
     runs = _runs(tmp_path)
-    spec = _map_specification(
-        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
-    )
+    spec = _map_specification(tmp_path)
     execute(
         spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
         assay_runs=[Path(p) for p in runs["assay_runs"]],
@@ -1046,9 +1011,7 @@ def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sheet_package, "save_sheet", saving)
     runs = _runs(tmp_path)
-    spec = _map_specification(
-        tmp_path, satellite={"reliability": 0.2, "fit_prior_count": 5, "basis": "test"}
-    )
+    spec = _map_specification(tmp_path)
     execute(
         spec, tmp_path / "out", mineral_systems_run=Path(runs["mineral_systems_run"]),
         assay_runs=[Path(p) for p in runs["assay_runs"]],
@@ -1114,7 +1077,6 @@ def test_the_standard_sets_the_grid_and_a_licence_changes_it_only_with_a_reason(
     native = json.loads(path.read_text(encoding="utf-8"))
     laid = DepositMapsSpec.model_validate(read_specification(path, OPERATION_ID))
     assert (laid.grid.window_radius_m, laid.grid.depth_from_m) == (250.0, 0.0)
-    assert laid.magnetic_grid is not None and laid.magnetic_grid.quantity == "analytic_signal"
     del native["standard_exceptions"]
     path.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="grid.cell_m"):

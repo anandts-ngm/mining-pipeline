@@ -225,6 +225,30 @@ def _leading(compiled, scored) -> str | None:
     return next((key for key in scored["ranked"] if key != compiled.barren), None)
 
 
+def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
+    """What an observation rests on and how it was weighed, as the evidence tables write it: its
+    dependency group (``deposit_evidence.dependency_group``), its support's count, unit, covered
+    share and weight, its reliability and why, its runs, and the power its likelihood was raised
+    to (``weight``; empty where it was not scored)."""
+
+    from mining_pipeline.core.interpretation.deposit_evidence import dependency_group
+
+    support = item.support
+    contribution = (scored.get("contributions") or {}).get(name) if item.scored else None
+    return {
+        "group": dependency_group(name, observations) if item.observed else None,
+        "support_count": support.count if support is not None else None,
+        "support_unit": support.unit if support is not None else None,
+        "covered_share": support.covered_share if support is not None else None,
+        "support_weight": support.weight if support is not None else None,
+        "support_basis": support.basis if support is not None else None,
+        "reliability": item.reliability.value if item.observed else None,
+        "reliability_basis": item.reliability.basis if item.observed else None,
+        "source": "; ".join(item.source),
+        "weight": contribution.get("weight") if contribution else None,
+    }
+
+
 def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
     model = compiled.model
     tables: dict[str, list[dict[str, Any]]] = {
@@ -255,10 +279,11 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "kind": target.kind,
                     "area": target.area,
                     "evidence": name,
-                    "status": "observed" if item.observed else "not observed",
+                    "status": item.status,
                     "levels": _levels(item.levels),
                     "drawn_as": _levels(item.given),
                     "reason": item.reason,
+                    **evidence_columns(name, item, observations, scored),
                     "measure": json.dumps(
                         finite_or_none(item.measure), ensure_ascii=False, allow_nan=False
                     ),
@@ -278,6 +303,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                         "evidence": name,
                         "observed": _levels(item.levels),
                         "drawn_as": _levels(contribution.get("given")),
+                        "group": scored["groups"].get(name),
                         "model": key,
                         "weight": contribution.get("weight", 1.0),
                         "likelihood": contribution["likelihood"][key],
@@ -317,8 +343,8 @@ def _features(compiled, results, kind: str, epsg: int):
             "leading_deposit_model": leading,
             "leading_bayes_factor": factors[leading] if leading else None,
             "summary": _ranking_line(compiled, scored),
-            "observed": sum(1 for item in observations.values() if item.observed),
-            "not_observed": sum(1 for item in observations.values() if not item.observed),
+            "observed": sum(1 for item in observations.values() if item.scored),
+            "not_observed": sum(1 for item in observations.values() if not item.scored),
         }
         if kind == "body":
             geometry = target.geometry
@@ -477,7 +503,17 @@ def _summary(project: str, compiled, results) -> str:
             + "; ".join(
                 f"{name} {_levels(item.levels)}"
                 for name, item in observations.items()
-                if item.observed
+                if item.scored
+            )
+            + ".",
+            "Set aside (no reliability): "
+            + (
+                "; ".join(
+                    f"{name} {_levels(item.levels)}"
+                    for name, item in observations.items()
+                    if item.observed and not item.scored
+                )
+                or "nothing"
             )
             + ".",
             "Not observed: "
@@ -613,16 +649,8 @@ class HypothesesRun:
         found = [item for item in self.facts.get("areas", []) if item.get("name") == area]
         if len(found) != 1 or "observations" not in found[0]:
             raise ValueError(f"{self.run_id} records no observations of the area {area}")
-
-        def levels(value) -> tuple[str, ...] | None:
-            return None if value is None else tuple(str(level) for level in value)
-
         return {
-            str(name): Observation(
-                levels(item.get("levels")),
-                str(item.get("reason") or ""),
-                given=levels(item.get("drawn_as")),
-            )
+            str(name): Observation.from_record(item)
             for name, item in found[0]["observations"].items()
         }
 
@@ -882,9 +910,12 @@ def write_results(
     results: Sequence[tuple[Any, Mapping[str, Any], Mapping[str, Any]]],
     provenance: tuple[Sequence[Any], Sequence[Any]],
     record: Mapping[str, Any],
+    levels: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Write every output of the scored ``results`` (``(target, observations, scored)``) to
-    ``output/package`` and return the facts."""
+    ``output/package`` and return the facts. ``levels`` are the levels each surface population's
+    elements were judged at (``deposit_sources.judged_levels``), written as
+    ``geochemistry_levels``."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import write_json
@@ -901,6 +932,8 @@ def write_results(
         "evidence_observed": pd.DataFrame(rows["evidence_observed"]),
         "contributions": pd.DataFrame(rows["contributions"]),
     }
+    if levels is not None:
+        tables["geochemistry_levels"] = levels
     labels = {key: model.hypotheses[key]["label"] for key in model.keys}
     style = _style(list(model.keys), labels, compiled.barren)
     cells = _body_cells(results)
@@ -962,10 +995,7 @@ def write_results(
                     strict=True,
                 )
             ),
-            "observations": {
-                name: {"levels": item.levels, "drawn_as": item.given, "reason": item.reason}
-                for name, item in observations.items()
-            },
+            "observations": {name: item.record() for name, item in observations.items()},
         }
         for target, observations, scored in results
         if target.kind == "area"

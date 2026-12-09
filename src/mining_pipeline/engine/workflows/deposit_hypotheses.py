@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,6 +27,7 @@ from mining_pipeline.products import geology_map, sheet_package
 
 __all__ = [
     "DepositHypothesesSpec",
+    "SurfaceSamples",
     "execute",
     "read_ip",
     "read_magnetics",
@@ -254,15 +255,39 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
     return cells, bodies, facts
 
 
-def read_samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]):
-    """The soils judged against their fences and the rock chips against their own percentiles,
-    with what was read of each population."""
+@dataclass(frozen=True)
+class SurfaceSamples:
+    """The surface samples as the evidence reads them: the judged soils and rock chips (``None``
+    where no population of the role is read), what was read of each population, the levels
+    each population's elements were judged at (``deposit_sources.judged_levels``) and, per
+    family, why an element is judged nowhere (``EvidenceInputs.unjudged``)."""
 
-    from mining_pipeline.core.interpretation.deposit_sources import judged_rocks, judged_samples
+    soils: Any
+    rocks: Any
+    populations: list[dict[str, Any]]
+    levels: Any
+    unjudged: dict[str, dict[str, str]]
+
+
+def read_samples(
+    assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]
+) -> SurfaceSamples:
+    """The soils judged against their fences and the rock chips against their own percentiles,
+    each result at its element's reliability, the pXRF results of samples a laboratory population
+    of the same role reports left out for the laboratory's (``deposit_sources.prefer_laboratory``),
+    with what was read of each population and the levels it was judged at."""
+
+    from mining_pipeline.core.interpretation.deposit_sources import (
+        judged_levels,
+        judged_rocks,
+        judged_samples,
+        prefer_laboratory,
+        unjudged,
+    )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
-    populations = [p for run in assay_runs for p in read_assay_run(Path(run))]
-    populations += [p for run in pxrf_runs for p in read_pxrf_run(Path(run))]
+    laboratory = [p for run in assay_runs for p in read_assay_run(Path(run))]
+    populations = [*laboratory, *(p for run in pxrf_runs for p in read_pxrf_run(Path(run)))]
     rock_keys = set(choice.rock_chips) if choice is not None else set()
     soil_keys = (
         set(choice.soils)
@@ -277,48 +302,72 @@ def read_samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, n
     left = sorted(p.key for p in populations if p.key not in soil_keys | rock_keys)
     if left:
         notes.append(f"populations not read, neither soil nor rock chip: {', '.join(left)}")
+    role = {**dict.fromkeys(soil_keys, "soil"), **dict.fromkeys(rock_keys, "rock chip")}
+    held_out: dict[tuple[str, str, str], str] = {}
+    reliability: dict[str, dict[str, float]] = {}
     for p in (*soils, *rocks):
+        for element, why in sorted(p.excluded.items()):
+            held_out[(role[p.key], p.key, element)] = why
+        own = p.reliability()
+        for element in sorted(element for element, value in own.items() if value is None):
+            held_out[(role[p.key], p.key, element)] = "its gate records no interval for r"
+        reliability[p.key] = {e: value for e, value in own.items() if value is not None}
         if p.excluded:
             notes.append(
                 f"{p.key}: {', '.join(sorted(p.excluded))} held out by the pXRF laboratory gate "
                 f"({'; '.join(f'{e}: {r}' for e, r in sorted(p.excluded.items()))})"
             )
+
+    def evidence(p):
+        gone = {element for (_, key, element) in held_out if key == p.key}
+        return p.evidence[~p.evidence.element.isin(gone)]
+
+    lab_keys = {p.key for p in laboratory}
     samples = (
-        judged_samples([(p.key, p.evidence, p.fences) for p in soils], cuts) if soils else None
+        judged_samples([(p.key, evidence(p), p.fences) for p in soils], cuts, reliability)
+        if soils
+        else None
     )
-    if samples is not None:
-        rules = (
-            samples.groupby(["population", "element"])[["fence_ppm", "fence_rule"]]
-            .first()
-            .reset_index()
-        )
-        unjudged = rules[rules["fence_rule"] == "none"]
-        if len(unjudged):
+    samples, soils_left = prefer_laboratory(samples, sorted(lab_keys & soil_keys))
+    rocks_judged = (
+        judged_rocks([(p.key, evidence(p), p.fences) for p in rocks], cuts, reliability)
+        if rocks
+        else None
+    )
+    rocks_judged, rocks_left = prefer_laboratory(rocks_judged, sorted(lab_keys & rock_keys))
+    left: dict[tuple[str, str, str], int] = {}
+    for kind, counts in (("soil", soils_left), ("rock chip", rocks_left)):
+        for item in counts.itertuples():
+            left[(kind, str(item.population), str(item.element))] = int(item.left_for_laboratory)
             notes.append(
-                "soil results not judged, no fence and no usable percentile: "
-                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+                f"{item.population} {item.element}: {item.left_for_laboratory} results left out "
+                "for the laboratory result of the same sample"
             )
-    judged = judged_rocks([(p.key, p.evidence, p.fences) for p in rocks], cuts) if rocks else None
-    if judged is not None:
-        levels = judged.groupby(["population", "element"])["strong_ppm"].first().reset_index()
-        unjudged = levels[levels["strong_ppm"].isna()]
-        if len(unjudged):
-            notes.append(
-                f"rock-chip results not judged, fewer than {cuts['rock_minimum_results']:g} "
-                "results: "
-                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
-            )
+    levels = judged_levels(samples, rocks_judged, left=left, held_out=held_out)
+    for item in levels[
+        levels["reason"].notna() & ~levels["fence_rule"].isin(["held out", "left for laboratory"])
+    ].itertuples():
+        notes.append(f"{item.role} {item.population} {item.element} not judged: {item.reason}")
     read = [
         {
             "population": p.key,
-            "role": "soil" if p.key in soil_keys else "rock chip",
+            "role": role[p.key],
             "run": p.run_id,
             "name": p.name,
             "method": p.method,
         }
         for p in (*soils, *rocks)
     ]
-    return samples, judged, read
+    return SurfaceSamples(
+        soils=samples,
+        rocks=rocks_judged,
+        populations=read,
+        levels=levels,
+        unjudged={
+            "geochemistry": unjudged(levels, "soil"),
+            "rock_geochemistry": unjudged(levels, "rock chip"),
+        },
+    )
 
 
 def licence_boundary(path: Path, layer: str | None, epsg: int):
@@ -401,7 +450,7 @@ def execute(
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, magnetic_bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
     ip, ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
-    samples, rocks, populations = read_samples(
+    surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
     systems = (
@@ -425,10 +474,11 @@ def execute(
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
-        samples=samples,
-        rocks=rocks,
+        samples=surface.soils,
+        rocks=surface.rocks,
         systems=systems,
         geology=geology,
+        unjudged=surface.unjudged,
         missing={
             "magnetic": "no magnetic run was supplied",
             "ip": "no IP run was supplied",
@@ -475,11 +525,12 @@ def execute(
         compiled=compiled,
         results=results,
         provenance=package_lineage(spec, base, runs, own),
+        levels=surface.levels,
         record={
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
             "ip_models": ip_facts,
-            "populations": populations,
+            "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "geology": [item.title for item in layers],
             "boundary": boundary_record,

@@ -91,8 +91,8 @@ QUALIFICATION = (
     "says how many times likelier the window's evidence is under a model than under the "
     "licence's other models (or barren ground); it is not the probability that a deposit "
     "exists, and neighbouring cells share their windows' evidence. Families that observe "
-    "nothing at a cell are left out there. The satellite systems count only at the reliability "
-    "drilled intervals give them. No tonnage, grade or resource is derived."
+    "nothing at a cell are left out there, and evidence without a reliability (the satellite "
+    "mineral systems) is set aside, as in the area ranking. No tonnage or grade is derived."
 )
 #: Each kind of evidence of a family (``core.interpretation.deposit_maps.FAMILIES``), as the
 #: coverage sheet names it.
@@ -565,7 +565,7 @@ def _summary_sheet(context):
         # needs only which version scored the maps and what kind of numbers its rows are.
         f"Deposit-model catalogue version {compiled.catalogue.version}: its likelihoods are "
         "drafted judgement from the literature it cites, not frequencies measured at a licence.",
-        context["satellite_text"],
+        context["set_aside_text"],
     ]
     sheet_package.side_column(page, key=[*key, *_hole_handles(context)], notes=notes)
     return page.figure
@@ -609,7 +609,10 @@ def _coverage_sheet(context):
             "read as absent. A family's members (every model's suites read from the same "
             "samples, the systems from the same mineral groups) count as one kind of evidence, "
             f"the rock chips together as "
-            f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one.",
+            f"{context['compiled'].cut('geochemistry', 'rock_family_weight'):g} of one, each "
+            "further weighed by its support (its samples, or the share of the window its "
+            "models cover) and its reliability, as in the area ranking.",
+            context["set_aside_text"],
             between_centres_note(context["cell"]),
             *_reach_lines(
                 context["surface_reach"], context["populations"], window=context["window"]
@@ -676,8 +679,8 @@ def _validation_sheet(context):
         sentences.append(_uncut(context, uncut))
     one = unit.removesuffix("s")
     sentences.append(
-        f"Each {one} is scored by the mean of a model's map over its scored composites, with the "
-        f"satellite reliabilities fitted again without it. AUC: how often a {one} that reaches "
+        f"Each {one} is scored by the mean of a model's map over its scored composites; the "
+        f"map fits nothing on the holes. AUC: how often a {one} that reaches "
         f"the cut scores above one that does not (0.5 is chance, ties count half); its 95 % "
         f"interval resamples whole {unit}. p: the share of {validation.get('draws')} references "
         f"doing at least as well, the {unit}' labels permuted among them and the map shifted on "
@@ -843,12 +846,17 @@ def _methods(context) -> list[str]:
         "their own percentiles, the map units and intrusion bands, and the mineral systems "
         "against their run's share.",
         "Each level is scored by the catalogue's likelihood rows "
-        f"({compiled.catalogue.version}); the families' members are weighted to count once "
-        "together; the kinds are treated as independent given the model, as in the area "
-        "ranking. A model's map is its Bayes factor against the others together (each by its "
-        "prior) and against barren ground, with its relative weight under the licence's priors.",
-        "Where no inverted magnetic model observes a window, the declared 2-D magnetic grid "
-        "is read by the same magnetic rule in its place; never both.",
+        f"({compiled.catalogue.version}) and weighed by the evidence contract the area ranking "
+        "scores by: the members of a dependency group (the suites read from the same samples, "
+        "the systems from the same pixels, the IP and resistivity where the IP reads the "
+        "resistivity split) share one weight, and each observation's likelihood is raised to "
+        "its share times its support and its reliability; the groups are treated as "
+        "independent given the model. A model's map is its Bayes factor against the others "
+        "together (each by its prior) and against barren ground, with its relative weight "
+        "under the licence's priors.",
+        "Where no inverted magnetic model covers a window, the magnetic family does not "
+        "observe it: a 2-D grid is not read in its place, since no grid of a licence is "
+        "qualified to score.",
         "Each soil population is read within the larger of the window and the radius at "
         "which a square grid of its station spacing always holds the catalogue's minimum "
         "number of results (for three, 1.12 spacings: a grid edge's midpoint to its third "
@@ -857,8 +865,8 @@ def _methods(context) -> list[str]:
         "nearest, the spacing of a square grid and the longer side of a rectangular one. Rock "
         "chips are taken where rock crops out, not on a grid, and keep the window.",
         *_reach_lines(context["surface_reach"], context["populations"]),
-        context["satellite_text"],
-        "Each map is tested on the drilled holes it did not see (see the test sheet).",
+        context["set_aside_text"],
+        "Each map is tested on the drilled holes (see the test sheet).",
         "Drawn between cell centres: a cell is the centre of a window wider than itself, so the "
         "sheets and the 3-D view draw each map as an image interpolated bilinearly between the "
         "cell centres, its weights taken over the centres that hold a value, never into a cell "
@@ -920,22 +928,22 @@ def _reach_lines(
     ]
 
 
-def _satellite_text(record: Mapping[str, Any], compiled) -> str:
-    systems = record.get("systems") or {}
-    if not systems:
-        return f"Satellite systems: not read ({record.get('reason', 'none supplied')})."
-    read = {k: v for k, v in systems.items() if v.get("weight", 0) > 0}
-    if not read:
-        return (
-            "Satellite systems: not read; they enter a map only at a reliability fitted on "
-            f"drilled intervals ({record.get('reason') or 'none earned one'})."
-        )
+def _set_aside_text(scores) -> str:
+    """Which families observed something they hold no reliability for, and where, in words."""
+
+    from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
+
+    held = [
+        (name, int(flags.sum()))
+        for name, flags in (scores.set_aside or {}).items()
+        if name in FAMILIES and flags.any()
+    ]
+    if not held:
+        return "Set aside: nothing; every family observed holds a reliability."
     return (
-        "Satellite systems read at their fitted reliabilities: "
-        + "; ".join(
-            f"{compiled.system_label(key)} {value['weight']:.2f}"
-            for key, value in sorted(read.items())
-        )
+        "Set aside, observed but without a reliability fitted on drilled ground or declared, so "
+        "scoring nothing: "
+        + "; ".join(f"{name.replace('_', ' ')} at {count:,} cells" for name, count in held)
         + "."
     )
 
@@ -1023,16 +1031,15 @@ def _reach_word(value) -> str | None:
 
 
 def _places_table(validation: Mapping[str, Any]) -> pd.DataFrame:
-    """The places tested, one row each: its holes, composites, satellite weights, scores and
-    whether it reaches the cut for each model."""
+    """The places tested, one row each: its holes, composites, scores and whether it reaches the
+    cut for each model."""
 
     rows = []
     for place in validation.get("places") or []:
-        row = {key: _joined(value) for key, value in place.items() if key != "satellite_weights"}
+        row = {key: _joined(value) for key, value in place.items()}
         row.update(
             {key: _reach_word(value) for key, value in place.items() if key.startswith("reaches:")}
         )
-        row.update({f"satellite:{k}": v for k, v in (place.get("satellite_weights") or {}).items()})
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -1059,7 +1066,7 @@ def _holes(collars: pd.DataFrame | None, validation: Mapping[str, Any]) -> pd.Da
     scored = [
         {"hole_id": hole, **{key: _reach_word(value) if key.startswith("reaches:") else value
                              for key, value in place.items()
-                             if key not in ("holes", "satellite_weights")}}
+                             if key != "holes"}}
         for place in validation.get("places") or []
         for hole in place["holes"]
     ]  # fmt: skip
@@ -1077,7 +1084,6 @@ def write_maps(
     compiled,
     grid,
     scores,
-    reliabilities: Mapping[str, float],
     boundary,
     areas: Sequence[tuple[str, Any]],
     terrain: Path | None,
@@ -1085,10 +1091,12 @@ def write_maps(
     validation: Mapping[str, Any],
     provenance: tuple[Sequence[Any], Sequence[Any]],
     record: Mapping[str, Any],
+    levels: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Write the maps of ``scores`` (``core.interpretation.deposit_maps``) with the satellite
-    systems at ``reliabilities``, the test of each on the drilled holes (``collars``: those
-    tested) and the package, into ``output``; returns the operation's result facts."""
+    """Write the maps of ``scores`` (``core.interpretation.deposit_maps``), the test of each on
+    the drilled holes (``collars``: those tested), the levels each surface population's elements
+    were judged at (``levels``, ``deposit_sources.judged_levels``) and the package, into
+    ``output``; returns the operation's result facts."""
 
     from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
     from mining_pipeline.strict_json import finite_or_none, write_json
@@ -1096,7 +1104,7 @@ def write_maps(
     output = Path(output)
     folder = output / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    values = scores.maps(reliabilities)
+    values = scores.maps()
     stem = f"{sheet_package.safe_name(spec.project, 'Licence')}_Deposit_Maps"
     project_rasters, raster_records = _rasters(folder, grid, values, compiled)
     cells = _cells_table(grid, scores, values)
@@ -1114,7 +1122,7 @@ def write_maps(
         "shade": sheet_package.FrameShade(terrain, spec.epsg), "cell": spec.grid.cell_m,
         "window": spec.grid.window_radius_m, "depth": depth, "validation": validation,
         "validation_reason": reason,
-        "satellite_text": _satellite_text(record.get("satellite") or {}, compiled),
+        "set_aside_text": _set_aside_text(scores),
         "surface_reach": list(record.get("surface_reach") or []),
         "populations": list(record.get("populations") or []),
         "drilling": dict(record.get("drilling") or {}),
@@ -1171,12 +1179,9 @@ def write_maps(
             "kinds": ", ".join(kinds),
             "cells_observed": int(values.observed[name].sum()),
             "share_observed": float(values.observed[name].mean()),
+            "cells_set_aside": int(scores.set_aside[name].sum()) if scores.set_aside else 0,
         }
         for name, kinds in FAMILIES.items()
-    ]
-    satellite_rows = [
-        {"system": key, **{k: v for k, v in item.items() if not isinstance(v, dict)}}
-        for key, item in ((record.get("satellite") or {}).get("systems") or {}).items()
     ]
     tables = [
         package_outputs.Table("models", pd.DataFrame(model_rows)),
@@ -1184,7 +1189,7 @@ def write_maps(
         package_outputs.Table(
             "surface_reach", pd.DataFrame(list(record.get("surface_reach") or []))
         ),
-        package_outputs.Table("satellite_fits", pd.DataFrame(satellite_rows)),
+        *([package_outputs.Table("geochemistry_levels", levels)] if levels is not None else []),
         package_outputs.Table(
             "validation",
             pd.DataFrame(
@@ -1243,7 +1248,6 @@ def write_maps(
             "rule": between_centres.display_standard().interpolation,
             "note": between_centres_note(spec.grid.cell_m),
         },
-        "satellite_reliabilities": dict(reliabilities),
         "validation": validation,
         "inputs": dict(record),
         "cells_table": CELLS_FILE,
@@ -1262,7 +1266,6 @@ def write_maps(
         "cells_scored": facts["grid"]["cells_scored"],
         "cells_with_evidence": facts["grid"]["cells_with_evidence"],
         "models": [row["model"] for row in model_rows],
-        "satellite_reliabilities": dict(reliabilities),
         "validated": [
             {"model": row["model"], "score": row["score"], "auc": row["auc"]} for row in tested
         ],

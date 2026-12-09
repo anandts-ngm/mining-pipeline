@@ -3,6 +3,7 @@ the same samples support it (US EPA Method 6200, the company processing standard
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -48,6 +49,28 @@ def _correlated(target: float, count: int, element: str = "Cu", seed: int = 4):
     noise -= noise.mean() + (noise - noise.mean()) @ centred / (centred**2).sum() * centred
     spread = np.std(lab) * np.sqrt(1 / target**2 - 1) / np.std(noise) if target < 1 else 0.0
     return _pairs(lab, lab + spread * noise, element)
+
+
+def test_an_elements_reliability_is_the_chance_its_r_reaches_the_rule():
+    """A marginal pass counts as less of a laboratory result than a settled one: the
+    probability, by Fisher's z with the standard error the recorded interval gives back, that
+    the correlation reaches the rule's 0.7."""
+
+    def reliability(r: float, pairs: int) -> float | None:
+        low, _high = gate._interval(r, pairs)
+        return gate.element_reliability(r, low, RULE)
+
+    settled, marginal = reliability(0.75, 400), reliability(0.75, 60)
+    assert settled is not None and marginal is not None
+    assert settled > 0.97 > marginal > 0.5
+    se = 1.0 / np.sqrt(60 - 3)
+    expected = 0.5 * (1.0 + math.erf((np.arctanh(0.75) - np.arctanh(0.7)) / se / np.sqrt(2.0)))
+    assert marginal == pytest.approx(expected, rel=1e-6)
+    # A pass at the rule's r itself is even odds.
+    assert reliability(0.7, 30) == pytest.approx(0.5)
+    assert gate.element_reliability(1.0, 0.9, RULE) == 1.0
+    assert gate.element_reliability(0.8, -1.0, RULE) is None
+    assert gate.element_reliability(float("nan"), 0.5, RULE) is None
 
 
 def test_r_is_recorded_with_its_confidence_interval_and_a_verdict_it_spans_is_marginal():

@@ -12,6 +12,16 @@ an IP line that does not cross an area says nothing about its chargeability. Whe
 narrows the level only partly, the observation names every level it allows, and the scorer sums
 their likelihoods. The posterior is the existing scorer's
 (:func:`~mining_pipeline.core.interpretation.deposit_hypotheses.posterior`).
+
+This module is the evidence contract every operation that scores an observation reads through:
+the deposit hypotheses (areas and bodies) and the deposit maps (each cell a window), the deposit
+check, the update after drilling, the stability of the ranking and the value of information.
+Each kind of evidence is read by one reader here, and each observation carries, beside its
+levels, the support it rests on (:class:`Support`), the runs it was read from and its
+reliability (:class:`Reliability`). It is scored with one exponent (:func:`weights`): its
+dependency group's share (:func:`dependency_group`) times its support's weight times its
+reliability. One without a reliability is set aside: recorded with its levels, never scored.
+:func:`score` is the one scorer.
 """
 
 from __future__ import annotations
@@ -29,10 +39,17 @@ from mining_pipeline.core.interpretation.deposit_models import LEVELS, SINGLE, C
 __all__ = [
     "AREA",
     "BODY",
+    "DECLARED",
+    "NOT_OBSERVED_STATUS",
+    "OBSERVED",
+    "SATELLITE_SET_ASIDE",
+    "SET_ASIDE",
     "Cells",
     "EvidenceInputs",
     "Geology",
     "Observation",
+    "Reliability",
+    "Support",
     "SystemRaster",
     "Target",
     "assemble",
@@ -40,7 +57,8 @@ __all__ = [
     "bayes_factors",
     "body_levels",
     "conditioned",
-    "family_weights",
+    "coverage",
+    "dependency_group",
     "geochemistry_levels",
     "geology_levels",
     "given_selection",
@@ -55,6 +73,7 @@ __all__ = [
     "resistivity_level",
     "score",
     "suite_levels",
+    "weights",
 ]
 
 AREA, BODY = "area", "body"
@@ -90,21 +109,160 @@ class Target:
 
 
 @dataclass(frozen=True)
+class Support:
+    """What an observation's level rests on, and how much of one observation it counts as.
+
+    ``count`` is in ``unit``: judged results (a pXRF result counted at its reliability) or
+    interpreted cells. ``covered_share`` is the share of the target's plan the source sees, for
+    the kinds read from model cells (``None`` for samples). ``weight``, in (0, 1], is the power
+    the observation's likelihood is raised to (:func:`weights`), for the reason ``basis``."""
+
+    count: float
+    unit: str
+    weight: float
+    basis: str
+    covered_share: float | None = None
+
+    def __post_init__(self):
+        if not math.isfinite(self.weight) or not 0.0 < self.weight <= 1.0:
+            raise ValueError(f"a support weight must lie in (0, 1], not {self.weight}")
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "count": self.count,
+            "unit": self.unit,
+            "covered_share": self.covered_share,
+            "weight": self.weight,
+            "basis": self.basis,
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> Support:
+        share = record.get("covered_share")
+        return cls(
+            count=float(record["count"]),
+            unit=str(record["unit"]),
+            weight=float(record["weight"]),
+            basis=str(record.get("basis") or ""),
+            covered_share=None if share is None else float(share),
+        )
+
+
+@dataclass(frozen=True)
+class Reliability:
+    """How far an observation's source is trusted: ``value`` in (0, 1], or ``None`` where no
+    reliability has been fitted or declared for it, and the observation is then set aside
+    (recorded, never scored); ``basis`` says why."""
+
+    value: float | None
+    basis: str
+
+    def __post_init__(self):
+        if self.value is not None and (
+            not math.isfinite(self.value) or not 0.0 < self.value <= 1.0
+        ):
+            raise ValueError(f"a reliability must lie in (0, 1] or be none, not {self.value}")
+
+    def record(self) -> dict[str, Any]:
+        return {"value": self.value, "basis": self.basis}
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> Reliability:
+        value = record.get("value")
+        return cls(None if value is None else float(value), str(record.get("basis") or ""))
+
+
+#: The reliability of evidence read from a model, map, sample or log its own run admits for
+#: decisions: a model its run judges diagnostic only is withheld before it is read, and a pXRF
+#: element its laboratory gate fails is held out of its population.
+DECLARED = Reliability(
+    1.0, "declared: read from a model, map, sample or log its own run admits for decisions"
+)
+#: The satellite systems carry no reliability. The owner's decision of 9 December 2026 keeps the
+#: satellite out of both integrators; under the contract that is the general rule for evidence
+#: without a reliability, not a case of its own.
+SATELLITE_SET_ASIDE = Reliability(
+    None,
+    "set aside: no reliability has been fitted on drilled ground or declared for the satellite "
+    "systems (the owner's decision of 9 December 2026); the mineral-systems mapping is "
+    "descriptive",
+)
+#: An observation's status as the outputs write it.
+OBSERVED, SET_ASIDE, NOT_OBSERVED_STATUS = "observed", "set aside", "not observed"
+
+
+@dataclass(frozen=True)
 class Observation:
     """The levels a target shows of one kind of evidence, or ``None`` with why it shows none.
 
     ``given`` holds the levels the target was selected for, where it was drawn for this kind of
-    evidence: the observation is then scored only on what it shows beyond them.
+    evidence: the observation is then scored only on what it shows beyond them. ``support``
+    says what the level rests on and how much of one observation it counts as (``None``: one
+    whole observation), ``source`` the runs or models it was read from, and ``reliability`` how
+    far its source is trusted: an observation whose reliability is none is set aside, recorded
+    with its levels and never scored.
     """
 
     levels: tuple[str, ...] | None
     reason: str
     measure: Mapping[str, Any] = field(default_factory=dict)
     given: tuple[str, ...] | None = None
+    support: Support | None = None
+    source: tuple[str, ...] = ()
+    reliability: Reliability = DECLARED
 
     @property
     def observed(self) -> bool:
         return self.levels is not None
+
+    @property
+    def scored(self) -> bool:
+        """Whether the observation enters the scores: observed, with a reliability."""
+
+        return self.observed and self.reliability.value is not None
+
+    @property
+    def status(self) -> str:
+        if not self.observed:
+            return NOT_OBSERVED_STATUS
+        return OBSERVED if self.scored else SET_ASIDE
+
+    @property
+    def weight(self) -> float:
+        """The power its likelihood is raised to before its dependency group's share: its
+        support's weight times its reliability (zero where it is set aside)."""
+
+        support = self.support.weight if self.support is not None else 1.0
+        return support * float(self.reliability.value or 0.0)
+
+    def record(self) -> dict[str, Any]:
+        """What a run keeps of the observation, its measure apart, so that it can be scored
+        again exactly (:meth:`from_record`)."""
+
+        return {
+            "levels": None if self.levels is None else list(self.levels),
+            "drawn_as": None if self.given is None else list(self.given),
+            "reason": self.reason,
+            "support": None if self.support is None else self.support.record(),
+            "source": list(self.source),
+            "reliability": self.reliability.record(),
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> Observation:
+        def levels(value) -> tuple[str, ...] | None:
+            return None if value is None else tuple(str(level) for level in value)
+
+        support = record.get("support")
+        reliability = record.get("reliability")
+        return cls(
+            levels(record.get("levels")),
+            str(record.get("reason") or ""),
+            given=levels(record.get("drawn_as")),
+            support=None if support is None else Support.from_record(support),
+            source=tuple(str(item) for item in record.get("source") or ()),
+            reliability=DECLARED if reliability is None else Reliability.from_record(reliability),
+        )
 
 
 def _unobserved(reason: str, **measure) -> Observation:
@@ -234,6 +392,11 @@ class EvidenceInputs:
     systems: Mapping[str, SystemRaster] = field(default_factory=dict)
     geology: Geology | None = None
     missing: Mapping[str, str] = field(default_factory=dict)
+    #: Why an element of the soils (``geochemistry``) or the rock chips (``rock_geochemistry``)
+    #: can be judged in none of its populations, licence-wide (no fence and no usable
+    #: percentile, every result below a detection limit above the fence, held out by the pXRF
+    #: gate), which each suite's observation records for its elements judged nowhere in it.
+    unjudged: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     #: Each magnetic run's background, computed once and kept between targets.
     cache: dict = field(default_factory=dict)
 
@@ -296,6 +459,58 @@ def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np
 
 def _xyz(cells: Cells, mask: np.ndarray) -> np.ndarray:
     return np.column_stack((cells.x[mask], cells.y[mask], -cells.depth[mask]))
+
+
+def coverage(footprint, xy: np.ndarray, within: float) -> float:
+    """The share of ``footprint``'s plan within ``within`` of a cell of ``xy`` (plan positions
+    of the cells a reader judged under it): the share of the target the source sees.
+
+    The footprint is sampled on a square lattice of half ``within``, so that every point of it
+    lies within a third of ``within`` of a sample; a footprint too thin to hold a lattice point
+    is sampled at its representative point."""
+
+    import shapely
+    from scipy.spatial import KDTree
+
+    if not len(xy) or footprint is None or footprint.is_empty:
+        return 0.0
+    step = within / 2.0
+    west, south, east, north = footprint.bounds
+    xx, yy = np.meshgrid(
+        np.arange(west + step / 2.0, east, step), np.arange(south + step / 2.0, north, step)
+    )
+    inside = shapely.contains_xy(footprint, xx, yy)
+    points = np.column_stack((xx[inside], yy[inside]))
+    if not len(points):
+        points = np.array([footprint.representative_point().coords[0]])
+    distance, _ = KDTree(np.asarray(xy, dtype=float)).query(
+        points, k=1, distance_upper_bound=within
+    )
+    return float(np.isfinite(distance).mean())
+
+
+def _covered(
+    target: Target, xy: Sequence[np.ndarray], cuts: Mapping[str, float], cells: int, what: str
+) -> Support | None:
+    """The support of a level read from ``cells`` model cells at the plan positions ``xy``: the
+    share of the target's plan they see, which the observation counts as (a power prior whose
+    weight is that share; Ibrahim and Chen 2000). ``None`` where they see none of it."""
+
+    seen = np.concatenate(xy) if xy else np.empty((0, 2))
+    share = coverage(target.footprint, seen, cuts["coverage_within_m"])
+    if share <= 0:
+        return None
+    return Support(
+        count=float(cells),
+        unit="cells",
+        weight=share,
+        covered_share=share,
+        basis=(
+            f"the {what} see {100 * share:.0f} % of its plan within "
+            f"{cuts['coverage_within_m']:g} m of a cell they interpret, and it counts as that "
+            "share of one observation"
+        ),
+    )
 
 
 # --------------------------------------------------------------------------- geophysics
@@ -374,6 +589,9 @@ def magnetic_level(
         return _unobserved("no magnetic model interprets the ground under it")
     high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
     point = np.concatenate(points)
+    support = _covered(target, [point[:, :2]], cuts, high_flag.size, "magnetic models")
+    if support is None:
+        return _unobserved("the magnetic cells under it see none of its plan")
     direct_share = float(high_flag.mean())
     expected_direct /= high_flag.size
     direct_ratio = _ratio(direct_share, expected_direct)
@@ -387,13 +605,17 @@ def magnetic_level(
         "run_direct_share": expected_direct,
         "direct_ratio": direct_ratio,
     }
+    sources = tuple(item["model"] for item in record)
+
+    def judged(level: str, reason: str) -> Observation:
+        return Observation((level,), reason, measure, support=support, source=sources)
+
     if direct_ratio >= cuts["direct_from_ratio"]:
-        return Observation(
-            ("direct",),
+        return judged(
+            "direct",
             f"{100 * direct_share:.0f} % of {high_flag.size} interpreted cells at or above their "
             f"run's P{direct_q:g}, {direct_ratio:.1f} times the {100 * expected_direct:.0f} % of "
             "the same runs' ground outside it",
-            measure,
         )
     halo = 0
     if sum(len(found) for found in highs) and low_flag.any():
@@ -409,27 +631,24 @@ def magnetic_level(
     halo_ratio = _ratio(halo_share, expected_halo)
     measure.update(halo_share=halo_share, run_halo_share=expected_halo, halo_ratio=halo_ratio)
     if halo_ratio >= cuts["halo_from_ratio"]:
-        return Observation(
-            ("halo",),
+        return judged(
+            "halo",
             f"{100 * halo_share:.0f} % of its cells lie below their run's P{low_q:g} within "
             f"{cuts['halo_within_m']:g} m of a high cell, {halo_ratio:.1f} times the "
             f"{100 * expected_halo:.0f} % of the same runs' ground outside it",
-            measure,
         )
     measure["cells_reaching_direct_nearby"] = near_high
     if near_high:
-        return Observation(
-            ("adjacent",),
+        return judged(
+            "adjacent",
             f"{near_high} cells at or above their run's P{direct_q:g} lie within "
             f"{cuts['adjacent_within_m']:g} m; neither high nor halo ground is concentrated "
             f"under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
-            measure,
         )
-    return Observation(
-        ("absent",),
+    return judged(
+        "absent",
         f"the models interpret {high_flag.size} cells under it and no high ground lies under "
         "it or nearby",
-        measure,
     )
 
 
@@ -536,7 +755,10 @@ def ip_level(
     target (a 2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
     A fit of which the target holds more than half cannot judge it (:func:`_holds_most`) and is
-    left out; where no fit can, the level is not observed.
+    left out; where no fit can, the level is not observed. Nor is it where the fits that judge
+    the target see less than ``minimum_coverage`` of its plan (:func:`coverage`); above that the
+    observation counts as the share they see. Chargeable ground is conductive or resistive by
+    the median resistivity of its cells inside their model's resistivity DOI only.
 
     Without ``adjacency`` (an area), a target that is not chargeable is not told apart into
     ``adjacent_chargeable`` and ``not_chargeable``: an area of hundreds of cells always holds
@@ -546,6 +768,7 @@ def ip_level(
     """
 
     charged, ratios, near, cells_seen, record, unjudged, apart = [], [], 0, 0, [], [], []
+    seen: list[np.ndarray] = []
     expected = 0.0
     for cells in models:
         if cells.chargeable_mv_v is None or not math.isfinite(cells.chargeable_mv_v):
@@ -574,9 +797,18 @@ def ip_level(
             }
         )
         charged.append(flag[under])
+        seen.append(np.column_stack((cells.x[under], cells.y[under])))
         split = cells.resistivity_split_ohm_m
-        if cells.resistivity is not None and split is not None and split > 0:
-            rho = cells.resistivity[under & flag]
+        if (
+            cells.resistivity is not None
+            and cells.dc_supported is not None
+            and split is not None
+            and split > 0
+        ):
+            # Only a resistivity its own DOI admits can say whether chargeable ground is
+            # conductive or resistive; outside it the inversion's resistivity is its starting
+            # model or its smoothing, not the ground.
+            rho = cells.resistivity[under & flag & cells.dc_supported]
             rho = rho[np.isfinite(rho) & (rho > 0)]
             ratios.append(rho / split)
     if not charged:
@@ -597,45 +829,58 @@ def ip_level(
         "run_chargeable_share": expected,
         "chargeable_ratio": ratio,
     }
+    support = _covered(target, seen, cuts, cells_seen, "IP fits")
+    covered = support.covered_share if support is not None else 0.0
+    measure["covered_share"] = covered
+    if support is None or covered is None or covered < cuts["minimum_coverage"]:
+        return _unobserved(
+            f"the IP fits that judge it see {100 * (covered or 0.0):.0f} % of its plan within "
+            f"{cuts['coverage_within_m']:g} m of a cell they interpret, less than the "
+            f"{100 * cuts['minimum_coverage']:.0f} % needed to speak for it",
+            **measure,
+        )
+    sources = tuple(item["model"] for item in record)
+
+    def judged(levels: tuple[str, ...], reason: str) -> Observation:
+        return Observation(levels, reason, measure, support=support, source=sources)
+
     against = (
         f"{100 * share:.0f} % of {cells_seen} cells at or above their fit's chargeable threshold, "
         f"{ratio:.1f} times the {100 * expected:.0f} % of the same fits' ground outside it"
     )
     if ratio >= cuts["chargeable_from_ratio"] and share >= cuts["chargeable_minimum_share"]:
         values = np.concatenate(ratios) if ratios else np.empty(0)
+        measure["split_cells"] = int(values.size)
         if not values.size:
-            return Observation(
-                ("chargeable_conductive", "chargeable_resistive"),
-                f"{against}; no resistivity held, so conductive or resistive",
-                measure,
+            return judged(
+                SPLIT_BY_RESISTIVITY,
+                f"{against}; no chargeable cell lies inside its model's resistivity DOI, so "
+                "conductive or resistive",
             )
         median = float(np.median(values))
         measure["resistivity_over_split"] = median
         level = "chargeable_conductive" if median < 1.0 else "chargeable_resistive"
-        return Observation(
+        return judged(
             (level,),
-            f"{against}; their median resistivity is {median:.2f} times their model's split",
-            measure,
+            f"{against}; the median resistivity of the {values.size} of them inside their "
+            f"model's resistivity DOI is {median:.2f} times their model's split",
         )
     measure["chargeable_cells_nearby"] = near
     if not adjacency:
-        return Observation(
+        return judged(
             ("adjacent_chargeable", "not_chargeable"),
             f"not chargeable: under it {against}; an area is read as chargeable or not only, "
             "since the chargeable ground near it is its own ordinary ground",
-            measure,
         )
     if near:
-        return Observation(
+        return judged(
             ("adjacent_chargeable",),
             f"{near} chargeable cells within {cuts['adjacent_within_m']:g} m; under it {against}, "
             "not concentrated enough to call it chargeable",
-            measure,
         )
-    return Observation(
+    return judged(
         ("not_chargeable",),
         f"none of {cells_seen} cells under it, and none nearby, is chargeable",
-        measure,
     )
 
 
@@ -653,6 +898,7 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
     if not shelled:
         return _unobserved("no joint 3-D IP model with a conductor shell was read")
     rho, resistors, sources = [], [], []
+    seen: list[np.ndarray] = []
     for cells in shelled:
         assert cells.resistivity is not None and cells.dc_supported is not None
         keep = cells.dc_supported & np.isfinite(cells.resistivity) & (cells.resistivity > 0)
@@ -660,6 +906,7 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
         if not under.any():
             continue
         sources.append(cells.source)
+        seen.append(np.column_stack((cells.x[under], cells.y[under])))
         values = cells.resistivity[under]
         rho.append((values, 1000.0 / values >= float(cells.conductor_ms_m or math.inf)))
         if cells.resistor_ohm_m is not None:
@@ -676,28 +923,32 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
         "conductor_shell_share": share,
         "median_ohm_m": float(np.median(np.concatenate([values for values, _ in rho]))),
     }
+    support = _covered(target, seen, cuts, int(conductive.size), "joint 3-D models' resistivity")
+    if support is None:
+        return _unobserved("the resistivity cells under it see none of its plan", **measure)
+
+    def judged(levels: tuple[str, ...], reason: str) -> Observation:
+        return Observation(levels, reason, measure, support=support, source=tuple(sources))
+
     minimum = cuts["shell_minimum_share"]
     if share >= minimum:
-        return Observation(
+        return judged(
             ("conductive",),
             f"{100 * share:.0f} % of {conductive.size} cells lie in their run's conductor shell",
-            measure,
         )
     if any(flag is None for flag in resistors):
-        return Observation(
+        return judged(
             ("resistive", "neutral"),
             f"{100 * share:.0f} % in the conductor shell; the run drew no resistor shell, so "
             "resistive or neutral",
-            measure,
         )
     resistive = float(np.concatenate([flag for flag in resistors if flag is not None]).mean())
     measure["resistor_shell_share"] = resistive
     level = "resistive" if resistive >= minimum else "neutral"
-    return Observation(
+    return judged(
         (level,),
         f"{100 * share:.0f} % in the conductor shell and {100 * resistive:.0f} % in the "
         "resistor shell",
-        measure,
     )
 
 
@@ -709,74 +960,163 @@ def geochemistry_levels(
     samples,
     suites: Mapping[str, Sequence[str]],
     cuts: Mapping[str, float],
+    *,
+    unjudged: Mapping[str, str] | None = None,
 ) -> dict[str, Observation]:
-    """Each suite's strength from the judged samples inside ``footprint``.
+    """Each suite's strength from the judged samples inside ``footprint`` (:func:`suite_levels`).
 
     ``samples`` holds one row per sample and element with ``population``, ``easting``,
-    ``northing``, ``element`` and ``anomalous`` (true, false, or missing where the result cannot
-    be judged against its fence, ``deposit_sources.judged_samples``).
-
-    Each population is one medium and one method with a fence of its own, so its share above
-    the fence is read on its own and never pooled with another's: a few rock chips of a vein
-    are not diluted by the hundreds of soil stations around them. An element is observed in the
-    target where some population has ``minimum_samples`` judged results there, and anomalous
-    where some such population has ``sample_share`` of them above its fence.
+    ``northing``, ``element``, ``anomalous`` (true, false, or missing where the result cannot be
+    judged against its fence, ``deposit_sources.judged_samples``) and ``reliability``.
     """
 
     inside = _inside(
         footprint, samples["easting"].to_numpy(float), samples["northing"].to_numpy(float)
     )
     here = samples[inside & samples["anomalous"].notna().to_numpy()]
-    return suite_levels(here, suites, cuts)
+    return suite_levels(here, suites, cuts, unjudged=unjudged)
+
+
+def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Per element of ``judged`` (one row per judged result with ``element``, ``population``,
+    the boolean columns ``flags`` and an optional ``reliability``, 1 where absent): its results,
+    their reliability-weighted count (``weighted``) and weighted share of each flag, pooled over
+    its populations, with each population's own counts. A result of reliability zero (an
+    analysis its declaration does not admit) is set aside, as any evidence without a
+    reliability is."""
+
+    reliability = (
+        judged["reliability"].astype(float).fillna(1.0).to_numpy(float)
+        if "reliability" in judged
+        else np.ones(len(judged), dtype=float)
+    )
+    keep = reliability > 0
+    frame = judged[keep].assign(_weight=reliability[keep])
+    reliability = reliability[keep]
+    for flag in flags:
+        frame[f"_{flag}"] = frame[flag].astype(bool).to_numpy(float) * reliability
+    found: dict[str, dict[str, Any]] = {}
+    for (element, population), rows in frame.groupby(["element", "population"], sort=True):
+        item = found.setdefault(
+            str(element),
+            {"results": 0, "weighted": 0.0, **dict.fromkeys(flags, 0.0), "populations": {}},
+        )
+        weighted = float(rows["_weight"].sum())
+        item["results"] += len(rows)
+        item["weighted"] += weighted
+        own: dict[str, Any] = {"judged": len(rows)}
+        for flag in flags:
+            hits = float(rows[f"_{flag}"].sum())
+            item[flag] += hits
+            own[flag] = int(rows[flag].astype(bool).sum())
+        if weighted != len(rows):
+            own["reliability"] = weighted / len(rows)
+        item["populations"][str(population)] = own
+    for item in found.values():
+        for flag in flags:
+            item[f"{flag}_share"] = item[flag] / item["weighted"] if item["weighted"] > 0 else 0.0
+    return found
+
+
+def _credibility(counts: Sequence[float], k: float, what: str) -> Support:
+    """The support of a suite whose observed elements rest on ``counts`` judged results each
+    (reliability-weighted): it counts as n / (n + k) of one observation, n their median.
+
+    Under a Beta prior of strength k the posterior mean of a binomial share is the credibility
+    mean, the observed share weighted by n / (n + k) (Buhlmann and Gisler 2005, ch. 2), and the
+    observation is tempered by that weight as a general Bayesian update tempers a likelihood
+    (Bissiri, Holmes and Walker 2016). k is the number of results in which background ground
+    expects one past the threshold, so a share resting on fewer cannot be told from background:
+    a judgement, taken from the catalogue's own threshold rather than a new number."""
+
+    n = float(np.median(np.asarray(counts, dtype=float)))
+    weight = n / (n + k)
+    return Support(
+        count=n,
+        unit="judged results per element",
+        weight=weight,
+        basis=(
+            f"{n:.1f} judged {what} per observed element (median); it counts as n / (n + k) = "
+            f"{weight:.2f} of one observation, k = {k:g} the results in which background "
+            "expects one past its threshold"
+        ),
+    )
+
+
+def _not_observed(
+    elements: Sequence[str],
+    pooled: Mapping[str, Mapping[str, Any]],
+    observed: Sequence[str],
+    cuts: Mapping[str, float],
+    unjudged: Mapping[str, str] | None,
+) -> dict[str, str]:
+    """Why each element of a suite outside ``observed`` is not judged in the target."""
+
+    found = {}
+    for element in elements:
+        if element in observed:
+            continue
+        results = int((pooled.get(element) or {}).get("results", 0))
+        if results:
+            found[element] = (
+                f"{results} judged results inside, fewer than {cuts['minimum_samples']:g}"
+            )
+        else:
+            found[element] = (unjudged or {}).get(element) or "no judged result inside"
+    return found
 
 
 def suite_levels(
-    judged, suites: Mapping[str, Sequence[str]], cuts: Mapping[str, float]
+    judged,
+    suites: Mapping[str, Sequence[str]],
+    cuts: Mapping[str, float],
+    *,
+    unjudged: Mapping[str, str] | None = None,
 ) -> dict[str, Observation]:
     """Each suite's strength from ``judged``: one row per judged result with ``element``,
-    ``population`` and ``anomalous`` (true or false), all from the one target.
+    ``population``, ``anomalous`` (true or false) and, where a result counts as less than a
+    laboratory result, its ``reliability`` (a pXRF element's, ``deposit_sources``), all from
+    the one target.
 
     The surface samples inside a footprint and the core readings of one drill hole are judged
-    alike: an element is observed where one population has ``minimum_samples`` judged results,
-    anomalous where ``sample_share`` of one such population's are, and the suite's level is the
-    share of its observed elements that are anomalous.
+    alike. Each result was judged against its own population's fence; the judgements of an
+    element are pooled over its populations, each result counted at its reliability, so a
+    population's anomalous results are weighed against all the results of the element there
+    rather than any one population deciding alone. An element is observed where it has
+    ``minimum_samples`` judged results, anomalous where ``sample_share`` of them (weighted) are
+    above their fences, and the suite's level is the share of its observed elements that are
+    anomalous. The suite counts as the credibility of the results it rests on
+    (:func:`_credibility`, k = 1 / ``sample_share``). ``unjudged`` gives, per element, why the
+    licence's populations judge none of its results, which the observation records for an
+    element with none inside.
     """
 
-    counts = judged.groupby(["element", "population"])["anomalous"].agg(["size", "sum"])
+    pooled = _pooled(judged, ("anomalous",))
+    k = 1.0 / cuts["sample_share"]
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
-        table: dict[str, dict[str, dict[str, int]]] = {element: {} for element in elements}
-        for (element, population), row in counts.iterrows():
-            if element in table:
-                table[str(element)][str(population)] = {
-                    "judged": int(row["size"]),
-                    "anomalous": int(row["sum"]),
-                }
-        enough = {
-            element: {
-                name: count
-                for name, count in table[element].items()
-                if count["judged"] >= cuts["minimum_samples"]
-            }
+        table = {element: pooled[element] for element in elements if element in pooled}
+        observed = [
+            element
             for element in elements
-        }
-        observed = [element for element in elements if enough[element]]
+            if (table.get(element) or {}).get("results", 0) >= cuts["minimum_samples"]
+        ]
         needed = min(int(cuts["minimum_elements"]), len(elements))
-        measure: dict[str, Any] = {"elements": table}
+        measure: dict[str, Any] = {
+            "elements": table,
+            "elements_not_observed": _not_observed(elements, pooled, observed, cuts, unjudged),
+        }
         if len(observed) < needed:
             found[key] = _unobserved(
-                f"elements with {cuts['minimum_samples']:g} judged results of one population "
-                f"inside: {len(observed)} of the {needed} needed",
+                f"elements with {cuts['minimum_samples']:g} judged results inside: "
+                f"{len(observed)} of the {needed} needed",
                 **measure,
             )
             continue
         anomalous = [
             element
             for element in observed
-            if any(
-                count["anomalous"] / count["judged"] >= cuts["sample_share"]
-                for count in enough[element].values()
-            )
+            if table[element]["anomalous_share"] >= cuts["sample_share"]
         ]
         share = len(anomalous) / len(observed)
         measure.update(anomalous_elements=anomalous, observed_elements=observed, share=share)
@@ -791,6 +1131,8 @@ def suite_levels(
             f"{len(anomalous)} of {len(observed)} observed elements anomalous"
             + (f" ({', '.join(anomalous)})" if anomalous else ""),
             measure,
+            support=_credibility([table[e]["weighted"] for e in observed], k, "results"),
+            source=tuple(sorted({p for e in observed for p in table[e]["populations"]})),
         )
     return found
 
@@ -800,64 +1142,72 @@ def rock_levels(
     rocks,
     suites: Mapping[str, Sequence[str]],
     cuts: Mapping[str, float],
+    *,
+    unjudged: Mapping[str, str] | None = None,
 ) -> dict[str, Observation]:
     """Each suite's strength in the rock chips inside ``footprint``, at their own population's
-    higher percentiles.
+    higher percentiles (:func:`rock_suite_levels`).
 
     ``rocks`` holds one row per chip and element with ``population``, ``easting``,
-    ``northing``, ``element`` and ``moderate`` and ``strong`` (at or above the population's
-    moderate and strong percentiles; missing where the result cannot be judged,
-    ``deposit_sources.judged_rocks``). A percentile leaves a fixed share of its population above
-    it, so an element is strong (moderate) only where one population's chips in the target reach
-    the strong (moderate) percentile at ``rock_share_ratio`` times that share.
+    ``northing``, ``element``, ``reliability`` and ``moderate`` and ``strong`` (at or above the
+    population's moderate and strong percentiles; missing where the result cannot be judged,
+    ``deposit_sources.judged_rocks``).
     """
 
     inside = _inside(footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float))
     here = rocks[inside & rocks["moderate"].notna().to_numpy() & rocks["strong"].notna().to_numpy()]
-    return rock_suite_levels(here, suites, cuts)
+    return rock_suite_levels(here, suites, cuts, unjudged=unjudged)
 
 
 def rock_suite_levels(
-    judged, suites: Mapping[str, Sequence[str]], cuts: Mapping[str, float]
+    judged,
+    suites: Mapping[str, Sequence[str]],
+    cuts: Mapping[str, float],
+    *,
+    unjudged: Mapping[str, str] | None = None,
 ) -> dict[str, Observation]:
     """Each suite's strength from ``judged``: one row per rock chip and element with
-    ``population``, ``element``, ``moderate`` and ``strong`` (true or false), all from the one
-    target (:func:`rock_levels` states the rule)."""
+    ``population``, ``element``, ``moderate`` and ``strong`` (true or false) and an optional
+    ``reliability``, all from the one target.
 
-    here = judged
-    counts = here.groupby(["element", "population"])[["moderate", "strong"]].agg(["size", "sum"])
+    A percentile leaves a fixed share of its population above it, so an element is strong
+    (moderate) only where its chips in the target, pooled over their populations and each at its
+    reliability as the soils are (:func:`suite_levels`), reach the strong (moderate) percentile
+    at ``rock_share_ratio`` times that share. The suite counts as the credibility of the chips it
+    rests on, k = 1 / (1 - ``rock_strong_percentile`` / 100) (:func:`_credibility`)."""
+
+    pooled = _pooled(judged, ("moderate", "strong"))
     ratio = cuts["rock_share_ratio"]
     need = {
         "strong": ratio * (1.0 - cuts["rock_strong_percentile"] / 100.0),
         "moderate": ratio * (1.0 - cuts["rock_moderate_percentile"] / 100.0),
     }
+    k = 1.0 / (1.0 - cuts["rock_strong_percentile"] / 100.0)
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
-        table: dict[str, dict[str, dict[str, Any]]] = {element: {} for element in elements}
-        for (element, population), row in counts.iterrows():
-            judged = int(row[("strong", "size")])
-            if element in table and judged >= cuts["minimum_samples"]:
-                table[str(element)][str(population)] = {
-                    "judged": judged,
-                    "moderate_share": int(row[("moderate", "sum")]) / judged,
-                    "strong_share": int(row[("strong", "sum")]) / judged,
-                }
-        observed = [element for element in elements if table[element]]
+        table = {element: pooled[element] for element in elements if element in pooled}
+        observed = [
+            element
+            for element in elements
+            if (table.get(element) or {}).get("results", 0) >= cuts["minimum_samples"]
+        ]
         needed = min(int(cuts["minimum_elements"]), len(elements))
-        measure: dict[str, Any] = {"elements": table, "shares_needed": need}
+        measure: dict[str, Any] = {
+            "elements": table,
+            "shares_needed": need,
+            "elements_not_observed": _not_observed(elements, pooled, observed, cuts, unjudged),
+        }
         if len(observed) < needed:
             found[key] = _unobserved(
-                f"elements with {cuts['minimum_samples']:g} judged rock chips of one population "
-                f"inside: {len(observed)} of the {needed} needed",
+                f"elements with {cuts['minimum_samples']:g} judged rock chips inside: "
+                f"{len(observed)} of the {needed} needed",
                 **measure,
             )
             continue
 
         reached = {
             level: [
-                element
-                for element in observed
-                if any(item[f"{level}_share"] >= need[level] for item in table[element].values())
+                element for element in observed if table[element][f"{level}_share"] >= need[level]
             ]
             for level in ("strong", "moderate")
         }
@@ -878,6 +1228,8 @@ def rock_suite_levels(
             f"least moderate among the rock chips"
             + (f" ({', '.join(moderate)})" if moderate else ""),
             measure,
+            support=_credibility([table[e]["weighted"] for e in observed], k, "rock chips"),
+            source=tuple(sorted({p for e in observed for p in table[e]["populations"]})),
         )
     return found
 
@@ -885,7 +1237,10 @@ def rock_suite_levels(
 def mineral_system_levels(
     footprint, systems: Mapping[str, SystemRaster], cuts: Mapping[str, float]
 ) -> dict[str, Observation]:
-    """Each system's expression inside ``footprint`` against its run's own share."""
+    """Each system's expression inside ``footprint`` against its run's own share.
+
+    The levels are recorded and set aside (:data:`SATELLITE_SET_ASIDE`): no reliability has
+    been fitted or declared for a system raster, so none enters a score."""
 
     from rasterio.features import geometry_mask
 
@@ -923,6 +1278,8 @@ def mineral_system_levels(
             f"{100 * share:.0f} % of {cells} cells reach {raster.minimum_groups} of its groups, "
             f"{ratio:.1f} times the run's {100 * raster.run_share:.0f} %",
             measure,
+            source=(raster.source,),
+            reliability=SATELLITE_SET_ASIDE,
         )
     return found
 
@@ -957,10 +1314,12 @@ def geology_levels(
             for level in LEVELS["host_rock"]
             if shares.get(level, 0.0) >= host["minimum_share"]
         ) or (max(shares, key=shares.__getitem__),)
+        maps = sorted({str(name) for name in rock["map"]})
         found["host_rock"] = Observation(
             allowed,
             ", ".join(f"{name} {100 * share:.0f} %" for name, share in sorted(shares.items())),
-            {"shares": shares, "maps": sorted({str(name) for name in rock["map"]})},
+            {"shares": shares, "maps": maps},
+            source=tuple(maps),
         )
     covered = footprint.intersection(geology.coverage)
     if covered.area <= 0:
@@ -1095,9 +1454,19 @@ def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Obser
 
 
 def assemble(
-    target: Target, inputs: EvidenceInputs, compiled: CompiledHypotheses
+    target: Target,
+    inputs: EvidenceInputs,
+    compiled: CompiledHypotheses,
+    *,
+    surface: tuple[Any, Any] | None = None,
 ) -> dict[str, Observation]:
-    """Every kind of evidence the compiled hypotheses score, as ``target`` shows it."""
+    """Every kind of evidence the compiled hypotheses score, as ``target`` shows it.
+
+    The soils and rock chips are those inside the target's footprint (a body's widened by
+    ``body_reach_m``), unless ``surface`` gives the judged soils and rock chips the caller read
+    for it (the deposit maps read each population within its own reach of a cell,
+    ``deposit_maps.surface_reach``; ``None`` for a frame the inputs do not hold). Either way
+    they are judged by the same readers (:func:`suite_levels`, :func:`rock_suite_levels`)."""
 
     found: dict[str, Observation] = dict(body_levels(target, compiled))
 
@@ -1127,20 +1496,31 @@ def assemble(
     )
     found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}
-    if inputs.samples is not None and len(inputs.samples):
-        cuts = compiled.kind_cuts("geochemistry")
-        reach = cuts["body_reach_m"] if body else 0.0
-        footprint = target.footprint.buffer(reach) if reach else target.footprint
-        for key, item in geochemistry_levels(footprint, inputs.samples, suites, cuts).items():
+    cuts = compiled.kind_cuts("geochemistry")
+    reach = cuts["body_reach_m"] if body else 0.0
+    footprint = target.footprint.buffer(reach) if reach else target.footprint
+    soils_why = inputs.unjudged.get("geochemistry")
+    rocks_why = inputs.unjudged.get("rock_geochemistry")
+    if surface is not None and surface[0] is not None:
+        read = suite_levels(surface[0], suites, cuts, unjudged=soils_why)
+    elif surface is None and inputs.samples is not None and len(inputs.samples):
+        read = geochemistry_levels(footprint, inputs.samples, suites, cuts, unjudged=soils_why)
+    else:
+        read = None
+    if read is not None:
+        for key, item in read.items():
             found[f"geochemistry:{key}"] = item
     else:
         for key in suites:
             found[f"geochemistry:{key}"] = absent("geochemistry", "no geochemistry run was read")
-    if inputs.rocks is not None and len(inputs.rocks):
-        cuts = compiled.kind_cuts("geochemistry")
-        reach = cuts["body_reach_m"] if body else 0.0
-        footprint = target.footprint.buffer(reach) if reach else target.footprint
-        for key, item in rock_levels(footprint, inputs.rocks, suites, cuts).items():
+    if surface is not None and surface[1] is not None:
+        read = rock_suite_levels(surface[1], suites, cuts, unjudged=rocks_why)
+    elif surface is None and inputs.rocks is not None and len(inputs.rocks):
+        read = rock_levels(footprint, inputs.rocks, suites, cuts, unjudged=rocks_why)
+    else:
+        read = None
+    if read is not None:
+        for key, item in read.items():
             found[f"rock_geochemistry:{key}"] = item
     else:
         for key in suites:
@@ -1151,9 +1531,9 @@ def assemble(
     cuts = compiled.kind_cuts("mineral_system")
     reach = cuts["body_reach_m"] if body else 0.0
     footprint = target.footprint.buffer(reach) if reach else target.footprint
-    read = mineral_system_levels(footprint, systems, cuts) if systems else {}
+    expressed = mineral_system_levels(footprint, systems, cuts) if systems else {}
     for key in compiled.systems:
-        found[f"mineral_system:{key}"] = read.get(key) or absent(
+        found[f"mineral_system:{key}"] = expressed.get(key) or absent(
             "mineral_system", f"the mineral-systems run read maps no {key} system"
         )
     if inputs.geology is not None:
@@ -1241,80 +1621,103 @@ def _order(name: str) -> tuple[int, str]:
 
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
-#: The family the IP and the resistivity form where both read one model's resistivity.
+#: The dependency group the IP and the resistivity form where both read one model's resistivity.
 ELECTRICAL = "electrical"
 
 
-def family_weights(
-    observations: Mapping[str, Observation], totals: Mapping[str, float] | None = None
-) -> dict[str, float]:
-    """Each observed family member's share of its family's total weight (1 unless ``totals``
-    declares another), split evenly over the family's observed members.
+def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
+    """The dependency group of the observation ``name`` among ``observations``: the observations
+    of one group are read from the same samples or the same model cells, so together they count
+    as one observation, sharing its weight (:func:`weights`).
 
-    The suites of the plausible models overlap in their elements and are read from the same
-    samples, and the systems in their groups from the same pixels: an area with nothing above
-    its fences shows every suite absent at once. Scored one by one, n such members would weigh
-    as n independent observations and multiply one fact n times over.
-
-    The IP and the resistivity form one family (``electrical``) where the target is chargeable
-    and its IP level reads the split: chargeable ground is conductive or resistive by the
-    median resistivity of the same model's chargeable cells, which the resistivity evidence
-    reads again from that model's shells (and a chargeable body, scored given its selection,
-    shows nothing else of its IP). Where the IP allows both chargeable levels it read no
-    resistivity, and where it is not chargeable it says nothing of the split, so the two count
-    apart.
+    - Every suite read in the soils is one group (``geochemistry``), every suite read in the rock
+      chips another (``rock_geochemistry``) and every satellite system a third
+      (``mineral_system``): the plausible models' suites overlap in their elements and are read
+      from the same samples, and the systems from the same pixels, so an area with nothing above
+      its fences shows every suite absent at once, and n members scored apart would multiply one
+      fact n times over. A laboratory and a pXRF result of the same sample are one result before
+      any suite is read (``deposit_sources.prefer_laboratory``).
+    - The IP and the resistivity are one group (``electrical``) where the target is chargeable
+      and its IP level reads the split: chargeable ground is conductive or resistive by the
+      median resistivity of the same model's chargeable cells, which the resistivity evidence
+      reads again from that model's shells. Where the IP allows both chargeable levels it read no
+      resistivity, and where it is not chargeable it says nothing of the split, so the two count
+      apart.
+    - Every other kind is a group of its own. The host rock and the intrusion proximity, read
+      from the same polygons, are joined by the chain rule (the catalogue's ``given``) rather than
+      by a shared weight. Different methods on different samples or cells are taken as
+      independent given the deposit model, the naive-Bayes assumption of weights of evidence
+      (Bonham-Carter 1994, ch. 9), which Agterberg and Cheng's (2002) test can check.
     """
 
-    observed: dict[str, list[str]] = {}
-    for name, item in observations.items():
-        if item.observed and ":" in name:
-            observed.setdefault(name.split(":", 1)[0], []).append(name)
-    if _split_by_resistivity(observations):
-        observed[ELECTRICAL] = ["ip", "resistivity"]
-    return {
-        name: float((totals or {}).get(family, 1.0)) / len(names)
-        for family, names in observed.items()
-        for name in names
-    }
+    if ":" in name:
+        return name.split(":", 1)[0]
+    if name in ("ip", "resistivity") and _split_by_resistivity(observations):
+        return ELECTRICAL
+    return name
 
 
 def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
     ip, resistivity = observations.get("ip"), observations.get("resistivity")
-    if ip is None or resistivity is None or not ip.observed or not resistivity.observed:
+    if ip is None or resistivity is None or not ip.scored or not resistivity.scored:
         return False
     levels = set(ip.levels or ())
     return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
 
 
-def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation]) -> dict[str, Any]:
-    """The posterior over the licence's models given what was observed, with every
-    observation's contribution, each model's Bayes factor against barren ground, and for each
-    kind of evidence the level each model expects.
+def weights(
+    compiled: CompiledHypotheses, observations: Mapping[str, Observation]
+) -> dict[str, float]:
+    """The power each scored observation's likelihood is raised to: its dependency group's
+    total weight (1, the rock chips the declared ``rock_family_weight``, so that selective
+    sampling of mineralised outcrop supports the soils rather than dominating them) split evenly
+    over the group's scored members (:func:`dependency_group`), times the observation's own
+    weight, its support's weight times its reliability (:attr:`Observation.weight`). An
+    observation not observed, or set aside, is no member of any group and has no weight."""
 
-    The observed members of a family (every suite, read from the same samples; every system,
-    read from the same groups; the IP and the resistivity of a chargeable target whose IP reads
-    the same model's resistivity) count together as one kind of evidence: each takes the weight
-    one over their number, so each model scores their geometric mean (``family_weights``). The
-    rock-chip suites count together as the declared ``rock_family_weight`` of one, so that
-    selective sampling of mineralised outcrop supports the soils rather than dominating them.
-    The intrusion proximity is scored given the host rock (the catalogue's ``given``), so the
-    two count once as their joint probability.
-    An observation of what a body was drawn for is scored given its selection
-    (:func:`given_selection`).
+    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
+    members: dict[str, list[str]] = {}
+    for name, item in observations.items():
+        if item.scored and name in compiled.model.likelihoods:
+            members.setdefault(dependency_group(name, observations), []).append(name)
+    return {
+        name: float(totals.get(group, 1.0)) / len(names) * observations[name].weight
+        for group, names in members.items()
+        for name in names
+    }
+
+
+def score(
+    compiled: CompiledHypotheses,
+    observations: Mapping[str, Observation],
+    *,
+    priors: Mapping[str, float] | None = None,
+) -> dict[str, Any]:
+    """The posterior over the licence's models given what was observed, with every scored
+    observation's contribution and dependency group (``groups``), each model's Bayes factor
+    against barren ground, and for each kind of evidence the level each model expects.
+
+    Each observation's likelihood is raised to its weight (:func:`weights`); one set aside is
+    not scored. The intrusion proximity is scored given the host rock (the catalogue's
+    ``given``), so the two count once as their joint probability, and an observation of what a
+    body was drawn for is scored given its selection (:func:`given_selection`). ``priors``
+    replaces the licence's priors (a deposit-hypotheses run's weights, as the deposit check
+    sets a hole against them).
 
     The Bayes factor of a model is how many times likelier the target's evidence is under it
     than under the barren model, by the drafted likelihoods alone; unlike the posterior it does
     not depend on the priors.
     """
 
-    model = compiled.model
-    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
+    model = compiled.model if priors is None else replace(compiled.model, priors=dict(priors))
+    exponents = weights(compiled, observations)
     scored = hypotheses.posterior(
         model,
-        {name: item.levels for name, item in observations.items()},
-        weights=family_weights(observations, totals),
+        {name: item.levels if item.scored else None for name, item in observations.items()},
+        weights=exponents,
         given={name: item.given for name, item in observations.items() if item.given},
     )
+    scored["groups"] = {name: dependency_group(name, observations) for name in exponents}
     scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
         name: {

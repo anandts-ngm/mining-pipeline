@@ -27,31 +27,19 @@ where its sampling does.
 
 Evidence a window does not show is left out (``deposit_evidence``), so a family that observes
 nothing there neither raises nor lowers any model; :func:`decompose` records which families
-observed each cell. The members of a family (every model's suite read from the same samples,
-every system read from the same mineral groups, and the IP and resistivity of a chargeable
-window whose IP reads the resistivity split) count together as one kind of evidence, each
-weighted one over their number, as the area ranking weights them (``family_weights``); the rock
-chips together weigh the catalogue's ``rock_family_weight`` (0.5) of one. The intrusion
-proximity is scored given the host rock (the catalogue's ``given``), so the geology family is
-their joint probability. Every other kind counts once, as in the area ranking: the catalogue
-treats the other kinds as independent given the model.
-
-Two inputs the area ranking does not read enter here, each without a new number:
-
-* a 2-D magnetic grid stands in for the magnetic models where no inverted model observes a
-  window (:func:`grid_cells`), judged by the catalogue's magnetic rule on its own cells, as an
-  inverted model's are; the two are products of one survey and never both score one window;
-* the satellite systems are scored only at the reliability their own support earns on drilled
-  intervals (``deposit_map_validation.fit_satellite``), each system's likelihood raised to that
-  reliability: the mineral-systems mapping is review context, and a drill calculation reads it
-  only as a source whose reliability it fits on drilled holes.
+scored each cell. Every observation is weighed as the area ranking weighs it, by the evidence
+contract's one rule (``deposit_evidence.weights``): its dependency group's share, its support
+and its reliability. An observation without a reliability (the satellite systems') is set aside
+in a map as in the area ranking. A map reads exactly the evidence the area ranking reads, from
+the same readers, and nothing else: cells no inverted magnetic model interprets are not
+observed by the magnetic family, since no 2-D grid of a licence is qualified to score.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -65,7 +53,6 @@ from mining_pipeline.core.interpretation.deposit_models import CompiledHypothese
 
 __all__ = [
     "FAMILIES",
-    "SATELLITE",
     "MapGrid",
     "MapValues",
     "Scores",
@@ -73,7 +60,6 @@ __all__ = [
     "decompose",
     "evaluate",
     "family_of",
-    "grid_cells",
     "lattice_neighbour",
     "lattice_reach",
     "surface_reach",
@@ -91,7 +77,6 @@ FAMILIES: dict[str, tuple[str, ...]] = {
     "geology": ("host_rock", "intrusion_proximity"),
     "satellite": ("mineral_system",),
 }
-SATELLITE = "satellite"
 _FAMILY_OF_KIND = {kind: family for family, kinds in FAMILIES.items() for kind in kinds}
 #: How finely a window's circle is drawn: segments per quarter circle.
 _QUARTER_SEGMENTS = 16
@@ -341,29 +326,6 @@ def window(x: float, y: float, radius_m: float):
     return shapely.Point(x, y).buffer(radius_m, quad_segs=_QUARTER_SEGMENTS)
 
 
-def grid_cells(values: np.ndarray, transform, supported: np.ndarray, source: str):
-    """A 2-D magnetic grid (north-up ``values`` with their ``transform``) as a magnetic model of
-    ground-level cells, read by the catalogue's magnetic rule as an inverted model is: high at
-    the grid's own upper percentile, low below its median, halo ground within the halo distance
-    of a high cell in plan. ``supported`` marks the cells the survey measured (not interpolated
-    between distant lines); the rest are unknown, never low."""
-
-    values = np.asarray(values, dtype=float)
-    keep = np.asarray(supported, dtype=bool) & np.isfinite(values)
-    rows, columns = np.nonzero(keep)
-    x = transform.c + (columns + 0.5) * transform.a
-    y = transform.f + (rows + 0.5) * transform.e
-    return evidence.Cells(
-        source=source,
-        method="magnetic_grid",
-        x=np.asarray(x, dtype=float),
-        y=np.asarray(y, dtype=float),
-        depth=np.zeros(rows.size),
-        value=values[rows, columns],
-        supported=np.ones(rows.size, dtype=bool),
-    )
-
-
 def _area_at(x: float, y: float, areas: Sequence[tuple[str, Any]]) -> str | None:
     import shapely
 
@@ -378,7 +340,6 @@ def evaluate(
     radius_m: float,
     depth_from_m: float = 0.0,
     areas: Sequence[tuple[str, Any]] = (),
-    magnetic_grid=None,
     reach: Mapping[str, SurfaceReach] | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, evidence.Observation]]:
@@ -386,30 +347,22 @@ def evaluate(
 
     Each cell's window is a target of the area kind (``deposit_evidence.AREA``) from
     ``depth_from_m`` down, belonging to the detail area its centre lies in (whose own maps
-    then give its host rock), and is read by ``deposit_evidence.assemble``. Where no inverted
-    magnetic model observes the window, ``magnetic_grid`` (:func:`grid_cells`), if given, is
-    read by the same rule in its place. The soils and rock chips are read by the area
-    ranking's rules (``suite_levels``, ``rock_suite_levels``) over each population's results
-    within its own radius (``reach``, from :func:`surface_reach` where not given).
+    then give its host rock), and is read by ``deposit_evidence.assemble``, the soils and rock
+    chips being each population's results within its own radius of the cell (``reach``, from
+    :func:`surface_reach` where not given).
     """
 
     if not math.isfinite(radius_m) or radius_m <= 0:
         raise ValueError("the window radius must be a positive length")
     xs, ys = grid.centres()
-    cuts = compiled.kind_cuts("magnetic")
-    chemistry = compiled.kind_cuts("geochemistry")
     if reach is None:
-        minimum = chemistry["minimum_samples"]
+        minimum = compiled.cut("geochemistry", "minimum_samples")
         reach = {
             **surface_reach(inputs.samples, "soil", radius_m, minimum),
             **surface_reach(inputs.rocks, "rock chip", radius_m, minimum),
         }
     soils = _stations(inputs.samples, reach)
     rocks = _stations(inputs.rocks, reach)
-    # The surface families are read below, population by population, so the window's own
-    # reading of them is not made.
-    surface = soils is not None or rocks is not None
-    windowed = replace(inputs, samples=None, rocks=None) if surface else inputs
     found = []
     for index, (x, y) in enumerate(zip(xs, ys, strict=True)):
         name = _area_at(float(x), float(y), areas)
@@ -417,27 +370,15 @@ def evaluate(
             f"cell:{index}", evidence.AREA, f"cell {index}", name,
             window(float(x), float(y), radius_m), float(depth_from_m), math.inf,
         )  # fmt: skip
-        observations = evidence.assemble(target, windowed, compiled)
+        here_soils = here_rocks = None
         if soils is not None:
-            here = soils.near(float(x), float(y))
-            here = here[here["anomalous"].notna().to_numpy()]
-            for key, item in evidence.suite_levels(here, compiled.suites, chemistry).items():
-                observations[f"geochemistry:{key}"] = item
+            here_soils = soils.near(float(x), float(y))
+            here_soils = here_soils[here_soils["anomalous"].notna().to_numpy()]
         if rocks is not None:
-            here = rocks.near(float(x), float(y))
-            here = here[here["moderate"].notna().to_numpy() & here["strong"].notna().to_numpy()]
-            for key, item in evidence.rock_suite_levels(here, compiled.suites, chemistry).items():
-                observations[f"rock_geochemistry:{key}"] = item
-        if magnetic_grid is not None and not observations["magnetic"].observed:
-            reached = replace(target, depth_to_m=cuts["area_depth_m"])
-            item = evidence.magnetic_level(reached, [magnetic_grid], cuts, inputs.cache)
-            if item.observed:
-                observations["magnetic"] = replace(
-                    item,
-                    reason=f"{item.reason} (the 2-D grid {magnetic_grid.source}; no inverted "
-                    "model observes the window)",
-                    measure={**item.measure, "read_from": magnetic_grid.source},
-                )
+            here_rocks = rocks.near(float(x), float(y))
+            judged = here_rocks["moderate"].notna() & here_rocks["strong"].notna()
+            here_rocks = here_rocks[judged.to_numpy()]
+        observations = evidence.assemble(target, inputs, compiled, surface=(here_soils, here_rocks))
         found.append(observations)
         if progress is not None:
             progress(index + 1, len(xs))
@@ -448,43 +389,31 @@ def evaluate(
 class Scores:
     """Every scored cell's evidence as log-likelihoods, by family.
 
-    ``families`` holds, per family other than the satellite, each model's weighted
-    log-likelihood of what the family observed at each cell (models by cells; zero where the
-    family observed nothing). ``systems`` holds each satellite system's log-likelihood at its
-    share of the family's weight, before its reliability: the map raises it to that reliability
-    (:meth:`log_likelihood`). ``observed`` marks, per family, the cells it observed, and
-    ``observed_systems`` the cells each satellite system observed, and ``levels`` the levels
-    each observation showed, per cell.
+    ``families`` holds, per family, each model's weighted log-likelihood of what the family
+    scored at each cell (models by cells; zero where it scored nothing), ``observed`` marks the
+    cells each family scored, ``family_weight`` the weight its observations carried together
+    there (``deposit_evidence.weights``), ``set_aside`` the cells where it observed something
+    it holds no reliability for (``deposit_evidence.SET_ASIDE``), and ``levels`` the levels each
+    scored observation showed, per cell.
     """
 
     models: tuple[str, ...]
     barren: str
     priors: np.ndarray
     families: dict[str, np.ndarray]
-    systems: dict[str, np.ndarray]
     observed: dict[str, np.ndarray]
-    observed_systems: dict[str, np.ndarray] = field(default_factory=dict)
-    #: The weight each family's observations carry together at each cell (a satellite system's
-    #: share of its family before its reliability).
     family_weight: dict[str, np.ndarray] = field(default_factory=dict)
-    system_weight: dict[str, np.ndarray] = field(default_factory=dict)
+    set_aside: dict[str, np.ndarray] = field(default_factory=dict)
     levels: list[dict[str, tuple[str, ...]]] = field(default_factory=list)
 
     @property
     def cells(self) -> int:
         return int(next(iter(self.observed.values())).size)
 
-    def log_likelihood(
-        self, reliabilities: Mapping[str, float], cells: np.ndarray | slice = slice(None)
-    ) -> np.ndarray:
-        """Each model's log-likelihood of the evidence at ``cells`` (models by cells), the
-        satellite systems raised to their ``reliabilities`` (a system not named counts not)."""
+    def log_likelihood(self, cells: np.ndarray | slice = slice(None)) -> np.ndarray:
+        """Each model's log-likelihood of the evidence at ``cells`` (models by cells)."""
 
         total = sum((values[:, cells] for values in self.families.values()), start=np.zeros(1))
-        for system, values in self.systems.items():
-            weight = float(reliabilities.get(system, 0.0))
-            if weight > 0:
-                total = total + weight * values[:, cells]
         shape = (len(self.models), self.cells if isinstance(cells, slice) else len(cells))
         return np.broadcast_to(total, shape).copy()
 
@@ -512,31 +441,19 @@ class Scores:
                 found[index] = log_likelihood[index] - (logsumexp(others, axis=0) - np.log(prior))
         return found / math.log(10.0)
 
-    def maps(self, reliabilities: Mapping[str, float]) -> MapValues:
-        """Every map of the scored cells with the satellite systems at ``reliabilities``. A
-        cell no family observes holds no evidence: its scores are left empty (NaN) rather than
-        drawn as a Bayes factor of one, and no model leads there. The satellite observes a cell
-        only through a system that is read (a reliability above zero)."""
+    def maps(self) -> MapValues:
+        """Every map of the scored cells. A cell no family scores holds no evidence: its scores
+        are left empty (NaN) rather than drawn as a Bayes factor of one, and no model leads
+        there."""
 
-        total = self.log_likelihood(reliabilities)
-        read = {s: float(reliabilities.get(s, 0.0)) for s in self.systems}
+        total = self.log_likelihood()
         observed = {name: flags.copy() for name, flags in self.observed.items()}
-        observed[SATELLITE] = np.zeros(self.cells, dtype=bool)
-        for system, weight in read.items():
-            if weight > 0:
-                observed[SATELLITE] |= self.observed_systems[system]
         seen = np.logical_or.reduce(list(observed.values()))
         barren = self.models.index(self.barren)
         contributions = {
             name: (values - values[barren]) / math.log(10.0)
             for name, values in self.families.items()
         }
-        satellite = np.zeros_like(total)
-        weight = np.zeros(self.cells)
-        for system, values in self.systems.items():
-            satellite = satellite + read[system] * values
-            weight = weight + read[system] * self.system_weight[system]
-        contributions[SATELLITE] = (satellite - satellite[barren]) / math.log(10.0)
         weights = self.weights(total)
         empty = np.where(seen, 1.0, np.nan)
         return MapValues(
@@ -546,7 +463,7 @@ class Scores:
             weights=weights * empty,
             leading=np.where(seen, np.argmax(weights, axis=0), -1),
             observed=observed,
-            family_weight={**self.family_weight, SATELLITE: weight},
+            family_weight=dict(self.family_weight),
             contributions=contributions,
         )
 
@@ -565,7 +482,7 @@ class MapValues:
     """The maps of the scored cells, models by cells: log10 of each model's Bayes factor
     against the other models together and against barren ground, its relative weight, the
     model ranked first (``leading``, an index of ``models``, -1 where nothing is observed),
-    the cells each family observed, the weight each family carried there and its log10 factor
+    the cells each family scored, the weight each family carried there and its log10 factor
     against barren ground per model (``contributions``), whose sum over the families is the
     map against barren ground."""
 
@@ -588,35 +505,33 @@ def decompose(
 ) -> Scores:
     """The evidence of every cell (:func:`evaluate`) as each model's log-likelihood, by family.
 
-    Each observation is scored by ``deposit_hypotheses.observation_likelihood``, the scorer the
-    area ranking uses, and weighted by ``deposit_evidence.family_weights`` with the rock chips
-    at the catalogue's ``rock_family_weight``; so with every satellite system at a reliability of
-    one, a cell's total is exactly the area ranking's log-likelihood of its window.
+    Each observation is scored by ``deposit_hypotheses.observation_likelihood`` and raised to
+    its weight by the evidence contract (``deposit_evidence.weights``), as the area ranking's
+    scorer (``deposit_evidence.score``) scores it, so a cell's total is exactly the area
+    ranking's log-likelihood of its window. An observation set aside scores in no family.
     """
 
     model = compiled.model
     keys = tuple(model.keys)
     count = len(cells)
-    families = {name: np.zeros((len(keys), count)) for name in FAMILIES if name != SATELLITE}
-    systems = {
-        system: np.zeros((len(keys), count))
-        for system in sorted(compiled.systems)
-        if f"mineral_system:{system}" in model.likelihoods
-    }
+    families = {name: np.zeros((len(keys), count)) for name in FAMILIES}
     observed = {name: np.zeros(count, dtype=bool) for name in FAMILIES}
-    observed_systems = {system: np.zeros(count, dtype=bool) for system in systems}
-    family_weight = {name: np.zeros(count) for name in families}
-    system_weight = {system: np.zeros(count) for system in systems}
-    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
+    family_weight = {name: np.zeros(count) for name in FAMILIES}
+    set_aside = {name: np.zeros(count, dtype=bool) for name in FAMILIES}
     known: dict[tuple, np.ndarray] = {}
     levels: list[dict[str, tuple[str, ...]]] = []
     for index, observations in enumerate(cells):
-        weights = evidence.family_weights(observations, totals)
-        seen = {name: item.levels for name, item in observations.items() if item.observed}
+        weights = evidence.weights(compiled, observations)
+        seen = {name: item.levels for name, item in observations.items() if item.scored}
         shown: dict[str, tuple[str, ...]] = {}
         for name, item in observations.items():
             family = family_of(name)
-            if not item.observed or family is None or name not in model.likelihoods:
+            if family is not None and item.observed and not item.scored:
+                set_aside[family][index] = True
+        for name, weight in weights.items():
+            item = observations[name]
+            family = family_of(name)
+            if family is None:
                 continue
             assert item.levels is not None
             shown[name] = item.levels
@@ -626,26 +541,17 @@ def decompose(
                 likelihood = observation_likelihood(model, name, item.levels, item.given, context)
                 with np.errstate(divide="ignore"):
                     known[key] = np.log(np.array([likelihood[k] for k in keys], dtype=float))
-            weight = weights.get(name, 1.0)
             observed[family][index] = True
-            if family == SATELLITE:
-                system = name.split(":", 1)[1]
-                systems[system][:, index] += weight * known[key]
-                observed_systems[system][index] = True
-                system_weight[system][index] += weight
-            else:
-                families[family][:, index] += weight * known[key]
-                family_weight[family][index] += weight
+            families[family][:, index] += weight * known[key]
+            family_weight[family][index] += weight
         levels.append(shown)
     return Scores(
         models=keys,
         barren=compiled.barren,
         priors=np.array([model.priors[k] for k in keys], dtype=float),
         families=families,
-        systems=systems,
         observed=observed,
-        observed_systems=observed_systems,
         family_weight=family_weight,
-        system_weight=system_weight,
+        set_aside=set_aside,
         levels=levels,
     )

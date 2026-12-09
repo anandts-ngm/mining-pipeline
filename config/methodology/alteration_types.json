@@ -319,7 +319,7 @@
       "support": "30 m cells of the mineral-systems run: ASTER SWIR 30 m, ASTER TIR 90 m, Sentinel-2 20 m, EMIT 60 m; the top millimetres of the surface, under grass where there is grass.",
       "family_weight": {
         "value": 1.0,
-        "basis": "Judgement: the satellite counts as one kind of evidence, its members sharing one weight, as the deposit catalogue counts its mineral systems (deposit_evidence.family_weights; Varin, Reid and Firth 2011)."
+        "basis": "Judgement: the satellite counts as one kind of evidence, its members sharing one weight, as the deposit catalogue counts its mineral systems (deposit_evidence.weights; Varin, Reid and Firth 2011)."
       },
       "reliability_prior": {
         "value": 0.5,

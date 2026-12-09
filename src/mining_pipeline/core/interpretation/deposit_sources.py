@@ -10,7 +10,11 @@ form:
 * a joint 3-D IP model adds its resistivity, the cells its resistivity DOI admits and the levels
   of the conductor (and, where its run drew them, resistor) shells written beside it;
 * a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
-* surface samples are judged against their population's fence (:func:`judged_samples`);
+* surface samples are judged against their population's fence (:func:`judged_samples`), each
+  result carrying its element's reliability (a pXRF element's from its laboratory gate), a pXRF
+  result of a sample a laboratory population also reports is left out for the laboratory's
+  (:func:`prefer_laboratory`), and the levels each population is judged at are kept with why an
+  element is judged nowhere (:func:`judged_levels`);
 * a mineral-systems run's system rasters are read with the run's own minimum groups
   (:func:`system_rasters`);
 * the declared maps' unit codes are classed by the licence's rock-unit table (:class:`RockUnits`).
@@ -45,14 +49,17 @@ __all__ = [
     "RockUnits",
     "body_target",
     "ip_volume_cells",
+    "judged_levels",
     "judged_rocks",
     "judged_samples",
     "lattice_cells",
+    "prefer_laboratory",
     "resistivity_keep",
     "rock_units",
     "section_cells",
     "shell_levels",
     "system_rasters",
+    "unjudged",
 ]
 
 #: The text ``geochem.background_fence`` gives where its fence lies at or above every result: the
@@ -301,15 +308,25 @@ def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tupl
     return "percentile", fence
 
 
-def judged_samples(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str, float]):
+def _reliability(reliability, key: str, element: str) -> float:
+    return float(((reliability or {}).get(key) or {}).get(element, 1.0))
+
+
+def judged_samples(
+    populations: Sequence[tuple[str, Any, Any]],
+    cuts: Mapping[str, float],
+    reliability: Mapping[str, Mapping[str, float]] | None = None,
+):
     """Every result of every population judged against its fence.
 
     ``populations`` holds ``(key, values, fences)``: ``values`` one row per sample and element
     (``sample_id``, ``easting``, ``northing``, ``element``, ``value_ppm``, ``censored``,
     ``limit_ppm``, ``anomalous``: the run's flag) and ``fences`` the run's ``element``,
     ``threshold_ppm`` and ``reason``. Returns the results with ``population``, ``fence_ppm``,
-    ``fence_rule`` and ``anomalous``: true above the fence, false at or below it, and missing
-    where the result cannot be judged (no fence, or below a detection limit above the fence).
+    ``fence_rule``, ``anomalous`` (true above the fence, false at or below it, and missing where
+    the result cannot be judged: no fence, or below a detection limit above the fence) and
+    ``reliability``: the fraction of a laboratory result each counts as, per population and
+    element in ``reliability`` (1 where it names none).
     """
 
     import pandas as pd
@@ -347,6 +364,7 @@ def judged_samples(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[st
                         "fence_ppm": fence,
                         "fence_rule": rule,
                         "anomalous": judged,
+                        "reliability": _reliability(reliability, key, str(element)),
                     }
                 )
             )
@@ -354,13 +372,170 @@ def judged_samples(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[st
         return pd.DataFrame(
             columns=[
                 "population", "sample_id", "easting", "northing", "element", "value_ppm",
-                "censored", "limit_ppm", "fence_ppm", "fence_rule", "anomalous",
+                "censored", "limit_ppm", "fence_ppm", "fence_rule", "anomalous", "reliability",
             ]
         )  # fmt: skip
     return pd.concat(frames, ignore_index=True)
 
 
-def judged_rocks(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str, float]):
+def prefer_laboratory(judged, laboratory: Sequence[str]):
+    """``judged`` (:func:`judged_samples` or :func:`judged_rocks`) without the pXRF results of
+    samples that a laboratory population (``laboratory``: their keys) also reports for the
+    element, and one row per population and element with how many were left out.
+
+    A laboratory and a pXRF result of one sample are two measurements of the same material, so
+    they are one result, not two, and the laboratory's is the better measurement of it. Samples
+    are matched by ``sample_ids.normalise``, the key the pXRF laboratory gate pairs them by. Only
+    a pXRF result gives way: two laboratory populations sharing an id are two campaigns that
+    may have numbered alike."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.geochemistry.sample_ids import normalise
+
+    columns = ["population", "element", "left_for_laboratory"]
+    if judged is None or not len(judged):
+        return judged, pd.DataFrame(columns=columns)
+    key = judged["sample_id"].astype(str).map(normalise)
+    lab = judged["population"].astype(str).isin(set(laboratory)).to_numpy()
+    measured = set(zip(key[lab], judged["element"][lab].astype(str), strict=True))
+    pairs = zip(key, judged["element"].astype(str), strict=True)
+    drop = ~lab & np.fromiter((pair in measured for pair in pairs), dtype=bool, count=len(key))
+    counts = (
+        judged[drop]
+        .groupby(["population", "element"])
+        .size()
+        .rename("left_for_laboratory")
+        .reset_index()
+    )
+    return judged[~drop].reset_index(drop=True), counts.reindex(columns=columns)
+
+
+def judged_levels(
+    soils,
+    rocks,
+    *,
+    left: Mapping[tuple[str, str, str], int] | None = None,
+    held_out: Mapping[tuple[str, str, str], str] | None = None,
+):
+    """The levels each population's results of each element were judged at, as the evidence
+    reads them: one row per role (``soil``, ``rock chip``), population and element with the
+    rule and fence (soils: ``fence_ppm``, ``fence_rule``; rock chips: ``moderate_ppm`` and
+    ``strong_ppm``, their percentiles), the results, how many could be judged and how many lay
+    below detection, the element's ``reliability``, the pXRF results ``left_for_laboratory``
+    (``left``: their number per role, population and element, :func:`prefer_laboratory`), and
+    ``reason`` where none can be judged. An element the pXRF gate holds out of a population
+    (``held_out``: its reason per role, population and element), or whose every result gave way
+    to the laboratory's, is a row of its own, so the table names every element a population
+    measured."""
+
+    import pandas as pd
+
+    rows = []
+    for role, frame, flag in (("soil", soils, "anomalous"), ("rock chip", rocks, "strong")):
+        if frame is None or not len(frame):
+            continue
+        for (population, element), group in frame.groupby(["population", "element"], sort=True):
+            judged = int(group[flag].notna().sum())
+            below = int(group["censored"].astype(bool).sum())
+            row: dict[str, Any] = {
+                "role": role,
+                "population": str(population),
+                "element": str(element),
+                "results": len(group),
+                "judged": judged,
+                "below_detection": below,
+                "reliability": float(group["reliability"].iloc[0])
+                if "reliability" in group
+                else 1.0,
+            }
+            if role == "soil":
+                rule = str(group["fence_rule"].iloc[0])
+                row.update(fence_rule=rule, fence_ppm=float(group["fence_ppm"].iloc[0]))
+                row["anomalous"] = int(group["anomalous"].fillna(False).astype(bool).sum())
+                why = {
+                    "none": "no fence: the run drew none and the population gives no usable "
+                    "percentile",
+                    "above_maximum": None,
+                }.get(rule)
+            else:
+                row.update(
+                    fence_rule="percentiles",
+                    moderate_ppm=float(group["moderate_ppm"].iloc[0]),
+                    strong_ppm=float(group["strong_ppm"].iloc[0]),
+                )
+                row["anomalous"] = int(group["strong"].fillna(False).astype(bool).sum())
+                why = (
+                    "too few results to draw its percentiles"
+                    if not np.isfinite(row["strong_ppm"])
+                    else None
+                )
+            if not judged:
+                why = why or "every result lies below a detection limit above its level"
+                row["reason"] = f"{why} ({below} of {len(group)} results below detection)"
+            rows.append(row)
+    present = {(row["role"], row["population"], row["element"]) for row in rows}
+    for (role, population, element), count in (left or {}).items():
+        if (role, population, element) not in present:
+            rows.append(
+                {
+                    "role": role,
+                    "population": population,
+                    "element": element,
+                    "results": 0,
+                    "judged": 0,
+                    "fence_rule": "left for laboratory",
+                    "reason": f"each of its {count} results gave way to the laboratory result "
+                    "of the same sample",
+                }
+            )
+    for (role, population, element), why in (held_out or {}).items():
+        rows.append(
+            {
+                "role": role,
+                "population": population,
+                "element": element,
+                "results": 0,
+                "judged": 0,
+                "fence_rule": "held out",
+                "reason": f"held out by the pXRF laboratory gate: {why}",
+            }
+        )
+    columns = [
+        "role", "population", "element", "fence_rule", "fence_ppm", "moderate_ppm",
+        "strong_ppm", "results", "judged", "anomalous", "below_detection", "reliability",
+        "left_for_laboratory", "reason",
+    ]  # fmt: skip
+    table = pd.DataFrame(rows).reindex(columns=columns)
+    table["left_for_laboratory"] = [
+        (left or {}).get(key, 0)
+        for key in zip(table["role"], table["population"], table["element"], strict=True)
+    ]
+    return table
+
+
+def unjudged(levels, role: str) -> dict[str, str]:
+    """Per element judged in none of a role's populations (``levels``, :func:`judged_levels`;
+    ``role`` ``soil`` or ``rock chip``), why, population by population."""
+
+    found: dict[str, str] = {}
+    if levels is None or not len(levels):
+        return found
+    mine = levels[levels["role"] == role]
+    for element, rows in mine.groupby("element", sort=True):
+        if (rows["judged"].fillna(0) > 0).any():
+            continue
+        found[str(element)] = "; ".join(
+            f"{row.population}: {row.reason}" for row in rows.itertuples() if row.reason
+        )
+    return found
+
+
+def judged_rocks(
+    populations: Sequence[tuple[str, Any, Any]],
+    cuts: Mapping[str, float],
+    reliability: Mapping[str, Mapping[str, float]] | None = None,
+):
     """Every rock-chip result judged against its own population's moderate and strong
     percentiles (``rock_moderate_percentile``, ``rock_strong_percentile``).
 
@@ -368,8 +543,9 @@ def judged_rocks(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str,
     not read, because chips taken from mineralised outcrop stand above any background fence. A
     population with fewer than ``rock_minimum_results`` results of an element judges none of
     them; a result below detection is below a percentile its limit lies under, and unknown
-    otherwise. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm`` and the
-    flags ``moderate`` and ``strong`` (missing where unknown).
+    otherwise. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm``, the
+    flags ``moderate`` and ``strong`` (missing where unknown) and ``reliability`` as for
+    :func:`judged_samples`.
     """
 
     import pandas as pd
@@ -404,12 +580,14 @@ def judged_rocks(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str,
                     flags[censored & np.isfinite(limit) & (limit < level_ppm)] = False
                 frame[f"{level}_ppm"] = level_ppm
                 frame[level] = flags
+            frame["reliability"] = _reliability(reliability, key, str(element))
             frames.append(frame)
     if not frames:
         return pd.DataFrame(
             columns=[
                 "population", "sample_id", "easting", "northing", "element", "value_ppm",
                 "censored", "limit_ppm", "moderate_ppm", "moderate", "strong_ppm", "strong",
+                "reliability",
             ]
         )  # fmt: skip
     return pd.concat(frames, ignore_index=True)

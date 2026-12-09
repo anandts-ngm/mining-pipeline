@@ -107,6 +107,33 @@ def test_each_hole_is_read_as_the_catalogues_levels(checked):
     assert seen.loc[("SKARN", "rock_geochemistry:fe_zn_skarn"), "status"] == "not observed"
 
 
+def test_a_holes_observations_are_read_back_and_score_as_the_check_scored_them(checked, tmp_path):
+    """The area ranking's drilled update reads a hole's evidence back through the contract: the
+    levels, support and reliability the check scored, so the scorer gives back its numbers."""
+
+    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.products.deposit_check import read_results
+
+    _result, folder = checked
+    (tmp_path / "out" / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.deposit-check"}), encoding="utf-8"
+    )
+    check = read_results(tmp_path / "out")
+    compiled = load_licence(tmp_path / "test_deposit_priors.json")
+    seen = _table(folder, "observations")
+    rankings = _table(folder, "hole_rankings")
+    for hole in ("SKARN", "GRANITE"):
+        back = check.observations(hole)
+        shown = seen[(seen.hole_id == hole) & (seen.status == "observed")]
+        assert set(back) == set(shown.evidence)
+        suite = back["geochemistry:fe_zn_skarn"]
+        assert suite.support is not None and 0 < suite.support.weight < 1
+        weights = deposit_evidence.score(compiled, back)["probabilities"]
+        own = rankings[rankings.hole_id == hole].set_index("model")["relative_weight"]
+        assert weights == pytest.approx(own.to_dict(), rel=1e-9)
+
+
 def test_unusable_and_mostly_unjudged_elements_are_left_out_of_the_suites(checked):
     _result, folder = checked
     fences = _table(folder, "fences")

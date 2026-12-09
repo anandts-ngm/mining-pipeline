@@ -71,7 +71,7 @@ from mining_pipeline.core.interpretation.deposit_evidence import (
     Observation,
     bayes_factors,
     conditioned,
-    family_weights,
+    score,
     suite_levels,
 )
 from mining_pipeline.core.interpretation.deposit_hypotheses import (
@@ -79,7 +79,6 @@ from mining_pipeline.core.interpretation.deposit_hypotheses import (
     context_of,
     marginal_row,
     observation_likelihood,
-    posterior,
 )
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, CompiledHypotheses, Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
@@ -616,7 +615,7 @@ def _likelihood(
     levels."""
 
     model = compiled.model
-    seen = {key: tuple(item.levels or ()) for key, item in others.items() if item.observed}
+    seen = {key: tuple(item.levels or ()) for key, item in others.items() if item.scored}
     if name in model.conditionals:
         return observation_likelihood(model, name, levels, None, context_of(model, name, seen))
     dependent = [
@@ -638,13 +637,7 @@ def _likelihood(
 
 
 def _scored(compiled, observations: Mapping[str, Observation], prior: Mapping[str, float]):
-    model = replace(compiled.model, priors=dict(prior))
-    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
-    return posterior(
-        model,
-        {name: item.levels for name, item in observations.items()},
-        weights=family_weights(observations, totals),
-    )
+    return score(compiled, observations, priors=prior)
 
 
 def compare(
@@ -659,7 +652,7 @@ def compare(
     each observed kind's verdict."""
 
     model = compiled.model
-    observed = {name: item for name, item in evidence.observations.items() if item.observed}
+    observed = {name: item for name, item in evidence.observations.items() if item.scored}
     prior = {key: float(prediction.get(key, 0.0)) for key in model.keys}
     licence = _scored(compiled, observed, model.priors)
     updated = _scored(compiled, observed, prior) if observed else {"probabilities": prior}
@@ -815,11 +808,11 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
     reference's and the null's, per hole and summed over the holes in the order given.
 
     The models' log-likelihoods are those ``compare`` reads the hole's Bayes factors from: the
-    same observed kinds, each raised to its family weight (``deposit_evidence.family_weights``),
+    same observed kinds, each raised to its weight (``deposit_evidence.weights``),
     the priors left out. Both references score an observation the way a model's row does: one
     that allows several levels (a hole that rules out direct magnetics allows ``halo``,
     ``adjacent`` and ``absent``) by the sum of the probabilities of the levels it allows, raised
-    to the observation's family weight. So every log Bayes factor against a reference is a
+    to the observation's weight. So every log Bayes factor against a reference is a
     difference of commensurable sums, and an observation allowing every level scores one under
     every model and both references, and tests nothing.
 
@@ -858,7 +851,7 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
     labels = {key: model.hypotheses[key].get("label", key) for key in model.keys}
     scored = []
     for item in evidence:
-        observed = {name: found for name, found in item.observations.items() if found.observed}
+        observed = {name: found for name, found in item.observations.items() if found.scored}
         if observed:
             result = _scored(compiled, observed, model.priors)
             scored.append((result["log_likelihood"], result["contributions"]))

@@ -31,7 +31,6 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         magnetic_runs=operation.paths("magnetic_runs"),
         ip_volume_runs=operation.paths("ip_volume_runs"),
         ip_runs=operation.paths("ip_runs"),
-        magnetics_run=operation.path("magnetics_run", optional=True),
         database_run=operation.path("database_run", optional=True),
     )
 
@@ -49,7 +48,6 @@ INPUTS = (
     "magnetic_runs",
     "ip_volume_runs",
     "ip_runs",
-    "magnetics_run",
     "database_run",
 )
 
@@ -72,10 +70,8 @@ OPERATION = ScientificOperation(
             "geology",
             "rock_units",
             "magnetics",
-            "magnetic_grid",
             "geochemistry",
             "grid",
-            "satellite",
             "validation",
             "terrain",
             "archive_root",

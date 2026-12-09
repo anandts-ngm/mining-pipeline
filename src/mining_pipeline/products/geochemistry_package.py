@@ -159,6 +159,28 @@ class Population:
 
         return self.values[~self.values.element.isin(set(self.excluded))]
 
+    def reliability(self) -> dict[str, float | None]:
+        """Each element the gate passes, with the fraction of a laboratory result a result of
+        it counts as in deposit evidence (``pxrf_accuracy.element_reliability``; ``None`` where
+        its gate records no interval). Empty for a laboratory population, whose results are the
+        reference and count whole."""
+
+        from mining_pipeline.core.geochemistry.pxrf_accuracy import (
+            element_reliability,
+            standard_rule,
+        )
+
+        if self.gate.empty:
+            return {}
+        rule = standard_rule()
+        passing = self.gate[_flag(self.gate.passes)]
+        r = pd.to_numeric(passing.r, errors="coerce")
+        low = pd.to_numeric(passing.r_low, errors="coerce")
+        return {
+            str(element): element_reliability(float(a), float(b), rule)
+            for element, a, b in zip(passing.element, r, low, strict=True)
+        }
+
     def fence(self, element: str) -> float | None:
         """The element's fence where one method gives it; ``None`` where the run drew none or
         drew one per method (each result is then screened against its own method's fence)."""

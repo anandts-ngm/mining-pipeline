@@ -128,7 +128,8 @@ DIVERGENCE_BASIS = (
 FAMILY_BASIS = (
     "The families of evidence the deposit maps read (magnetics, chargeability, resistivity, "
     "soils, rock chips, geology, satellite; deposit_maps.FAMILIES), counted where the "
-    "deposit-hypotheses run observed at least one of the family's kinds at the area."
+    "deposit-hypotheses run scored at least one of the family's kinds at the area; a kind it "
+    "set aside for want of a reliability (the satellite systems) is not counted."
 )
 TRACE_BASIS = (
     "A drilled hole lies in every area its trace passes through: the straight line, in plan, "

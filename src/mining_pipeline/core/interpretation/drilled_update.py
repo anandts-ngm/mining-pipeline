@@ -15,7 +15,7 @@ sulphides, the alteration of each mineral system and each model's pathfinder sui
   replace the map's host rock and intrusion proximity, logged magnetite the magnetic models'
   level, logged sulphides the IP models' chargeability, the core's logged alteration the
   satellite's, and the core's suites the soils'. A family and the host with its band are one
-  observation each (``deposit_evidence.family_weights``, the catalogue's ``given``), so they are
+  observation each (``deposit_evidence.weights``, the catalogue's ``given``), so they are
   replaced whole. The surface's resistivity and rock chips have no reading in a hole and are
   kept, as is every unit no hole in the area reads; a unit only a hole reads is added.
 - **Holes in one area are one observation of each unit.** An area's holes read one target, whose
@@ -24,7 +24,7 @@ sulphides, the alteration of each mineral system and each model's pathfinder sui
   observation, the weight a surface reading of it carries, and the holes that read it share that
   weight equally: each hole's likelihood of the unit is raised to ``kind_weight / n`` for n such
   holes, so the area scores the geometric mean of its holes' likelihoods. This is the scorer's
-  own rule for readings that measure one thing several times over (``family_weights``), the
+  own rule for readings that measure one thing several times over (``weights``), the
   weighting a composite likelihood gives the members of a fully dependent cluster (Varin, Reid
   and Firth 2011, Statistica Sinica 21, 5-42), and a tempered likelihood in the sense of general
   Bayesian updating (Bissiri, Holmes and Walker 2016, Journal of the Royal Statistical Society B
@@ -46,8 +46,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mining_pipeline.core.interpretation import deposit_evidence
-from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
-from mining_pipeline.core.interpretation.deposit_evidence import Observation, family_weights
+from mining_pipeline.core.interpretation.deposit_evidence import Observation
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
 
 __all__ = [
@@ -156,7 +155,8 @@ class Reading:
         """What the reading's likelihood depends on, so holes that read alike are scored once."""
 
         levels = sorted(
-            (name, tuple(item.levels or ())) for name, item in self.observations.items()
+            (name, tuple(item.levels or ()), item.weight)
+            for name, item in self.observations.items()
         )
         return tuple(levels), self.share
 
@@ -201,7 +201,7 @@ def area_holes(
     kept: dict[tuple[str, str], dict[str, Observation]] = {}
     for hole, observations in holes.items():
         for name, item in observations.items():
-            if item.observed and name in model.likelihoods:
+            if item.scored and name in model.likelihoods:
                 kept.setdefault((hole, unit_of(name)), {})[name] = item
     per_unit = Counter(unit for _hole, unit in kept)
     readings = tuple(
@@ -211,7 +211,7 @@ def area_holes(
     replaced: dict[str, dict[str, tuple[str, ...]]] = {}
     for name, item in surface.items():
         unit = unit_of(name)
-        if item.observed and unit in per_unit and unit in SUPERSEDES:
+        if item.scored and unit in per_unit and unit in SUPERSEDES:
             replaced.setdefault(unit, {})[name] = tuple(item.levels or ())
     added = Counter(
         kind
@@ -234,17 +234,12 @@ def kept(surface: Mapping[str, Observation], area: AreaHoles) -> dict[str, Obser
     return {name: item for name, item in surface.items() if name not in gone}
 
 
-def _reading_log_likelihood(
-    model: hypotheses.HypothesisModel, reading: Reading
-) -> dict[str, float]:
-    """Each model's log-likelihood of one reading, times its share: the scorer's, the members of
-    a family in the hole sharing one weight and the band scored given the host."""
+def _reading_log_likelihood(compiled: CompiledHypotheses, reading: Reading) -> dict[str, float]:
+    """Each model's log-likelihood of one reading, times its share: the scorer's
+    (``deposit_evidence.score``), the members of a family in the hole sharing one weight and the
+    band scored given the host."""
 
-    scored = hypotheses.posterior(
-        model,
-        {name: item.levels for name, item in reading.observations.items()},
-        weights=family_weights(reading.observations),
-    )["log_likelihood"]
+    scored = deposit_evidence.score(compiled, reading.observations)["log_likelihood"]
     return {key: reading.share * value for key, value in scored.items()}
 
 
@@ -254,13 +249,12 @@ def reading_log_likelihoods(
     """Each reading of ``area`` with each model's weighted log-likelihood of it, holes that read
     alike scored once."""
 
-    model = compiled.model
     scored: dict[tuple, dict[str, float]] = {}
     found = []
     for reading in area.readings:
         key = reading.signature
         if key not in scored:
-            scored[key] = _reading_log_likelihood(model, reading)
+            scored[key] = _reading_log_likelihood(compiled, reading)
         found.append((reading, scored[key]))
     return found
 

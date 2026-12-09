@@ -4,19 +4,18 @@ likelihoods.
 
 The workflow only orchestrates. The runs are read as ``interpretation.deposit-hypotheses`` reads
 them (``read_magnetics``, ``read_ip``, ``read_samples``, the mineral-systems rasters and the
-classed maps), each cell's window is scored by ``core.interpretation.deposit_maps``, the
-satellite systems' reliabilities are fitted and every map tested on the drilled holes by
-``core.interpretation.deposit_map_validation``, and the outputs are written by
-``products.deposit_maps``. Nothing is re-inverted.
+classed maps), each cell's window is scored by ``core.interpretation.deposit_maps`` under the
+evidence contract the area ranking scores by (``deposit_evidence``), every map is tested on
+the drilled holes by ``core.interpretation.deposit_map_validation``, and the outputs are
+written by ``products.deposit_maps``. Nothing is re-inverted.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
@@ -42,26 +41,6 @@ class GridChoice(_Block):
     cell_m: float = Field(gt=0)
     window_radius_m: float = Field(gt=0)
     depth_from_m: float = Field(default=0.0, ge=0)
-
-
-class MagneticGridChoice(_Block):
-    """The 2-D grid of a ``magnetics.process`` run read where no inverted model observes a
-    window: its ``quantity`` and ``scope``. The tilt and its relatives are not offered: they
-    divide out the field's strength, so their upper percentile says nothing of how much
-    magnetite lies under a window."""
-
-    quantity: Literal["analytic_signal", "reduced_to_pole"]
-    scope: Literal["merged", "airborne", "ground"] = "merged"
-
-
-class SatelliteChoice(_Block):
-    """The prior of the satellite systems' reliabilities: the ``reliability`` the fit is shrunk
-    towards and its strength in drilled intervals (``fit_prior_count``), as a drill
-    calculation's satellite source declares them, with their basis."""
-
-    reliability: float = Field(ge=0, le=1)
-    fit_prior_count: float = Field(ge=0)
-    basis: str = Field(min_length=1)
 
 
 class MineralisedCut(_Block):
@@ -93,10 +72,9 @@ class DepositMapsSpec(_Block):
     ``boundary_layer`` naming its polygon layer where the file holds several; the file's first
     layer, reprojected to ``epsg``, where omitted), the detail areas (whose own maps give the host rock of
     the cells inside them, and which the sheets outline), the maps and the table classing their
-    units, the magnetic models and grid and the surface populations read, the grid and window,
-    the satellite systems' prior reliability, the drilled cuts the maps are tested against, the
-    terrain whose hillshade lies under the sheets, and ``archive_root`` and ``provenance`` for
-    the Sources."""
+    units, the magnetic models and the surface populations read, the grid and window, the
+    drilled cuts the maps are tested against, the terrain whose hillshade lies under the sheets,
+    and ``archive_root`` and ``provenance`` for the Sources."""
 
     project: str = Field(min_length=1)
     epsg: int
@@ -107,10 +85,8 @@ class DepositMapsSpec(_Block):
     geology: tuple[geology_map.GeologyMap, ...] = ()
     rock_units: RockUnits | None = None
     magnetics: MagneticChoice | None = None
-    magnetic_grid: MagneticGridChoice | None = None
     geochemistry: PopulationChoice | None = None
     grid: GridChoice
-    satellite: SatelliteChoice | None = None
     validation: ValidationChoice | None = None
     terrain: str | None = None
     archive_root: str | None = None
@@ -136,44 +112,6 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found += [beside(item["path"], base) for item in spec.get("detail_areas", [])]
     found += [beside(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
     return [path for path in dict.fromkeys(found) if path.exists()]
-
-
-def _magnetic_grid(run: Path, choice: MagneticGridChoice, epsg: int, notes: list[str]):
-    """The declared grid of a ``magnetics.process`` run as ground-level magnetic cells, its
-    interpolated cells (the merged field's inferred mask) left unknown, with its record."""
-
-    import rasterio
-    from pyproj import CRS
-
-    from mining_pipeline.core.interpretation.deposit_maps import grid_cells
-    from mining_pipeline.products.magnetics_run import read_run
-
-    magnetics = read_run(Path(run), epsg)
-    path = magnetics.grids.get(choice.scope, {}).get(choice.quantity)
-    if path is None:
-        raise ValueError(
-            f"{magnetics.run_id} holds no {choice.scope} {choice.quantity} grid; it holds "
-            f"{ {scope: sorted(found) for scope, found in magnetics.grids.items()} }"
-        )
-    with rasterio.open(path) as source:
-        if CRS.from_user_input(source.crs) != CRS.from_epsg(epsg):
-            raise ValueError(f"{path} is not in EPSG:{epsg}")
-        values = source.read(1, masked=True).filled(np.nan).astype(float)
-        transform = source.transform
-    supported = np.isfinite(values)
-    if choice.scope == "merged" and magnetics.inferred_mask is not None:
-        with rasterio.open(magnetics.inferred_mask) as mask:
-            if mask.shape != values.shape or mask.transform != transform:
-                raise ValueError(f"{magnetics.inferred_mask.name} is not on the grid of {path}")
-            inferred = mask.read(1) == 1
-        supported &= ~inferred
-        notes.append(
-            f"{magnetics.run_id}: {int(inferred.sum())} cells of its {choice.quantity} grid "
-            "are interpolated between distant readings and read as unknown"
-        )
-    label = f"{magnetics.run_id}:{choice.scope}:{choice.quantity}"
-    record = {"run": magnetics.run_id, "path": str(path), **choice.model_dump()}
-    return grid_cells(values, transform, supported, label), record
 
 
 def _drilling(database_run: Path | None, validation: ValidationChoice | None, depth: tuple):
@@ -254,7 +192,6 @@ def execute(
     magnetic_runs: Sequence[Path] = (),
     ip_volume_runs: Sequence[Path] = (),
     ip_runs: Sequence[Path] = (),
-    magnetics_run: Path | None = None,
     database_run: Path | None = None,
 ) -> dict[str, Any]:
     """Map every deposit model of the licence over its grid, test the maps on the drilled
@@ -278,7 +215,7 @@ def execute(
     from mining_pipeline.products import deposit_maps as product
 
     evidence_runs = (assay_runs, pxrf_runs, mineral_systems_run, magnetic_runs, ip_volume_runs)
-    if not any((*evidence_runs, ip_runs, magnetics_run)):
+    if not any((*evidence_runs, ip_runs)):
         raise ValueError(f"{OPERATION_ID} needs at least one finished run")
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
@@ -302,9 +239,10 @@ def execute(
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
     ip, _ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
-    samples, rocks, populations = read_samples(
+    surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
+    samples, rocks = surface.soils, surface.rocks
     suites = {element for elements in compiled.suites.values() for element in elements}
     if samples is not None:
         samples = samples[samples["element"].isin(suites)].reset_index(drop=True)
@@ -323,14 +261,6 @@ def execute(
     )
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
-    grid_record = None
-    magnetic_grid = None
-    if magnetics_run is not None:
-        if spec.magnetic_grid is None:
-            raise ValueError("a magnetics_run is read through the specification's magnetic_grid")
-        magnetic_grid, grid_record = _magnetic_grid(
-            Path(magnetics_run), spec.magnetic_grid, spec.epsg, notes
-        )
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
@@ -338,8 +268,9 @@ def execute(
         rocks=rocks,
         systems=systems,
         geology=geology,
+        unjudged=surface.unjudged,
         missing={
-            "magnetic": "no magnetic model or grid observes the window",
+            "magnetic": "no magnetic run was supplied",
             "ip": "no IP run was supplied",
             "resistivity": "no joint 3-D IP run was supplied",
             "geochemistry": "no soil population was read",
@@ -369,7 +300,6 @@ def execute(
         radius_m=spec.grid.window_radius_m,
         depth_from_m=spec.grid.depth_from_m,
         areas=areas,
-        magnetic_grid=magnetic_grid,
         reach=reach,
     )
     scores = maps.decompose(compiled, cells)
@@ -377,28 +307,6 @@ def execute(
     intervals, collars, database_id, drilling = _drilling(database_run, spec.validation, depth)
     cuts = list(spec.validation.mineralised) if spec.validation is not None else []
     minimum = spec.validation.minimum_intersection_m if spec.validation is not None else 0.0
-    reached = check.reaching(intervals, cuts, minimum).to_numpy()
-    supports = {
-        system: check.system_support(
-            raster, len(compiled.systems[system]), intervals["easting"], intervals["northing"]
-        )
-        for system, raster in systems.items()
-    } if len(intervals) else {}  # fmt: skip
-
-    def fitted(keep: np.ndarray) -> dict[str, float]:
-        if spec.satellite is None or not supports:
-            return {}
-        found = check.fit_satellite(
-            supports,
-            reached,
-            declared=spec.satellite.reliability,
-            prior_count=spec.satellite.fit_prior_count,
-            keep=keep,
-        )
-        return {system: record["weight"] for system, record in found.items()}
-
-    satellite = _satellite_record(spec.satellite, systems, supports, reached, notes)
-    reliabilities = {key: item["weight"] for key, item in satellite["systems"].items()}
     validation = (
         check.validate(
             scores,
@@ -412,7 +320,6 @@ def execute(
             cuts=cuts,
             minimum_intersection_m=minimum,
             composite_m=drilling.get("composite_m"),
-            satellite=fitted if spec.satellite is not None else None,
             draws=spec.validation.draws if spec.validation else 999,
             seed=spec.validation.seed if spec.validation else 0,
         )
@@ -429,7 +336,6 @@ def execute(
             *magnetic_runs,
             *ip_volume_runs,
             *ip_runs,
-            *([magnetics_run] if magnetics_run else []),
             *([database_run] if database_run else []),
         )
     ]
@@ -440,7 +346,7 @@ def execute(
         compiled=compiled,
         grid=grid,
         scores=scores,
-        reliabilities=reliabilities,
+        levels=surface.levels,
         boundary=boundary,
         areas=areas,
         terrain=beside(spec.terrain, base) if spec.terrain else None,
@@ -450,61 +356,14 @@ def execute(
         record={
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
-            "magnetic_grid": grid_record,
             "ip_models": ip_facts,
-            "populations": populations,
+            "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "database_run": database_id,
             "drilling": drilling,
-            "satellite": satellite,
             "geology": [item.title for item in layers],
             "boundary": boundary_record,
             "surface_reach": [item.record() for item in reach.values()],
             "notes": notes,
         },
     )
-
-
-def _satellite_record(choice, systems, supports, reached, notes: list[str]) -> dict[str, Any]:
-    """How each satellite system enters the maps: its fit on every drilled interval and the
-    weight it is read at, or why it is not read."""
-
-    from mining_pipeline.core.interpretation import deposit_map_validation as check
-
-    if not systems:
-        return {"read": False, "reason": "no mineral-systems run was supplied", "systems": {}}
-    if choice is None:
-        notes.append(
-            "the satellite systems are not read: the specification declares no prior "
-            "reliability for them, and they enter a map only as a source fitted on drilled holes"
-        )
-        return {
-            "read": False,
-            "reason": "the specification declares no satellite reliability",
-            "systems": {system: {"weight": 0.0, "tested": False} for system in systems},
-        }
-    if not supports:
-        notes.append(
-            "the satellite systems are not read: no drilled interval tests them, and they enter "
-            "a map only as a source fitted on drilled holes"
-        )
-        return {
-            "read": False,
-            "reason": "no drilled interval to fit the systems' reliability on",
-            "declared": choice.model_dump(),
-            "systems": {system: {"weight": 0.0, "tested": False} for system in systems},
-        }
-    found = check.fit_satellite(
-        supports,
-        reached,
-        declared=choice.reliability,
-        prior_count=choice.fit_prior_count,
-    )
-    for system, item in found.items():
-        if item["weight"] <= 0:
-            notes.append(f"satellite {system} is not read: {item['reason']}")
-    return {
-        "read": any(item["weight"] > 0 for item in found.values()),
-        "declared": choice.model_dump(),
-        "systems": found,
-    }

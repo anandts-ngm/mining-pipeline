@@ -1,5 +1,4 @@
-"""The deposit maps against drilled holes: the satellite systems' reliability fitted on drilled
-intervals, and each model's map tested on the holes it did not see.
+"""The deposit maps against drilled holes: each model's map tested on the drilled places.
 
 The holes are read on the support the drill back-test reads them on: the drilling database's
 reference-scale core pXRF series composited as the drill calculation composites its holes'
@@ -20,16 +19,9 @@ Holes that read the same cells of the map are one place (:func:`drilled_places`)
 over the cells of all of them, and reaching the cut where any of them does, so that a pair of
 holes drilled into the same ground does not count its evidence twice.
 
-The satellite systems enter a map only at the reliability their support earns on the drilled
-composites: the lift of the support-weighted share of composites in an intersection at the cut
-over the share of all composites, shrunk towards a declared value
-(``source_calibration.fit_reliability``, the drill calculation's fit). A system no drilled
-composite lies under, or one every composite of which reaches the cut, is untested and is not
-read: the mineral-systems mapping is review context until the drilling measures it.
-
-Each model's map is tested leave one place out: the satellite reliabilities are fitted again
-without the place, the map rescored with them and the place scored by the mean of the map over
-its traces, so no hole grades a reliability it chose. The test is the area under the ROC curve
+A map fits nothing on the holes (its evidence and weights are the area ranking's, read before
+any hole), so each place is scored by the mean of the map over its traces. The test is the area
+under the ROC curve
 over the places (how often a place reaching the cut scores above one that does not, ties
 counting half), with a 95 % interval from resampling whole places
 (``validation.grouped_auc_interval``), against two references that know nothing of the map's
@@ -40,7 +32,7 @@ moves them off the holes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -57,11 +49,9 @@ __all__ = [
     "SIGNIFICANCE",
     "drilled_intervals",
     "drilled_places",
-    "fit_satellite",
     "hole_labels",
     "reaching",
     "rule_text",
-    "system_support",
     "validate",
 ]
 
@@ -302,82 +292,6 @@ def rule_text(minimum_intersection_m: float, composite_m: float | None = None) -
     )
 
 
-def system_support(raster, groups: int, x, y) -> np.ndarray:
-    """The drill calculation's support of one mineral system at each point
-    (``assemblage_support``): the share of its ``groups`` anomalous in the mineral-systems cell
-    holding the point, zero where fewer than the run's minimum are, and unknown (NaN) where no
-    group is observed or the point lies off the run's grid."""
-
-    from rasterio.transform import rowcol
-
-    from mining_pipeline.core.interpretation.deposit_evidence import NOT_OBSERVED
-
-    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
-    found = np.full(x.size, np.nan)
-    if not x.size:
-        return found
-    rows, columns = (np.asarray(v) for v in rowcol(raster.transform, x, y))
-    height, width = raster.counts.shape
-    on = (rows >= 0) & (rows < height) & (columns >= 0) & (columns < width)
-    count = raster.counts[rows[on], columns[on]].astype(float)
-    support = np.where(count >= raster.minimum_groups, count / groups, 0.0)
-    support[count == NOT_OBSERVED] = np.nan
-    found[on] = support
-    return found
-
-
-def fit_satellite(
-    supports: Mapping[str, np.ndarray],
-    reached: np.ndarray,
-    *,
-    declared: float,
-    prior_count: float,
-    keep: np.ndarray | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Each system's reliability fitted on the drilled intervals ``keep`` marks (all where
-    omitted), each interval's outcome whether it ``reached`` the cut (:func:`reaching`), with
-    whether the system was tested and the weight the map raises its likelihood to: the fitted
-    reliability, or zero where the drilling does not measure it."""
-
-    from mining_pipeline.core.interpretation.source_calibration import fit_reliability
-
-    outcome = pd.array(reached, dtype="boolean")
-    known = ~np.asarray(outcome.isna(), dtype=bool)
-    keep = np.ones(len(outcome), dtype=bool) if keep is None else np.asarray(keep, dtype=bool)
-    found: dict[str, dict[str, Any]] = {}
-    for system, support in supports.items():
-        support = np.asarray(support, dtype=float)
-        use = keep & known & np.isfinite(support)
-        fit = fit_reliability(
-            f"satellite:{system}",
-            support[use],
-            np.asarray(outcome[use].astype(bool), dtype=bool),
-            declared=declared,
-            prior_count=prior_count,
-        )
-        tested = fit.lift is not None
-        if not use.any():
-            why = "no drilled interval lies where the system is observed"
-        elif fit.support <= 0:
-            why = "no drilled interval lies under its support"
-        elif not tested:
-            why = "every drilled interval under it reaches the cut, so nothing tells it from chance"
-        elif fit.fitted <= 0:
-            why = (
-                "the drilled intervals under its support reach the cut no more often than the "
-                "intervals overall"
-            )
-        else:
-            why = "fitted on the drilled intervals"
-        found[system] = {
-            **fit.as_record(),
-            "tested": tested,
-            "weight": float(fit.fitted) if tested else 0.0,
-            "reason": why,
-        }
-    return found
-
-
 def _auc_test(scores: np.ndarray, labels: np.ndarray, nulls: Mapping[str, np.ndarray], places):
     from mining_pipeline.core.drilling.validation import grouped_auc_interval, roc_auc
 
@@ -429,7 +343,6 @@ def validate(
     cuts: Sequence[str],
     minimum_intersection_m: float = 0.0,
     composite_m: float | None = None,
-    satellite: Callable[[np.ndarray], Mapping[str, float]] | None = None,
     draws: int = 999,
     seed: int = 0,
 ) -> dict[str, Any]:
@@ -438,9 +351,8 @@ def validate(
     ``commodities`` gives each deposit model's commodities and ``cuts`` the elements with a
     declared cut; a model none of whose commodities has one is not tested, and says so.
     ``composite_m`` is the length of the composites the intervals are, for the rule's words.
-    ``satellite`` gives the systems' weights fitted on the intervals a boolean mask keeps; each
-    place's fold refits them without it. Returns per place its holes, intervals, those on the
-    scored grid, its fold's satellite weights, its score per model and whether it reaches the
+    Returns per place its holes, intervals, those on the scored grid, its score per model and
+    whether it reaches the
     cut for each, and per model and score (``SCORES``) the places of each outcome, the AUC with
     its interval, and each reference's median, 95th percentile and the p-values of the AUC
     against it above and below, with the verdict, or the reason it is not tested."""
@@ -461,25 +373,24 @@ def validate(
         shift = (int(rng.integers(0, height)), int(rng.integers(0, width)))
         if shift != (0, 0):
             shifts.append(shift)
-    maps: dict[tuple, dict[str, np.ndarray]] = {}
+    total = scores.log_likelihood()
+    maps = {
+        name: np.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+        for name, values in (
+            ("against_others", scores.against_others(total)),
+            ("against_barren", scores.against_barren(total)),
+        )
+    }
     observed = {name: np.full((len(groups), len(scores.models)), np.nan) for name in SCORES}
     shifted = {name: np.zeros((draws, len(groups), len(scores.models))) for name in SCORES}
     hole_ids = intervals["hole_id"].astype(str).to_numpy()
     folds: list[dict[str, Any]] = []
     for k, members in enumerate(groups):
         mine = np.isin(hole_ids, members)
-        weights = dict(satellite(~mine)) if satellite is not None else {}
-        key = tuple(sorted(weights.items()))
-        if key not in maps:
-            total = scores.log_likelihood(weights)
-            maps[key] = {
-                "against_others": scores.against_others(total),
-                "against_barren": scores.against_barren(total),
-            }
         own = mine & (place >= 0)
         cells = place[own]
         for name in SCORES:
-            values = np.nan_to_num(maps[key][name], nan=0.0, posinf=0.0, neginf=0.0)
+            values = maps[name]
             observed[name][k] = values[:, cells].mean(axis=1)
             for draw, (down, across) in enumerate(shifts):
                 moved = positions[(rows[own] + down) % height, (columns[own] + across) % width]
@@ -492,7 +403,6 @@ def validate(
                 "holes": list(members),
                 "intervals": int(mine.sum()),
                 "intervals_scored": int(own.sum()),
-                "satellite_weights": weights,
             }
         )
     cut = {

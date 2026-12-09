@@ -133,7 +133,7 @@ def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[
                 {
                     "hole_id": hole,
                     "evidence": name,
-                    "status": "observed" if observation.observed else "not observed",
+                    "status": observation.status,
                     "levels": " or ".join(observation.levels or ()),
                     "reason": observation.reason,
                     "measure": json.dumps(
@@ -532,16 +532,9 @@ def write_check(
         "settings": settings.model_dump(mode="json"),
         "holes": {
             hole: {
-                "observed": {
-                    name: list(item.levels)
-                    for name, item in hole_evidence.observations.items()
-                    if item.observed
-                },
-                "not_observed": {
-                    name: item.reason
-                    for name, item in hole_evidence.observations.items()
-                    if not item.observed
-                },
+                "observations": {
+                    name: item.record() for name, item in hole_evidence.observations.items()
+                }
             }
             for hole, hole_evidence in evidence.items()
         },
@@ -654,22 +647,29 @@ class CheckRun:
         return dict(zip(verdicts["hole_id"].astype(str), campaign, strict=True))
 
     def observations(self, hole: str) -> dict[str, Any]:
-        """What the check observed in ``hole``, as it scored it: each kind of evidence the hole
-        showed with its levels (a ``deposit_evidence.Observation``), as the facts record them, so
-        the hole can be scored again by the catalogue under other numbers. A kind it did not
-        show is left out."""
+        """What the check scored in ``hole``: each kind of evidence the hole showed, read back
+        exactly as the check recorded it (``deposit_evidence.Observation.from_record``: its
+        levels, support, source and reliability), so the hole can be scored again by the
+        catalogue under other numbers. A kind it did not show, or set aside, is left out. A run
+        written before 9 December 2026 recorded only the levels of each kind it showed, each read
+        as a declared observation."""
 
         from mining_pipeline.core.interpretation.deposit_evidence import Observation
 
         held = (self.facts.get("holes") or {}).get(hole)
         if held is None:
             raise ValueError(f"{self.run_id} records no observations of the hole {hole}")
-        return {
-            str(name): Observation(
-                tuple(str(level) for level in levels), f"read in {hole} by {self.run_id}"
-            )
-            for name, levels in (held.get("observed") or {}).items()
+        if "observations" not in held:
+            return {
+                str(name): Observation(
+                    tuple(str(level) for level in levels), f"read in {hole} by {self.run_id}"
+                )
+                for name, levels in (held.get("observed") or {}).items()
+            }
+        found = {
+            str(name): Observation.from_record(item) for name, item in held["observations"].items()
         }
+        return {name: item for name, item in found.items() if item.scored}
 
     def falsified(self, reference: str = "null") -> dict[str, bool]:
         """Whether the holes falsify each model against ``reference`` over every hole."""

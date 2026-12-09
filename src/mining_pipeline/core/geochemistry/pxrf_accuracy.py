@@ -47,6 +47,7 @@ __all__ = [
     "accuracy",
     "borrowed_gate",
     "element_gate",
+    "element_reliability",
     "judge_population",
     "standard_rule",
 ]
@@ -179,6 +180,34 @@ def _interval(r: float, pairs: int) -> tuple[float, float]:
         z = float(np.arctanh(np.clip(r, -1.0, 1.0)))
     half = float(norm.ppf(0.5 + CONFIDENCE / 2.0)) / math.sqrt(pairs - 3)
     return math.tanh(z - half), math.tanh(z + half)
+
+
+def element_reliability(r: float, r_low: float, rule: GateRule) -> float | None:
+    """How far a pXRF element that passes the gate is trusted as evidence: the probability that
+    the correlation of the population it was measured in reaches the rule's r, given the ``r``
+    of its weakest judging comparison and the lower end of that r's interval (``r_low``).
+
+    By Fisher's z transform artanh(r) is near normal with standard error 1 / sqrt(pairs - 3)
+    (Fisher 1921), which the recorded interval gives back: the standard error is the distance
+    from z(r) to z(r_low) over the interval's normal quantile. The probability is then
+    Phi((z(r) - z(minimum_r)) / se). A pass the pairs settle has at least the interval's
+    one-sided confidence (0.975); a marginal pass, whose interval reaches below the rule's r,
+    has less, so a deposit-evidence reader counts each of its results as that fraction of a
+    laboratory result. ``None`` where r or its interval is not recorded (an interval of the
+    whole range: three pairs or fewer). A pass has r at or above the rule's, so at least one
+    half."""
+
+    from scipy.stats import norm
+
+    if not (math.isfinite(r) and math.isfinite(r_low)) or r_low <= -1.0:
+        return None
+    if r >= 1.0:
+        return 1.0
+    z, low = float(np.arctanh(r)), float(np.arctanh(r_low))
+    if z <= low:
+        return None
+    se = (z - low) / float(norm.ppf(0.5 + CONFIDENCE / 2.0))
+    return float(norm.cdf((z - float(np.arctanh(rule.minimum_r))) / se))
 
 
 def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) -> pd.DataFrame:
