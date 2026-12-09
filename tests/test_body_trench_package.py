@@ -49,7 +49,29 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
     assert words.startswith("deposit-hypothesis body IP3D-04 (Greisen Sn-W, Bayes factor 22.5")
     assert "1 of 20 in its area), NOT A TARGET; it exposes 25 m across the body" in words
     assert "no hole tests it" in words
-    assert words.endswith("worth USD 1,250,000: not costed")
+    # With no trench price declared, its value is set against no cost, and the words say so
+    # rather than reading as a judgement of the ground (the review of 9 December 2026).
+    assert words.endswith(
+        "worth USD 1,250,000, set against no cost as no trench price is declared: not costed"
+    )
+    # Given the base rate its class is taken at, the value names it and gives the other rate's.
+    rated = VALUED.assign(
+        trench_class_low="not worth digging",
+        value_of_information_usd_low=0.0,
+        trench_class_high="not costed",
+        value_of_information_usd_high=1_250_000.0,
+        trench_class="not worth digging",
+        value_of_information_usd=0.0,
+        trench_cost_usd=2_000.0,
+    )
+    both = SimpleNamespace(
+        trench_designs=[_trench()], trench_values=rated, hole_value_facts={"base_rate": "low"}
+    )
+    words = body_words(both, both.trench_designs[0])  # ty: ignore[invalid-argument-type]
+    assert (
+        "at the low base rate of record (USD 1,250,000 at the high base rate) against a " in words
+    )
+    assert words.endswith("cost of USD 2,000: not worth digging")
 
     def wrap(text, indent="  "):
         return [text]
@@ -61,7 +83,8 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
         "",
         "TRENCHES (in the area's trench package, BT1_Trench_Package; NOT TARGETS)",
         "TR-DB01: body IP3D-04 (Greisen Sn-W), 25 m of it exposed; no hole drills it; value of "
-        "information USD 1,250,000: not costed.",
+        "information USD 1,250,000, set against no cost as no trench price is declared: not "
+        "costed.",
     ]
     near = {
         "name": "TR-NM01",

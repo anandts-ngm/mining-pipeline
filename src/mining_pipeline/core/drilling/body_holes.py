@@ -485,7 +485,7 @@ def rank_body_designs(table: pd.DataFrame) -> pd.DataFrame:
     frame = table.assign(
         pareto_optimal=pareto_front(table, maximise=("body_m", "information_gain_nats")),
         limits_broken=[len(broken_limits(row)) for row in table.to_dict("records")],
-        body_true_m=table["body_true_m"] if "body_true_m" in table else np.nan,
+        body_true_m=table.get("body_true_m", np.nan),
     )
     return in_order(frame, BODY_DESIGN_ORDER)
 

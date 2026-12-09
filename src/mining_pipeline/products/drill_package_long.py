@@ -49,6 +49,7 @@ from mining_pipeline.products.ip_section_display import (
     line_views,
     scale_denominator,
 )
+from mining_pipeline.products.package_pages import fitted_text_page
 
 #: The lines kept above each panel of a long section's page for its title.
 LONG_TITLE_LINES = 2
@@ -227,24 +228,66 @@ def long_views(window, count: int, *, magnetic: int = 0) -> dict[Any, list[View]
     return views
 
 
-def long_section_sheets(
+def notes_sheets(
     D: PackageDrawing, longs: list[LongSection], stem: str, *, holes: bool = False
 ) -> list[tuple[Callable[[], Any], str]]:
-    """How to draw each page of ``longs`` and its file name, after the sections' notes page
-    (:func:`notes_figure`, ``<stem>_Sections_Notes.png``), which stands wherever the package
-    draws a long section or, with ``holes``, a hole's section: per long section a page of
-    chargeability, one of resistivity and, where the area has a magnetic model, one of magnetic
-    susceptibility (an area no magnetic survey covers gets no empty page), in that order, named
-    ``<stem>_Long_Section_<name>_<Quantity>.png`` so a section's pages sort together. Each page
-    holds a panel per model of its quantity (``panels_of``): where a joint 3-D model holds the
-    line, its chargeability and resistivity are drawn below the line's own 2.5-D panel of each,
-    so the two models are compared on one page at one scale (the owner's request of 3 December
-    2026), and the susceptibility page draws the MVI model's magnetisation amplitude below the
-    scalar model where the specification reads one (the owner's request of 7 December 2026)."""
+    """How to draw the sections' notes page (:func:`notes_figure`,
+    ``<stem>_Sections_Notes.png``) and its file name, ahead of the hole sections, wherever the
+    package draws a long section or, with ``holes``, a hole's section; nothing otherwise."""
+
+    if not (longs or holes):
+        return []
+    return [(lambda: notes_figure(D, longs, holes=holes), f"{stem}_Sections_Notes.png")]
+
+
+def appendix_sheets(
+    D: PackageDrawing, longs: list[LongSection], stem: str
+) -> list[tuple[Callable[[], Any], str]]:
+    """The package's appendix of long sections, after its holes' sections and the drilled
+    holes' logs: a page saying what it holds (``<stem>_Appendix_Long_Sections.png``), then each
+    long section's pages (:func:`long_section_sheets`); nothing where it draws no long section."""
+
+    pages = long_section_sheets(D, longs, stem)
+    if not pages:
+        return []
+    S = D.scene
+    quantities = "chargeability and resistivity" + (
+        ", then magnetic susceptibility" if S.mag_paths else ""
+    )
+    lines = [
+        f"The long sections along the IP lines through the drilling ground: "
+        f"{', '.join(ls.name for ls in longs)}.",
+        "",
+        f"Each line has a page of {quantities}, each drawn at one true scale on all its pages, "
+        "with the holes projected onto it; the notes page ahead of the hole sections says what "
+        "they draw and how they are coloured.",
+        "",
+        "Each hole's own section, with the models along its path, stands with the hole sections "
+        "ahead of this appendix.",
+    ]
+    title = f"{S.title}: appendix, long sections{S.at}"
+    return [
+        (lambda: fitted_text_page(title, lines, 7.0), f"{stem}_Appendix_Long_Sections.png"),
+        *pages,
+    ]
+
+
+def long_section_sheets(
+    D: PackageDrawing, longs: list[LongSection], stem: str
+) -> list[tuple[Callable[[], Any], str]]:
+    """How to draw each page of ``longs`` and its file name, for the package's appendix of long
+    sections (the review of 9 December 2026: they were half the package's pages, ahead of the
+    holes): per long section a page of chargeability, one of resistivity and, where the area has
+    a magnetic model, one of magnetic susceptibility (an area no magnetic survey covers gets no
+    empty page), in that order, named ``<stem>_Long_Section_<name>_<Quantity>.png`` so a
+    section's pages sort together. Each page holds a panel per model of its quantity
+    (``panels_of``): where a joint 3-D model holds the line, its chargeability and resistivity
+    are drawn below the line's own 2.5-D panel of each, so the two models are compared on one
+    page at one scale (the owner's request of 3 December 2026), and the susceptibility page
+    draws the MVI model's magnetisation amplitude below the scalar model where the
+    specification reads one (the owner's request of 7 December 2026)."""
 
     pages = []
-    if longs or holes:
-        pages.append((lambda: notes_figure(D, longs, holes=holes), f"{stem}_Sections_Notes.png"))
     for ls in longs:
         for kind, quantity in PANEL_QUANTITIES.items():
             if kind == "chi" and not D.scene.mag_paths:

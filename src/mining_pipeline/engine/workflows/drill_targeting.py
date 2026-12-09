@@ -36,6 +36,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
+from mining_pipeline.core.drilling.information import interpretation_entropy
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
     position_draws,
@@ -819,6 +820,7 @@ def target_model(
         "region_table": table.to_dict("records"),
         "persistence_sensitivity": sensitivity,
         "interpretation_groups": len(model.group_names),
+        "interpretation_entropy_nats": interpretation_entropy(model.weights, model.groups),
         "reliability_fits": [fit.as_record() for fit in fits],
         "absence": absence_record(sources_spec, sources, absence_fits),
         "geophysical_posterior": shared.posterior,

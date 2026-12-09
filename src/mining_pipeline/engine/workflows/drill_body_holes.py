@@ -406,7 +406,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         # geophysical model sees, whichever is farther: beyond both it reads ground none of the
         # calculation's evidence speaks for. The length to the ground's bounding sphere is kept
         # as the extension the core may call for (planning.search_region's ends).
-        ends =(HoleEnd(own, float(search.tail_m)), *((HoleEnd(seen, 0.0),) if seen.any() else ()))
+        ends = (HoleEnd(own, float(search.tail_m)), *((HoleEnd(seen, 0.0),) if seen.any() else ()))
 
         def through(table, body=body, planar=planar):
             return _through(table, body, step, minimum, planar=planar)

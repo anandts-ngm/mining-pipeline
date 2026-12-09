@@ -290,12 +290,11 @@ def source_words(values, where, pick, sources, fmt: Callable[[float, float], str
 
 
 def threshold_words(sources) -> str:
-    """Each IP model's chargeable and weakly chargeable thresholds, as a hole's statements name
-    them."""
+    """Each IP model's chargeable threshold, as a hole's statement of its chargeable stretches
+    names it."""
 
     return "; ".join(
-        f"{source.model_name}: chargeable from {source.chargeable:.1f} mV/V, weakly chargeable "
-        f"from {source.weak:.1f} mV/V"
+        f"{source.model_name}: chargeable from {source.chargeable:.1f} mV/V, its run's threshold"
         for source in sources
     )
 

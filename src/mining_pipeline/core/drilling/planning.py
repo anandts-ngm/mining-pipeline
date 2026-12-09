@@ -924,11 +924,7 @@ def search_region(
                 "azimuth_deg": round(azimuth, 3),
                 "dip_deg": -round(inclination, 3),
                 "planned_depth_m": length,
-                **(
-                    {"extension_depth_m": float(extensions[k])}
-                    if extensions is not None
-                    else {}
-                ),
+                **({"extension_depth_m": float(extensions[k])} if extensions is not None else {}),
                 "terrain_slope_deg": float(
                     collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]
                 ),

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BESIDE_PROGRAMME",
+    "FIELD_STATUSES",
     "NOT_TARGET_NOTE",
     "NO_TARGET_ALONG",
     "TIER_PROGRAMMES",
@@ -53,6 +54,8 @@ __all__ = [
     "crossing_chance",
     "design_label",
     "expected_target",
+    "field_status",
+    "field_words",
     "meets_no_target",
     "programme_heading",
     "read_tiers",
@@ -199,6 +202,39 @@ def crossing_chance(row: dict[str, Any]) -> float:
     if tier_of(row.get("tier")) == DEPOSIT_BODY:
         return num(row.get("body_crossing_share"))
     return chance(row)
+
+
+#: A drawn hole's standing in the field: approved where the field team has approved its pad and
+#: access on the ground (the package's ``field_approved``), blocked where its collar breaks a
+#: limit the search set aside to keep it (``collar_sites.flagged``), else a candidate.
+FIELD_STATUSES = ("approved", "candidate", "blocked")
+
+
+def field_status(d: dict[str, Any], approved=()) -> str:
+    """A drawn hole's standing in the field (:data:`FIELD_STATUSES`); ``approved`` holds the
+    drill hole ids the package declares approved."""
+
+    if d.get("programme") and d["name"] in approved:
+        return FIELD_STATUSES[0]
+    return FIELD_STATUSES[2] if flagged(d["row"]) else FIELD_STATUSES[1]
+
+
+def field_words(d: dict[str, Any], approved=()) -> str:
+    """A drawn hole's standing in the field in words, for its design page."""
+
+    status = field_status(d, approved)
+    if status == FIELD_STATUSES[0]:
+        return "Field status: approved; the field team has approved its pad and access."
+    if status == FIELD_STATUSES[2]:
+        return (
+            f"Field status: blocked; its collar breaks a limit ({d['row'].get('site_flag')}), so "
+            "it is drilled only once the field team approves this pad and access or finds one "
+            "that meets the limits."
+        )
+    return (
+        "Field status: candidate; its collar meets every declared limit on the terrain the run "
+        "read, and the field team has still to approve its pad and access."
+    )
 
 
 def meets_no_target(row: dict[str, Any]) -> bool:
@@ -372,7 +408,33 @@ def _body_purpose(d: dict[str, Any]) -> str:
         "view, on its deposit model's evidence: its planned path runs "
         f"{num(row.get('body_m')):.0f} m through the body's own cells, entering at {start:.0f} m "
         f"and leaving at {end:.0f} m along the hole ({vertical(start, dip):.0f}-"
-        f"{vertical(end, dip):.0f} m vertical){paths}{also}."
+        f"{vertical(end, dip):.0f} m vertical){paths}{also}. {_crossing_words(row)}"
+    )
+
+
+def _crossing_words(row: dict[str, Any]) -> str:
+    """How a deposit-body hole crosses its body: at the declared plane of the mineralisation, its
+    crossing angle and the true thickness of the body along it (``body_true_m``); without one,
+    that no measured attitude constrains its azimuth, so it is aimed by the metres it runs
+    through the body (the review of 9 December 2026)."""
+
+    true = num(row.get("body_true_m"))
+    if not math.isfinite(true):
+        return (
+            "No measured attitude of the mineralisation constrains its azimuth: it is aimed to "
+            "run furthest through the body's own cells, and how steeply it crosses a vein or "
+            "layer inside the body is not known."
+        )
+    low, high = num(row.get("crossing_angle_deg_p10")), num(row.get("crossing_angle_deg_p90"))
+    spread = (
+        f" ({low:.0f}-{high:.0f} deg over the plane's uncertainty)"
+        if math.isfinite(low) and math.isfinite(high) and round(low) != round(high)
+        else ""
+    )
+    return (
+        f"It crosses the declared plane of the mineralisation at "
+        f"{num(row.get('crossing_angle_deg')):.0f} deg{spread}, so its "
+        f"{num(row.get('body_m')):.0f} m through the body are {true:.0f} m of true thickness."
     )
 
 
@@ -439,6 +501,8 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
     if d["tier"] == TARGET:
         return
     d["purpose"] = _purpose(S, d)
+    if d["tier"] == DEPOSIT_BODY:
+        _model_expectation(S, d)
     row, dip = d["row"], d["dip"]
     start, end = num(row.get("ground_from_m")), num(row.get("ground_to_m"))
     if not (math.isfinite(start) and math.isfinite(end) and end > start):
@@ -472,6 +536,44 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
             ),
         },
     )
+
+
+def _model_expectation(S: PackageScene, d: dict[str, Any]) -> None:
+    """Put first among what a deposit-body hole should cut what its body's leading deposit model
+    expects inside the body, as a trench on the body is told to look for it
+    (``trench_strip.look_for``): the minerals carrying the model's elements, its alteration and
+    its magnetic and IP responses from the deposit catalogue. The minerals the hole's own values
+    name (chargeable or strongly magnetic stretches) then read against the model's, rather than
+    as base-metal sulphides whatever the body (the review of 9 December 2026)."""
+
+    from mining_pipeline.core.drilling.trench_strip import look_for
+
+    found = look_for(S, {"kind": DEPOSIT_BODY, "row": d["row"]})
+    if not found:
+        return
+    model, row, dip = found[0], d["row"], d["dip"]
+    start, end = num(row.get("body_from_m")), num(row.get("body_to_m"))
+    where = (
+        f" ({start:.0f}-{end:.0f} m along the hole, {vertical(start, dip):.0f}-"
+        f"{vertical(end, dip):.0f} m vertical)"
+        if math.isfinite(start) and math.isfinite(end)
+        else ""
+    )
+    minerals = ", ".join(model["minerals"])
+    # The model is not named again: the hole's label names it once (the owner's decision of 3
+    # December 2026).
+    text = (
+        f"In the body{where}, its deposit model expects "
+        f"{minerals or model['elements'] or 'no named mineral'}"
+        + (f", with {', '.join(model['alteration'])} alteration" if model["alteration"] else "")
+        + "."
+    )
+    for key, words in (("magnetic", "Magnetic response"), ("ip", "IP response")):
+        if model[key]:
+            text += f" {words} the model expects: {model[key].rstrip('.')}."
+    text += " The hole tests these expectations."
+    d["expect"].insert(0, text)
+    d["minerals_short"] = "; ".join(x for x in (minerals, d["minerals_short"]) if x)
 
 
 def body_size_lines(S: PackageScene, d: dict[str, Any], wrap) -> list[str]:

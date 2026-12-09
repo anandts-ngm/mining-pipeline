@@ -341,11 +341,11 @@ def test_a_body_every_site_of_which_is_too_steep_keeps_its_hole_flagged(tmp_path
     # IP3D-04 lies 425-500 m below its own ground, beyond the 400 m maximum on flat ground; on
     # the slope a collar below it reaches it within the maximum, since a body hole stops past
     # the body's exit rather than past the sphere around it.
-    assert bodies.loc["IP3D-04", "planned_depth_m"] <= 400.0
+    assert (bodies.loc[["IP3D-04"], "planned_depth_m"] <= 400.0).all()
     table = pd.read_csv(folder / "Deposit_Body_Holes.csv").set_index("body")
-    assert table.loc[["IP3D-01", "IP3D-02", "IP3D-04"], "status"].tolist() == [
-        NO_ACCESSIBLE_SITE
-    ] * 3
+    assert (
+        table.loc[["IP3D-01", "IP3D-02", "IP3D-04"], "status"].tolist() == [NO_ACCESSIBLE_SITE] * 3
+    )
     assert table.loc[["IP3D-01", "IP3D-02"], "site_flag"].tolist() == ["too steep"] * 2
     sites = pd.read_csv(folder / "Collar_Sites.csv")
     assert sites[sites.tier == DEPOSIT_BODY].fallback.any()

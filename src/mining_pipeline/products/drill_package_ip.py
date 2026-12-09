@@ -40,9 +40,12 @@ def quote_joint_models(D: PackageDrawing) -> None:
     The 2.5-D values the hole read stand where a line reaches; past every line's spread, where
     a joint model reaches, the hole reads the model's cells, a cell its run held at a bound not
     resolved, and what it should cut is stated again (``package_scene.design_expectations``),
-    each stretch named after the model it is read from. Its sources are then the package's 2.5-D
-    lines followed by the joint fits it reads (``joint_source``, shared with the sections), and
-    a hole no joint model reaches is left as it was."""
+    each stretch named after the model it is read from. Inside a line's spread, where a joint
+    model also reaches, the joint model's chargeability is kept beside the line's
+    (``beside_charge_q``, ``beside_pick``, ``beside_doi_ip``) for the expected intervals to quote
+    the two side by side. Its sources are then the package's 2.5-D lines followed by the joint
+    fits it reads (``joint_source``, shared with the sections), and a hole no joint model
+    reaches is left as it was."""
 
     from mining_pipeline.core.drilling.package_models import ip_columns, within_spread
     from mining_pipeline.core.drilling.package_scene import design_expectations
@@ -54,12 +57,16 @@ def quote_joint_models(D: PackageDrawing) -> None:
     for d in S.designs:
         read, found = joint_trace(S.joint_models, S.lateral, d["e"], d["n"], d["z"])
         line, station, _ = ip_columns(S.ip_lines, S.lateral, d["e"], d["n"])
-        joint = (read["pick"] >= 0) & ~within_spread(S.ip_lines, line, station)
-        if not joint.any():
+        spread = within_spread(S.ip_lines, line, station)
+        joint = (read["pick"] >= 0) & ~spread
+        # Where a line's spread reaches the point and a joint model holds it too, the joint
+        # model's chargeability is quoted beside the line's (the review of 9 December 2026).
+        beside = (read["pick"] >= 0) & spread
+        if not (joint | beside).any():
             continue
         fits = {
             i: joint_source(D, found[i][0], found[i][2])
-            for i in sorted(set(read["pick"][joint].tolist()))
+            for i in sorted(set(read["pick"][joint | beside].tolist()))
         }
         quoted = list({id(source): source for source in fits.values()}.values())
         sources: list[Any] = [*S.ip_lines, *quoted]
@@ -79,6 +86,9 @@ def quote_joint_models(D: PackageDrawing) -> None:
             joint, np.where(held, np.nan, read["chargeability_mv_v"]), v["charge_q"]
         )
         v["rho_q"] = np.where(joint, np.where(held, np.nan, read["resistivity_ohm_m"]), v["rho_q"])
+        v["beside_pick"] = np.where(beside, index[np.maximum(read["pick"], 0)], -1)
+        v["beside_charge_q"] = np.where(beside & ~read["held"], read["chargeability_mv_v"], np.nan)
+        v["beside_doi_ip"] = np.where(beside, read["doi_ip_index"], np.nan)
         d["ip_sources"] = sources
         design_expectations(S, d)
 
@@ -169,9 +179,12 @@ def ip_reading_methods(S: PackageScene) -> list[str]:
             f"section of a line within {S.lateral:.0f} m whose electrode spread reaches the "
             "point, else from the joint model's cells where one of its fitted lines' lateral "
             "support reaches it, a cell its run held at an inversion bound not resolved, else "
-            "from no IP model. The values along the hole, the expected intervals, what each "
-            "should cut, the value boxes and the hole data name the model each stretch is read "
-            "from, and the hole's section draws the joint model in the same columns."
+            "from no IP model. Where a line's spread and a joint model both reach a point, the "
+            "joint model's chargeability is quoted beside the line's in the expected intervals, "
+            "so the 2.5-D and 3-D readings stand side by side. The values along the hole, the "
+            "expected intervals, what each should cut, the value boxes and the hole data name "
+            "the model each stretch is read from, and the hole's section draws the joint model "
+            "in the same columns."
         )
     halved = sorted(
         {

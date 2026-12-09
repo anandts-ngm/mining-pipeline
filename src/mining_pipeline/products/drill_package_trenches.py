@@ -32,7 +32,7 @@ from mining_pipeline.core.drilling.package_tiers import expected_target, unsited
 from mining_pipeline.products import color_ramps, sheet_labels
 from mining_pipeline.products.drill_package_bodies import trench_bodies
 from mining_pipeline.products.drill_package_sections import REGION_COLOUR, PackageDrawing
-from mining_pipeline.products.hole_value import information_usd
+from mining_pipeline.products.hole_value import at_base_rates, information_usd
 
 __all__ = [
     "GROUND_WORDS",
@@ -269,12 +269,35 @@ def body_words(S: PackageScene, t: dict) -> str:
     )
     if valued is None or valued.empty:
         return text + "; not valued: the package was given no hole-value run that valued it"
-    found = valued.iloc[0]
+    return (
+        text
+        + "; its channel samples' information about the body is worth "
+        + (trench_value_words(S, valued.iloc[0]))
+    )
+
+
+def trench_value_words(S: PackageScene, found) -> str:
+    """A body trench's value of information and class, ``found`` its row of the hole-value run's
+    ``Trench_Values.csv``: the value at the base rate the class is taken at, with the other base
+    rate's beside it, against its cost or, where no trench price is declared, saying so (the
+    review of 9 December 2026: 'not worth digging' read as a judgement of the ground)."""
+
+    rate = (getattr(S, "hole_value_facts", None) or {}).get("base_rate")
+    others = [
+        f"{information_usd(item['value_of_information_usd'])} at the {item['rate']} base rate"
+        for item in at_base_rates(found, "trench_class")
+        if item["rate"] != rate
+    ]
     cost = _number(found, "trench_cost_usd")
-    return text + (
-        "; its channel samples' information about the body is worth "
-        + information_usd(found.get("value_of_information_usd"))
-        + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
+    return (
+        information_usd(found.get("value_of_information_usd"))
+        + (f" at the {rate} base rate of record" if rate else "")
+        + (f" ({'; '.join(others)})" if others else "")
+        + (
+            f" against a cost of USD {cost:,.0f}"
+            if math.isfinite(cost)
+            else ", set against no cost as no trench price is declared"
+        )
         + f": {found['trench_class']}"
     )
 
@@ -477,14 +500,7 @@ def trench_line(S: PackageScene, t: dict) -> str:
         if valued.empty:
             words.append("not valued")
         else:
-            found = valued.iloc[0]
-            cost = _number(found, "trench_cost_usd")
-            words.append(
-                "value of information "
-                + information_usd(found.get("value_of_information_usd"))
-                + (f" against a cost of USD {cost:,.0f}" if math.isfinite(cost) else "")
-                + f": {found['trench_class']}"
-            )
+            words.append("value of information " + trench_value_words(S, valued.iloc[0]))
     return "; ".join(words) + "."
 
 

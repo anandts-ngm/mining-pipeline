@@ -505,6 +505,36 @@ def test_an_expected_nought_of_target_says_no_target_is_expected():
     assert expected_target(None) == "expected target not recorded"
 
 
+def test_a_body_hole_says_how_it_crosses_a_declared_plane_or_that_none_constrains_it():
+    """The review of 9 December 2026: a deposit-body hole was aimed by its metres through the
+    body alone, with nothing said of how it crosses the mineralisation. Against a declared plane
+    its purpose gives the crossing angle, its spread and the true thickness it crosses; without
+    one it says no measured attitude constrains its azimuth."""
+
+    from mining_pipeline.core.drilling.package_tiers import _crossing_words
+
+    row = {
+        "body_m": 120.0,
+        "body_true_m": 84.9,
+        "crossing_angle_deg": 45.0,
+        "crossing_angle_deg_p10": 38.0,
+        "crossing_angle_deg_p90": 52.0,
+    }
+    assert _crossing_words(row) == (
+        "It crosses the declared plane of the mineralisation at 45 deg (38-52 deg over the "
+        "plane's uncertainty), so its 120 m through the body are 85 m of true thickness."
+    )
+    assert _crossing_words(
+        row | {"crossing_angle_deg_p10": 45.0, "crossing_angle_deg_p90": 45.2}
+    ) == (
+        "It crosses the declared plane of the mineralisation at 45 deg, so its 120 m through the "
+        "body are 85 m of true thickness."
+    )
+    assert _crossing_words({"body_m": 120.0, "body_true_m": float("nan")}).startswith(
+        "No measured attitude of the mineralisation constrains its azimuth"
+    )
+
+
 def test_why_no_hole_says_a_trench_expected_to_cross_no_target_expects_none():
     from mining_pipeline.core.drilling.no_hole import _reasons
 

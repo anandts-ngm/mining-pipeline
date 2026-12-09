@@ -756,6 +756,8 @@ def look_for(S: PackageScene, t: dict) -> list[dict[str, Any]]:
                 ],
                 "elements": model.expected.get("elements", ""),
                 "setting": model.expected.get("geology", ""),
+                "magnetic": model.expected.get("magnetic", ""),
+                "ip": model.expected.get("ip", ""),
             }
         )
     return found

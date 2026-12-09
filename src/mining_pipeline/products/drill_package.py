@@ -35,6 +35,7 @@ import pandas as pd
 from shapely.geometry import Point
 
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, marked, site_words
+from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.package_models import num, text, vertical
@@ -54,6 +55,8 @@ from mining_pipeline.core.drilling.package_tiers import (
     chance,
     crossing_chance,
     expected_target,
+    field_status,
+    field_words,
     meets_no_target,
     programme_heading,
     targeted,
@@ -81,7 +84,11 @@ from mining_pipeline.products.drill_package_ip import (
     write_joint_cells,
 )
 from mining_pipeline.products.drill_package_joint import joint_facts, take_joint_models
-from mining_pipeline.products.drill_package_long import long_section_sheets, long_sections
+from mining_pipeline.products.drill_package_long import (
+    appendix_sheets,
+    long_sections,
+    notes_sheets,
+)
 from mining_pipeline.products.drill_package_plan import plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
@@ -305,7 +312,7 @@ def write_package(
 
         makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
     paged = [d for d in S.designs if _paged(S, d)]
-    makers += long_section_sheets(D, longs, stem, holes=bool(paged))
+    makers += notes_sheets(D, longs, stem, holes=bool(paged))
     makers += [
         (lambda d=d: section_figure(D, d, sections[d["name"]]), f"{stem}_Section_{d['name']}.png")
         for d in paged
@@ -320,6 +327,7 @@ def write_package(
         )
         for i, fig in enumerate(log_figures)
     ]
+    sheets += [sheet_package.Sheet(name, maker) for maker, name in appendix_sheets(D, longs, stem)]
     sheets += drill_package_outputs.closing_sheets(D, provenance, package_stem)
     pdf_path = folder / f"{package_stem}.pdf"
     # The drill package's sheets carry their own names and the run's resolution; the closing
@@ -376,6 +384,7 @@ def design_rows(S: PackageScene):
             "design_id": d["design_id"],
             "stage": design_stage(d),
             "status": status,
+            "field_status": field_status(d, S.settings.field_approved),
             "tier": d["tier"],
             "body_id": d["row"].get("body_id") if d["tier"] == DEPOSIT_BODY else None,
             "pareto_optimal": d["pareto"],
@@ -393,6 +402,7 @@ def design_rows(S: PackageScene):
             "azimuth_magnetic_deg": round(d["azimuth_magnetic"], 2),
             "dip_deg": dip,
             "planned_depth_m": d["length"],
+            "extension_depth_m": num(row.get("extension_depth_m")),
             "end_vertical_depth_m": round(float(vertical(d["length"], dip)), 1),
             "end_easting": round(float(d["e"][-1]), 1),
             "end_northing": round(float(d["n"][-1]), 1),
@@ -524,11 +534,16 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             {
                 "hole": (f"{marked(hole, r)}\n" if (hole := text(r["drill_hole_id"])) else "")
                 + marked(r["design_id"], r),
-                "status": r["status"],
+                "status": f"{r['status']}\nfield: {r['field_status']}",
                 "target": tier_target(r),
                 "collar": f"E {r['easting']:.1f} N {r['northing']:.1f} RL {r['rl_m']:.1f}",
                 "azimuth": f"{r['azimuth_grid_deg']:.0f} grid / {r['azimuth_true_deg']:.1f} true / {r['azimuth_magnetic_deg']:.1f} mag",
-                "geometry": f"dip {r['dip_deg']:.0f}, {r['planned_depth_m']:.0f} m ({r['end_vertical_depth_m']:.0f} m vertical)",
+                "geometry": f"dip {r['dip_deg']:.0f}, {r['planned_depth_m']:.0f} m ({r['end_vertical_depth_m']:.0f} m vertical)"
+                + (
+                    f"; extension to {extension:.0f} m"
+                    if (extension := num(r.get("extension_depth_m"))) > r["planned_depth_m"]
+                    else ""
+                ),
                 "hit": f"{r['crossing_chance']:.2f}",
                 "entry": f"{fmt_q(triple(r, 'entry_along_m'), '.1f')} along; {fmt_q(triple(r, 'entry_vertical_m'), '.1f')} vertical",
                 "exit": f"{fmt_q(triple(r, 'exit_along_m'), '.1f')} along; {fmt_q(triple(r, 'exit_vertical_m'), '.1f')} vertical",
@@ -577,7 +592,8 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         + "Entry and exit along the hole and in vertical depth below the collar. Chance of crossing: the share of "
         "plausible realisations in which the hole meets the target, over its deviated paths where the run forecast "
         "them; for a deposit-body hole, the share of its deviated paths that run the minimum target metres through "
-        "the body's own cells. Full columns in the CSV."
+        "the body's own cells. Field: approved by the field team, a candidate, or blocked where its site "
+        "breaks a limit. Full columns in the CSV."
         + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
         + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
         + (f" {drill_package_outputs.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
@@ -640,10 +656,12 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"({vertical(d['length'], dip):.0f} m vertical)   core {S.spec['designs']['search'].get('core_size', '')}   "
         f"rig {text(row.get('rig')) or 'none of the declared rigs'}   "
         f"terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
+        *(_wrap(extended) if (extended := _extension(S, d)) else []),
         *(_wrap(sited) if (sited := site_words(row)) else []),
+        *_wrap(field_words(d, S.settings.field_approved)),
         *(_wrap(footnote) if (footnote := unsited_note([d])) else []),
         "",
-        *interval_lines(d),
+        *interval_lines(d, getattr(S, "interpretations", None)),
         "",
         "WHAT IT SHOULD CUT",
     ]
@@ -683,6 +701,31 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
     return out
 
 
+def _extension(S: PackageScene, d: dict) -> str:
+    """A design page's contingent extension: how much farther a hole stopped short of its
+    ground's bounding sphere (``planning.search_region``'s ``extension_depth_m``) may be drilled,
+    at the hole-value run's cost per metre where the package was given one; nothing where it
+    runs to the sphere."""
+
+    extension = num(d["row"].get("extension_depth_m"))
+    if not extension > d["length"]:
+        return ""
+    more = extension - d["length"]
+    facts = getattr(S, "hole_value_facts", None) or {}
+    rate = num(((facts.get("drilling") or {}).get("cost_per_m") or {}).get("value"))
+    cost = f", USD {more * rate / 1e3:,.1f} k" if np.isfinite(rate) else ""
+    tail = float(S.spec["designs"]["search"].get("tail_m", TrajectorySearch.tail_m))
+    return (
+        f"Contingent extension: on to {extension:.0f} m (+{more:.0f} m{cost}), past the whole "
+        "ground around the body, where the core at the planned end is still mineralised or "
+        f"altered; the planned length stops {tail:.0f} m past the body's exit or where the "
+        "geophysical models stop seeing, whichever is deeper."
+        if d["tier"] == DEPOSIT_BODY
+        else f"Contingent extension: on to {extension:.0f} m (+{more:.0f} m{cost}) where the "
+        "core at the planned end asks for it."
+    )
+
+
 def _rated(S: PackageScene, d: dict) -> str:
     """A design page's value of the hole at each base rate (``drill_package_outputs.rate_words``)
     from its row of the hole-value run."""
@@ -694,19 +737,23 @@ def _rated(S: PackageScene, d: dict) -> str:
     return drill_package_outputs.rate_words(row, facts.get("base_rate"))
 
 
-def interval_lines(d: dict) -> list[str]:
+def interval_lines(d: dict, interpretations: dict | None = None) -> list[str]:
     """A design page's predicted target interval: the table of entry, exit and metres in the
     target with the hit fractions, or, where no plausible model makes a target along the hole,
-    one line saying so in place of a table of dashes and noughts."""
+    one line saying so in place of a table of dashes and noughts. Its information gain is worded
+    against the run's ``interpretations`` (``PackageScene.interpretations``) where it records
+    their entropy, and a hole no realisation's target meets says its gain is all in the rock
+    classes its log would read, because no bin of it is ever predicted on target."""
 
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
-    gain = information_words(row.get("information_gain_nats"), ".2f")
+    gain = information_words(row.get("information_gain_nats"), ".2f", **(interpretations or {}))
     spread = toe_spread(row)
     if meets_no_target(row):
         return _wrap(
             f"PREDICTED TARGET INTERVAL: none - {NO_TARGET_ALONG} (chance of meeting target "
-            f"{chance(row):.2f}); {gain}" + (f"; {spread}" if spread else ""),
+            f"{chance(row):.2f}); {gain}; with no realisation's target on its path, what its log "
+            "tells apart is the rock classes it would cross" + (f"; {spread}" if spread else ""),
             "",
         )
     out = [

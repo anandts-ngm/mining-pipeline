@@ -482,3 +482,29 @@ def test_an_information_gain_is_said_in_plain_words_with_its_number():
     )
     assert information_words(None) == "information gain not recorded"
     assert "over 99%" in information_words(6.0)
+
+
+def test_a_gain_is_said_against_the_uncertainty_it_could_remove():
+    """The share narrowed (1 - e^-g) reads as larger than the uncertainty removed: Altan Jim's
+    2.50 nats narrowed its interpretations "by about 92%" while removing 37% of their 6.83 nats
+    (the review of 9 December 2026). Given the groups' prior entropy, the words give both, and
+    the equally likely interpretations before and after."""
+
+    from mining_pipeline.core.drilling.information import (
+        information_words,
+        interpretation_entropy,
+    )
+
+    # Four equal groups carry log 4 nats; groups weigh the sum of their realisations' weights.
+    assert interpretation_entropy(np.ones(8), [0, 0, 1, 1, 2, 2, 3, 3]) == pytest.approx(np.log(4))
+    assert interpretation_entropy([3.0, 1.0], None) == pytest.approx(
+        -(0.75 * np.log(0.75) + 0.25 * np.log(0.25))
+    )
+    words = information_words(2.50, ".2f", entropy=6.83, groups=1099)
+    assert words == (
+        "expected to narrow the competing interpretations by about 92% (information gain 2.50 "
+        "nats): 37% of the 6.83 nats of uncertainty among 1,099 interpretation groups, from "
+        "about 925 equally likely interpretations to about 76"
+    )
+    # A run that records no entropy keeps the words without it.
+    assert information_words(2.50, ".2f", entropy=None, groups=1099).endswith("2.50 nats)")

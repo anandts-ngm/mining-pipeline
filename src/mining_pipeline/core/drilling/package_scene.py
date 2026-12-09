@@ -137,6 +137,12 @@ class PackageSettings(BaseModel):
         default=False, description="write the data each drawn hole was read from (Hole_Data/)"
     )
     trench_skip: tuple[str, ...] = ()
+    field_approved: tuple[str, ...] = Field(
+        default=(),
+        description="drawn programme holes, by their drill hole ids, whose pad and access the "
+        "field team has approved on the ground; every other drawn hole is a candidate, or "
+        "blocked where its site breaks a limit (package_tiers.field_status)",
+    )
     near_miss_persistence: float = Field(
         default=0.1,
         gt=0,
@@ -195,6 +201,9 @@ class PackageScene:
     grid: Grid3D
     regions: pd.DataFrame
     region: np.ndarray
+    #: The run's interpretation groups and their prior entropy in nats (``Target_Summary.json``),
+    #: which a hole's information gain is worded against (``information.information_words``).
+    interpretations: dict[str, Any]
     union: np.ndarray
     grade: Any
     geometry: pd.DataFrame
@@ -222,12 +231,13 @@ class PackageScene:
     ip_left_out: list[dict[str, Any]]
     mag_doi_level: float
     #: The scalar susceptibility models (``kind`` ``scalar`` in the specification's
-    #: ``geophysics.magnetics.models``), which every magnetic value the package quotes and every
-    #: section's susceptibility panel is read from, and their scopes' names.
+    #: ``geophysics.magnetics.models``), which every section's susceptibility panel and every
+    #: magnetic class a hole's statements name is read from, and their scopes' names.
     mag_paths: list[Path]
     mag_names: list[str]
     #: The MVI models the specification reads beside them (``kind`` ``mvi``), whose
-    #: magnetisation amplitude a long section's susceptibility page draws below the scalar model.
+    #: magnetisation amplitude a long section's susceptibility page draws below the scalar model
+    #: and a hole's expected intervals quote beside the scalar susceptibility.
     mvi_paths: list[Path]
     volumes: list[dict[str, Any]]
     volume_by_rank: dict[int, dict[str, Any]]
@@ -466,13 +476,26 @@ def load_scene(
     )
     read_tiers(S)
     _build_designs(S)
+    unknown = set(settings.field_approved) - {d["name"] for d in S.designs if d["programme"]}
+    if unknown:
+        raise ValueError(
+            f"field_approved names {', '.join(sorted(unknown))}, which the package draws as no "
+            "programme hole"
+        )
     read_trench_designs(S, collar_azimuths)
-    along = sample_magnetics(S.mag_paths, {d["name"]: d["mag_points"] for d in S.designs})
+    points = {d["name"]: d["mag_points"] for d in S.designs}
+    along = sample_magnetics(S.mag_paths, points)
+    amplitude = sample_magnetics(S.mvi_paths, points, kind="mvi") if S.mvi_paths else None
     for d in S.designs:
         d["values"]["chi"], d["values"]["mag_doi"] = (
             along[d["name"]]["chi"],
             along[d["name"]]["doi"],
         )
+        if amplitude is not None:
+            d["values"]["mvi"], d["values"]["mvi_doi"] = (
+                amplitude[d["name"]]["chi"],
+                amplitude[d["name"]]["doi"],
+            )
         design_expectations(S, d)
         tier_details(S, d)
     return S
@@ -534,6 +557,14 @@ def _read_targets(S: PackageScene) -> None:
     S.grid = Grid3D(S.target)
     S.regions = pd.read_csv(targets / "Target_Regions.csv")
     S.region = region_ranks(S.spec, S.target, S.regions, S.variant_overrides)
+    summary = targets / "Target_Summary.json"
+    record = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else {}
+    # The uncertainty an information gain is about, as the run records it; a run written before
+    # 9 December 2026 records no entropy, and its gains are then worded without it.
+    S.interpretations = {
+        "entropy": record.get("interpretation_entropy_nats"),
+        "groups": record.get("interpretation_groups"),
+    }
     # The calculation writes grade grids only when its grade model built some.
     grade = targets / "Grade_Model.npz"
     S.grade = np.load(grade) if grade.is_file() else SimpleNamespace(files=[])
@@ -1503,29 +1534,40 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         )
     d["rocks"] = rocks
 
-    # Chargeability along the hole in the classes of the model each stretch is read from;
-    # susceptibility in its classes.
-    charge_runs = source_class_runs(md, charge, pick, sources, half, length)
-    for a, b, lo, hi, cls, source in charge_runs:
-        sel = (md >= a) & (md <= b)
-        inside = (
-            "; inside the IP depth of investigation"
-            if np.all(np.nan_to_num(ip_doi[sel], nan=9.0) <= S.ip_doi_level)
-            else ""
-        )
-        words = ["low", "weakly chargeable", "chargeable"][cls]
-        rho_words = (
-            rngv(np.nanmin(rho[sel]), np.nanmax(rho[sel]), "rho", "ohm m")
-            if np.isfinite(rho[sel]).any()
-            else "resistivity not resolved"
-        )
-        add(
-            a,
-            b,
-            "chargeability",
-            f"{rng(lo, hi, '.1f', 'mV/V')}, {rho_words}{inside}",
-            f"{source.model_name}, {words}",
-        )
+    # Chargeability along the hole in the classes of the model each stretch is read from, with
+    # a joint 3-D model's beside a 2.5-D line's where both reach (``drill_package_ip``);
+    # susceptibility in its classes, the MVI model's beside the scalar model's. Every stretch says
+    # whether it lies inside its model's depth of investigation, and a stretch no model reaches
+    # says so (the review of 9 December 2026: an omitted label read as support).
+    def doi_words(index, sel, level, kind):
+        seen = np.nan_to_num(index[sel], nan=9.0) <= level
+        where = "inside" if seen.all() else "beyond" if not seen.any() else "partly beyond"
+        return f"; {where} the {kind} depth of investigation"
+
+    def charge_intervals(values, at, doi, beside=""):
+        found = source_class_runs(md, values, at, sources, half, length)
+        for a, b, lo, hi, cls, source in found:
+            sel = (md >= a) & (md <= b)
+            words = ["low", "weakly chargeable", "chargeable"][cls]
+            # Resistivity is quoted from the model each point is read from, never the one beside.
+            rho_words = (
+                ""
+                if beside
+                else rngv(np.nanmin(rho[sel]), np.nanmax(rho[sel]), "rho", "ohm m")
+                if np.isfinite(rho[sel]).any()
+                else "resistivity not resolved"
+            )
+            add(
+                a,
+                b,
+                "chargeability",
+                ", ".join(p for p in (rng(lo, hi, ".1f", "mV/V"), rho_words) if p)
+                + doi_words(doi, sel, S.ip_doi_level, "IP"),
+                f"{source.model_name}, {words}{beside}",
+            )
+        return found
+
+    charge_runs = charge_intervals(charge, pick, ip_doi)
     for k, source in enumerate(sources):
         for a, b in runs_of(reached & (pick == k) & ~np.isfinite(charge), md):
             add(
@@ -1535,15 +1577,50 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                 "not resolved",
                 f"{source.model_name}, {source.unresolved}",
             )
-    chi_runs = class_runs(md, chi, CHI_EDGES, half, length)
-    for a, b, lo, hi, cls in chi_runs:
-        add(
-            a,
-            b,
-            "susceptibility",
-            rngv(lo, hi, "chi", "SI"),
-            f"3-D magnetic model, {CHI_WORDS[cls]}",
+    if "beside_charge_q" in v:
+        charge_intervals(
+            v["beside_charge_q"], v["beside_pick"], v["beside_doi_ip"], ", beside the 2.5-D line"
         )
+    if sources:
+        for a, b in runs_of(~reached, md):
+            add(
+                max(0.0, a - half),
+                min(length, b + half),
+                "chargeability",
+                "no IP model reaches it",
+                "no 2.5-D line's lateral reach or joint 3-D model holds this stretch",
+            )
+    chi_runs = class_runs(md, chi, CHI_EDGES, half, length)
+    for name, values, doi, paths in (
+        ("3-D magnetic model", v.get("chi"), v.get("mag_doi"), S.mag_paths),
+        (
+            "MVI magnetic model, magnetisation amplitude",
+            v.get("mvi"),
+            v.get("mvi_doi"),
+            getattr(S, "mvi_paths", []),
+        ),
+    ):
+        if values is None or not paths:
+            continue
+        values = np.asarray(values, float)
+        doi = np.nan_to_num(np.asarray(doi, float), nan=9.0)
+        seen = np.isfinite(values) & (doi <= S.mag_doi_level)
+        for a, b, lo, hi, cls in class_runs(
+            md, np.where(seen, values, np.nan), CHI_EDGES, half, length
+        ):
+            add(
+                a,
+                b,
+                "susceptibility",
+                f"{rngv(lo, hi, 'chi', 'SI')}; inside the magnetic depth of investigation",
+                f"{name}, {CHI_WORDS[cls]}",
+            )
+        for mask, words in (
+            (np.isfinite(values) & ~seen, "beyond the magnetic depth of investigation"),
+            (~np.isfinite(values), "no magnetic model reaches it"),
+        ):
+            for a, b in runs_of(mask, md):
+                add(max(0.0, a - half), min(length, b + half), "susceptibility", words, name)
     for r in d["grade_intervals"].itertuples() if len(d["grade_intervals"]) else []:
         add(
             r.from_m,
@@ -1626,7 +1703,10 @@ def design_expectations(S: PackageScene, d: dict) -> None:
                     f"{el} {rngv(s['min'], s['max'], 'rho', 'ppm')}" for el, s in d["soil"].items()
                 )
             )
-    chargeable = [run for run in charge_runs if run[4] >= 1]
+    # Only a stretch at or above its model's own chargeable threshold names a chargeable mineral:
+    # the weakly chargeable class reaches down to near background on some lines (the review of 9
+    # December 2026), and chargeability alone cannot tell sulphides from graphite or clay.
+    chargeable = [run for run in charge_runs if run[4] >= 2]
     named = list({id(run[5]): run[5] for run in chargeable}.values())
     # Log statements quote the drilled holes nearest the target zone, as the section text lists them.
     nearby = [item["hole"] for item in d["nearest"]]
@@ -1638,18 +1718,20 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             pyrite_holes.append(f"{h['hole_id']} ({a:.0f}-{b:.0f} m)")
     if chargeable:
         text = (
-            "Pyrite (Fe) with the base-metal sulphides where the hole is chargeable: "
+            "Chargeable minerals where the hole is chargeable: "
             + "; ".join(
                 f"{rng(lo, hi, '.1f', 'mV/V')} at {span(a, b)}"
                 + (f" ({source.model_name})" if len(named) > 1 else "")
                 for a, b, lo, hi, _cls, source in chargeable
             )
-            + f" ({threshold_words(named)})."
+            + f" ({threshold_words(named)}). Disseminated sulphides such as pyrite are the usual "
+            "cause, but barren pyrite, graphite and clay respond alike, so chargeability alone "
+            "does not show sulphide mineralisation."
         )
         if pyrite_holes:
             text += f" Pyrite is logged in {', '.join(pyrite_holes)}."
         lines.append(text)
-        minerals.append("pyrite (Fe)")
+        minerals.append("pyrite, graphite or clay (chargeable)")
     elif pyrite_holes:
         lines.append(f"Pyrite (Fe), as logged in {', '.join(pyrite_holes)}.")
         minerals.append("pyrite (Fe)")
@@ -1674,11 +1756,12 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     magnetic = [(a, b, lo, hi) for a, b, lo, hi, cls in chi_runs if cls >= 3]
     if magnetic:
         lines.append(
-            "Magnetite (Fe oxide) where the hole is strongly magnetic: "
+            "Magnetite (Fe oxide) is the likely carrier where the hole is strongly magnetic: "
             + "; ".join(f"{rngv(lo, hi, 'chi', 'SI')} at {span(a, b)}" for a, b, lo, hi in magnetic)
-            + "."
+            + ". Mafic and intermediate rock such as gabbro and diorite carries magnetite without "
+            "any mineralisation, so this marks the rock, not a deposit."
         )
-        minerals.append("magnetite (Fe oxide)")
+        minerals.append("magnetite (Fe oxide), strongly magnetic rock")
     if np.isfinite(chi).any():
         reach = md[np.isfinite(chi)]
         cls = int(np.digitize(np.nanmax(chi), CHI_EDGES))

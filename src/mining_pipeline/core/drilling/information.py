@@ -38,6 +38,7 @@ __all__ = [
     "LoggingChannel",
     "expected_information_gain",
     "information_words",
+    "interpretation_entropy",
     "joint_predictions",
     "log_likelihoods",
     "logging_channel",
@@ -480,12 +481,28 @@ INFORMATION_MEANING = (
 )
 
 
+def interpretation_entropy(weights, groups=None) -> float:
+    """The entropy (nats) of the interpretation groups' weights, each group weighing the sum of
+    its realisations' ``weights`` (every realisation its own group where ``groups`` is None):
+    all the uncertainty an information gain about them could remove, the largest gain any
+    logging could have."""
+
+    w = np.asarray(weights, dtype=float)
+    labels = np.arange(len(w)) if groups is None else np.asarray(groups)
+    _, index = np.unique(labels, return_inverse=True)
+    mass = np.bincount(index.ravel(), weights=w / w.sum())
+    mass = mass[mass > 0]
+    return float(-(mass * np.log(mass)).sum())
+
+
 def information_words(
     nats: Any,
     spec: str = ".3f",
     *,
     what: str = "the competing interpretations",
     error: Any = None,
+    entropy: Any = None,
+    groups: Any = None,
 ) -> str:
     """An expected information gain in words a geologist reads, its number kept beside them,
     with its standard ``error`` where given: how far a hole's or a trench's logging is expected
@@ -496,7 +513,11 @@ def information_words(
     entropy's exponential is the number of equally likely interpretations a set of weights
     amounts to, so a gain of g nats leaves about e^g times fewer (geometrically averaged over
     what the logging may read): it narrows them by about 1 - e^-g. A gain that rounds to nought
-    at ``spec`` narrows them not at all."""
+    at ``spec`` narrows them not at all. Given the interpretations' prior ``entropy``
+    (:func:`interpretation_entropy`) over their number of ``groups``, the words also give the
+    share of that entropy the gain removes and the equally likely interpretations before and
+    after, because the share narrowed alone reads as larger than the uncertainty removed (the
+    review of 9 December 2026: 2.50 nats narrows by 92% yet removes 37% of 6.83 nats)."""
 
     try:
         value = float(nats)
@@ -513,7 +534,19 @@ def information_words(
         number += f", standard error {spread:{spec}}"
     if float(format(value, spec)) <= 0.0:
         return f"not expected to narrow {what} ({number})"
-    return f"expected to narrow {what} by {narrowed(value)} ({number})"
+    words = f"expected to narrow {what} by {narrowed(value)} ({number})"
+    try:
+        prior = float(entropy)
+    except TypeError, ValueError:
+        prior = math.nan
+    if not (math.isfinite(prior) and prior > 0.0):
+        return words
+    counted = f" among {int(groups):,} interpretation groups" if groups else ""
+    return (
+        f"{words}: {min(value / prior, 1.0):.0%} of the {prior:.2f} nats of uncertainty"
+        f"{counted}, from about {math.exp(prior):,.0f} equally likely interpretations to about "
+        f"{math.exp(max(prior - value, 0.0)):,.0f}"
+    )
 
 
 def narrowed(nats: float) -> str:

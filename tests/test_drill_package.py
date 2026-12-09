@@ -444,10 +444,11 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     execute(spec, run, out, area="Test", declination_date="2026-10-28", dpi=30)
     package = out / "package"
     facts = json.loads((package / "Test_Drill_Design_Package_Facts.json").read_text("utf-8"))
-    # The one long section, through the target volume, is two pages in a row after the plan and
-    # the notes page that says what every section draws, and before the hole sections:
-    # chargeability and resistivity, named to sort so. The synthetic area has no magnetic model,
-    # so it gets no susceptibility page (an area with one does:
+    # The one long section, through the target volume, is two pages in a row in the appendix
+    # after the holes' sections and the drilled holes' logs, behind a page saying what the
+    # appendix holds: chargeability and resistivity, named to sort so. The notes page that says
+    # what every section draws stays after the plan, ahead of the hole sections. The synthetic
+    # area has no magnetic model, so it gets no susceptibility page (an area with one does:
     # tests/test_drill_package_no_magnetics.py).
     pages = facts["pages"]
     longs = [page for page in pages if "_Long_Section_" in page]
@@ -456,10 +457,16 @@ def test_a_long_section_is_a_page_per_quantity_across_the_page_at_true_scale(tmp
     assert longs == sorted(longs)
     first = pages.index(longs[0])
     assert pages[first : first + 2] == longs
-    assert pages[first - 2 : first] == ["Test_Plan.png", "Test_Sections_Notes.png"]
-    assert "_Section_" in pages[first + 2]
+    assert pages[first - 1] == "Test_Appendix_Long_Sections.png"
+    assert "_Log_" in pages[first - 2]
+    notes_at = pages.index("Test_Sections_Notes.png")
+    assert pages[notes_at - 1] == "Test_Plan.png" and "_Section_" in pages[notes_at + 1]
+    assert max(i for i, page in enumerate(pages) if "_Section_AR" in page) < first
     notes = " ".join(words["Test_Sections_Notes.png"])
     assert "Long sections" in notes and "Hole sections" in notes and "Colours" in notes
+    assert stem.removeprefix("Test_Long_Section_") in " ".join(
+        words["Test_Appendix_Long_Sections.png"]
+    )
     # The PDF and the index hold them too.
     assert facts["pdf_pages"] == len(pages)
     assert a4_landscape(package / facts["pdf"])
@@ -1369,6 +1376,27 @@ def test_a_hole_kept_without_an_accessible_site_carries_an_asterisk_and_one_foot
     table, _, _ = design_rows(scene)
     flags = table.set_index("drill_hole_id").site_flag.head(2)
     assert flags["AR-01"] == "unreachable" and pd.isna(flags["AR-02"])
+    # Each drawn hole has its standing in the field (the review of 9 December 2026): blocked
+    # where its site breaks a limit, a candidate where it meets them all, until the field team
+    # approves its pad and access in the package's settings.
+    status = table.set_index("drill_hole_id").field_status
+    assert status["AR-01"] == "blocked" and status["AR-02"] == "candidate"
+    assert "Field status: blocked; its collar breaks a limit (unreachable)" in " ".join(
+        " ".join(design_lines(scene, first)).split()
+    )
+    approved = PackageSettings(
+        area="Test Area", declination_date="2026-10-28", field_approved=("AR-01",)
+    )
+    scene = load_scene(spec, run, approved, tmp_path / "cache")
+    table, _, _ = design_rows(scene)
+    assert table.set_index("drill_hole_id").field_status["AR-01"] == "approved"
+    assert "Field status: approved" in " ".join(design_lines(scene, scene.designs[0]))
+    # A name the package draws as no programme hole is refused.
+    unknown = PackageSettings(
+        area="Test Area", declination_date="2026-10-28", field_approved=("AR-99",)
+    )
+    with pytest.raises(ValueError, match="AR-99, which the package draws as no programme hole"):
+        load_scene(spec, run, unknown, tmp_path / "cache")
 
 
 def test_a_hole_kept_beyond_the_limits_has_its_own_footnote_beside_the_sites_one(tmp_path):
@@ -3283,7 +3311,7 @@ def _body_hole(rank: int) -> dict:
         body_id="IP3D-01", body_area="Altan Jim", body_rank=1, body_ranked=5,
         body_model="polymetallic_vein", body_model_label="Polymetallic Ag-Pb-Zn(-Cu) vein",
         body_bayes_factor=47.0, body_band="strong", body_m=120.0, body_from_m=40.0,
-        body_to_m=160.0, body_crossing_share=0.95,
+        body_to_m=160.0, body_crossing_share=0.95, extension_depth_m=320.0,
         bodies_crossed=json.dumps([{"target": "nkh-ip-3d-test IP3D-03", "body": "IP3D-03",
                                     "model": "Cu skarn", "band": "positive", "from_m": 170.0,
                                     "to_m": 190.0}]),
@@ -3347,6 +3375,29 @@ def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     assert "NOT A TARGET" not in page.upper()
     assert page.count("rank 1 of 5") == 1 and page.count("Polymetallic") == 1
     assert "PREDICTED TARGET INTERVAL: none - no plausible model makes a target" in page
+    # With no realisation's target on its path, its log tells apart the rock classes it crosses
+    # (the review of 9 December 2026).
+    assert "what its log tells apart is the rock classes it would cross" in page
+    # What it should cut opens with what the body's deposit model expects inside the body, from
+    # the deposit catalogue, and the minerals the table gives are the model's.
+    expected = body["expect"][0]
+    assert expected.startswith(
+        "In the body (40-160 m along the hole, 35-139 m vertical), its deposit model expects "
+        "silver in galena and sulphosalts (Ag), galena (Pb), sphalerite (Zn), chalcopyrite (Cu)"
+    )
+    assert "IP response the model expects:" in expected and "Polymetallic" not in expected
+    assert body["minerals_short"].startswith("silver in galena and sulphosalts (Ag), galena (Pb)")
+    # With no declared plane of the mineralisation, no attitude constrains its azimuth.
+    assert "No measured attitude of the mineralisation constrains its azimuth" in body["purpose"]
+    # Its collar meets every limit and the field team has not approved it: a candidate.
+    assert "Field status: candidate" in page
+    # It stops short of the ground's bounding sphere, so the rest is offered as a contingent
+    # extension with the rule for drilling on (the review of 9 December 2026).
+    assert (
+        "Contingent extension: on to 320 m (+120 m), past the whole ground around the body, "
+        "where the core at the planned end is still mineralised or altered; the planned length "
+        "stops 30 m past the body's exit" in page
+    )
     lines = [" ".join(line.split()) for line in summary_lines(scene)]
     assert (
         "PROGRAMME HOLES: TARGET HOLES, THEN DEPOSIT-BODY HOLES BESIDE THEM - EACH DEPOSIT-BODY "
@@ -3368,8 +3419,11 @@ def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     row = table.set_index("drill_hole_id").loc["AR-DB01"]
     assert row["status"] == f"deposit-body hole 1 through {evidence}"
     assert row["body_id"] == "IP3D-01"
-    # Its chance of meeting target stays in the table's column.
+    # Its chance of meeting target stays in the table's column; its chance of crossing what it
+    # is aimed at is its share of deviated paths through the body, not that nought.
     assert row["hit_fraction"] == 0.0
+    assert row["crossing_chance"] == 0.95 and row["extension_depth_m"] == 320.0
+    assert row["field_status"] == "candidate"
 
 
 def test_a_hole_declared_at_a_body_or_a_near_miss_is_drawn_as_one_compared_not_proposed(tmp_path):

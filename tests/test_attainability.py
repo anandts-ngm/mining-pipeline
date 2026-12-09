@@ -191,6 +191,10 @@ def test_the_run_records_whether_its_sources_can_reach_the_cutoff_and_notes_it(t
     assert f"Target attainability: {record['statement']}" in ctx.notes
     written = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text("utf-8"))
     assert written["target_attainability"]["statement"] == record["statement"]
+    # The run records its interpretation groups' prior entropy, which the drill package words a
+    # hole's information gain against; it cannot exceed the log of the number of groups.
+    entropy = written["interpretation_entropy_nats"]
+    assert 0.0 < entropy <= np.log(written["interpretation_groups"]) + 1e-9
     # No IP, magnetic or soil source is built here, so no absence is recorded.
     assert written["absence"] == []
     # Without the calculation's ground no best cell is located; the cells' largest beliefs are

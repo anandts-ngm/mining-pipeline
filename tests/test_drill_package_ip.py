@@ -190,8 +190,17 @@ def test_a_hole_no_2_5_d_line_reaches_quotes_the_joint_model(tmp_path):
     assert v["rho_q"][read] == pytest.approx(np.where(near["z"][read] > 900.0, 1000.0, 100.0))
     assert np.isfinite(v["ip_offset"][read]).all() and (np.abs(v["ip_offset"][read]) <= 50.0).all()
     charge = [item for item in near["intervals"] if item["kind"] == "chargeability"]
-    assert charge and all(
-        item["statement"].startswith("joint 3-D ip-3d IP model") for item in charge
+    # The first metres, above the model's top cells, say outright that no IP model reaches them
+    # (the review of 9 December 2026: a stretch left unlabelled read as support).
+    unread = [item for item in charge if item["values"] == "no IP model reaches it"]
+    assert [item["from_m"] for item in unread] == [0.0]
+    assert all(
+        item["values"].endswith("depth of investigation") for item in charge if item not in unread
+    )
+    assert all(
+        item["statement"].startswith("joint 3-D ip-3d IP model")
+        for item in charge
+        if item not in unread
     )
     assert any(
         "joint 3-D ip-3d IP model: chargeable from 17.5 mV/V" in line for line in near["expect"]
@@ -242,10 +251,18 @@ def test_a_hole_past_a_line_s_spread_quotes_the_joint_model_beside_another_line(
     ]
     assert stretches[0]["to_m"] < stretches[1]["from_m"]
     charge = [item for item in d["intervals"] if item["kind"] == "chargeability"]
+    # Along L1's spread the joint model holds the hole too, and its chargeability is quoted
+    # beside the 2.5-D line's, so the two models stand side by side (the review of 9 December
+    # 2026), without a resistivity of its own beside the line's.
     assert {item["statement"] for item in charge} == {
         "L1 2.5-D IP model, chargeable",
         "joint 3-D ip-3d IP model, low",
+        "joint 3-D ip-3d IP model, chargeable, beside the 2.5-D line",
+        "joint 3-D ip-3d IP model, low, beside the 2.5-D line",
     }
+    besides = [item for item in charge if item["statement"].endswith("beside the 2.5-D line")]
+    assert all("ohm m" not in item["values"] for item in besides)
+    assert max(item["to_m"] for item in besides) <= d["md"][on_line].max() + 5.0
     # The section draws the joint model along L1's spread and beside L2, and L1's 2.5-D
     # section only in the gap between, where the joint model is not read.
     sec = sections["AR-01"]
@@ -269,7 +286,13 @@ def test_a_joint_fit_s_recorded_weak_threshold_classes_the_hole(tmp_path):
     near = designs["AR-02"]
     source = near["ip_sources"][-1]
     assert source.weak_recorded and source.weak == 4.0
-    assert any("weakly chargeable from 4.0 mV/V" in line for line in near["expect"])
+    # What the hole should cut names a chargeable mineral only from the run's own chargeable
+    # threshold, never the weakly chargeable one, and says chargeability alone cannot tell
+    # sulphides from graphite or clay.
+    assert not any("weakly chargeable from" in line for line in near["expect"])
+    (said,) = [line for line in near["expect"] if line.startswith("Chargeable minerals")]
+    assert "chargeable from 17.5 mV/V, its run's threshold" in said
+    assert "barren pyrite, graphite and clay respond alike" in said
     # 5 mV/V is weakly chargeable from 4.0 mV/V, where half of 17.5 would call it low.
     charge = {item["statement"] for item in near["intervals"] if item["kind"] == "chargeability"}
     assert "joint 3-D ip-3d IP model, weakly chargeable" in charge
