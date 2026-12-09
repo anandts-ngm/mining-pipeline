@@ -587,6 +587,51 @@ def test_a_3d_ip_model_is_judged_at_its_recorded_threshold_and_a_cell_at_a_bound
     assert fallback.threshold[0] == pytest.approx(np.percentile(charge, 90))
 
 
+def test_the_check_and_the_ip_package_read_a_3d_model_by_its_judged_doi(tmp_path):
+    """A joint model records the DOI index that judged it (its reference pair's, where usable)
+    beside its sensitivity index. The model check and the IP package's sections read the judged
+    one, as the view's solids and the package's depth slices do, so one model is checked and
+    drawn with one depth of investigation; the sensitivity index only where a model records no
+    judged one."""
+
+    from types import SimpleNamespace
+
+    import pyvista as pv
+
+    from mining_pipeline.core.ip.package import sample_volume
+
+    def model(name: str, judged: bool) -> Path:
+        grid = pv.ImageData(dimensions=(3, 3, 3), spacing=(10.0,) * 3, origin=(0.0, 0.0, 0.0))
+        grid.cell_data["chargeability_mv_v"] = np.full(8, 10.0)
+        grid.cell_data["resistivity_ohm_m"] = np.full(8, 300.0)
+        grid.cell_data["in_core"] = np.ones(8)
+        # The pair sees the whole model and the sensitivity index none of it.
+        grid.cell_data["sensitivity_doi_ip_index"] = np.full(8, 0.9)
+        grid.cell_data["sensitivity_doi_dc_index"] = np.full(8, 0.8)
+        if judged:
+            grid.cell_data["doi_ip_index"] = np.full(8, 0.1)
+            grid.cell_data["doi_dc_index"] = np.full(8, 0.2)
+        path = tmp_path / name / "IP_3D_Chargeability_Model_v01.vtu"
+        path.parent.mkdir()
+        grid.cast_to_unstructured_grid().save(str(path))
+        return path
+
+    points = np.array([[15.0, 15.0, 5.0], [15.0, 15.0, 15.0]])
+    metadata = {"dc": {"bounds": [-12.0, 2.0]}, "ip": {"bounds": [0.0, 0.5]}}
+    judged = model("judged", True)
+    (charge, rho), _ = ip_volume_series(judged, points, 0.4, metadata)
+    assert charge.doi.tolist() == [0.1, 0.1] and charge.inside.all()
+    assert rho.doi.tolist() == [0.2, 0.2] and rho.inside.all()
+    drawn = sample_volume(SimpleNamespace(model=judged), points)  # ty: ignore[invalid-argument-type]
+    assert drawn["doi_ip"].tolist() == [0.1, 0.1] and drawn["doi_dc"].tolist() == [0.2, 0.2]
+
+    sensitivity_only = model("sensitivity", False)
+    (charge, _), _ = ip_volume_series(sensitivity_only, points, 0.4, metadata)
+    assert charge.doi.tolist() == [0.9, 0.9] and not charge.inside.any()
+    drawn = sample_volume(SimpleNamespace(model=sensitivity_only), points)  # ty: ignore[invalid-argument-type]
+    assert drawn["doi_ip"].tolist() == [0.9, 0.9]
+
+
 def test_a_3d_ip_model_is_read_fit_by_fit_and_by_the_cells_its_run_marked_held(tmp_path):
     import pyvista as pv
 

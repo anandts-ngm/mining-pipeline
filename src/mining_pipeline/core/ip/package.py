@@ -261,14 +261,17 @@ def line_reciprocity(path: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
-#: The 3-D model's quantities a package draws, each read under the first name its model holds:
-#: chargeability and resistivity, and the DOI index each is judged by (the fields the model
-#: check reads).
+#: The 3-D model's quantities a package and the model check draw and read, each read under the
+#: first name its model holds: chargeability and resistivity, and the DOI index each is judged
+#: by. The judged index (``doi_ip_index``, ``doi_dc_index``: the reference pair where a usable
+#: pair exists, otherwise the sensitivity DOI) comes first, as the view's solids, the body
+#: inventory and the depth slices read it, so a section and a slice of one model draw one DOI;
+#: the sensitivity index is read only from a model that records no judged one.
 VOLUME_FIELDS = {
     "chargeability": ("chargeability_mv_v",),
     "resistivity": ("resistivity_ohm_m",),
-    "doi_ip": ("sensitivity_doi_ip_index", "doi_ip_index"),
-    "doi_dc": ("sensitivity_doi_dc_index", "doi_dc_index"),
+    "doi_ip": ("doi_ip_index", "sensitivity_doi_ip_index"),
+    "doi_dc": ("doi_dc_index", "sensitivity_doi_dc_index"),
 }
 #: The depth-slice rasters a 3-D run writes, by the quantity they hold.
 VOLUME_SLICES = {

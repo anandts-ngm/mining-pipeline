@@ -394,6 +394,7 @@ def ip_volume_series(
     )
     from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD, chargeability_views
     from mining_pipeline.core.ip.model_support import at_bound, member_bounds
+    from mining_pipeline.core.ip.package import VOLUME_FIELDS
 
     def own_threshold(fields: dict[str, np.ndarray]) -> float:
         charge, doi, core = fields["charge"], fields["doi_ip"], fields["core"]
@@ -406,10 +407,10 @@ def ip_volume_series(
         [path],
         {"all": points},
         {
-            "charge": ("chargeability_mv_v",),
-            "rho": ("resistivity_ohm_m",),
-            "doi_ip": ("sensitivity_doi_ip_index", "doi_ip_index"),
-            "doi_dc": ("sensitivity_doi_dc_index", "doi_dc_index"),
+            "charge": VOLUME_FIELDS["chargeability"],
+            "rho": VOLUME_FIELDS["resistivity"],
+            "doi_ip": VOLUME_FIELDS["doi_ip"],
+            "doi_dc": VOLUME_FIELDS["doi_dc"],
             "core": ("in_core",),
             "fit": (CHARGEABILITY_GROUP_FIELD,),
             RESISTIVITY_AT_BOUND: (RESISTIVITY_AT_BOUND,),
