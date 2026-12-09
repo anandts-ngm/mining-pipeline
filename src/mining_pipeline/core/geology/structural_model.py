@@ -357,7 +357,8 @@ def _fault_mesh(fields, number: int, surface: FaultSurface, extent, resolution, 
 
 def fault_surface_records(directory: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """The model's fault surfaces as the 3-D view's geology surfaces take them: a name, a colour,
-    the vertices and triangles, hidden when the page opens."""
+    the vertices and triangles, shown when the page opens as everything the view draws is (the
+    owner's decision of 9 December 2026)."""
 
     from mining_pipeline.core.spatial.model_surfaces import read_surface
 
@@ -372,7 +373,6 @@ def fault_surface_records(directory: Path, manifest: dict[str, Any]) -> list[dic
                 "node_id": f"geology:fault:{item['fault']}",
                 "name": f"Modelled fault {item['fault']}",
                 "colour": [0.32, 0.46, 0.51],
-                "visible_default": False,
                 "vertices": points,
                 "faces": faces,
             }

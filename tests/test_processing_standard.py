@@ -258,9 +258,9 @@ def test_the_decisions_stand_in_the_standard():
 
     shells = operations["interpretation.scene"]["specification"]["magnetic_shells"]
     assert shells == [
-        {"quantity": "susceptibility", "level_si": 0.01, "shown": True},
-        {"quantity": "susceptibility", "level_si": 0.05, "shown": True},
-        {"quantity": "mvi_amplitude", "level_si": 0.01, "shown": True},
+        {"quantity": "susceptibility", "level_si": 0.01},
+        {"quantity": "susceptibility", "level_si": 0.05},
+        {"quantity": "mvi_amplitude", "level_si": 0.01},
     ]
     default = SceneSpec.model_fields["magnetic_shells"].default
     assert [level.model_dump() for level in default] == shells

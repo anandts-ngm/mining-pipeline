@@ -290,7 +290,8 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
     )
     html = scene.read_text(encoding="utf-8")
     assert "0.02 SI shell" in html and "A/m" in html
-    assert '"visible_default": false' in html and "visible_default" in html
+    # Every shell opens shown, the diagnostic ones too (the owner's decision of 9 December 2026).
+    assert '"visible_default": true' in html and '"visible_default": false' not in html
     assert "Magnetisation direction" in html and "arrowVerts" in html
     assert "mean_inclination_deg" in html
 

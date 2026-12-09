@@ -146,7 +146,6 @@ OPERATION = ScientificOperation(
             "translations",
             "trench_logs",
             "trench_dimensions",
-            "hidden_runs",
         }
     ),  # fmt: skip
     native_sources=_sources,

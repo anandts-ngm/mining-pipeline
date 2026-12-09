@@ -49,14 +49,12 @@ PXRF_TRACK_NOTE = (
 
 
 class MagneticShell(BaseModel):
-    """A magnetic model's shell the view lists: its quantity, its fixed level in SI and whether
-    it is shown when the page opens, as every body the view lists is unless declared not."""
+    """A magnetic model's shell the view lists: its quantity and its fixed level in SI."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     quantity: Literal["susceptibility", "mvi_amplitude"]
     level_si: float = Field(gt=0)
-    shown: bool = True
 
 
 class TrenchDimensions(BaseModel):
@@ -83,11 +81,8 @@ class SceneSpec(BaseModel):
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
-    level in SI, shown or hidden when the page opens (``licence_scene.magnetic_levels``); every
-    other shell, at every level, opens shown (``licence_scene.open_shells``).
-    ``hidden_runs`` maps a pattern of run ids to the reason every shell of a run it matches opens
-    hidden, whatever its level or quantity: a licence-wide model drawn over the area models of the
-    same ground, for one, stays one click away rather than doubling them at opening.
+    level in SI (``licence_scene.magnetic_levels``); every shell the view lists opens shown
+    (``licence_scene.open_shells``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     as its model's cells (``scene_solids.shell_cells``), those whose DOI index is at most the
     level its own inversion judged its depth of investigation at
@@ -123,7 +118,6 @@ class SceneSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
-    hidden_runs: dict[str, str] = Field(default_factory=dict)
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -381,7 +375,6 @@ def execute(
         "collar_rules": collar_rules,
         **past["facts"],
         "deposit_crossings": crossings,
-        "hidden_runs": _hidden_runs(spec, shells),
         "geology": geology_facts,
         **models["facts"],
         "historical": _historical_facts(drill_specs, history, past["records"], trenches),
@@ -538,25 +531,6 @@ def _not_drawn_notes(register: dict[str, Any] | None) -> list[str]:
         for hole in (register["unlisted_on_maps"] if register else {})
     ]
     return notes
-
-
-def _hidden_runs(spec: SceneSpec, shells: Sequence[dict]) -> dict[str, dict[str, Any]]:
-    """Each ``hidden_runs`` pattern with its reason and the runs whose shells it hid when the
-    page opens."""
-
-    return {
-        pattern: {
-            "basis": basis,
-            "runs": sorted(
-                {
-                    str(shell["run_id"])
-                    for shell in shells
-                    if shell.get("hidden_at_opening") == basis
-                }
-            ),
-        }
-        for pattern, basis in spec.hidden_runs.items()
-    }
 
 
 def _notes(
@@ -741,7 +715,7 @@ def _opening_shells(
         for shell in shells
         if not shell.get("cell_mask")
     ]
-    licence_scene.open_shells(drawn, spec.magnetic_shells, spec.hidden_runs)
+    licence_scene.open_shells(drawn)
     return drawn, absent, scene_certainty.finish_certainty(candidates), without, undrawn
 
 

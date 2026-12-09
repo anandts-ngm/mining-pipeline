@@ -18,11 +18,10 @@ on the ground with their logged zones along them.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -375,42 +374,22 @@ def licence_wide_ground(shells: Sequence[dict]) -> None:
 MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
 
-def open_shells(
-    shells: Sequence[dict],
-    magnetic: Sequence[Any] = (),
-    hidden_runs: Mapping[str, str] | None = None,
-) -> None:
+def open_shells(shells: Sequence[dict]) -> None:
     """The shells the view opens with: every one, each model at every level its run drew (the
     owner's decision of 9 December 2026, where one level of each quantity of an inversion opened
-    at a time and the conductors and resistors opened hidden): each magnetic model's shells at
-    the levels ``magnetic`` (the view's ``magnetic_shells``) declares, each 3-D IP model's
-    chargeability shells, its classes of chargeable ground by resistivity, its conductors and
-    its resistors. The leading shell of each quantity (``leading``) is its first fixed level
-    where it has one, else its 90th percentile, else its first by rank.
-
-    A shell of a run whose id matches a pattern of ``hidden_runs`` (the view's) opens hidden
-    whatever it is, and records why; a magnetic level declared not shown opens hidden too.
-    Shells open even where their campaign or fit keeps them from planning, as a diagnostic
-    magnetic model's do."""
+    at a time, the conductors and resistors and a licence-wide magnetic model over the area
+    models opened hidden): each magnetic model's shells at the levels the view lists, each 3-D IP
+    model's chargeability shells, its classes of chargeable ground by resistivity, its conductors
+    and its resistors, even where their campaign or fit keeps them from planning, as a
+    diagnostic magnetic model's do. The leading shell of each quantity (``leading``) is its first
+    fixed level where it has one, else its 90th percentile, else its first by rank."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for group in groups.values():
         for shell in group:
-            declared = _declared_level(shell, magnetic)
-            held = next(
-                (
-                    basis
-                    for pattern, basis in (hidden_runs or {}).items()
-                    if fnmatch.fnmatchcase(str(shell.get("run_id") or ""), pattern)
-                ),
-                None,
-            )
-            if held is not None:
-                shell["hidden_at_opening"] = held
-            shell["visible_default"] = held is None and (declared is None or bool(declared.shown))
-            shell["shown_despite_exclusion"] = shell["visible_default"]
+            shell["visible_default"] = True
         for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
             levels = [shell for shell in group if _shell_kind(shell)[0] == quantity]
             lead = (

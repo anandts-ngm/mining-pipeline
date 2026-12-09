@@ -65,10 +65,12 @@ def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path):
     }
     scene = _written_scene(tmp_path, **qualification)
     assert {key: scene["bodies"][0].get(key) for key in qualification} == qualification
-    assert scene["bodies"][0]["visible_default"] is False
 
 
-def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path):
+def test_a_view_opens_an_excluded_model_shown(tmp_path):
+    """A model excluded from planning opens shown like every other (the owner's decision of 9
+    December 2026), its exclusion and basis kept for the details a reader opens."""
+
     qualification = {
         "fit_status": "FIT_TARGET_REACHED",
         "doi_state": "computed",
@@ -76,11 +78,8 @@ def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path):
         "decision_basis": "Campaign provisional.",
         "planning_excluded": True,
     }
-    scene = _written_scene(
-        tmp_path, **qualification, shown_despite_exclusion=True, inside_doi_fraction=2 / 3
-    )
+    scene = _written_scene(tmp_path, **qualification, inside_doi_fraction=2 / 3)
     body = scene["bodies"][0]
-    # Opened, yet still excluded from planning, with its basis kept for the details.
     assert body["visible_default"] is True and body["planning_excluded"] is True
     assert body["decision_basis"] == "Campaign provisional."
     assert body["cell_mask"] == CELLS and body["inside_doi_fraction"] == pytest.approx(2 / 3)
@@ -321,7 +320,7 @@ def test_legacy_absolute_geometry_read_does_not_invent_qualification(tmp_path):
     scene = ScientificScene.from_portable({"epsg": 32646, "origin": [0, 0, 0], "bodies": [encoded]})
     body = scene.payload["bodies"][0]
     assert body["qualification"]["decision_use"] == "diagnostic_only"
-    assert body["planning_excluded"] is True and body["visible_default"] is False
+    assert body["planning_excluded"] is True and body["visible_default"] is True
     path = scene.write_manifest(tmp_path / "scene.json")
     assert ScientificScene.read(path).payload == scene.payload
 
@@ -609,7 +608,7 @@ def test_scene_canonical_exclusion_overrides_body_eligibility_without_losing_sou
     )
     body = scene.payload["bodies"][0]
     assert body["planning_excluded"] is True
-    assert body["visible_default"] is False
+    assert body["visible_default"] is True
     assert body["decision_use"] == body["qualification"]["decision_use"] == "diagnostic_only"
     assert body["model_qualification"] == original
     assert "Original model fit qualified." in body["decision_basis"]

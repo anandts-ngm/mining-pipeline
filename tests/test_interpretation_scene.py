@@ -951,20 +951,9 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
     for whole, half in zip(shells, halves, strict=True):
         assert _cell_centres(half["cell_mask"])[:, 0].max() < edge
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
-    # A level opens shown although its campaign keeps it from planning; only a level the view
-    # declares not shown opens hidden.
-    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
-
-    open_shells(
-        shells,
-        (
-            MagneticShell(quantity="susceptibility", level_si=0.01),
-            MagneticShell(quantity="susceptibility", level_si=0.02, shown=False),
-        ),
-    )
-    opened = [shell for shell in shells if shell["visible_default"]]
-    assert [(shell["level_kind"], shell["level"]) for shell in opened] == [("absolute", 0.01)]
-    assert opened[0]["shown_despite_exclusion"] is True
+    # Every level opens shown although its campaign keeps it from planning.
+    open_shells(shells)
+    assert all(shell["visible_default"] for shell in shells)
     name_scopes(
         shells,
         [("Far", box(WEST + 5_000, SOUTH, WEST + 6_000, SOUTH + 1_000)),
@@ -1028,7 +1017,6 @@ def test_a_joint_models_conductor_is_judged_by_the_resistivitys_doi(tmp_path):
         assert drawn[:, 2].max() > 720.0
     open_shells(shells)
     assert all(shell["visible_default"] for shell in shells)
-    assert not any("hidden_at_opening" in shell for shell in shells)
     assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
@@ -1200,7 +1188,7 @@ def test_the_view_opens_every_level_of_every_quantity_of_each_inversion():
         weak: {"quantities": {"susceptibility"}, "run_id": "mag-r2", "scope_area": "South"},
     }
     shells, absent = magnetic_levels([*magnetic, *ip, *smooth], levels, modelled)
-    open_shells(shells, levels)
+    open_shells(shells)
 
     def described(selected):
         return [(s["scope"], s["quantity"], s["level_kind"], s["percentile"], s["level"]) for s in selected]  # fmt: skip
@@ -1214,7 +1202,7 @@ def test_the_view_opens_every_level_of_every_quantity_of_each_inversion():
     ]
     assert len(shells) == 4 + len(ip)
     # Each quantity of each inversion leads with one level.
-    assert all(level.shown for level in levels) and len(levels) == 3
+    assert len(levels) == 3
     assert described(s for s in shells if s["leading"]) == [
         (mag, "mvi_amplitude", "absolute", None, 0.01),
         (mag, "susceptibility", "absolute", None, 0.01),
@@ -1227,8 +1215,6 @@ def test_the_view_opens_every_level_of_every_quantity_of_each_inversion():
     ]
     # Every shell opens shown, the leading ones and the rest, the context too.
     assert all(s["visible_default"] for s in shells)
-    assert all(s.get("shown_despite_exclusion") for s in shells)
-    assert not any("hidden_at_opening" in s for s in shells)
     # The weak model shows nothing at 0.01 SI and its list says so, under its area.
     assert absent == [
         {
@@ -1757,7 +1743,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   const category=tick=>tick.dataset.i!=null?S.bodies[+tick.dataset.i].category:S.textured[textured.find(m=>m.toggle===tick.dataset.tx).index].category;
   result.listed=Object.fromEntries(['magnetics','ip'].map(c=>[c,[...new Set([...document.querySelectorAll(`#layers-${c} input[data-i],#layers-${c} input[data-tx]`)].map(category))]]));
   // Every layer opens as it did before the tree was grouped.
-  check(S.bodies.every((b,i)=>visible[i]===(b.visible_default!==false&&(!b.planning_excluded||!!b.shown_despite_exclusion))),'a shell opens otherwise');
+  check(S.bodies.every((b,i)=>visible[i]===(b.visible_default!==false)),'a shell opens otherwise');
   check(textured.every(m=>texturedVisible[m.toggle]===(S.textured[m.index].visible_default!==false)),'a textured layer opens otherwise');
   check(S.overlays.every((o,i)=>overlayVisible[i]===(o.visible_default!==false)),'an outline opens otherwise');
   check(holes.every((_,i)=>holeAreaShown(i))&&showHoles&&!document.getElementById('hol'),'the holes open otherwise');
@@ -2002,12 +1988,11 @@ def test_an_ip_shell_is_judged_at_its_runs_doi_and_holds_the_same_cells_however_
     np.testing.assert_allclose(plain_shell.max(axis=0), padded_shell.max(axis=0), atol=1.0)
 
 
-def test_a_level_declared_not_shown_opens_hidden_and_the_rest_open_shown():
-    """Every level opens shown but one the view declares not shown; a quantity still leads with
-    its first fixed level, shown or not, and a quantity of no fixed level and no 90th
-    percentile with its first level by rank."""
+def test_every_level_opens_shown_and_each_quantity_leads_with_one():
+    """Every level of every run opens shown, a licence-wide model's over the area models among
+    them (the owner's decision of 9 December 2026); a quantity leads with its first fixed level,
+    and a quantity of no fixed level and no 90th percentile with its first level by rank."""
 
-    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
     from mining_pipeline.products.licence_scene import open_shells
 
     def shell(level, rank, quantity="susceptibility", kind="absolute", percentile=None):
@@ -2024,60 +2009,22 @@ def test_a_level_declared_not_shown_opens_hidden_and_the_rest_open_shown():
     p95, p97 = (
         shell(None, rank, "mvi_amplitude", "percentile", p) for rank, p in ((0, 95.0), (1, 97.0))
     )
-    levels = (
-        MagneticShell(quantity="susceptibility", level_si=0.01, shown=False),
-        MagneticShell(quantity="susceptibility", level_si=0.02),
-        MagneticShell(quantity="susceptibility", level_si=0.05),
-    )
-    shells = [first, second, third, p95, p97]
-    open_shells(shells, levels)
-    assert [s["visible_default"] for s in shells] == [False, True, True, True, True]
+    licence = {**shell(0.01, 0), "scope": "nkh-mag-3d-licence-r4: block_GROUND_B01"}
+    shells = [first, second, third, p95, p97, licence]
+    open_shells(shells)
+    assert all(s["visible_default"] for s in shells)
     assert first["leading"] and not second["leading"] and not third["leading"]
-    assert not any("hidden_at_opening" in s for s in shells)
     assert (p95["leading"], p97["leading"]) == (True, False)
-
-
-def test_a_run_the_view_declares_hidden_opens_hidden_whatever_its_levels():
-    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell
-    from mining_pipeline.products.licence_scene import open_shells
-
-    def shell(scope, run_id):
-        return {
-            "name": f"{scope} susceptibility",
-            "scope": scope,
-            "run_id": run_id,
-            "quantity": "susceptibility",
-            "level_kind": "absolute",
-            "percentile": None,
-            "rank": 0,
-            "level": 0.01,
-            "scope_area": "North",
-        }
-
-    area = shell("nkh-mag-3d-altan-jim-r1: block_GROUND_A", "nkh-mag-3d-altan-jim-r1")
-    licence = shell("nkh-mag-3d-licence-r4: block_GROUND_B01", "nkh-mag-3d-licence-r4")
-    # A level declared shown, so the hiding is what keeps the licence-wide shell from opening.
-    levels = (MagneticShell(quantity="susceptibility", level_si=0.01, shown=True),)
-    basis = "licence-wide model over the area models; one click away"
-
-    open_shells([area, licence], levels, {"nkh-mag-3d-licence-*": basis})
-
-    assert area["visible_default"] and "hidden_at_opening" not in area
-    assert not licence["visible_default"] and licence["hidden_at_opening"] == basis
     assert licence["leading"]
+    # The view takes no setting that would hide a run or a level when the page opens.
+    from pydantic import ValidationError
 
+    from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell, SceneSpec
 
-def test_the_view_takes_its_hidden_runs_with_their_reasons():
-    from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
-
-    spec = SceneSpec(
-        project="Test",
-        epsg=32647,
-        terrain="terrain.tif",
-        boundary="boundary.gpkg",
-        hidden_runs={"nkh-mag-3d-licence-*": "licence-wide model over the area models"},
-    )
-    assert spec.hidden_runs == {"nkh-mag-3d-licence-*": "licence-wide model over the area models"}
-    assert (
-        SceneSpec(project="Test", epsg=32647, terrain="t.tif", boundary="b.gpkg").hidden_runs == {}
-    )
+    base = {"project": "T", "epsg": 32647, "terrain": "t.tif", "boundary": "b.gpkg"}
+    with pytest.raises(ValidationError):
+        SceneSpec.model_validate({**base, "hidden_runs": {}})
+    with pytest.raises(ValidationError):
+        MagneticShell.model_validate(
+            {"quantity": "susceptibility", "level_si": 0.01, "shown": False}
+        )

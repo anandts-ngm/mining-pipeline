@@ -197,13 +197,13 @@ def write_scene_html(
         },
         "textured": [dict(record) for record in textured],
         # Geological model surfaces (GemPy units and modelled faults), drawn solid as every layer
-        # is but by the reader's choice (the owner's decision of 3 December 2026).
+        # is and shown when the page opens (the owner's decision of 9 December 2026).
         "geology": [
             {
                 "node_id": str(unit.get("node_id") or f"geology:{unit['name']}"),
                 "name": str(unit["name"]),
                 "colour": [float(v) for v in unit["colour"]],
-                "visible_default": bool(unit.get("visible_default", False)),
+                "visible_default": bool(unit.get("visible_default", True)),
                 **encode_display_surface(unit["vertices"], unit["faces"]),
                 **scene_body_context(unit, epsg=epsg),
             }
@@ -266,7 +266,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         **{
             key: body[key]
             for key in (
-                "shown_despite_exclusion",
                 "leading",
                 "category",
                 "scope_area",
@@ -284,7 +283,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
                 "solid_pieces",
                 "inside_doi_fraction",
                 "inside_doi_basis",
-                "hidden_at_opening",
             )
             if key in body
         },

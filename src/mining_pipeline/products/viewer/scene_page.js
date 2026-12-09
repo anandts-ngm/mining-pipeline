@@ -217,7 +217,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // page their box and the cells (installed).
     S.bodies.forEach((bd, i) => {
         meshes.push({ name: bd.name, colour: bd.deposit ? depositFill(i) : bd.colour, deposit: !!bd.deposit, bounds: null, geometry: 'idle', stripes: bd.pattern === 'stripes' });
-        visible[i] = bd.visible_default !== false && (!bd.planning_excluded || !!bd.shown_despite_exclusion);
+        visible[i] = bd.visible_default !== false;
     });
     // A shell's certain core and widest extent (its record's certainty, where its model holds its
     // sensitivity ensemble) are layers of their own, each listed under its shell and drawn

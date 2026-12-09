@@ -460,14 +460,14 @@ def test_a_runs_fault_surfaces_reach_the_3d_views_geology_surfaces(tmp_path):
 
     (record,) = records
     assert record["name"] == "Modelled fault F01" and record["node_id"] == "geology:fault:F01:run"
-    assert record["visible_default"] is False
     path = scene_compose.write_scene_html(
-        tmp_path, "Test", project_name="Faults", run_id="r", epsg=EPSG, bodies=[],
-        surface_rgb=np.full((2, 2, 3), 128, dtype=np.uint8), surface_extent=BLOCK,
+        tmp_path, "Test", project_name="Faults", run_id="r", epsg=EPSG, bodies=[], extent=BLOCK,
         surface_elevation_m=900.0, boundary=None, status="test", geology=records,
     )  # fmt: skip
     (drawn,) = scene_transport.read_scene_payload(path)["geology"]
-    assert drawn["name"] == "Modelled fault F01" and drawn["visible_default"] is False
+    # Shown when the page opens, as everything the view draws is (the owner's decision of 9
+    # December 2026).
+    assert drawn["name"] == "Modelled fault F01" and drawn["visible_default"] is True
     # A run whose model has no faults adds nothing to the view.
     plain = tmp_path / "plain"
     (plain / "02_geology").mkdir(parents=True)

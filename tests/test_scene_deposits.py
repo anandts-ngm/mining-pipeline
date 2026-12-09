@@ -185,7 +185,6 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert record["inversions"] == {
         "ip IP3D-01": "ip: IP_3D", "mag G01-SCALAR-01": "mag: block_GROUND_B01"
     }  # fmt: skip
-    assert "hidden_at_opening" not in record and "translucent_at_opening" not in record
     shells = [
         body
         for body in scene["bodies"]
@@ -194,7 +193,7 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert {shell["scope"].partition(":")[0] for shell in shells} == {"ip", "mag"}
     for shell in shells:
         assert shell["visible_default"] is True, shell["node_id"]
-        assert "hidden_at_opening" not in shell and "deposit_bodies" not in shell, shell["node_id"]
+        assert "deposit_bodies" not in shell, shell["node_id"]
     described = {
         element.name: element.description for element in _read(out / facts["omf"]).elements
     }

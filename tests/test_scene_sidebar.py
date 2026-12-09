@@ -78,10 +78,12 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
   const heading=display.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer group summary cannot receive keyboard focus');heading.click();check(display.open,'Layer group does not open');
   check(hud.scrollWidth<=hud.clientWidth+1,'Opening layer controls creates horizontal sidebar overflow');
   const body=document.querySelector('input[data-i="0"]');
-  check(!visible[0]&&!body.checked,'A diagnostic shell no one chose to show opens visible');
+  // A shell excluded from planning opens shown, as everything does (the owner's decision of 9 December 2026).
+  check(visible[0]&&body.checked,'A diagnostic shell opens hidden');
   check(!body.closest('label').textContent.includes('Excluded'),'The layer list repeats the planning exclusion');
   check(body.closest('label').textContent.includes('top 30 m below ground'),'Body depth lost its vertical reference');
   check(body.closest('label').textContent.includes('within DOI 25%'),'Body support fraction lost its DOI basis');
+  body.checked=false;body.dispatchEvent(new Event('change'));check(!visible[0],'Body checkbox no longer hides the body');
   body.checked=true;body.dispatchEvent(new Event('change'));check(visible[0],'Body checkbox no longer enables the body');
   inspector.inspect('body:0');check(!panel.hidden&&panel.textContent.includes('Excluded from planning'),'The details lost the planning exclusion');
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));check(panel.hidden,'Closing the details leaves an empty panel open');

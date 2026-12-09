@@ -128,7 +128,6 @@ type SceneBody = EvidenceRecord & {
     visible_default?: boolean;
     leading?: boolean;
     planning_excluded?: boolean;
-    shown_despite_exclusion?: boolean;
     exclusion_reason?: string;
     planning_use?: string;
     inside_doi_fraction?: number | null;

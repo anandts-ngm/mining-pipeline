@@ -186,7 +186,7 @@ const geoMeshes: GeoMesh[]=[];const geoVisible: boolean[]=[];
 // three.js reads a body's cells (its record's cell_mask) the first time it is shown, and tells the
 // page their box and the cells (installed).
 S.bodies.forEach((bd,i)=>{meshes.push({name:bd.name,colour:bd.deposit?depositFill(i):bd.colour,deposit:!!bd.deposit,bounds:null,geometry:'idle',stripes:bd.pattern==='stripes'});
- visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
+ visible[i]=bd.visible_default!==false;});
 // A shell's certain core and widest extent (its record's certainty, where its model holds its
 // sensitivity ensemble) are layers of their own, each listed under its shell and drawn
 // see-through over it (scene_three, the scene's faint.ensemble), so the shell shows through.
