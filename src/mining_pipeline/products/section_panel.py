@@ -5,10 +5,10 @@ drawn, the colour scale, the ground, the depth of investigation, the model's bas
 model reaches, the chargeable thresholds and the electrodes) and draws it with :func:`draw`, then
 its colour bar with :func:`bar`; over it each package draws only its own marks (holes, labels),
 and the deposit-hypothesis bodies in the one outline every section draws them in
-(:func:`draw_outline`, keyed by :func:`outline_key`). The IP packages (``ip_package``), the line sheets (``line_sheet_panels``) and the drill
-design package's long and hole sections (``drill_package_sections``) draw every model section
-here, so a model drawn along the same line looks the same in each of them: the same colours, the
-same lines and the same hatch. Nothing here reads a model or changes a value.
+(:func:`draw_outline`, keyed by :func:`outline_key`). The IP packages (``ip_package``) and the
+drill design package's long and hole sections (``drill_package_sections``) draw every model
+section here, so a model drawn along the same line looks the same in each of them: the same
+colours, the same lines and the same hatch. Nothing here reads a model or changes a value.
 """
 
 from __future__ import annotations

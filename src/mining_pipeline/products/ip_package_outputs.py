@@ -787,7 +787,7 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
 
 # ---- tables --------------------------------------------------------------------------------------
 def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
-    """One row per line: what the summary sheet and the line sheets say of it."""
+    """One row per line: what the summary sheet and the line pages say of it."""
 
     rows = []
     for line in c.lines:

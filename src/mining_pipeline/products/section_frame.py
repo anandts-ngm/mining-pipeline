@@ -1,5 +1,5 @@
 """The frame of a true-scale section page in the map-sheet packages: the IP packages' line pages
-(``products.ip_package``) and the line sheets (``products.line_sheets``).
+(``products.ip_package``).
 
 Such a page gives its panels the sheet's whole width (the owner's report of 4 December 2026 that
 the drill package's panels filled 58 % of its page, which set the same layout for these pages):
@@ -16,7 +16,6 @@ draws (``map_sheets.titles``, ``map_sheets.footer``), and nothing on it crosses 
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -37,7 +36,6 @@ __all__ = [
     "datum_words",
     "key",
     "key_height_in",
-    "key_lines",
     "panel_slots",
 ]
 
@@ -118,24 +116,6 @@ def key_height_in(lines: int, size: float = KEY_SIZE) -> float:
     """The height a key row of ``lines`` lines of ``size`` points takes, with the space above it."""
 
     return 0.06 + lines * size * package_frame.LINE_SPACING / 72.0 if lines else 0.0
-
-
-def key_lines(handles: Sequence, texts: Sequence[str] = (), size: float = KEY_SIZE) -> int:
-    """How many lines :func:`key` sets ``handles`` and ``texts`` on across the page between its
-    margins at ``size`` points: the handles in as many columns as their widest label leaves room
-    for (``package_frame.key_row``), then each text wrapped to the row's width."""
-
-    room = (RIGHT - LEFT) * SIZE[0]
-    lines = 0
-    if handles:
-        # A column's symbol, the space after it and before the next column, and the legend's
-        # border, in ems, as ``package_frame.key_row`` measures them.
-        entry, border = 4.8 * size / 72.0, 0.8 * size / 72.0
-        widest = max(package_frame.text_width_in(h.get_label(), size) for h in handles) + entry
-        columns = max(1, min(len(handles), int((room - border) // widest)))
-        lines += math.ceil(len(handles) / columns)
-    wrapped = [package_frame.wrap(text, room, size) for text in texts if text]
-    return lines + sum(text.count("\n") + 1 for text in wrapped)
 
 
 def key(figure, box: Sequence[float], handles: list, texts: Sequence[str] = ()) -> list:

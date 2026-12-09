@@ -396,9 +396,9 @@ assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porph
 assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,factor_text:''},glow:'weak'}),'#3 Porphyry Mo · BF 1.3 (weak)');
 assert.equal(SceneInspection.depositLabel({...body,leading:null,top:null,models:[],glow:'weak'}),'#3 no deposit model ranked');
 assert.equal(SceneInspection.shellName({name:'b',deposit:{...body,evidence:'barren',barren_first:true}}),'#3 IP3D-04 · Porphyry Mo · weight 0.31 · barren ground first, weight 0.68');
-// A magnetic body is called by its number in its model and the model's scope in words, as the
-// line sheets call it, on its hover, its details' title and its search entry; its details keep
-// its id. A page written before its name was recorded calls it by its id.
+// A magnetic body is called by its number in its model and the model's scope in words
+// (target_table.magnetic_body_words), on its hover, its details' title and its search entry; its
+// details keep its id. A page written before its name was recorded calls it by its id.
 const magnetic={...body,body:'GAltan_Jim-SCALAR-09',name:'magnetic body 09 of the Altan Jim ground survey',method:'magnetic'};
 assert.equal(SceneInspection.bodyName(magnetic),'magnetic body 09 of the Altan Jim ground survey');
 assert.equal(SceneInspection.bodyName({...magnetic,name:undefined}),'GAltan_Jim-SCALAR-09');

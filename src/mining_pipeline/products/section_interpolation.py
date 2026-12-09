@@ -252,7 +252,7 @@ def tents(cells: CellsAround) -> Tents:
     smaller cell's centre, would shorten it all along the face, and the tents of a row of equal
     cells beside a change of size would no longer meet: between their centres the cells beyond
     the row would weigh more than they should, notching a steep edge every cell along it (the
-    trial of Nergui Undur's ZN-L5 line sheet of 4 December 2026).
+    trial of Nergui Undur's ZN-L5 section of 4 December 2026).
 
     A tent so stands only over the cell and the cells touching it: in an octree whose
     neighbours across a face differ in size by at most half, as an inversion's are, the cells

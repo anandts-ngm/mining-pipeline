@@ -27,8 +27,8 @@ const SceneInspection = (() => {
         if (barrenFirst(deposit) && finite(deposit.barren_weight)) return `#${deposit.rank} ${bodyName(deposit)} · ${model} · ${format("barren ground first, weight {0}", deposit.barren_weight.toFixed(2))}`;
         return `#${deposit.rank} ${bodyName(deposit)} · ${model}`;
     }
-    // What the view calls a deposit body: a magnetic body in words, as the line sheets name it,
-    // in the reader's language; any other by its id.
+    // What the view calls a deposit body: a magnetic body in words
+    // (target_table.magnetic_body_words), in the reader's language; any other by its id.
     function bodyName(deposit: SceneDeposit): string { return deposit.name ? say(deposit.name) : deposit.body; }
     // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
     // by its key), which a body's label in the scene carries: the catalogue's full name is a

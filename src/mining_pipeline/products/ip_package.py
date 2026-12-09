@@ -276,7 +276,7 @@ def write_package(
             makers.append(
                 (
                     f"Line_{sheet_package.safe_name(line.line_id, 'area')}_Sections",
-                    lambda line=line: _line_sheet(context, line),
+                    lambda line=line: _line_page(context, line),
                     owners,
                 )
             )
@@ -286,7 +286,7 @@ def write_package(
                     (
                         f"Line_{sheet_package.safe_name(line.line_id, 'area')}_3D_"
                         f"{name.capitalize()}",
-                        lambda line=line, volume=volume, name=name: _volume_line_sheet(
+                        lambda line=line, volume=volume, name=name: _volume_line_page(
                             context, line, volume, name
                         ),
                         owners,
@@ -540,7 +540,7 @@ def _key(figure, drawn: Sequence[section_panel.Drawn], ground: str) -> None:
     section_frame.key(figure, box, handles)
 
 
-def _line_sheet(c: _Context, line):
+def _line_page(c: _Context, line):
     full = c.sections[line.line_id]
     figure = map_sheets.new_sheet()
     area = c.area_of(line.line_id)
@@ -660,7 +660,7 @@ def _line_notes(c: _Context, line) -> list[str]:
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
-def _volume_line_sheet(c: _Context, line, volume, name: str):
+def _volume_line_page(c: _Context, line, volume, name: str):
     """One quantity of a line: a. its 2.5-D section above b. the joint 3-D model's cells along
     the same line, at one scale and on the line's own colour stretch, as the drill package draws
     a long section's two models of a quantity (the owner's request of 3 December 2026)."""

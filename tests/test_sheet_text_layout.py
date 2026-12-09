@@ -850,8 +850,8 @@ def test_a_coordinate_label_that_would_run_past_the_maps_corner_is_left_off():
 
 @pytest.mark.parametrize("shape", ["band plan", "full map"])
 def test_a_scale_bar_keeps_its_numbers_inside_the_map_and_on_its_ground(shape):
-    """The line sheets' plans, 0.7 in high, set the scale bar's "0" and "500 m" across the
-    plan's bottom edge (Nergui Undur's line sheets, documents audit of 5 December 2026): the
+    """A plan in a page's title band, 0.7 in high, set the scale bar's "0" and "500 m" across
+    the plan's bottom edge (Nergui Undur's sections, documents audit of 5 December 2026): the
     bar was placed by shares of the frame and its numbers in points. Its numbers lie inside the
     map and on its white ground however low the map."""
 

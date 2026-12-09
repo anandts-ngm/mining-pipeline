@@ -110,11 +110,7 @@ SUBJECTS = (
     Subject("Geology", "Geology", ("geology",)),
     Subject("Geochemistry", "Geochemistry", ("geochemistry",)),
     Subject("Remote sensing", "Remote sensing", ("satellite", "mineral systems")),
-    Subject(
-        "Targeting",
-        "Targeting",
-        ("deposit hypotheses", "deposit maps", "deposit value", "line sheets"),
-    ),
+    Subject("Targeting", "Targeting", ("deposit hypotheses", "deposit maps", "deposit value")),
     Subject("Drilling", "Drilling", ("drill design", "drillholes", "model check", "deposit check")),
     Subject("Trenching", "Drilling", ("trench design",)),
 )

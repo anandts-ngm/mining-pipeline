@@ -339,8 +339,8 @@ def _record(hypotheses, row, lattice, body, rank, ranking, surface, refine, area
         "run": hypotheses.run_id,
         "target": target,
         "body": lattice.body_id,
-        # What the view calls it: a magnetic body in words, as the line sheets name it; any other
-        # by its id.
+        # What the view calls it: a magnetic body in words (``magnetic_body_words``); any other by
+        # its id.
         "name": (
             magnetic_body_words(lattice.body_id, model.model.scope, model.model.tag)
             if body.method == "magnetic"

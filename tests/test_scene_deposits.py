@@ -156,7 +156,7 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert (deposit["rank"], deposit["ranked"], deposit["method"]) == (1, 2, "electrical")
     assert deposit["model"] == "ip: IP_3D:IP3D" and deposit["body"] == "IP3D-01"
     # A chargeable body is called by its id, a magnetic body by its number in its model and the
-    # model's scope in words, as the line sheets call it.
+    # model's scope in words (``target_table.magnetic_body_words``).
     assert deposit["name"] == "IP3D-01"
     assert magnetic["deposit"]["body"] == "G01-SCALAR-01"
     assert magnetic["deposit"]["name"] == "magnetic body 01 of the B01 ground survey"

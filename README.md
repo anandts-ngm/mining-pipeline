@@ -40,7 +40,7 @@ include:
 | Geophysics | `magnetics.process`, `magnetics.package`, `ip.process`, `ip.package`, `ip.volume-package`, `radiometrics.process` |
 | Geochemistry and geology | `pxrf.process`, `assays.process`, `geochemistry.package`, `geology.package`, `interpretation.geochemical-zonation` |
 | Drilling | `drilling.database`, `drilling.database-package`, `drilling.calculate`, `drilling.hole-value`, `drilling.package`, `drilling.trench-package`, `drilling.model-check`, `drilling.deposit-check` |
-| Interpretation and value | `interpretation.deposit-hypotheses`, `interpretation.deposit-value`, `interpretation.deposit-maps`, `interpretation.area-ranking`, `interpretation.body-inventory`, `interpretation.line-sheets` |
+| Interpretation and value | `interpretation.deposit-hypotheses`, `interpretation.deposit-value`, `interpretation.deposit-maps`, `interpretation.area-ranking`, `interpretation.body-inventory` |
 | Deliverables | `interpretation.scene` (the 3-D view), `interpretation.licence-project` (the licence's QGIS project) |
 
 **Sealed runs.** Every operation runs as a run with its own id. A run records the hash of

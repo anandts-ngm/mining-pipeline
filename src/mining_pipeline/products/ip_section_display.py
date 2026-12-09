@@ -9,7 +9,7 @@ the model's cells follow only in steps of a cell, and above the ground the secti
 (``section_interpolation.up_to_ground``). The depth of investigation is one line per panel, read
 from the model cells over each electrode station and smoothed along the line, and each line
 keeps its own colour stretch over the cells that speak for the ground. The drill design package,
-the IP packages, the line sheets and the 3-D view draw sections this way: :func:`line_section`
+the IP packages and the 3-D view draw sections this way: :func:`line_section`
 lays a line's 2.5-D model on its display grid, and :func:`volume_section` a joint 3-D model along
 the same line, interpolated in three dimensions between the centres of the model's cells around
 the section (:func:`volume_fields`, which draws one on any vertical section). The run's own IP

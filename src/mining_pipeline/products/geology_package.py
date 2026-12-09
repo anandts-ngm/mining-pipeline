@@ -38,7 +38,7 @@ from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister
 from mining_pipeline.strict_json import write_json
 
-__all__ = ["PackageSpec", "read_structures", "write_package"]
+__all__ = ["PackageSpec", "write_package"]
 
 #: Half the length of a measurement's strike line in the GeoPackage, and its dip tick.
 STRIKE_HALF_M = 30.0
@@ -148,34 +148,6 @@ def write_package(
     write_json(folder / f"{stem}_Facts.json", facts)
     package_outputs.write_index(folder, stem, project=spec.project, package="geology")
     return facts
-
-
-def read_structures(folder: Path, epsg: int) -> tuple[str, Any]:
-    """The mapped structures of a finished ``geology.package`` run (its scientific folder), as
-    its package wrote them: the ``traces`` layer (each trace's ``source``, such as ``mapped
-    fault``, its ``title`` and its ``line``) in ``epsg``, with the run's id. The package's
-    GeoPackage is opened immutable (``vector_io.read_layer_in``); a package that drew no trace
-    gives none."""
-
-    import geopandas as gpd
-    import pyogrio
-
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
-
-    folder, run_id = sheet_package.run_folder(
-        Path(folder), "geology.package", "Operation_Facts.json"
-    )
-    indexes = sorted((folder / package_outputs.FOLDER).glob("*_Geology_Index.json"))
-    if len(indexes) != 1:
-        raise ValueError(f"{folder} holds {len(indexes)} geology package indexes, not one")
-    gpkg = indexes[0].with_name(indexes[0].name.removesuffix("_Index.json") + ".gpkg")
-    layers = {str(name) for name, _ in pyogrio.list_layers(gpkg)} if gpkg.is_file() else set()
-    if "traces" not in layers:
-        empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"source": [], "title": [], "line": []}, geometry=[], crs=f"EPSG:{epsg}"
-        )
-        return run_id, empty
-    return run_id, read_layer_in(gpkg, "traces", epsg)
 
 
 # ---- layers -----------------------------------------------------------------------------------

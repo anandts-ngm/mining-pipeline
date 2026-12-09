@@ -242,7 +242,7 @@ def class_colours(S: PackageScene) -> dict[str, str]:
 def prepare_ip_lines(D: PackageDrawing) -> None:
     """Per IP line, its cells as drawn in its (station, elevation) plane: which holds each point
     and their centres for interpolating between them (``ip_section_display.section_cells``); and
-    the section the IP package, the line sheets and the 3-D view draw of it
+    the section the IP package and the 3-D view draw of it
     (``ip_section_display.line_section``), whose depth of investigation for each quantity, by the
     line's IP run's index of that quantity at the run's level (resistivity by the DC index), and
     whose colour stretches every panel drawing the line takes (``display``: ``section``,
