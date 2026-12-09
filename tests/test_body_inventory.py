@@ -1330,3 +1330,67 @@ def test_a_sheet_rule_needs_a_proper_share_and_its_basis():
     assert rule.reasons(body) == []
     body.record["decision_use"] = "eligible"
     assert rule.reasons(body) == ["decision use eligible"]
+
+
+def test_a_joint_chargeability_fits_bodies_keep_to_its_runs_chargeable_threshold():
+    from mining_pipeline.core.interpretation.target_table import chargeability_level_floor
+
+    view = {"chargeable_threshold_mv_v": 8.0, "chargeable_floor_mv_v": 8.0}
+    floor = chargeability_level_floor(view)
+    # Altan Jim's joint model reached its 90th percentile at 5.09 mV/V; its run called nothing
+    # under 8 mV/V chargeable, so no body is drawn under it.
+    population = np.r_[np.full(90, 2.0), np.full(10, 5.09)]
+    assert floor.level(population, 90.0) == 8.0
+    assert floor.facts(population)["level_set_by"] == "floor"
+    assert "8 mV/V" in floor.basis and "90th percentile by volume" in floor.basis
+    # A fit above its floor is cut at its own percentile, which its threshold already is.
+    above = np.r_[np.full(80, 2.0), np.full(20, 13.0)]
+    assert chargeability_level_floor({"chargeable_threshold_mv_v": 12.55}).level(
+        above, 90.0
+    ) == pytest.approx(13.0)
+    assert chargeability_level_floor({}).value is None
+
+
+def test_a_bodys_peak_depth_median_and_supporting_lines():
+    values = np.array([9.0, 12.0, 12.0, 10.0, np.nan])
+    depths = np.array([20.0, 80.0, 60.0, 40.0, 10.0])
+    # Of two equal peaks the shallower is the peak's depth.
+    assert inventory._peak_and_median(values, depths) == {
+        "value_median": 11.0,
+        "peak_depth_m": 60.0,
+    }
+    assert inventory._peak_and_median(np.array([np.nan]), np.array([5.0]))["peak_depth_m"] is None
+    reach = {
+        "A": (np.array([[0.0, 0.0], [1000.0, 0.0]]), 50.0),
+        "B": (np.array([[0.0, 100.0], [1000.0, 100.0]]), 50.0),
+        "C": (np.array([[0.0, 400.0], [1000.0, 400.0]]), 50.0),
+    }
+    # Cells 25 m wide 40 m north of A: within A's reach, and within B's by half a cell.
+    points = np.array([[500.0, 40.0, 1000.0], [525.0, 40.0, 1000.0]])
+    assert inventory._supporting_lines(points, reach, 25.0) == ("A", "B")
+    assert inventory._supporting_lines(points, {}, 25.0) == ()
+
+
+def test_the_line_reach_is_the_runs_own_footprint_width():
+    metadata = {
+        "lines": [
+            {
+                "line_id": line,
+                "electrode_spacing_m": 50.0,
+                "stations": [
+                    {"station_m": 0.0, "easting": 0.0, "northing": north},
+                    {"station_m": 500.0, "easting": 500.0, "northing": north},
+                ],
+            }
+            for line, north in (("A", 0.0), ("B", 200.0), ("R", 400.0))
+        ],
+        "line_separations_m": [
+            {"lines": ["A", "B"], "nearest_m": 200.0},
+            {"lines": ["B", "R"], "nearest_m": 200.0},
+            {"lines": ["A", "R"], "nearest_m": 400.0},
+        ],
+    }
+    reach = inventory._line_reach(metadata, ["A", "B"])
+    # Half the 200 m between the fit's lines, kept within half to two electrode spacings.
+    assert set(reach) == {"A", "B"} and reach["A"][1] == 100.0
+    np.testing.assert_array_equal(reach["B"][0], [[0.0, 200.0], [500.0, 200.0]])

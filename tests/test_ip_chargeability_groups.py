@@ -18,6 +18,7 @@ from mining_pipeline.core.ip.contracts import (
     IP3D_CLASS_SCOPE,
     IP3D_SCOPE,
     chargeability_views,
+    recorded_chargeable_floor,
 )
 from mining_pipeline.core.model_support import ModelSupport
 from tests.test_ip_inversion_3d import _invert
@@ -28,6 +29,10 @@ SETTINGS = {
     "max_iterations": 6,
     "doi": False,
     "slice_depths_m": (30.0,),
+    # T3's window has a floor of its own, so each fit is seen keeping to its definition's.
+    "chargeable_min_by_definition_mv_v": {
+        "IRIS M chargeability over 160-1760 ms after turn-off": 9.0
+    },
 }
 
 
@@ -94,6 +99,11 @@ def test_each_decay_window_is_fitted_on_its_own_on_one_conductivity(two_windows)
             0.5 * group["chargeable_threshold_mv_v"]
         )
         assert group["weakly_chargeable_basis"] == "0.5 of the chargeable threshold"
+        assert group["chargeable_threshold_mv_v"] >= group["chargeable_floor_mv_v"]
+    # Each fit records the floor of its own definition, which its threshold kept to.
+    assert [g["chargeable_floor_mv_v"] for g in groups] == [8.0, 9.0]
+    assert metadata["chargeable_floor_mv_v"] == 8.0
+    assert [recorded_chargeable_floor(view) for view in views] == [8.0, 9.0]
     assert metadata["weakly_chargeable_threshold_mv_v"] == pytest.approx(
         0.5 * metadata["chargeable_threshold_mv_v"]
     )
@@ -173,6 +183,21 @@ def test_the_body_inventory_reads_each_fit_as_a_model_of_its_own(two_windows):
         assert np.isfinite(values).any() and np.isnan(values[fit != number]).all()
     assert second.acquisition_ids == ("IP:T3",)
     assert second.support.fit_status.startswith("DC ")
+    # Each fit's bodies are cut no lower than the chargeable threshold its run recorded, the
+    # level its own sections and shells call chargeable, and each body names the lines beside
+    # it.
+    for model, group in zip((first, second), metadata["chargeability_groups"], strict=True):
+        assert model.level_floor.value == group["chargeable_threshold_mv_v"]
+        assert "chargeable threshold" in model.level_floor.basis
+        assert set(model.line_reach) == set(group["lines"])
+        drawn = inventory.volume_inventory(model, variants=False)
+        if drawn.level is not None:
+            assert drawn.level >= group["chargeable_threshold_mv_v"]
+        for body in drawn.bodies:
+            assert body.record["value_max"] >= group["chargeable_threshold_mv_v"]
+            assert set(body.record["supporting_lines"]) <= set(group["lines"])
+            assert body.record["value_median"] <= body.record["value_max"]
+            assert body.record["peak_depth_m"] >= 0.0
 
 
 def test_a_model_of_one_window_holds_no_fit_field(one_window):

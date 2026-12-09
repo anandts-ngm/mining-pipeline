@@ -108,6 +108,35 @@ def test_the_chargeable_threshold_is_the_p90_of_the_sections_area_not_of_its_cel
     assert section_products.chargeable_threshold(quiet, settings) == settings.chargeable_min_mv_v
 
 
+GDP = "Zonge GDP-32 Mx chargeability over 450-1100 ms after turn-off"
+IRIS = "IRIS M chargeability over 240-1840 ms after turn-off"
+
+
+def test_a_lines_chargeable_floor_is_the_floor_of_its_own_chargeability_definition():
+    # One number is two levels of ground under two definitions: Nudengiin Khar's GDP-32 Mx
+    # reads 2.09 times the IRIS M of the same decay, so its floor is given apart.
+    settings = InversionSettings(
+        chargeable_min_mv_v=8.0, chargeable_min_by_definition_mv_v={GDP: 16.7}
+    )
+    quiet = pd.DataFrame({"chargeability_mv_v": [2.0] * 10, "cell_m": 10.0, "doi_index": 0.1})
+    assert section_products.chargeable_threshold(quiet, settings, IRIS) == 8.0
+    assert section_products.chargeable_threshold(quiet, settings, GDP) == 16.7
+    assert section_products.chargeable_threshold(quiet, settings) == 8.0
+    with pytest.raises(ValueError, match="finite and nonnegative"):
+        InversionSettings(chargeable_min_by_definition_mv_v={GDP: -1.0})
+
+
+def test_a_runs_record_gives_the_floor_its_threshold_kept_to():
+    from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
+
+    section = {"chargeable_zones": {"threshold_mv_v": 17.0, "floor_mv_v": 16.7}}
+    assert recorded_chargeable_floor(section) == 16.7
+    assert recorded_chargeable_floor({"chargeable_floor_mv_v": 8.0}) == 8.0
+    # A run from before the floors were given per definition recorded its one floor.
+    assert recorded_chargeable_floor({"settings": {"chargeable_min_mv_v": 8.0}}) == 8.0
+    assert recorded_chargeable_floor({}) is None
+
+
 def test_the_resistivity_split_is_shared_by_the_lines_inverted_together_or_declared():
     settings = InversionSettings()
     fine = _cells(resistivity_ohm_m=[10.0] * 5, cell_m=1.0)

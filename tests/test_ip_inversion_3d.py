@@ -306,7 +306,10 @@ def test_the_joint_models_chargeable_threshold_is_the_p90_of_its_volume():
     """An octree model's fine cells under the electrodes outnumber its coarse cells below them
     without holding more ground, so the threshold weights each cell by its volume."""
 
-    settings = ip_inversion_3d.Settings3D(chargeable_min_mv_v=8.0)
+    gdp = "Zonge GDP-32 Mx chargeability over 450-1100 ms after turn-off"
+    settings = ip_inversion_3d.Settings3D(
+        chargeable_min_mv_v=8.0, chargeable_min_by_definition_mv_v={gdp: 16.7}
+    )
     charge = np.array([30.0] * 8 + [9.0, 10.0, 11.0, 12.0, 40.0, 50.0])
     volumes = np.array([12.5**3] * 8 + [50.0**3] * 6)
     doi = np.array([0.1] * 12 + [0.9, 0.1])
@@ -314,12 +317,15 @@ def test_the_joint_models_chargeable_threshold_is_the_p90_of_its_volume():
     inside = (doi <= settings.doi_threshold) & core
     # Eight of the twelve cells inside the DOI and the core read 30, in 3 % of their volume.
     assert np.percentile(charge[inside], 90) == pytest.approx(30.0)
-    found = ip_inversion_3d._chargeable_threshold(charge, doi, core, volumes, settings)
+    found = ip_inversion_3d._chargeable_threshold(charge, doi, core, volumes, settings, "")
     assert found == pytest.approx(12.0)
-    quiet = ip_inversion_3d._chargeable_threshold(charge / 10.0, doi, core, volumes, settings)
+    quiet = ip_inversion_3d._chargeable_threshold(charge / 10.0, doi, core, volumes, settings, "")
     assert quiet == settings.chargeable_min_mv_v
-    none = ip_inversion_3d._chargeable_threshold(charge, doi, ~core & core, volumes, settings)
+    none = ip_inversion_3d._chargeable_threshold(charge, doi, ~core & core, volumes, settings, "")
     assert none == settings.chargeable_min_mv_v
+    # A fit of another definition keeps to that definition's floor.
+    own = ip_inversion_3d._chargeable_threshold(charge, doi, core, volumes, settings, gdp)
+    assert own == 16.7
 
 
 def test_the_core_cell_is_a_fraction_of_the_shortest_electrode_spacing():

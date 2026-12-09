@@ -41,12 +41,38 @@ __all__ = [
     "ChargeabilityGroup",
     "chargeability_groups",
     "class_ratios",
+    "footprint_width",
     "merged",
     "owners",
     "partition",
     "resistivity_split",
     "run_support",
 ]
+
+
+def footprint_width(separations: Sequence[dict[str, Any]], spacing: float) -> tuple[float, float]:
+    """How far beside its lines a model's ground reaches, in metres, and the spacing between
+    lines it was taken from (``nan`` where no line has a separated neighbour).
+
+    It is half the median spacing between neighbouring lines (each line's distance to the
+    nearest line apart from it, from ``separations``), so the model is trusted as far beside an
+    outer line as the ground midway between two lines is from either of them. A line that
+    crosses or touches another (a tie line), or passes within half an electrode ``spacing`` of
+    it (two lines of one traverse, as Altan Jim's AJ-2-L1 and AJ-1-L1, 9 m apart), says nothing
+    of the spacing, so those pairs are left out. The width stays between half an electrode
+    spacing and two, beyond which no reading of an outer line reaches. Lines with no separated
+    neighbour (one line, or one traverse split between files) reach one electrode spacing."""
+
+    nearest: dict[str, float] = {}
+    for pair in separations:
+        if float(pair["nearest_m"]) >= spacing / 2.0:
+            for line in pair["lines"]:
+                nearest[line] = min(nearest.get(line, np.inf), float(pair["nearest_m"]))
+    if not nearest:
+        return float(spacing), float("nan")
+    between = float(np.median(list(nearest.values())))
+    return float(np.clip(between / 2.0, spacing / 2.0, 2.0 * spacing)), between
+
 
 #: How the resistivity split is drawn, as the run records it.
 SPLIT_BASIS = (

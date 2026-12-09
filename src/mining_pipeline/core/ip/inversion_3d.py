@@ -18,6 +18,7 @@ from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from .chargeability_groups import (
     ChargeabilityGroup,
     chargeability_groups,
+    footprint_width,
     merged,
     owners,
     partition,
@@ -239,29 +240,16 @@ def _survey_footprint(
     named: str = "the inverted electrodes",
 ):
     """The ground the lines constrain, and how it was drawn: the electrodes' convex hull widened
-    by half the spacing between neighbouring lines, so the model is trusted as far beside an
-    outer line as the ground midway between two lines is from either of them.
-
-    A line's spacing is its distance to the nearest line apart from it (``separations``); a
-    line that crosses or touches another (a tie line), or passes within half an electrode
-    spacing of it (two lines of one traverse, as Altan Jim's AJ-2-L1 and AJ-1-L1, 9 m apart),
-    says nothing of the spacing, so those pairs are left out. The widening stays between half an
-    electrode spacing and two, beyond which no reading of an outer line reaches. Lines with no
-    separated neighbour (one line, or one traverse split between files) are widened by one
-    electrode spacing, so they still enclose cells. ``named`` says in the basis which
-    electrodes these are."""
+    by ``chargeability_groups.footprint_width`` (half the spacing between neighbouring lines,
+    within half to two electrode spacings; one electrode spacing where no line has a separated
+    neighbour, so they still enclose cells). ``named`` says in the basis which electrodes these
+    are."""
 
     from shapely.geometry import MultiPoint
 
-    nearest: dict[str, float] = {}
-    for pair in separations:
-        if float(pair["nearest_m"]) >= spacing / 2.0:
-            for line in pair["lines"]:
-                nearest[line] = min(nearest.get(line, np.inf), float(pair["nearest_m"]))
     hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull
-    if nearest:
-        between = float(np.median(list(nearest.values())))
-        width = float(np.clip(between / 2.0, spacing / 2.0, 2.0 * spacing))
+    width, between = footprint_width(separations, spacing)
+    if np.isfinite(between):
         return hull.buffer(width), (
             f"convex hull of {named}, buffered {width:.0f} m: half the "
             f"{between:.0f} m spacing between lines, kept within half to two electrode spacings"

@@ -50,6 +50,7 @@ __all__ = [
     "CampaignTargets",
     "LevelFloor",
     "block_models",
+    "chargeability_level_floor",
     "discover_blocks",
     "interpret_campaign",
     "magnetic_body_words",
@@ -128,8 +129,39 @@ class LevelFloor:
         return f"the floor of {self.value:.5g} {unit} (above the {name} = {found:.5g} {unit})"
 
 
-#: A model of a quantity no floor is declared for, the joint 3-D models' chargeability.
+#: A model of a quantity no floor is declared for.
 NO_FLOOR = LevelFloor(None, "no floor is declared for this quantity, so no floor applies")
+
+
+def chargeability_level_floor(view: Mapping[str, Any]) -> LevelFloor:
+    """The floor of a joint 3-D chargeability fit's body level: the chargeable threshold its run
+    recorded for it (``chargeable_threshold_mv_v`` of its view, ``chargeability_views``).
+
+    The run took that threshold as the higher of the floor of the fit's chargeability definition
+    and the fit's 90th percentile by volume inside its IP depth of investigation, the rule a
+    2.5-D section's chargeable cells keep to. With it as the floor no body is drawn of ground
+    weaker than the run itself calls chargeable: a model without contrast reaches its own 90th
+    percentile in a tenth of its ground. A record without the threshold (a run from before it
+    was recorded) gives no floor.
+    """
+
+    from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
+
+    threshold = view.get("chargeable_threshold_mv_v")
+    if not isinstance(threshold, int | float) or not math.isfinite(float(threshold)):
+        return LevelFloor(
+            None,
+            "the fit's record holds no chargeable threshold (a run from before it was "
+            "recorded), so no floor applies",
+        )
+    floor = recorded_chargeable_floor(view)
+    of_floor = f"its definition's floor of {floor:g} mV/V" if floor is not None else "its floor"
+    return LevelFloor(
+        float(threshold),
+        f"{float(threshold):.4g} mV/V, the fit's chargeable threshold: the higher of {of_floor} "
+        "and its 90th percentile by volume inside its IP depth of investigation, as its run "
+        "recorded it (chargeable_threshold_mv_v)",
+    )
 
 
 def magnetic_level_floor(metadata: Mapping[str, Any], unit: str = "SI") -> LevelFloor:
@@ -689,6 +721,7 @@ def _fit_targets(view, centres, widths, arrays, values, held, number: int):
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
         core_mask=core_mask,
         held=held,
+        level_floor=chargeability_level_floor(view),
     )
     if facts is None:
         return None

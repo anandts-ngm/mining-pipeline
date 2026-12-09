@@ -308,7 +308,13 @@ def test_each_section_carries_conductivity_scaled_quantities_and_a_class(inverte
 
     record = line.metadata["class_section"]
     threshold = record["chargeable_threshold_mv_v"]
-    assert threshold == line.metadata["chargeable_zones"]["threshold_mv_v"]
+    zones = line.metadata["chargeable_zones"]
+    assert threshold == zones["threshold_mv_v"]
+    # The section records the definition its chargeability was measured under and the floor of
+    # that definition its threshold kept to.
+    assert zones["definition"] == line.metadata["chargeability_definition"][0]["label"]
+    assert zones["floor_mv_v"] == InversionSettings().chargeable_floor(zones["definition"])
+    assert threshold >= zones["floor_mv_v"]
     assert record["weakly_chargeable_threshold_mv_v"] == pytest.approx(threshold / 2)
     settings = InversionSettings()
     # The split is the area-weighted median resistivity inside this run's resistivity DOI.

@@ -4,7 +4,8 @@ A body is drawn exactly as the interpreted-body table draws it (:mod:`target_tab
 3-D model is masked to the ground the data constrain (its own judged depth of investigation,
 the 25th-percentile sensitivity floor and the depth core), painted on a 25 m lattice and cut at
 the 90th percentile of what is left, or at the model's floor where that is higher
-(``target_table.LevelFloor``); a 2.5-D section zone is the line's chargeable cells at its
+(``target_table.LevelFloor``: a magnetic model's lowest fixed body level, a joint 3-D
+chargeability fit's chargeable threshold); a 2.5-D section zone is the line's chargeable cells at its
 recorded chargeable threshold, within the line's judged chargeability depth of investigation,
 among the cells its readings determine (:mod:`inventory_sections`). That base body keeps its
 identifier.
@@ -64,6 +65,7 @@ from mining_pipeline.core.interpretation.target_table import (
     SENSITIVITY_PERCENTILE,
     LevelFloor,
     block_prefix,
+    chargeability_level_floor,
     magnetic_level_floor,
     mesh_cells,
     target_row,
@@ -212,6 +214,9 @@ class VolumeModel:
     drawn below ``level_floor``. ``held_at_bound`` gives, per model field, the cells its fit held
     at a bound by rule, as a joint DC/IP model's are read (``section_cells.volume_set_aside``);
     ``None`` where they are read from a magnetic model's marks (``model_quality.held_cells``).
+    ``line_reach`` gives, for a joint DC/IP model, each line whose readings the field was fitted
+    to, as its stations in plan and how far beside them the model's ground reaches
+    (:func:`_line_reach`): a body that comes that close to a line is supported by it.
     """
 
     scope: str
@@ -240,6 +245,7 @@ class VolumeModel:
     doi_notes: tuple[str, ...] = ()
     level_floor: LevelFloor = NO_FLOOR
     held_at_bound: Mapping[str, Mapping[str, np.ndarray]] | None = None
+    line_reach: Mapping[str, tuple[np.ndarray, float]] = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -519,8 +525,59 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
         in_core=arrays.get("in_core"),
         acquisition_ids=tuple(f"IP:{line}" for line in lines),
+        level_floor=chargeability_level_floor(metadata),
         held_at_bound={name: aside.by_rule for name, aside in held.items() if aside.bounded},
+        line_reach=_line_reach(metadata, lines),
     )
+
+
+def _line_reach(metadata: Mapping, lines: Sequence[str]) -> dict[str, tuple[np.ndarray, float]]:
+    """Each of ``lines`` of a joint DC/IP model as its stations in plan, with how far beside its
+    lines the model's ground reaches: the width its run widened its footprint by
+    (``ip.chargeability_groups.footprint_width``), from those lines' spacing alone."""
+
+    from mining_pipeline.core.ip.chargeability_groups import footprint_width
+
+    wanted = set(lines)
+    facts = [item for item in metadata.get("lines") or () if str(item.get("line_id")) in wanted]
+    spacings = [float(item.get("electrode_spacing_m") or 0.0) for item in facts]
+    spacings = [value for value in spacings if value > 0]
+    if not spacings:
+        return {}
+    separations = [
+        pair
+        for pair in metadata.get("line_separations_m") or ()
+        if {str(line) for line in pair.get("lines", ())} <= wanted
+    ]
+    width, _between = footprint_width(separations, float(np.median(spacings)))
+    reach = {}
+    for item in facts:
+        stations = sorted(item.get("stations") or (), key=lambda s: float(s.get("station_m", 0)))
+        plan = np.array([[s.get("easting"), s.get("northing")] for s in stations], dtype=float)
+        plan = plan[np.isfinite(plan).all(axis=1)] if len(plan) else plan
+        if len(plan):
+            reach[str(item["line_id"])] = (plan, width)
+    return reach
+
+
+def _supporting_lines(
+    points: np.ndarray, reach: Mapping[str, tuple[np.ndarray, float]], cell: float
+) -> tuple[str, ...]:
+    """The lines a body's cell centres ``points`` come within reach of in plan, sorted: within
+    the line's reach (:func:`_line_reach`) of the line drawn through its stations, plus half a
+    cell, since a centre stands for its whole cell."""
+
+    from shapely import LineString, MultiPoint, Point
+
+    if not reach or not len(points):
+        return ()
+    body = MultiPoint([tuple(point) for point in np.unique(points[:, :2], axis=0)])
+    found = []
+    for line, (plan, width) in reach.items():
+        trace = LineString(plan) if len(plan) > 1 else Point(plan[0])
+        if trace.distance(body) <= width + cell / 2.0:
+            found.append(line)
+    return tuple(sorted(found))
 
 
 # --------------------------------------------------------------------------- variants
@@ -1061,6 +1118,8 @@ def volume_inventory(
             cell_count=size.cells,
             cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),
+            **_peak_and_median(base_grid[mask], depth_cube[mask]),
+            supporting_lines=list(_supporting_lines(points, model.line_reach, lattice.cell)),
             **{
                 f"doi_constrained_fraction_{basis}": _fraction(cube, mask, model.doi_threshold)
                 for basis, cube in dois.items()
@@ -1121,6 +1180,24 @@ def _exportable(record: Mapping[str, Any]) -> dict[str, Any]:
 def _peak(grid: np.ndarray, mask: np.ndarray) -> tuple[int, ...]:
     flat = int(np.nanargmax(np.where(mask, grid, -np.inf)))
     return tuple(int(v) for v in np.unravel_index(flat, grid.shape))
+
+
+def _peak_and_median(values: np.ndarray, depths: np.ndarray) -> dict[str, float | None]:
+    """A body's median value over its cells and the depth below ground of its peak cell (the
+    shallowest of equal peaks), from its cells' ``values`` and ``depths``."""
+
+    values, depths = np.asarray(values, dtype=float), np.asarray(depths, dtype=float)
+    good = np.isfinite(values)
+    if not good.any():
+        return {"value_median": None, "peak_depth_m": None}
+    at_peak = good & (values == values[good].max())
+    peak_depth = float(np.nanmin(np.where(at_peak, depths, np.nan))) if at_peak.any() else None
+    return {
+        "value_median": float(np.median(values[good])),
+        "peak_depth_m": peak_depth
+        if peak_depth is not None and math.isfinite(peak_depth)
+        else None,
+    }
 
 
 def _fraction(cube: np.ndarray, mask: np.ndarray, threshold: float) -> float | None:
@@ -1315,6 +1392,8 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                 }
             ),
             "resistivity_median_ohm_m": float(np.median(resistivity)) if resistivity.size else None,
+            **_peak_and_median(base_plane[mask], painted["depth_m"][mask]),
+            "supporting_lines": [section.line_id],
             "depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
             "not_estimable": "length_m, strike_deg, dip_deg, true_thickness_m, volume_m3",
             "not_estimable_reason": tg.SECTION_BLIND,
