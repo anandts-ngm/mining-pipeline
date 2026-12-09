@@ -188,9 +188,11 @@ def test_a_sparse_element_maps_as_an_exceedance_probability_only_when_declared()
 
 
 def _surface(name, sign, scores, skill):
+    numerator, denominator = name.split("_")
     quantity = zonation.Quantity(
-        name, numerator="A", denominator="B", proximal="high" if sign > 0 else "low"
-    )
+        name, numerator=numerator, denominator=denominator,
+        proximal="high" if sign > 0 else "low",
+    )  # fmt: skip
     return zonation.Surface(
         quantity,
         "normal_score",
@@ -204,17 +206,58 @@ def _surface(name, sign, scores, skill):
 def test_the_proximity_index_signs_its_quantities_and_ignores_noise_surfaces():
     high = np.array([[1.0, 2.0], [np.nan, 0.0]])
     low = np.array([[-1.0, 0.0], [3.0, 2.0]])
-    index, count, names = zonation.proximity_index(
+    found = zonation.proximity_index(
         [_surface("A_B", 1, high, 0.4), _surface("C_D", -1, low, 0.4)], minimum_quantities=2
     )
+    index, count, names = found.index, found.count, found.quantities
     assert names == ("A_B", "C_D")
     assert index[0, 0] == pytest.approx(1.0)  # (1 + 1) / 2
     assert index[0, 1] == pytest.approx(1.0)  # (2 + 0) / 2
     assert np.isnan(index[1, 0]) and count[1, 0] == 1
-    _, _, kept = zonation.proximity_index(
+    kept = zonation.proximity_index(
         [_surface("A_B", 1, high, 0.4), _surface("C_D", -1, low, 0.02)], minimum_skill=0.1
     )
-    assert kept == ("A_B",)
+    assert kept.quantities == ("A_B",)
+    assert "skill 0.02" in kept.left_out["C_D"]
+
+
+def test_the_proximity_index_takes_no_two_ratios_sharing_an_element():
+    """Cu/Zn and Zn/Pb share Zn, so their mean follows log(Cu/Pb) whatever the ground holds;
+    the better mapped is taken and the other left out, and a disjoint ratio joins it."""
+
+    scores = np.array([[1.0, 2.0]])
+    found = zonation.proximity_index(
+        [
+            _surface("Cu_Zn", 1, scores, 0.17),
+            _surface("Zn_Pb", 1, scores, 0.36),
+            _surface("Mo_Ag", 1, scores, 0.2),
+        ],
+        minimum_quantities=2,
+        minimum_skill=0.1,
+    )
+    assert found.quantities == ("Zn_Pb", "Mo_Ag")
+    assert found.left_out == {"Cu_Zn": "shares Zn with Zn/Pb, which maps better"}
+    alone = zonation.proximity_index(
+        [_surface("Cu_Zn", 1, scores, 0.17), _surface("Zn_Pb", 1, scores, 0.36)],
+        minimum_quantities=2,
+    )
+    assert alone.quantities == ("Zn_Pb",) and np.isnan(alone.index).all()
+
+
+def test_a_blocked_cross_validation_leaves_out_every_neighbour_within_the_range():
+    from mining_pipeline.core.geostatistics import CovarianceModel, cross_validate
+
+    rng = np.random.default_rng(4)
+    xs, ys = np.meshgrid(np.arange(20) * 25.0, np.arange(20) * 25.0)
+    xy = np.column_stack([xs.ravel(), ys.ravel()])
+    values = np.sin(xy[:, 0] / 120.0) + 0.1 * rng.standard_normal(len(xy))
+    model = CovarianceModel("spherical", 0.95, 200.0, 0.05)
+    loo = cross_validate(xy, values, model)
+    blocked = zonation.blocked_cross_validation(xy, values, model, block_m=200.0)
+    assert blocked is not None and blocked["blocks"] == 9
+    # Without its neighbours a sample is predicted worse than with them.
+    assert blocked["mean_squared_error"] > float(np.mean(loo.error**2))
+    assert zonation.blocked_cross_validation(xy, values, model, block_m=1000.0) is None
 
 
 def test_separate_proximal_highs_are_reported_apart_not_averaged():
@@ -491,7 +534,11 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
         assert variogram["range_reaches_longest_lag"] == (
             variogram["range_m"] >= variogram["longest_lag_m"] * (1 - 1e-6)
         )
-    assert set(population["proximity_index"]["quantities"]) == {"Cu_Zn", "Zn_Pb"}
+    # The two ratios share Zn, so the better mapped steers the index and the other is left out.
+    (steering,) = population["proximity_index"]["quantities"]
+    (other,) = set(population["proximity_index"]["left_out"])
+    assert {steering, other} == {"Cu_Zn", "Zn_Pb"}
+    assert population["proximity_index"]["left_out"][other].startswith("shares Zn with")
     highs = population["vectors"]["proximity_index"]["highs"]
     assert highs and highs[0]["rank"] == 1
     counts = pd.DataFrame(summary["data_counts"]).set_index("element")
@@ -591,6 +638,8 @@ def test_a_population_without_an_index_still_delivers_its_grid(tmp_path):
     soil_campaign(tmp_path)
     spec = zonation_spec()
     spec["quantities"] = spec["quantities"][:1]
+    del spec["grid"]["minimum_index_quantities"]
+    del spec["standard_exceptions"]["grid.minimum_index_quantities"]
     path = tmp_path / "zonation.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
     workflow.execute(

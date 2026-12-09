@@ -799,8 +799,15 @@ def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
     from mining_pipeline.products import geochemistry_zonation as section
     from tests.helpers.zonation import zonation_run, zonation_spec
 
-    one = zonation_spec()["quantities"][:1]
-    run = section.read_zonation_run(zonation_run(tmp_path, quantities=one))
+    spec = zonation_spec()
+    del spec["grid"]["minimum_index_quantities"]
+    del spec["standard_exceptions"]["grid.minimum_index_quantities"]
+    run = section.read_zonation_run(
+        zonation_run(
+            tmp_path, quantities=spec["quantities"][:1], grid=spec["grid"],
+            standard_exceptions=spec["standard_exceptions"],
+        )  # fmt: skip
+    )
     # The run lists its one signed quantity as the index's, but one is too few for an index.
     assert run.populations[0].index_quantities == ("Cu_Zn",) and run.indexed() == []
     assert section._surface_rows(run).in_index.tolist() == [False]
@@ -834,6 +841,24 @@ def test_the_zonation_summary_names_each_population_whole_and_explains_only_what
     assert "No drill hole was read." in drawn
     assert not [text for text in drawn if "Intrusion affinity counts" in text]
     assert [text for text in texts(_with_holes(run)) if "Intrusion affinity counts" in text]
+
+
+def test_the_zonation_summary_marks_a_range_at_the_longest_lag_and_gives_the_blocked_skill(
+    tmp_path,
+):
+    """Nudengiin Khar's Cu/Zn and Zn/Pb ranges were printed as 704 m, the longest lag read,
+    which is a lower limit (review of 9 December 2026)."""
+
+    from mining_pipeline.products import geochemistry_zonation as section
+    from tests.helpers.zonation import zonation_run
+
+    run = section.read_zonation_run(zonation_run(tmp_path))
+    rows = section._surface_rows(run)
+    assert rows.blocked_skill.notna().all()
+    _, surface = run.mapped[0]
+    surface.summary["variogram"] |= {"range_m": 703.8, "range_reaches_longest_lag": True}
+    drawn = [text.get_text() for text in section._summary_sheet(run, "Test").texts]
+    assert "≥ 704" in drawn and "Blocked skill" in drawn
 
 
 def test_the_package_summary_names_each_population_and_method_whole(tmp_path):

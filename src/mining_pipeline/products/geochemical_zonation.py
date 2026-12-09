@@ -456,11 +456,15 @@ def findings(summary: dict) -> list[str]:
         index = vectors.get("proximity_index")
         declared = population.get("proximity_index", {})
         if index is None and declared:
+            left = "; ".join(
+                f"{name.replace('_', '/')} {why}"
+                for name, why in (declared.get("left_out") or {}).items()
+            )
             lines.append(
                 f"No proximity index: fewer than {declared.get('minimum_quantities')} signed "
-                "surfaces explain at least "
+                "surfaces sharing no element explain at least "
                 f"{100 * float(declared.get('minimum_skill') or 0):.0f}% of a withheld sample's "
-                "score."
+                "score" + (f" (left out: {left})." if left else ".")
             )
         if index and index.get("highs"):
             highs = index["highs"]

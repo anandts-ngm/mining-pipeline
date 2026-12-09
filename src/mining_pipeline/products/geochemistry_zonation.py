@@ -606,7 +606,7 @@ def _summary_sheet(run: ZonationRun, project: str):
     map_sheets.titles(figure, project, f"run {run.run_id}", place="Zonation")
     surfaces = _surface_rows(run)
     rows = [("Population", "Quantity", "Mapped as", "Measured", "Bounds", "Nugget share",
-             "Range (m)", "Skill", "In the index")]  # fmt: skip
+             "Range (m)", "Skill", "Blocked skill", "In the index")]  # fmt: skip
     rows += [
         (
             row["population"],
@@ -615,13 +615,14 @@ def _summary_sheet(run: ZonationRun, project: str):
             f"{int(row['measured']):,}",
             f"{int(row['bounds']):,}",
             _number(row["nugget_share"], 2),
-            _number(row["range_m"], 0),
+            ("≥ " if row["range_open"] else "") + _number(row["range_m"], 0),
             _number(row["skill"], 2),
+            _number(row["blocked_skill"], 2),
             "yes" if row["in_index"] else map_sheets.MISSING,
         )  # fmt: skip
         for row in surfaces.to_dict("records")
     ]
-    widths = (0.2, 0.08, 0.17, 0.07, 0.06, 0.08, 0.07, 0.05, 0.07)
+    widths = (0.19, 0.08, 0.16, 0.065, 0.055, 0.075, 0.07, 0.05, 0.07, 0.065)
     bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     highs = _high_rows(run)
     if len(highs):
@@ -653,9 +654,13 @@ def _summary_sheet(run: ZonationRun, project: str):
         )  # fmt: skip
     notes = [
         drill_words(run.summary.get("drill") or {}),
-        "Skill is the share of a withheld sample's score variance the kriging explains. A "
-        "population's proximity index averages its signed quantities whose skill reaches the "
-        "run's declared minimum, where it has enough of them.",
+        "Skill is the share of a withheld sample's score variance the kriging explains with "
+        "every other sample kept; blocked skill the same with every sample of its block, as wide "
+        "as the range, left out (Roberts et al. 2017), what the surface explains of ground away "
+        "from its samples. A range marked ≥ reaches the longest lag read, so it is a lower limit. "
+        "A population's proximity index averages its signed quantities whose skill reaches the "
+        "run's declared minimum, the best mapped first and no two sharing an element, where it "
+        "has enough of them.",
     ]
     if len(holes):
         notes.append(
@@ -696,7 +701,9 @@ def _surface_rows(run: ZonationRun) -> pd.DataFrame:
                 "bounds": int(states.get("lower", 0)) + int(states.get("upper", 0)),
                 "nugget_share": facts.get("variogram", {}).get("nugget_share"),
                 "range_m": facts.get("variogram", {}).get("range_m"),
+                "range_open": bool(facts.get("variogram", {}).get("range_reaches_longest_lag")),
                 "skill": facts.get("cross_validation", {}).get("skill"),
+                "blocked_skill": (facts.get("blocked_cross_validation") or {}).get("skill"),
                 "in_index": population.id in indexed
                 and surface.quantity.name in population.index_quantities,
                 "informed_cells": facts.get("informed_cells"),

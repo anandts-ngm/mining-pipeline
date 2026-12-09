@@ -65,9 +65,11 @@ from mining_pipeline.core.interpretation.fractionation import ratio_table
 
 __all__ = [
     "PopulationZonation",
+    "ProximityIndex",
     "Quantity",
     "Surface",
     "SurfaceSettings",
+    "blocked_cross_validation",
     "grid_axes",
     "map_quantity",
     "nearest_spacing",
@@ -444,6 +446,34 @@ def _variogram_record(
     }
 
 
+def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict[str, Any]:
+    """The surface's blocked cross-validation (:func:`blocked_cross_validation`) as its run
+    records it, in blocks as wide as the fitted range; a range at the longest lag read is a lower
+    limit, so its blocks are the narrowest the data allow and say so. Holds the prediction
+    under ``cross_validation`` for the caller to score."""
+
+    side = float(variogram["range_m"])
+    found = blocked_cross_validation(xy, values, model, block_m=side)
+    record: dict[str, Any] = {
+        "basis": "kriging of each sample with its whole block left out, blocks as wide as the "
+        "variogram's range (Roberts et al. 2017)"
+        + (
+            "; the range reaches the longest lag read, so the blocks are at least as narrow as "
+            "the autocorrelation"
+            if variogram.get("range_reaches_longest_lag")
+            else ""
+        ),
+        "block_m": side,
+    }
+    if found is None:
+        record["reason"] = "the samples lie within one block of the range"
+        return record
+    cv = found.pop("cross_validation")
+    record.update(found)
+    record["cross_validation"] = cv
+    return record
+
+
 def _normal_score_surface(
     points, located, lower, upper, measured, quantity, settings, xs, ys, summary
 ) -> Surface:
@@ -508,17 +538,24 @@ def _normal_score_surface(
     }
     cv = cross_validate(xy[is_measured], scores[is_measured], model)
     mse = float(np.mean(cv.error**2))
+    variance = max(float(np.var(scores[is_measured])), 1e-12)
+    variogram = _variogram_record(model, experimental, settings)
+    blocked = _blocked_record(xy[is_measured], scores[is_measured], model, variogram)
+    blocked.pop("cross_validation", None)
+    if "mean_squared_error" in blocked:
+        blocked["skill"] = 1.0 - blocked["mean_squared_error"] / variance
     summary.update(
         status="mapped",
         method="normal-score simple kriging",
-        variogram=_variogram_record(model, experimental, settings),
+        variogram=variogram,
         cross_validation={
             "basis": "leave-one-out ordinary kriging of the measured scores (Dubrule 1983)",
             "mean_squared_error": mse,
             "score_variance": float(np.var(scores[is_measured])),
-            "skill": 1.0 - mse / max(float(np.var(scores[is_measured])), 1e-12),
+            "skill": 1.0 - mse / variance,
             "standardised_error_variance": float(np.var(cv.standardised_error)),
         },
+        blocked_cross_validation=blocked,
         informed_cells=int(informed.sum()),
         grid_cells=int(informed.size),
         reach_m=settings.reach_m,
@@ -576,15 +613,21 @@ def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summ
         name: np.where(informed, value, np.nan).reshape(shape) for name, value in layers.items()
     }
     cv = cross_validate(xy, z, model)
+    variogram = _variogram_record(model, experimental, settings)
+    blocked = _blocked_record(xy, z, model, variogram)
+    if "cross_validation" in blocked:
+        held = blocked.pop("cross_validation")
+        blocked["brier"] = float(np.mean((np.clip(held.predicted, 0, 1) - held.observed) ** 2))
     summary.update(
         status="mapped",
         method=f"indicator kriging of P({quantity.label} > {level:g} ppm)",
-        variogram=_variogram_record(model, experimental, settings),
+        variogram=variogram,
         cross_validation={
             "basis": "leave-one-out ordinary kriging of the indicators (Dubrule 1983)",
             "brier": float(np.mean((np.clip(cv.predicted, 0, 1) - cv.observed) ** 2)),
             "brier_climatology": float(np.mean((z.mean() - z) ** 2)),
         },
+        blocked_cross_validation=blocked,
         informed_cells=int(informed.sum()),
         grid_cells=int(informed.size),
         reach_m=settings.reach_m,
@@ -602,36 +645,99 @@ def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summ
     )
 
 
+@dataclass(frozen=True)
+class ProximityIndex:
+    """A population's proximity index (:func:`proximity_index`): its value and the count of
+    contributing quantities per cell, their names, and each signed quantity left out with why."""
+
+    index: np.ndarray
+    count: np.ndarray
+    quantities: tuple[str, ...]
+    left_out: dict[str, str]
+
+
 def proximity_index(
     surfaces: Sequence[Surface], *, minimum_quantities: int = 2, minimum_skill: float = 0.0
-) -> tuple[np.ndarray, np.ndarray, tuple[str, ...]]:
-    """Mean signed score of the mapped quantities that declare a proximal side, per cell.
+) -> ProximityIndex:
+    """Mean signed score of independent mapped quantities that declare a proximal side, per cell.
 
     Each normal-score surface's kriged score is multiplied by its quantity's sign, so positive
     reads proximal by every declared reading alike, and averaged over the quantities mapped at a
     cell. A surface whose leave-one-out skill (the share of a withheld sample's score variance
     the kriging explains) is below ``minimum_skill`` is left out: it is mostly nugget, and its
-    highs and lows would steer the index with noise. Cells where fewer than
-    ``minimum_quantities`` contribute are blank. Returns the index, the count of contributing
-    quantities and their names.
+    highs and lows would steer the index with noise. Of the rest, the best mapped is taken
+    first and each further one only where it shares no element with those taken: two ratios
+    with an element in common (Cu/Zn and Zn/Pb) are correlated through it whatever the ground
+    holds, Pearson's spurious correlation of ratios (1897; Chayes 1971; Aitchison 1986), so
+    their mean counts that element twice and follows the ratio of the other two (Nudengiin
+    Khar's index of Cu/Zn and Zn/Pb followed log(Cu/Pb) at a Spearman correlation of 0.96).
+    Cells where fewer than ``minimum_quantities`` contribute are blank.
     """
 
-    chosen = [
-        surface
-        for surface in surfaces
-        if surface.method == "normal_score"
-        and surface.mapped
-        and surface.quantity.sign
-        and surface.summary.get("cross_validation", {}).get("skill", 0.0) >= minimum_skill
-    ]
+    left_out: dict[str, str] = {}
+    candidates = []
+    for surface in surfaces:
+        if not (surface.method == "normal_score" and surface.mapped and surface.quantity.sign):
+            continue
+        skill = surface.summary.get("cross_validation", {}).get("skill", 0.0)
+        if skill >= minimum_skill:
+            candidates.append(surface)
+        else:
+            left_out[surface.quantity.name] = (
+                f"leave-one-out skill {skill:.2f}, below the index's {minimum_skill:g}"
+            )
+    chosen: list[Surface] = []
+    for surface in sorted(
+        candidates, key=lambda s: -s.summary.get("cross_validation", {}).get("skill", 0.0)
+    ):
+        shared = [
+            taken.quantity
+            for taken in chosen
+            if set(taken.quantity.elements) & set(surface.quantity.elements)
+        ]
+        if shared:
+            common = sorted(set(shared[0].elements) & set(surface.quantity.elements))
+            left_out[surface.quantity.name] = (
+                f"shares {', '.join(common)} with {shared[0].label}, which maps better"
+            )
+        else:
+            chosen.append(surface)
     if not chosen:
-        return np.empty((0, 0)), np.empty((0, 0), dtype=int), ()
+        return ProximityIndex(np.empty((0, 0)), np.empty((0, 0), dtype=int), (), left_out)
     stack = np.stack([s.quantity.sign * s.layers["score"] for s in chosen])
     finite = np.isfinite(stack)
     count = finite.sum(axis=0)
     total = np.where(finite, stack, 0.0).sum(axis=0)
     index = np.where(count >= minimum_quantities, total / np.maximum(count, 1), np.nan)
-    return index, count, tuple(s.quantity.name for s in chosen)
+    return ProximityIndex(index, count, tuple(s.quantity.name for s in chosen), left_out)
+
+
+def blocked_cross_validation(
+    xy, values, model: CovarianceModel, *, block_m: float
+) -> dict[str, Any] | None:
+    """Each sample predicted with every sample of its square block of side ``block_m`` left
+    out; ``None`` where the samples fill fewer than two blocks.
+
+    Leaving one sample out keeps its neighbours, which lie closer than the range of the
+    variogram and so share its value, and makes the prediction look better than one of ground
+    away from the samples: Roberts et al. (2017, Ecography 40, 913-929) leave out blocks at
+    least the range of the autocorrelation wide. Returns the errors' mean square, the number
+    of blocks and their side, and the prediction itself (``cross_validation`` of
+    :func:`~mining_pipeline.core.geostatistics.cross_validate`)."""
+
+    points = np.asarray(xy, dtype=float)
+    cells = np.floor((points - points.min(axis=0)) / block_m).astype(int)
+    _, groups = np.unique(cells, axis=0, return_inverse=True)
+    blocks = int(groups.max()) + 1 if len(groups) else 0
+    if blocks < 2:
+        return None
+    cv = cross_validate(points, np.asarray(values, dtype=float), model, groups=groups.ravel())
+    return {
+        "block_m": float(block_m),
+        "blocks": blocks,
+        "mean_squared_error": float(np.mean(cv.error**2)),
+        "cross_validation": cv,
+    }
 
 
 def _gradients(field_values: np.ndarray, xs: np.ndarray, ys: np.ndarray):

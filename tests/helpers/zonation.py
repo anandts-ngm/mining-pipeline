@@ -115,12 +115,14 @@ def zonation_spec() -> dict[str, Any]:
         ],
         # On the 100 m test grid: 50 m cells, a variogram to 900 m and no declustering.
         "grid": {"cell_spacing_fraction": 0.5, "max_lag_spacing_factor": 9.0,
-                 "declustering_spacing_factor": None, "minimum_index_skill": 0.0},
+                 "declustering_spacing_factor": None, "minimum_index_skill": 0.0,
+                 "minimum_index_quantities": 1},
         "standard_exceptions": {
             "grid.cell_spacing_fraction": "a coarse grid keeps the test quick",
             "grid.max_lag_spacing_factor": "the test grid is 1.2 km across",
             "grid.declustering_spacing_factor": "the test grid is regular",
             "grid.minimum_index_skill": "every surface steers the test index",
+            "grid.minimum_index_quantities": "the test's two ratios share Zn, so one steers",
         },
     }  # fmt: skip
 

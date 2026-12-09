@@ -449,11 +449,12 @@ def _surface_population(
             )
             continue
         surfaces.append(map_quantity(xy, bounds[quantity.name], quantity, settings, xs, ys))
-    index, count, contributors = proximity_index(
+    found = proximity_index(
         surfaces,
         minimum_quantities=spec.grid.minimum_index_quantities,
         minimum_skill=spec.grid.minimum_index_skill,
     )
+    index, count, contributors = found.index, found.count, found.quantities
     vectors = {
         s.quantity.name: proximal_vector(s.quantity.sign * s.layers["score"], xs, ys)
         for s in surfaces
@@ -503,8 +504,10 @@ def _surface_population(
                 "minimum_quantities": spec.grid.minimum_index_quantities,
                 "minimum_skill": spec.grid.minimum_index_skill,
                 "mapped_cells": int(np.isfinite(index).sum()) if contributors else 0,
+                "left_out": found.left_out,
                 "basis": "mean of the mapped quantities' kriged normal scores, each signed so "
-                "that positive reads proximal by its declared direction",
+                "that positive reads proximal by its declared direction, taking the best mapped "
+                "first and no two sharing an element (Pearson 1897; Chayes 1971)",
             },
             "vectors": vectors,
             "provenance": source.provenance,
