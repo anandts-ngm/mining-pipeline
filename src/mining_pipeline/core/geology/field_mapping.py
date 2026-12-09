@@ -850,7 +850,9 @@ def _records(merged, identified, key: str, places, columns, readings) -> list[li
     but the identifier and the edit time: a record keeps the instant it was made whatever its
     identifier is later edited to. The agreement is required because a template can stamp one
     creation time on every record a bulk import makes, and two readings taken at one station
-    are two records however close their times are."""
+    are two records however close their times are. A value that holds the row's own identifier
+    is compared with it written out: the form derives the sample number from the observation
+    number (NK26-929-SS), so editing the one edits the other."""
 
     import pandas as pd
 
@@ -880,13 +882,19 @@ def _records(merged, identified, key: str, places, columns, readings) -> list[li
         stamps = pd.Series([reading[created] for reading in readings], index=merged.index)
         valid = identified & stamps.notna()
         instants = stamps[valid].astype(str) + "|" + places[valid]
+        names = merged[key].astype(str)
+
+        def own(row: int) -> tuple:
+            name = names[row]
+            return tuple(
+                readings[row][i].replace(name, "\0") if isinstance(readings[row][i], str) else readings[row][i]
+                for i in compared
+            )  # fmt: skip
+
         for members in instants.groupby(instants).groups.values():
             rows = [int(row) for row in members]
             for first, other in itertools.combinations(rows, 2):
-                if _agree(
-                    tuple(readings[first][i] for i in compared),
-                    tuple(readings[other][i] for i in compared),
-                ):
+                if _agree(own(first), own(other)):
                     join([first, other])
     groups: dict[int, list[int]] = {}
     for row in merged.index[identified]:

@@ -664,7 +664,7 @@ def _trench_planes(spec: StructureSpec, base: Path, epsg: int):
     return rows, sources
 
 
-def _one_reading(readings: list[dict[str, Any]], source) -> dict[str, Any]:
+def _one_reading(readings: list[dict[Any, Any]], source) -> dict[str, Any]:
     """One measurement row of the trench planes ``readings``, which repeat one recorded attitude
     of one type in one trench, at their mean position, its identifier naming every chainage.
 

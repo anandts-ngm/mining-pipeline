@@ -460,6 +460,8 @@ def _structure(identifier, *, dip, created_at, updated_at, x=500000):
     return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "structure_id": [identifier],
+            # The form derives the sample number from the record's own, as NK26-929-SS.
+            "sample_id": [f"{identifier}-SS"],
             "dip": [dip],
             "created_at": [created_at],
             "updated_at": [updated_at],

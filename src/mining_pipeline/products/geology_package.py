@@ -348,7 +348,7 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology, lines) -> list
         "turned into the hemisphere of the principal eigenvector of the orientation tensor; a "
         "mean of a girdle lies between its arms on no plane measured, so every form keeps the "
         "eigenvectors instead (e1 the principal pole, e3 the pole of the girdle). A type with "
-        f"{s.set_minimum} poles or more is separated into two to {s.most_sets} sets by k-means "
+        f"{s.set_minimum} poles or more is separated into up to {s.most_sets} sets by k-means "
         "for axes (Hammah and Curran 1998), each set of at least "
         f"{s.set_smallest} poles, kept where their mean silhouette reaches "
         f"{s.set_silhouette:g} (Rousseeuw 1987; Kaufman and Rousseeuw 1990 read 0.5 as "

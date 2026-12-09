@@ -374,7 +374,9 @@ def test_the_summary_wraps_a_long_source_name_and_separates_kilometres():
     from mining_pipeline.core.geology.structural_analysis import LICENCE as WHOLE
     from mining_pipeline.products import geology_sheets
 
-    title = "magnetic edge: XV023099_Nergui_Undur_Phase11_Magnetic_Merged_tilt_derivative_v01.tif"
+    # Longer than the column holds, so the name must wrap rather than be cut.
+    title = ("magnetic edge: XV023099_Nergui_Undur_Phase11_Magnetic_Merged_Flown_and_Walked_"
+             "Blocks_tilt_derivative_v01.tif")  # fmt: skip
     rose = {"area": WHOLE, "set": "terrain lineament", "kind": "lines", "count": 0,
             "length_km": 3207.3, "axial_mean_strike_deg": 146.0, "mean_resultant_length": 0.14,
             "strongest_bins": "0-10 (8%)"}  # fmt: skip

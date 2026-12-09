@@ -105,7 +105,8 @@ def line_from_vector(vector) -> tuple[float, float]:
     if z > 0 or (z == 0 and (x < 0 or (x == 0 and y < 0))):
         x, y, z = -x, -y, -z
     norm = math.sqrt(x * x + y * y + z * z) or 1.0
-    plunge = math.degrees(math.asin(max(-1.0, min(1.0, -z / norm))))
+    # abs: the axis is already turned down, and a horizontal one would otherwise read -0.
+    plunge = abs(math.degrees(math.asin(max(-1.0, min(1.0, -z / norm)))))
     return math.degrees(math.atan2(x, y)) % 360.0, plunge
 
 

@@ -33,10 +33,13 @@ from dataclasses import dataclass
 from importlib import import_module
 from numbers import Integral
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from geopandas import GeoDataFrame
 
 DRAFT_VALIDATION = "Machine draft — requires geologist review"
 DRAFT_LIMITATION = (
@@ -77,7 +80,9 @@ class LineamentReview(BaseModel):
         return self
 
 
-def apply_review(draft, review, settings: LineamentReview) -> tuple[object, dict[str, int]]:
+def apply_review(
+    draft: GeoDataFrame, review: GeoDataFrame, settings: LineamentReview
+) -> tuple[GeoDataFrame, dict[str, int]]:
     """``draft`` with each line's ``review`` state and ``validation_status`` from the ``review``
     lines lying on it (see :class:`LineamentReview`), and the counts of accepted, rejected and
     unreviewed draft lines and of review lines that lie on no draft line. Where review lines of

@@ -60,6 +60,9 @@ BACKGROUND_LINES = frozenset({"accepted lineament", "terrain lineament", "magnet
 #: The georeference of a trench whose wall logs were placed from a drawing no surveyed point
 #: checks (``trench_logs``): its attitudes are drawn hollow.
 UNVERIFIED = "unverified"
+#: The summary's tables' type size: at 6.8 Nudengiin Khar's sources, types, fold axes and
+#: roses left no room for the notes on the readings merged, replaced and corrected.
+SUMMARY_SIZE = 6.0
 BEND_COLOURS = {"dextral": "#e41a1c", "sinistral": "#377eb8"}
 DENSITY_QUANTITY = "crossing_density"
 _MAP = (0.05, 0.08, 0.56, 0.80)
@@ -485,8 +488,13 @@ def _density_sheet(d: Drawing):
                 + (" — an unreviewed draft" if row["draft"] else "")
                 for row in pairs.sort_values("crossings", ascending=False).to_dict("records")
             )
-            + ". The segments of an unreviewed lineament draft are not counted crossing each "
-            "other: one pass of edge detection breaks one relief edge into many segments."
+            + "."
+            + (
+                " The segments of an unreviewed lineament draft are not counted crossing each "
+                "other: one pass of edge detection breaks one relief edge into many segments."
+                if pairs["draft"].astype(bool).any()
+                else ""
+            )
         )
     if len(bends):
         notes.append(
@@ -699,14 +707,15 @@ def _fold(axes, fold: Mapping[Any, Any]) -> None:
     fx, fy = stats.net_positions([fold["trend_deg"]], [fold["plunge_deg"]])
     face = "gold" if fold["determined"] else "white"
     axes.plot(fx, fy, "*", ms=9, mfc=face, mec="black", mew=0.6, zorder=5)
-    axes.text(0.0, -1.14, _fold_words(fold), ha="center", va="top", fontsize=5.6)
+    words = "\n".join(textwrap.wrap(_fold_words(fold), 80))
+    axes.text(0.0, -1.14, words, ha="center", va="top", fontsize=5.6)
 
 
 def _fold_words(fold: Mapping[Any, Any]) -> str:
     return (
         f"Fold axis ({fold['fabric']}, {fold['count']} poles): plunge {fold['plunge_deg']:.0f} "
         f"towards {fold['trend_deg']:03.0f}, cone {fold['cone_deg']:.0f} deg"
-        + ("" if fold["determined"] else ", undetermined")
+        + ("" if fold["determined"] else f"; {fold['status']}")
     )
 
 
@@ -764,31 +773,33 @@ def _set_colour(name: str) -> str:
 
 # ---- tables -------------------------------------------------------------------------------------
 def _reading_notes(sources: Sequence[Mapping[str, Any]]) -> list[str]:
-    """What the summary says of the readings counted once though recorded more than once, and
-    of the readings read by a stated correction."""
+    """What the summary says of each source's readings counted once though recorded more than
+    once, and of those read by a stated correction: one note a source."""
 
     notes = []
     for s in sources:
+        parts = []
         merged = s.get("repeats_merged", 0)
         if merged:
-            notes.append(
-                f"{s['title']}: {merged:,} drawn planes repeat a reading of their trench and "
-                "are counted with it, once."
+            parts.append(
+                f"{merged:,} drawn planes repeat a reading of their trench and are counted with "
+                "it, once"
             )
         replaced = [v for v in s.get("versions_replaced", [])
                     if v.get("replaced_identifier") not in (None, "", v.get("identifier"))]  # fmt: skip
         if replaced:
-            notes.append(
-                f"{s['title']}: one reading recorded under two identifiers is counted once, as "
-                "its later version: "
+            parts.append(
+                "a reading recorded under two identifiers is counted once, as its later version ("
                 + ", ".join(f"{v['replaced_identifier']} as {v['identifier']}" for v in replaced)
-                + "."
+                + ")"
             )
         if s.get("corrected"):
-            notes.append(
-                f"{s['title']}: read with its dip and strike fields swapped back, as entered "
-                f"in each other's fields: {', '.join(s['corrected'])}."
+            parts.append(
+                "read with the dip and strike entered in each other's fields swapped back: "
+                + ", ".join(s["corrected"])
             )
+        if parts:
+            notes.append(f"{s['title']}: {'; '.join(parts)}.")
     return notes
 
 
@@ -805,7 +816,7 @@ def _summary(d: Drawing):
                      f"{s['kept']:,}", "-" if set_aside is None else f"{set_aside:,}",
                      f"{sum(s.get('no_attitude', {}).values()):,}", f"{undeclared:,}"))  # fmt: skip
     y = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.08, 0.05, 0.05, 0.05,
-                           0.07, 0.08, 0.1), size=6.8)  # fmt: skip
+                           0.07, 0.08, 0.1), size=SUMMARY_SIZE)  # fmt: skip
     licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
     rows = [("Type (licence)", "Planes", "Form", "Mean dip dir/dip", "Principal pole", "k", "a95",
              "Woodcock K")]  # fmt: skip
@@ -815,18 +826,18 @@ def _summary(d: Drawing):
          _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
         for r in licence
     ]  # fmt: skip
-    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.07, 0.12, 0.1,
-                           0.06, 0.06, 0.08), size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.025, widths=(0.14, 0.07, 0.07, 0.12, 0.1,
+                           0.06, 0.06, 0.08), size=SUMMARY_SIZE)  # fmt: skip
     folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
     rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
     rows += [
         (r["fabric"], f"{r['count']:,}",
          f"{r['plunge_deg']:.0f}/{r['trend_deg']:03.0f}" if _finite(r.get("trend_deg")) else "-",
-         _number(r.get("cone_deg")), "\n".join(textwrap.wrap(r["status"], 105)))
+         _number(r.get("cone_deg")), r["status"])
         for r in folds
     ]  # fmt: skip
-    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
-                           size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.025,
+                           widths=(0.13, 0.05, 0.08, 0.05, 0.65), size=SUMMARY_SIZE)  # fmt: skip
     roses = [r for r in a.rose_summary.to_dict("records") if r["area"] == LICENCE]
     rows = [("Rose (licence)", "Planes or km", "Mean strike", "R", "Strongest bins")]
     rows += [
@@ -836,8 +847,8 @@ def _summary(d: Drawing):
          r["strongest_bins"])
         for r in roses
     ]  # fmt: skip
-    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
-                           size=6.8)  # fmt: skip
+    y = sheet_tables.table(figure, rows, x=0.04, y=y - 0.025, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
+                           size=SUMMARY_SIZE)  # fmt: skip
     notes = [*a.notes, *_reading_notes(d.sources)]
     if len(d.set_aside):
         counts = d.set_aside["check"].value_counts()
@@ -852,7 +863,7 @@ def _summary(d: Drawing):
     return figure
 
 
-def _mean_plane(row: Mapping[str, Any]) -> str:
+def _mean_plane(row: Mapping[Any, Any]) -> str:
     """A type's mean plane where its poles cluster, a dash where they have no mean."""
 
     if row["form"] != stats.CLUSTER:

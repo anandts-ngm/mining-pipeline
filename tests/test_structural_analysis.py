@@ -373,3 +373,13 @@ def test_few_poles_fit_no_fold_axis_and_say_so():
     assert row["fabric"] == "foliation" and "fewer than 5" in row["status"]
     assert len(result.intersections) == 0 and not len(result.bends)
     assert "0 of them are present" in result.notes[0]
+
+
+def test_a_horizontal_axis_plunges_zero_not_minus_zero():
+    """Nudengiin Khar's single undifferentiated pole read "052/-0" on the summary: a horizontal
+    axis has a plunge of exactly zero, unsigned."""
+
+    for vector in ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, -0.0)):
+        trend, plunge = stats.line_from_vector(vector)
+        assert plunge == 0.0 and math.copysign(1.0, plunge) == 1.0 and f"{plunge:.0f}" == "0"
+        assert 0.0 <= trend < 180.0
