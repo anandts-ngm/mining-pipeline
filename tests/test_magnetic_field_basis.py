@@ -227,7 +227,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
     )
 
     class AnalyticalGrid:
-        def fit(self, *_args):
+        def fit(self, *_args, **_kw):
             return self
 
         def predict(self, coordinates):
@@ -238,7 +238,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
     monkeypatch.setattr(
         interpretation,
         "select_equivalent_source_parameters",
-        lambda *_a: ({"depth": 20, "damping": 1}, {}, []),
+        lambda *_a, **_kw: ({"depth": 20, "damping": 1}, {}, []),
     )
     captured = []
     original = hm.reduction_to_pole
@@ -248,7 +248,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
         return original(data, inclination=inclination, declination=declination)
 
     monkeypatch.setattr(hm, "reduction_to_pole", filter_in_grid_coordinates)
-    grids, _transform, _cv, metrics, _surface = interpretation.build_interpretation_grids(
+    grids, _transform, _cv, metrics, _surface, _support = interpretation.build_interpretation_grids(
         frame,
         lines,
         coverage,

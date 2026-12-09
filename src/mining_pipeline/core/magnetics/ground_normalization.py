@@ -9,10 +9,11 @@ from mining_pipeline.core.datasets.normalized_data import NormalizedData, normal
 
 
 def _valid(frame):
-    return (
-        np.isfinite(frame[["easting_m", "northing_m", "mag_nt"]]).all(axis=1)
-        & frame.timestamp_utc.notna()
-    )
+    """A reading located in projected metres or in geographic degrees, with a field and a time."""
+
+    projected = np.isfinite(frame[["easting_m", "northing_m"]]).all(axis=1)
+    geographic = np.isfinite(frame[["latitude_deg", "longitude_deg"]]).all(axis=1)
+    return (projected | geographic) & np.isfinite(frame["mag_nt"]) & frame.timestamp_utc.notna()
 
 
 def _validate(data: NormalizedData) -> None:
@@ -24,6 +25,8 @@ def _validate(data: NormalizedData) -> None:
             "timestamp_utc",
             "easting_m",
             "northing_m",
+            "latitude_deg",
+            "longitude_deg",
             "mag_nt",
             "signal_quality_code",
             "satellite_count",
@@ -61,7 +64,8 @@ def normalize_ground(source: Path, *, cache_root: Path | None = None) -> Normali
             "magnetic_unit": "nT",
             "distance_unit": "m",
             "time_reference": "UTC",
-            "coordinate_reference": "per-record declared_utm_zone; undeclared zones require project CRS",
+            "coordinate_reference": "easting_m/northing_m in the declared_utm_zone or, undeclared, "
+            "the project CRS; or latitude_deg/longitude_deg in WGS 84, projected by the campaign",
             "vertical_reference": "unspecified",
             "validity_scope": "finite coordinates and magnetic value with parsed timestamp; survey QC is separate",
         }

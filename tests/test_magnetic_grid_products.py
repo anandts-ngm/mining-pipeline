@@ -1,5 +1,6 @@
-"""The 2-D magnetic grid suite: edge detectors, second derivative, pseudo-gravity, their colour
-styles and tags, and the PNG map sheets, checked on synthetic sources at the pole."""
+"""The 2-D magnetic grid suite: derivatives taken from the field's model on a level or draped
+surface, pseudo-gravity, their colour styles and tags, and the PNG map sheets, checked on
+synthetic sources at the pole."""
 
 from __future__ import annotations
 
@@ -30,89 +31,127 @@ def _grid(values, eastings, northings):
     )
 
 
-def _prism_field(height: float = 0.0, *, top: float = -20.0):
-    """TMI of a 400 m square vertical prism at the pole, magnetised along the vertical field."""
+def _prism_model(*, top: float = -20.0):
+    """TMI of a 400 m square vertical prism at the pole, magnetised along the vertical field,
+    at any points: the field a derivative suite is taken from."""
 
     hm = pytest.importorskip("harmonica")
-    eastings, northings = _axes()
-    xx, yy = np.meshgrid(eastings, northings)
     prism = [-EDGE, EDGE, -EDGE, EDGE, -500.0, top]
-    field = hm.prism_magnetic(
-        (xx, yy, np.full_like(xx, height)),
-        [prism],
-        (np.array([0.0]), np.array([0.0]), np.array([-1.0])),
-        field="b",
-    )
-    return _grid(hm.total_field_anomaly(field, 90.0, 0.0), eastings, northings)
+
+    def predict(east, north, up):
+        field = hm.prism_magnetic(
+            (east, north, up),
+            [prism],
+            (np.array([0.0]), np.array([0.0]), np.array([-1.0])),
+            field="b",
+        )
+        return hm.total_field_anomaly(field, 90.0, 0.0)
+
+    return predict
 
 
-def _dipole_field(depth: float = 120.0, *, centre=(60.0, -40.0)):
+def _dipole_model(depth: float = 120.0, *, centre=(60.0, -40.0)):
     hm = pytest.importorskip("harmonica")
+
+    def predict(east, north, up):
+        shape = np.shape(east)
+        b_e, b_n, b_u = hm.dipole_magnetic(
+            (np.ravel(east), np.ravel(north), np.ravel(up)),
+            (centre[0], centre[1], -depth),
+            np.array([0.0, 0.0, -2.0e7]),
+            field="b",
+        )
+        return hm.total_field_anomaly((b_e, b_n, b_u), 90.0, 0.0).reshape(shape)
+
+    return predict
+
+
+def _nodes(surface=None):
+    """The grid's nodes, on ``surface(east, north)`` or level at zero."""
+
     eastings, northings = _axes()
     xx, yy = np.meshgrid(eastings, northings)
-    b_e, b_n, b_u = hm.dipole_magnetic(
-        (xx.ravel(), yy.ravel(), np.zeros(xx.size)),
-        (centre[0], centre[1], -depth),
-        np.array([0.0, 0.0, -2.0e7]),
-        field="b",
+    elevation = np.zeros_like(xx) if surface is None else np.asarray(surface(xx, yy), dtype=float)
+    return xx, yy, elevation
+
+
+def _suite(predict, surface=None, **options):
+    xx, yy, elevation = _nodes(surface)
+    return interpretation.derivative_products(
+        predict, xx, yy, elevation, np.ones(xx.shape, dtype=bool), **options
     )
-    tmi = hm.total_field_anomaly((b_e, b_n, b_u), 90.0, 0.0).reshape(xx.shape)
-    return _grid(tmi, eastings, northings)
 
 
 def _interior(array, margin: int = 16):
     return np.asarray(array)[margin:-margin, margin:-margin]
 
 
-def test_tdx_and_theta_stay_in_their_ranges_and_peak_over_the_prism_edge():
-    products = interpretation.derivative_products(_prism_field())
-    eastings, _ = _axes()
-    centre = len(eastings) // 2
-    tdx = np.asarray(products["horizontal_tilt_angle"])
-    theta = np.asarray(products["theta_map"])
-
-    assert np.nanmin(tdx) >= 0.0 and np.nanmax(tdx) <= 90.0
-    assert np.nanmin(theta) >= 0.0 and np.nanmax(theta) <= 1.0
-    profile_tdx, profile_theta = tdx[centre], theta[centre]
-    for half in (slice(0, centre), slice(centre, None)):
-        edge = abs(eastings[half][np.argmax(profile_theta[half])])
-        assert abs(edge - EDGE) <= 1.5 * SPACING
-        assert abs(abs(eastings[half][np.argmax(profile_tdx[half])]) - EDGE) <= 1.5 * SPACING
-    # Over the middle of the body the vertical derivative dominates: both measures are low.
-    assert profile_tdx[centre] < 10.0 and profile_theta[centre] < 0.2
-    # A cell centre rarely falls exactly where the vertical derivative changes sign, so the
-    # sampled peak sits a little short of 90 degrees and 1.
-    assert np.max(profile_tdx) > 75.0 and np.max(profile_theta) > 0.95
-    assert np.nanmax(tdx) > 89.0 and np.nanmax(theta) > 0.999
-    # TDX and theta are one quantity on two scales: cos(theta) = sin(TDX).
-    np.testing.assert_allclose(np.sin(np.radians(tdx)), theta, atol=1e-9)
+def test_the_suite_has_the_registered_products_and_no_edge_angles():
+    products = _suite(_dipole_model())
+    assert list(products) == interpretation.derivative_product_names(reduced_to_pole=False)
+    assert "horizontal_tilt_angle" not in products and "theta_map" not in products
 
 
-def test_second_vertical_derivative_matches_differences_of_the_first_between_heights():
-    step = 5.0
-    above = interpretation.derivative_products(_prism_field(step, top=-60.0))
-    below = interpretation.derivative_products(_prism_field(-step, top=-60.0))
-    here = interpretation.derivative_products(_prism_field(0.0, top=-60.0))
-    # The first derivative is taken downward, so the difference upward between heights is minus
-    # the second derivative.
-    finite_difference = -(
-        np.asarray(above["first_vertical_derivative"])
-        - np.asarray(below["first_vertical_derivative"])
-    ) / (2 * step)
-    second = np.asarray(here["second_vertical_derivative"])
+def test_on_a_level_grid_the_derivatives_agree_with_the_fourier_operators():
+    """On a level grid the model's own derivatives and harmonica's Fourier derivatives of the
+    gridded field measure the same thing; away from the rim the two agree closely."""
 
-    expected, computed = _interior(finite_difference), _interior(second)
-    assert np.corrcoef(expected.ravel(), computed.ravel())[0, 1] > 0.995
-    relative = np.sqrt(np.mean((expected - computed) ** 2)) / np.sqrt(np.mean(expected**2))
-    assert relative < 0.08
+    hm = pytest.importorskip("harmonica")
+    import xarray as xr
+
+    predict = _prism_model(top=-60.0)
+    products = _suite(predict)
+    eastings, northings = _axes()
+    grid = xr.DataArray(
+        products["residual_tmi"],
+        coords={"northing": northings, "easting": eastings},
+        dims=("northing", "easting"),
+    )
+    for name, fourier in (
+        ("first_vertical_derivative", -hm.derivative_upward(grid)),
+        ("second_vertical_derivative", hm.derivative_upward(grid, order=2)),
+    ):
+        expected, computed = _interior(fourier), _interior(products[name])
+        assert np.corrcoef(expected.ravel(), computed.ravel())[0, 1] > 0.99, name
+        relative = np.sqrt(np.mean((expected - computed) ** 2)) / np.sqrt(np.mean(expected**2))
+        assert relative < 0.1, name
+
+
+def test_on_a_draped_surface_the_derivatives_are_the_fields_at_the_surface():
+    """Walked 2 m over hills, a grid is predicted on the drape, and its derivatives are those
+    of the field at each node: a 1 m difference of the model matches a far finer one, and the
+    upward continuation is the field that height above the drape."""
+
+    predict = _prism_model(top=-60.0)
+
+    def hills(east, north):
+        return 40.0 * np.sin(east / 150.0) * np.cos(north / 210.0)
+
+    products = _suite(predict, hills, upward_heights_m=(25.0,))
+    xx, yy, elevation = _nodes(hills)
+    step = 0.01
+    vertical = (predict(xx, yy, elevation - step) - predict(xx, yy, elevation + step)) / (2 * step)
+    east = (predict(xx + step, yy, elevation) - predict(xx - step, yy, elevation)) / (2 * step)
+    north = (predict(xx, yy + step, elevation) - predict(xx, yy - step, elevation)) / (2 * step)
+    for name, expected in (
+        ("first_vertical_derivative", vertical),
+        ("horizontal_gradient", np.hypot(east, north)),
+        ("upward_25m", predict(xx, yy, elevation + 25.0)),
+    ):
+        error = np.max(np.abs(products[name] - expected)) / np.max(np.abs(expected))
+        assert error < 0.01, name
+    np.testing.assert_allclose(
+        products["tilt_derivative"], np.degrees(np.arctan2(vertical, np.hypot(east, north))),
+        atol=1.0,
+    )  # fmt: skip
 
 
 def test_pseudo_gravity_of_an_induced_pole_anomaly_peaks_over_its_source():
     hm = pytest.importorskip("harmonica")
+    import xarray as xr
+
     centre = (60.0, -40.0)
-    products = interpretation.derivative_products(
-        _dipole_field(centre=centre), inclination_deg=90.0, declination_deg=0.0
-    )
+    products = _suite(_dipole_model(centre=centre), inclination_deg=90.0, declination_deg=0.0)
     eastings, northings = _axes()
     pseudo = np.asarray(products["pseudo_gravity"])
     row, column = np.unravel_index(np.argmax(pseudo), pseudo.shape)
@@ -122,12 +161,20 @@ def test_pseudo_gravity_of_an_induced_pole_anomaly_peaks_over_its_source():
     assert pseudo[row, column] > 0 and np.isfinite(pseudo).all()
     # Differentiating the integral downward gives the reduced field back (less its mean).
     reduced = np.asarray(products["reduced_to_pole"])
-    recovered = -np.asarray(hm.derivative_upward(products["pseudo_gravity"]))
+    recovered = -np.asarray(
+        hm.derivative_upward(
+            xr.DataArray(
+                pseudo,
+                coords={"northing": northings, "easting": eastings},
+                dims=("northing", "easting"),
+            )
+        )
+    )
     assert np.corrcoef(_interior(recovered).ravel(), _interior(reduced).ravel())[0, 1] > 0.99
 
 
 def test_pseudo_gravity_needs_the_reduction_to_the_pole():
-    products = interpretation.derivative_products(_dipole_field())
+    products = _suite(_dipole_model())
     assert "reduced_to_pole" not in products and "pseudo_gravity" not in products
     assert list(products) == interpretation.derivative_product_names(reduced_to_pole=False)
 
@@ -142,25 +189,32 @@ def test_merged_derivatives_keep_the_merged_outline_and_reduce_to_the_pole():
     import geopandas as gpd
     from affine import Affine
 
+    from mining_pipeline.core.magnetics.anomalies import grid_axes
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
 
-    field = np.asarray(_dipole_field())
-    field[:20, :] = np.nan
-    field[:, -15:] = np.nan
     eastings, northings = _axes()
     x0, y0 = 600_000.0, 5_100_000.0
     transform = Affine(SPACING, 0.0, x0 + eastings[0] - 5, 0.0, -SPACING, y0 + northings[-1] + 5)
+    predict = _dipole_model(centre=(x0 + 60.0, y0 - 40.0))
+    shape = (len(northings), len(eastings))
+    xx, yy = np.meshgrid(*grid_axes(shape, transform))
+    mask = np.ones(shape, dtype=bool)
+    mask[:20, :] = False
+    mask[:, -15:] = False
+    surface = np.where(mask, 0.0, np.nan)
+    field = np.where(mask, predict(xx, yy, np.zeros(shape)), np.nan)
     readings = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"igrf_inclination_deg": [65.0, 65.2], "igrf_declination_deg": [-2.0, -2.1]},
         geometry=gpd.points_from_xy([x0, x0 + 100.0], [y0, y0 + 100.0]),
         crs=EPSG,
     )
     grids, metrics = interpretation.merged_derivative_products(
-        {"field": field, "transform": transform},
+        {"field": field, "transform": transform, "mask": mask, "surface": surface,
+         "predict": predict},
         readings,
         None,
         CampaignSettings(target_epsg=EPSG),
-    )
+    )  # fmt: skip
 
     assert set(grids) == set(
         interpretation.derivative_product_names((25.0, 50.0, 100.0), reduced_to_pole=True)
@@ -168,6 +222,7 @@ def test_merged_derivatives_keep_the_merged_outline_and_reduce_to_the_pole():
     for name, values in grids.items():
         assert np.isnan(values[:20]).all() and np.isnan(values[:, -15:]).all(), name
         assert np.isfinite(values[25:-20, 5:-20]).all(), name
+    np.testing.assert_array_equal(grids["residual_tmi"], field)
     assert metrics["merged_rtp_computed"] == 1
     assert json.loads(metrics["merged_rtp_field_basis"])["declination_reference"] == (
         "projected grid north"
@@ -175,7 +230,7 @@ def test_merged_derivatives_keep_the_merged_outline_and_reduce_to_the_pole():
 
 
 def test_vertical_derivatives_and_tilt_are_positive_over_the_source_and_tilt_zero_at_edges():
-    products = interpretation.derivative_products(_prism_field(top=-60.0))
+    products = _suite(_prism_model(top=-60.0))
     eastings, _ = _axes()
     centre = len(eastings) // 2
     first = np.asarray(products["first_vertical_derivative"])[centre]
@@ -195,9 +250,8 @@ def test_vertical_derivatives_and_tilt_are_positive_over_the_source_and_tilt_zer
 def test_euler_depths_are_unchanged_by_the_downward_derivative_convention():
     from mining_pipeline.core.magnetics import euler
 
-    hm = pytest.importorskip("harmonica")
-    field = _dipole_field(depth=80.0)
-    products = interpretation.derivative_products(field)
+    predict = _dipole_model(depth=80.0)
+    products = _suite(predict)
     eastings, northings = _axes()
     terrain = lambda e, n: np.zeros(np.shape(e))  # noqa: E731
     convention = euler.solutions_for_grids(
@@ -208,16 +262,21 @@ def test_euler_depths_are_unchanged_by_the_downward_derivative_convention():
         terrain_of=terrain,
         structural_indices=(3.0,),
     )
-    # The same solutions from harmonica's upward derivative passed straight to the solver.
-    upward = np.asarray(hm.derivative_upward(field))
+    # The same solutions from the model's upward derivative passed straight to the solver.
+    xx, yy, elevation = _nodes()
+    upward = (predict(xx, yy, elevation + 1.0) - predict(xx, yy, elevation - 1.0)) / 2.0
     direct = euler.euler_solutions(
-        np.asarray(field), eastings, northings, vertical_derivative_up=upward, structural_index=3.0
+        np.asarray(products["residual_tmi"]),
+        eastings,
+        northings,
+        vertical_derivative_up=upward,
+        structural_index=3.0,
     )
     assert len(convention) == len(direct) > 0
     np.testing.assert_allclose(
         np.sort(convention["depth_below_plane_m"]),
         np.sort([row["depth_below_plane_m"] for row in direct]),
-        rtol=0.05,
+        rtol=1e-6,
     )
     assert float(convention["depth_below_plane_m"].median()) == pytest.approx(80.0, rel=0.2)
 
@@ -225,12 +284,13 @@ def test_euler_depths_are_unchanged_by_the_downward_derivative_convention():
 def test_euler_reads_a_draped_surface_under_each_solution():
     from mining_pipeline.core.magnetics import euler
 
-    field = _dipole_field(depth=80.0, centre=(-200.0, 0.0)) + _dipole_field(
-        depth=80.0, centre=(200.0, 0.0)
+    west, east = (
+        _dipole_model(depth=80.0, centre=(-200.0, 0.0)),
+        _dipole_model(depth=80.0, centre=(200.0, 0.0)),
     )
-    products = interpretation.derivative_products(field)
+    products = _suite(lambda e, n, u: west(e, n, u) + east(e, n, u))
     eastings, northings = _axes()
-    surface = np.full(np.shape(field), 1_000.0)
+    surface = np.full(np.shape(products["residual_tmi"]), 1_000.0)
     surface[:, eastings > 0] = 1_050.0
     solutions = euler.solutions_for_grids(
         {name: np.asarray(products[name]) for name in products},
@@ -295,8 +355,6 @@ def test_a_draped_surface_follows_smoothed_terrain_and_stays_above_the_sources()
         ("horizontal_gradient", "linear", "magnetic_field", None),
         ("analytic_signal", "linear", "magnetic_field", None),
         ("tilt_derivative", "symmetric", "signed_geophysics", (-90.0, 90.0)),
-        ("horizontal_tilt_angle", "linear", "magnitude", (0.0, 90.0)),
-        ("theta_map", "linear", "magnitude", (0.0, 1.0)),
     ],
 )
 def test_every_grid_has_a_registered_colour_style(name, normalization, palette, limits):
@@ -340,8 +398,12 @@ def test_grid_tags_state_quantity_unit_definition_reference_and_style():
             assert tags[key], (name, key)
         assert tags["colour_style_version"] == color_ramps.STYLE_VERSION
     assert magnetic_grids.grid_tags("second_vertical_derivative")["units"] == "nT/m²"
-    assert "THDR/|AS|" in magnetic_grids.grid_tags("theta_map")["definition"]
-    assert magnetic_grids.grid_tags("horizontal_tilt_angle")["colour_limits"] == "0,90"
+    assert magnetic_grids.grid_tags("tilt_derivative")["colour_limits"] == "-90,90"
+    assert (
+        "central differences of the equivalent-source model"
+        in (magnetic_grids.grid_tags("first_vertical_derivative")["method"])
+    )
+    assert "above the prediction surface" in magnetic_grids.grid_tags("upward_25m")["definition"]
     assert "not mGal" in magnetic_grids.grid_tags("pseudo_gravity")["definition"]
 
 
@@ -350,29 +412,29 @@ def test_campaign_rasters_are_recognised_by_product_and_ordered_by_the_registry(
 
     names = [
         "X_Phase11_Magnetic_upward_100m_v01.tif",
-        "X_Phase11_Magnetic_theta_map_v01.tif",
+        "X_Phase11_Magnetic_analytic_signal_v01.tif",
         "X_Phase11_Magnetic_upward_25m_v01.tif",
         "X_Phase11_Magnetic_tilt_derivative_v01.tif",
-        "X_Phase11_Magnetic_horizontal_tilt_angle_v01.tif",
         "X_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
     ]
     products = [magnetic_grids.product_of(Path(name)) for name in names]
     assert products == [
         "upward_100m",
-        "theta_map",
+        "analytic_signal",
         "upward_25m",
         "tilt_derivative",
-        "horizontal_tilt_angle",
         "residual_tmi",
     ]
     assert sorted((name or "" for name in products), key=magnetic_grids.order_key) == [
         "residual_tmi",
+        "analytic_signal",
         "tilt_derivative",
-        "horizontal_tilt_angle",
-        "theta_map",
         "upward_25m",
         "upward_100m",
     ]
+    # The edge angles were withdrawn on 9 December 2026; a file of theirs is no campaign grid.
+    with pytest.raises(KeyError):
+        interpretation.grid_product("theta_map")
     assert magnetic_grids.product_of(Path("X_Magnetic_Merged_Distance_To_Reading_v01.tif")) is None
 
 
@@ -384,8 +446,8 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
 
     products = {
         name: np.asarray(values)
-        for name, values in interpretation.derivative_products(
-            _dipole_field(), inclination_deg=90.0, declination_deg=0.0
+        for name, values in _suite(
+            _dipole_model(), inclination_deg=90.0, declination_deg=0.0
         ).items()
     }
     eastings, northings = _axes()
@@ -399,7 +461,7 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["licence"]}, geometry=[box(x0 - 900, y0 - 900, x0 + 900, y0 + 900)], crs=EPSG
     )
-    selected = {name: products[name] for name in ("residual_tmi", "theta_map")}
+    selected = {name: products[name] for name in ("residual_tmi", "tilt_derivative")}
     outputs = magnetic_grids.write_map_sheets(
         tmp_path,
         "SYN",
@@ -414,15 +476,18 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     # The second block lies off the grid, so it has nothing to draw and gets no sheet.
     assert [path.name for path in sheets] == [
         "MAG-B01_01_residual_tmi.png",
-        "MAG-B01_02_theta_map.png",
+        "MAG-B01_02_tilt_derivative.png",
     ]
     assert all(path.parent == magnetic_grids.sheet_directory(tmp_path, "SYN") for path in sheets)
     methods = json.loads((sheets[0].parent / "Map_Methods.json").read_text(encoding="utf-8"))
     records = {record["product"]: record for record in methods["sheets"]}
-    assert records["theta_map"]["color_scale"]["minimum"] == 0.0
-    assert records["theta_map"]["color_scale"]["maximum"] == 1.0
+    assert records["tilt_derivative"]["color_scale"]["minimum"] == -90.0
+    assert records["tilt_derivative"]["color_scale"]["maximum"] == 90.0
     assert records["residual_tmi"]["color_scale"]["palette_name"] == "geophysics rainbow"
-    assert set(methods["palettes"]) == {"geophysics rainbow", "cividis"}
+    assert set(methods["palettes"]) == {
+        "geophysics rainbow",
+        color_ramps.PALETTE_NAMES["signed_geophysics"],
+    }
     # Each grid is drawn between its cell centres as an image alone: its contours are the 3-D
     # view's (the owner's request of 7 December 2026), so no sheet records any.
     assert not [record for record in methods["sheets"] if "contours" in record]
@@ -632,9 +697,7 @@ def test_a_derivative_is_contoured_at_zero_alone_in_the_3d_view(product):
     assert not positive.lines
 
 
-@pytest.mark.parametrize(
-    "product", ["horizontal_gradient", "analytic_signal", "horizontal_tilt_angle", "theta_map"]
-)
+@pytest.mark.parametrize("product", ["horizontal_gradient", "analytic_signal"])
 def test_an_edge_detector_is_drawn_without_contours(product):
     """The grids that mark edges by their highs have no level that marks a boundary; contoured,
     they ring every high, so neither their sheets nor the 3-D view's drapes and layers draw

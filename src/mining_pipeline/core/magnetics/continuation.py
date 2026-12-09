@@ -155,7 +155,12 @@ def continue_readings(
         }
 
     lines = _leave_one_line_out(
-        readings, "levelled_nt", settings, also=continued_difference, **parameters
+        readings,
+        "levelled_nt",
+        settings,
+        also=continued_difference,
+        depth=parameters["depth"],
+        damping=parameters["damping"],
     )
     counted = [row for row in lines if row.get("continued_bins")]
     if not counted:

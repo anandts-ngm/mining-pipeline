@@ -402,3 +402,61 @@ def test_a_huber_fit_runs_through_the_magnetic_solver_and_records_how_it_ended()
         "optimizer_tolerance",
     }
     assert diagnostics["bounds_si"] == [0.0, 1.0] and diagnostics["maximum_irls_cycles"] == 3
+
+
+def _record_with_gaps():
+    """A 4 h base record at 5 s with a smooth diurnal swing and a 120 s gap in it, a second record
+    an hour after it ends, and walking readings in the gap, between the records, and in a gap
+    wider than the record holds 30 cuts of."""
+
+    rng = np.random.default_rng(3)
+    start = pd.Timestamp("2025-08-20 01:00", tz="UTC")
+    seconds = np.arange(0.0, 4 * 3600.0, 5.0)
+    seconds = seconds[~((seconds > 3000.0) & (seconds < 3120.0))]
+    seconds = seconds[~((seconds > 9000.0) & (seconds < 13_000.0))]
+    field = 58_650.0 + 12.0 * np.sin(seconds / 2400.0) + rng.normal(0.0, 0.05, len(seconds))
+    later = np.arange(0.0, 3600.0, 5.0)
+    base = pd.DataFrame(
+        {
+            "timestamp_utc": list(start + pd.to_timedelta(seconds, unit="s"))
+            + list(start + pd.to_timedelta(5 * 3600.0 + later, unit="s")),
+            "mag_nt": np.r_[field, 58_655.0 + 0.05 * rng.normal(size=len(later))],
+            "base_source": ["Base_0820.txt"] * len(seconds) + ["Base_0820b.txt"] * len(later),
+        }
+    )
+    walk = pd.DataFrame(
+        {
+            "timestamp_utc": [
+                start + pd.Timedelta(seconds=3060.0),
+                start + pd.Timedelta(seconds=4.5 * 3600.0),
+                start + pd.Timedelta(seconds=11_000.0),
+            ],
+            "platform_corrected_nt": [58_700.0, 58_700.0, 58_700.0],
+        }
+    )
+    return base, walk, start
+
+
+def test_a_gap_within_one_base_record_is_bridged_with_the_error_measured_on_the_record():
+    """Nudengiin Khar's 1,270 uncovered walking readings all fall in gaps of 35-415 s within one
+    base record, across which linear interpolation reproduces the record's own field to
+    0.10-0.24 nT RMS; outside a record they kept the 10.8 nT spread of the field."""
+
+    from mining_pipeline.core.magnetics.corrections import apply_optional_base_correction
+
+    base, walk, start = _record_with_gaps()
+    result, metrics = apply_optional_base_correction(
+        walk, base, CampaignSettings(target_epsg=32647)
+    )
+    bridged, between, too_wide = result.to_dict("records")
+    assert bridged["diurnal_correction_applied"]
+    truth = 58_650.0 + 12.0 * np.sin(3060.0 / 2400.0)
+    assert bridged["base_mag_nt"] == pytest.approx(truth, abs=0.5)
+    assert 0.0 < bridged["diurnal_gap_uncertainty_nt"] < 0.5
+    assert not between["diurnal_correction_applied"]
+    assert not too_wide["diurnal_correction_applied"]
+    assert between["diurnal_gap_uncertainty_nt"] == metrics["base_gap_uncertainty_nt"] > 1.0
+    assert metrics["base_bridged_observations"] == 1
+    assert metrics["base_bridged_max_gap_s"] == pytest.approx(120.0)
+    assert metrics["base_gap_observations"] == 2
+    assert metrics["base_coverage_fraction"] == pytest.approx(1 / 3)

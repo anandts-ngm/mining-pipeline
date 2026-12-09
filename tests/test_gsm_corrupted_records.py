@@ -186,9 +186,10 @@ def test_a_declared_day_must_name_a_base_record_of_one_day(tmp_path):
 def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_package(
     tmp_path,
 ):
-    """A walking export whose rows hold degrees under the UTM ``X Y`` header, and the
-    contractor's compiled TMI table, are bound with the run but read as nothing; the run says
-    why and the magnetics package names them on its Methods sheet."""
+    """The contractor's compiled TMI table is bound with the run but read as nothing; the run
+    says why and the magnetics package names it on its Methods sheet. A walking export whose rows
+    hold degrees under the UTM ``X Y`` header is a walking survey like any other: its positions
+    are projected when it is read."""
 
     raw = tmp_path / "Raw Data"
     day = raw / "Original Survey Raw" / "0807"
@@ -200,6 +201,9 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
         for i in range(50)
     ]
     (day / "Walk_006_0807-2.txt").write_text(GSM19W_V7_HEADER + "\n".join(degrees) + "\n", "utf-8")
+    (day / "Walk_006_0807-3.txt").write_text(
+        GSM19W_V7_HEADER + "memory cleared\nbattery 12.1 V\n", "utf-8"
+    )
     (raw / "NGM_XV-022904_Magnetic_TMI_Part1.csv").write_text(
         "X;Y;TMI_raw;TMI_diurnal_corrected;Elevation\n279101.24;5010594.5;58433.82;58525.5;1506\n",
         "utf-8",
@@ -207,10 +211,13 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
 
     inputs = acquisition.discover_campaign(raw)
 
-    assert [path.name for path in inputs.ground_survey] == ["Walk_006_0807.txt"]
+    assert sorted(path.name for path in inputs.ground_survey) == [
+        "Walk_006_0807-2.txt",
+        "Walk_006_0807.txt",
+    ]
     reasons = {path.name: reason for path, reason in inputs.not_read}
     assert reasons == {
-        "Walk_006_0807-2.txt": acquisition.NOT_READ_UNRECOGNISED,
+        "Walk_006_0807-3.txt": acquisition.NOT_READ_UNRECOGNISED,
         "NGM_XV-022904_Magnetic_TMI_Part1.csv": acquisition.NOT_READ_PROCESSED,
     }
     assert set(inputs.ignored) == {path for path, _ in inputs.not_read}
@@ -219,8 +226,11 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
 
     rows = _provenance(inputs, (), None, None, None)
     not_read = {row["source_file"]: row for row in rows if row["role"] == "not read"}
-    assert not_read["Walk_006_0807-2.txt"]["not_read_reason"] == acquisition.NOT_READ_UNRECOGNISED
-    assert not_read["Walk_006_0807-2.txt"]["processing_disposition"] == "NOT_READ"
+    table = not_read["NGM_XV-022904_Magnetic_TMI_Part1.csv"]
+    assert table["not_read_reason"] == acquisition.NOT_READ_PROCESSED
+    assert table["processing_disposition"] == "NOT_READ"
+    assert "Walk_006_0807-2.txt" not in not_read
+    assert not_read["Walk_006_0807-3.txt"]["not_read_reason"] == acquisition.NOT_READ_UNRECOGNISED
 
     many = [
         {"role": "not read", "source_file": f"photo_{n:02d}.jpg", "not_read_reason": "a photo"}
@@ -236,13 +246,13 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
 
     statement = acquisition.not_read_statement(rows)
     assert statement is not None
-    assert "Walk_006_0807-2.txt (" + acquisition.NOT_READ_UNRECOGNISED + ")" in statement
     assert "NGM_XV-022904_Magnetic_TMI_Part1.csv (" + acquisition.NOT_READ_PROCESSED in statement
+    assert "Walk_006_0807-3.txt (" + acquisition.NOT_READ_UNRECOGNISED + ")" in statement
     assert (
         acquisition.not_read_statement([row for row in rows if row["role"] != "not read"]) is None
     )
 
     context = SimpleNamespace(
-        run=SimpleNamespace(manifest={"sources": rows}), terrain=None, geology=()
+        run=SimpleNamespace(manifest={"sources": rows}, lines={}), terrain=None, geology=()
     )
     assert statement in magnetics_package._methods(context)  # ty: ignore[invalid-argument-type]

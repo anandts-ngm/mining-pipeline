@@ -27,6 +27,9 @@ from mining_pipeline.core.magnetics import (
     levelling,
     qaqc,
 )
+from mining_pipeline.core.magnetics import (
+    euler as euler_depths,
+)
 from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
     CampaignSettings,
@@ -564,7 +567,7 @@ def _airborne_survey(
             regrid=grid,
         )
     )
-    grids, transform, cv_rows, grid_metrics, grid_surface = gridded
+    grids, transform, cv_rows, grid_metrics, grid_surface, _support = gridded
     state.metrics.update(regrid_metrics)
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
@@ -806,6 +809,8 @@ def _campaign_support(
         if survey.airborne
         else (None, None)
     )
+    if survey.ground_campaign is not None:
+        state.gaps.append(euler_depths.walking_grid_note(survey.ground_campaign.metrics))
     # The IP lines are read before the scene so it can name them beside the blocks.
     ip_support = magnetic_context.ip_line_support(
         roots,
@@ -857,6 +862,11 @@ def _campaign_support(
 
 def _pick_anomalies(survey: _Survey, boundary, target_epsg: int):
     walked = survey.ground_campaign
+    metrics = survey.state.metrics if survey.airborne else walked.metrics
+    prefix = "" if survey.airborne else "grid_"
+    rtp_supported = bool(survey.airborne and survey.state.checks.get("rtp_assumption_supported"))
+    inclination = metrics.get(f"{prefix}rtp_inclination_deg")
+    inclination_deg = None if inclination is None else float(inclination)
     if survey.airborne:
         # Picked with the walked blocks: they cover ground no flight reached, and the strongest
         # anomaly on a block can be one only they recorded.
@@ -869,12 +879,22 @@ def _pick_anomalies(survey: _Survey, boundary, target_epsg: int):
             ground_grids=None if walked is None else walked.grids,
             ground_transform=None if walked is None else walked.transform,
             ground_coverage=None if walked is None else walked.coverage,
+            rtp_supported=rtp_supported,
+            inclination_deg=inclination_deg,
         )
     else:
         picks = anomalies.pick_anomalies(
-            survey.grids, survey.transform, boundary, epsg=target_epsg, coverage=survey.coverage
+            survey.grids,
+            survey.transform,
+            boundary,
+            epsg=target_epsg,
+            coverage=survey.coverage,
+            rtp_supported=rtp_supported,
+            inclination_deg=inclination_deg,
         )
-    survey.state.metrics.update(anomalies.pick_summary(picks, survey.grids))
+    survey.state.metrics.update(
+        anomalies.pick_summary(picks, survey.grids, rtp_supported=rtp_supported)
+    )
     return picks
 
 
@@ -972,6 +992,11 @@ def _write_campaign(
     )
     ground_rasters = (
         products.write_ground_rasters(output_dir, data_prefix, target_epsg, walked, settings)
+        if walked is not None
+        else ()
+    )
+    ground_support = (
+        magnetic_maps.write_ground_support_rasters(output_dir, data_prefix, target_epsg, walked)
         if walked is not None
         else ()
     )
@@ -1094,6 +1119,7 @@ def _write_campaign(
         *figures,
         *merged.rasters,
         *merged.support,
+        *ground_support,
         *(
             (Path(dem_path), Path(dem_path).with_suffix(".json"))
             if state.metrics.get("terrain_source") == "dem+drape-derived" and dem_path is not None

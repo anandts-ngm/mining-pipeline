@@ -505,15 +505,40 @@ def _depth_slice_quantity(raster: Path) -> str:
     )
 
 
-def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> list:
-    """The merged field's interpolated-cell mask (ticked) and distance-to-reading grid."""
+def _support_qgis_layer_set(project_path: Path, output_dir, prefix: str) -> list:
+    """The merged field's and the walking grid's interpolated-cell masks (ticked), their
+    distance-to-reading grids and the walking grid's expected error."""
 
     mask, distance = magnetic_maps.merged_support_paths(output_dir, prefix)
+    layers = _support_qgis_layers(project_path, mask, distance, "Merged field")
+    ground_mask, ground_distance, ground_error = magnetic_maps.ground_support_paths(
+        output_dir, prefix
+    )
+    layers += _support_qgis_layers(project_path, ground_mask, ground_distance, "Walking grid")
+    if ground_error.is_file():
+        layers.append(
+            replace(
+                _qgis_raster_layer(
+                    Path(project_path),
+                    ground_error,
+                    quantity="magnitude",
+                    group="Walking grid support",
+                    visible=False,
+                ),
+                name="Walking grid: expected error (nT)",
+            )
+        )
+    return layers
+
+
+def _support_qgis_layers(project_path: Path, mask: Path, distance: Path, label: str) -> list:
+    """One field's interpolated-cell mask and distance-to-reading grid, where written."""
+
     layers = []
     if mask.is_file():
         layers.append(
             qgis_project.QgzLayer(
-                "Merged field: interpolated, not measured",
+                f"{label}: interpolated, not measured",
                 os.path.relpath(mask, Path(project_path).parent).replace("\\", "/"),
                 "Raster",
                 provider="gdal",
@@ -524,7 +549,7 @@ def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> 
                     ramp=((0.0, "#5d6d7e"), (1.0, "#5d6d7e")),
                     opacity=0.45,
                 ),
-                group="Merged field support",
+                group=f"{label} support",
                 visible=True,
                 read_only=True,
             )
@@ -536,10 +561,10 @@ def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> 
                     Path(project_path),
                     distance,
                     quantity="distance_to_reading",
-                    group="Merged field support",
+                    group=f"{label} support",
                     visible=False,
                 ),
-                name="Merged field: distance to nearest reading (m)",
+                name=f"{label}: distance to nearest reading (m)",
             )
         )
     return layers
@@ -696,7 +721,7 @@ def write_qgis(
             ),
         )
     # Inserted after the field rasters so the interpolated-cell mask draws over the merged field.
-    for layer in reversed(_merged_support_qgis_layers(path, output_dir, prefix)):
+    for layer in reversed(_support_qgis_layer_set(path, output_dir, prefix)):
         layers.insert(0, layer)
     if not technical:
         overlays = [layer for layer in layers if layer.provider != "gdal"]

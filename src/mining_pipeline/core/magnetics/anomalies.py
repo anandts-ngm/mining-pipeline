@@ -1,12 +1,14 @@
 """Pick discrete magnetic anomalies from the interpretation grids.
 
-The pick is made on the residual field: its local extremes (positive or negative, so remanent and
-reversed bodies are kept) sit over the anomaly, whereas the analytic signal peaks over source edges
-and would return a ring of picks around one compact body. Each pick is attributed with the analytic
-signal, tilt and vertical derivative at the same cell, a footprint estimate, its polarity, and
+The pick is made on the reduction to the pole where the run accepted the induced-magnetisation
+assumption it rests on, and otherwise on the analytic signal, which peaks over a body and depends
+far less on the direction of its magnetisation (``pick_anomalies``). A total-field anomaly at a
+mid-latitude inclination is a high beside a low, both offset from the body, and picking it lists
+one body twice. Each pick is attributed with the residual field, analytic signal, tilt and
+vertical derivative at the same cell, a footprint estimate, the sign of the residual field's
+larger lobe around it (``polarity``, flagged where it opposes the inducing field's sign), and
 geographic coordinates so it can be located in the field. A pick stands more than three robust
-standard deviations of the residual clear of its background (``pick_levels``). The list keeps the
-strongest ``max_picks`` and says how many picks that cap dropped.
+standard deviations clear of its background (``pick_levels``), and every such pick is kept.
 
 A pick is a magnetisation contrast in a 2-D grid, not mineralisation and not a body: every pick
 row carries that caveat verbatim in its ``qualification`` column, so the GeoPackage layer, the
@@ -38,6 +40,8 @@ PICK_COLUMNS = (
     "analytic_signal_nt_m",
     "residual_tmi_nt",
     "polarity",
+    "dominant_lobe_nt",
+    "remanence_indicated",
     "tilt_deg",
     "first_vertical_derivative_nt_m",
     "footprint_m",
@@ -49,9 +53,19 @@ PICK_COLUMNS = (
 #: A median absolute deviation as the standard deviation of a normal distribution that has it:
 #: one over 0.67449, the 75th percentile of the standard normal distribution.
 MAD_TO_SD = 1.4826
-#: The pick column holding how many picks of the row's own system (flown or walked, each
-#: picked under the cap on its own grid) the cap on the list dropped.
-DROPPED_COLUMN = "picks_dropped_by_cap"
+#: The inducing inclination, in degrees either side of the equator, from which a body magnetised
+#: by induction alone gives a total-field anomaly whose larger lobe has the sign of the
+#: inclination: a high in the northern hemisphere, a low in the southern (Blakely 1995, ch. 12).
+#: Below it the anomaly of an induced body is dominated by its low even in the north.
+POLARITY_MIN_INCLINATION_DEG = 45.0
+REMANENCE_BASIS = (
+    "A pick whose larger residual-field lobe within its footprint has the opposite sign to the "
+    "inducing inclination (a dominant low under a field inclined 45 degrees or more downward) "
+    "cannot be produced by magnetisation induced by the present field: it marks remanent "
+    "magnetisation opposed to it, or a body less magnetic than its surroundings (Blakely 1995, "
+    "Potential Theory in Gravity and Magnetic Applications, ch. 12; Clark 1997, AGSO J. Aust. "
+    "Geol. Geophys. 17(2):83-103)."
+)
 
 
 def grid_axes(shape: tuple[int, int], transform) -> tuple[np.ndarray, np.ndarray]:
@@ -91,22 +105,37 @@ def pick_anomalies(
     coverage=None,
     sigma: float = 3.0,
     min_separation_m: float | None = None,
-    max_picks: int = 60,
+    rtp_supported: bool = False,
+    inclination_deg: float | None = None,
 ):
-    """Return a GeoDataFrame of ranked anomaly picks (possibly empty, never None)."""
+    """Every anomaly above the pick threshold, ranked, as a GeoDataFrame (possibly empty).
+
+    The grid picked (:func:`_pick_basis`) is the reduction to the pole where the run accepted
+    the induced-magnetisation assumption it rests on (``rtp_supported``), else the analytic
+    signal, whose peaks sit over a body's edges and top and move far less with the direction of
+    its magnetisation than the total field's, not at all for a 2-D body (Nabighian 1972; Roest,
+    Verhoef & Pilkington 1992; Li 2006, Geophysics 71:L13-L16). A total-field anomaly at a
+    mid-latitude inclination is a high beside a low, both offset from the body, so picking it
+    lists one body twice and neither pick over it. Every pick is kept; how many a sheet names is the
+    sheet's business, not the table's.
+
+    ``polarity`` is the sign of the larger lobe of the plane-detrended residual field within
+    the pick's footprint (``dominant_lobe_nt``), and ``remanence_indicated`` marks a lobe whose
+    sign opposes the inducing field's under ``inclination_deg`` (``REMANENCE_BASIS``).
+    """
 
     import geopandas as gpd
     import pandas as pd
     from pyproj import Transformer
     from scipy import ndimage
 
-    basis = _pick_basis(grids)
+    basis = _pick_basis(grids, rtp_supported=rtp_supported)
     signed = np.asarray(grids[basis], dtype=float)
-    if basis == "residual_tmi":
+    if basis != "analytic_signal":
         # A residual still carries the regional level IGRF did not remove; a body then shows as a
         # dip in |residual| instead of a peak. Take a first-order surface out before picking.
         signed = _remove_plane(signed, transform, coverage)
-    values = np.abs(signed) if basis == "residual_tmi" else signed
+    values = np.abs(signed) if basis != "analytic_signal" else signed
     spacing = float(transform.a)
     eastings, northings = grid_axes(values.shape, transform)
     boundary_union = boundary.geometry.union_all()
@@ -115,7 +144,7 @@ def pick_anomalies(
     if not finite.any():
         return empty
 
-    threshold, strong = pick_levels(signed[finite], signed=basis == "residual_tmi", sigma=sigma)
+    threshold, strong = pick_levels(signed[finite], signed=basis != "analytic_signal", sigma=sigma)
 
     separation = min_separation_m if min_separation_m is not None else max(5.0 * spacing, 50.0)
     size = max(3, int(round(separation / spacing)) | 1)
@@ -128,7 +157,10 @@ def pick_anomalies(
     from shapely.geometry import Point
 
     inverse = Transformer.from_crs(epsg, 4326, always_xy=True)
-    residual = signed if basis == "residual_tmi" else grids.get("residual_tmi")
+    residual = grids.get("residual_tmi")
+    detrended = (
+        None if residual is None else _remove_plane(np.asarray(residual), transform, coverage)
+    )
     analytic = grids.get("analytic_signal")
     tilt = grids.get("tilt_derivative")
     vertical = grids.get("first_vertical_derivative")
@@ -139,21 +171,20 @@ def pick_anomalies(
         if not boundary_union.covers(Point(easting, northing)):
             continue
         amplitude = float(values[row, column])
-        residual_value = _cell(residual, row, column)
+        footprint = _footprint(values, row, column, amplitude, spacing)
+        lobe = _dominant_lobe(detrended, row, column, max(footprint, separation) / spacing)
         rows.append(
             {
                 "easting_m": easting,
                 "northing_m": northing,
                 "analytic_signal_nt_m": _cell(analytic, row, column),
-                "residual_tmi_nt": residual_value,
-                "polarity": (
-                    "negative"
-                    if math.isfinite(residual_value) and residual_value < 0
-                    else "positive"
-                ),
+                "residual_tmi_nt": _cell(residual, row, column),
+                "polarity": "negative" if math.isfinite(lobe) and lobe < 0 else "positive",
+                "dominant_lobe_nt": lobe,
+                "remanence_indicated": _remanence_indicated(lobe, inclination_deg),
                 "tilt_deg": _cell(tilt, row, column),
                 "first_vertical_derivative_nt_m": _cell(vertical, row, column),
-                "footprint_m": _footprint(values, row, column, amplitude, spacing),
+                "footprint_m": footprint,
                 "strength": "high" if amplitude >= strong else "moderate",
                 "pick_basis": basis,
                 "_amplitude": amplitude,
@@ -162,9 +193,7 @@ def pick_anomalies(
     if not rows:
         return empty
     frame = pd.DataFrame(rows).sort_values("_amplitude", ascending=False)
-    frame = _one_pick_per_anomaly(frame.reset_index(drop=True))
-    dropped = max(0, len(frame) - max_picks)
-    frame = frame.head(max_picks).reset_index(drop=True)
+    frame = _one_pick_per_anomaly(frame.reset_index(drop=True)).reset_index(drop=True)
     frame["rank"] = np.arange(1, len(frame) + 1)
     frame["anomaly_id"] = [f"AN-{index:03d}" for index in frame["rank"]]
     longitude, latitude = inverse.transform(
@@ -179,7 +208,7 @@ def pick_anomalies(
         frame,
         geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
         crs=f"EPSG:{epsg}",
-    ).assign(threshold_value=threshold, **{DROPPED_COLUMN: dropped})
+    ).assign(threshold_value=threshold)
 
 
 def pick_levels(values, *, signed: bool, sigma: float = 3.0) -> tuple[float, float]:
@@ -324,11 +353,39 @@ def _plane_removed(values: np.ndarray, fit_on: np.ndarray, transform) -> np.ndar
     return values - plane
 
 
-def _pick_basis(grids: dict[str, np.ndarray]) -> str:
-    for basis in ("residual_tmi", "analytic_signal"):
+def _pick_basis(grids: dict[str, np.ndarray], *, rtp_supported: bool = False) -> str:
+    """The grid anomalies are picked on (:func:`pick_anomalies`)."""
+
+    order = ("reduced_to_pole",) if rtp_supported else ()
+    for basis in (*order, "analytic_signal", "residual_tmi"):
         if basis in grids:
             return basis
     raise MagneticCampaignError("anomaly picking needs a residual_tmi or analytic_signal grid")
+
+
+def _dominant_lobe(residual, row: int, column: int, radius_cells: float) -> float:
+    """The detrended residual of larger magnitude, high or low, within ``radius_cells``."""
+
+    if residual is None:
+        return float("nan")
+    reach = max(1, int(math.ceil(radius_cells)))
+    window = np.asarray(residual)[
+        max(0, row - reach) : row + reach + 1, max(0, column - reach) : column + reach + 1
+    ]
+    if not np.isfinite(window).any():
+        return float("nan")
+    high, low = float(np.nanmax(window)), float(np.nanmin(window))
+    return high if high >= -low else low
+
+
+def _remanence_indicated(lobe: float, inclination_deg: float | None) -> bool:
+    """Whether the dominant lobe opposes the inducing field's sign (see ``REMANENCE_BASIS``)."""
+
+    if inclination_deg is None or not math.isfinite(lobe) or lobe == 0:
+        return False
+    if abs(float(inclination_deg)) < POLARITY_MIN_INCLINATION_DEG:
+        return False
+    return bool(np.sign(lobe) != np.sign(float(inclination_deg)))
 
 
 GROUND_BLOCK_ID = "GROUND"
@@ -369,7 +426,7 @@ def pick_with_ground_survey(
         boundary,
         epsg=epsg,
         coverage=ground_coverage,
-        **kwargs,
+        **{**kwargs, "rtp_supported": False},
     )
     if len(ground) and ground_coverage is not None and len(ground_coverage):
         # The grid runs a line buffer beyond the walk; a pick out there is interpolated.
@@ -406,19 +463,24 @@ def pick_with_ground_survey(
     )
 
 
-def pick_summary(picks, grids: dict[str, np.ndarray]) -> dict[str, float | int | str]:
-    basis = _pick_basis(grids)
+def pick_summary(
+    picks, grids: dict[str, np.ndarray], *, rtp_supported: bool = False
+) -> dict[str, float | int | str]:
+    basis = _pick_basis(grids, rtp_supported=rtp_supported)
     summary: dict[str, float | int | str] = {
         "anomaly_picks": int(len(picks)),
         "anomaly_pick_basis": basis,
-        "anomaly_regional_removed": "first-order plane" if basis == "residual_tmi" else "none",
+        "anomaly_regional_removed": "none" if basis == "analytic_signal" else "first-order plane",
         "anomaly_picks_high": int((picks["strength"] == "high").sum()) if len(picks) else 0,
-        # A merged table holds the picks of two systems, each cut at the cap on its own grid.
-        "anomaly_picks_dropped_by_cap": (
-            int(picks.groupby("pick_basis")[DROPPED_COLUMN].first().sum())
-            if len(picks) and DROPPED_COLUMN in picks
+        "anomaly_picks_negative": (
+            int((picks["polarity"] == "negative").sum()) if len(picks) else 0
+        ),
+        "anomaly_picks_remanence_indicated": (
+            int(picks["remanence_indicated"].astype(bool).sum())
+            if len(picks) and "remanence_indicated" in picks
             else 0
         ),
+        "anomaly_remanence_basis": REMANENCE_BASIS,
         "anomaly_pick_qualification": INTERPRETATION_CAVEAT,
     }
     if len(picks) and "block_id" in picks:

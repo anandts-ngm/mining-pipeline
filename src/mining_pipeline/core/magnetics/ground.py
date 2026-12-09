@@ -37,6 +37,9 @@ class GroundCampaign:
     coverage_gaps: Any = None
     #: The elevation each grid cell was predicted at, south row first like the grids.
     prediction_surface: Any = None
+    #: How well each grid cell is measured (``interpretation.grid_support``): ``distance_m``,
+    #: ``error_nt`` and the ``inferred`` cells, south row first like the grids.
+    support: Any = None
 
 
 #: Firmware v7 writes ``/X Y elevation nT sq …`` on line 4; v9 adds ``/UTC`` and a UTM-zone line and
@@ -107,7 +110,7 @@ def estimate_dem_vertical_alignment(
 
     from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
-    frames = [_parse_gsm_walking_file(path) for path in paths]
+    frames = [_parse_gsm_walking_file(path, epsg=settings.target_epsg) for path in paths]
     frame = pd.concat(frames, ignore_index=True)
     usable = (
         frame["signal_quality_code"].eq(99)
@@ -238,7 +241,7 @@ def process_ground_campaign(
     seen = set()
     duplicate_rows = 0
     for path in paths:
-        frame = _parse_gsm_walking_file(path, cache_root=cache_root)
+        frame = _parse_gsm_walking_file(path, epsg=settings.target_epsg, cache_root=cache_root)
         identity = frame.attrs["normalized_source_id"]
         duplicate = identity in seen
         source_records.append(
@@ -259,6 +262,11 @@ def process_ground_campaign(
             frame["_track"] = str(path)
             parsed.append(frame)
     malformed_rows = int(sum(frame.attrs.get("malformed_rows", 0) for frame in parsed))
+    geographic_files = {
+        str(frame["source_file"].iloc[0]): int(frame.attrs["geographic_positions"])
+        for frame in parsed
+        if frame.attrs.get("geographic_positions")
+    }
     raw = pd.concat(parsed, ignore_index=True)
     declared_zones = sorted({zone for zone in raw["declared_utm_zone"].astype(str) if zone})
     for zone in declared_zones:
@@ -395,7 +403,17 @@ def process_ground_campaign(
         "axis was taken as one line.",
         "No ground tie or repeat lines were identified; the ground grid is not line-levelled.",
     ]
-    if len(declared_zones) < len(paths) or not declared_zones:
+    if geographic_files:
+        gaps.append(
+            f"{_listed(sorted(geographic_files))} recorded positions as WGS 84 latitude and "
+            f"longitude ({sum(geographic_files.values()):,} readings); they were projected to "
+            f"EPSG:{settings.target_epsg}."
+        )
+    if any(
+        not frame.attrs.get("geographic_positions")
+        and not frame["declared_utm_zone"].astype(str).str.len().gt(0).any()
+        for frame in parsed
+    ):
         gaps.append(
             "Not every GSM-19W header declares a UTM zone; undeclared coordinates were validated "
             "in the project CRS."
@@ -410,11 +428,22 @@ def process_ground_campaign(
     if base is None or base.empty:
         gaps.append("No contemporaneous base record was supplied for the ground survey.")
     elif not base_complete:
-        gaps.append("The ground base record does not cover every retained observation.")
-    if not base_complete:
         gaps.append(
-            "Uncovered ground observations retain the measured field for provisional interpretation; "
-            "their diurnal variability is unquantified by the sensor/base noise uncertainty proxy."
+            f"{base_metrics['base_gap_observations']:,} walking reading(s) lie outside the base "
+            "record or across a gap in it too wide to bridge. They keep the measured field "
+            "(shifted by the datum less the station's typical field where one fixed station is "
+            "declared) and carry the base field's RMS variation about its levels "
+            f"({base_metrics['base_gap_uncertainty_nt']:.2f} nT) as an uncertainty of their own, "
+            "which weights them down in the gridding fit."
+        )
+    if base_metrics.get("base_bridged_observations"):
+        gaps.append(
+            f"{base_metrics['base_bridged_observations']:,} walking reading(s) fall in gaps of up "
+            f"to {base_metrics['base_bridged_max_gap_s']:.0f} s within one base record; the base "
+            "field was interpolated linearly across each gap, whose error measured on the "
+            "record's own unbroken stretches (at most "
+            f"{base_metrics['base_bridge_uncertainty_max_nt']:.2f} nT RMS) they carry as an "
+            "uncertainty."
         )
     igrf = corrections.igrf14(points)
     for column in igrf:
@@ -432,10 +461,17 @@ def process_ground_campaign(
     points["uncertainty_nt"] = corrections.observation_uncertainty(
         points, base_nt=base_noise, level_nt=0.0
     )
-    points["uncertainty_basis"] = np.where(
-        points["diurnal_correction_applied"],
-        "sensor/base noise and 1 nT model proxy",
-        "sensor/base noise, 1 nT model proxy and the RMS diurnal variation of the base records",
+    points["uncertainty_basis"] = np.select(
+        (
+            ~points["diurnal_correction_applied"],
+            np.asarray(points.get("diurnal_gap_uncertainty_nt", np.zeros(len(points))), float)
+            > 0.0,
+        ),
+        (
+            "sensor/base noise, 1 nT model proxy and the RMS diurnal variation of the base records",
+            "sensor/base noise, 1 nT model proxy and the measured error of bridging a base gap",
+        ),
+        default="sensor/base noise and 1 nT model proxy",
     )
     points.attrs["position_error"] = _position_error(points, nominal_spacing, settings)
     lines, blanking = assign_blanking(
@@ -462,14 +498,16 @@ def process_ground_campaign(
             points["gps_altitude_m"].to_numpy(float),
         )
     grid_settings = replace(settings, line_buffer_m=30.0, inversion_mode="off")
-    grids, transform, _cv_rows, grid_metrics, surface = interpretation.build_interpretation_grids(
-        points,
-        lines,
-        coverage,
-        grid_settings,
-        induced_magnetization_supported=False,
-        terrain_of=terrain_of,
-        clearance_m=float(settings.ground_sensor_height_m),
+    grids, transform, _cv_rows, grid_metrics, surface, support = (
+        interpretation.build_interpretation_grids(
+            points,
+            lines,
+            coverage,
+            grid_settings,
+            induced_magnetization_supported=False,
+            terrain_of=terrain_of,
+            clearance_m=float(settings.ground_sensor_height_m),
+        )
     )
 
     comparable = points[["instrument_corrected_nt", "diurnal_corrected_nt"]].dropna()
@@ -495,6 +533,7 @@ def process_ground_campaign(
         "survey_axis_deg": float(axis),
         "walking_passes": int(raw.loc[raw["_pass"].ge(0), "_pass"].nunique()),
         "declared_utm_zones": ",".join(declared_zones) or "none",
+        "geographic_position_files": json.dumps(geographic_files, sort_keys=True),
         "line_spacing_nominal_m": nominal_spacing,
         "block_gap_threshold_m": block_gap_m,
         "grid_blocks": int(lines["block_id"].nunique()),
@@ -521,6 +560,7 @@ def process_ground_campaign(
         source_files=paths,
         coverage_gaps=coverage_gaps,
         prediction_surface=surface,
+        support=support,
     )
 
 
@@ -551,15 +591,48 @@ def _position_error(points, spacing: float, settings: CampaignSettings) -> dict:
     return {**record, "bin_m": bin_m}
 
 
-def _parse_gsm_walking_file(path: Path, *, cache_root: Path | None = None):
+def _parse_gsm_walking_file(path: Path, *, epsg: int | None = None, cache_root: Path | None = None):
+    """One walking file's readings, every position in projected metres.
+
+    A file whose GPS wrote WGS 84 latitude and longitude (``ground_readers._locate_measurement``)
+    is projected to ``epsg``, the survey's CRS; such a file needs it, and says so where it is not
+    given. ``geographic_positions`` counts the readings projected.
+    """
+
     from .ground_normalization import normalize_ground
 
     data = normalize_ground(path, cache_root=cache_root)
     frame = data.frame("observations")
+    geographic = frame["easting_m"].isna() & frame["latitude_deg"].notna()
+    if geographic.any():
+        if epsg is None:
+            raise MagneticCampaignError(
+                f"ground file {path.name} records latitude and longitude, which need the "
+                "survey's CRS to be projected to"
+            )
+        from pyproj import Transformer
+
+        forward = Transformer.from_crs(4326, epsg, always_xy=True)
+        easting, northing = forward.transform(
+            frame.loc[geographic, "longitude_deg"].to_numpy(float),
+            frame.loc[geographic, "latitude_deg"].to_numpy(float),
+        )
+        frame.loc[geographic, "easting_m"] = easting
+        frame.loc[geographic, "northing_m"] = northing
+    frame = frame.drop(columns=["latitude_deg", "longitude_deg"])
     frame["source_file"] = data.manifest["source_name"] if path.is_dir() else path.name
     frame.attrs["normalized_dataset"] = str(data.directory)
     frame.attrs["normalized_source_id"] = data.manifest["dependency"]["source_id"]
+    frame.attrs["geographic_positions"] = int(geographic.sum())
     return frame
+
+
+def _listed(names: list[str]) -> str:
+    """Names in a sentence: up to three in full, else the first three and how many more."""
+
+    if len(names) > 3:
+        return f"{', '.join(names[:3])} and {len(names) - 3} more file(s)"
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
 def _add_motion(frame):

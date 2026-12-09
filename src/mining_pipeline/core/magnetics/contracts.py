@@ -377,9 +377,19 @@ class CampaignSettings:
     #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12
+    #: Choose each block's equivalent-source depth and damping by how well they predict withheld
+    #: tuning lines (``interpretation.select_equivalent_source_parameters``), each candidate
+    #: fitted on a window of ``equivalent_source_tuning_observation_limit`` reduced readings
+    #: around a tuning line's middle, instead of the fixed depth of one line spacing and damping
+    #: of one. The depths tried are the fixed depth times each of
+    #: ``equivalent_source_depth_factors``, each with each of ``equivalent_source_dampings``:
+    #: half the line spacing to four times it, and dampings over four orders of magnitude either
+    #: side of one, the range Soler and Uieda (2021) cross-validate. Off by default: on
+    #: Nudengiin Khar's walking block it chose a pair that predicted the withheld lines no better
+    #: than the fixed one (skill 0.249 against 0.245 on the same 12 lines, 9 December 2026).
     equivalent_source_parameter_search: bool = False
-    equivalent_source_depth_factors: tuple[float, ...] = (1.0, 2.0, 4.0)
-    equivalent_source_dampings: tuple[float, ...] = (0.1, 1.0, 10.0)
+    equivalent_source_depth_factors: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0)
+    equivalent_source_dampings: tuple[float, ...] = (0.01, 0.1, 1.0, 10.0, 100.0)
     equivalent_source_tuning_observation_limit: int = 1500
     #: Absolute isosurface cutoffs (SI effective susceptibility) drawn beside the percentile
     #: shells, so two surveys can be compared on the same thresholds.

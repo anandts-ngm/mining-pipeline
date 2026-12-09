@@ -9,6 +9,7 @@ expects them beside the inverted model.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,3 +290,30 @@ def depths_near_picks(solutions, picks, *, radius_m: float = 200.0):
                 }
             )
     return pd.DataFrame(rows)
+
+
+def walking_grid_note(metrics: dict) -> str:
+    """Why a walking survey's grid gets no Euler solutions, with its own gridding numbers.
+
+    An Euler window several cells wide spans more than one walking line, so most of what it
+    fits is the grid between lines: the equivalent-source model's interpolation, whose
+    depth is that of its own source layer. On the flown blocks the lines are close enough for
+    the window to sit on measured field, so Euler is solved there only.
+    """
+
+    selection = json.loads(str(metrics.get("grid_equivalent_source_parameter_selection") or "[]"))
+    depths = [float(entry["selected"]["depth"]) for entry in selection if entry.get("selected")]
+    skill = metrics.get("grid_lolo_skill")
+    depth_text = f"{min(depths):,.0f} m" if depths else "about one line spacing"
+    tested = (
+        f"withheld walking lines are predicted with a skill of only {float(skill):.2f}"
+        if skill is not None and np.isfinite(float(skill))
+        else "the grid between the lines is untested"
+    )
+    return (
+        "Euler deconvolution is not solved on the walking grid. Between its lines the grid is "
+        "the equivalent-source model's interpolation, its sources "
+        f"{depth_text} below the sensor, and {tested}. An Euler window spanning several lines "
+        "would mostly measure the depth of that source layer, not the depth of a body, so the "
+        "depth of the walked anomalies is left to the 3-D inversion."
+    )

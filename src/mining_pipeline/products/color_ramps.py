@@ -981,12 +981,10 @@ IP_CLASS_COLOURS = {
 
 #: Quantities confined to a fixed interval by their definition, displayed on that interval
 #: rather than on a stretch of their values so every sheet of one quantity reads alike: the
-#: three magnetic edge detectors (angles in degrees, and a cosine), a probability and a
-#: kriging variance relative to its model's sill.
+#: magnetic tilt derivative (an angle in degrees), a probability and a kriging variance relative
+#: to its model's sill.
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "tilt_derivative": (-90.0, 90.0),
-    "horizontal_tilt_angle": (0.0, 90.0),
-    "theta_map": (0.0, 1.0),
     "exceedance_probability": (0.0, 1.0),
     "relative_kriging_variance": (0.0, 1.0),
 }

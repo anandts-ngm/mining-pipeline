@@ -75,6 +75,10 @@ DEFAULT_DETAIL_QUANTITIES = (
 EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
 DENSITY_CELL_M = 100.0
+#: How many of the strongest picks a licence sheet names. It marks every pick, and the
+#: anomaly_picks table lists them all; Nudengiin Khar's analytic signal gives about 400,
+#: whose names would cover the map.
+LICENCE_NAMED_PICKS = 40
 #: Where the coverage sheet's two maps and a detail area's Euler map lie on the page.
 _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
@@ -163,6 +167,9 @@ class _Context:
     geology: tuple = ()
     #: The satellite background under the maps (``satellite_background.Background``), if any.
     background: Any = None
+    #: The licence-wide colour scale of each field quantity, by scope and name
+    #: (:func:`_licence_stretch`), which its detail sheets share.
+    stretches: dict[tuple[str, str], Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.shade = sheet_package.FrameShade(self.terrain, self.epsg, self.background)
@@ -325,12 +332,17 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "the rasters keep the cells.",
         "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
         "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
-        "on a flown block, the Euler solutions coloured by depth below ground.",
+        "on a flown block, the Euler solutions coloured by depth below ground. A field quantity "
+        "(nT) is drawn on its licence sheet's stretch, so one colour is one value in every "
+        "area; a derivative on its own.",
+        *([euler_module.walking_grid_note(c.run.ground_metrics)] if _walking_only(c) else []),
+        "Anomaly picks: every pick the run made, licence-wide, is in the GeoPackage and the "
+        "anomaly_picks table and marked on the licence sheet of the grid they were picked on.",
         "Coverage: each block's coverage and survey lines, beside the readings per hectare in "
         f"{DENSITY_CELL_M:.0f} m cells, summed from the run's 10 m reading-count grids.",
         "GeoPackage: every vector the sheets draw, in the style the sheets draw it. Rasters: "
         "every grid as its sheet draws it, cell for cell. Tables: the survey blocks, the detail areas, the "
-        "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
+        "anomaly picks and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
         *geology_map.statement(c.geology, drawn=geology_map.CONTACTS),
@@ -349,8 +361,8 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         if detail.scope is not None:
             for index in _picks_in(c, detail.frame).index:
                 drawn.setdefault(index, []).append(detail.name)
-    picks = _empty() if c.run.picks is None else c.run.picks[c.run.picks.index.isin(list(drawn))]
-    picks = picks.assign(detail_area=["; ".join(drawn[index]) for index in picks.index])
+    picks = _empty() if c.run.picks is None else c.run.picks
+    picks = picks.assign(detail_area=["; ".join(drawn.get(index, [])) for index in picks.index])
     near = [
         euler_module.depths_near_picks(solutions, _picks_in(c, detail.frame)).assign(
             detail_area=detail.name
@@ -371,7 +383,7 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
     tables = [
         package_outputs.Table("survey_blocks", _blocks(c)),
         package_outputs.Table("detail_areas", areas),
-        package_outputs.Table("anomaly_picks_in_areas", _area_picks(c)),
+        package_outputs.Table("anomaly_picks", picks.drop(columns="geometry")),
         package_outputs.Table(
             "euler_depths_near_picks",
             pd.concat(near, ignore_index=True) if near else pd.DataFrame(),
@@ -455,14 +467,17 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         if scope == "merged"
         else f"{_SCOPE_LABELS[scope].removesuffix(' block')} survey"
     )
+    picks = _licence_picks(c, name)
     notes = [
         _prediction_note(tags, "merged_" if scope == "merged" else "", None),
         magnetic_maps.inferred_note(tags) if blank is not None else "",
         *_rtp_note(c.run, scope, name),
+        _resolution_note(c, scope),
+        _picks_note(c, picks),
         _relief_note(c),
     ]
     frame = magnetic_grids.map_frame(c.frame)
-    figure, _axes = magnetic_grids.draw_sheet(
+    figure, axes = magnetic_grids.draw_sheet(
         values=values,
         extent=extent,
         product=product,
@@ -478,7 +493,11 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         relief=c.shade(frame),
         areas=_named(c.details),
         geology=geology_map.for_sheet(c.geology),
+        legend=_pick_handles(picks),
+        marks=lambda axes: _mark_picks(axes, picks),
     )
+    _name_picks(axes, picks.nsmallest(LICENCE_NAMED_PICKS, "rank") if len(picks) else picks)
+    c.stretches[(scope, name)] = colour_scale
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
         visible=name == c.quantities[0],
@@ -495,13 +514,20 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     view = detail.view
     values, transform, tags, crs = _block_values(path, detail.block, view)
     extent = _extent(transform, values.shape)
-    colour_scale = magnetic_grids.scale(name, values)
+    shared = _licence_stretch(c, scope, name)
+    colour_scale = shared if shared is not None else magnetic_grids.scale(name, values)
     picks = _picks_in(c, view)
     notes = [
         f"{detail.label} covers {map_sheets.percent(detail.share)} of {detail.name}; cells "
         "outside the block are not drawn.",
         _prediction_note(tags, "", detail.block_id),
         *_rtp_note(c.run, scope, name),
+        _resolution_note(c, scope),
+        (
+            "Colours on the licence-wide stretch of this quantity, so the areas compare."
+            if shared is not None
+            else ""
+        ),
         _relief_note(c),
     ]
     figure, axes = magnetic_grids.draw_sheet(
@@ -659,9 +685,18 @@ def _summary_notes(c: _Context) -> list[str]:
         notes.append(
             f"Diurnal correction: {_int(g.get('base_corrected_observations'))} of {_int(total)} "
             f"walking readings ({map_sheets.percent(g.get('base_coverage_fraction'))}) lie within "
-            f"the {_counted(g.get('base_source_count'), 'base-station record')}. The IGRF-14 field "
-            "is removed at every reading."
+            f"the {_counted(g.get('base_source_count'), 'base-station record')}"
+            + (
+                f", {_int(g.get('base_bridged_observations'))} of them across gaps of up to "
+                f"{_number(g.get('base_bridged_max_gap_s'), 0)} s in a record, bridged with the "
+                "error measured on the record itself (at most "
+                f"{_number(g.get('base_bridge_uncertainty_max_nt'), 2)} nT)"
+                if g.get("base_bridged_observations")
+                else ""
+            )
+            + ". The IGRF-14 field is removed at every reading."
         )
+        notes.append(_walking_levelling_note(c))
     elif m.get("base_corrected_observations") is not None:
         total = (m.get("base_corrected_observations") or 0) + (
             m.get("base_uncorrected_observations") or 0
@@ -705,6 +740,14 @@ def _summary_notes(c: _Context) -> list[str]:
             f"{_number(g.get('grid_lolo_rmse_nt'), 1)} nT (bias "
             f"{_number(g.get('grid_lolo_bias_nt'), 2, signed=True)} nT)."
             + table1.line_out_skill_text(g.get("grid_lolo_skill"), "walking")
+            + (
+                " The sources reproduce the readings they were fitted to within "
+                f"{_number(g.get('grid_training_rmse_nt'), 1)} nT (skill "
+                f"{_number(g.get('grid_training_skill'), 2)}): the grid holds its lines and "
+                "interpolates between them."
+                if g.get("grid_training_rmse_nt") is not None
+                else ""
+            )
         )
     if m.get("sensor_noise_p95_nt") is not None:
         notes.append(
@@ -747,7 +790,16 @@ def _summary_notes(c: _Context) -> list[str]:
     if m.get("anomaly_picks") is not None:
         notes.append(
             f"Anomaly picks: {_int(m.get('anomaly_picks'))}, {_int(m.get('anomaly_picks_high'))} "
-            "of them high; a pick marks the centre of a magnetic anomaly on the grids."
+            f"of them high, picked on the {_basis_title(m.get('anomaly_pick_basis'))}; a pick "
+            "marks a magnetic anomaly on the grids."
+            + (
+                f" {_int(m.get('anomaly_picks_remanence_indicated'))} have a dominant low where "
+                "magnetisation induced by the present field gives a dominant high: remanence "
+                "opposed to that field is likely there, or the body is less magnetic than its "
+                "surroundings."
+                if m.get("anomaly_picks_remanence_indicated")
+                else ""
+            )
         )
     notes.append(
         f"This package draws the run's own grids and layers again with the colour standard "
@@ -1348,7 +1400,121 @@ def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
     inclination = _inclination(run, scope)
     if inclination is None:
         return ()
-    return (f"Reduced to the pole at the IGRF-14 inclination of {float(inclination):.1f} degrees.",)
+    notes = [
+        f"Reduced to the pole at the IGRF-14 inclination of {float(inclination):.1f} degrees, "
+        "assuming magnetisation induced along the present field."
+    ]
+    if not _rtp_supported(run, scope):
+        notes.append(
+            "That assumption is not accepted for this survey (rtp_assumption_supported is false: "
+            "a walking survey has no measured magnetic properties or tie lines to test it), so "
+            "remanent magnetisation may move or invert the anomalies on this sheet."
+        )
+    flagged = run.metrics.get("anomaly_picks_remanence_indicated")
+    if flagged:
+        notes.append(
+            f"{int(flagged)} of {int(run.metrics.get('anomaly_picks') or 0)} anomaly picks have a "
+            "dominant low where induced magnetisation gives a dominant high: remanence is likely."
+        )
+    return tuple(notes)
+
+
+def _rtp_supported(run: MagneticRun, scope: str) -> bool:
+    """Whether the run accepted the induced-magnetisation assumption of ``scope``'s reduction."""
+
+    if scope == "ground":
+        return bool(run.ground_metrics.get("grid_rtp_assumption_supported"))
+    checks = run.manifest.get("checks") or {}
+    return bool(checks.get("rtp_assumption_supported"))
+
+
+def _walking_only(c: _Context) -> bool:
+    return "ground" in c.run.lines and "airborne" not in c.run.lines
+
+
+def _walking_levelling_note(c: _Context) -> str:
+    """Why a walking block's levelling columns are empty."""
+
+    g = c.run.ground_metrics
+    record = json.loads(str(g.get("position_error") or "{}"))
+    pairs = record.get("pairs") if isinstance(record, dict) else None
+    datum = g.get("base_reference_nt")
+    return (
+        "Levelling: the walking blocks are not levelled, so their crossover columns are empty: "
+        "a walking survey has no tie lines"
+        + (
+            f", and every day is corrected to the one fixed base datum of {_number(datum, 0)} nT"
+            if g.get("base_station_fixed") and datum is not None
+            else ""
+        )
+        + "."
+        + (
+            f" Its {_int(pairs)} pairs of repeated readings measure the position error only."
+            if pairs
+            else ""
+        )
+    )
+
+
+def _resolution_note(c: _Context, scope: str) -> str:
+    """The resolution a grid of ``scope`` has, against its cell size."""
+
+    frame = c.run.coverage.get("ground" if scope == "ground" else "airborne")
+    if frame is None or "line_spacing_m" not in frame:
+        return ""
+    spacing = float(np.nanmedian(frame["line_spacing_m"].to_numpy(float)))
+    cell = c.run.metrics.get("grid_spacing_m") or c.run.ground_metrics.get("grid_grid_spacing_m")
+    if not np.isfinite(spacing) or cell is None:
+        return ""
+    support = c.run.ground_metrics.get("grid_support_note") if scope == "ground" else None
+    return (
+        f"Resolution: {_number(cell, 0)} m cells along the lines; across them the lines are "
+        f"{_number(spacing, 0)} m apart, so no feature narrower than about that is resolved and "
+        "the field between lines is the equivalent sources' interpolation (Reid 1980, "
+        "Geophysics 45:973-976)." + (f" {support}" if support else "")
+    )
+
+
+def _licence_stretch(c: _Context, scope: str, name: str):
+    """The licence sheet's colour scale of field quantity ``name`` (nT), or ``None`` for a
+    derivative, which each detail sheet stretches on its own cells."""
+
+    import rasterio
+
+    if grid_product(name).unit != "nT" or name not in c.run.grids.get(scope, {}):
+        return None
+    if (scope, name) not in c.stretches:
+        with rasterio.open(c.run.grids[scope][name]) as dataset:
+            values = dataset.read(1, masked=True).filled(np.nan).astype(float)
+        c.stretches[(scope, name)] = magnetic_grids.scale(name, values)
+    return c.stretches[(scope, name)]
+
+
+def _licence_picks(c: _Context, name: str):
+    """Every pick, for the licence sheet of the grid the run picked them on; none elsewhere."""
+
+    basis = str(c.run.metrics.get("anomaly_pick_basis") or "")
+    if c.run.picks is None or not len(c.run.picks) or name != basis:
+        return _empty()
+    return c.run.picks
+
+
+def _picks_note(c: _Context, picks) -> str:
+    if not len(picks):
+        return ""
+    named = min(len(picks), LICENCE_NAMED_PICKS)
+    return (
+        f"Every one of the run's {len(picks):,} anomaly picks is marked, picked on this grid"
+        + (f", the {named} strongest named" if named < len(picks) else "")
+        + "; the anomaly_picks table lists them all."
+    )
+
+
+def _basis_title(basis) -> str:
+    try:
+        return grid_product(str(basis)).title.lower()
+    except KeyError:
+        return str(basis or "grid")
 
 
 def _relief_note(c: _Context) -> str:

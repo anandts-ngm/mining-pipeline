@@ -132,11 +132,14 @@ def _run(folder: Path) -> Path:
     )  # fmt: skip
     layer(
         "magnetic_anomaly_picks",
-        {"columns": {"anomaly_id": ["AN-001", "GN-001"], "rank": [1, 2],
-                     "strength": ["high", "high"], "polarity": ["positive", "negative"],
-                     "residual_tmi_nt": [120.0, -60.0], "analytic_signal_nt_m": [2.5, 1.1],
-                     "block_id": ["MAG-B01", "GROUND"]},
-         "geometry": [Point(X0 + 650, Y1 - 300), Point(X0 + 150, Y1 - 300)]},
+        {"columns": {"anomaly_id": ["AN-001", "GN-001", "AN-002"], "rank": [1, 2, 3],
+                     "strength": ["high", "high", "normal"],
+                     "polarity": ["positive", "negative", "positive"],
+                     "residual_tmi_nt": [120.0, -60.0, 40.0],
+                     "analytic_signal_nt_m": [2.5, 1.1, 0.4],
+                     "block_id": ["MAG-B01", "GROUND", "MAG-B01"]},
+         "geometry": [Point(X0 + 650, Y1 - 300), Point(X0 + 150, Y1 - 300),
+                      Point(X0 + 400, Y1 + 900)]},
     )  # fmt: skip
     euler = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -165,7 +168,7 @@ def _run(folder: Path) -> Path:
             "lolo_lines": 4, "lolo_rmse_nt": 9.0, "lolo_bias_nt": 0.5,
             "grid_spacing_m": 10.0, "rtp_inclination_deg": 69.0,
             "euler_solutions": 3, "euler_si1_solutions": 1, "euler_si1_median_depth_m": 30.0,
-            "anomaly_picks": 2, "anomaly_picks_high": 2,
+            "anomaly_picks": 3, "anomaly_picks_high": 2,
             "level_blocks": json.dumps([{"block_id": "MAG-B01", "crossovers": 10, "lines": 2,
                                          "tied_lines": 2, "rms_before_nt": 12.0,
                                          "rms_after_nt": 3.0}]),
@@ -339,7 +342,7 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
         for name in (
             "survey_blocks",
             "detail_areas",
-            "anomaly_picks_in_areas",
+            "anomaly_picks",
             "euler_depths_near_picks",
         )
     }
@@ -363,6 +366,10 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
     picks = gpd.read_file(gpkg, layer="anomaly_picks").set_index("anomaly_id")
     assert picks.loc["AN-001", "detail_area"] == "Flown"
     assert picks.loc["GN-001", "detail_area"] == "Walked"
+    # Every pick of the run is in the package, the one no detail area holds as well.
+    assert len(picks) == 3 and not picks.loc["AN-002", "detail_area"]
+    table = pd.read_csv(folder / "tables" / "anomaly_picks.csv")
+    assert sorted(table["anomaly_id"]) == ["AN-001", "AN-002", "GN-001"]
     # Every Euler solution of the flown frame, as its sheet colours them.
     assert len(gpd.read_file(gpkg, layer="euler_Flown")) == 3
     areas = pd.read_csv(folder / "tables" / "detail_areas.csv").set_index("area")
@@ -578,7 +585,13 @@ def _walked_run(folder: Path) -> Path:
             "metrics": {"base_corrected_observations": 180, "base_uncorrected_observations": 20,
                         "base_coverage_fraction": 0.9, "base_source_count": 1,
                         "grid_lolo_lines": 3, "grid_lolo_rmse_nt": 4.0, "grid_lolo_bias_nt": 0.1,
-                        "grid_rtp_inclination_deg": 66.5},
+                        "grid_rtp_inclination_deg": 66.5, "grid_rtp_assumption_supported": False,
+                        "base_bridged_observations": 12, "base_bridged_max_gap_s": 300.0,
+                        "base_bridge_uncertainty_max_nt": 0.24, "base_station_fixed": True,
+                        "base_reference_nt": 58_750.0, "position_error": json.dumps({"pairs": 40}),
+                        "grid_training_rmse_nt": 1.5, "grid_training_skill": 0.99,
+                        "grid_support_note": "Withheld lines were predicted to 9 nT RMS.",
+                        "grid_equivalent_source_depth_m": 95.2, "grid_lolo_skill": 0.166},
         },
     }  # fmt: skip
     (folder / f"{PREFIX}_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
@@ -621,10 +634,41 @@ def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking
     (area,) = facts["detail_areas"]
     assert area["block_id"] == "GROUND-B01" and area["scope"] == "ground"
     assert "Walked_residual_tmi" in [page["sheet"] for page in facts["pages"]]
+    # A field quantity's detail sheet takes its licence sheet's colours, so areas compare.
+    scales = {
+        (page["sheet"], page.get("detail_area")): page["color_scale"]
+        for page in facts["pages"]
+        if page.get("product") == "residual_tmi"
+    }
+    licence = next(scale for (_, area_name), scale in scales.items() if area_name is None)
+    assert scales[("Walked_residual_tmi", "Walked")] == licence
     words = " ".join(notes)
     assert "UAV" not in words and f" {map_sheets.MISSING} " not in words
     assert "Walking survey: 2 lines in 1 block, 200 readings" in words
-    assert "lie within the 1 base-station record." in words
+    assert "lie within the 1 base-station record, 12 of them across gaps" in words
     assert "180 of 200 walking readings (90.0%)" in words
     assert "3 walking lines each left out" in words
     assert "inclination of 66.5 degrees" in words
+    assert "12 of them across gaps of up to 300 s in a record" in words
+    assert "the walking blocks are not levelled, so their crossover columns are empty" in words
+    assert "one fixed base datum of 58,750 nT" in words and "40 pairs of repeated" in words
+    assert "reproduce the readings they were fitted to within 1.5 nT" in words
+
+    # A walking survey's reduction to the pole rests on an assumption the run did not accept,
+    # and each grid sheet states how far apart the lines it was walked on lie.
+    from types import SimpleNamespace
+
+    rtp = " ".join(magnetics_package._rtp_note(read, "ground", "reduced_to_pole"))
+    assert "inclination of 66.5 degrees" in rtp and "rtp_assumption_supported is false" in rtp
+    context = SimpleNamespace(run=read, terrain=None, geology=())
+    resolution = magnetics_package._resolution_note(context, "ground")  # ty: ignore[invalid-argument-type]
+    assert "10 m cells along the lines" in resolution and "50 m apart" in resolution
+    assert "Reid 1980" in resolution and "predicted to 9 nT RMS" in resolution
+    methods = " ".join(magnetics_package._methods(context))  # ty: ignore[invalid-argument-type]
+    assert "Euler deconvolution is not solved on the walking grid" in methods
+    assert "skill of only 0.17" in methods and "about one line spacing below" in methods
+    # A licence sheet marks every pick but names only the strongest.
+    many = gpd.GeoDataFrame({"rank": list(range(1, 51))}, geometry=[Point(X0, Y1)] * 50, crs=EPSG)  # ty: ignore[no-matching-overload]
+    note = magnetics_package._picks_note(None, many)  # ty: ignore[invalid-argument-type]
+    assert "all 50" not in note and "50 anomaly picks is marked" in note
+    assert f"the {magnetics_package.LICENCE_NAMED_PICKS} strongest named" in note

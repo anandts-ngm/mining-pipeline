@@ -147,13 +147,15 @@ def observation_uncertainty(observations, *, base_nt: float, level_nt: float) ->
     """One standard deviation per reading, in nT, for gridding and inversion weights.
 
     The terms are combined as independent errors: the reading's own error, the base-station
-    noise, the levelling residual, 1 nT for the main-field model and, for a reading outside
-    every base record, the diurnal variation it keeps (``diurnal_gap_uncertainty_nt``, from
-    :func:`apply_base_correction`). The reading's own error is the larger of the uncertainty
-    recorded with the measurement and the line's estimated sensor noise. Both describe the same
-    instrument error, so they are not added, and processing can only make a recorded measurement
-    less certain, never more. The error of a reading's position is added once its gradient is
-    known, by the inversion that bins it (``numerical_inversion._prepare_block_averaged``).
+    noise, the levelling residual, 1 nT for the main-field model and the error of the reading's
+    diurnal correction where the base record has no reading close to it
+    (``diurnal_gap_uncertainty_nt``, from :func:`apply_base_correction`): the diurnal variation
+    it keeps outside every base record, or the measured error of interpolating across a gap.
+    The reading's own error is the larger of the uncertainty recorded with the measurement and
+    the line's estimated sensor noise. Both describe the same instrument error, so they are not
+    added, and processing can only make a recorded measurement less certain, never more. The
+    error of a reading's position is added once its gradient is known, by the inversion that
+    bins it (``numerical_inversion._prepare_block_averaged``).
     """
     estimated = np.nan_to_num(observations["sensor_noise_nt"].to_numpy(float), nan=1.0)
     recorded = recorded_measurement_uncertainty(observations)
@@ -544,6 +546,11 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     right = np.clip(insertion, 0, len(base_time) - 1)
     covered = exact | (interior & ((base_time[right] - base_time[left]) <= maximum_gap))
     field = base["mag_nt"].to_numpy(float)
+    record = (
+        base["base_source"].astype(str).to_numpy()
+        if "base_source" in base
+        else np.zeros(len(base), dtype=int)
+    )
     record_levels = (
         base.groupby("base_source")["mag_nt"].median()
         if "base_source" in base
@@ -592,14 +599,30 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     # variation's RMS as an uncertainty of its own.
     shift = float(np.median(field)) - datum if settings.base_station_fixed else 0.0
     gap_uncertainty = float(np.sqrt(np.nanmean(np.square(field - levels - shift))))
+    bridge_error = _bridge_errors(
+        base_time,
+        field,
+        record,
+        candidates=~covered & interior & (record[left] == record[right]),
+        left=left,
+        maximum_gap=maximum_gap,
+        ceiling_nt=gap_uncertainty,
+    )
+    bridged = np.isfinite(bridge_error)
+    corrected = covered | bridged
+    interpolated[bridged] = np.interp(survey_time[bridged], base_time, field)
+    variation[bridged] = np.interp(survey_time[bridged], base_time, field - levels)
     result = observations.copy()
     result["base_mag_nt"] = interpolated
     result["diurnal_variation_nt"] = variation
     result["diurnal_corrected_nt"] = (
         result["platform_corrected_nt"] - result["diurnal_variation_nt"]
     )
-    result["base_gap_shift_nt"] = np.where(covered, 0.0, shift)
-    result["diurnal_gap_uncertainty_nt"] = np.where(covered, 0.0, gap_uncertainty)
+    result["base_gap_shift_nt"] = np.where(corrected, 0.0, shift)
+    result["diurnal_gap_uncertainty_nt"] = np.where(
+        covered, 0.0, np.where(bridged, bridge_error, gap_uncertainty)
+    )
+    bridged_widths = (base_time[right] - base_time[left])[bridged]
     basis = (
         _join_unique_text(base["base_time_basis"]) if "base_time_basis" in base else "unspecified"
     )
@@ -607,14 +630,19 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     metrics = {
         "base_cadence_s": cadence,
         "base_max_interpolation_gap_s": maximum_gap,
-        "base_coverage_fraction": float(np.mean(covered)),
+        "base_coverage_fraction": float(np.mean(corrected)),
+        "base_bridged_observations": int(bridged.sum()),
+        "base_bridged_max_gap_s": float(bridged_widths.max()) if bridged.any() else 0.0,
+        "base_bridge_uncertainty_max_nt": float(bridge_error[bridged].max())
+        if bridged.any()
+        else 0.0,
         "base_reference_nt": datum,
         "base_reference_basis": reference_basis,
         "base_station_fixed": bool(settings.base_station_fixed),
         "base_record_level_spread_nt": float(np.std(record_levels.to_numpy(float), ddof=1))
         if len(record_levels) > 1
         else 0.0,
-        "base_gap_observations": int((~covered).sum()),
+        "base_gap_observations": int((~corrected).sum()),
         "base_gap_uncertainty_nt": gap_uncertainty,
         "base_record_levels_nt": json.dumps(
             {str(source): round(float(level), 2) for source, level in record_levels.items()},
@@ -626,6 +654,55 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     }
     metrics.update(base.attrs.get("base_qc", {}))
     return result, metrics
+
+
+#: The fewest cuts of a gap's width the base record must hold, where it runs unbroken, before
+#: the interpolation error at that width is believed and the gap bridged.
+BRIDGE_MIN_CUTS = 30
+
+
+def _bridge_errors(
+    base_time, field, record, *, candidates, left, maximum_gap, ceiling_nt
+) -> np.ndarray:
+    """Per survey reading, the measured error of interpolating the base field across its gap.
+
+    A reading that falls in a gap of one base record (``candidates``: the record runs on both
+    sides) wider than ``maximum_gap`` can still be corrected by interpolating linearly across the
+    gap, as the record is between its readings anyway. How well that works is measured on the
+    record itself: gaps of the same width are cut out of every stretch it runs unbroken, the
+    field inside each is predicted from the cut's two ends, and the RMS difference from what was
+    recorded is that width's error (at Nudengiin Khar 0.10-0.24 nT for 30-420 s gaps, against a
+    10.8 nT spread of the field about its datum). A gap is bridged only where the record held at
+    least ``BRIDGE_MIN_CUTS`` such cuts and the error is below ``ceiling_nt``, the uncertainty the
+    reading would carry unbridged; elsewhere the value is NaN.
+    """
+
+    errors = np.full(len(candidates), np.nan)
+    if not candidates.any():
+        return errors
+    stretch = np.r_[0, np.cumsum((np.diff(base_time) > maximum_gap) | (record[1:] != record[:-1]))]
+    cadence = float(np.median(np.diff(base_time)))
+    for gap_start in np.unique(left[candidates]):
+        width = float(base_time[gap_start + 1] - base_time[gap_start])
+        step = max(1, int(round(width / cadence)))
+        starts = np.arange(0, len(base_time), step)
+        ends = np.searchsorted(base_time, base_time[starts] + width)
+        usable = ends < len(base_time)
+        starts, ends = starts[usable], ends[usable]
+        usable = (stretch[ends] == stretch[starts]) & (ends - starts >= 2)
+        starts, ends = starts[usable], ends[usable]
+        if len(starts) < BRIDGE_MIN_CUTS:
+            continue
+        counts = ends - starts - 1
+        offsets = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+        inside = np.repeat(starts, counts) + offsets + 1
+        first, last = np.repeat(starts, counts), np.repeat(ends, counts)
+        weight = (base_time[inside] - base_time[first]) / (base_time[last] - base_time[first])
+        predicted = field[first] + weight * (field[last] - field[first])
+        rms = float(np.sqrt(np.mean(np.square(field[inside] - predicted))))
+        if rms < ceiling_nt:
+            errors[candidates & (left == gap_start)] = rms
+    return errors
 
 
 def _robust_noise(values: np.ndarray) -> float:

@@ -752,36 +752,119 @@ def write_merged_support_rasters(
     Returns ``(mask, distance)``, or nothing when the merge carries no support grids.
     """
 
-    import rasterio
-
-    from mining_pipeline.core.spatial import raster_writers
-
     if merged.get("inferred") is None or merged.get("distance_m") is None:
         return ()
     mask_path, distance_path = merged_support_paths(output_dir, prefix)
-    mask_path.parent.mkdir(parents=True, exist_ok=True)
     metrics = {
         key: str(value)
         for key, value in merged.get("metrics", {}).items()
         if key.startswith("merged_inferred") or key == "merged_support_distance_basis"
     }
-    inferred = np.flipud(np.asarray(merged["inferred"], dtype=bool)).astype("uint8")
-    distance = np.flipud(np.asarray(merged["distance_m"], dtype=float)).astype("float32")
-    distance[~np.isfinite(distance)] = -9999.0
-    for destination, array, dtype, nodata, tags in (
-        (mask_path, inferred, "uint8", 0, {"meaning": MERGED_INFERRED_MEANING}),
+    return _write_support(
         (
-            distance_path,
-            distance,
-            "float32",
-            -9999.0,
-            {
-                "units": "m",
-                "meaning": "Horizontal distance from each merged-field cell centre to the "
-                "nearest block-reduced reading of either survey.",
-            },
+            (mask_path, merged["inferred"], {"meaning": MERGED_INFERRED_MEANING}),
+            (
+                distance_path,
+                merged["distance_m"],
+                {
+                    "units": "m",
+                    "meaning": "Horizontal distance from each merged-field cell centre to the "
+                    "nearest block-reduced reading of either survey.",
+                },
+            ),
         ),
-    ):
+        epsg=epsg,
+        transform=merged["transform"],
+        metrics=metrics,
+    )
+
+
+#: The walking grid's support rasters (:func:`write_ground_support_rasters`), in their own
+#: folder for the reason the merged field's are.
+GROUND_SUPPORT_DIR = "ground_support"
+GROUND_INFERRED_MEANING = (
+    "1 = walking-grid cell further from a reading than any reading of a withheld line was from "
+    "the readings kept, in a patch broad enough to mark: interpolated rather than measured."
+)
+
+
+def ground_support_paths(output_dir: Path, prefix: str) -> tuple[Path, Path, Path]:
+    """Where the walking grid's inferred-cell mask, distance and expected error are written."""
+
+    folder = Path(output_dir) / GROUND_SUPPORT_DIR
+    stem = f"{prefix}_Phase11_Ground_Magnetic"
+    return (
+        folder / f"{stem}_Inferred_Mask_v01.tif",
+        folder / f"{stem}_Distance_To_Reading_v01.tif",
+        folder / f"{stem}_Expected_Error_v01.tif",
+    )
+
+
+def write_ground_support_rasters(output_dir: Path, prefix: str, epsg: int, ground) -> tuple:
+    """How well each cell of the walking grid is measured (``interpretation.grid_support``):
+    the cells interpolated rather than measured, each cell's distance to the nearest reading,
+    and the error its value is expected to have, measured on withheld lines at that distance.
+    Returns the three paths, or nothing when the campaign carries no support grids."""
+
+    support = getattr(ground, "support", None)
+    if not support:
+        return ()
+    mask_path, distance_path, error_path = ground_support_paths(output_dir, prefix)
+    metrics = {
+        key: str(value)
+        for key, value in ground.metrics.items()
+        if key.startswith("grid_support_") or key in {"grid_lolo_skill", "grid_training_skill"}
+    }
+    return _write_support(
+        (
+            (mask_path, support["inferred"], {"meaning": GROUND_INFERRED_MEANING}),
+            (
+                distance_path,
+                support["distance_m"],
+                {
+                    "units": "m",
+                    "meaning": "Horizontal distance from each walking-grid cell centre to the "
+                    "nearest block-reduced reading.",
+                },
+            ),
+            (
+                error_path,
+                support["error_nt"],
+                {
+                    "units": "nT",
+                    "meaning": "The RMS error the cell's residual field is expected to have: "
+                    "the error of predicting withheld lines' readings at the cell's distance from "
+                    "the nearest reading kept, from the fit's own error at the readings, pooled "
+                    "so that it does not fall with distance; blank where no withheld reading was "
+                    "as far from the readings kept.",
+                },
+            ),
+        ),
+        epsg=epsg,
+        transform=ground.transform,
+        metrics=metrics,
+    )
+
+
+def _write_support(rasters, *, epsg: int, transform, metrics: dict) -> tuple[Path, ...]:
+    """Write south-row-first support grids as COGs: a boolean grid as a 0/1 mask, the rest as
+    float32 with -9999 for blank cells."""
+
+    import rasterio
+
+    from mining_pipeline.core.spatial import raster_writers
+
+    written = []
+    for destination, values, tags in rasters:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        flag = np.asarray(values).dtype == bool
+        if flag:
+            array = np.flipud(np.asarray(values, dtype=bool)).astype("uint8")
+            dtype, nodata = "uint8", 0
+        else:
+            array = np.flipud(np.asarray(values, dtype=float)).astype("float32")
+            array[~np.isfinite(array)] = -9999.0
+            dtype, nodata = "float32", -9999.0
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
             plain = Path(temporary) / "support.tif"
             with rasterio.open(
@@ -793,7 +876,7 @@ def write_merged_support_rasters(
                 count=1,
                 dtype=dtype,
                 crs=f"EPSG:{epsg}",
-                transform=merged["transform"],
+                transform=transform,
                 nodata=nodata,
             ) as dataset:
                 dataset.write(array, 1)
@@ -803,10 +886,11 @@ def write_merged_support_rasters(
                 plain,
                 destination,
                 compress="DEFLATE",
-                predictor="2" if dtype == "uint8" else "3",
-                overview_resampling="NEAREST" if dtype == "uint8" else "AVERAGE",
+                predictor="2" if flag else "3",
+                overview_resampling="NEAREST" if flag else "AVERAGE",
             )
-    return mask_path, distance_path
+        written.append(destination)
+    return tuple(written)
 
 
 def _composite_title(filename: str, path: Path) -> str:

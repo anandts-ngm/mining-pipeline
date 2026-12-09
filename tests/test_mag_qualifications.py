@@ -137,7 +137,7 @@ def test_the_merged_field_marks_counts_and_blanks_what_it_interpolated(tmp_path)
     np.testing.assert_allclose(
         distance.filled(np.nan), np.flipud(merged["distance_m"]).astype("float32"), equal_nan=True
     )
-    layers = magnetic_products._merged_support_qgis_layers(tmp_path / "Test.qgz", tmp_path, "Test")
+    layers = magnetic_products._support_qgis_layer_set(tmp_path / "Test.qgz", tmp_path, "Test")
     assert [layer.visible for layer in layers] == [True, False]
     assert "interpolated" in layers[0].name.casefold()
 

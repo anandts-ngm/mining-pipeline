@@ -29,7 +29,10 @@ def _synthetic_grids() -> dict[str, np.ndarray]:
     dy, dx = np.gradient(residual, SPACING)
     horizontal = np.hypot(dx, dy)
     vertical = np.gradient(np.gradient(residual, SPACING, axis=0), SPACING, axis=0) * 5.0
-    analytic = np.sqrt(dx**2 + dy**2 + vertical**2)
+    # The analytic signal of a compact body peaks over it and falls off faster than its field.
+    analytic = 1.2 * np.exp(-((xx - BODY[0]) ** 2 + (yy - BODY[1]) ** 2) / 15_000.0) + np.sqrt(
+        dx**2 + dy**2 + vertical**2
+    )
     tilt = np.degrees(np.arctan2(vertical, horizontal + 1e-9))
     grids = {
         "residual_tmi": residual,
@@ -141,7 +144,8 @@ def test_pdf_images_refuse_pixel_buffers_of_the_wrong_size():
 
 
 def test_pick_anomalies_finds_the_synthetic_body_with_coordinates(boundary, lines):
-    grids = _synthetic_grids()
+    # Without an analytic signal the residual field itself is picked, on its magnitude.
+    grids = {name: grid for name, grid in _synthetic_grids().items() if name != "analytic_signal"}
     picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
 
     assert len(picks) >= 1
@@ -152,9 +156,7 @@ def test_pick_anomalies_finds_the_synthetic_body_with_coordinates(boundary, line
     assert abs(top.easting_m - BODY[0]) <= 2 * SPACING
     assert abs(top.northing_m - BODY[1]) <= 2 * SPACING
     assert 44.6 < top.latitude < 44.7 and 99.7 < top.longitude < 99.8
-    assert (
-        top.footprint_m > 0 and np.isfinite(top.analytic_signal_nt_m) and np.isfinite(top.tilt_deg)
-    )
+    assert top.footprint_m > 0 and np.isfinite(top.tilt_deg)
     # residual_tmi_nt is the detrended residual, so the fitted plane takes a little off the peak.
     assert top.residual_tmi_nt > 80.0 and top.polarity == "positive"
     assert top.pick_basis == "residual_tmi"
@@ -162,7 +164,7 @@ def test_pick_anomalies_finds_the_synthetic_body_with_coordinates(boundary, line
 
     summary = anomalies.pick_summary(picks, grids)
     assert summary["anomaly_picks"] == len(picks) and summary["anomaly_picks_high"] == 0
-    assert summary["anomaly_picks_dropped_by_cap"] == 0
+    assert summary["anomaly_picks_remanence_indicated"] == 0
     assert 0 < float(summary["anomaly_threshold"]) < 100.0
     assert summary["anomaly_regional_removed"] == "first-order plane"
 
@@ -755,13 +757,14 @@ def test_ground_picks_are_added_only_where_the_walk_went_and_no_flight_did(bound
         ]
     )
 
+    # Picked on the residual fields, whose amplitudes the two systems are ranked by.
     picks = anomalies.pick_with_ground_survey(
-        _synthetic_grids(),
+        {name: grid for name, grid in _synthetic_grids().items() if name != "analytic_signal"},
         TRANSFORM,
         boundary,
         epsg=EPSG,
         coverage=flown,
-        ground_grids=ground,
+        ground_grids={name: grid for name, grid in ground.items() if name != "analytic_signal"},
         ground_transform=TRANSFORM,
         ground_coverage=walked,
     )
@@ -782,7 +785,10 @@ def test_ground_picks_are_added_only_where_the_walk_went_and_no_flight_did(bound
         not str(value).startswith(anomalies.GROUND_PICK_PREFIX) for value in airborne_ids
     )
 
-    summary = anomalies.pick_summary(picks, _synthetic_grids())
+    summary = anomalies.pick_summary(
+        picks,
+        {name: grid for name, grid in _synthetic_grids().items() if name != "analytic_signal"},
+    )
     assert summary["anomaly_picks_ground_survey"] == 1
     # The threshold belongs to the system this summary describes, not to whichever row came first.
     airborne_thresholds = set(
@@ -877,9 +883,9 @@ def test_one_anomaly_is_picked_once_not_once_per_shoulder(boundary):
     residual += 0.2 * np.sin(xx / 37.0) * np.cos(yy / 53.0)
     dy, dx = np.gradient(residual, SPACING)
     vertical = np.gradient(np.gradient(residual, SPACING, axis=0), SPACING, axis=0) * 5.0
+    # Picked on the residual, whose broad body offers the shoulders.
     grids = {
         "residual_tmi": residual,
-        "analytic_signal": np.sqrt(dx**2 + dy**2 + vertical**2),
         "tilt_derivative": np.degrees(np.arctan2(vertical, np.hypot(dx, dy) + 1e-9)),
         "first_vertical_derivative": vertical,
     }

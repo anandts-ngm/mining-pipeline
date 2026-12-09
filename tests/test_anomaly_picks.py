@@ -1,5 +1,6 @@
 """The anomaly picks' threshold is three robust standard deviations of what it is applied to,
-and a pick list cut at its cap says how many picks the cap dropped."""
+every pick above it is kept, the grid picked is the reduction to the pole only where its
+assumption is accepted, and each pick's polarity is its larger residual lobe."""
 
 from __future__ import annotations
 
@@ -73,56 +74,71 @@ def test_an_analytic_signal_is_picked_three_robust_deviations_above_its_median(b
     assert float(picks["threshold_value"].iloc[0]) == pytest.approx(middle + 3.0 * spread)
 
 
-def test_a_capped_pick_list_says_how_many_picks_the_cap_dropped(boundary):
+def test_every_pick_above_the_threshold_is_kept(boundary):
+    """Nudengiin Khar's walking grid held 223 picks and the list kept 60, the positions of the
+    other 163 unsaved; now the table holds them all, strongest first."""
+
     grids = {"residual_tmi": _noise()}
-    every = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG, max_picks=100_000)
-    capped = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG, max_picks=5)
-    assert len(every) > 5 and len(capped) == 5
-    # The strongest are kept, in their order.
-    assert list(capped["easting_m"]) == list(every["easting_m"].head(5))
-    assert set(capped["picks_dropped_by_cap"]) == {len(every) - 5}
-    assert set(every["picks_dropped_by_cap"]) == {0}
-    assert anomalies.pick_summary(capped, grids)["anomaly_picks_dropped_by_cap"] == len(every) - 5
-    assert anomalies.pick_summary(every, grids)["anomaly_picks_dropped_by_cap"] == 0
-    assert list(capped.columns[: len(anomalies.PICK_COLUMNS)]) == list(anomalies.PICK_COLUMNS)
+    picks = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
+    threshold = float(picks["threshold_value"].iloc[0])
+    detrended = anomalies._remove_plane(grids["residual_tmi"], TRANSFORM, None)
+    rows = ((NORTH - picks["northing_m"]) // SPACING).astype(int)
+    columns = ((picks["easting_m"] - WEST) // SPACING).astype(int)
+    assert len(picks) > 60
+    assert (np.abs(np.flipud(detrended)[rows, columns]) > threshold).all()
+    assert list(picks["rank"]) == list(range(1, len(picks) + 1))
+    assert list(picks.columns[: len(anomalies.PICK_COLUMNS)]) == list(anomalies.PICK_COLUMNS)
 
 
-def test_a_merged_pick_list_counts_what_each_systems_cap_dropped(boundary):
-    """The flown and the walked grid are each picked under the cap; the summary adds the two."""
-
-    import geopandas as gpd
-    from shapely.geometry import box
-
-    flown = {"residual_tmi": _noise()}
-    walked = {"residual_tmi": np.random.default_rng(12).normal(0.0, NOISE_NT, SHAPE)}
-    middle = WEST + SHAPE[1] * SPACING / 2
-    south = NORTH - SHAPE[0] * SPACING
-
-    def coverage(west: float, east: float, block: str):
-        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"block_id": [block]}, geometry=[box(west, south, east, NORTH)], crs=f"EPSG:{EPSG}"
-        )
-
-    def dropped(grids, cover) -> int:
-        every = anomalies.pick_anomalies(
-            grids, TRANSFORM, boundary, epsg=EPSG, coverage=cover, max_picks=100_000
-        )
-        return len(every) - 5
-
-    flown_cover = coverage(WEST, middle, "MAG-B01")
-    walked_cover = coverage(middle, WEST + SHAPE[1] * SPACING, "GROUND-B01")
-    merged = anomalies.pick_with_ground_survey(
-        flown,
-        TRANSFORM,
-        boundary,
-        epsg=EPSG,
-        coverage=flown_cover,
-        ground_grids=walked,
-        ground_transform=TRANSFORM,
-        ground_coverage=walked_cover,
-        max_picks=5,
+def _body(sign: float, centre=(200, 200), width=6.0):
+    rows, columns = np.mgrid[0 : SHAPE[0], 0 : SHAPE[1]]
+    return (
+        sign
+        * 2_000.0
+        * np.exp(-((rows - centre[0]) ** 2 + (columns - centre[1]) ** 2) / (2 * width**2))
     )
-    assert (merged["block_id"] == anomalies.GROUND_BLOCK_ID).any()
-    assert anomalies.pick_summary(merged, flown)["anomaly_picks_dropped_by_cap"] == dropped(
-        flown, flown_cover
-    ) + dropped(walked, walked_cover)
+
+
+def test_the_analytic_signal_is_picked_unless_the_reduction_to_the_pole_is_accepted(boundary):
+    residual = _noise() + _body(1.0)
+    grids = {
+        "residual_tmi": residual,
+        "reduced_to_pole": residual,
+        "analytic_signal": np.abs(np.gradient(residual, SPACING)[0]) + 0.01 * np.abs(_noise()),
+    }
+    walked = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG)
+    accepted = anomalies.pick_anomalies(grids, TRANSFORM, boundary, epsg=EPSG, rtp_supported=True)
+    assert set(walked["pick_basis"]) == {"analytic_signal"}
+    assert set(accepted["pick_basis"]) == {"reduced_to_pole"}
+    summary = anomalies.pick_summary(walked, grids)
+    assert summary["anomaly_pick_basis"] == "analytic_signal"
+    assert summary["anomaly_regional_removed"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("sign", "inclination", "polarity", "remanence"),
+    [
+        (-1.0, 66.5, "negative", True),
+        (1.0, 66.5, "positive", False),
+        (-1.0, 30.0, "negative", False),
+        (1.0, -60.0, "positive", True),
+    ],
+    ids=["low-under-steep-north", "high-under-steep-north", "low-near-equator", "high-south"],
+)
+def test_a_dominant_lobe_against_the_inducing_field_indicates_remanence(
+    boundary, sign, inclination, polarity, remanence
+):
+    """Nudengiin Khar's strongest walking anomaly is a 2,015 nT low under a field inclined 66
+    degrees down: induction alone gives a dominant high there."""
+
+    residual = _noise() + _body(sign) - _body(sign, centre=(200, 215)) * 0.3
+    grids = {"residual_tmi": residual, "analytic_signal": np.abs(_body(1.0)) + np.abs(_noise())}
+    picks = anomalies.pick_anomalies(
+        grids, TRANSFORM, boundary, epsg=EPSG, inclination_deg=inclination
+    )
+    top = picks.sort_values("rank").iloc[0]
+    assert top.polarity == polarity
+    assert bool(top.remanence_indicated) is remanence
+    assert abs(top.dominant_lobe_nt) > 1_500.0
+    summary = anomalies.pick_summary(picks, grids)
+    assert summary["anomaly_picks_remanence_indicated"] == int(picks["remanence_indicated"].sum())

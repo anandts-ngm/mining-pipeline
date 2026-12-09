@@ -58,14 +58,10 @@ INDEX_COLOUR = "#111111"
 ZERO_CONTOURED = frozenset(
     {"first_vertical_derivative", "second_vertical_derivative", "tilt_derivative"}
 )
-#: The grids drawn without contours: the total horizontal derivative, the analytic signal
-#: (Nabighian 1972), the horizontal tilt angle (Cooper and Cowan 2006) and the theta map (Wijns,
-#: Perez and Kowalczyk 2005) are never below zero and mark the edges of sources by their highs,
-#: which their colours show; no level of theirs marks a boundary, and their contours ring every
-#: high.
-UNCONTOURED = frozenset(
-    {"horizontal_gradient", "analytic_signal", "horizontal_tilt_angle", "theta_map"}
-)
+#: The grids drawn without contours: the total horizontal derivative and the analytic signal
+#: (Nabighian 1972) are never below zero and mark the edges of sources by their highs, which
+#: their colours show; no level of theirs marks a boundary, and their contours ring every high.
+UNCONTOURED = frozenset({"horizontal_gradient", "analytic_signal"})
 #: What a sheet says of how its grid is drawn.
 BETWEEN_CENTRES_NOTE = (
     "Drawn between cell centres, never into a blank cell; the GeoTIFF holds the cells, the values."

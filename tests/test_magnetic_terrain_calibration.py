@@ -60,7 +60,7 @@ def _diagnostic(consumer, fixture, monkeypatch):
                 "satellite_count": 8,
             }
         )
-        monkeypatch.setattr(ground, "_parse_gsm_walking_file", lambda path: readings)
+        monkeypatch.setattr(ground, "_parse_gsm_walking_file", lambda path, **_options: readings)
         offset, metrics = ground.estimate_dem_vertical_alignment(
             (path,), dem_path=path, boundary=None, settings=CampaignSettings(target_epsg=32649)
         )

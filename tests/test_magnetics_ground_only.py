@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rasterio
 
 from mining_pipeline.core.magnetics import base_readers, corrections
 from mining_pipeline.core.magnetics.acquisition import discover_campaign
@@ -310,6 +311,42 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
         "ground walking magnetic survey",
         "ground walking magnetic survey",
     ]
+
+    # A walking survey's reduction to the pole is not accepted, so it is picked on the
+    # analytic signal, and every pick is kept.
+    assert result.metrics["anomaly_pick_basis"] == "analytic_signal"
+    assert set(picks["pick_basis"]) == {"analytic_signal"}
+    assert "picks_dropped_by_cap" not in picks.columns
+    assert {"dominant_lobe_nt", "remanence_indicated"} <= set(picks.columns)
+    # Euler is solved on flown grids only, and the run says why with its own numbers.
+    (euler_gap,) = [gap for gap in result.gaps if gap.startswith("Euler deconvolution is not")]
+    assert "skill of only" in euler_gap and "left to the 3-D inversion" in euler_gap
+    # The fit to the lines it was given is reported beside the withheld-line check.
+    assert ground_metrics["grid_training_rmse_nt"] < ground_metrics["grid_lolo_rmse_nt"]
+    assert ground_metrics["grid_training_skill"] > ground_metrics["grid_lolo_skill"]
+    # How well each cell is measured: written, tagged and in the QGIS project.
+    from mining_pipeline.products import magnetic_maps
+    from mining_pipeline.products import magnetics as magnetic_products
+
+    mask_path, distance_path, error_path = magnetic_maps.ground_support_paths(
+        result.output_dir, "XV022954_Test"
+    )
+    assert {mask_path, distance_path, error_path} <= set(result.outputs)
+    with rasterio.open(error_path) as dataset:
+        error = dataset.read(1, masked=True)
+        assert dataset.tags()["units"] == "nT" and "withheld lines" in dataset.tags()["meaning"]
+    with rasterio.open(distance_path) as dataset:
+        distance = dataset.read(1, masked=True)
+    assert error.count() and distance.count() >= error.count()
+    assert float(error.min()) >= 0.0
+    names = [
+        layer.name
+        for layer in magnetic_products._support_qgis_layer_set(
+            result.output_dir / "Test.qgz", result.output_dir, "XV022954_Test"
+        )
+    ]
+    assert "Walking grid: expected error (nT)" in names
+    assert "Walking grid: distance to nearest reading (m)" in names
 
 
 def test_identical_rover_export_does_not_reweight_the_field(ground_only_root, boundary, tmp_path):
@@ -634,7 +671,13 @@ def test_ground_interpretation_retains_truthful_base_coverage(
     assert result.metrics["stage"] == ("BASE_CORRECTED" if coverage == "complete" else "QA_VALID")
     if coverage != "complete":
         assert not result.coverage.coverage_status.eq("GROUND_BASE_CORRECTED_PROVISIONAL").all()
-        assert any("unquantified" in gap for gap in result.gaps)
+        expected = (
+            "No contemporaneous base record"
+            if coverage == "absent"
+            else "lie outside the base record or across a gap in it too wide to bridge"
+        )
+        assert any(expected in gap for gap in result.gaps)
+        assert not any("unquantified" in gap for gap in result.gaps)
 
 
 def _mixed_campaign(ground_only_root, boundary, tmp_path):
@@ -712,3 +755,66 @@ def test_a_mixed_campaign_project_opens_with_only_the_merged_field_ticked(
     ticked = [source for source, checked in residual_fields.items() if checked == "Qt::Checked"]
     assert len(residual_fields) > 1
     assert len(ticked) == 1 and "_Merged_residual_tmi" in ticked[0]
+
+
+def _as_geographic(path: Path) -> None:
+    """Rewrite a v7 walking file's UTM positions as WGS 84 latitude then longitude in decimal
+    degrees, as Nudengiin Khar's Walk_006_0807-2.txt was written."""
+
+    from pyproj import Transformer
+
+    inverse = Transformer.from_crs(EPSG, 4326, always_xy=True)
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        tokens = line.split()
+        try:
+            easting, northing = float(tokens[0]), float(tokens[1])
+        except IndexError, ValueError:
+            lines.append(line)
+            continue
+        if not 100_000.0 <= easting <= 900_000.0:
+            lines.append(line)
+            continue
+        longitude, latitude = inverse.transform(easting, northing)
+        lines.append(f"{latitude:011.7f} {longitude:011.7f} " + " ".join(tokens[2:]))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_a_walking_file_in_latitude_and_longitude_is_read_and_projected(
+    ground_only_root, boundary, tmp_path
+):
+    import shutil
+
+    from mining_pipeline.core.magnetics.ground import process_ground_campaign
+
+    inputs = discover_campaign(ground_only_root / "01_RAW DATA")
+    base = corrections.parse_base_files(inputs.base)
+    settings = CampaignSettings(target_epsg=EPSG, inversion_mode="off")
+    projected = process_ground_campaign(
+        inputs.ground_survey, base=base, boundary=boundary, settings=settings
+    )
+    copy = tmp_path / "geographic"
+    shutil.copytree(ground_only_root / "01_RAW DATA", copy)
+    walked = discover_campaign(copy)
+    geographic_file = walked.ground_survey[2]
+    _as_geographic(geographic_file)
+
+    assert is_gsm_walking_survey(geographic_file)
+    frame = _parse_gsm_walking_file(geographic_file, epsg=EPSG)
+    assert frame.attrs["geographic_positions"] == len(frame) > 500
+    with pytest.raises(MagneticCampaignError, match="latitude and longitude"):
+        _parse_gsm_walking_file(geographic_file)
+
+    geographic = process_ground_campaign(
+        walked.ground_survey, base=base, boundary=boundary, settings=settings
+    )
+    assert len(geographic.observations) == len(projected.observations)
+    order = ["timestamp_utc", "mag_nt"]
+    ours = geographic.observations.sort_values(order)
+    theirs = projected.observations.sort_values(order)
+    for column in ("easting_m", "northing_m"):
+        np.testing.assert_allclose(ours[column], theirs[column], atol=0.02)
+    assert json.loads(str(geographic.metrics["geographic_position_files"])) == {
+        geographic_file.name: len(frame)
+    }
+    assert any("WGS 84 latitude and longitude" in gap for gap in geographic.gaps)

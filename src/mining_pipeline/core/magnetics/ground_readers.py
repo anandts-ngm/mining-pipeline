@@ -40,7 +40,7 @@ def _read_gsm_walking_file(path: Path):
                 raise MagneticCampaignError(
                     f"ground file {path.name} has observations but no dated /ID header"
                 )
-            index, easting, northing, elevation, magnetic, quality = located
+            index, first, second, elevation, magnetic, quality, geographic = located
             try:
                 satellite_count = int(tokens[index + 6])
                 timestamp = _timestamp(acquisition_date, tokens[index + 8], path)
@@ -73,8 +73,10 @@ def _read_gsm_walking_file(path: Path):
                     "source_file": path.name,
                     "source_line": line_number,
                     "timestamp_utc": timestamp,
-                    "easting_m": easting,
-                    "northing_m": northing,
+                    "easting_m": float("nan") if geographic else first,
+                    "northing_m": float("nan") if geographic else second,
+                    "latitude_deg": first if geographic else float("nan"),
+                    "longitude_deg": second if geographic else float("nan"),
                     "gps_altitude_m": elevation,
                     "mag_nt": magnetic,
                     "signal_quality_code": quality,
@@ -93,23 +95,46 @@ def _read_gsm_walking_file(path: Path):
 
 
 def _locate_measurement(tokens: list[str]):
+    """The first run of tokens that reads as a GSM-19W walking measurement: ``(index, x, y,
+    elevation, field, quality, geographic)``, or ``None``.
+
+    The rover writes its position in the ``X Y`` columns as the GPS was set to give it: projected
+    UTM metres (an easting of 100,000-900,000 m, no zone needed when the header names one or the
+    project's CRS is meant), or WGS 84 latitude then longitude in decimal degrees, as Nudengiin
+    Khar's ``Walk_006_0807-2.txt`` holds them (``045.2175317 096.0986100``). An easting never
+    lies within 180 of zero, so the two cannot be confused. A geographic row is believed only
+    with decimals in both coordinates and a field the earth can have, since five small integers
+    would otherwise pass for one.
+    """
+
     for index in range(max(0, len(tokens) - 4)):
         try:
-            easting = float(tokens[index])
-            northing = float(tokens[index + 1])
+            first = float(tokens[index])
+            second = float(tokens[index + 1])
             elevation = float(tokens[index + 2])
             magnetic = float(tokens[index + 3])
             quality = int(tokens[index + 4])
         except IndexError, ValueError:
             continue
+        if not (-500.0 <= elevation <= 9_000.0 and 0 <= quality <= 99):
+            continue
+        if 100_000.0 <= first <= 900_000.0 and 0.0 <= second <= 10_000_000.0:
+            return index, first, second, elevation, magnetic, quality, False
         if (
-            100_000.0 <= easting <= 900_000.0
-            and 0.0 <= northing <= 10_000_000.0
-            and -500.0 <= elevation <= 9_000.0
-            and 0 <= quality <= 99
+            -90.0 <= first <= 90.0
+            and -180.0 <= second <= 180.0
+            and (first, second) != (0.0, 0.0)
+            and "." in tokens[index]
+            and "." in tokens[index + 1]
+            and GEOGRAPHIC_FIELD_RANGE_NT[0] <= magnetic <= GEOGRAPHIC_FIELD_RANGE_NT[1]
         ):
-            return index, easting, northing, elevation, magnetic, quality
+            return index, first, second, elevation, magnetic, quality, True
     return None
+
+
+#: The total field a geographic row must read to be taken for a measurement: the earth's field
+#: lies within 20,000-70,000 nT everywhere (IGRF), with room for strong local anomalies.
+GEOGRAPHIC_FIELD_RANGE_NT = (20_000.0, 100_000.0)
 
 
 def _timestamp(date: datetime, token: str, path: Path) -> datetime:

@@ -25,10 +25,10 @@ DRAPED_SURFACE_CAVEAT = (
     "Gridded by equivalent sources onto a terrain-draped surface: the DEM smoothed over its own "
     "cell size, plus the block's median terrain clearance (the sensor height for walked "
     "blocks). Readings taken higher or lower than that clearance are continued to it by the "
-    "equivalent-source model. The Fourier derivatives, reduction to the pole, pseudo-gravity "
-    "and upward continuations treat the draped grid as if it were level, the standard "
-    "approximation for draped data, which holds where the terrain varies slowly against the "
-    "anomaly wavelengths."
+    "equivalent-source model, and the derivatives and upward continuations are taken from the "
+    "same model on that surface. The reduction to the pole and the pseudo-gravity are Fourier "
+    "operators that treat the draped grid as if it were level, the standard approximation for "
+    "draped data, which holds where the terrain varies slowly against the anomaly wavelengths."
 )
 #: The column a reading's modelled elevation is taken from when present. A walked reading is
 #: placed at the terrain plus the sensor height rather than at its handheld GPS altitude, whose
@@ -37,13 +37,21 @@ READING_ELEVATION = "reading_elevation_m"
 
 #: How the products of :func:`derivative_products` are computed, for the raster tags.
 FOURIER_METHOD = (
-    "Fourier operator on the grid with its mean removed, zero-padded by up to 64 cells a side "
-    "and unpadded after; the mean is added back to the reduction to the pole and the upward "
-    "continuations only; a terrain-draped grid is treated as level"
+    "Fourier operator on the gridded residual field with its mean removed, blank cells filled "
+    "with the nearest predicted value, zero-padded by up to 64 cells a side and unpadded after; "
+    "the mean is added back to the reduction to the pole; a terrain-draped grid is treated as "
+    "level"
 )
-GRADIENT_METHOD = (
-    "horizontal derivatives by central differences; vertical derivative by Fourier operator "
-    "on the grid with its mean removed, zero-padded by up to 64 cells a side and unpadded after"
+#: The step either side of a node at which the equivalent-source field is evaluated for its
+#: derivatives. The sources sit at least 20 m below the readings (``equivalent_source_depth``)
+#: and the prediction surface keeps half that from them (:func:`prediction_surface`), so the
+#: truncation error of a 1 m central difference is below 1% of the derivative even at the
+#: closest node, and far below the noise of the field it differentiates.
+DIFFERENCE_STEP_M = 1.0
+SOURCE_METHOD = (
+    "central differences of the equivalent-source model 1 m either side of each node of the "
+    "prediction surface, east, north and vertically: the derivatives of the modelled field at "
+    "the surface, draped or level"
 )
 
 BLAKELY_1995 = (
@@ -69,11 +77,13 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "residual_tmi",
         "Residual total magnetic intensity",
         "nT",
-        "Total field less IGRF-14 at each reading, base-corrected and tie-line levelled where "
-        "those corrections were accepted, gridded by equivalent sources",
+        "Total field less IGRF-14 at each reading, base-corrected, and for a flown survey "
+        "tie-line levelled where the levelling was accepted, gridded by equivalent sources",
         "Dampney (1969) Geophysics 34:39-53; Soler & Uieda (2021) Geophys. J. Int. 227:1768-1783",
-        "Harmonica equivalent sources fitted to the block-reduced readings at their own heights "
-        "and predicted at one constant elevation",
+        "Harmonica equivalent sources fitted to the block-reduced readings at their own heights, "
+        "each weighted by the inverse square of its uncertainty, and predicted on the block's "
+        "prediction surface (terrain-draped with a terrain model, else one constant elevation "
+        "above every reading)",
     ),
     GridProduct(
         "reduced_to_pole",
@@ -87,27 +97,28 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "first_vertical_derivative",
         "First vertical derivative",
         "nT/m",
-        "dT/dz of the residual field with z positive downward (Fourier |k| filter): positive "
-        "over sources magnetised along the field, the usual exploration convention",
+        "dT/dz of the residual field with z positive downward: positive over sources "
+        "magnetised along the field, the usual exploration convention",
         BLAKELY_1995,
+        SOURCE_METHOD,
     ),
     GridProduct(
         "second_vertical_derivative",
         "Second vertical derivative",
         "nT/m²",
-        "d2T/dz2 of the residual field (Fourier |k|^2 filter): positive over sources "
-        "magnetised along the field, the same taken upward or downward, and equal to "
-        "-(d2T/dx2 + d2T/dy2) by Laplace's equation",
+        "d2T/dz2 of the residual field: positive over sources magnetised along the field, the "
+        "same taken upward or downward, and equal to -(d2T/dx2 + d2T/dy2) by Laplace's equation",
         BLAKELY_1995,
+        SOURCE_METHOD,
     ),
     GridProduct(
         "horizontal_gradient",
         "Total horizontal derivative",
         "nT/m",
-        "THDR = sqrt((dT/dx)^2 + (dT/dy)^2) of the residual field, central differences",
+        "THDR = sqrt((dT/dx)^2 + (dT/dy)^2) of the residual field",
         "Cordell & Grauch (1985) SEG, The Utility of Regional Gravity and Magnetic Anomaly Maps, "
         "181-197",
-        "central differences of the gridded residual field",
+        SOURCE_METHOD,
     ),
     GridProduct(
         "analytic_signal",
@@ -116,7 +127,7 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "|AS| = sqrt((dT/dx)^2 + (dT/dy)^2 + (dT/dz)^2) of the residual field",
         "Nabighian (1972) Geophysics 37:507-517; Roest, Verhoef & Pilkington (1992) "
         "Geophysics 57:116-125",
-        GRADIENT_METHOD,
+        SOURCE_METHOD,
     ),
     GridProduct(
         "tilt_derivative",
@@ -125,24 +136,7 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "TDR = atan2(dT/dz, THDR) of the residual field with z positive downward, -90 to 90 "
         "degrees: positive over sources magnetised along the field, zero near their edges",
         "Miller & Singh (1994) J. Appl. Geophys. 32:213-217",
-        GRADIENT_METHOD,
-    ),
-    GridProduct(
-        "horizontal_tilt_angle",
-        "Horizontal tilt angle (TDX)",
-        "degrees",
-        "TDX = atan(THDR/|dT/dz|) of the residual field, 0 to 90 degrees; 90 over source edges",
-        "Cooper & Cowan (2006) Computers & Geosciences 32:1585-1591",
-        GRADIENT_METHOD,
-    ),
-    GridProduct(
-        "theta_map",
-        "Theta map",
-        "dimensionless",
-        "cos(theta) = THDR/|AS| of the residual field, 0 to 1; 1 over source edges, where the "
-        "vertical derivative changes sign",
-        "Wijns, Perez & Kowalczyk (2005) Geophysics 70(4):L39-L43",
-        GRADIENT_METHOD,
+        SOURCE_METHOD,
     ),
     GridProduct(
         "pseudo_gravity",
@@ -172,8 +166,10 @@ def grid_product(name: str) -> GridProduct:
                 name,
                 f"Upward continuation {height} m",
                 "nT",
-                f"Residual field continued {height} m upward (Fourier exp(-|k|h) filter)",
+                f"Residual field {height} m above the prediction surface",
                 BLAKELY_1995,
+                "the equivalent-source model predicted on the prediction surface raised by "
+                f"{height} m",
             )
     raise KeyError(f"no registered magnetic grid product named {name!r}")
 
@@ -190,92 +186,111 @@ def derivative_product_names(upward_heights_m=(), *, reduced_to_pole: bool) -> l
 
 
 def derivative_products(
-    data,
+    predict,
+    xx,
+    yy,
+    elevation,
+    mask,
     *,
+    field=None,
     upward_heights_m=(),
     inclination_deg: float | None = None,
     declination_deg: float | None = None,
 ):
-    """The standard derivative suite from one gridded total-field grid.
+    """The standard derivative suite of one modelled field, at the nodes ``mask`` marks.
 
-    One implementation for every field this campaign grids - per survey block, and the merged
-    UAV-plus-ground field. Two versions of these operators would drift, and the drift would
-    show up as a tilt derivative that disagrees with itself across a survey boundary rather
-    than as a failure anybody could see.
+    ``predict(east, north, up)`` evaluates the field the readings were fitted with (an
+    equivalent-source model) at any point; ``xx``, ``yy`` and ``elevation`` are the nodes of the
+    prediction surface, south row first, and ``field`` the model already predicted there, when
+    the caller has it. One implementation serves every grid this campaign writes, per survey
+    block and for the merged UAV-plus-ground field, so a tilt derivative cannot disagree with
+    itself across a survey boundary.
 
-    The field is padded before transforming and unpadded after: a Fourier derivative wraps at
-    the edge, and without the pad every sheet carries a rim of anomalies that are the grid's
-    own boundary. The mean is removed first and added back to the quantities that keep a
-    datum - upward continuation and reduction to the pole - and not to the derivatives, which
-    are differences and have none.
+    The derivatives and upward continuations come from the model itself: the field 1 m east,
+    north, above and below each node (``DIFFERENCE_STEP_M``) gives its gradient on the surface
+    the grid was predicted on, and the field ``h`` metres above that surface its continuation.
+    A Fourier operator on a draped grid treats the drape as level, which over Nudengiin Khar's
+    700 m of relief, walked 2 m above the ground, mixes the slope of the hills into every
+    derivative. The vertical derivatives and the tilt follow the exploration convention: z
+    positive downward, so they are positive over a source magnetised along the field.
 
-    The vertical derivatives and the tilt follow the exploration convention: z positive
-    downward, so they are positive over a source magnetised along the field. Harmonica's
-    derivative is upward, and its sign is reversed here once for all of them.
+    The reduction to the pole and the pseudo-gravity (:func:`_vertical_integral`) remain Fourier
+    operators on the gridded field (``FOURIER_METHOD``), computed only when both angles are
+    supplied; the caller decides whether the inducing field is steep enough for the operator to
+    be stable. Predicting them on one level surface instead would have to lie above the highest
+    reading, which at Nudengiin Khar continues the field up to 650 m above the valleys and
+    leaves nothing of a 100 m-spaced walking survey there.
 
-    The edge detectors share one set of derivatives. The tilt derivative (Miller & Singh 1994)
-    is zero over source edges; the horizontal tilt angle TDX (Cooper & Cowan 2006) and the
-    theta map (Wijns et al. 2005) peak there instead, at 90 degrees and 1, and differ only in
-    how they compress the range in between.
-
-    ``reduced_to_pole`` and ``pseudo_gravity`` are computed only when both angles are supplied;
-    the caller decides whether the inducing field is steep enough for the operator to be
-    stable. The pseudo-gravity integrates the reduced field (:func:`_vertical_integral`).
+    Returns south-row-first arrays in :func:`derivative_product_names` order, blank (NaN)
+    where ``mask`` is false.
     """
 
     import warnings
 
     import harmonica as hm
-    import numpy as np
+    import xarray as xr
     import xrft
+    from scipy import ndimage
 
-    pad = {
-        "northing": max(8, min(64, len(data.coords["northing"]) // 2)),
-        "easting": max(8, min(64, len(data.coords["easting"]) // 2)),
+    mask = np.asarray(mask, dtype=bool)
+    if not mask.any():
+        raise MagneticCampaignError("a derivative suite needs at least one node to predict")
+    x, y, z = (np.asarray(values, dtype=float)[mask] for values in (xx, yy, elevation))
+
+    def at(east: float = 0.0, north: float = 0.0, up: float = 0.0) -> np.ndarray:
+        values = np.full(mask.shape, np.nan)
+        values[mask] = np.asarray(predict(x + east, y + north, z + up), dtype=float)
+        return values
+
+    step = DIFFERENCE_STEP_M
+    centre = at() if field is None else np.where(mask, np.asarray(field, dtype=float), np.nan)
+    above, below = at(up=step), at(up=-step)
+    derivative_x = (at(east=step) - at(east=-step)) / (2.0 * step)
+    derivative_y = (at(north=step) - at(north=-step)) / (2.0 * step)
+    derivative_z = (below - above) / (2.0 * step)
+    horizontal = np.hypot(derivative_x, derivative_y)
+    products = {
+        "residual_tmi": centre,
+        "first_vertical_derivative": derivative_z,
+        "second_vertical_derivative": (above - 2.0 * centre + below) / step**2,
+        "horizontal_gradient": horizontal,
+        "analytic_signal": np.sqrt(horizontal**2 + derivative_z**2),
+        "tilt_derivative": np.degrees(np.arctan2(derivative_z, horizontal)),
     }
-    mean = float(data.mean())
-    padded = xrft.pad(data - mean, pad_width=pad)
-
-    def unpad(grid):
-        return xrft.unpad(grid, pad_width=pad)
-
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
-        derivative_x = hm.derivative_easting(padded)
-        derivative_y = hm.derivative_northing(padded)
-        derivative_z = -hm.derivative_upward(padded)
-        horizontal = np.sqrt(derivative_x**2 + derivative_y**2)
-        amplitude = np.sqrt(horizontal**2 + derivative_z**2)
-        products = {"residual_tmi": data}
-        reduced = None
-        if inclination_deg is not None and declination_deg is not None:
+    if inclination_deg is not None and declination_deg is not None:
+        # The Fourier operators cannot cross a blank cell: blank cells take the nearest
+        # predicted value for the transform and are blanked again after, which continues the
+        # field level across the outline instead of stepping down to a constant.
+        nearest = ndimage.distance_transform_edt(~mask, return_distances=False, return_indices=True)
+        filled = centre[tuple(nearest)]
+        grid = xr.DataArray(
+            filled - float(np.mean(filled)),
+            coords={"northing": np.asarray(yy)[:, 0], "easting": np.asarray(xx)[0]},
+            dims=("northing", "easting"),
+        )
+        pad = {
+            "northing": max(8, min(64, grid.sizes["northing"] // 2)),
+            "easting": max(8, min(64, grid.sizes["easting"] // 2)),
+        }
+        padded = xrft.pad(grid, pad_width=pad)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
             reduced = hm.reduction_to_pole(
                 padded, inclination=inclination_deg, declination=declination_deg
             )
-            products["reduced_to_pole"] = unpad(reduced) + mean
-        products.update(
-            {
-                "first_vertical_derivative": unpad(derivative_z),
-                "second_vertical_derivative": unpad(hm.derivative_upward(padded, order=2)),
-                "horizontal_gradient": unpad(horizontal),
-                "analytic_signal": unpad(amplitude),
-                # Harmonica's tilt_angle with the downward derivative, without recomputing the
-                # three derivatives it shares with the products around it.
-                "tilt_derivative": np.degrees(unpad(np.arctan2(derivative_z, horizontal))),
-                "horizontal_tilt_angle": np.degrees(
-                    unpad(np.arctan2(horizontal, np.abs(derivative_z)))
-                ),
-                # A flat field has no gradient, and there the ratio is undefined, not zero.
-                "theta_map": unpad((horizontal / amplitude).where(amplitude > 0)),
-            }
+            integral = _vertical_integral(reduced)
+        products["reduced_to_pole"] = np.where(
+            mask, np.asarray(xrft.unpad(reduced, pad_width=pad)) + float(np.mean(filled)), np.nan
         )
-        if reduced is not None:
-            products["pseudo_gravity"] = unpad(_vertical_integral(reduced))
-        for height in upward_heights_m:
-            products[f"upward_{int(height)}m"] = (
-                unpad(hm.upward_continuation(padded, height)) + mean
-            )
-    return products
+        products["pseudo_gravity"] = np.where(
+            mask, np.asarray(xrft.unpad(integral, pad_width=pad)), np.nan
+        )
+    for height in upward_heights_m:
+        products[f"upward_{int(height)}m"] = at(up=float(height))
+    names = derivative_product_names(
+        upward_heights_m, reduced_to_pole="reduced_to_pole" in products
+    )
+    return {name: products[name] for name in names}
 
 
 def _vertical_integral(grid):
@@ -308,27 +323,19 @@ def _vertical_integral(grid):
 def merged_derivative_products(merged: dict, airborne, ground, settings: CampaignSettings):
     """The derivative suite of a merged field (:func:`build_merged_field`), on its own cells.
 
-    The merged field is predicted only inside its outline, and a Fourier operator cannot cross
-    a blank cell. The blank cells are filled with the nearest predicted value for the transform
-    and blanked again after. Nearest values continue the field level across the outline
-    instead of stepping down to a constant, so the derivatives near the edge carry much less
-    of an artificial rim than a mean fill would leave; within a few cells of the outline they
-    are still influenced by the fill.
-
-    The reduction to the pole takes one inducing direction from the readings of both surveys,
-    under the same steepness rule the block grids follow. Returns ``(grids, metrics)`` with
-    south-row-first grids like the merged field.
+    The suite is taken from the merged equivalent-source model on the merged prediction surface
+    (:func:`derivative_products`). The reduction to the pole takes one inducing direction from
+    the readings of both surveys, under the same steepness rule the block grids follow. Returns
+    ``(grids, metrics)`` with south-row-first grids like the merged field.
     """
 
     import pandas as pd
-    import xarray as xr
-    from scipy import ndimage
 
     from mining_pipeline.core.magnetics.anomalies import grid_axes
 
     field = np.asarray(merged["field"], dtype=float)
-    finite = np.isfinite(field)
-    if not finite.any():
+    mask = np.asarray(merged.get("mask", np.isfinite(field)), dtype=bool) & np.isfinite(field)
+    if not mask.any():
         raise MagneticCampaignError("the merged field has no predicted cell to differentiate")
     readings = [
         frame[["igrf_inclination_deg", "igrf_declination_deg", "geometry"]]
@@ -341,22 +348,19 @@ def merged_derivative_products(merged: dict, airborne, ground, settings: Campaig
         if abs(inclination) >= float(settings.reduced_to_pole_min_inclination_deg)
         else None
     )
-    nearest = ndimage.distance_transform_edt(~finite, return_distances=False, return_indices=True)
     eastings, northings = grid_axes(field.shape, merged["transform"])
-    products = derivative_products(
-        xr.DataArray(
-            field[tuple(nearest)],
-            coords={"northing": northings, "easting": eastings},
-            dims=("northing", "easting"),
-        ),
+    xx, yy = np.meshgrid(eastings, northings)
+    grids = derivative_products(
+        merged["predict"],
+        xx,
+        yy,
+        np.asarray(merged["surface"], dtype=float),
+        mask,
+        field=field,
         upward_heights_m=settings.upward_continuations_m,
         inclination_deg=inclination if direction is not None else None,
         declination_deg=direction["declination"] if direction is not None else None,
     )
-    grids = {
-        name: np.where(finite, np.asarray(values, dtype=float), np.nan)
-        for name, values in products.items()
-    }
     metrics: dict[str, float | int | str] = {
         "merged_rtp_computed": int(direction is not None),
         "merged_rtp_inclination_deg": inclination,
@@ -364,7 +368,7 @@ def merged_derivative_products(merged: dict, airborne, ground, settings: Campaig
             direction["field_metadata"] if direction is not None else None, sort_keys=True
         ),
         "merged_transform_fill": "blank cells filled with the nearest predicted value for the "
-        f"Fourier operators and blanked again; {int((~finite).sum())} cell(s) filled",
+        f"Fourier operators and blanked again; {int((~mask).sum())} cell(s) filled",
     }
     return grids, metrics
 
@@ -416,12 +420,12 @@ def build_interpretation_grids(
     above the highest reading. Each block reaches its coverage polygon, whose buffer is the
     block's blanking distance.
 
-    Returns ``(grids, transform, cv_rows, metrics, surface)``: ``surface`` is the elevation each
-    gridded cell was predicted at, south row first like the grids.
+    Returns ``(grids, transform, cv_rows, metrics, surface, support)``: ``surface`` is the
+    elevation each gridded cell was predicted at, south row first like the grids, and
+    ``support`` how well each cell is measured (:func:`grid_support`).
     """
 
     import rasterio.features
-    import xarray as xr
     from affine import Affine
     from shapely.geometry import mapping
 
@@ -446,11 +450,15 @@ def build_interpretation_grids(
     names = derivative_product_names(settings.upward_continuations_m, reduced_to_pole=rtp_computed)
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     surface = np.full((len(northings), len(eastings)), np.nan, dtype=float)
+    distance = np.full((len(northings), len(eastings)), np.nan, dtype=float)
+    expected_error = np.full((len(northings), len(eastings)), np.nan, dtype=float)
     prediction_height = _prediction_height(observations)
     clearances: dict[str, float] = {}
     raised_nodes = 0
     cv_rows: list[dict[str, float | str | int]] = []
     parameter_selection = []
+    training: list[tuple[int, dict]] = []
+    support_models: list[dict] = []
     field_basis = []
     skipped_blocks: list[str] = []
     gridded_blocks = 0
@@ -470,6 +478,7 @@ def build_interpretation_grids(
             "agl_m",
             "igrf_declination_deg",
             "igrf_inclination_deg",
+            "uncertainty_nt",
             value_column,
             getattr(observations, "active_geometry_name", None) or "geometry",
         )
@@ -488,10 +497,15 @@ def build_interpretation_grids(
         depth_scale = source_depth_scale(
             {"": block_lines}, line_spacing.get(str(block_id)), settings
         )
+        samples: list[np.ndarray] = []
         parameters, diagnostics, validation = select_equivalent_source_parameters(
-            block, value_column, settings, line_spacing.get(str(block_id)), depth_scale
+            block,
+            value_column,
+            settings,
+            line_spacing.get(str(block_id)),
+            depth_scale,
+            samples=samples,
         )
-        parameter_selection.append({"block_id": str(block_id), **diagnostics})
         cv_rows.extend(validation)
         bounds = block_lines.total_bounds
         block_reach = reach.get(str(block_id), settings.line_buffer_m)
@@ -503,7 +517,31 @@ def build_interpretation_grids(
         )
         block_x, block_y = eastings[x_index], northings[y_index]
         xx, yy = np.meshgrid(block_x, block_y)
+        geometry = block_outline(coverage, block_id)
+        block_transform = Affine(
+            spacing,
+            0,
+            block_x[0] - spacing / 2,
+            0,
+            -spacing,
+            block_y[-1] + spacing / 2,
+        )
+        mask = np.flipud(
+            rasterio.features.rasterize(
+                [(mapping(geometry), 1)],
+                out_shape=xx.shape,
+                transform=block_transform,
+                fill=0,
+                dtype="uint8",
+            ).astype(bool)
+        )
+        if not mask.any():
+            skipped_blocks.append(str(block_id))
+            continue
         gridder = _fit_sources(reduced, settings, depth_scale=depth_scale, **parameters)
+        fit = training_fit(gridder, reduced)
+        parameter_selection.append({"block_id": str(block_id), **diagnostics, **fit})
+        training.append((len(reduced), fit))
         clearance = _block_clearance(block, clearance_m) if terrain_of is not None else None
         if clearance is None:
             elevation = np.full_like(xx, prediction_height)
@@ -518,50 +556,33 @@ def build_interpretation_grids(
                 source_depth_m=source_depths(reduced, parameters["depth"], depth_scale),
             )
             raised_nodes += raised
-        predicted = gridder.predict((xx, yy, elevation))
-        data = xr.DataArray(
-            predicted,
-            coords={"northing": block_y, "easting": block_x},
-            dims=("northing", "easting"),
-        )
         field = grid_declination(block, settings.target_epsg) if rtp_computed else None
         if field is not None:
             field_basis.append({"block_id": str(block_id), **field["field_metadata"]})
         products = derivative_products(
-            data,
+            lambda east, north, up, model=gridder: model.predict((east, north, up)),
+            xx,
+            yy,
+            elevation,
+            mask,
             upward_heights_m=settings.upward_continuations_m,
             inclination_deg=(
                 float(block["igrf_inclination_deg"].median()) if rtp_computed else None
             ),
             declination_deg=field["declination"] if field is not None else None,
         )
-        geometry = block_outline(coverage, block_id)
-        block_transform = Affine(
-            spacing,
-            0,
-            block_x[0] - spacing / 2,
-            0,
-            -spacing,
-            block_y[-1] + spacing / 2,
-        )
-        mask = np.flipud(
-            rasterio.features.rasterize(
-                [(mapping(geometry), 1)],
-                out_shape=predicted.shape,
-                transform=block_transform,
-                fill=0,
-                dtype="uint8",
-            ).astype(bool)
-        )
+        block_distance, block_error, model = grid_support(xx, yy, mask, reduced, samples, fit)
+        support_models.append({"block_id": str(block_id), **model})
         selection = np.ix_(y_index, x_index)
-        for name, values in products.items():
-            array = np.asarray(values)
-            target = grids[name][selection]
-            target[mask] = array[mask]
-            grids[name][selection] = target
-        target = surface[selection]
-        target[mask] = elevation[mask]
-        surface[selection] = target
+        for target_grid, values in (
+            *((grids[name], array) for name, array in products.items()),
+            (surface, elevation),
+            (distance, block_distance),
+            (expected_error, block_error),
+        ):
+            target = target_grid[selection]
+            target[mask] = np.asarray(values)[mask]
+            target_grid[selection] = target
         gridded_blocks += 1
     if not gridded_blocks:
         raise MagneticCampaignError(
@@ -590,6 +611,22 @@ def build_interpretation_grids(
     metrics["rtp_field_basis"] = json.dumps(field_basis, sort_keys=True)
     metrics["blocks_gridded"] = gridded_blocks
     metrics["blocks_too_thin_to_grid"] = len(skipped_blocks)
+    bins = np.array([count for count, _fit in training], dtype=float)
+    metrics["training_rmse_nt"] = float(
+        np.sqrt(np.average([fit["training_rmse_nt"] ** 2 for _n, fit in training], weights=bins))
+    )
+    metrics["training_skill"] = float(
+        np.average([fit["training_skill"] for _n, fit in training], weights=bins)
+    )
+    beyond = np.isfinite(distance) & ~np.isfinite(expected_error)
+    inferred = _drop_slivers(beyond, spacing)
+    cell_ha = spacing * spacing / 1e4
+    gridded_area = float(np.isfinite(distance).sum() * cell_ha)
+    metrics["support_error_model"] = json.dumps(support_models, sort_keys=True)
+    metrics["support_inferred_area_ha"] = float(beyond.sum() * cell_ha)
+    metrics["support_inferred_marked_area_ha"] = float(inferred.sum() * cell_ha)
+    metrics["support_gridded_area_ha"] = gridded_area
+    metrics["support_note"] = support_note(support_models, beyond.sum() * cell_ha, gridded_area)
     if skipped_blocks:
         log.info(
             "%d block(s) carried fewer than %d reduced readings and were not gridded: %s",
@@ -597,7 +634,147 @@ def build_interpretation_grids(
             MIN_REDUCED_READINGS_FOR_GRID,
             ", ".join(skipped_blocks),
         )
-    return grids, transform, cv_rows, metrics, surface
+    support = {"distance_m": distance, "error_nt": expected_error, "inferred": inferred}
+    return grids, transform, cv_rows, metrics, surface, support
+
+
+def training_fit(gridder, reduced, *, limit: int = 20_000) -> dict[str, float]:
+    """How closely the fitted sources reproduce the readings they were fitted to.
+
+    Read beside the leave-one-line-out skill it separates a model that fits its own lines but
+    cannot predict the ground between them (high here, low there) from one that cannot even
+    fit its lines. At most ``limit`` block-reduced readings, an even subset, are predicted: a
+    whole-licence walking block holds 67,000 and its full fit would cost as much as the grid.
+    """
+
+    rows = np.unique(np.linspace(0, len(reduced) - 1, min(limit, len(reduced))).astype(int))
+    sample = reduced.iloc[rows]
+    measured = sample["field_nt"].to_numpy(float)
+    predicted = np.asarray(
+        gridder.predict(
+            (
+                sample["easting_m"].to_numpy(float),
+                sample["northing_m"].to_numpy(float),
+                sample["altitude_m"].to_numpy(float),
+            )
+        ),
+        dtype=float,
+    )
+    rmse = float(np.sqrt(np.mean(np.square(predicted - measured))))
+    spread = float(np.std(measured))
+    return {
+        "training_rmse_nt": rmse,
+        "training_skill": float(1.0 - (rmse / spread) ** 2) if spread > 0 else float("nan"),
+        "training_bins_checked": len(sample),
+    }
+
+
+#: How many distance classes the withheld-line errors are grouped into for :func:`grid_support`.
+SUPPORT_CLASSES = 8
+
+
+def grid_support(xx, yy, mask, reduced, samples, training: dict):
+    """Each node's distance to the nearest reading and the error its value is expected to have.
+
+    The error is measured twice over. The leave-one-line-out check gives, per withheld reading,
+    its distance to the nearest reading kept, its error and its difference from the mean of the
+    readings kept (``samples``), grouped here into ``SUPPORT_CLASSES`` classes of that distance;
+    the fit's own error at the readings it was fitted to (``training``, :func:`training_fit`)
+    is the error at distance zero. An error cannot shrink as the nearest reading moves further
+    away, so where a further class was predicted better than a nearer one their mean squares are
+    pooled, weighted by their readings (pool adjacent violators: Barlow, Bartholomew, Bremner &
+    Brunk 1972, Statistical Inference under Order Restrictions). At Nudengiin Khar the withheld
+    readings 25-35 m from a kept one were predicted worst of all. A node takes the pooled error
+    at its own distance, interpolated between the classes. A node further from a reading than
+    any withheld reading was has no measured error: it is left blank, and the caller marks it as
+    interpolated rather than measured.
+
+    Returns ``(distance, error, model)``: node grids blank outside ``mask``, and the classes.
+    """
+
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+    tree = cKDTree(np.column_stack((reduced["easting_m"], reduced["northing_m"])))
+    distance = np.full(mask.shape, np.nan)
+    distance[mask] = tree.query(np.column_stack((xx[mask], yy[mask])))[0]
+    error = np.full(mask.shape, np.nan)
+    if not samples:
+        return distance, error, {"classes": [], "reach_m": 0.0}
+    held = np.concatenate(samples, axis=1)
+    edges = np.unique(np.quantile(held[0], np.linspace(0.0, 1.0, SUPPORT_CLASSES + 1)))
+    count = max(len(edges) - 1, 1)
+    index = np.clip(np.searchsorted(edges, held[0], side="right") - 1, 0, count - 1)
+    classes = []
+    for number in range(count):
+        rows = index == number
+        if not rows.any():
+            continue
+        rmse = float(np.sqrt(np.mean(np.square(held[1, rows]))))
+        mean_rmse = float(np.sqrt(np.mean(np.square(held[2, rows]))))
+        classes.append(
+            {
+                "distance_m": float(np.median(held[0, rows])),
+                "readings": int(rows.sum()),
+                "rmse_nt": rmse,
+                "skill": float(1.0 - (rmse / mean_rmse) ** 2) if mean_rmse > 0 else float("nan"),
+            }
+        )
+    squares = _non_decreasing(
+        [float(training["training_rmse_nt"]) ** 2, *(entry["rmse_nt"] ** 2 for entry in classes)],
+        [int(training["training_bins_checked"]), *(entry["readings"] for entry in classes)],
+    )
+    expected = np.sqrt(squares)
+    for entry, value in zip(classes, expected[1:], strict=True):
+        entry["expected_rmse_nt"] = float(value)
+    reach = float(np.max(held[0]))
+    known = mask & (distance <= reach)
+    error[known] = np.interp(
+        distance[known], [0.0, *(entry["distance_m"] for entry in classes)], expected
+    )
+    model = {
+        "classes": classes,
+        "reach_m": reach,
+        "training_rmse_nt": float(training["training_rmse_nt"]),
+    }
+    return distance, error, model
+
+
+def _non_decreasing(values, weights) -> np.ndarray:
+    """The weighted least-squares non-decreasing sequence nearest ``values`` (pool adjacent
+    violators): each run of values that falls is replaced by its weighted mean."""
+
+    blocks: list[list[float]] = []
+    for value, weight in zip(values, weights, strict=True):
+        blocks.append([float(value), float(weight), 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            later, earlier = blocks.pop(), blocks.pop()
+            total = earlier[1] + later[1]
+            mean = (earlier[0] * earlier[1] + later[0] * later[1]) / total
+            blocks.append([mean, total, earlier[2] + later[2]])
+    return np.repeat([block[0] for block in blocks], [int(block[2]) for block in blocks])
+
+
+def support_note(models: list[dict], inferred_ha: float, gridded_ha: float) -> str:
+    """The grid's support in a sentence, from :func:`grid_support`'s classes."""
+
+    classes = sorted(
+        (entry for model in models for entry in model.get("classes", [])),
+        key=lambda entry: entry["distance_m"],
+    )
+    if not classes:
+        return ""
+    nearest, furthest = classes[0], classes[-1]
+    at_readings = min(float(model["training_rmse_nt"]) for model in models if model.get("classes"))
+    largest = max(entry["expected_rmse_nt"] for entry in classes)
+    return (
+        f"Withheld lines were predicted to {nearest['rmse_nt']:,.0f} nT RMS "
+        f"{nearest['distance_m']:,.0f} m from the nearest reading kept (skill "
+        f"{nearest['skill']:.2f}) and to {furthest['rmse_nt']:,.0f} nT at "
+        f"{furthest['distance_m']:,.0f} m (skill {furthest['skill']:.2f}), so a cell's expected "
+        f"error rises from {at_readings:,.0f} nT at a reading to {largest:,.0f} nT away from one; "
+        f"{inferred_ha:,.1f} ha of {gridded_ha:,.1f} ha lie further from a reading than any "
+        "withheld reading was and are interpolated rather than measured."
+    )
 
 
 def prediction_surface(xx, yy, *, terrain_of, clearance_m: float, readings, source_depth_m):
@@ -844,6 +1021,7 @@ def build_merged_field(
         "transform": transform,
         "mask": mask,
         "reduced": reduced,
+        "predict": lambda east, north, up: gridder.predict((east, north, up)),
         "metrics": metrics,
     }
 
@@ -1110,16 +1288,16 @@ def _block_reduce(block, value_column: str, spacing: float):
     frame["bin_x"] = np.floor(frame["easting_m"] / spacing) * spacing
     frame["bin_y"] = np.floor(frame["northing_m"] / spacing) * spacing
     elevation = READING_ELEVATION if READING_ELEVATION in frame else "gps_altitude_m"
-    return (
-        frame.groupby(["bin_x", "bin_y"], as_index=False)
-        .agg(
-            easting_m=("easting_m", "median"),
-            northing_m=("northing_m", "median"),
-            altitude_m=(elevation, "median"),
-            field_nt=(value_column, "median"),
-        )
-        .dropna()
-    )
+    columns = {
+        "easting_m": ("easting_m", "median"),
+        "northing_m": ("northing_m", "median"),
+        "altitude_m": (elevation, "median"),
+        "field_nt": (value_column, "median"),
+    }
+    if "uncertainty_nt" in frame:
+        columns["uncertainty_nt"] = ("uncertainty_nt", "median")
+    reduced = frame.groupby(["bin_x", "bin_y"], as_index=False).agg(**columns)
+    return reduced.dropna(subset=list(columns.keys() - {"uncertainty_nt"}))
 
 
 def _gridder(
@@ -1136,6 +1314,10 @@ def _gridder(
     across-line spacing ring between lines and stripe the map along them, so a merged product
     covering wider gaps sets it from the line spacing rather than the grid cell. ``points``
     places the sources explicitly instead (:func:`_fit_sources`), and ``depth`` is then unused.
+
+    The gridder runs on Numba's threads. Each predicted value and each Jacobian entry is summed
+    by one thread over the sources in a fixed order, so the result is the same as serially, and
+    the derivative suite predicts every node up to ten times (:func:`derivative_products`).
     """
 
     import harmonica as hm
@@ -1144,7 +1326,7 @@ def _gridder(
         "depth": float(depth) if depth else max(settings.grid_spacing_m * 2.0, 20.0),
         "damping": damping,
         "block_size": settings.grid_spacing_m,
-        "parallel": False,
+        "parallel": True,
         "points": points,
     }
     if count > 2_500:
@@ -1167,6 +1349,12 @@ def _fit_sources(
     line spacing, so the sources under a closely spaced infill are shallower than those under
     the widely spaced lines beside it. The readings are already reduced to one per grid cell,
     which is where the gridder would otherwise place its sources.
+
+    Where the reduced readings carry ``uncertainty_nt`` (the median of their readings'), each is
+    weighted by its inverse square, the least-squares weight of an independent error, scaled to
+    a mean of one so that ``damping`` keeps the meaning it has unweighted. A walking reading
+    outside every base record carries the base field's diurnal spread (10.8 nT at Nudengiin
+    Khar) against about 2 nT for one the base corrected, and pulls the fit 30 times less.
     """
 
     x = reduced["easting_m"].to_numpy(float)
@@ -1176,8 +1364,22 @@ def _fit_sources(
     if depth_scale is not None:
         points = (x, y, z - source_depths(reduced, depth, depth_scale))
     gridder = _gridder(len(reduced), settings, depth=depth, damping=damping, points=points)
-    gridder.fit((x, y, z), reduced["field_nt"].to_numpy(float))
+    gridder.fit((x, y, z), reduced["field_nt"].to_numpy(float), weights=_fit_weights(reduced))
     return gridder
+
+
+def _fit_weights(reduced) -> np.ndarray | None:
+    """Inverse-square uncertainty weights with a mean of one, or ``None`` without uncertainty."""
+
+    if "uncertainty_nt" not in reduced:
+        return None
+    sigma = reduced["uncertainty_nt"].to_numpy(float)
+    usable = np.isfinite(sigma) & (sigma > 0)
+    if not usable.any():
+        return None
+    sigma = np.where(usable, sigma, np.median(sigma[usable]))
+    weights = 1.0 / np.square(sigma)
+    return weights / float(np.mean(weights))
 
 
 def source_depths(reduced, depth: float, depth_scale=None) -> np.ndarray:
@@ -1260,11 +1462,15 @@ def _leave_one_line_out(
     damping=1.0,
     depth_scale=None,
     also=None,
+    samples: list | None = None,
 ):
     """One row per withheld line: the error of predicting its readings from the others.
 
     ``also(gridder, line_id)``, where given, returns more of the line's row from the sources
-    fitted without it (``continuation.py`` reads them at a height above the line).
+    fitted without it (``continuation.py`` reads them at a height above the line). ``samples``,
+    where given, receives per withheld line a ``3 x n`` array of its reduced readings' distances
+    to the nearest reading kept, their errors and their differences from the kept readings'
+    mean, which :func:`grid_support` turns into an error by distance.
     """
 
     rows: list[dict[str, float | str | int]] = []
@@ -1306,6 +1512,13 @@ def _leave_one_line_out(
         # What the line differs by from the mean of the others: the error of the one
         # prediction that uses no grid, which the grid's own error is read against.
         from_mean = measured - float(np.mean(train["field_nt"].to_numpy(float)))
+        if samples is not None:
+            from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+            nearest = cKDTree(np.column_stack((train["easting_m"], train["northing_m"]))).query(
+                np.column_stack((test["easting_m"], test["northing_m"]))
+            )[0]
+            samples.append(np.vstack((nearest, residual, from_mean)))
         rows.append(
             {
                 "line_id": str(line_id),
@@ -1335,87 +1548,172 @@ def equivalent_source_depth(settings: CampaignSettings, line_spacing_m=None) -> 
 
 
 def select_equivalent_source_parameters(
-    block, value_column, settings, line_spacing_m=None, depth_scale=None
+    block, value_column, settings, line_spacing_m=None, depth_scale=None, samples=None
 ):
-    """Select on held-out lines; reserve separate lines for reporting predictive error.
+    """The source depth and damping a block is gridded with, and the check of its grid.
 
-    The baseline depth is :func:`equivalent_source_depth` for the block's ``line_spacing_m``;
-    the search, when enabled, scales it. ``depth_scale`` (:func:`source_depth_scale`) carries
-    every depth tried to each reading's own line spacing.
+    The baseline depth is :func:`equivalent_source_depth` for the block's ``line_spacing_m``
+    with a damping of one. With ``equivalent_source_parameter_search`` the depth is scaled by
+    each of ``equivalent_source_depth_factors`` and paired with each of
+    ``equivalent_source_dampings``, and the pair that predicts withheld tuning lines best is
+    taken. The check reported (``validation``, the leave-one-line-out rows) is always made on
+    other lines than the tuning lines, so the selection cannot flatter it. ``samples`` collects
+    that check's readings for :func:`grid_support`.
+
+    A tuning trial fits a window, not the block: the tuning line's reduced readings near its
+    middle and the ``equivalent_source_tuning_observation_limit`` reduced readings of the other
+    lines nearest that middle. Fitting a whole walking block once per candidate and tuning line
+    would cost as much as gridding it dozens of times (Nudengiin Khar's block holds 67,000
+    reduced readings). There a window of 1,500 reaches 640 m from its middle (the median
+    ``tuning_window_radius_m``), six or seven of its 95 m lines either side and further than the
+    deepest source tried (381 m), so the trial still tests interpolation between lines. Only
+    the tuning line's readings in the inner half of the window are scored, away from its rim.
     """
+
     baseline = {"depth": equivalent_source_depth(settings, line_spacing_m), "damping": 1.0}
     lines = sorted(block.line_id.unique())
-    limit = settings.equivalent_source_tuning_observation_limit
-    status = "FIXED_PARAMETERS"
-    if settings.equivalent_source_parameter_search:
-        status = "INSUFFICIENT_LINES" if len(lines) < 6 else "TUNING_OBSERVATION_LIMIT"
-        reduced_count = len(_block_reduce(block, value_column, settings.grid_spacing_m))
-        if len(lines) >= 6 and reduced_count <= limit:
-            selected = np.unique(
-                np.linspace(0, len(lines) - 1, min(6, len(lines))).round().astype(int)
-            )
-            assessment = [lines[i] for i in selected[::2]]
-            tuning = [lines[i] for i in selected[1::2]]
-            training = block[~block.line_id.isin(assessment)]
-            candidates = {(baseline["depth"], baseline["damping"])} | {
-                (baseline["depth"] * factor, damping)
-                for factor in settings.equivalent_source_depth_factors
-                for damping in settings.equivalent_source_dampings
-            }
-            if any(
-                not np.isfinite([depth, damping]).all() or min(depth, damping) <= 0
-                for depth, damping in candidates
-            ):
-                raise ValueError("equivalent-source depths and damping must be positive and finite")
-            trials = []
-            for depth, damping in sorted(candidates):
-                rows = _leave_one_line_out(
-                    training,
-                    value_column,
-                    settings,
-                    line_ids=tuning,
-                    depth=depth,
-                    damping=damping,
-                    depth_scale=depth_scale,
-                )
-                error = _cv_metrics(rows)["lolo_rmse_nt"]
-                trials.append(
-                    {
-                        "depth": depth,
-                        "damping": damping,
-                        "tuning_rmse_nt": float(error) if np.isfinite(error) else None,
-                    }
-                )
-            successful = [trial for trial in trials if trial["tuning_rmse_nt"] is not None]
-            if successful:
-                best = min(successful, key=lambda trial: trial["tuning_rmse_nt"])
-                parameters = {key: best[key] for key in ("depth", "damping")}
-                validation = _leave_one_line_out(
-                    block,
-                    value_column,
-                    settings,
-                    line_ids=assessment,
-                    depth_scale=depth_scale,
-                    **parameters,
-                )
-                return (
-                    parameters,
-                    {
-                        "status": "SELECTED_ON_SEPARATE_TUNING_LINES",
-                        "selected": parameters,
-                        "tuning_lines": [str(v) for v in tuning],
-                        "assessment_lines": [str(v) for v in assessment],
-                        "trials": trials,
-                        "tuning_observations": reduced_count,
-                    },
-                    validation,
-                )
-            status = "INSUFFICIENT_TUNING_OBSERVATIONS"
-    return (
-        baseline,
-        {"status": status, "selected": baseline},
-        _leave_one_line_out(block, value_column, settings, depth_scale=depth_scale, **baseline),
+    if not settings.equivalent_source_parameter_search or len(lines) < 6:
+        status = (
+            "FIXED_PARAMETERS"
+            if not settings.equivalent_source_parameter_search
+            else ("INSUFFICIENT_LINES")
+        )
+        return (
+            baseline,
+            {"status": status, "selected": baseline},
+            _leave_one_line_out(
+                block, value_column, settings, depth_scale=depth_scale, samples=samples, **baseline
+            ),
+        )
+    tuning_count = min(6, len(lines) // 2)
+    positions = np.linspace(0, len(lines) - 1, 2 * tuning_count + 1)[1::2].round().astype(int)
+    tuning = [lines[index] for index in np.unique(positions)]
+    remaining = [line for line in lines if line not in set(tuning)]
+    cap = int(settings.lolo_max_lines or 0) or len(remaining)
+    chosen = np.unique(np.linspace(0, len(remaining) - 1, min(cap, len(remaining))).round())
+    assessment = [remaining[int(index)] for index in chosen]
+    candidates = {(baseline["depth"], baseline["damping"])} | {
+        (baseline["depth"] * factor, damping)
+        for factor in settings.equivalent_source_depth_factors
+        for damping in settings.equivalent_source_dampings
+    }
+    if any(
+        not np.isfinite([depth, damping]).all() or min(depth, damping) <= 0
+        for depth, damping in candidates
+    ):
+        raise ValueError("equivalent-source depths and damping must be positive and finite")
+    windows = _tuning_windows(
+        block[~block.line_id.isin(assessment)],
+        value_column,
+        settings,
+        tuning,
+        settings.equivalent_source_tuning_observation_limit,
     )
+    trials = []
+    for depth, damping in sorted(candidates):
+        rows = []
+        for train, test, _radius in windows:
+            gridder = _fit_sources(
+                train, settings, depth=depth, damping=damping, depth_scale=depth_scale
+            )
+            predicted = gridder.predict(
+                (
+                    test["easting_m"].to_numpy(float),
+                    test["northing_m"].to_numpy(float),
+                    test["altitude_m"].to_numpy(float),
+                )
+            )
+            measured = test["field_nt"].to_numpy(float)
+            rows.append(
+                {
+                    "observations": len(test),
+                    "rmse_nt": float(np.sqrt(np.mean(np.square(predicted - measured)))),
+                    "bias_nt": float(np.mean(predicted - measured)),
+                    "mean_rmse_nt": float(
+                        np.sqrt(np.mean(np.square(measured - train["field_nt"].mean())))
+                    ),
+                }
+            )
+        metrics = _cv_metrics(rows)
+        trials.append(
+            {
+                "depth": depth,
+                "damping": damping,
+                "tuning_rmse_nt": (
+                    float(metrics["lolo_rmse_nt"]) if np.isfinite(metrics["lolo_rmse_nt"]) else None
+                ),
+                "tuning_skill": metrics.get("lolo_skill"),
+            }
+        )
+    successful = [trial for trial in trials if trial["tuning_rmse_nt"] is not None]
+    if not successful:
+        return (
+            baseline,
+            {"status": "INSUFFICIENT_TUNING_OBSERVATIONS", "selected": baseline},
+            _leave_one_line_out(
+                block, value_column, settings, depth_scale=depth_scale, samples=samples, **baseline
+            ),
+        )
+    best = min(successful, key=lambda trial: trial["tuning_rmse_nt"])
+    parameters = {key: best[key] for key in ("depth", "damping")}
+    validation = _leave_one_line_out(
+        block,
+        value_column,
+        settings,
+        line_ids=assessment,
+        depth_scale=depth_scale,
+        samples=samples,
+        **parameters,
+    )
+    return (
+        parameters,
+        {
+            "status": "SELECTED_ON_SEPARATE_TUNING_LINES",
+            "selected": parameters,
+            "tuning_lines": [str(v) for v in tuning],
+            "assessment_lines": [str(v) for v in assessment],
+            "trials": trials,
+            "tuning_windows": len(windows),
+            "tuning_window_observations": int(sum(len(window[0]) for window in windows)),
+            "tuning_window_radius_m": (
+                float(np.median([window[2] for window in windows])) if windows else None
+            ),
+        },
+        validation,
+    )
+
+
+def _tuning_windows(block, value_column, settings, tuning_lines, limit: int):
+    """``(train, test, radius)``: reduced readings around the middle of each tuning line.
+
+    ``train`` is the ``limit`` reduced readings of the other lines nearest the line's middle
+    (all of them in a block that holds fewer), ``radius`` the distance to the furthest of them,
+    and ``test`` the line's own reduced readings within half that radius of the middle.
+    """
+
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+    windows = []
+    for line_id in tuning_lines:
+        others = _block_reduce(
+            block[block["line_id"] != line_id], value_column, settings.grid_spacing_m
+        )
+        own = _block_reduce(
+            block[block["line_id"] == line_id], value_column, settings.grid_spacing_m
+        )
+        if len(others) < 20 or own.empty:
+            continue
+        middle = own[["easting_m", "northing_m"]].median().to_numpy(float)
+        tree = cKDTree(others[["easting_m", "northing_m"]].to_numpy(float))
+        distances, nearest = tree.query(middle, k=min(int(limit), len(others)))
+        nearest = np.atleast_1d(nearest)
+        radius = float(np.max(np.atleast_1d(distances)))
+        offset = np.hypot(own["easting_m"] - middle[0], own["northing_m"] - middle[1])
+        test = own.loc[offset.to_numpy() <= 0.5 * radius]
+        if len(test) < 3:
+            continue
+        windows.append((others.iloc[nearest], test, radius))
+    return windows
 
 
 def _cv_metrics(rows) -> dict[str, float | int]:
