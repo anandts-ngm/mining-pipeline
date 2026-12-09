@@ -15,7 +15,7 @@ from mining_pipeline.core.datasets.scientific_scene import encode_display_surfac
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.scenes import _scene, assert_same_surface
-from tests.test_scene_outlines import _cube
+from tests.test_scene_opening import _cube
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0

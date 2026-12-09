@@ -205,7 +205,7 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     assert set(values["hole_id"]) == {hole["id"] for hole in page["drillholes"]}
     assert len(values["from_m"]) == len(holes.geometry.segments.array)
     assert values["to_m"].max() <= max(hole["depth_m"] for hole in page["drillholes"])
-    assert {"Licence boundary", "Areas", "IP lines", "Trench centre-lines"} <= set(elements)
+    assert {"Licence boundary", "Sub-areas", "IP lines", "Trench centre-lines"} <= set(elements)
     lines = elements["IP lines"]
     assert kinds["IP lines"] == "LineSetElement" and set(_data(lines)["label"]) == {"L1"}
     assert lines.geometry.vertices.array[:, 2].min() > 1000.0

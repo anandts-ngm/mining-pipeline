@@ -28,19 +28,19 @@ APART = 15.0
 COLOUR_BLIND_FLOOR = {"protan": 7.9, "deutan": 7.9, "tritan": 6.0}
 #: The order in which the kinds of label take their places on the screen, most important first
 #: (scene_labels.ts, RANKS): a measurement, an area, a deposit body, the best proposed hole, the
-#: other proposed holes, a line or trench, a drilled hole, any other feature, a pXRF track's
-#: element, a shell part's depth, a coordinate tick.
+#: other proposed holes, a dropper's depth, a line or trench, a drilled hole, any other feature, a
+#: pXRF track's element, an IP line's station, a coordinate tick.
 LABEL_ORDER = (
     "measure",
     "area",
     "deposit",
     "best",
     "proposed",
+    "depth",
     "line",
     "hole",
     "feature",
     "track",
-    "part",
     "station",
     "tick",
 )

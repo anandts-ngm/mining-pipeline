@@ -1,8 +1,7 @@
-"""How the 3-D view draws a ground image: in its own colours and unlit as the page opens, each
-pixel whole close up, or blended between its pixels where the image is a picture of the ground;
-far off, a continuous image filtered between its mipmap levels and a class map read by its
-nearest pixel, so its classes never blend into a colour no class has; and shaded by the relief
-only while the reader asks."""
+"""How the 3-D view draws a ground image: in its own colours and unlit, each pixel whole close
+up, or blended between its pixels where the image is a picture of the ground; far off, a
+continuous image filtered between its mipmap levels and a class map read by its nearest pixel, so
+its classes never blend into a colour no class has."""
 
 import numpy as np
 import pytest
@@ -17,8 +16,7 @@ from tests.helpers.scenes import _scene
 EXTENT = (-100.0, -100.0, 100.0, 100.0)
 
 #: Run in the page once its ground image has arrived: the colours drawn in plan close up at
-#: ``__NEAR__`` (east, north), shaded and unshaded again, and far off at the image's middle and
-#: the eight pixels round it.
+#: ``__NEAR__`` (east, north), and far off at the image's middle and the eight pixels round it.
 GROUND = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
@@ -33,9 +31,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const middle=[0-O[0],0-O[1],(GZ(0,0)-O[2])*vexag];
   camera.frame(middle,300);
   result.near=__NEAR__.map(point=>at(pixels(),point));
-  shadeDrapes=true;result.shaded=__NEAR__.map(point=>at(pixels(),point));
-  shadeDrapes=false;result.unshaded=__NEAR__.map(point=>at(pixels(),point));
-  result.label=document.getElementById('shd').parentElement.textContent.trim();
   camera.frame(middle,16000);
   const data=pixels(),c=project(0,0,GZ(0,0));result.far=[];
   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)result.far.push(rgb(data,c.x+dx,c.y+dy));
@@ -78,13 +73,13 @@ def _checker(size: int = 64) -> np.ndarray:
 
 
 @pytest.mark.parametrize("kind", [ImageKind.DATA, ImageKind.PICTURE])
-def test_a_ground_image_opens_unlit_in_its_own_colours_each_pixel_whole_unless_a_picture(
+def test_a_ground_image_is_unlit_in_its_own_colours_each_pixel_whole_unless_a_picture(
     tmp_path, kind
 ):
-    """A ground image is drawn in its legend's own colours when the page opens. A data image is
-    drawn by nearest pixel close up, each cell whole; a picture of the ground (the hillshade, a
-    natural colour) is blended between its pixels. Shade drapes by terrain, under Display,
-    darkens it by the light, and switched off leaves it unlit again."""
+    """A ground image is drawn in its legend's own colours, unlit (the switch that shaded it by
+    the terrain was removed on the owner's request of 9 December 2026). A data image is drawn by
+    nearest pixel close up, each cell whole; a picture of the ground (the hillshade, a natural
+    colour) is blended between its pixels."""
 
     result = _drawn(tmp_path, _two_by_two(), kind=kind)
     corner, west, east = (red for red, _, _ in result["near"])
@@ -94,9 +89,6 @@ def test_a_ground_image_opens_unlit_in_its_own_colours_each_pixel_whole_unless_a
     else:
         # A quarter of a pixel from the line between pixels of 30 and 200, blended linearly.
         assert abs(west - 72.5) <= 6 and abs(east - 157.5) <= 6, result["near"]
-    assert sum(map(sum, result["shaded"])) < sum(map(sum, result["near"])) - 6, result
-    assert result["unshaded"] == result["near"], result
-    assert result["label"] == "Shade drapes by terrain"
 
 
 @pytest.mark.parametrize("classes", [False, True])

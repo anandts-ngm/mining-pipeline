@@ -63,65 +63,6 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         });
         return { positions, normals, indices, uvs };
     }
-    function tubeGeometry(paths, radius, sides) {
-        if (!Number.isFinite(radius) || radius <= 0 || !Number.isInteger(sides) || sides < 3)
-            throw Error('Invalid drill tube display dimensions');
-        const positions = [], normals = [], indices = [], uvs = [];
-        for (const path of paths) {
-            const points = [];
-            for (const point of path) {
-                if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite))
-                    throw Error('Drill tube requires finite XYZ coordinates');
-                if (!points.length || Math.hypot(...subtract(point, points.at(-1))) > 1e-12)
-                    points.push(point);
-            }
-            if (points.length < 2)
-                continue;
-            // Consecutive points are at least 1e-12 apart, so every segment has a direction.
-            const segments = points.slice(1).map((point, i) => unit(subtract(point, points[i])));
-            const tangents = points.map((_point, i) => i === 0 ? segments[0] : i === points.length - 1 ? segments.at(-1) : unit(segments[i - 1].map((v, k) => v + segments[i][k])) || segments[i]);
-            const start = positions.length / 3;
-            let previous = null;
-            points.forEach((point, i) => {
-                const tangent = tangents[i];
-                let normal = previous && unit(previous.map((v, k) => v - dot(previous, tangent) * tangent[k]));
-                if (!normal) {
-                    const axis = [0, 1, 2].reduce((best, k) => Math.abs(tangent[k]) < Math.abs(tangent[best]) ? k : best, 0);
-                    normal = unit(cross(tangent, [0, 1, 2].map(k => k === axis ? 1 : 0)));
-                }
-                const binormal = cross(tangent, normal);
-                previous = normal;
-                for (let side = 0; side < sides; side++) {
-                    const theta = 2 * Math.PI * side / sides, n = normal.map((v, k) => v * Math.cos(theta) + binormal[k] * Math.sin(theta));
-                    positions.push(...point.map((value, k) => value + radius * n[k]));
-                    normals.push(...n);
-                    uvs.push(1, 0);
-                    if (i) {
-                        const a = start + (i - 1) * sides + side, b = start + (i - 1) * sides + (side + 1) % sides, c = start + i * sides + side, d = start + i * sides + (side + 1) % sides;
-                        indices.push(a, b, c, b, d, c);
-                    }
-                }
-            });
-            // Separate cap vertices keep their flat normals out of the smooth side wall.
-            for (const end of [0, points.length - 1]) {
-                const centre = positions.length / 3, normal = tangents[end].map(v => end === 0 ? -v : v);
-                // Cap vertices (uv.x 0) do not widen, so a widened trace does not grow past its ends.
-                positions.push(...points[end]);
-                normals.push(...normal);
-                uvs.push(0, 0);
-                for (let side = 0; side < sides; side++) {
-                    positions.push(...positions.slice((start + end * sides + side) * 3, (start + end * sides + side + 1) * 3));
-                    normals.push(...normal);
-                    uvs.push(0, 0);
-                }
-                for (let side = 0; side < sides; side++) {
-                    const a = centre + 1 + side, b = centre + 1 + (side + 1) % sides;
-                    indices.push(...(end === 0 ? [centre, b, a] : [centre, a, b]));
-                }
-            }
-        }
-        return { positions, normals, indices, uvs };
-    }
     // A path's length along it to each of its points.
     function chainage(path) {
         const along = [0];
@@ -490,7 +431,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
                 if (c && data.tracks.some(t => t.channel === active && t.spans.some(s => s.status === 'qualified')))
                     swatch(style.qualified_color, say('Qualified result — click for qualifier'));
                 const geometryNote = document.createElement('div');
-                geometryNote.textContent = say('Tube width is a display symbol, not the physical borehole diameter.');
+                geometryNote.textContent = say('Trace width is a display symbol, not the physical borehole diameter.');
                 legend.append(geometryNote);
                 const unlocated = picks.filter(p => p.unlocated_label);
                 if (unlocated.length) {
@@ -569,5 +510,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, along, chainage, GLSL };
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, pointGeometry, ribbonGeometry, trackPlace, along, chainage, GLSL };
 })();

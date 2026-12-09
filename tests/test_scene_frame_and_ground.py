@@ -1,10 +1,10 @@
 """The 3-D view's frame, geology, tools and ground: the ground grid, the floor, the MVI arrows
-and the depth droppers in their colours; a geological surface drawn solid, picked, framed by its
+and the depth droppers in their colours, a dropper on every shown body that records its top,
+labelled as the body is named; a geological surface drawn solid, picked, framed by its
 row's zoom and drawn as a ghost while another layer is isolated; the slice, beyond which nothing
 is drawn or picked, and the measured line, drawn through what lies in front of it;
-a ground image lying flat where there is no terrain, edged where it is a surface's and shaded by
-the light while the reader asks; a lost graphics context, after which the page opens again as it
-was; and a device without blended transparency, on which see-through shells are drawn opaque and
+a ground image lying flat where there is no terrain and edged where it is a surface's; a lost
+graphics context, after which the page opens again as it was; and a device without blended transparency, on which see-through shells are drawn opaque and
 the page says so."""
 
 from __future__ import annotations
@@ -116,6 +116,82 @@ def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame):
         towards = np.array(colour) * 255 - drawn["before"]
         assert _cosine(drawn["added"], towards) > 0.97, (name, drawn)
     assert result["dropperAt"] > 60 and result["arrowAt"] > 60, result
+
+
+def _dropper_view() -> dict:
+    """Three bodies without measured parts, each a sphere 60 m across whose top lies 240 m below
+    the flat ground, 400 m apart from west to east: a deposit body glowing for strong evidence, one
+    too weak to glow, and a body of no deposit run (as a coincidence volume is) that records its
+    top; and north of them a deposit body glowing for strong evidence whose top is at the
+    ground."""
+
+    from tests.test_scene_deposit_glow import _scene as _deposit_scene
+    from tests.test_scene_deposit_glow import _sphere
+
+    scene = _deposit_scene()
+    strong, weak = scene["bodies"][1], scene["bodies"][3]
+    plain = {key: value for key, value in strong.items() if key != "deposit"}
+    plain.update(name="Coincidence", node_id="coincidence:0", quantity="coincidence")
+    scene["bodies"] = [
+        {**body, "depth_to_top_m": 240.0, "parts": [],
+         **encode_display_surface(*_sphere((x, 0.0, -300.0), 60.0))}
+        for body, x in ((strong, -400.0), (weak, 0.0), (plain, 400.0))
+    ]  # fmt: skip
+    scene["bodies"].append(
+        {**strong, "name": "At the ground", "node_id": "deposit:at-ground", "depth_to_top_m": 0.0,
+         "parts": [], **encode_display_surface(*_sphere((0.0, 300.0, -60.0), 60.0))}
+    )  # fmt: skip
+    return scene
+
+
+DROPPERS = r"""
+  groundOpacity=0;showGround=showFloor=false;showDepths=false;
+  camera.orient(0,1.25);camera.frame([0-O[0],0-O[1],(-150-O[2])*vexag],1400);
+  const middle=x=>[x,0,-120];
+  const change=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
+  const near=(data,base,point)=>{const p=project(...point);let best=0;
+   for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++)best=Math.max(best,change(rgb(data,p.x+dx,p.y+dy),rgb(base,p.x+dx,p.y+dy)));return best;};
+  // The depths written: a body's own depth label, or a deposit body's name carrying its depth.
+  const depths=()=>{draw();return [...document.querySelectorAll('#labels .depth, #labels .deposit')].map(l=>l.textContent).filter(t=>t.includes('240 m'));};
+  const xs=[-400,0,400],base=pixels();result.closed=depths();
+  showDepths=true;const data=pixels();result.drawn=xs.map(x=>near(data,base,middle(x)));result.labels=depths();
+  // The weak body's dropper is labelled while the pointer rests on it, while its details are open
+  // and while Label everything is on, as its name is.
+  hoverBody('body:1');result.hovered=depths();hoverBody(null);
+  inspector.inspect('body:1');result.inspected=depths();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+  labelEverything=true;result.everything=depths();labelEverything=false;
+  // Hidden, a body takes its dropper with it.
+  visible[0]=false;const hidden=pixels();result.hidden=near(hidden,base,middle(-400));visible[0]=true;
+  result.table=!!document.getElementById('parts-table');result.atGround=bodyTop(3);
+  done();
+"""
+
+
+def test_every_shown_body_that_records_its_top_has_a_dropper_labelled_as_it_is_named(
+    tmp_path_factory,
+):
+    """Depth-to-top droppers, off when the page opens, draw a line from the top of every shown
+    body without measured parts that records its depth to top, deposit bodies and coincidence
+    volumes alike, up to the ground (the owner's request of 9 December 2026). Each is labelled
+    with that depth as the body is named, a deposit body's on its name: a body too weak to glow
+    only while the pointer rests on it, while its details are open or while Label everything is
+    on. A body whose top is at the
+    ground has none, as its dropper would be a point and its label would stand on its name. The
+    bodies are not added to the table of shell parts, which is offered only where a shell has
+    measured parts."""
+
+    result = _one(tmp_path_factory, _dropper_view(), DROPPERS, "dropper-result")
+    assert result["closed"] == [], result
+    assert all(drawn > 60 for drawn in result["drawn"]), result
+    named = [label for label in result["labels"] if label != "240 m"]
+    assert result["labels"].count("240 m") == 1 and len(named) == 1, result
+    assert named[0].startswith("#2 ") and named[0].endswith(" · top 240 m below ground"), result
+    for state in ("hovered", "inspected", "everything"):
+        labels = result[state]
+        assert labels.count("240 m") == 1 and len(labels) == 3, (state, result)
+        assert all(label.endswith("top 240 m below ground") for label in labels if label != "240 m")
+    assert result["hidden"] <= 6, result
+    assert result["table"] is False and result["atGround"] is None, result
 
 
 GEOLOGY = r"""
@@ -230,7 +306,7 @@ FLAT = r"""
   // The darkest of the pixels within two of a point, as a contour a pixel wide lying between two
   // pixels darkens both by half.
   const darkest=(data,e,n)=>{const p=project(e,n,0);let dark=255;for(let dx=-2;dx<=2;dx++)dark=Math.min(dark,Math.max(...rgb(data,p.x+dx,p.y)));return dark;};
-  ready(0,()=>{result.surface=read();shadeDrapes=true;result.shaded=read();shadeDrapes=false;
+  ready(0,()=>{result.surface=read();
    ready(1,()=>{result.picture=read();
     ready(2,()=>{const data=pixels();result.contour={on:darkest(data,150,0),between:darkest(data,250,0),covered:valueDrape.covers(S.overlays[0],surfaceIndex)};
      surfaceIndex=-1;result.none=read();done();});});});
@@ -244,9 +320,7 @@ def flat(tmp_path_factory):
 
 def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat):
     result = flat
-    surface, shaded, picture, none = (
-        result[key] for key in ("surface", "shaded", "picture", "none")
-    )
+    surface, picture, none = (result[key] for key in ("surface", "picture", "none"))
     backdrop = none["east"]
     # Lying flat over its extent and nowhere beyond it; with None chosen there is no ground.
     assert _gap(surface["beyond"], backdrop) < 12 and _gap(none["west"], backdrop) < 12, result
@@ -257,9 +331,6 @@ def test_without_terrain_an_image_lies_flat_as_over_the_terrain(flat):
     assert _gap(surface["west"], backdrop) < 12, surface
     # A picture is not edged: it is drawn wherever it is not wholly clear.
     assert _gap(picture["west"], surface["east"]) < 12, picture
-    # Shaded by the light while the reader asks: darker, in the same hue.
-    assert sum(surface["east"]) - sum(shaded["east"]) > 20, (surface, shaded)
-    assert all(lit <= plain for lit, plain in zip(shaded["east"], surface["east"], strict=True))
     # A grid drawn from its values carries its contours, which stand in for the outline layer
     # of the same contours: the heavier one at 45 nT, a black line north to south at 150 m east.
     contour = result["contour"]

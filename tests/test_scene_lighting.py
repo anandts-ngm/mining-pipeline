@@ -77,9 +77,7 @@ def test_a_body_lit_head_on_shows_its_legend_colour(tmp_path, view):
     scene["drillholes"], scene["geology"] = [], []
     # The view turns the world into view space: in plan view (yaw 0, pitch 0) not at all; in a
     # level view looking north, a world normal (x, -z, y) faces view-space (x, y, z). Each quad
-    # faces the key light in the view it is measured in. Each is small enough (16 m across, 42 m
-    # apart) that none stands within the ambient occlusion's reach of another, which would darken
-    # it by design; this measures the light alone.
+    # faces the key light in the view it is measured in, 16 m across and 42 m apart.
     light = KEY_LIGHT if view == "plan" else np.array([KEY_LIGHT[0], -KEY_LIGHT[2], KEY_LIGHT[1]])
     base, bodies, centres = scene["bodies"][0], [], []
     for k, (name, colour) in enumerate(colours.items()):
@@ -121,53 +119,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert max(shells) <= limits["shell"], report
     assert max(report.values()) <= limits["categorical"], report
     assert np.mean(list(report.values())) < limits["mean"], report
-
-
-#: The most a channel of a body's face lit head-on may change, out of 255, when the haze and the
-#: sky are switched on while the body lies at the point the camera turns about (well within
-#: HAZE_FROM times its distance): none, but for rounding.
-HAZE_NEAR_MOST = 1
-
-
-def test_the_haze_leaves_a_near_body_s_colour_and_fades_only_a_far_one(tmp_path):
-    """With Haze and sky on (as the page opens), a body's face lit head-on at the point the camera
-    turns about keeps its colour to the pixel, flat-lit, in plan; seen from far beyond, from a
-    camera turning about a point high above it, the same face fades toward the horizon."""
-
-    browser = require_browser("the haze keeps near colours")
-    scene = _scene()
-    scene["drillholes"], scene["geology"] = [], []
-    base, bodies, centres = scene["bodies"][0], [], []
-    for k, colour in enumerate(list(legend_colours().values())[:9]):
-        centre = (-168.0 + 42.0 * k, 0.0, 0.0)
-        centres.append(centre)
-        bodies.append({**base, "name": f"face {k}", "quantity": None, "level": None, "colour": list(colour),
-                       **encode_display_surface(*_quad(centre, KEY_LIGHT, half=8.0))})  # fmt: skip
-    scene["bodies"] = bodies
-    checks = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
- const result={};
- try {
-  showGround=showFloor=false;camera.orient(0,0);__CONTEXT__
-  const read=haze=>{appearance.haze=haze;draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
-   return __CENTRES__.map(([e,n,z])=>{const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];});};
-  camera.frame([0-O[0],0-O[1],(0-O[2])*vexag],500);result.near=[read(true),read(false)];
-  camera.frame([0-O[0],0-O[1],(4000-O[2])*vexag],400);result.far=[read(true),read(false)];
-  result.glError=context.getError();
- }catch(e){result.error=String(e);}
- const out=document.createElement('pre');out.id='haze-result';out.textContent=JSON.stringify(result);document.body.append(out);
-},100));
-""".replace("__CENTRES__", json.dumps(centres)).replace("__CONTEXT__", CONTEXT)
-    page = render_scene_html(scene).replace(FIRST_DRAW, checks + FIRST_DRAW)
-    path = tmp_path / "haze.html"
-    result = browser_result(
-        browser, tmp_path, page, "haze-result", window="900,700", path=path, url=path.as_uri()
-    )
-    assert "error" not in result and result["glError"] == 0, result
-    hazed, clear = (np.array(pixels, float) for pixels in result["near"])
-    assert np.abs(hazed - clear).max() <= HAZE_NEAR_MOST, result
-    hazed, clear = (np.array(pixels, float) for pixels in result["far"])
-    assert np.abs(hazed - clear).mean() >= 8, result
 
 
 def test_a_section_stays_unlit_in_its_images_colours(tmp_path):
@@ -265,12 +216,12 @@ def _linear(value: float) -> float:
     return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
 
-def test_the_light_is_matte_and_soft(tmp_path):
+def test_the_light_is_matte(tmp_path):
     """A face turned halfway between the key light and the eye, where a highlight would lie, is no
     brighter than one lit head-on, and a face turned from the key keeps a good share of its light
     instead of falling nearly black."""
 
-    browser = require_browser("matte, soft light")
+    browser = require_browser("matte light")
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
     base = scene["bodies"][0]

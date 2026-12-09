@@ -524,21 +524,18 @@ def _sample_layers(
 
 
 def _overlays(areas, lines, extra: Sequence[dict]) -> list[dict]:
-    """The outlines the page draws over the ground: the named areas and the IP lines and the
-    ``extra`` outlines of the runs drawn, each tagged with its part of the layer list."""
+    """The outlines the page draws over the ground: the named areas (the page's Sub-areas,
+    ``context``, which it lists under Display beside the licence boundary), the IP lines (under
+    Geophysics, IP) and the ``extra`` outlines of the runs drawn, each tagged with its part of the
+    layer list."""
 
     from mining_pipeline.products import licence_scene
 
     return [
         layer
         for layer in (
-            *_tagged(
-                [
-                    licence_scene.area_overlay(areas),
-                    licence_scene.line_overlay(lines),
-                ],
-                "context",
-            ),
+            *_tagged([licence_scene.area_overlay(areas)], "context"),
+            *_tagged([licence_scene.line_overlay(lines)], "ip"),
             *extra,
         )
         if layer is not None
@@ -661,8 +658,7 @@ def _notes(
         "satellite natural colour are pictures of the ground, not data, and are drawn "
         "bilinearly. A section is interpolated linearly between its model's cell centres for "
         "display (resistivity in log10); the values are the model's cells'. Ground images keep "
-        "their legend's colours; Shade drapes by terrain, under Display, darkens them by the "
-        "relief.",
+        "their legend's colours, unlit.",
         "Shell surfaces: a shell at a fixed level is contoured on its model as inverted and "
         "left as contoured; a shell at a percentile on its model smoothed by a Gaussian of one "
         f"cell, its surface then smoothed by {TAUBIN_ITERATIONS} Taubin iterations (pass band "

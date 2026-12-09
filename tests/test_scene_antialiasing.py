@@ -1,5 +1,5 @@
-"""The 3-D view's screen passes: the ambient occlusion darkens a face where solids close over it
-and leaves an open face its colour, and a solid body's slanted edge is antialiased."""
+"""The 3-D view's picture is antialiased: a solid body's slanted edge steps through the shades
+between the body and what lies behind it."""
 
 from __future__ import annotations
 
@@ -40,43 +40,6 @@ def _result(browser, tmp_path, page: str, name: str) -> dict:
     result = browser_result(browser, tmp_path, page, name, path=path, url=url)
     assert "error" not in result and result["glError"] == 0, result
     return result
-
-
-def test_occlusion_darkens_an_inside_corner_and_leaves_an_open_face(tmp_path):
-    browser = require_browser("ambient occlusion")
-    scene = _scene()
-    scene["drillholes"], scene["geology"] = [], []
-    base = scene["bodies"][0]
-    # A floor 80 m square with a wall 60 m high standing on its north edge, so the floor meets the
-    # wall in an inside corner, and a second floor of the same size 110 m east with nothing on it.
-    floor = _rectangle([[-40, -80, 0], [40, -80, 0], [40, 0, 0], [-40, 0, 0]])
-    wall = _rectangle([[-40, 0, 0], [40, 0, 0], [40, 0, 60], [-40, 0, 60]])
-    lone = _rectangle([[70, -80, 0], [150, -80, 0], [150, 0, 0], [70, 0, 0]])
-    scene["bodies"] = [
-        {**base, "name": name, "colour": [0.7, 0.7, 0.7], **encode_display_surface(*shape)}
-        for name, shape in (("Floor", floor), ("Wall", wall), ("Lone floor", lone))
-    ]
-    # Seen from the south and above, 400 m off: the occlusion reaches 5 % of that, 20 m, so the
-    # floor 3 m from the wall lies in its reach and the floor 60 m from it does not.
-    points = {"corner": (0, -3, 0), "open": (0, -60, 0), "lone": (110, -60, 0)}
-    script = """
-  camera.place({target:[40,-40,0],yaw:0,pitch:0.9,distance:400,shift:[0,0]});
-  const data=pixels();
-  result.pixels=Object.fromEntries(Object.entries(__POINTS__).map(([k,[e,n,z]])=>{const p=project(e,n,z);return [k,at(data,Math.round(p.x),Math.round(p.y))];}));
-""".replace("__POINTS__", json.dumps(points))
-    page = render_scene_html(scene).replace(
-        FIRST_DRAW, _checks(script, "occlusion-result") + FIRST_DRAW
-    )
-    result = _result(browser, tmp_path, page, "occlusion-result")
-    corner, open_, lone_ = (
-        np.array(result["pixels"][k], float) for k in ("corner", "open", "lone")
-    )
-    # The floor beyond the occlusion's reach is drawn as the floor nothing stands on.
-    assert np.abs(open_ - lone_).max() <= 1, result
-    # In the corner the wall hides much of the sky: the floor there is darker. The occlusion is
-    # mixed into the light at SceneLook's share for the light the page opens with, so the corner
-    # comes to about 0.94 of the open floor (measured).
-    assert corner.mean() <= 0.95 * lone_.mean(), result
 
 
 def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path):

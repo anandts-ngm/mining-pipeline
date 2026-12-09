@@ -2,10 +2,11 @@
 shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
 choice of 7 December 2026), its leading deposit model's colour on its label's dot, glowing in one
 white as strongly as that model's Bayes factor against barren ground, none below 3, and solid
-whether it glows or not (the owner's request of 9 December 2026); a body whose run ranks barren
-ground first is filled like the rest and glows by the same rule. Colour bodies by deposit model,
-under Display and on when the page opens (the owner's request of 9 December 2026), fills them in
-their models' colours."""
+whether it glows or not when the page opens (the owner's request of 9 December 2026); a body whose
+run ranks barren ground first is filled like the rest and glows by the same rule. Colour bodies by
+deposit model, under Display and on when the page opens (the owner's request of 9 December 2026),
+fills them in their models' colours. Lowering the opacity of bodies and shells draws them
+see-through, still glowing; a body drawn as a ghost while another is isolated glows not at all."""
 
 from __future__ import annotations
 
@@ -142,7 +143,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
     return {r,ring:around(c,r+5),far:around(c,r+11),centre:mean([at(c.x,c.y),around(c,0.25*r)]),rim:around(c,0.93*r),lit:[at(c.x+0.42*r,c.y-0.42*r),at(c.x-0.42*r,c.y+0.42*r)]};});};
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.behind=hidden.map(s=>s.centre);result.rim=shown.map(s=>s.rim);result.lit=shown.map(s=>s.lit);
-  const soft=document.getElementById('look-soft');soft.checked=false;soft.dispatchEvent(new Event('change'));result.hard=read().map(s=>s.lit);soft.checked=true;soft.dispatchEvent(new Event('change'));
   updateLegend();result.legend=document.getElementById('legend-layers').textContent;
   result.swatches=[...document.querySelectorAll('#legend-layers .sw')].map(s=>[s.className,s.style.getPropertyValue('--glow')]);
   draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
@@ -158,6 +158,12 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const on=read()[1];visible[1]=false;const off=read()[1];visible[1]=true;
    return {r:on.r,ring:on.ring.map((v,c)=>v-off.ring[c]),far:on.far.map((v,c)=>v-off.far[c])};};
   result.small=halo(1000);result.large=halo(330);
+  // The strong body see-through, at the opacity the slider sets, and drawn as a ghost while the
+  // gold body is isolated: its halo, 5 pixels out, against the picture without it.
+  const opacity=document.getElementById('body-alpha');opacity.value='0.4';opacity.dispatchEvent(new Event('input'));
+  result.seeOpacity=bodyOpacity(1);result.see=halo(1000);
+  opacity.value='1';opacity.dispatchEvent(new Event('input'));
+  isolate('body',6);result.ghost=halo(1000);showAll();
   result.glError=canvas.getContext('webgl2').getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();};
@@ -180,8 +186,8 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert "error" not in result, result
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
-    # Every body is solid, whether it glows or not and whatever its run ranks first (the owner's
-    # request of 9 December 2026, where one that did not glow was see-through).
+    # Every body opens solid, whether it glows or not and whatever its run ranks first (the
+    # owner's request of 9 December 2026, where one that did not glow was see-through).
     assert result["opacity"] == [1] * len(BODIES)
     ring = np.array(result["ring"])
     very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
@@ -218,17 +224,11 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     # A glowing body is lit as every solid is, so its shape reads: halfway out toward the key
     # light (the viewer's upper right) it is brighter, over its three channels, than halfway out
     # on the other side. The white toward its silhouette, the more the stronger its evidence,
-    # evens the two sides a little: under the hard light the very strong body leads by 9, the
-    # strong one by 18. The soft light the page opens with gives part of the key light to the sky
-    # and the ground, which light both points alike from straight above, so it evens them further
-    # (the very strong body leads by 2, the strong one by 9) but never turns them.
-    lit, hard = np.array(result["lit"], float), np.array(result["hard"], float)
+    # evens the two sides a little: the very strong body leads by 9, the strong one by 18.
+    lit = np.array(result["lit"], float)
     for k in (0, 1, 2, 6):
-        toward_key, away = hard[k]
-        assert toward_key.sum() > away.sum() + 5, (k, hard[k])
-        soft_toward, soft_away = lit[k]
-        lead = soft_toward.sum() - soft_away.sum()
-        assert 0 < lead < toward_key.sum() - away.sum(), (k, lit[k], hard[k])
+        toward_key, away = lit[k]
+        assert toward_key.sum() > away.sum() + 5, (k, lit[k])
 
     # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
     # saturation falls; a body below 3 turns no whiter.
@@ -286,6 +286,11 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     for at in ("ring", "far"):
         assert sum(large[at]) > 0.8 * sum(small[at]), (at, small, large)
     assert sum(small["far"]) > 0.25 * sum(small["ring"]) > 60, small
+    # See-through at the slider's 40 %, the strong body keeps its halo outside it, if fainter
+    # where the bodies behind and the ground show through; drawn as a ghost it has none.
+    assert result["seeOpacity"] == 0.4, result
+    assert sum(result["see"]["ring"]) > 0.4 * sum(small["ring"]) > 30, (result["see"], small)
+    assert abs(sum(result["ghost"]["ring"])) <= 6, result["ghost"]
     glows = [glow for kind, glow in result["swatches"] if "glow" in kind.split()]
     assert glows and all(glow.startswith("rgba(255, 255, 255,") or glow.startswith("rgba(255,255,255,") for glow in glows), result["swatches"]  # fmt: skip
     assert "faint" not in result["legend"].replace("faint glow", ""), result["legend"]

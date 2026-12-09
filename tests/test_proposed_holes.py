@@ -360,27 +360,29 @@ setTimeout(()=>{
   SceneI18n.set('en');showGround=showFloor=false;draw();
   const symbols=three.holeSymbols(),of=kind=>symbols.filter(s=>holes[s.hole].kind===kind);
   const drilled=of('current').concat(of('historical'));
-  check(drilled.length===1&&same(drilled[0].tubes[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
-  const proposed=holes.filter(o=>o.kind==='proposed'&&o.path),planned=of('proposed'),tubes=planned.flatMap(s=>s.tubes);
+  check(drilled.length===1&&same(drilled[0].pieces[0].colour,[1,0,1]),'the current drilled hole stays neon magenta');
+  const proposed=holes.filter(o=>o.kind==='proposed'&&o.path),planned=of('proposed'),pieces=planned.flatMap(s=>s.pieces);
   check(new Set(proposed.map(o=>o.h.proposal.hole_class)).size===2,'the holes drawn are of both classes');
   // Each is drawn in the colour its drill package draws it in, whatever its class: the run's
   // first programme hole lime, an option deep sky blue; one whose scene records no package
   // colour in the planned aquamarine.
   const rgb=c=>c.map(v=>Math.round(v*255)),packaged=s=>SceneInspection.hexColour(holes[s.hole].h.proposal.package_colour);
-  check(planned.length===3&&planned.every(s=>packaged(s)&&s.tubes.every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
+  check(planned.length===3&&planned.every(s=>packaged(s)&&s.pieces.every(t=>same(t.colour,packaged(s)))),'every proposed hole, resource or exploration, takes its drill package colour, its sleeve too');
   // Its line and each sleeve are cased: drawn over a casing proposed_casing_px wide on each side
   // in the trace's dark rim colour; a drilled hole has none.
-  check(planned.every(s=>s.tubes.every(t=>t.casing===drillStyle.proposed_casing_px&&same(t.casingColour,drillStyle.trace_halo_color))),'each proposed line and sleeve is cased in the dark rim colour');
-  check(drilled.every(s=>s.tubes.every(t=>!t.casing)),'a drilled hole has no casing');
-  check(same(planned.map(s=>rgb(s.tubes[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.tubes[0].colour))));
+  check(planned.every(s=>s.pieces.every(t=>t.casing===drillStyle.proposed_casing_px&&same(t.casingColour,drillStyle.trace_halo_color))),'each proposed line and sleeve is cased in the dark rim colour');
+  check(drilled.every(s=>s.pieces.every(t=>!t.casing)),'a drilled hole has no casing');
+  check(same(planned.map(s=>rgb(s.pieces[0].colour)).sort(),[[0,191,255],[0,191,255],[0,255,0]]),'the first programme hole is lime and each option deep sky blue: '+JSON.stringify(planned.map(s=>rgb(s.pieces[0].colour))));
   check(same(rgb(SceneInspection.proposedColour({},drillStyle.planned_color)),[0,255,234]),'a hole whose scene records no package colour takes the planned aquamarine');
-  // Each is one tube along its whole planned path, so it is a continuous line, not dashes.
-  const tube=(o,radius)=>SceneDrillLogs.tubeGeometry([o.path],radius,drillStyle.tube_sides).indices.length;
-  const trace=o=>symbols.find(s=>holes[s.hole]===o).tubes[0];
-  check(proposed.filter(o=>!o.h.proposal.best).every(o=>trace(o).radius===drillStyle.radius_m&&trace(o).indices===tube(o,drillStyle.radius_m)),'each proposed hole is a continuous line along its planned path');
-  check(proposed.filter(o=>o.h.proposal.best).every(o=>trace(o).radius===drillStyle.proposed_best_radius_m&&trace(o).indices===tube(o,drillStyle.proposed_best_radius_m)),'the best hole of its drill calculation is drawn wider, as a continuous line');
-  check(tubes.some(t=>t.radius===drillStyle.proposed_target_radius_m),'each predicted target interval is a wider sleeve');
-  check(tubes.every(t=>!same(t.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
+  // Each is one line along its whole planned path, a stretch for each step of the path that
+  // moves, so it is continuous, not dashes; the best hole two pixels wider, a target interval's
+  // sleeve four.
+  const steps=o=>o.path.slice(1).filter((p,k)=>Math.hypot(p[0]-o.path[k][0],p[1]-o.path[k][1],p[2]-o.path[k][2])>=1e-9).length;
+  const trace=o=>symbols.find(s=>holes[s.hole]===o).pieces[0];
+  check(proposed.filter(o=>!o.h.proposal.best).every(o=>trace(o).width===drillStyle.trace_minimum_px&&trace(o).stretches===steps(o)),'each proposed hole is a continuous line along its planned path');
+  check(proposed.filter(o=>o.h.proposal.best).every(o=>trace(o).width===drillStyle.trace_minimum_px+2&&trace(o).stretches===steps(o)),'the best hole of its drill calculation is drawn wider, as a continuous line');
+  check(pieces.some(t=>t.width===drillStyle.trace_minimum_px+4),'each predicted target interval is a wider sleeve');
+  check(pieces.every(t=>!same(t.colour,[1,0,1])),'no proposed hole is drawn in the trace colour');
   const first=document.querySelector('#hud details.layer-group');
   check(first&&first.id==='layers-proposed'&&!first.open,'the proposed holes head the layer tree, closed as every group opens');
   check(first.textContent.includes('Proposed drill holes')&&first.textContent.includes('Resource hole')&&first.textContent.includes('#1'),'the group lists each hole with its rank and class: '+first.textContent);
@@ -622,7 +624,7 @@ setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try{
   SceneI18n.set('en');showGround=showFloor=false;draw();
-  check(three.holeSymbols().some(s=>holes[s.hole].kind==='proposed'&&s.tubes.some(t=>t.radius===drillStyle.proposed_target_radius_m)),'the stretch through the body is a wider sleeve');
+  check(three.holeSymbols().some(s=>holes[s.hole].kind==='proposed'&&s.pieces.some(t=>t.width===drillStyle.trace_minimum_px+4)),'the stretch through the body is a wider sleeve');
   const group=document.getElementById('layers-proposed').textContent;
   check(group.includes('TH-DB01')&&group.includes('deposit body, not a target'),'the hole is listed with its tier: '+group);
   const legend=document.getElementById('legend-layers').textContent;

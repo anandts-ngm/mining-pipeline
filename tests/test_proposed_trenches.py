@@ -431,7 +431,7 @@ def test_the_view_draws_the_programme_trenches_and_no_proposed_survey(tmp_path):
     assert PROPOSED_TRENCH_NOTE in page["scene_notes"]
     assert any("only its programme trenches (TR-01, TR-02)" in note for note in page["scene_notes"])
     # No survey: no layer, ring or label of one, no note on them and nothing in the facts.
-    assert facts["layers"]["overlays"] == ["Areas"]
+    assert facts["layers"]["overlays"] == ["Sub-areas"]
     labels = {ring.get("label") for overlay in page["overlays"] for ring in overlay["rings"]}
     assert not any(str(label).startswith("F01-") for label in labels), labels
     assert not any("survey" in note.casefold() for note in page["scene_notes"])

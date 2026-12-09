@@ -273,48 +273,6 @@ def _sheet(centre, half):
     return np.asarray(centre) + half * corners, np.array([[0, 1, 2], [0, 2, 3]])
 
 
-PIECES = r"""
-  draw();result.opened=hideSmallPieces;
-  const tick=document.getElementById('pieces');result.label=tick.parentElement.textContent.trim();
-  const small=project(300,0,-30);
-  result.pickedBefore=inspector.pick(small.x,small.y)?.key||null;
-  tick.click();draw();result.shown=hideSmallPieces;
-  result.pickedAfter=inspector.pick(small.x,small.y)?.key||null;
-  result.notes=document.getElementById('scene-qualifications').textContent.includes('Hide pieces smaller than 8 model cells');
-  tick.click();draw();result.hidden=hideSmallPieces;
-  done();
-"""
-
-
-def test_a_shells_small_pieces_open_hidden_one_switch_away_from_shown(tmp_path):
-    """A shell of four pieces on a 25 m model: closed blocks of 100 m and 20 m and open sheets
-    of 100 m and 20 m square, a shell cut by the ground. The 20 m pieces are under the eight cells
-    (125,000 m3) the switch leaves out, the open sheet by its bounding box with each side at least
-    one cell, as it bounds no volume. It opens without the small pieces, the small block not
-    picked (the owner's decision of 3 December 2026); switched off, the small block is picked,
-    and About says what the switch does. What is drawn either way is test_scene_three_engine's."""
-
-    scene = _licence()
-    big, big_faces = _cube((-300, 0, -40), 50.0)
-    small, small_faces = _cube((300, 0, -30), 10.0)
-    pieces = [(big, big_faces), (small, small_faces), _sheet((0, 300, -20), 50.0)]
-    pieces.append(_sheet((0, -300, -20), 10.0))
-    points, faces, offset = [], [], 0
-    for piece_points, piece_faces in pieces:
-        points.append(piece_points)
-        faces.append(piece_faces + offset)
-        offset += len(piece_points)
-    points, faces = np.vstack(points), np.vstack(faces)
-    scene["bodies"][0].update(encode_display_surface(points, faces))
-    scene["bodies"][0]["display_cell_m"] = 25.0
-    result = _result(tmp_path, scene, PIECES, "pieces-result")
-    assert result["opened"] is True, result
-    assert result["label"] == "Hide pieces smaller than 8 model cells"
-    assert result["pickedBefore"] != "body:0", result
-    assert result["shown"] is False and result["pickedAfter"] == "body:0", result
-    assert result["notes"] is True and result["hidden"] is True
-
-
 #: Put before the page's first frame: counts the frames the page draws, and records what three.js
 #: holds as the surface decoder becomes ready, and once every shown layer is in.
 DECODER_WAIT = r"""

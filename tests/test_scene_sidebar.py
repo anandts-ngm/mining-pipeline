@@ -83,9 +83,9 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
   check(hud.scrollWidth<=hud.clientWidth+1,'Long raster option creates horizontal sidebar overflow');
   check(document.getElementById('drape').options[0].textContent===S.surfaces[0].name,'Long raster option name was truncated or rewritten');
   check(!document.getElementById('scene-status-cue'),'A planning exclusion banner is back in the layer list');
-  const context=document.getElementById('layers-context');
-  check(context?.tagName==='DETAILS'&&!context.open,'Outline layers are not initially compact');
-  const heading=context.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer group summary cannot receive keyboard focus');heading.click();check(context.open,'Layer group does not open');
+  const display=document.getElementById('layers-display');
+  check(display?.tagName==='DETAILS'&&!display.open&&display.querySelector('input[data-ov]'),'The licence outlines are not in Display, closed at first');
+  const heading=display.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer group summary cannot receive keyboard focus');heading.click();check(display.open,'Layer group does not open');
   check(hud.scrollWidth<=hud.clientWidth+1,'Opening layer controls creates horizontal sidebar overflow');
   const body=document.querySelector('input[data-i="0"]');
   check(!visible[0]&&!body.checked,'A diagnostic shell no one chose to show opens visible');

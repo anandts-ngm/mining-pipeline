@@ -14,8 +14,10 @@ const SceneLabels = (() => {
     // The order the kinds of label take their places in: an area's name before a deposit body's,
     // a body's before a line's, a line's before any other feature's, and the coordinate ticks
     // last, since the grid lines they name still show where they are. A measurement is the
-    // reader's own and is always written.
-    const RANKS: Record<string, number> = {measure: 0, area: 1, deposit: 2, best: 3, proposed: 4, line: 5, hole: 6, feature: 7, track: 8, part: 9, station: 9.5, tick: 10};
+    // reader's own and is always written. A dropper's depth comes straight after the proposed
+    // holes: the droppers are drawn only while the reader asks for them, and written after the
+    // lines, features and tracks a licence-wide view holds, their depths found no room.
+    const RANKS: Record<string, number> = {measure: 0, area: 1, deposit: 2, best: 3, proposed: 4, depth: 4.5, line: 5, hole: 6, feature: 7, track: 8, station: 9.5, tick: 10};
     // The space kept clear around each label, in pixels, so two never touch.
     const GAP = 3;
     type Box = {x0: number; y0: number; x1: number; y1: number};

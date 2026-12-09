@@ -175,7 +175,7 @@ def test_every_package_layer_is_drawn_with_its_own_style_from_a_copy_beside_the_
         ("Geophysics", mag, "Picks", "Anomaly picks"),
         ("Geophysics", mag, "Licence field", "Residual field (nT)"),
         ("Geophysics", mag, "Licence field", "Classes"),
-        ("Base", "Areas"),
+        ("Base", "Sub-areas"),
         ("Base", "Licence"),
         ("Base", "Terrain hillshade (dem.tif)"),
     }
@@ -200,7 +200,7 @@ def test_every_package_layer_is_drawn_with_its_own_style_from_a_copy_beside_the_
         assert (folder / source.partition("|")[0]).is_file()
     # What each package shows on opening shows; its outlines give way to the base's.
     shown = {path[-1] for path, (node, _) in layers.items() if node.get("checked") == "Qt::Checked"}
-    assert shown == {"Cu (ppm)", "Anomaly picks", "Residual field (nT)", "Areas", "Licence",
+    assert shown == {"Cu (ppm)", "Anomaly picks", "Residual field (nT)", "Sub-areas", "Licence",
                      "Terrain hillshade (dem.tif)"}  # fmt: skip
     assert all(
         node.get("checked") == "Qt::Unchecked"
@@ -411,7 +411,7 @@ def test_each_area_has_a_bookmark_and_a_map_theme_of_its_own_layers(tmp_path):
         "Sant": (499_800, 5_399_800, 500_000, 5_400_000),
     }
     geochem, mag, drill = "Lic: surface geochemistry", "Lic: magnetics", "Lic - Sant: drill designs"
-    base = {("Base", "Areas"), ("Base", "Licence")}
+    base = {("Base", "Sub-areas"), ("Base", "Licence")}
     licence_field = ("Geophysics", mag, "Licence field", "Residual field (nT)")
     collars = ("Drilling", drill, "Drill designs", "Collars")
     # The licence's theme is the project as it opens.

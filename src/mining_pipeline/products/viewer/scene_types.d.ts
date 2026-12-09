@@ -163,7 +163,7 @@ type SceneBody =Partial<SceneMeshRecord> & EvidenceRecord & {
     surface_smoothing?: SceneSurfaceSmoothing | null;
     display_cell_m?: number | null;
     /** A body drawn from model cells (a deposit body): its cells, which the view draws on their
-        faces where the reader asks (``scene_coincidence.cell_record``, SceneLook.cellBody): the
+        faces where the reader asks (``scene_coincidence.cell_record``, SceneCellBodies.cellBody): the
         lower corner of their box, the cell, the cells along x, y and z, and which the body holds,
         one bit each, x fastest, in base64. */
     cell_mask?: {origin: number[]; cell: number; shape: number[]; held: string};
@@ -1221,7 +1221,6 @@ type DrillholeStyle = {
     radius_m: number;
     interval_radius_m: number;
     point_radius_m: number;
-    tube_sides: number;
     sphere_theta_resolution: number;
     sphere_phi_resolution: number;
     actual_color: Colour;
@@ -1268,8 +1267,8 @@ type SceneHole = {
 /** A stretch of drill path to draw, with the hole it belongs to. */
 type HoleSegment = {h?: SceneDrillhole; path: Vec3[] | null};
 
-/** A drill symbol as scene_three draws it, in its colour: a tube along the ``paths`` (its
-    ``radius``, and the fewest pixels it is drawn across), a core pXRF track's ``shape`` (hatched
+/** A drill symbol as scene_three draws it, in its colour: a line along the ``paths`` (its
+    ``radius``, which a pick reaches about it close up, and the pixels it is drawn across), a core pXRF track's ``shape`` (hatched
     where only an unconverted instrument read it), or the ``point`` a point log's marker stands
     on. */
 type DrillMesh = {
@@ -1469,26 +1468,22 @@ type SceneSnapshotState = {
 
 /** How the page talks to scene_three, which draws it: which layers are shown, what lies under a
     point, the camera, and drawing a frame. A layer's key is its details' key, or
-    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries), ``shade``
-    (the ground shaded by the light, image and all, in place of its relief alone),
-    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``edges:<i>`` (a
-    solid's feature outlines), ``textured:<i>`` (a section, a layer of sample markers or a
+    ``ground`` (the terrain), ``ground:<i>`` (the ground image the terrain carries),
+    ``overlay:<i>`` (an outline layer), ``boundary`` (the licence boundary), ``textured:<i>`` (a
+    section, a layer of sample markers or a
     trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown),
     ``crossing:<i>`` (a hole's stretch inside a deposit body), ``geology:<i>`` (a geological
     surface), ``grid`` (the ground grid and its RL post), ``floor`` (the floor and the box's
-    upright edges), ``arrows`` (the MVI directions) and ``dropper:<i>`` (a part's depth-to-top
-    dropper). */
+    upright edges) and ``arrows`` (the MVI directions). */
 type SceneEngineApi = {
     show(key: string, on: boolean): void;
-    /** The surface a layer draws changed at the page (a shell's small pieces left out or put
-        back): the engine reads it again. */
+    /** The surface a layer draws changed: the engine reads it again. */
     reshape(key: string): void;
     /** A body or a geological surface drawn see-through at ``alpha`` below 1 (the shells'
         opacity, isolation's ghosts), or the ground laid over what lies beneath it at ``alpha``; 1
-        draws it solid. A see-through body's rims are firmer where the reader asks (SceneLook's
-        rim) unless ``firm`` is false: an isolation's ghost is as faint at its rims as across its
-        faces, its GHOST_ALPHA a surface whichever way it turns. */
-    opacity(key: string, alpha: number, firm?: boolean): void;
+        draws it solid. A body glows see-through as it does solid, unless it is an isolation's
+        ghost (``ghost``), which takes no glow. */
+    opacity(key: string, alpha: number, ghost?: boolean): void;
     /** A body filled in ``colour`` (a deposit body in its quantity's colour, or in its leading
         deposit model's while the reader colours the bodies by deposit model). */
     colour(key: string, colour: Colour): void;
@@ -1525,9 +1520,11 @@ type SceneEngineApi = {
     being edited. */
 type SketchDrawing = {path: Vec3[]; dashes: Vec3[][]; sleeves: Vec3[][]; current: boolean};
 
+/** How lines of the view's frame are drawn: their colour and opacity. */
+type FrameLook = {colour: Colour; alpha: number};
 /** Lines of the view's frame as the page lays them: its points in pairs (east, north and RL in
-    the scene's coordinates), and their colour and opacity. */
-type FrameLines = {points: ArrayLike<number>; colour: Colour; alpha: number};
+    the scene's coordinates), drawn as their look asks. */
+type FrameLines = FrameLook & {points: ArrayLike<number>};
 
 /** The fixed colours the view draws in (color_ramps.scene_style, which every page carries in
     its ``scene-style`` element), each red, green and blue from 0 to 1: the glow of a
@@ -1558,9 +1555,6 @@ type ThreeEngineOptions = {
     vertices: (record: SceneMeshRecord) => Float64Array;
     faces: (record: SceneMeshRecord) => Uint32Array;
     decoderReady: Promise<void>;
-    /** The triangles of a shell's surface the page draws: its small pieces left out while the
-        page leaves them out (``cell`` its model's display cell). */
-    drawnFaces: (vertices: Float64Array, faces: Uint32Array, cell: number | undefined) => Uint32Array;
     /** The page's ground mesh: its nodes across and up, which of its cells the terrain covers,
         and its nodes (east, north and RL, row by row from the south) with their normals, read
         when the ground is first drawn; null without terrain. */
@@ -1571,8 +1565,9 @@ type ThreeEngineOptions = {
     /** The surfaces the ground draws from their values, with their contours (SceneValueDrape.create). */
     valueDrape: ReturnType<typeof SceneValueDrape.create>;
     /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
-        upright edges, the MVI arrows, and the depth-to-top droppers, one pair of points each. */
-    lines: {grid: FrameLines | null; floor: FrameLines | null; arrows: FrameLines | null; droppers: FrameLines | null};
+        upright edges and the MVI arrows, one pair of points each, and how the depth-to-top
+        droppers are drawn, whose points the page gives as the bodies shown change. */
+    lines: {grid: FrameLines | null; floor: FrameLines | null; arrows: FrameLines | null; droppers: FrameLook};
     /** The relief's share of light on a slope turned away, and its sun (the page's
         GROUND_SHADOW and GROUND_SUN); its colour is the scene style's ``relief``. */
     relief: {shadow: number; sun: Vec3};

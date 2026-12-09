@@ -69,9 +69,8 @@ def _rectangle(corners):
 
 def test_a_larger_snapshot_is_the_screens_picture_drawn_finer_in_tiles_without_a_seam(tmp_path):
     """The owner's request of 8 December 2026: a snapshot for an A3 to A1 print at about 300
-    dots an inch. A floor with a wall on it, whose inside corner the ambient occlusion darkens,
-    lies under the middle of the view, where the four tiles of a snapshot at twice the screen's
-    size meet."""
+    dots an inch. A floor with a wall on it lies under the middle of the view, where the four
+    tiles of a snapshot at twice the screen's size meet."""
 
     browser = require_browser("the snapshot at twice the screen's size")
     scene = _scene()
@@ -125,8 +124,7 @@ def test_a_larger_snapshot_is_the_screens_picture_drawn_finer_in_tiles_without_a
     # The larger picture is the screen's, finer: averaged four pixels to one it differs from the
     # screen's by little more than the edges each draws at its own resolution (0.08 of 255 on
     # average, measured), and no more where the tiles meet (the middle row and column) than
-    # across the rest of the view. A tile reading the occlusion at its own corner, not at its
-    # place in the frame, darkens the corner's row by 2.4 there (measured 8 December 2026).
+    # across the rest of the view.
     assert result["mean"] < 0.5, result["mean"]
     assert result["large"] < 0.005, result["large"]
     seam, typical = result["seam"], result["typical"]

@@ -703,7 +703,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const advanceFrame=()=>frames.splice(0).forEach(callback=>callback(performance.now()));
  try{
   const symbols=three.holeSymbols();
-  check(symbols.length&&symbols.every(s=>s.tubes[0].indices>0),'drill renders a smooth tube whose width is a display symbol');
+  check(symbols.length&&symbols.every(s=>s.pieces[0].stretches>0&&s.pieces[0].width>=drillStyle.trace_minimum_px),'drill renders a line whose width is a display symbol');
   check(drillLogs.meshes.every(m=>m&&m.paths),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
   check(document.querySelector('#toolbar-title').textContent.includes('<img'), 'source labels remain readable');

@@ -110,7 +110,7 @@ const SceneVolume = (() => {
                 values[i] = cells.values[c]; sum += side ** 3; filled[i] = sum;
                 matrices.set([side, 0, 0, 0, 0, side, 0, 0, 0, 0, side, 0, cells.centre[3 * c], cells.centre[3 * c + 1], cells.centre[3 * c + 2], 1], 16 * i);
             });
-            const lit = kit.stencil(kit.bodyMaterial({colour: [1, 1, 1], glow: [0, 0, 1], stripes: false, dotted, see: false, occlusion: false}), kit.MARKED, kit.MARKED);
+            const lit = kit.stencil(kit.bodyMaterial({colour: [1, 1, 1], glow: [0, 0, 1], stripes: false, dotted, see: false}), kit.MARKED, kit.MARKED);
             const depth = kit.stencil(kit.material(DEPTH_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false}), kit.MARKED, kit.MARKED);
             const mesh = new THREE.InstancedMesh(geometry, lit, Math.max(n, 1)), ranked = new THREE.InstancedMesh(geometry, depth, Math.max(n, 1));
             mesh.instanceMatrix.array.set(matrices); mesh.instanceMatrix.needsUpdate = true;

@@ -939,9 +939,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const bi=S.bodies.findIndex(b=>b.node_id===c.node_id);
   const middle=(c.from_m+c.to_m)/2,z=hole.z-middle;
   groundOpacity=0;showGround=showFloor=false;camera.orient(0,-35);
-  camera.frame([hole.e-O[0],hole.n-O[1],(z-O[2])*vexag],120);
-  const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
-   const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  const middlePoint=[hole.e-O[0],hole.n-O[1],(z-O[2])*vexag];camera.frame(middlePoint,120);
+  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
+   const p=project(hole.e,hole.n,z);return {data,x:Math.round(p.x),y:canvas.height-1-Math.round(p.y)};};
+  const read=()=>{const {data,x,y}=pixels(),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  const across=()=>{const {data,x,y}=pixels();return [-4,-3,-2,-1,0,1,2,3,4].map(dx=>{const i=4*(y*canvas.width+x+dx);return [data[i],data[i+1],data[i+2]];});};
   // Colour bodies by deposit model opens on: the stretch is in the body's model's colour; off, in
   // the body's own.
   const tick=document.getElementById('by-model');result.byModelOn=tick.checked;
@@ -953,8 +955,10 @@ window.addEventListener('load',()=>setTimeout(()=>{
   updateLegend();result.legend=document.getElementById('legend-body').textContent;
   inspector.inspect('hole:'+hi);result.details=document.getElementById('feature-inspector').textContent;
   visible[bi]=false;updateLegend();result.legendHidden=document.getElementById('legend-body').textContent;
-  // With its body hidden the stretch is the hole's trace again, seen once no other shell covers it.
-  S.bodies.forEach((_,i)=>{visible[i]=false;});result.hidden=read();
+  // With its body hidden the stretch is the hole's trace again, seen once no other shell covers
+  // it, and from the side: a hole is a line of one width on the screen, which seen from straight
+  // above, as the reads before are, is only a dot of its dark rim. The pixels across the line.
+  S.bodies.forEach((_,i)=>{visible[i]=false;});camera.orient(0,1.2);camera.frame(middlePoint,120);result.hidden=across();
   result.kind=hole.kind;result.trace=(hole.kind==='historical'?drillStyle.historical_color:drillStyle.actual_color).map(v=>Math.round(v*255));
   result.glError=gl_.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
@@ -995,7 +999,8 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     assert result["trace"] == [
         round(255 * v) for v in color_ramps.hex_to_rgb(color_ramps.HISTORICAL_HOLE_COLOUR)
     ]
-    assert np.abs(np.array(result["hidden"]) - result["trace"]).max() <= 3, result["hidden"]
+    nearest = min(np.abs(np.array(pixel) - result["trace"]).max() for pixel in result["hidden"])
+    assert nearest <= 3, result["hidden"]
     assert "Hole interval inside a deposit body, in the body's colour" in result["legend"]
     assert "Hole interval inside a deposit body" not in result["legendHidden"]
     for words in ("Inside deposit bodies", "IP3D-01", "1 of 2 in its area", "Porphyry"):

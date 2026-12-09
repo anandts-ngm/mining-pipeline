@@ -71,7 +71,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
     result.mongolian=[...toolbar.querySelectorAll('[data-language]')].map(b=>b.getAttribute('aria-pressed')).concat(document.getElementById('dock-close').getAttribute('aria-label'),reset.getAttribute('aria-label'),SceneToolbar.tip(document.getElementById('tool-slice')));
     document.querySelector('[data-language="en"]').click();
     // A note coming into the tree, as a layer loads, moves none of its rows.
-    const context=document.getElementById('layers-context');context.open=true;
+    document.getElementById('layers-display').open=true;
     const rows=()=>[...hud.querySelectorAll('summary,label')].filter(e=>e.checkVisibility()).map(e=>Math.round(e.getBoundingClientRect().top));
     const before=rows();document.getElementById('layer-status').textContent='Loading the layers switched on…';
     result.statusMoves=JSON.stringify(rows())!==JSON.stringify(before);result.statusShown=document.getElementById('layer-status').checkVisibility();

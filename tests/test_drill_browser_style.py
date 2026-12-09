@@ -1,4 +1,6 @@
-"""Drill symbols preserve source geometry and support in the browser renderer."""
+"""Drill symbols preserve source geometry and support in the browser renderer: a hole is a line
+of one width on the screen, a point log's marker a smooth sphere, and no geometry is made up
+where a record has no position."""
 
 import json
 import re
@@ -14,35 +16,11 @@ from tests.helpers.browser import (
 )
 
 
-def test_smooth_drill_symbols_preserve_centreline_and_have_valid_normals(tmp_path):
-    node = require_node("smooth drill symbols preserve centreline and have valid normals")
+def test_a_point_marker_is_a_smooth_sphere_and_no_interval_geometry_is_made_up(tmp_path):
+    node = require_node("drill symbols keep their sources' geometry")
     checks = r"""
 const assert=require('node:assert/strict');
 const close=(actual,expected,tolerance=1e-8)=>assert.ok(Math.abs(actual-expected)<=tolerance,`${actual} != ${expected}`);
-const points=[[685524,5452380.7,1000],[685524,5452380.7,900]],original=JSON.stringify(points);
-const tube=SceneDrillLogs.tubeGeometry([points],.5,24);
-assert.equal(JSON.stringify(points),original,'rendering must not mutate surveyed or assumed coordinates');
-assert.ok(tube.indices.length>0&&tube.indices.length%3===0,'tube is an indexed triangle surface');
-assert.equal(tube.positions.length,tube.normals.length);
-assert.ok(tube.indices.every(index=>index<tube.positions.length/3&&index>=0));
-for(let i=0;i<tube.positions.length;i+=3){
- const [x,y,z]=tube.positions.slice(i,i+3),[nx,ny,nz]=tube.normals.slice(i,i+3);
- assert.ok(Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(z));
- close(Math.hypot(nx,ny,nz),1);
- assert.ok(z>=900-1e-8&&z<=1000+1e-8,'display geometry must not extend measured depth');
- if(Math.hypot(nx,ny)>0.1){close(Math.hypot(x-685524,y-5452380.7),.5);close(nz,0);}
-}
-const bent=[[0,0,0],[0,0,-5],[5,0,-10]],bend=SceneDrillLogs.tubeGeometry([bent],.5,24);
-for(let station=0;station<bent.length;station++){
- const ring=bend.positions.slice(station*24*3,(station+1)*24*3);
- for(let axis=0;axis<3;axis++)close(Array.from({length:24},(_,i)=>ring[i*3+axis]).reduce((a,b)=>a+b,0)/24,bent[station][axis]);
- for(let i=0;i<ring.length;i+=3)close(Math.hypot(...ring.slice(i,i+3).map((v,k)=>v-bent[station][k])),.5);
-}
-const duplicate=SceneDrillLogs.tubeGeometry([[[0,0,0],[0,0,0],[0,0,-5]]],.5,24);
-assert.ok(duplicate.positions.every(Number.isFinite)&&duplicate.normals.every(Number.isFinite));
-assert.equal(SceneDrillLogs.tubeGeometry([[[0,0,0],[0,0,0]]],.5,24).indices.length,0);
-assert.throws(()=>SceneDrillLogs.tubeGeometry([points],0,24));
-assert.throws(()=>SceneDrillLogs.tubeGeometry([points],.5,2));
 const sphere=SceneDrillLogs.pointGeometry([2,3,4],.75,16,12);
 assert.ok(sphere.indices.length>24&&sphere.indices.length%3===0,'point is a smooth sphere');
 for(let i=0;i<sphere.positions.length;i+=3){
@@ -114,8 +92,8 @@ def _local_scene() -> dict:
     }
 
 
-def test_browser_actual_and_planned_tubes_are_consistent_and_pickable(tmp_path):
-    browser = require_browser("drill tube rendering and picking")
+def test_browser_actual_and_planned_holes_are_consistent_and_pickable(tmp_path):
+    browser = require_browser("drill line rendering and picking")
     scene = _local_scene()
     unlocated: dict = dict(scene["drillholes"][0], id="UNLOCATED", z=None, z1=None)
     unlocated["logs"] = [
@@ -153,9 +131,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try {
   showGround=showFloor=showDepths=false;draw();
-  const traces=three.holeSymbols().map(s=>({proposed:holes[s.hole].kind==='proposed',...s.tubes[0]}));
+  const traces=three.holeSymbols().map(s=>({proposed:holes[s.hole].kind==='proposed',...s.pieces[0]}));
   const drilled=traces.filter(t=>!t.proposed),planned=traces.filter(t=>t.proposed);
-  check(drilled.length&&planned.length&&traces.every(t=>t.indices>0&&t.indices%3===0),'actual and planned drillholes are smooth capped tubes');
+  check(drilled.length&&planned.length&&traces.every(t=>t.stretches===1&&t.width>=drillStyle.trace_minimum_px),'actual and planned drillholes are lines along their one stretch');
   check(planned.every(p=>drilled.every(d=>JSON.stringify(d.colour)!==JSON.stringify(p.colour))),'planned and actual holes retain distinct status colours');
   const constant={type:'numeric',support:'interval',unit:'ppm',minimum:7,maximum:7};
   check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))===JSON.stringify(drillStyle.numeric_palette[drillStyle.numeric_palette.length>>1])&&JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))!==JSON.stringify(drillStyle.actual_color),'constant values have no fabricated expanded colour range and never take the trace colour');
@@ -167,7 +145,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(JSON.stringify(SceneDrillLogs.colour({type:'categorical',categories:[...'ABCDEFGHIJK']},{status:'value',value:'B'},drillStyle))===JSON.stringify(drillStyle.categorical_palette_wide[1]),'more than ten categories use the wide palette');
   for(let i=0;i<2;i++){
    const hole=holes[i],position=project(hole.h.e,hole.h.n,-30);
-   check(inspector.pick(position.x,position.y)?.key===`hole:${i}`,'tube geometry remains GPU pickable');
+   check(inspector.pick(position.x,position.y)?.key===`hole:${i}`,'the line of a hole remains GPU pickable');
    inspector.inspect(`hole:${i}`);
    check(document.querySelector('#feature-inspector').textContent.includes(hole.h.id),'picked identity preserved');
   }
@@ -180,7 +158,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(document.querySelector('#feature-inspector').textContent.includes('Unlocated')&&document.querySelector('#feature-inspector').textContent.includes('Literal.xlsx')&&document.querySelector('#feature-inspector').textContent.includes('10 ppm'),'metadata-only interval inspector preserves source values and location qualification');
   const position=project(holes[0].h.e,0,-30);showHoles=false;draw();
   check(!inspector.pick(position.x,position.y)?.key.startsWith('hole:'),'hidden holes are not pickable');
-  check(canvas.getContext('webgl2').getError()===0,'tube render and GPU picking preserve WebGL state');result.passed=true;
+  check(canvas.getContext('webgl2').getError()===0,'line render and GPU picking preserve WebGL state');result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='drill-style-result';output.textContent=JSON.stringify(result);document.body.append(output);
 },60));

@@ -110,7 +110,8 @@ def test_coincident_shells_of_one_inversion_are_drawn_higher_level_first(tmp_pat
 def test_a_shell_over_the_deposit_body_it_lies_on_covers_or_tints_it_alike_everywhere(tmp_path):
     """A deposit-hypothesis body and its inversion's shell on the same faces, the shell switched on
     by the reader (the view opens with it hidden): drawn solid, the shell covers every pixel of the
-    body, in every frame; at a shell opacity the reader lowered, it tints every pixel alike."""
+    body, in every frame; at an opacity of bodies and shells the reader lowered, both are
+    see-through and every pixel mixes them alike."""
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -131,7 +132,7 @@ def test_a_shell_over_the_deposit_body_it_lies_on_covers_or_tints_it_alike_every
         # Both solid: the shell's red on every pixel, never a speckle of the body's blue.
         assert counts["blue"] == 0 and counts["red"] > 1500, counts
     for counts in _frames(tmp_path, scene, "bodyAlpha=0.4;"):
-        # The body's blue under the shell's red at 40 %: neither colour alone on any pixel.
+        # The body's blue and the shell's red, both at 40 %: neither colour alone on any pixel.
         assert counts["red"] == 0 and counts["blue"] == 0 and counts["other"] > 1500, counts
 
 

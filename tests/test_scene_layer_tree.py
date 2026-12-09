@@ -135,13 +135,13 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
     )
     assert "error" not in result, (result.get("error"), result)
     # Every category and group holding a layer has a tick and a count of the layers it shows; a
-    # group of only a choice of ground image (Maps) or of settings (Display) has neither.
+    # group of only a choice of ground image (Maps) or of the view's aids (Display, which holds
+    # the licence boundary and the sub-areas among them) has neither.
     assert result["categories"] == [
         ["Deposit hypotheses", "all", "7 of 7"],
         ["Drilling", "all", "1 of 1"],
         ["Geophysics", "some", "4 of 7"],
         ["Maps and remote sensing", None, None],
-        ["Areas and lines", "some", "1 of 2"],
         ["Display", None, None],
     ]
     assert result["untickable"] == ["layers-maps", "layers-display"]
@@ -199,8 +199,9 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
         "No layer matchesTry another name, in English or in Mongolian.",
     ]
     assert result["cleared"] == ["", True, True]
-    # A shell's row: frame, isolate, opacity and details; a deposit body's has no opacity of its
-    # own. Faded out until the row is in use, and reached by the keyboard.
+    # A shell's row and a deposit body's alike: frame, isolate, opacity and details (the owner's
+    # request of 9 December 2026, where a deposit body, always solid, had no opacity of its own).
+    # Faded out until the row is in use, and reached by the keyboard.
     assert result["actions"] == [
         [
             ["frame", "Zoom to the layer"],
@@ -208,7 +209,7 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
             ["opacity", "Opacity"],
             ["details", "Show details"],
         ],
-        ["frame", "isolate", "details"],
+        ["frame", "isolate", "opacity", "details"],
     ]
     assert result["hidden"] == "0" and result["focused"] == ["1", True]
     # The actions lie over the end of the row, at its top right, and take no width from its name.

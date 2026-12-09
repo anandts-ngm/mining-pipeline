@@ -182,9 +182,9 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
     assert '"overlays": [{"name": "anomaly"' in html
     # One toggle per outline set, named after the set rather than one switch for all of them.
     assert 'input type="checkbox" data-ov=' in html and 'id="ovl"' not in html
-    # Outlines without a category are listed with the areas and lines, closed when it opens as
-    # every group is.
-    assert "html += group('layers-context', 'Areas and lines', context);" in html
+    # Outlines without a category are taken for the licence's own, as its sub-areas are, and
+    # listed under Display beside the licence boundary.
+    assert "display += boundary + overlayRows('context');" in html
     # Each outline layer is drawn by the shared line module, at its layer's weight.
     assert "function installOverlay(oi, rings)" in html and "SceneLines.weightOf(ov)" in html
     canonical = ScientificScene.read(scene).payload

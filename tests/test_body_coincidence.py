@@ -356,8 +356,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.core=[...drawn(),isOn(base),tick.checked];result.legendCore=legend();
   choose('widest');
   result.widest=drawn();result.opacity=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest)];
-  // The shell opacity, the reader's own choice, applies to every extent alike.
-  bodyAlpha=0.5;result.lowered=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest)];bodyAlpha=1;
+  // The opacity of bodies and shells, the reader's own choice, applies to every extent alike
+  // and to the coincidence volume.
+  bodyAlpha=0.5;result.lowered=[bodyOpacity(base),bodyOpacity(core),bodyOpacity(widest),bodyOpacity(coincidence)];bodyAlpha=1;
   // The shell's tick switches the extent drawn of it.
   tick.click();result.tickOff=[...drawn(),isOn(base)];tick.click();result.tickOn=drawn();
   choose('shell');
@@ -385,11 +386,12 @@ def test_the_page_draws_one_extent_of_each_certain_shell_and_picks_a_coincidence
     """In the page, a shell's certain core and widest extent are no rows of the layer tree: the
     reader chooses which extent every shell whose model holds its ensemble is drawn to, the shell
     itself (as the page opens), its certain core or its widest extent, one at a time, each solid
-    and taking the shell opacity alike (the owner's decision of 3 December 2026: no nested
-    see-through shells); the shell's tick switches whichever extent is drawn, the legend says
-    which, and a click finds the extent drawn, described with how certain the body is. A
-    coincidence volume is listed, shown, drawn solid whatever the shell opacity, picked where it
-    is drawn and described by its bodies and shares."""
+    and taking the opacity of bodies and shells alike (the owner's decision of 3 December 2026:
+    no nested see-through shells); the shell's tick switches whichever extent is drawn, the
+    legend says which, and a click finds the extent drawn, described with how certain the body
+    is. A coincidence volume is listed, shown, drawn solid when the page opens and see-through
+    at the opacity the reader lowers, as every body is (the owner's request of 9 December 2026),
+    picked where it is drawn and described by its bodies and shares."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
@@ -424,7 +426,7 @@ def test_the_page_draws_one_extent_of_each_certain_shell_and_picks_a_coincidence
     assert result["core"] == [True, False, False, True, True]
     assert result["widest"] == [False, True, False]
     assert result["shell"] == [False, False, True]
-    assert result["opacity"] == [1, 1, 1] and result["lowered"] == [0.5, 0.5, 0.5]
+    assert result["opacity"] == [1, 1, 1] and result["lowered"] == [0.5, 0.5, 0.5, 0.5]
     assert result["tickOff"] == [False, False, False, False]
     assert result["tickOn"] == [False, True, False]
     assert "How certain each body is" in result["legendCore"]

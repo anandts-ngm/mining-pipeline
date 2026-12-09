@@ -1,6 +1,6 @@
-"""The areas' outlines in every licence's view: a thin dashed black line without a casing (the
-owner's request of 9 December 2026), whose dashes keep their size on the screen as the camera
-zooms, and a legend swatch of the same dashes."""
+"""The sub-areas' outlines in every licence's view: a thin dashed black line without a casing
+(the owner's request of 9 December 2026), named Sub-areas, whose dashes keep their size on the
+screen as the camera zooms, and a legend swatch of the same dashes."""
 
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ from tests.helpers.browser import before_first_draw, browser_result, require_bro
 from tests.test_scene_opening import _licence, _terrain
 
 
-def test_the_areas_overlay_is_a_dashed_black_line():
+def test_the_sub_areas_overlay_is_a_dashed_black_line():
     overlay = licence_scene.area_overlay([("North", box(-600, 0, 600, 400))])
     assert overlay is not None
+    assert overlay["name"] == "Sub-areas"
     assert (overlay["line_style"], overlay["label_role"]) == ("dashed", "area")
     assert [item["colour"] for item in overlay["classes"]] == [[0.0, 0.0, 0.0]]
     # Without a style an outline stays a solid ribbon.
@@ -56,18 +57,13 @@ def _median_gap(starts):
 
 
 def test_the_dashes_keep_their_size_on_the_screen_as_the_camera_zooms(tmp_path):
-    browser = require_browser("the areas' dashed outline")
+    browser = require_browser("the sub-areas' dashed outline")
     scene = _licence()
     _terrain(scene)
     rgba = np.zeros((10, 20, 4), np.uint8)
     rgba[...] = (220, 210, 190, 255)
     scene["surfaces"] = [{"name": "Natural colour", "extent": [-1000, -500, 1000, 500], **ground_image(rgba, (-1000, -500, 1000, 500), kind=ImageKind.PICTURE)}]  # fmt: skip
-    overlay = licence_scene.outline_overlay(
-        "Areas",
-        [("North", box(-600, 0, 600, 400))],
-        licence_scene.AREA_OUTLINE_COLOUR,
-        line_style=licence_scene.AREA_OUTLINE_STYLE,
-    )
+    overlay = licence_scene.area_overlay([("North", box(-600, 0, 600, 400))])
     assert overlay is not None
     scene["overlays"] = [{**overlay, "category": "context"}]
     page = before_first_draw(render_scene_html(scene), DOTS)

@@ -10,7 +10,7 @@ from mining_pipeline.core.datasets.scientific_scene import encode_display_surfac
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
-from tests.test_scene_outlines import _cube
+from tests.test_scene_opening import _cube
 
 CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(()=>{

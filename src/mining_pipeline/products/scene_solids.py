@@ -375,8 +375,7 @@ def solid_pieces(surface, lattice, terrain) -> tuple[tuple[np.ndarray, np.ndarra
 
     A shell's solid is often several separate pieces, and the 3-D view names the piece the
     reader picks with that piece's own dimensions. A piece is a set of triangles joined through
-    their corners, as the page's "Hide pieces" switch counts them, with the inner face of any
-    hollow in it: the cells inside a hollow are not the piece's, and a piece inside the hollow is
+    their corners, with the inner face of any hollow in it: the cells inside a hollow are not the piece's, and a piece inside the hollow is
     a piece of its own. Each is measured on the cells of ``lattice`` (``(origin, cell, (nz, ny,
     nx))``, the grid the solid was painted on, its origin at the corner of its first cell) whose
     centres it encloses, by the rule every body of cells is measured by

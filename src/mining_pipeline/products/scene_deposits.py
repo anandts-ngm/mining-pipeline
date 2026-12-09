@@ -163,8 +163,8 @@ DEPOSIT_NOTE = (
     "part of the data. A Bayes factor says how many times likelier the body's evidence is under the model "
     "than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative "
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
-    "probability that a deposit exists. The bodies are drawn so whatever the shell opacity. A "
-    "body is a piece of a shell of the inversion it was found in, so the two occupy the same "
+    "probability that a deposit exists. Lowering the opacity of bodies and shells, under "
+    "Display, draws them see-through, still glowing. A body is a piece of a shell of the inversion it was found in, so the two occupy the same "
     "ground: the page opens with the bodies shown and their inversions' shells hidden, and a "
     "shell switched on is drawn solid."
 )

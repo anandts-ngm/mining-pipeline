@@ -7,22 +7,20 @@
    bodies, the ground images drawn from their values with their contours, the geological surfaces,
    the ground grid, the floor, the MVI arrows and the depth droppers, the outlines on the ground,
    the slice, the measured line, the sketched holes and where a line crosses the bodies shown,
-   picking, and an outline round the feature whose details are open;
-   the solids lit and shaded as the colour study of that day proposed, with their ambient
-   occlusion and feature outlines, see-through shells and isolation's ghosts, and the ground at
-   any opacity. The page around it (scene_page) keeps the layer tree, the legend, the camera, the
-   labels and the details, and reads no layer's geometry for itself.
+   picking, and an outline round the feature whose details are open; the solids lit as the
+   colour study of that day proposed, the bodies and shells see-through at the reader's opacity
+   and isolation's ghosts, and the ground at any opacity. The page around it (scene_page) keeps
+   the layer tree, the legend, the camera, the labels and the details, and reads no layer's
+   geometry for itself.
 
    It draws from the page's reading of the scene document and with the GLSL the rest of the view
-   holds: every line, a hole's trace far off, the outlines, the boundary, the trenches' lines and
-   rims, the frame and the measured line (SceneLines), a hole's logs and tracks
+   holds: every line, a hole's trace and sleeves, the outlines, the boundary, the trenches' lines
+   and rims, the frame and the measured line (SceneLines), a hole's tracks
    (SceneDrillLogs.GLSL), the dots of a part beyond the depth of investigation, the sample
-   markers' growth far off and the trenches' cut in the ground (ThreeEngineOptions), the soft
-   light, rims and order of see-through shells, haze, sky and the ground's light from several
-   sides (SceneLook, each a switch under Display), the ambient occlusion's taps and blur
-   (SceneOcclusion), the plain light of markers and the solids' feature edges (SceneShading); its
-   fixed colours are the scene style's
-   (color_ramps.scene_style). Positions are scene-relative and in true metres; one group
+   markers' growth far off and the trenches' cut in the ground (ThreeEngineOptions), a deposit
+   body drawn on its cells' faces (SceneCellBodies) and the plain light of markers
+   (SceneShading); its fixed colours are the scene style's (color_ramps.scene_style). Positions
+   are scene-relative and in true metres; one group
    stretches every height by the vertical exaggeration, so the camera's matrices are those the
    page works out (SceneCamera). The solids are lit in linear light and write sRGB themselves;
    every other shader works in sRGB, as the legends hold their colours, and three.js writes the
@@ -39,51 +37,44 @@ const SceneThree = (() => {
     type Object3 = Mesh3 | Lines3 | InstanceType<typeof THREE.Line>;
     type Uniform = {value: unknown};
 
-    // The stencil's bits. MARKED where a solid, a see-through body or a solid's outline is
-    // drawn, which the ground is laid over at the ground opacity over solids; HALO where a
-    // glowing body's halo faces the eye unhidden by any solid in front of it; GLOWING where the
-    // glowing body itself is drawn, which its halo leaves alone. HOLE where a drill hole is
-    // drawn, which the ground leaves to it, so a hole shows whole through the ground. SELECTED
-    // where the feature whose details are open lies on the screen, which its outline goes round.
+    // The stencil's bits. MARKED where a solid or a see-through body is drawn, which the ground
+    // is laid over at the ground opacity over solids; HALO where a glowing body's halo faces the
+    // eye unhidden by any solid in front of it; GLOWING where the glowing body itself is drawn,
+    // solid or see-through, which its halo leaves alone. HOLE where a drill hole is drawn, which
+    // the ground leaves to it, so a hole shows whole through the ground. SELECTED where the
+    // feature whose details are open lies on the screen, which its outline goes round.
     const MARKED = 1, HALO = 2, GLOWING = 4, HOLE = 8, SELECTED = 16;
     // A frame is drawn in renderings, each drawing the objects of its layer (redraw). ``first``:
-    // the backdrop, the solids, the marks the see-through bodies leave in the stencil, the halos'
-    // marks and the solids' feature outlines. Then the see-through bodies, drawn apart, are laid
-    // over them. ``last``: the holes, the ground, the halos, the lines on the ground, the
-    // see-through ground and the outline of the feature whose details are open. ``solids``: the
-    // solids again, for their depth alone and without their ranks' steps (the ambient
-    // occlusion's); ``ranked``: the solids again, for their depth and marks alone, with their
-    // ranks' steps as the frame draws them (the see-through pass's); ``see``: the see-through
-    // bodies, and the ground over the solids while any is shown; ``walls``: the geological
-    // surfaces again, which hide a see-through body behind them as the solids do but cast no
-    // ambient occlusion; ``front``: the trenches' channels again, which hide a
-    // see-through surface behind them too, drawn from the side they are seen from alone and
-    // marking nothing.
-    const LAYER = {first: 0, last: 1, solids: 2, see: 3, walls: 4, front: 5, ranked: 6};
+    // the backdrop, the solids, the marks the see-through bodies leave in the stencil and the
+    // halos' marks. Then the see-through bodies, drawn apart, are laid over them. ``last``: the
+    // holes, the ground, the halos, the lines on the ground, the see-through ground and the
+    // outline of the feature whose details are open. ``ranked``: the solids again, for their
+    // depth and marks alone, with their ranks' steps as the frame draws them (the see-through
+    // pass's); ``see``: the see-through bodies, and the ground over the solids while any is
+    // shown; ``walls``: the geological surfaces again, which hide a see-through body behind them
+    // as the solids do; ``front``: the trenches' channels again, which hide a see-through
+    // surface behind them too, drawn from the side they are seen from alone and marking nothing.
+    const LAYER = {first: 0, last: 1, see: 3, walls: 4, front: 5, ranked: 6};
     // The order things are drawn in within a rendering. three.js draws every opaque object
     // before any blended one, each by this order. The halos' stencil is set after the solids and
     // before the ground, so only a solid hides a halo; the ground over the solids, the halos and
     // the lines are blended after the opaque ground, the lines after them so nothing fades them;
-    // below full opacity the ground is laid over the lines and the halos after it; the mark round the feature whose details are open last of all, its rim over its
-    // line.
-    const ORDER = {backdrop: -10, solid: 0, mark: 1, haloMask: 2, edges: 3, holes: 4, ground: 5, groundOver: 6, haloGlow: 7, lines: 8,
+    // below full opacity the ground is laid over the lines and the halos after it; the mark
+    // round the feature whose details are open last of all, its rim over its line.
+    const ORDER = {backdrop: -10, solid: 0, mark: 1, haloMask: 2, holes: 4, ground: 5, groundOver: 6, haloGlow: 7, lines: 8,
         groundDepth: 9, groundSee: 10, haloSee: 11, selectedMask: 12, selectedLine: 13, selectedRim: 14};
     // The light of the solids (the colour study of 4 December 2026): matte, as three.js's Lambert
-    // material is (no highlight), lit in linear light by a key light of KEY carried with the camera
-    // from the viewer's upper right (SceneShading.KEY_LIGHT) and a neutral hemisphere light of
-    // SKY above and GROUND below, their strengths SceneLook.LIGHT's, hard or soft as the reader
-    // asks. A face square to the key light whose sky share is 0.8 takes exactly its colour
-    // (0.5 + 0.3 + 0.25 x 0.8 = 1 hard, 0.3 + 0.5 + 0.25 x 0.8 soft), and a face lit head-on
-    // takes its swatch's colour from a level to a plan view within 1.2 CIEDE2000. The light is written as sRGB with
-    // no tone mapping: three.js's NeutralToneMapping moves a swatch lit head-on by up to 7.6
-    // CIEDE2000 and an unlit colour by up to 7.0, and the shoulder of the Khronos PBR Neutral
-    // tone mapper from 0.9 moves the brightest swatches by up to 1.3 even under exactly that
-    // light. three.js's lights are
-    // physical: a Lambert surface reflects its colour over pi of what falls on it, so each
-    // strength is given times pi.
-    // The solids' ambient occlusion (SceneOcclusion) is mixed into their light at
-    // SceneLook.OCCLUSION, or SceneLook.SOFT_OCCLUSION under the soft light. Their silhouettes
-    // are not darkened: their feature outlines (``edges``) draw them where the reader asks.
+    // material is (no highlight), lit in linear light by a key light of LIGHT.key carried with
+    // the camera from the viewer's upper right (SceneShading.KEY_LIGHT) and a neutral hemisphere
+    // light of LIGHT.sky above and LIGHT.ground below. A face square to the key light whose sky
+    // share is 0.8 takes exactly its colour (0.5 + 0.3 + 0.25 x 0.8 = 1), and a face lit head-on
+    // takes its swatch's colour from a level to a plan view within 1.2 CIEDE2000. The light is
+    // written as sRGB with no tone mapping: three.js's NeutralToneMapping moves a swatch lit
+    // head-on by up to 7.6 CIEDE2000 and an unlit colour by up to 7.0, and the shoulder of the
+    // Khronos PBR Neutral tone mapper from 0.9 moves the brightest swatches by up to 1.3 even
+    // under exactly that light. three.js's lights are physical: a Lambert surface reflects its
+    // colour over pi of what falls on it, so each strength is given times pi.
+    const LIGHT = {key: 0.5, sky: 0.55, ground: 0.3};
     // The pixels a pick reaches beyond a hole's trace or an outline: a disc of 4 pixels about the
     // pointer.
     const PICK_PX = 4;
@@ -102,14 +93,6 @@ const SceneThree = (() => {
     // outline round the feature whose details are open.
     const INFLATED_VERTEX = `uniform float vexag;uniform float pxm;uniform float inflate;varying vec3 vn;varying vec3 vpos;
 void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(normal.xy,normal.z/vexag));vec3 q=world.xyz+n*inflate*length(cameraPosition-world.xyz)*pxm;vec4 seen=viewMatrix*vec4(q,1.);vpos=seen.xyz;vn=mat3(viewMatrix)*n;gl_Position=projectionMatrix*seen;}`;
-    // A full-screen pass: one triangle covering the view, in clip space.
-    const PASS_VERTEX = "attribute vec3 position;void main(){gl_Position=vec4(position.xy,0.,1.);}";
-    // A solid's feature edges (SceneShading.featureEdges), each drawn while it is a crease, a
-    // border or on the silhouette, a little nearer the eye than the faces it borders
-    // (SceneShading.OUTLINE_PULL).
-    const EDGE_VERTEX = `attribute vec3 na;attribute vec3 nb;attribute float always;uniform float vexag;varying float keep;
-void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.xy,na.z/vexag,0.)).xyz,b=(viewMatrix*vec4(nb.xy,nb.z/vexag,0.)).xyz;
- keep=always>.5||dot(a,e.xyz)*dot(b,e.xyz)<=0.?1.:0.;gl_Position=projectionMatrix*vec4(e.xyz*${(1 - SceneShading.OUTLINE_PULL).toFixed(6)},1.);}`;
     const toLinear = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 
     let patched = false;
@@ -160,18 +143,13 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
             up: {value: [0, 0, 1]}, east: {value: [1, 0, 0]}, north: {value: [0, 1, 0]},
             stipple: {value: [1, 0, 1, o.stipple.px]},
             unprojection: {value: camera.projectionMatrixInverse},
-            // How the view looks (SceneLook.GLSL), set from ``appearance`` each frame, and where
-            // the ground is cut open over the body in focus (east, north, radius, 1 while it is).
-            look: {value: [0, 0, 0, 0]}, lookHaze: {value: [1, 2, 0]}, lookHorizon: {value: [0, 0, 0]}, lookPivot: {value: 1},
+            // Where the ground is cut open over the body in focus (east, north, radius, 1 while
+            // it is).
             focusCut: {value: [0, 0, 0, 0]},
         };
-        // The reader's switches under Display (SceneLook), which the page sets (``look``).
-        const appearance: typeof SceneLook.DEFAULTS = {...SceneLook.DEFAULTS};
-        // The solids' ambient occlusion this frame, which their material reads at each pixel
-        // (occlusionPasses): its half-resolution texture and size, and the near plane and the
-        // logarithmic depth span its depth keys are taken over; ``occlusionOn`` 0 for none.
-        const occlusion = {occlusion: {value: null as unknown}, occlusionLow: {value: [1, 1]}, occlusionNear: {value: 1}, occlusionSpan: {value: 1}, occlusionOn: {value: 0}, occlusionTile: {value: [0, 0, 1]},
-            occlusionShare: {value: SceneLook.SOFT_OCCLUSION}};
+        // How the reader asks a deposit body drawn from its cells to be drawn (Bodies from cells,
+        // under Display), which the page sets (``bodies``).
+        let cellBodies = SceneCellBodies.OPENING;
         // The see-through pass in progress (seeThroughPasses): 1 accumulates, 2 reveals, 0 draws.
         const seePass = {value: 0};
         // The slice cuts away what lies beyond its planes (``clip``: three.js's clipping planes,
@@ -216,12 +194,8 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         }
         // The colour a see-through pass writes (``transparencyPass``): its colour times its
         // opacity and its opacity to accumulate (1), its opacity to reveal by (2), or the colour
-        // itself (0).
-        // A shell's or a geological surface's is weighted, accumulated, by how near it lies
-        // (SceneLook's order, orderWeight, read at the fragment's depth in front of the eye; its
-        // shader holds SceneLook.GLSL); the ground's and a section's weigh one.
-        const seeOutput = (weight: string) => `gl_FragColor=transparencyPass==1?vec4(rgb*a,a)*${weight}:transparencyPass==2?vec4(a):vec4(rgb,a);`;
-        const SEE_OUTPUT = seeOutput("1."), SHELL_SEE_OUTPUT = seeOutput("orderWeight(1./gl_FragCoord.w,a)");
+        // itself (0). Every see-through surface weighs alike, whatever its distance.
+        const SEE_OUTPUT = "gl_FragColor=transparencyPass==1?vec4(rgb*a,a):transparencyPass==2?vec4(a):vec4(rgb,a);";
         const local = (v: ArrayLike<number>) => { const out = new Float32Array(v.length); for (let i = 0; i < v.length; i++) out[i] = v[i] - O[i % 3]; return out; };
         function geometry(positions: Float32Array, normals?: ArrayLike<number> | null, index?: ArrayLike<number> | null, uvs?: ArrayLike<number> | null) {
             const made = new THREE.BufferGeometry();
@@ -248,33 +222,23 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
         // tile's middle and the tile's share of the frame's height; (0, 1) on the screen.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
-        // With the sky (SceneLook.SKY_GLSL) the gradient lightens toward the horizon where the
-        // eye's ray through the pixel runs near level (``rise``, its upward share).
         const backdropRows = {value: [0, 1]};
         const backdrop = new THREE.Mesh(fullScreen(),
-            material("uniform vec2 rows;uniform mat4 unprojection;varying float t;varying vec3 ray;void main(){t=(rows.x+position.y*rows.y)*.5+.5;vec4 r=unprojection*vec4(position.xy,1.,1.);ray=(vec4(r.xyz/r.w,0.)*viewMatrix).xyz;gl_Position=vec4(position.xy,1.,1.);}",
-                `uniform vec3 top;uniform vec3 foot;varying float t;varying vec3 ray;${SceneLook.GLSL}${SceneLook.SKY_GLSL}void main(){gl_FragColor=vec4(skyAt(mix(foot,top,t),normalize(ray).z),1.);}`,
+            material("uniform vec2 rows;varying float t;void main(){t=(rows.x+position.y*rows.y)*.5+.5;gl_Position=vec4(position.xy,1.,1.);}",
+                "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}",
                 {top: {value: o.style.backdrop_top}, foot: {value: o.style.backdrop_bottom}, rows: backdropRows}, {depthTest: false, depthWrite: false, clipping: false}));
         backdrop.frustumCulled = false; backdrop.renderOrder = ORDER.backdrop; scene.add(backdrop);
 
         // The lights. The key light's direction is set from the camera each frame (setCamera); the
         // hemisphere's sky is the world's up. Both light every rendering's Lambert materials.
-        const keyLight = new THREE.DirectionalLight(0xffffff, 1), skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
+        const keyLight = new THREE.DirectionalLight(0xffffff, LIGHT.key * Math.PI), skyLight = new THREE.HemisphereLight(0xffffff, 0xffffff, LIGHT.sky * Math.PI);
+        skyLight.groundColor.setRGB(LIGHT.ground / LIGHT.sky, LIGHT.ground / LIGHT.sky, LIGHT.ground / LIGHT.sky);
         skyLight.position.set(0, 0, 1);
         for (const light of [keyLight, skyLight]) { light.layers.enableAll(); scene.add(light); }
-        // The lights' strengths and the shared look as ``appearance`` asks, set each frame.
-        function syncLook() {
-            const L = appearance.soft ? SceneLook.LIGHT.soft : SceneLook.LIGHT.hard;
-            keyLight.intensity = L.key * Math.PI; skyLight.intensity = L.sky * Math.PI;
-            skyLight.groundColor.setRGB(L.ground / L.sky, L.ground / L.sky, L.ground / L.sky);
-            occlusion.occlusionShare.value = appearance.soft ? SceneLook.SOFT_OCCLUSION : SceneLook.OCCLUSION;
-            const u = SceneLook.uniforms(appearance, frame?.distance ?? 1, o.style.backdrop_top);
-            shared.look.value = u.look; shared.lookHaze.value = u.lookHaze; shared.lookHorizon.value = u.lookHorizon; shared.lookPivot.value = u.lookPivot;
-        }
 
         // ------------------------------------------------------------------ the ground
         const G = o.ground, drapes = o.valueDrape;
-        let groundShown = true, groundAlpha = 1, groundImage = -1, shadeDrapes = false, loading = 0;
+        let groundShown = true, groundAlpha = 1, groundImage = -1, loading = 0;
         // Every surface is read with meshoptimizer's decoder, whose WebAssembly compiles as the
         // page opens (o.decoderReady); the frame drawn meanwhile is drawn again once it is ready.
         let decoding = false;
@@ -307,29 +271,26 @@ void main(){vec4 e=modelViewMatrix*vec4(position,1.);vec3 a=(viewMatrix*vec4(na.
         // What the ground draws, shared by its five materials: its image over its extent (``box``,
         // west, south, east, north), edged where its opacity reaches one half (``edge``, a surface
         // image's, imageTexture), drawn from its values with its contours (``vd``,
-        // SceneValueDrape's shader), and shaded by the light, image and all (``shade``, the
-        // reader's switch), else its relief alone by the sun. Without terrain (``onTerrain`` 0)
-        // there is no relief beneath the image, so what it leaves clear is left clear.
-        const look = {map: {value: null as unknown}, hasMap: {value: 0}, box: {value: [0, 0, 1, 1]}, edge: {value: 0}, shade: {value: 0}, onTerrain: {value: G ? 1 : 0}};
+        // SceneValueDrape's shader), unlit in its own colours over the grey relief, which alone
+        // the sun shades. Without terrain (``onTerrain`` 0) there is no relief beneath the image,
+        // so what it leaves clear is left clear.
+        const look = {map: {value: null as unknown}, hasMap: {value: 0}, box: {value: [0, 0, 1, 1]}, edge: {value: 0}, onTerrain: {value: G ? 1 : 0}};
         const drape = {vdOn: {value: 0}, vdValues: {value: null as unknown}, vdRamp: {value: null as unknown}, vdSize: {value: [1, 1, 1, 1] as number[]}, vdStretch: {value: [0, 0] as number[]},
             vdLevels: {value: new Float32Array(SceneValueDrape.MOST_LEVELS * 4) as Float32Array}, vdCount: {value: 0}, vdWidths: {value: [0, 0, 0, 0] as number[]}, vdColour: {value: [0, 0, 0] as number[]},
             vdHeavier: {value: [0, 0, 0] as number[]}, vdHalo: {value: [0, 0, 0, 0] as number[]}, vdDash: {value: [1, 1, 1, 1] as number[]}};
         // The ground's normal is taken at the vertical exaggeration (its height's slope stretched by
         // it); its image is read north row first, as it is stored.
-        const GROUND_VERTEX = "uniform float vexag;varying vec3 wp;varying vec3 gn;varying vec3 vn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=vec3(normal.xy,normal.z/vexag);vn=normalMatrix*normal;gl_Position=projectionMatrix*viewMatrix*world;}";
+        const GROUND_VERTEX = "uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=vec3(normal.xy,normal.z/vexag);gl_Position=projectionMatrix*viewMatrix*world;}";
         const relief = o.relief;
         const GROUND_FRAGMENT = `${T.glsl}
 ${SceneValueDrape.SHADER}
-${SceneShading.PLAIN_GLSL}
-${SceneLook.GLSL}
-${SceneLook.GROUND_GLSL}
-uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform int edge;uniform int shade;uniform int onTerrain;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;varying vec3 vn;
+uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform int edge;uniform int onTerrain;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;
 void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy)<focusCut.z)discard;vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));vec4 c=vec4(0.);
  if(hasMap==1){c=texture2D(map,uv);if(c.a>0.)c.rgb/=c.a;if(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.)c=vec4(0.);}
  if(vdOn==1)c=valueDrape(c,uv,wp);
  if(edge==1)c.a=c.a<.5?0.:1.;
- vec3 ground=relief;if(shade==0)ground*=${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*(look.w>.5?groundSuns(gn):max(dot(normalize(gn),sun),0.));
- vec3 rgb=onTerrain==1?mix(ground,c.rgb,c.a):c.rgb;if(shade==1)rgb*=plainLight(vn);rgb=hazed(rgb,1./gl_FragCoord.w);
+ vec3 ground=relief*(${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.));
+ vec3 rgb=onTerrain==1?mix(ground,c.rgb,c.a):c.rgb;
  float a=onTerrain==1?alpha:alpha*c.a;if(a<=0.)discard;${SEE_OUTPUT}}`;
         // The ground's shape: the page's ground mesh over the terrain (its nodes, normals and the
         // cells the terrain covers), each image drawn over its extent and the relief beyond it;
@@ -487,7 +448,6 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             look.map.value = picture?.map ?? null; look.hasMap.value = picture ? 1 : 0;
             if (record) look.box.value = [record.extent[0] - O[0], record.extent[1] - O[1], record.extent[2] - O[0], record.extent[3] - O[1]];
             look.edge.value = picture && record?.image_kind === "surface" ? 1 : 0;
-            look.shade.value = shadeDrapes ? 1 : 0;
             const s = picture?.values ? drapes.settings(groundImage, density) : null;
             drape.vdOn.value = s ? 1 : 0;
             if (s && picture) {
@@ -501,69 +461,61 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
         }
 
         // ------------------------------------------------------------------ shells and bodies
-        // A body's material: matte Lambert under the lights above, its light darkened by the
-        // solids' ambient occlusion and written as sRGB by its own shader, then whitened toward
-        // its silhouette by its glow (in the scene style's glow colour), striped, and dotted
-        // beyond the depth of investigation (the page's STIPPLE_GLSL). A see-through body takes no
-        // occlusion and no glow, and writes the see-through pass's colours (SHELL_SEE_OUTPUT). A
-        // solid the occlusion is not worked out for (a volume's cells, ``occlusion`` false) takes
-        // none. Drawn as instances (a volume's cells), each instance is placed by its own matrix
-        // and coloured by its own colour, times ``colour``.
-        type Look = {colour: Colour; glow: number[]; stripes: boolean; dotted: boolean; see: boolean; occlusion?: boolean};
+        // A body's material: matte Lambert under the lights above, written as sRGB by its own
+        // shader, then whitened toward its silhouette by its glow (in the scene style's glow
+        // colour), striped, and dotted beyond the depth of investigation (the page's
+        // STIPPLE_GLSL). A see-through body glows as it does solid, so a glowing body still reads
+        // as one at any opacity, but an isolation's ghost (``ghost``) takes no glow, so nothing
+        // set aside draws the eye; it writes the see-through pass's colours (SEE_OUTPUT). Drawn
+        // as instances (a volume's cells), each instance is placed by its own matrix and coloured
+        // by its own colour, times ``colour``.
+        type Look = {colour: Colour; glow: number[]; stripes: boolean; dotted: boolean; see: boolean};
         function bodyMaterial(look: Look) {
             const made = new THREE.MeshLambertMaterial({side: THREE.DoubleSide});
             made.color.setRGB(toLinear(look.colour[0]), toLinear(look.colour[1]), toLinear(look.colour[2]));
-            const own = {glow: {value: look.glow}, stripes: {value: look.stripes ? 1 : 0}, alpha: {value: 1}, firm: {value: 1}, transparencyPass: look.see ? seePass : {value: 0}};
+            const own = {glow: {value: look.glow}, stripes: {value: look.stripes ? 1 : 0}, alpha: {value: 1}, ghost: {value: 0}, transparencyPass: look.see ? seePass : {value: 0}};
             made.userData.own = own;
             made.onBeforeCompile = shader => {
-                Object.assign(shader.uniforms, {vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple, look: shared.look, lookHaze: shared.lookHaze, lookHorizon: shared.lookHorizon, lookPivot: shared.lookPivot}, occlusion, own);
+                Object.assign(shader.uniforms, {vexag: shared.vexag, up: shared.up, east: shared.east, north: shared.north, stipple: shared.stipple}, own);
                 shader.vertexShader = shader.vertexShader
                     .replace("#include <common>", "#include <common>\nuniform float vexag;varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;")
                     .replace("#include <fog_vertex>", "#include <fog_vertex>\n{vec4 placed=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nplaced=instanceMatrix*placed;\n#endif\nplaced=modelMatrix*placed;wp=vec3(placed.xy,placed.z/vexag);}vpos=mvPosition.xyz;vd=length(vpos);vn=transformedNormal;");
                 shader.fragmentShader = shader.fragmentShader
                     .replace("#include <common>", `#include <common>
-uniform vec3 glow;uniform int stripes;uniform float alpha;uniform float firm;uniform int transparencyPass;uniform vec3 up;
-uniform sampler2D occlusion;uniform vec2 occlusionLow;uniform float occlusionNear;uniform float occlusionSpan;uniform float occlusionOn;uniform vec3 occlusionTile;uniform float occlusionShare;
-${SceneLook.GLSL}
+uniform vec3 glow;uniform int stripes;uniform float alpha;uniform float ghost;uniform int transparencyPass;uniform vec3 up;
 varying vec3 wp;varying vec3 vn;varying vec3 vpos;varying float vd;
 ${SceneShading.GLSL}
-${look.dotted ? o.stipple.glsl : ""}
-${SceneOcclusion.UPSAMPLE}
-float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusionOn<.5"})return 1.;
- float key=log(max(-vpos.z,occlusionNear)/occlusionNear)/occlusionSpan;
- return mix(1.,occlusionAt(occlusion,occlusionLow,key,occlusionSpan,occlusionTile),occlusionShare);}`)
-                    .replace("#include <opaque_fragment>", `vec3 rgb=hazed(toSrgb(outgoingLight*occluded()),1./gl_FragCoord.w);float a=${look.see ? "firm>.5?rimAlpha(alpha,vn,-vpos):alpha" : "alpha"};
- if(glow.x>0.){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,${GLOW},glow.x*pow(1.-abs(toward),2.));}
+${look.dotted ? o.stipple.glsl : ""}`)
+                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight);float a=alpha;
+ if(glow.x>0.&&ghost<.5){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;rgb=mix(rgb,${GLOW},glow.x*pow(1.-abs(toward),2.));}
  if(stripes==1&&fract((wp.x+wp.y+wp.z)/18.)<0.35)rgb*=0.55;${look.dotted ? "rgb*=mix(1.,.55,stippled(normalize(vn)));" : ""}
- ${SHELL_SEE_OUTPUT}`)
+ ${SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
-            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}:${look.occlusion === false ? 0 : 1}`;
+            made.customProgramCacheKey = () => `scene-body:${look.dotted ? 1 : 0}:${look.see ? 1 : 0}`;
             return look.see ? seeThrough(made) : made;
         }
         // A see-through body leaves its mark in the frame's stencil, untested by nothing but the
-        // solids' depth, so the ground over it is laid as over a solid.
-        const markMaterial = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false, depthWrite: false}), MARKED, MARKED);
-        // The solids drawn again for their depth alone: without the ranks' steps for the
-        // occlusion, and with them in the see-through pass, marking the stencil as they mark the
-        // frame's (each solid's own copy, ``drawn``); the geological surfaces, which take no
-        // steps, likewise.
-        const depthOnly = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false});
+        // solids' depth, so the ground over it is laid as over a solid (``drawn`` sets its bits).
+        const markMaterial = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false, depthWrite: false});
+        // The solids drawn again for their depth alone in the see-through pass, marking the
+        // stencil as they mark the frame's (each solid's own copy, ``drawn``); the geological
+        // surfaces, which take no steps, likewise.
         const depthMarked = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false}), MARKED, MARKED);
         // A trench's channel drawn again for its depth alone, as it is drawn: from inside.
         const depthFront = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, {colorWrite: false, side: THREE.FrontSide});
         // A surface drawn three ways, one shown at a time: solid, see-through, and its mark.
         type Drawn = {mesh: Mesh3; see: Mesh3; mark: Mesh3};
-        // ``faces`` are the whole drawn surface's triangles, as its record holds them, whatever the
-        // small-pieces switch leaves drawn: a piece of it is a run of them (solid_pieces).
-        type Built = {body: Drawn; beyond: Drawn | null; halos: Mesh3[]; faces: ArrayLike<number>; edges: Lines3 | null | undefined; own: Set<{dispose: () => void}>};
-        const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>(), edgesShown = new Set<number>();
-        const bodyAlpha = new Map<number, number>(), bodyFaint = new Set<number>();
+        // ``faces`` are the whole drawn surface's triangles, as its record holds them: a piece of
+        // it is a run of them (solid_pieces).
+        type Built = {body: Drawn; beyond: Drawn | null; halos: Mesh3[]; faces: ArrayLike<number>; own: Set<{dispose: () => void}>};
+        const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>(), beyondShown = new Set<number>();
+        const bodyAlpha = new Map<number, number>(), bodyGhost = new Set<number>();
         // A body's fill where the page has changed it from the one its record gives (a deposit
         // body while the reader colours the bodies by deposit model).
         const bodyColour = new Map<number, Colour>();
-        // The record each shell was installed from, which it is installed from again when the
-        // page's small-pieces switch changes what it draws (reshape), without loading its file
+        // The record each body was installed from, which it is installed from again when the
+        // reader's Bodies from cells changes how it is drawn (reshape), without loading its file
         // again.
         const records = new Map<number, SceneBody & SceneMeshRecord>();
         // A glowing body's halo: the body pushed out by the halo's pixels, its faces turned to the
@@ -571,43 +523,48 @@ float occluded(){if(${look.see || look.occlusion === false ? "true" : "occlusion
         // edge (the page's HALO_FADE_GLSL).
         const HALO_FRAGMENT = `uniform vec3 glow;uniform float alpha;varying vec3 vn;varying vec3 vpos;${o.halo.glsl}
 void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0.)discard;gl_FragColor=vec4(${GLOW},clamp(alpha*glow.x*haloFade(toward),0.,1.));}`;
-        function surface(r: SceneMeshRecord, cell: number | undefined) {
-            const v = o.vertices(r), all = o.faces(r), drawn = o.drawnFaces(v, all, cell);
-            if (!drawn.length) return null;
-            return {v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), drawn)};
+        function surface(r: SceneMeshRecord) {
+            const v = o.vertices(r), all = o.faces(r);
+            if (!all.length) return null;
+            return {v, all, shape: geometry(local(v), SceneShading.smoothNormals(v, all), all)};
         }
-        // A body drawn on its cells' faces as the reader's Bodies switch asks (SceneLook.cellBody).
-        function cellSurface(mask: NonNullable<SceneBody["cell_mask"]>, variant: Exclude<typeof appearance.bodies, "contour">, cell: number | undefined) {
-            const made = SceneLook.cellBody(mask, variant), drawn = o.drawnFaces(made.positions, made.faces, cell);
-            if (!drawn.length) return null;
-            return {v: made.positions, all: made.faces, shape: geometry(local(made.positions), made.normals, drawn)};
+        // A body drawn on its cells' faces as the reader's Bodies from cells asks
+        // (SceneCellBodies.cellBody).
+        function cellSurface(mask: NonNullable<SceneBody["cell_mask"]>, variant: Exclude<typeof cellBodies, "contour">) {
+            const made = SceneCellBodies.cellBody(mask, variant);
+            if (!made.faces.length) return null;
+            return {v: made.positions, all: made.faces, shape: geometry(local(made.positions), made.normals, made.faces)};
         }
         // A surface solid, see-through and as its mark, in the colours and dots of ``look``, a
-        // number of ``steps`` behind the others; the solid is drawn again for the solids' depth,
-        // without the steps for the occlusion and with them for the see-through pass (its child,
-        // so shown and hidden with it). The see-through pass needs the steps: where a shell's face
-        // lies on the ground, as an inversion's shell cut at the terrain does, the steps leave the
-        // ground in front, and without them the ground over the solids fought the face.
-        function drawn(key: string, shape: Mesh3["geometry"], look: Omit<Look, "see">, steps: number, solidStencil: [number, number], own: Built["own"]): Drawn {
-            const solid = behind(stencil(bodyMaterial({...look, see: false}), solidStencil[0], solidStencil[1]), steps);
-            const clear = behind(stencil(bodyMaterial({...look, glow: [0, 0, 1], see: true}), MARKED, MARKED), steps);
-            const made = {mesh: keyed(new THREE.Mesh(shape, solid), key, ORDER.solid, LAYER.first, LAYER.solids),
+        // number of ``steps`` behind the others, the solid writing the stencil's ``marks`` (its
+        // ref and write mask); the solid is drawn again for the solids' depth with the steps for
+        // the see-through pass (its child, so shown and hidden with it). The see-through pass
+        // needs the steps: where a shell's face lies on the ground, as an inversion's shell cut
+        // at the terrain does, the steps leave the ground in front, and without them the ground
+        // over the solids fought the face.
+        function drawn(key: string, shape: Mesh3["geometry"], look: Omit<Look, "see">, steps: number, marks: [number, number], own: Built["own"]): Drawn {
+            const solid = behind(stencil(bodyMaterial({...look, see: false}), marks[0], marks[1]), steps);
+            const clear = behind(stencil(bodyMaterial({...look, see: true}), MARKED, MARKED), steps);
+            // The mark sets the bits its solid sets and clears none: a glowing body seen through
+            // marks GLOWING, so its halo goes round it and not over it, and a body seen through
+            // leaves the glowing body behind it marked, as it hides nothing.
+            const mark = behind(stencil(markMaterial.clone(), marks[0], marks[0]), steps);
+            const made = {mesh: keyed(new THREE.Mesh(shape, solid), key, ORDER.solid, LAYER.first),
                 see: keyed(new THREE.Mesh(shape, clear), key, ORDER.solid, LAYER.see),
-                mark: keyed(new THREE.Mesh(shape, behind(markMaterial.clone(), steps)), "", ORDER.mark)};
+                mark: keyed(new THREE.Mesh(shape, mark), "", ORDER.mark)};
             const depth = behind(depthMarked.clone(), steps), ranked = new THREE.Mesh(shape, depth);
             ranked.layers.set(LAYER.ranked); made.mesh.add(ranked);
-            for (const item of [solid, clear, depth, made.mark.material as Material3]) own.add(item);
+            for (const item of [solid, clear, depth, mark]) own.add(item);
             own.add(shape);
             return made;
         }
         function installBody(i: number, r: SceneBody & SceneMeshRecord) {
             records.set(i, r);
-            const bd = S.bodies[i], cell = bd.display_cell_m ?? undefined, source = r.doi_solid ?? r;
-            const made = bd.cell_mask && appearance.bodies !== "contour" ? cellSurface(bd.cell_mask, appearance.bodies, cell) : surface(source, cell);
-            // The shell's box is its whole surface's, whatever of
-            // it the solid within the depth of investigation and the small-pieces switch leave
-            // drawn: the details, the legend's list of what is on the screen and a row's zoom
-            // read it.
+            const bd = S.bodies[i], source = r.doi_solid ?? r;
+            const made = bd.cell_mask && cellBodies !== "contour" ? cellSurface(bd.cell_mask, cellBodies) : surface(source);
+            // The body's box is its whole surface's, whatever of it the solid within the depth of
+            // investigation leaves drawn: the details, the legend's list of what is on the screen
+            // and a row's zoom read it.
             const box = SceneInspection.vertexBounds(o.vertices(r));
             if (!made) { bodies.set(i, "empty"); o.installed(i, box, source); return; }
             const glow = o.glow(i), out = bd.deposit ? SceneShading.outwardSign(made.v, made.all) : 1, own: Built["own"] = new Set();
@@ -624,28 +581,10 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             }
             // A shell's part beyond its depth of investigation: its shell's colour, dotted, behind
             // every body (two ground ranks less its shell's rank) so a solid wins where they meet.
-            const part = r.beyond_doi ? surface(r.beyond_doi, cell) : null;
+            const part = r.beyond_doi ? surface(r.beyond_doi) : null;
             const beyond = part ? drawn(`beyond:${i}`, part.shape, {colour: bd.colour, glow: [0, 0, 1], stripes: false, dotted: true}, o.rank.beyond(i), [MARKED, MARKED | GLOWING], own) : null;
-            bodies.set(i, {body, beyond, halos, faces: made.all, edges: undefined, own});
+            bodies.set(i, {body, beyond, halos, faces: made.all, own});
             o.installed(i, box, source);
-        }
-        // A solid's feature outlines (SceneShading.featureEdges), worked out the first time they
-        // are shown, from the triangles drawn, so a small piece
-        // left out has none.
-        function buildEdges(built: Built) {
-            const shape = built.body.mesh.geometry, positions = shape.attributes.position.array, index = shape.index!.array;
-            const lines = SceneShading.featureEdges(positions, index), stride = SceneShading.OUTLINE_STRIDE, count = lines.length / stride;
-            const columns = [3, 3, 3, 1].map(size => new Float32Array(count * size)), offsets = [0, 3, 6, 9];
-            for (let k = 0; k < count; k++) columns.forEach((column, c) => { const size = column.length / count; for (let j = 0; j < size; j++) column[k * size + j] = lines[k * stride + offsets[c] + j]; });
-            const made = new THREE.BufferGeometry();
-            ["position", "na", "nb", "always"].forEach((name, c) => made.setAttribute(name, new THREE.BufferAttribute(columns[c], c === 3 ? 1 : 3)));
-            made.computeBoundingSphere();
-            const look = stencil(material(EDGE_VERTEX, "uniform vec3 colour;varying float keep;void main(){if(keep<.5)discard;gl_FragColor=vec4(colour,1.);}",
-                {colour: {value: SceneShading.OUTLINE_COLOUR}}, {depthWrite: false}), MARKED, MARKED);
-            const edges = keyed(new THREE.LineSegments(made, look), "", ORDER.edges);
-            edges.frustumCulled = false;
-            built.own.add(made); built.own.add(look);
-            return edges;
         }
         // Whether a see-through body is shown this frame.
         let seeing = false;
@@ -663,29 +602,27 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 }
                 const built = bodies.get(i);
                 if (typeof built !== "object") return;
-                const alpha = bodyAlpha.get(i) ?? 1, solid = alpha >= 1;
+                const alpha = bodyAlpha.get(i) ?? 1, solid = alpha >= 1, ghost = bodyGhost.has(i);
                 const place = (made: Drawn | null, shown: boolean) => {
                     if (!made) return;
                     made.mesh.visible = shown && solid; made.see.visible = made.mark.visible = shown && !solid;
-                    const own = (made.see.material as Lambert3).userData.own as {alpha: Uniform; firm: Uniform};
-                    own.alpha.value = alpha; own.firm.value = bodyFaint.has(i) ? 0 : 1;
+                    const own = (made.see.material as Lambert3).userData.own as {alpha: Uniform; ghost: Uniform};
+                    own.alpha.value = alpha; own.ghost.value = ghost ? 1 : 0;
                     if (shown && !solid) seeing = true;
                 };
                 place(built.body, on); place(built.beyond, on && beyondShown.has(i));
-                for (const halo of built.halos) halo.visible = on && solid;
-                if (on && edgesShown.has(i) && built.edges === undefined) built.edges = buildEdges(built);
-                if (built.edges) built.edges.visible = on && edgesShown.has(i);
+                for (const halo of built.halos) halo.visible = on && !ghost;
             });
         }
-        // A shell whose drawn triangles the page changed (the small-pieces switch) is installed
-        // again from its record; one not yet installed takes the switch as it is when it is.
+        // A body whose drawing the reader changed (Bodies from cells) is installed again from its
+        // record; one not yet installed is drawn as the choice stands when it is.
         function reshape(key: string) {
             const match = /^body:(\d+)$/.exec(key), i = match ? +match[1] : -1, record = records.get(i);
             if (!record) return;
             const built = bodies.get(i);
             if (typeof built === "object") {
                 for (const made of [built.body, built.beyond]) if (made) for (const mesh of [made.mesh, made.see, made.mark]) root.remove(mesh);
-                for (const mesh of [...built.halos, ...(built.edges ? [built.edges] : [])]) root.remove(mesh);
+                for (const mesh of built.halos) root.remove(mesh);
                 for (const item of built.own) { if (item instanceof THREE.MeshLambertMaterial || item instanceof THREE.ShaderMaterial) seeMaterials.delete(item); item.dispose(); }
             }
             bodies.delete(i);
@@ -694,8 +631,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         }
 
         // ------------------------------------------------------------------ lines (SceneLines)
-        // Every line the view draws is a set of SceneLines: its casing, its core and, where asked,
-        // its hidden stretches dashed, one mesh each over one geometry, drawn in that order.
+        // Every line the view draws is a set of SceneLines: its casing and its core, one mesh each
+        // over one geometry, drawn in that order.
         type LineSet = {meshes: Mesh3[]; shape: Mesh3["geometry"]; own: Material3[]};
         const scenePoint = (p: ArrayLike<number>) => [p[0] - O[0], p[1] - O[1], p[2] - O[2]];
         const lineMaterial = (vertex: string, fragment: string, own: Record<string, Uniform>, settings: Record<string, unknown>) => material(vertex, fragment, own, settings as Partial<Material3>);
@@ -709,7 +646,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             const own = SceneLines.materials(look, (vertex, fragment, uniforms, made) => lineMaterial(vertex, fragment, uniforms, {...made, ...settings, ...(clipped ? {} : {clipping: false})}));
             const meshes = own.map((made, k) => {
                 const mesh = keyed(new THREE.Mesh(shape, made), key, order + k * 0.001, LAYER.last);
-                mesh.frustumCulled = false; mesh.userData.hiddenPass = made.uniforms.linePass.value === 2;
+                mesh.frustumCulled = false;
                 return mesh;
             });
             return {meshes, shape, own};
@@ -725,7 +662,7 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         const weigh = (set: LineSet, weight: {width: number; casing: number}) => {
             for (const made of set.own) (made.uniforms.lineSize as Uniform).value = [weight.width / 2, weight.casing];
         };
-        const showLines = (set: LineSet | null, on: boolean) => { if (set) for (const mesh of set.meshes) mesh.visible = on && (!mesh.userData.hiddenPass || appearance.hiddenLines); };
+        const showLines = (set: LineSet | null, on: boolean) => { if (set) for (const mesh of set.meshes) mesh.visible = on; };
         // A line on the ground lies on the ground's own triangles (the page's drape), LINE_LIFT_M
         // above them, as the frame's lines and labels stand on the ground the page draws.
         const LINE_LIFT_M = 0.5;
@@ -740,46 +677,28 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         const POINT_VERTEX = "varying vec3 vn;void main(){vn=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
         const POINT_FRAGMENT = `uniform vec3 colour;varying vec3 vn;${SceneShading.PLAIN_GLSL}void main(){gl_FragColor=vec4(colour*plainLight(vn),1.);}`;
         // A hole's trace, a log's sleeve along it and each sleeve over a proposed hole's target is
-        // drawn two ways at once: a line of one width on the screen (SceneLines), ``minimumPx``
-        // wide with its casing, and a tube of its true radius, lit from the eye as a round tube
-        // reads (its whole colour along its middle, the one place a reader takes its colour from,
-        // so it matches the legend, darkening to TUBE_AMBIENT of it at its sides), drawn only
-        // where it is wider on the screen than the line. Far off, and along a long
-        // trace, the line shows; close up the tube covers it. With the reader's Lit tubes off
-        // (``tubes``) the line alone is drawn at every distance. A proposed hole's line and
-        // sleeves are cased ``casingPx`` wide on each side in the trace's dark rim colour; every
-        // other line carries a rim of RIM_PX in that colour inside its least width, as its tube's
-        // darkened edge did before.
-        const TUBE_AMBIENT = 0.55, RIM_PX = 0.75;
-        const TUBE_VERTEX = `uniform float vexag;uniform float pxm;uniform float tubeRadius;varying vec3 tubeNormal;varying float tubePx;
-void main(){vec4 world=modelMatrix*vec4(position,1.);vec4 seen=viewMatrix*world;tubeNormal=mat3(viewMatrix)*normalize(vec3(normal.xy,normal.z/vexag));tubePx=tubeRadius/max(length(seen.xyz)*pxm,1e-9);gl_Position=projectionMatrix*seen;}`;
-        const TUBE_FRAGMENT = `uniform vec3 colour;uniform float tubeLeast;varying vec3 tubeNormal;varying float tubePx;
-void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z);gl_FragColor=vec4(colour*(${TUBE_AMBIENT.toFixed(2)}+${(1 - TUBE_AMBIENT).toFixed(2)}*facing),1.);}`;
-        /** A drill symbol drawn: its meshes, in the order drawn, and how to let them go. Each
-            mesh is ordered as a hole's (ORDER.holes, its line's casing and hidden parts a step
-            after), so a layer drawn elsewhere moves every one of them by the same step. */
-        type DrillDrawn = {meshes: Mesh3[]; tubes: Mesh3[]; colour: Colour; radius: number; casing: number; drop: () => void};
-        function drillLine(paths: Vec3[][], colour: Colour, radius: number, minimumPx: number, casingPx: number, settings: Partial<Material3>, mark: (made: Material3) => void): DrillDrawn {
+        // drawn as a line of one width on the screen (SceneLines), ``minimumPx`` wide with its
+        // casing however near or far it is, so a hole never hides the body it crosses. A proposed
+        // hole's line and sleeves are cased ``casingPx`` wide on each side in the trace's dark rim
+        // colour; every other line carries a rim of RIM_PX in that colour inside its least width.
+        const RIM_PX = 0.75;
+        /** A drill symbol drawn: its meshes, in the order drawn, how wide it is drawn and how
+            many stretches of line it is drawn in, and how to let them go. Each mesh is ordered as
+            a hole's (ORDER.holes, its line's core a step after its casing), so a layer drawn
+            elsewhere moves every one of them by the same step. */
+        type DrillDrawn = {meshes: Mesh3[]; colour: Colour; width: number; casing: number; stretches: number; drop: () => void};
+        function drillLine(paths: Vec3[][], colour: Colour, minimumPx: number, casingPx: number, settings: Partial<Material3>, mark: (made: Material3) => void): DrillDrawn {
             const weight = casingPx > 0 ? {width: minimumPx, casing: casingPx} : {width: Math.max(1, minimumPx - 2 * RIM_PX), casing: RIM_PX};
             const line = lineSet(paths.map(path => path.map(p => [p[0], p[1], p[2]])), {colour, weight, casing: ds.trace_halo_color, pull: 0}, "", ORDER.holes, [], true, settings);
             for (const made of line?.own ?? []) mark(made);
-            const made = SceneDrillLogs.tubeGeometry(paths, radius, ds.tube_sides), tubes: Mesh3[] = [];
-            if (made.indices.length) {
-                const lit = material(TUBE_VERTEX, TUBE_FRAGMENT, {colour: {value: colour}, tubeRadius: {value: radius}, tubeLeast: {value: weight.width / 2 + weight.casing}}, settings);
-                mark(lit);
-                const tube = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices), lit);
-                tube.frustumCulled = false; tube.userData.tube = true; tube.renderOrder = ORDER.holes;
-                tubes.push(tube);
-            }
-            const meshes = [...(line?.meshes ?? []), ...tubes];
-            return {meshes, tubes, colour, radius, casing: casingPx, drop: () => { dropLines(line); for (const tube of tubes) { root.remove(tube); tube.geometry.dispose(); (tube.material as Material3).dispose(); } }};
+            return {meshes: line?.meshes ?? [], colour, width: minimumPx, casing: casingPx, stretches: (line?.shape.index?.count ?? 0) / 6, drop: () => dropLines(line)};
         }
         // A drill symbol as the page's builders describe it (DrillMesh): a trace or a log's
         // sleeve along its paths, a track's ribbon, or a point log's marker; null where it has no
         // triangle.
         function drillSymbol(m: DrillMesh, settings: Partial<Material3> = {}, mark: (made: Material3) => void = () => {}): DrillDrawn | null {
             if (m.paths) {
-                const drawn = drillLine(m.paths, m.colour, m.radius ?? ds.radius_m, m.minimum_px ?? ds.trace_minimum_px, 0, settings, mark);
+                const drawn = drillLine(m.paths, m.colour, m.minimum_px ?? ds.trace_minimum_px, 0, settings, mark);
                 return drawn.meshes.length ? drawn : null;
             }
             const colour = {value: m.colour};
@@ -796,7 +715,7 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
             mark(look);
             const mesh = new THREE.Mesh(geometry(local(made.positions), made.normals, made.indices, made.uvs ?? null), look);
             mesh.frustumCulled = false; mesh.renderOrder = ORDER.holes;
-            return {meshes: [mesh], tubes: [], colour: m.colour, radius: 0, casing: 0, drop: () => { root.remove(mesh); mesh.geometry.dispose(); look!.dispose(); }};
+            return {meshes: [mesh], colour: m.colour, width: 0, casing: 0, stretches: 0, drop: () => { root.remove(mesh); mesh.geometry.dispose(); look!.dispose(); }};
         }
         // Every proposed hole is drawn in the colour its drill package draws it in, whatever its
         // class (SceneInspection.proposedColour), as a continuous line along its planned path,
@@ -820,11 +739,11 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
             const colour = proposed ? SceneInspection.proposedColour(p, ds.planned_color) : hole.kind === "historical" ? ds.historical_color : ds.actual_color;
             const radius = proposed && p?.best ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (radius > ds.radius_m ? 2 : 0);
             const casing = proposed ? ds.proposed_casing_px : 0;
-            pieces.push(drillLine([hole.path], colour, radius, minimum, casing, {}, holeMark));
+            pieces.push(drillLine([hole.path], colour, minimum, casing, {}, holeMark));
             if (proposed) for (const zone of p?.intervals || []) {
                 if (zone.kind !== "target zone" && zone.kind !== "deposit body") continue;
                 const piece = SceneDrillLogs.along(hole.path, zone.from_m, zone.to_m);
-                if (piece) pieces.push(drillLine([piece], colour, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, casing, {}, holeMark));
+                if (piece) pieces.push(drillLine([piece], colour, ds.trace_minimum_px + 4, casing, {}, holeMark));
             }
             for (const piece of pieces) for (const mesh of piece.meshes) keyed(mesh, `hole:${i}`, mesh.renderOrder || ORDER.holes, LAYER.last);
             holeParts.set(i, {pieces, path: hole.path, half: metre => Math.max(radius / Math.max(metre, 1e-9), minimum / 2) + casing});
@@ -850,13 +769,15 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
                 for (const mesh of drawn?.meshes ?? []) keyed(mesh, "", LOG_ORDER + (mesh.renderOrder - ORDER.holes), LAYER.last);
                 logMeshes.set(m, drawn);
             }
-            logMeshes.forEach(drawn => { for (const mesh of drawn?.meshes ?? []) mesh.visible = logsShown && (!mesh.userData.tube || appearance.tubes); });
+            logMeshes.forEach(drawn => { for (const mesh of drawn?.meshes ?? []) mesh.visible = logsShown; });
         }
         // A hole's stretch inside a deposit body shown is drawn through the body's surface, since
-        // the body is opaque and the stretch lies inside it: untested for depth, only where a solid
-        // or a hole is drawn (MARKED or HOLE), so it shows where its body shows (through the
-        // see-through ground as the body does) and not where the opaque ground covers it. It is
-        // drawn after everything but the mark round the open feature, and its dark rim sets it apart from its body's glow.
+        // the stretch lies inside it and the body is solid unless the reader lowers its opacity:
+        // untested for depth, only where a body or a hole is drawn (MARKED or HOLE, which a
+        // see-through body marks too), so it shows where its body shows (through the see-through
+        // ground as the body does) and not where the opaque ground covers it. It is drawn after
+        // everything but the mark round the open feature, and its dark rim sets it apart from its
+        // body's glow.
         const CROSSING_ORDER = ORDER.haloSee + 0.5;
         const crossingMeshes = new Map<number, DrillDrawn | null>(), crossingShown = new Set<number>();
         function syncCrossings() {
@@ -867,7 +788,7 @@ void main(){if(tubePx<tubeLeast)discard;float facing=abs(normalize(tubeNormal).z
                     for (const mesh of drawn?.meshes ?? []) keyed(mesh, "", CROSSING_ORDER + (mesh.renderOrder - ORDER.holes), LAYER.last);
                     crossingMeshes.set(k, drawn);
                 }
-                for (const mesh of crossingMeshes.get(k)?.meshes ?? []) mesh.visible = on && (!mesh.userData.tube || appearance.tubes);
+                for (const mesh of crossingMeshes.get(k)?.meshes ?? []) mesh.visible = on;
             });
         }
 
@@ -885,7 +806,7 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 q=markerPlace(world.xy
         // The image's colours are stored times their opacity, so a clear pixel adds no colour to
         // those filtered with it, and the opacity is divided out again. A proposed trench is lit
         // plainly (SceneShading.PLAIN_GLSL), so its walls and floor read apart.
-        const TEXTURED_FRAGMENT = `uniform sampler2D map;uniform float alpha;uniform int lit;uniform int transparencyPass;varying vec2 vuv;varying vec3 vn;${SceneShading.PLAIN_GLSL}${SceneLook.GLSL}
+        const TEXTURED_FRAGMENT = `uniform sampler2D map;uniform float alpha;uniform int lit;uniform int transparencyPass;varying vec2 vuv;varying vec3 vn;${SceneShading.PLAIN_GLSL}
 void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=c.rgb;
  if(lit==1)rgb*=plainLight(vn);${SEE_OUTPUT}}`;
         // A trench's channel is opaque and drawn from inside alone, its faces wound to face into
@@ -1018,8 +939,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
 
         // ------------------------------------------------------------------ outlines on the ground
         // Each outline layer is drawn by its classes, one set of lines a class in its colour, at
-        // its weight (SceneLines.weightOf), its hidden stretches dashed; the areas' outlines
-        // dashed. An IP line also carries a tick at each of its stations and an arrow at its end
+        // its weight (SceneLines.weightOf), left out where the ground or a body hides it; the
+        // sub-areas' outlines dashed. An IP line also carries a tick at each of its stations and an arrow at its end
         // pointing the way its chainage runs (``stations``). Each ring's path is kept, which
         // picking measures the pointer's distance from, and the ring under the pointer can be
         // drawn again wider (``highlight``).
@@ -1051,7 +972,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             });
             const sets: LineSet[] = [];
             byClass.forEach((group, cls) => {
-                const set = lineSet(group.paths, {colour: colours.get(cls) || o.style.outline_fallback, weight, dashed, hidden: true}, `overlay:${oi}`, ORDER.lines, group.marks);
+                const set = lineSet(group.paths, {colour: colours.get(cls) || o.style.outline_fallback, weight, dashed}, `overlay:${oi}`, ORDER.lines, group.marks);
                 if (set) sets.push(set);
             });
             overlayRings.set(oi, rings);
@@ -1087,24 +1008,24 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             highlightSet = lineSet([path], {colour: (ring && colours.get(ring.cls!)) || o.style.outline_fallback, weight}, "", ORDER.lines + 0.5, ring ? stationMarks(ring, path) : []);
         }
         // The licence boundary, a thin black line on the ground.
-        const boundary = lineSet((S.boundary || []).map(ring => draped(ring)), {colour: o.style.boundary, weight: SceneLines.WEIGHTS.boundary, hidden: true}, "boundary", ORDER.lines);
+        const boundary = lineSet((S.boundary || []).map(ring => draped(ring)), {colour: o.style.boundary, weight: SceneLines.WEIGHTS.boundary}, "boundary", ORDER.lines);
         let boundaryShown = true;
 
         // ------------------------------------------------------------------ geological surfaces
         // A geological model unit's surface (GemPy), drawn solid in its colour and lit as the
-        // solids are, by a material of its own: it casts no ambient occlusion and
-        // takes none, and has no glow, stripes or dots. A ghost of one, while another layer is
-        // isolated, is drawn see-through. Each is read the first time it is shown.
+        // solids are, by a material of its own with no glow, stripes or dots. A ghost of one,
+        // while another layer is isolated, is drawn see-through. Each is read the first time it
+        // is shown.
         function surfaceMaterial(colour: Colour, see: boolean) {
             const made = new THREE.MeshLambertMaterial({side: THREE.DoubleSide});
             made.color.setRGB(toLinear(colour[0]), toLinear(colour[1]), toLinear(colour[2]));
             const own = {alpha: {value: 1}, transparencyPass: see ? seePass : {value: 0}};
             made.userData.own = own;
             made.onBeforeCompile = shader => {
-                Object.assign(shader.uniforms, {look: shared.look, lookHaze: shared.lookHaze, lookHorizon: shared.lookHorizon, lookPivot: shared.lookPivot}, own);
+                Object.assign(shader.uniforms, own);
                 shader.fragmentShader = shader.fragmentShader
-                    .replace("#include <common>", `#include <common>\nuniform float alpha;uniform int transparencyPass;\n${SceneShading.GLSL}\n${SceneLook.GLSL}`)
-                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight);float a=alpha;${SHELL_SEE_OUTPUT}`)
+                    .replace("#include <common>", `#include <common>\nuniform float alpha;uniform int transparencyPass;\n${SceneShading.GLSL}`)
+                    .replace("#include <opaque_fragment>", `vec3 rgb=toSrgb(outgoingLight);float a=alpha;${SEE_OUTPUT}`)
                     .replace("#include <tonemapping_fragment>", "").replace("#include <colorspace_fragment>", "");
             };
             made.customProgramCacheKey = () => `scene-geology:${see ? 1 : 0}`;
@@ -1119,7 +1040,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             geology.set(i, {
                 mesh: keyed(new THREE.Mesh(shape, stencil(surfaceMaterial(record.colour, false), MARKED, MARKED)), `geology:${i}`, ORDER.solid, LAYER.first, LAYER.walls),
                 see: keyed(new THREE.Mesh(shape, stencil(surfaceMaterial(record.colour, true), MARKED, MARKED)), `geology:${i}`, ORDER.solid, LAYER.see),
-                mark: keyed(new THREE.Mesh(shape, markMaterial.clone()), "", ORDER.mark),
+                mark: keyed(new THREE.Mesh(shape, stencil(markMaterial.clone(), MARKED, MARKED)), "", ORDER.mark),
             });
         }
         // Whether a geological surface is drawn see-through this frame, which takes the
@@ -1143,30 +1064,27 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
 
         // ------------------------------------------------------------------ the view's frame
         // The ground grid with its RL post, the floor with the box's upright edges, the MVI arrows
-        // and the parts' depth-to-top droppers, in the page's colours and opacities (scene_page
+        // and the bodies' depth-to-top droppers, in the page's colours and opacities (scene_page
         // FRAME_LINES), as hairlines (SceneLines.WEIGHTS.frame) after the ground and before the
         // see-through ground. Each is given as pairs of points.
-        function frameLines(points: ArrayLike<number>, lines: FrameLines) {
+        function frameLines(points: ArrayLike<number>, lines: FrameLook) {
             const pairs: number[][][] = [];
             for (let k = 0; k + 5 < points.length; k += 6) pairs.push([[points[k], points[k + 1], points[k + 2]], [points[k + 3], points[k + 4], points[k + 5]]]);
             return lineSet(pairs, {colour: lines.colour, alpha: lines.alpha, weight: SceneLines.WEIGHTS.frame}, "", ORDER.lines);
         }
         const F = o.lines;
         const framing = {grid: F.grid && frameLines(F.grid.points, F.grid), floor: F.floor && frameLines(F.floor.points, F.floor), arrows: F.arrows && frameLines(F.arrows.points, F.arrows)};
-        const framingShown = new Set<string>(), droppersShown = new Set<number>();
-        // The droppers shown, made again when they change (a part picked in the table shows its
-        // own alone).
-        let dropperKey = "", droppers: LineSet | null = null;
+        const framingShown = new Set<string>();
+        // The droppers the page asks for (``droppers``), made again when they change: which
+        // bodies are shown, and which of them the page drops from, changes them.
+        let dropperKey = "", dropperPoints: ArrayLike<number> = [], droppers: LineSet | null = null;
         function syncFraming() {
             for (const [name, lines] of Object.entries(framing)) showLines(lines, framingShown.has(name));
-            const D = F.droppers, shown = [...droppersShown].sort((a, b) => a - b), key = shown.join(",");
-            if (!D || key === dropperKey) return;
+            const key = Array.from(dropperPoints).join(",");
+            if (key === dropperKey) return;
             dropperKey = key;
-            dropLines(droppers); droppers = null;
-            if (!shown.length) return;
-            const points: number[] = [];
-            for (const i of shown) for (let k = 0; k < 6; k++) points.push(D.points[6 * i + k]);
-            droppers = frameLines(points, D);
+            dropLines(droppers);
+            droppers = dropperPoints.length ? frameLines(dropperPoints, F.droppers) : null;
         }
 
         // ------------------------------------------------------------------ the sketched holes
@@ -1221,10 +1139,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             };
             const crossing = (made: Material3) => { stencil(made, 0, 0, THREE.NotEqualStencilFunc, MARKED | HOLE); };
             for (const d of drawings) {
-                const radius = d.current ? ds.proposed_best_radius_m : ds.radius_m, minimum = ds.trace_minimum_px + (d.current ? 2 : 0);
-                add(drillLine([d.path], ds.trace_halo_color, radius, minimum, ds.proposed_casing_px, {}, holeMark), ORDER.holes);
-                if (d.dashes.length) add(drillLine(d.dashes, ds.planned_color, radius, minimum, 0, {}, holeMark), ORDER.holes + 0.1);
-                if (d.sleeves.length) add(drillLine(d.sleeves, ds.planned_color, ds.proposed_target_radius_m, ds.trace_minimum_px + 4, ds.proposed_casing_px,
+                const minimum = ds.trace_minimum_px + (d.current ? 2 : 0);
+                add(drillLine([d.path], ds.trace_halo_color, minimum, ds.proposed_casing_px, {}, holeMark), ORDER.holes);
+                if (d.dashes.length) add(drillLine(d.dashes, ds.planned_color, minimum, 0, {}, holeMark), ORDER.holes + 0.1);
+                if (d.sleeves.length) add(drillLine(d.sleeves, ds.planned_color, ds.trace_minimum_px + 4, ds.proposed_casing_px,
                     {depthTest: false, depthWrite: false, transparent: true}, crossing), CROSSING_ORDER);
             }
         }
@@ -1272,7 +1190,6 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const set = (members: Set<number>) => { if (on) members.add(index); else members.delete(index); };
             if (kind === "body") set(bodyShown);
             else if (kind === "beyond") set(beyondShown);
-            else if (kind === "edges") set(edgesShown);
             else if (kind === "hole") set(holeShown);
             else if (kind === "textured") set(texturedShown);
             else if (kind === "crossing") set(crossingShown);
@@ -1280,10 +1197,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             else if (kind === "overlay") set(overlayShown);
             else if (kind === "boundary") boundaryShown = on;
             else if (key === "ground") groundShown = on;
-            else if (key === "shade") shadeDrapes = on;
             else if (kind === "geology") set(geologyShown);
             else if (key === "grid" || key === "floor" || key === "arrows") { if (on) framingShown.add(key); else framingShown.delete(key); }
-            else if (kind === "dropper") set(droppersShown);
             else if (kind === "ground") {
                 // The image shown before lets its picture go; one that could not be read is read
                 // again when it is next chosen.
@@ -1303,15 +1218,15 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             return built === undefined ? (waiting ? "loading" : "idle") : built === "loading" || built === "error" ? built : "ready";
         }
         // A body or a geological surface below full opacity is drawn see-through (an isolation's
-        // ghost among them, ``firm`` false: as faint at its rims as across its faces); the ground
-        // below full opacity is laid see-through over what lies beneath it.
-        function opacity(key: string, alpha: number, firm = true) {
+        // ghost among them, ``ghost`` true, which takes no glow); the ground below full opacity
+        // is laid see-through over what lies beneath it.
+        function opacity(key: string, alpha: number, ghost = false) {
             const match = /^(body|geology):(\d+)$/.exec(key);
             if (key === "ground") groundAlpha = alpha;
             if (!match) return;
             (match[1] === "body" ? bodyAlpha : geologyAlpha).set(+match[2], alpha);
-            if (match[1] === "body" && firm) bodyFaint.delete(+match[2]);
-            else if (match[1] === "body") bodyFaint.add(+match[2]);
+            if (match[1] === "body" && ghost) bodyGhost.add(+match[2]);
+            else if (match[1] === "body") bodyGhost.delete(+match[2]);
         }
         // A body's fill: its solid and see-through materials take it at once; one not yet
         // installed takes it when it is.
@@ -1402,7 +1317,6 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             // SceneShading.KEY_LIGHT, so in the world it is that direction turned back by the view's rotation.
             const k = SceneShading.KEY_LIGHT, d = [0, 4, 8].map(c => v[c] * k[0] + v[c + 1] * k[1] + v[c + 2] * k[2]);
             keyLight.position.set(d[0], d[1], d[2]);
-            syncLook();
             root.scale.set(1, 1, next.vexag);
         }
 
@@ -1414,45 +1328,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             renderer.setRenderTarget(target);
             renderer.render(passScene, passCamera);
         }
-        const raw = (fragmentShader: string, uniforms: Record<string, Uniform>) => new THREE.RawShaderMaterial({vertexShader: PASS_VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false});
-        const lensUniforms = () => ({clip: {value: [1, 2]}, lens: {value: [1, 1, 0, 0]}, span: {value: 1}});
-        const occlusionTaps = raw(SceneOcclusion.OCCLUSION, {...lensUniforms(), depth: {value: null}, full: {value: [1, 1]}, low: {value: [1, 1]}, reach: {value: 1}, scale: {value: 1}});
-        const occlusionBlur = raw(SceneOcclusion.BLUR, {...lensUniforms(), source: {value: null}, axis: {value: [1, 0]}, size: {value: [1, 1]}});
         const nearest = {minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false};
-        let occlusionTargets: {depth: Target3; a: Target3; b: Target3} | null = null;
-        // The solids' ambient occlusion (SceneOcclusion's method, at half the frame's resolution):
-        // the solids' depth drawn again without their ranks' steps, the occlusion's taps on it,
-        // and its blur across and up; the solids' material reads it.
-        function occlusionPasses(width: number, height: number) {
-            let solids = false;
-            bodies.forEach(built => { if (typeof built === "object") for (const made of [built.body, built.beyond]) if (made?.mesh.visible) solids = true; });
-            if (!appearance.occlusion) solids = false;
-            occlusion.occlusionOn.value = solids ? 1 : 0;
-            if (!solids || !frame) return;
-            const w = Math.max(1, Math.ceil(width / 2)), h = Math.max(1, Math.ceil(height / 2));
-            if (!occlusionTargets) occlusionTargets = {depth: new THREE.WebGLRenderTarget(w, h, {...nearest, depthTexture: new THREE.DepthTexture(w, h)}),
-                a: new THREE.WebGLRenderTarget(w, h, {...nearest, depthBuffer: false}), b: new THREE.WebGLRenderTarget(w, h, {...nearest, depthBuffer: false})};
-            const t = occlusionTargets;
-            if (t.a.width !== w || t.a.height !== h) for (const target of [t.depth, t.a, t.b]) target.setSize(w, h);
-            renderer.setRenderTarget(t.depth); renderer.setClearColor(0x000000, 1); renderer.clear(true, true, false);
-            camera.layers.set(LAYER.solids); scene.overrideMaterial = depthOnly;
-            renderer.render(scene, camera);
-            scene.overrideMaterial = null;
-            const p = frame.projection, span = Math.log(frame.far / frame.near);
-            const set = (uniforms: Record<string, Uniform>, values: Record<string, unknown>) => { for (const name in values) uniforms[name].value = values[name]; };
-            for (const made of [occlusionTaps, occlusionBlur]) set(made.uniforms, {clip: [frame.near, frame.far], span, lens: [1 / p[0], 1 / p[5], p[8], p[9]]});
-            // Pixels per metre at a metre from the eye, across the full frame's height.
-            const scale = 0.5 * height * p[5];
-            set(occlusionTaps.uniforms, {depth: t.depth.depthTexture, full: [width, height], low: [w, h], reach: SceneOcclusion.REACH_SHARE * frame.distance, scale});
-            pass(occlusionTaps, t.a);
-            for (const [from, to, axis] of [[t.a, t.b, [1, 0]], [t.b, t.a, [0, 1]]] as const) {
-                set(occlusionBlur.uniforms, {source: from.texture, axis, size: [w, h]});
-                pass(occlusionBlur, to);
-            }
-            // The solids' materials hold these very uniforms (bodyMaterial), so their values are
-            // set in place.
-            set(occlusion, {occlusion: t.a.texture, occlusionLow: [w, h], occlusionNear: frame.near, occlusionSpan: span});
-        }
         // The see-through pass: weighted blended order-independent transparency (McGuire and
         // Bavoil, JCGT 2(2), 2013), so nested and
         // crossing shells need no sorting. The solids' depth and marks first, with their ranks'
@@ -1503,7 +1379,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             // ``blended`` they are drawn opaque, after the solids.
             const see = blended && (seeing || texturedSeeing || geologySeeing);
             syncGround(see, renderer.getPixelRatio() * scale); syncOverlays(); syncCut(); syncLogs(); syncCrossings(); syncFraming(); syncSlice();
-            holeParts.forEach((part, i) => { for (const piece of part.pieces) for (const mesh of piece.meshes) mesh.visible = holeShown.has(i) && (!mesh.userData.tube || appearance.tubes); });
+            holeParts.forEach((part, i) => { for (const piece of part.pieces) for (const mesh of piece.meshes) mesh.visible = holeShown.has(i); });
             showLines(boundary, boundaryShown);
             for (const {shown, twins} of outlineMeshes) { const on = shown(); for (const twin of twins) twin.visible = on; }
             // Below full ground opacity the halos are laid over the see-through ground.
@@ -1523,9 +1399,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
         function redraw() {
             if (!frame) return;
-            const see = prepare(1);
-            occlusionPasses(buffer.x, buffer.y);
-            paint(see);
+            paint(prepare(1));
         }
         // Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
         // canvas at its own size and ``copy(column)`` called while it is there: a picture ``k``
@@ -1533,13 +1407,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // than the screen does (the snapshot, SceneSnapshot). Each tile is the frame's camera with
         // its projection narrowed to the tile, so whatever keeps a size on the screen (a hole's
         // least width, a marker, a dot) is drawn k times as large, as is the picture; every line
-        // (SceneLines) and the ground's contours are drawn k times as wide; and the solids'
-        // occlusion is the whole frame's, worked out once before the row and read by each tile at
-        // its place in it, so the tiles meet without a seam.
+        // (SceneLines) and the ground's contours are drawn k times as wide.
         function tileRow(row: number, k: number, copy: (column: number) => void) {
             if (!frame) return;
             const whole = frame, P = whole.projection;
-            redraw();
             const see = prepare(k);
             for (let column = 0; column < k; column++) {
                 // The tile's middle in the frame's normalised device coordinates, which the
@@ -1547,12 +1418,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 const cx = (2 * column + 1) / k - 1, cy = 1 - (2 * row + 1) / k, tile = Array.from(P);
                 for (let c = 0; c < 4; c++) { tile[4 * c] = k * (P[4 * c] - cx * P[4 * c + 3]); tile[4 * c + 1] = k * (P[4 * c + 1] - cy * P[4 * c + 3]); }
                 setCamera({...whole, projection: tile});
-                occlusion.occlusionTile.value = [column * buffer.x, (k - 1 - row) * buffer.y, 1 / k];
                 backdropRows.value = [cy, 1 / k];
                 paint(see);
                 copy(column);
             }
-            occlusion.occlusionTile.value = [0, 0, 1];
             backdropRows.value = [0, 1];
             // The screen's frame back on the canvas, so the last tile is never shown.
             setCamera(whole);
@@ -1751,13 +1620,16 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             stats: () => ({calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number}),
             outlined: () => outlined,
-            /** The reader's switches under Display (SceneLook): a body drawn from its cells is
-                drawn again when how it is drawn changes. */
-            look: (next: typeof SceneLook.DEFAULTS) => {
-                const before = appearance.bodies;
-                Object.assign(appearance, next);
-                if (appearance.bodies !== before) records.forEach((_, i) => { if (S.bodies[i].cell_mask) reshape(`body:${i}`); });
+            /** How a deposit body drawn from its cells is drawn (Bodies from cells, under
+                Display): each is drawn again when the choice changes. */
+            bodies: (choice: typeof cellBodies) => {
+                if (choice === cellBodies) return;
+                cellBodies = choice;
+                records.forEach((_, i) => { if (S.bodies[i].cell_mask) reshape(`body:${i}`); });
             },
+            /** The depth-to-top droppers drawn, as pairs of points (east, north and RL in the
+                scene's coordinates, from a body's top up to the ground); none for none. */
+            droppers: (points: ArrayLike<number>) => { dropperPoints = points; },
             /** The ground cut open over the body in focus: a disc of ``radius`` metres about
                 ``centre`` (east, north), or none. */
             focus: (cut: {centre: number[]; radius: number} | null) => {
@@ -1775,11 +1647,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             layers: {material, bodyMaterial, stencil, behind, add: keyed, remove: (object: Object3) => { root.remove(object); },
                 LAYER, ORDER, MARKED, toLinear, style: o.style, stipple: o.stipple.glsl, maxTexture: renderer.capabilities.maxTextureSize},
             /** The pieces each hole is drawn with, for measuring: its trace, then its sleeves, each
-                with its colour, its radius in metres, its casing's pixels on each side (0 for
-                none) and its tube's count of triangle indices. */
-            holeSymbols: () => [...holeParts].map(([hole, part]) => ({hole, tubes: part.pieces.map(piece => ({colour: piece.colour, radius: piece.radius, casing: piece.casing,
-                casingColour: (piece.meshes.find(mesh => !mesh.userData.tube)?.material as Material3 | undefined)?.uniforms.lineCasing?.value ?? null,
-                indices: piece.tubes.reduce((sum, tube) => sum + (tube.geometry.index?.count ?? 0), 0)}))})),
+                with its colour, its least width and its casing's pixels on each side (0 for none),
+                its casing's colour and the stretches of line it is drawn in. */
+            holeSymbols: () => [...holeParts].map(([hole, part]) => ({hole, pieces: part.pieces.map(piece => ({colour: piece.colour, width: piece.width, casing: piece.casing,
+                casingColour: (piece.meshes[0]?.material as Material3 | undefined)?.uniforms.lineCasing?.value ?? null, stretches: piece.stretches}))})),
         } satisfies SceneEngineApi & Record<string, unknown>;
     }
     return {context, create};

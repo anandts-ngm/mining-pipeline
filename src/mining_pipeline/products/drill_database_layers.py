@@ -407,7 +407,7 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             pd.DataFrame({"name": [name for name, _ in c.areas]}),
             (geometry for _, geometry in c.areas),
             package_outputs.OUTLINES,
-            [("Areas", _outline(map_sheets.AREA_COLOUR, dash=False))],
+            [("Sub-areas", _outline(map_sheets.AREA_COLOUR, dash=False))],
             visible=True,
         )
     if c.boundary:

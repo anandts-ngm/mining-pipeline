@@ -114,8 +114,8 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     ] == [True]
     assert facts["colour_standard"] == color_ramps.STYLE_VERSION
     assert facts["layers"]["drapes"] == ["Terrain hillshade (sun 315/45)"]
-    assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Areas"]
-    # The areas are a dashed black line, however the packages colour them; the ground is drawn
+    assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Sub-areas"]
+    # The sub-areas are a dashed black line, however the packages colour them; the ground is drawn
     # at 30 % over what lies beneath it.
     payload = json.loads(embedded.group(1))
     (areas,) = payload["overlays"]
@@ -1289,7 +1289,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  try{
   showGround=showFloor=false;draw();
   const kinds={};holes.forEach(o=>{if(o.kind!=='proposed')kinds[o.kind]=(kinds[o.kind]||0)+1;});
-  const colours={};three.holeSymbols().forEach(s=>{colours[holes[s.hole].kind]=s.tubes[0].colour;});
+  const colours={};three.holeSymbols().forEach(s=>{colours[holes[s.hole].kind]=s.pieces[0].colour;});
   out.textContent=JSON.stringify({kinds,colours,
    legend:document.getElementById('legend-layers').textContent});
  }catch(error){out.textContent=JSON.stringify({error:String(error.stack||error)});}
@@ -2650,7 +2650,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     assert trenches == {"K-1": "North", "K-9": "South", "K-20": None}
     assert {record["category"] for record in page["textured"] if "trench" in record} == {"drilling"}
     assert [overlay.get("area") for overlay in page["overlays"][:2]] == [None, None]
-    assert facts["layers"]["overlays"] == ["Areas", "IP lines"]
+    assert facts["layers"]["overlays"] == ["Sub-areas", "IP lines"]
     assert set(facts["historical"]["trenches"]) == set(trenches)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -2668,7 +2668,8 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
  try{
   const state=tick=>tick.checked?'all':tick.indeterminate?'some':'none';
   const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,state(d.querySelector(':scope>summary>input'))]);
-  result.tree={drilling:groups('drilling'),magnetics:groups('magnetics'),ip:groups('ip'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
+  result.tree={drilling:groups('drilling'),magnetics:groups('magnetics'),ip:groups('ip'),geochemistry:groups('geochemistry'),maps:groups('maps')};
+  result.display=[...document.querySelectorAll('#layers-display input[data-ov]')].map(t=>S.overlays[+t.dataset.ov].name);
   result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
   // Every group, sub-group and list of further thresholds opens closed, the layer tree the panel
   // open, the legend and the overview map each one press of the action bar away.
@@ -2740,7 +2741,9 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     # Each category's areas in the view's order, then the licence-wide group; groups with no
     # layers are left out. Every group opens closed, the south's too though the page opens on it.
     # A group's tick is on where all its layers are shown, a dash where some are (the south's IP
-    # opens with its chargeability shown and its resistivity hidden), off where none is.
+    # opens with its chargeability shown and its resistivity hidden), off where none is. The IP
+    # lines are IP's licence-wide layer; the sub-areas' outlines are listed under Display, which
+    # groups nothing by area.
     assert result["tree"] == {
         "drilling": [
             ["North", False, "all"],
@@ -2748,11 +2751,11 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
             ["Licence-wide", False, "all"],
         ],
         "magnetics": [["South", False, "all"]],
-        "ip": [["South", False, "some"]],
+        "ip": [["South", False, "some"], ["Licence-wide", False, "all"]],
         "geochemistry": [["North", False, "none"]],
         "maps": [],
-        "context": [["Licence-wide", False, "all"]],
     }
+    assert result["display"] == ["Sub-areas"]
     assert result["closed"] == [[], "layers", True]
     assert result["methods"] == [["layers-magnetics", "Magnetics"], ["layers-ip", "IP"]]
     assert result["listed"] == {"magnetics": ["magnetics"], "ip": ["ip"]}
@@ -2788,7 +2791,7 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
  result.toggles=Object.keys(texturedVisible).sort();
  result.groupsByName=Object.keys(texturedGroups).sort();
  result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
- result.rows=[...new Set([...document.querySelectorAll('#layers-drilling input[data-tx], #layers-context input[data-ov]')].map(i=>i.closest('details').id))];
+ result.rows=[...new Set([...document.querySelectorAll('#layers-drilling input[data-tx], input[data-ov]')].map(i=>i.closest('details').id))];
  result.opening=[S.surfaces[surfaceIndex].name,document.getElementById('drape').value===String(surfaceIndex)];
  const output=document.createElement('pre');output.id='flat';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
@@ -2804,8 +2807,8 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
     assert result["ground"] == [["Base map", 1], ["Geology", 1]]
     # The page opens on the terrain hillshade, the licence's own map one choice away.
     assert result["opening"] == ["Terrain hillshade (sun 315/45)", True]
-    # The trenches and the IP lines straight under their categories, as before.
-    assert result["rows"] == ["layers-drilling", "layers-context"]
+    # The trenches straight under Drilling and the IP lines under Geophysics, IP.
+    assert result["rows"] == ["layers-drilling", "layers-ip"]
 
 
 def test_a_solid_is_judged_at_the_level_its_model_s_inversion_recorded(tmp_path):

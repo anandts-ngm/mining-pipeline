@@ -1043,10 +1043,11 @@ def outline_overlay(
 
 
 def area_overlay(areas: Sequence[tuple[str, Any]]) -> dict | None:
-    """The view's Areas layer: the named areas' outlines as a dotted black line
-    (``AREA_OUTLINE_COLOUR``, ``AREA_OUTLINE_STYLE``)."""
+    """The view's Sub-areas layer (the owner's name of 9 December 2026 for the licence's named
+    areas): their outlines as a dashed black line (``AREA_OUTLINE_COLOUR``,
+    ``AREA_OUTLINE_STYLE``)."""
 
-    return outline_overlay("Areas", areas, AREA_OUTLINE_COLOUR, line_style=AREA_OUTLINE_STYLE)
+    return outline_overlay("Sub-areas", areas, AREA_OUTLINE_COLOUR, line_style=AREA_OUTLINE_STYLE)
 
 
 def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible) -> list[dict]:

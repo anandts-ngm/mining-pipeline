@@ -501,7 +501,7 @@ def _base_layers(
             {"name": [name for name, _ in areas]}, geometry=[shape for _, shape in areas], crs=crs
         )
         drawn.append(
-            ("areas", "Areas", frame, outline(map_sheets.AREA_COLOUR, False), "name", None)
+            ("areas", "Sub-areas", frame, outline(map_sheets.AREA_COLOUR, False), "name", None)
         )
     licence = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": [spec.project] * len(boundary)}, geometry=list(boundary.geometry), crs=crs

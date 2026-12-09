@@ -2,11 +2,11 @@
 page's canvas, multisampled, and reads each layer itself; it draws the deposit bodies with their
 glow, composes see-through shells without sorting and lays the ground at any opacity over them,
 finds what lies under the pointer, opens its details (a shell's piece where its record measures
-its pieces) and marks it in two tones while they are open, follows the small-pieces switch,
-gives a shell the box of its whole surface, lays the ground over a shell's face lying on it and
-draws an IP section on its own stretch and on the shells' scale. The light, the ambient
-occlusion, the feature outlines, the edge smoothing and isolation's ghosts are tested in
-test_scene_lighting, test_scene_occlusion, test_scene_outlines and test_scene_isolation, as are
+its pieces) and marks it in two tones while they are open, draws and picks every piece of a
+shell however small, gives a shell the box of its whole surface, lays the ground over a shell's
+face lying on it and draws an IP section on its own stretch and on the shells' scale. The light,
+the edge smoothing and isolation's ghosts are tested in test_scene_lighting,
+test_scene_antialiasing and test_scene_isolation, as are
 the sample markers, trenches, drill logs, core pXRF tracks and the holes' stretches inside the
 deposit bodies in their own tests."""
 
@@ -219,19 +219,20 @@ def test_three_draws_with_the_one_webgl2_context_on_a_multisampled_canvas(tmp_pa
     assert result["drawn"]["samples"] > 1, result
 
 
-SWITCH = r"""
+EVERY_PIECE = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
- const done=()=>{const out=document.createElement('pre');out.id='switch';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const done=()=>{const out=document.createElement('pre');out.id='pieces';out.textContent=JSON.stringify(result);document.body.append(out);};
  try{
-  const context=canvas.getContext('webgl2'),tick=document.getElementById('pieces');
+  const context=canvas.getContext('webgl2');
   const frame=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
-  const differ=(a,b)=>{let n=0;for(let i=0;i<a.length;i+=4)if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>6)n++;return n;};
-  const picked=()=>{draw();const p=project(300,0,-30);return three.pick(p.x,p.y,key=>key==='body:0')?.key??null;};
-  const hidden=frame();result.opened=[hideSmallPieces,picked()];
-  tick.click();const shown=frame();result.shown=[hideSmallPieces,picked()];
-  tick.click();const again=frame();result.hidden=[hideSmallPieces,picked()];
-  result.changed=differ(hidden,shown);result.restored=differ(hidden,again);
+  // The pixels within 5 of the small block's middle that the shell changes.
+  const p=project(300,0,-30),x0=Math.round(p.x),y0=canvas.height-1-Math.round(p.y);
+  const differ=(a,b)=>{let n=0;for(let dy=-5;dy<=5;dy++)for(let dx=-5;dx<=5;dx++){const i=4*((y0+dy)*canvas.width+x0+dx);if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>6)n++;}return n;};
+  const shown=frame();result.picked=three.pick(p.x,p.y,key=>key==='body:0')?.key??null;
+  result.inspected=inspector.pick(p.x,p.y)?.key??null;
+  visible[0]=false;const hidden=frame();visible[0]=true;
+  result.changed=differ(shown,hidden);result.switch=!!document.getElementById('pieces');
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  done();
@@ -239,12 +240,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
 """
 
 
-def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
-    """The shell of test_scene_opening's switch test, drawn by three.js: it opens without its
-    small block, neither drawn nor picked; switched off, the block is drawn and picked; switched
-    on again, the view is as it opened."""
+def test_three_draws_and_picks_every_piece_of_a_shell(tmp_path) -> None:
+    """A shell of four pieces on a 25 m model: closed blocks of 100 m and 20 m and open sheets of
+    100 m and 20 m square, as a shell cut by the ground has. The small block, under the eight
+    cells a switch once left out (removed on the owner's request of 9 December 2026), is drawn
+    and picked like the rest, and no switch offers to hide it."""
 
-    browser = require_browser("the small-pieces switch under three.js")
+    browser = require_browser("every piece of a shell under three.js")
     scene = _licence()
     pieces = [_cube((-300, 0, -40), 50.0), _cube((300, 0, -30), 10.0)]
     pieces += [_sheet((0, 300, -20), 50.0), _sheet((0, -300, -20), 10.0)]
@@ -255,14 +257,12 @@ def test_three_follows_the_small_pieces_switch(tmp_path) -> None:
         offset += len(piece_points)
     scene["bodies"][0].update(encode_display_surface(np.vstack(points), np.vstack(faces)))
     scene["bodies"][0]["display_cell_m"] = 25.0
-    page = before_first_draw(render_scene_html(scene), SWITCH)
-    result = browser_result(browser, tmp_path, page, "switch", window="1200,800", budget_ms=6000)
+    page = before_first_draw(render_scene_html(scene), EVERY_PIECE)
+    result = browser_result(browser, tmp_path, page, "pieces", window="1200,800", budget_ms=6000)
     assert "error" not in result, result
     assert result["glError"] == 0, result
-    assert result["opened"] == [True, None], result
-    assert result["shown"] == [False, "body:0"], result
-    assert result["hidden"] == [True, None], result
-    assert result["changed"] > 20 and result["restored"] == 0, result
+    assert result["picked"] == result["inspected"] == "body:0", result
+    assert result["changed"] > 20 and result["switch"] is False, result
 
 
 BOXES = r"""

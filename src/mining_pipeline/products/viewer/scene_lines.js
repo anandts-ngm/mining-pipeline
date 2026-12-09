@@ -1,9 +1,9 @@
 // scene_lines.js is generated from scene_lines.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
 /* Every line the 3-D view draws (the owner's "yes" of 8 December 2026 to redoing how lines are
-   drawn): the licence boundary, the areas' outlines, the IP lines with their station ticks and
-   survey arrows, every other outline on the ground (trend axes, trench axes and rims, candidate
-   areas, contours), a drill hole's trace where its tube is thinner than a line, the frame's grid,
+   drawn): the licence boundary, the sub-areas' outlines, the IP lines with their station ticks
+   and survey arrows, every other outline on the ground (trend axes, trench axes and rims,
+   candidate areas, contours), a drill hole's trace and sleeves, the frame's grid,
    floor and droppers, the slice's edges on the ground, an IP section's frame and the measured
    line. Before, an outline on the ground was a ribbon a fixed number of metres wide (a 1,200th
    of the view's span, 15 to 20 m at Nudengiin Khar), which read as a road close up and as a
@@ -20,9 +20,8 @@
    it draws everything else. Edges are smoothed by the canvas's multisampling (alpha to coverage).
    A line on the ground is laid on the ground's own triangles and pulled toward the eye by PULL of
    its half widths, so the relief beside it does not cut into it; where the ground or a body still
-   hides it, it is drawn again dashed and faint (``hidden``) rather than left out. Lines are
-   weighted by their place in the hierarchy, the licence boundary and the areas thin and uncased
-   beside it (WEIGHTS).
+   hides it, it is not drawn. Lines are weighted by their place in the hierarchy, the licence
+   boundary and the sub-areas thin and uncased beside it (WEIGHTS).
 
    Dashes keep their size on the screen and their place on the ground: they repeat every whole
    power of two of metres along the line, the power that spaces them between a least spacing and
@@ -32,8 +31,8 @@ const SceneLines = (() => {
     // The hierarchy of lines, heaviest first (the drawing standard of the 3-D view: the survey
     // lines over the tracks and routes, then the contours): each heavier line is wider in its core
     // and in its whole drawn width. ``frame`` is the view's own grid, floor and droppers and an IP
-    // section's frame, hairlines. The licence boundary and the areas' outlines stand outside it:
-    // thin black lines without a casing, the boundary solid and the areas dashed (the owner's
+    // section's frame, hairlines. The licence boundary and the sub-areas' outlines stand outside
+    // it: thin black lines without a casing, the boundary solid and the sub-areas dashed (the owner's
     // request of 9 December 2026, where they were the two heaviest lines, cased, and read as
     // doubled lines at a licence's scale).
     const WEIGHTS = {
@@ -58,13 +57,9 @@ const SceneLines = (() => {
     // How far a line is pulled toward the eye, in its own drawn half widths at its distance: the
     // ground beside a line seen at a slant lies nearer the eye than the line within a few pixels.
     const PULL = 4;
-    // A hidden stretch: dashes on 60 % of a period whose dashes are DASH_SPACING_PX to twice
-    // that apart, at HIDDEN_ALPHA of the line's colour and HIDDEN_WIDTH of its core, uncased. A
-    // dashed line (``dashed``, a planned line) is dashed the same way, whole and cased.
-    const DASH_SPACING_PX = 10, HIDDEN_ALPHA = 0.55, HIDDEN_WIDTH = 0.8;
-    // three.js's GreaterDepth (6), which the vendored bundle does not name: a hidden stretch is
-    // drawn only where something nearer the eye has been drawn over it.
-    const GREATER_DEPTH = 6;
+    // A dashed line (``dashed``, the sub-areas' outlines and a planned line): dashes on 60 % of a
+    // period whose dashes are DASH_SPACING_PX to twice that apart.
+    const DASH_SPACING_PX = 10;
     // Per vertex: ``position`` this end of the segment (a mark's point), ``other`` its other end
     // (a point further along the line), and ``corner``: its side across the line (-1 or 1), its
     // end (-1 at the segment's start, 1 at its end; a mark's back and front), the metres along
@@ -131,14 +126,13 @@ void main(){vec3 a=(modelViewMatrix*vec4(position,1.)).xyz,b=(modelViewMatrix*ve
  else{float l=corner.z*.5+lineSize.y+1.;offset=n*side*l+d*end*l;at=vec2(side*l,end*l);}
  lineEye=length(a);vec4 c=ca;c.xy+=offset*px/lineView.xy*2.*c.w;gl_Position=c;lineAt=vec4(at*c.w,c.w,span*c.w);}`;
     // How far the pixel lies outside the shape of the pass drawn (``linePass`` 0 the casing round
-    // the core, 1 the core, 2 a hidden stretch, dashed and faint), in CSS pixels, smoothed over a
+    // the core, 1 the core), in CSS pixels, smoothed over a
     // pixel at the edge: a segment's capsule, a tick's bar across the line (as thick as the line,
     // ``lineKind`` 1), an arrow's triangle pointing along it (2) or a square (3). ``lineStyle`` 1
     // dashes the line. ``linePixel`` is the metres a CSS pixel spans a metre from the eye.
     // ``lineFar`` (metres, pixels) keeps a line only where that many metres a pixel's distance
     // away span fewer pixels than that on the screen: a trench's line, drawn far off where its
-    // channel is too narrow to see and left out close up where the channel shows, as a hole's
-    // line gives way to its tube.
+    // channel is too narrow to see and left out close up where the channel shows.
     // three.js's clipping chunk, which the engine puts into every shader of its own, fades the
     // opacity it calls diffuseColor where a material smooths its edges by multisampling, as these
     // do, so the shader keeps one and draws with it.
@@ -146,14 +140,13 @@ void main(){vec3 a=(modelViewMatrix*vec4(position,1.)).xyz,b=(modelViewMatrix*ve
 varying vec4 lineAt;varying float lineMetres;varying float lineEye;varying float lineKind;
 vec4 diffuseColor=vec4(1.);
 float period(float spacing,out float level,out float top){float px=max(lineEye*linePixel,1e-6);level=log2(px*spacing);top=ceil(level);return exp2(top);}
-void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2 at=lineAt.xy/lineAt.z;float len=lineAt.w/lineAt.z,grow=linePass==0?lineSize.y:0.,core=linePass==2?lineSize.x*${HIDDEN_WIDTH.toFixed(2)}:lineSize.x,outside;
+void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2 at=lineAt.xy/lineAt.z;float len=lineAt.w/lineAt.z,grow=linePass==0?lineSize.y:0.,core=lineSize.x,outside;
  if(lineKind<.5)outside=(at.y<0.?length(at):at.y>len?length(vec2(at.x,at.y-len)):abs(at.x))-core-grow;
  else if(lineKind<1.5)outside=max(abs(at.x)-lineMetres*.5,abs(at.y)-core)-grow;
  else if(lineKind<2.5){float l=lineMetres*.5,y=at.y/l;outside=max(-at.y-l,abs(at.x)-.6*l*(1.-y)*.5)-grow;}
  else outside=max(abs(at.x),abs(at.y))-lineMetres*.5-grow;
  float a=clamp(.5-outside,0.,1.);
- if((linePass==2||lineStyle==1)&&lineKind<.5){float level,top,p=period(${DASH_SPACING_PX.toFixed(1)},level,top);if(fract(lineMetres/p)>.6)a=0.;}
- if(linePass==2)a*=${HIDDEN_ALPHA.toFixed(2)};
+ if(lineStyle==1&&lineKind<.5){float level,top,p=period(${DASH_SPACING_PX.toFixed(1)},level,top);if(fract(lineMetres/p)>.6)a=0.;}
  a*=diffuseColor.a;if(a<=0.)discard;gl_FragColor=vec4(linePass==0?lineCasing:lineColour,a*lineAlpha);}`;
     /** The uniforms every line shares, set once a frame (``frame``). */
     const shared = { lineView: { value: [1, 1, 1] }, linePixel: { value: 0 } };
@@ -164,7 +157,7 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         shared.linePixel.value = pxm;
     }
     /** The materials of one set of lines, in the order they are drawn: its casing (where it has
-        one), its core and, where asked, its hidden stretches; ``make`` builds a shader material
+        one) and its core; ``make`` builds a shader material
         as the engine builds every other, the slice's clipping included. */
     function materials(look, make) {
         const own = (pass) => ({
@@ -180,14 +173,12 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         if (look.weight.casing > 0)
             made.push(make(VERTEX, FRAGMENT, own(0), { ...drawn, depthWrite: false }));
         made.push(make(VERTEX, FRAGMENT, own(1), drawn));
-        if (look.hidden && !look.always)
-            made.push(make(VERTEX, FRAGMENT, own(2), { transparent: true, depthWrite: false, depthFunc: GREATER_DEPTH }));
         return made;
     }
     /** The half width a set of lines is drawn at on the screen, in CSS pixels, which picks it. */
     const reach = (weight) => weight.width / 2 + weight.casing;
     /** The weight a layer of outlines on the ground is drawn at, by what its lines are: the
-        areas' outlines, the survey lines (the IP lines, flight or walking lines), contours (a
+        sub-areas' outlines, the survey lines (the IP lines, flight or walking lines), contours (a
         layer drawn narrower, ``line_width`` below a half), else tracks, routes, axes and every
         other outline. */
     function weightOf(overlay) {
@@ -217,6 +208,6 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         });
         return { step, indices: [...chosen.values()].sort((a, b) => a - b) };
     }
-    return { WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, PULL, HIDDEN_ALPHA, VERTEX, FRAGMENT,
+    return { WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, PULL, VERTEX, FRAGMENT,
         casingFor, geometry, frame, materials, reach, weightOf, stationNumbers };
 })();

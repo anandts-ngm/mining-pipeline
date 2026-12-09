@@ -43,8 +43,8 @@ COINCIDENCE_NOTE = (
     "ground. Pieces of fewer than 8 cells are left out. Each is contoured as a shell at a fixed "
     "level is: on its cells, on a grid twice as fine interpolated linearly between their centres, "
     "where the first of the two models falls below its level, neither the model nor the surface "
-    "smoothed. They open shown and are drawn solid whatever the shell opacity, so lowering Shell "
-    "opacity, under Display, shows them inside the shells."
+    "smoothed. They open shown and take the opacity of bodies and shells, under Display, as "
+    "every body does."
 )
 
 
@@ -177,8 +177,8 @@ def cell_surface(grid: np.ndarray, origin, cell: float):
 
 
 def cell_record(centres, cell: float) -> dict[str, Any]:
-    """A body's cells as the 3-D view draws it on their faces (its Display > Bodies switch,
-    ``SceneLook.cellBody``): the lower corner of the box of whole cells round them, the cell, the
+    """A body's cells as the 3-D view draws it on their faces (Display > Bodies from cells,
+    ``SceneCellBodies.cellBody``): the lower corner of the box of whole cells round them, the cell, the
     cells along x, y and z, and which of them the body holds, one bit each in x fastest, then y,
     then z (``numpy.packbits`` little-endian), in base64. ``centres`` are the cells' centres."""
 

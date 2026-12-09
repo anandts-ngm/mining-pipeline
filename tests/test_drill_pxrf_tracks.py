@@ -346,7 +346,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
  try {
   showGround=showFloor=false;draw();
   const current=three.holeSymbols().filter(s=>holes[s.hole].kind==='current');
-  check(current.length===2&&current.every(s=>same(s.tubes[0].colour,[1,0,1]))&&same(drillStyle.actual_color,[1,0,1]),'every current hole is neon magenta');
+  check(current.length===2&&current.every(s=>same(s.pieces[0].colour,[1,0,1]))&&same(drillStyle.actual_color,[1,0,1]),'every current hole is neon magenta');
   check(same(drillLogs.ticked,['Cu'])&&drillLogs.active==='','the view opens on Cu beside bare traces');
   const classes=drillLogData.element_scales.classes.map(c=>c.colour);
   const strong=drillLogs.trackMeshes.filter(m=>same(m.colour,classes[3]));
