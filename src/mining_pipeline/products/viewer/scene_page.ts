@@ -106,6 +106,11 @@ const appearance={...SceneLook.DEFAULTS};
 // This switch, under Display and on when the page opens (the owner's request of 9 December
 // 2026), fills it in that model's colour instead.
 let colourByModel=true;
+// A deposit body too weak to glow is named only while the pointer rests on it or its details are
+// open (the owner's request of 9 December 2026), so the names the view opens with are those of
+// the bodies worth a look; this switch, under Display and off when the page opens, names every
+// body.
+let labelEverything=false;
 // A magnetic model's solids stop at its depth of investigation, below which the readings
 // constrain the model too weakly to draw a body (the owner's decision of 4 December 2026). Its
 // shells' parts beyond it, where the model still holds their level, are drawn only while this
@@ -789,6 +794,9 @@ function openLine(){const match=/^overlay:(\d+):(\d+)$/.exec(openFeature()??'');
 // The outline under the pointer is drawn heavier, an IP line with its curtains' frames
 // (SceneThree's highlight), until the pointer leaves it.
 let hovered: string | null=null;
+// The body the pointer rests on, named while it does though it is too weak to glow (drawLabels).
+let hoveredBody: string | null=null;
+function hoverBody(key: string | null){const next=key?.startsWith('body:')?key:null;if(next===hoveredBody)return;hoveredBody=next;draw();}
 function hoverLine(key: string | null){const next=key?.startsWith('overlay:')?key:null;if(next===hovered||!three)return;hovered=next;three.highlight(next);draw();}
 function draw(){syncCertainty();syncIsolation();if(contextLost||applyingRestoredState||switchingArea)return;sceneRevision++;if(inspector)inspector.changed();
  const engine=threeEngine(),{view,proj,near,far,drill}=viewFrame();
@@ -893,14 +901,20 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // body its run ranks barren ground first takes its place after the others' (the owner's choice
  // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
  // first keep their places; its full name is the label's hover and heads its details. Every
- // body is named whenever it is shown (the owner's request of 7 December 2026), each name in
- // the one style and size: a name whose places beside its body are taken moves to the nearest
+ // body that glows is named whenever it is shown (the owner's request of 7 December 2026), and
+ // one too weak to glow only while the pointer rests on it, while its details are open or while
+ // Label everything is on (the owner's request of 9 December 2026), each name in the one style
+ // and size: a name whose places beside its body are taken moves to the nearest
  // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
  // clear is written over the labels there, though never under a panel (SceneLabels.place,
  // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
  // Bodies of equal evidence share a rank, so where two labels would read the same each carries
  // its body's name too (namedDeposits).
- meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds)return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
+ // A body is too weak to glow by the band its page records; a page that records none (written
+ // before 30 November 2026) names every body.
+ const tooWeak=(i: number)=>{const d=S.bodies[i].deposit,band=d?.glow??d?.evidence;return band!=null&&!GLOW[band];};
+ const unnamed=(i: number)=>!labelEverything&&tooWeak(i)&&hoveredBody!==`body:${i}`&&openFeature()!==`body:${i}`;
+ meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds||unnamed(i))return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
   put('deposit','deposit',SceneInspection.depositLabel(deposit,namedDeposits.has(i)),top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.
@@ -1316,6 +1330,7 @@ function treeHtml(){
  display+=SceneLook.SWITCHES.map(s=>`<div class="row"><label><input id="${s.id}" type="checkbox" ${appearance[s.key]?'checked':''}> ${escapeHTML(say(s.label))}</label></div>`).join('');
  if(S.bodies.some(bd=>bd.cell_mask))display+=`<div class="row"><label>${escapeHTML(say('Bodies from cells'))} <select id="look-bodies">${SceneLook.BODY_CHOICES.map(c=>`<option value="${c.value}"${appearance.bodies===c.value?' selected':''}>${escapeHTML(say(c.label))}</option>`).join('')}</select></label></div>`;
  if(S.bodies.some((_,i)=>modelColour(i)))display+=`<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel?'checked':''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
+ if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("Off: a deposit-hypothesis body too weak to glow is named only while the pointer rests on it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label everything'))}</label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
@@ -1329,7 +1344,7 @@ function wireHud(){
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
- toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
+ toggleOf('shd',v=>{shadeDrapes=v;});toggleOf('outl',v=>{showOutlines=v;});toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('label-all',v=>{labelEverything=v;});toggleOf('pieces',v=>{hideSmallPieces=v;syncPieces();if(inspector)inspector.refresh();});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
  toggleOf('beyond-doi',v=>{showBeyond=v;});
  SceneLook.SWITCHES.forEach(s=>toggleOf(s.id,v=>{appearance[s.key]=v;}));
  on('look-bodies','change',e=>{appearance.bodies=(e.target as HTMLSelectElement).value as typeof appearance.bodies;draw();});
@@ -1579,7 +1594,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. A body too weak to glow is labelled only while the pointer rests on it or its details are open, or while Label everything, under Display, is on. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  if(shellExtent!=='shell'&&ensemble.some((has,i)=>has&&!!shellOn[i]))entries.push({key:'certainty',order:legendOrder('certainty',0),
@@ -2002,11 +2017,11 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
  if(kind==='geology')return {title:geoMeshes[index].name,kind:say('Geological surface'),rows:[]};
  return null;}
 SceneHover.install({canvas,card:document.getElementById('hover-card')!,
- describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);hoverLine(entry?.key??null);if(!entry)return null;
+ describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);hoverLine(entry?.key??null);hoverBody(entry?.key??null);if(!entry)return null;
   const own=hoverCard(entry.key);if(own)return own;
   // A logged interval, a reading or a track: its details' title and first two rows.
   const details=entry.details();return {title:SceneInspection.value(details.title),kind:say(details.subtitle||''),rows:details.rows.slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)])};},
- open:(x,y)=>{const top=document.elementFromPoint(x,y);return top===canvas||!!top?.closest('#labels');},hidden:()=>hoverLine(null)});
+ open:(x,y)=>{const top=document.elementFromPoint(x,y);return top===canvas||!!top?.closest('#labels');},hidden:()=>{hoverLine(null);hoverBody(null);}});
 // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
 // inventory body it was drawn from, its run's target and its leading model), IP line and other
 // named feature of an outline layer, section and area the view holds, by id or name as recorded.

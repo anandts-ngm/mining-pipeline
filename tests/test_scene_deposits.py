@@ -685,7 +685,15 @@ window.addEventListener('load',()=>setTimeout(()=>{
   document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
   result.shellOn=[visible[shell],bodyOpacity(shell),visible[top]];
   document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
-  result.labels=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
+  const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
+  result.labels=depositLabels();
+  // The barren-first body, too weak to glow, is named only while the pointer rests on it, while
+  // its details are open or while Label everything (under Display, off at opening) is on.
+  const named=()=>{draw();return [...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent.slice(0,2)).sort();};
+  const everything=document.getElementById('label-all');result.labelAllOff=!!everything&&!everything.checked;
+  hoverBody('body:'+other);result.namedHover=named();hoverBody(null);result.namedAway=named();
+  inspector.inspect('body:'+other);result.namedOpen=named();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.namedClosed=named();
+  everything.checked=true;everything.dispatchEvent(new Event('change'));draw();result.labelsAll=depositLabels();
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
   // A barren-first body that glows is named in the same style, its band in its label.
   const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
@@ -726,8 +734,10 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     model's short name, and that model's Bayes factor against barren ground with its band of
     evidence (the full name, the weights and barren ground first on its label's hover), in one
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
-    December 2026; the consistency audit of 7 December 2026, F02), and written always, as every
-    body's name is (the owner's request of 7 December 2026). Nothing in the tree, the
+    December 2026; the consistency audit of 7 December 2026, F02), and written always where it
+    glows (the owner's request of 7 December 2026); one too weak to glow is named only while the
+    pointer rests on it, while its details are open or while Label everything, under Display, is
+    on (the owner's request of 9 December 2026). Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
     is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
@@ -760,10 +770,17 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
-    # Both bodies are named alike at opening: the one a deposit model leads and the barren-first
-    # one, which does not glow, each by its leading deposit model's Bayes factor and band; the
-    # barren-first one's hover says barren ground is first, with its weight.
-    labels = sorted(result["labels"])
+    # At opening the body a deposit model leads, which glows, is named, and the barren-first one,
+    # too weak to glow, is not (the owner's request of 9 December 2026): it is named while the
+    # pointer rests on it and while its details are open, and with Label everything on.
+    assert [label[0][:2] for label in result["labels"]] == ["#1"], result["labels"]
+    assert result["labelAllOff"], result
+    assert result["namedHover"] == result["namedOpen"] == ["#1", "#2"], result
+    assert result["namedAway"] == result["namedClosed"] == ["#1"], result
+    # With Label everything on both are named alike, each by its leading deposit model's Bayes
+    # factor and band; the barren-first one's hover says barren ground is first, with its weight.
+    # The checks below run with it on.
+    labels = sorted(result["labelsAll"])
     assert labels[0] == [
         "#1 Porphyry Cu-Mo · BF 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip

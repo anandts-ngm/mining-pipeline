@@ -279,6 +279,9 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try{
   draw();
+  // The bodies too weak to glow are unnamed at opening; Label everything names them all.
+  result.opening=document.querySelectorAll('#labels .deposit').length;
+  const everything=document.getElementById('label-all');everything.checked=true;everything.dispatchEvent(new Event('change'));draw();
   const written=[...document.querySelectorAll('#labels div')],deposits=written.filter(l=>l.classList.contains('deposit'));
   const boxes=written.map(l=>l.getBoundingClientRect());
   result.overlaps=boxes.flatMap((a,i)=>boxes.map((b,j)=>j>i&&a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom?[written[i].textContent,written[j].textContent]:null)).filter(Boolean);
@@ -297,10 +300,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
 
 def test_every_body_is_named_in_one_style_each_readable_with_a_line_back_where_it_moved(tmp_path):
     """Twenty-four deposit bodies within a few metres of one another, eight of them ranked barren
-    ground first and glowing not at all: every body is named (the owner's request of 7 December
-    2026), each name in the same size, weight, colour and opacity, none over another, the names
-    moved from their bodies led back by a line ending in a dot at the body, and the snapshot
-    draws those lines as well."""
+    ground first and glowing not at all: those eight are unnamed at opening (the owner's request
+    of 9 December 2026), and with Label everything on every body is named (the owner's request
+    of 7 December 2026), each name in the same size, weight, colour and opacity, none over
+    another, the names moved from their bodies led back by a line ending in a dot at the body,
+    and the snapshot draws those lines as well."""
 
     browser = require_browser("a crowd of deposit bodies' names")
     scene = _crowded_scene()
@@ -318,6 +322,7 @@ def test_every_body_is_named_in_one_style_each_readable_with_a_line_back_where_i
         browser, tmp_path, page, "crowd-result", window="1200,800", budget_ms=5000
     )
     assert "error" not in result, result
+    assert result["opening"] == 16, result
     assert result["deposits"] == 24 and len(result["looks"]) == 1, result
     assert result["overlaps"] == [], result
     paths, dots = result["leaders"]
