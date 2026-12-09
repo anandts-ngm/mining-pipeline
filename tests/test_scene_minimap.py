@@ -32,6 +32,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.marked=has(near(x,y,Math.ceil(3*ratio)),like([251,208,101]));
   const all=context.getImageData(0,0,canvas2d.width,canvas2d.height).data;
   result.camera=[has(all,like([138,187,255]),100),has(all,like([141,216,255]),100)];
+  // The licence boundary, black, is drawn over a band of light ground the map's dark ground
+  // would otherwise hide it on: across its western side, the darkest and the lightest pixel,
+  // each under the camera's faint footprint.
+  const [bx,by]=minimap.toCanvas(-100,0),across=[...Array(9).keys()].map(k=>{const p=context.getImageData(Math.round((bx+k-4)*ratio),Math.round(by*ratio),1,1).data;return (p[0]+p[1]+p[2])/3;});
+  result.boundary=[Math.min(...across),Math.max(...across)];
   // Another panel takes its place, and the map is not drawn while it is shut.
   document.querySelector('[data-panel=legend]').click();result.closed=host.hidden;
   document.querySelector('[data-language="mn"]').click();document.querySelector('[data-panel=map]').click();
@@ -71,6 +76,8 @@ def test_the_overview_map_moves_the_camera_and_opens_from_the_action_bar(tmp_pat
     assert abs(east - 50) < 2.5 and abs(north + 30) < 2.5 and up == 100, result
     assert result["kept"] is True and result["marked"] is True, result
     assert result["camera"] == [True, False], result
+    darkest, lightest = result["boundary"]
+    assert darkest < 50 and lightest > 180, result
     assert result["closed"] is True
     assert result["mongolian"] == [
         "Тойм зураг",

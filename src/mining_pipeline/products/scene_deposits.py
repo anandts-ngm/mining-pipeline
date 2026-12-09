@@ -86,25 +86,25 @@ OPENING_RULE = (
     "ground, highest first, equal factors sharing a rank. Every body is shown when the page "
     "opens, and carries its label in the scene, its band of evidence in it."
 )
-#: How a body is drawn (the owner's requests of 24 and 30 November 2026 and decisions of 3 and 7
-#: December 2026): in the colour of the quantity of the model it was found in
-#: (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was measured, as a shell's does; its
-#: leading deposit model in that model's colour (``color_ramps.DEPOSIT_MODEL_COLOURS``) on its
-#: label's dot, its details, the legend and the layer tree, and as its fill while the reader asks
-#: for it; glowing white by the band of that model's Bayes factor alone
-#: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid where it
-#: glows and see-through where it does not, so what lies inside a body too weak to glow shows.
+#: How a body is drawn (the owner's requests of 24 and 30 November and 9 December 2026 and
+#: decisions of 3 and 7 December 2026): its leading deposit model in that model's colour
+#: (``color_ramps.DEPOSIT_MODEL_COLOURS``) on its label's dot, its details, the legend and the
+#: layer tree, and as its fill when the page opens; switched off, in the colour of the quantity of
+#: the model it was found in (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was
+#: measured, as a shell's does; glowing white by the band of that model's Bayes factor alone
+#: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid whether it
+#: glows or not.
 GLOW_RULE = (
     "Each deposit-hypothesis body is drawn in the colour of the quantity it was found in: "
     "a chargeable body yellow, a magnetic body red (a body of a resistivity model would be "
     "green), so its colour says what was measured, as a shell's does. Its leading deposit model, "
     "the model its run ranks highest other than barren ground, is named on its label after a dot "
-    "in that model's colour; Colour bodies by deposit model, under Display, fills the bodies in "
-    "their models' colours instead. It glows white as strongly as that model's Bayes factor "
+    "in that model's colour; Colour bodies by deposit model, under Display and on when the page "
+    "opens, fills the bodies in their models' colours instead. It glows white as strongly as that model's Bayes factor "
     "against barren ground: no glow below 3, a faint glow from 3 to 20 (positive evidence on the "
     "scale of Kass and Raftery, 1995), a bright glow from 20 to 150 (strong) and the brightest "
-    "above 150 (very strong). A body that glows is drawn solid, and one that does not "
-    "see-through, so what lies inside it shows. A body the run ranks barren ground first for "
+    "above 150 (very strong). Every body is drawn solid, whether it glows or not. A body the run "
+    "ranks barren ground first for "
     "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
     "same rule; its details say barren ground is first."
 )
@@ -141,14 +141,14 @@ DEPOSIT_NOTE = (
     "with barren ground's weight, are in its details. In each area the bodies are ranked "
     "by their leading deposit model's Bayes factor against barren ground, highest first, equal "
     "factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
-    "Every body is shown when the page opens, solid if it glows and see-through if it does not, "
-    "so what lies inside it shows. Its colour says what was measured: each is "
+    "Every body is shown when the page opens, solid whether it glows or not. Its colour can say "
+    "what was measured: each is "
     "filled in the colour of the quantity of the model it was found in, chargeability yellow and "
     "magnetic susceptibility or magnetisation red (resistivity or conductivity green), one colour "
     "for each quantity and not by value. Its deposit type is the dot on its label, in its leading "
     "deposit model's colour, which the legend and the layer tree give too; Colour bodies by "
-    "deposit model, under Display, fills the bodies in their models' colours instead. Its white "
-    "glow says how strong the evidence is, "
+    "deposit model, under Display, fills the bodies in their models' colours instead, and is on "
+    "when the page opens. Its white glow says how strong the evidence is, "
     "by that model's Bayes factor against barren ground: no glow below 3, a faint glow from 3 to "
     "20 (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from 20 to 150 "
     "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
@@ -170,8 +170,7 @@ DEPOSIT_NOTE = (
 CROSSING_NOTE = (
     "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is "
     "drawn thicker, in the body's colour with a dark rim, through the body's surface, while the "
-    "body is shown solid; through a body drawn see-through, one that does not glow, the hole "
-    "itself shows. A stretch is found as the deposit check finds it: a sample every "
+    "body is shown. A stretch is found as the deposit check finds it: a sample every "
     f"{TRACE_STEP_M:g} m down the hole's drawn path is inside the body where it lies in one of the "
     "body's own cells (inside its footprint between its top and base where the run recorded no "
     "cells), and a stretch runs from the top of its first sample inside to the base of its last. "

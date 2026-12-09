@@ -162,7 +162,7 @@ const SceneSnapshot = (() => {
     // -------------------------------------------------------------------------------- the legend
     /** A swatch as the legend panel draws it: its colour, the darker one of its stripes or dots,
         its opacity, and how it is drawn (striped, dotted below the depth of investigation, a dot
-        as on a body's label, glowing, or an outline's dots on a chip of light ground). */
+        as on a body's label, glowing, or an outline's dashes on a chip of light ground). */
     type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; dots: boolean; round: boolean; glow: string; outline: string};
     type Tick = {at: number; text: string; marked: boolean};
     type Line =
@@ -186,7 +186,7 @@ const SceneSnapshot = (() => {
         const dark = dots ? painted[0] : stripes ? painted[painted.length - 1] : "";
         const colour = dots ? base || painted.find(c => c !== dark) || dark : stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
         return {colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, dots, round: el.classList.contains("dot"),
-            glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dotted") ? style.getPropertyValue("--dot").trim() : ""};
+            glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dashed") ? style.getPropertyValue("--dash").trim() : ""};
     }
     function scaleBar(el: HTMLElement): Line {
         const at = (span: HTMLElement) => (parseFloat(span.style.left) || 0) / 100;
@@ -314,7 +314,7 @@ const SceneSnapshot = (() => {
         ctx.save(); ctx.globalAlpha *= s.opacity;
         if (s.outline) {
             ctx.fillStyle = "#d8d2c4"; ctx.fillRect(x, y, size, size); ctx.fillStyle = s.outline;
-            for (let k = 0.1; k < 1; k += 0.4) ctx.fillRect(x + k * size, y + 0.4 * size, 0.2 * size, 0.2 * size);
+            for (const k of [0, 0.6]) ctx.fillRect(x + k * size, y + 0.42 * size, 0.4 * size, 0.16 * size);
             ctx.restore(); return;
         }
         if (s.glow) { ctx.shadowColor = s.glow; ctx.shadowBlur = 0.6 * size; }

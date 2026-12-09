@@ -103,9 +103,9 @@ const appearance={...SceneLook.DEFAULTS};
 // A deposit body is filled in the colour of the quantity it was found in (its record's colour,
 // color_ramps.BODY_FILL_COLOURS), so its hue says what was measured, as a shell's does; its
 // leading deposit model's colour is the dot on its label and in the legend and the layer tree.
-// This switch, under Display and off when the page opens, fills it in that model's colour
-// instead.
-let colourByModel=false;
+// This switch, under Display and on when the page opens (the owner's request of 9 December
+// 2026), fills it in that model's colour instead.
+let colourByModel=true;
 // A magnetic model's solids stop at its depth of investigation, below which the readings
 // constrain the model too weakly to draw a body (the owner's decision of 4 December 2026). Its
 // shells' parts beyond it, where the model still holds their level, are drawn only while this
@@ -115,7 +115,7 @@ let colourByModel=false;
 // only infer it beneath cover.
 let showBeyond=false;
 // The dots stand on whichever of the planes of east and north, north and up or east and up a
-// face turns most towards, so a face of any slope carries them. As the dotted outlines' do
+// face turns most towards, so a face of any slope carries them. As a dashed line's dashes do
 // (SceneLines), their centres are fixed in the world, a whole power of two metres apart that
 // keeps them between STIPPLE_PX and twice that many pixels apart on the screen, and every other
 // dot fades out as the camera draws back towards the next power of two; each dot is
@@ -221,7 +221,7 @@ const geoMeshes: GeoMesh[]=[];const geoVisible: boolean[]=[];
 // A shell that opens hidden may keep its geometry in a file beside the page (its record's
 // geometry) until it is first shown; three.js loads it then and tells the page its box and the
 // surface it draws (installed).
-S.bodies.forEach((bd,i)=>{meshes.push({name:bd.name,colour:bd.colour,deposit:!!bd.deposit,bounds:null,geometry:'idle',stripes:bd.pattern==='stripes'});
+S.bodies.forEach((bd,i)=>{meshes.push({name:bd.name,colour:bd.deposit?depositFill(i):bd.colour,deposit:!!bd.deposit,bounds:null,geometry:'idle',stripes:bd.pattern==='stripes'});
  visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
 // A shell's certain core and widest extent (its record's certainty) are no layers of their own.
 // Where a shell's model holds its sensitivity ensemble (its member_agreement) the reader chooses
@@ -251,7 +251,7 @@ const isDeposit=(i: number)=>!!S.bodies[i].deposit;
 const levelKey=S.bodies.map((bd,i)=>isDeposit(i)||isCoincidence(i)||certaintyOf[i]>=0?'':`${bd.scope||''}\n${String(bd.quantity||'').toLowerCase()}`);
 const levelSiblings=(i: number)=>levelKey[i]?S.bodies.map((_,j)=>j).filter(j=>j!==i&&levelKey[j]===levelKey[i]):[];
 // The evidence row of the bodies that do not glow, their factor below 3.
-const EVIDENCE_NONE='below 3: no glow, see-through';
+const EVIDENCE_NONE='below 3: no glow';
 // How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
 // factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
 // deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
@@ -274,14 +274,11 @@ function recolourDeposits(){meshes.forEach((m,i)=>{if(S.bodies[i].deposit)m.colo
  for(const x of crossings)if(x.mesh)x.mesh.colour.splice(0,3,...depositFill(x.body));}
 const FILL_NAMES=SceneInspection.FILL_NAMES;
 // Nothing is drawn see-through but by the reader's choice (the owner's decision of 3 December
-// 2026), save a deposit body that does not glow: the shells take the shell opacity, the ground
-// the ground opacity, and isolating a layer ghosts the others. A coincidence volume and a
-// glowing deposit body are solid whatever the shell opacity, so lowering it shows them inside
-// the shells around them. A deposit body that does not glow, its evidence too weak to call a
-// target, is drawn at DEPOSIT_SEE_ALPHA whatever the shell opacity (the owner's choice of 7
-// December 2026, which partly reverses that decision), so the holes, sections and bodies
-// inside it show and the solid bodies are the ones the eye goes to.
-const DEPOSIT_SEE_ALPHA=0.45;
+// 2026): the shells take the shell opacity, the ground the ground opacity, and isolating a layer
+// ghosts the others. A coincidence volume and a deposit body, glowing or not, are solid whatever
+// the shell opacity, so lowering it shows them inside the shells around them (the owner's
+// request of 9 December 2026 that the bodies read as bodies, where one that did not glow was
+// drawn see-through).
 // Shells of one inversion share faces: every solid of a model is cut where its resolved ground
 // ends by the same depth of investigation and ground, its chargeable classes are its
 // chargeable-threshold solid split in two, and a percentile level and a fixed one can lie a few
@@ -310,7 +307,7 @@ const GROUND_RANK=Math.max(0,...BODY_RANK)+1;
 // tree sets (layerAlpha); deposit bodies and coincidences are drawn as they always are whatever
 // either is.
 const layerAlpha: Record<number, number>={};
-function bodyOpacity(i: number){return isCoincidence(i)?1:isDeposit(i)?(glowOf(i)>0?1:DEPOSIT_SEE_ALPHA):bodyAlpha*(layerAlpha[i]??1);}
+function bodyOpacity(i: number){return isCoincidence(i)||isDeposit(i)?1:bodyAlpha*(layerAlpha[i]??1);}
 // Isolating a shell (its certainty shells with it) or a geological surface draws every other
 // shell and surface shown as a faint ghost, GHOST_ALPHA opaque: in the see-through pass, after
 // the solid ones and writing no depth, so it never hides the one isolated, and never
@@ -722,10 +719,9 @@ const tracedHoles=holes.some(o=>o.kind!=='proposed'&&(o.path?.length??0)>1);let 
 const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
 // Each stretch of a hole inside a deposit-hypothesis body (scene_deposits.hole_crossings): a
 // sleeve as wide as a proposed hole's target interval, in the body's fill as it is drawn, drawn
-// while the body, solid, and the hole are shown: through a body drawn see-through the hole itself
-// shows. A stretch whose body the page lacks is not drawn.
+// while the body and the hole are shown. A stretch whose body the page lacks is not drawn.
 const crossings=holes.flatMap((o,i)=>(o.h.deposit_crossings||[]).map(c=>{const body=nodeIndex.get(c.node_id),piece=o.path?SceneDrillLogs.along(o.path,c.from_m,c.to_m):null;
- return {c,hole:i,body:body??-1,placed:!!piece&&body!==undefined,mesh:piece&&body!==undefined?holeMesh([{path:piece}],SceneInspection.hexColour(c.colour)??drillStyle.planned_color,drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>x.placed);
+ return {c,hole:i,body:body??-1,placed:!!piece&&body!==undefined,mesh:piece&&body!==undefined?holeMesh([{path:piece}],colourByModel&&modelColour(body)||(SceneInspection.hexColour(c.colour)??drillStyle.planned_color),drillStyle.proposed_target_radius_m,drillStyle.trace_minimum_px+4):null};})).filter(x=>x.placed);
 const crossingShown=(x: typeof crossings[number])=>showHoles&&visible[x.body]&&bodyOpacity(x.body)>=1&&holeAreaShown(x.hole);
 // Where the camera was when the drill symbols were last drawn, which the track labels follow.
 let drillView: DrillView | null=null;
@@ -1197,7 +1193,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  if(arrows)html+=note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.",ARROW_M));
  return html+displayNotes(note);}
 // The look switches under Display (SceneLook), the lines (SceneLines) and focus, in one note.
-const LOOK_NOTE="Presentation only: the look switches under Display change how the view is drawn, never a value, a colour scale or a body's extent. Soft light gives part of the key light to the sky and the ground, so a face lit head-on keeps its legend's colour and a face turned away keeps more of its light; Shade the hollows darkens the solids where they fold in; Firmer rims makes a see-through shell more opaque where it turns away from the eye; Nearer see-through shell in front weights each see-through shell and geological surface by how near it lies, by no more than two sorted layers differ, and leaves the see-through ground and the sections unweighted; Haze and sky fades only what lies well beyond the point the camera turns about toward the horizon's colour and lightens the backdrop at the horizon; the ground's relief is lit from four directions; hidden stretches of lines are drawn dashed; a hole is drawn as a lit tube where it is wider on the screen than its line. Bodies from cells draws a deposit body contoured between its cells' centres, blocky on the cells' faces, on the faces with smoothed light (as the page opens), or fully smoothed, never more than half a cell from the faces; its details always read its cells. Every line keeps one width on the screen with a dark casing, the licence boundary widest, then the areas, the survey lines, the tracks and routes and the contours, and a snapshot draws it as many times wider as its picture is larger. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
+const LOOK_NOTE="Presentation only: the look switches under Display change how the view is drawn, never a value, a colour scale or a body's extent. Soft light gives part of the key light to the sky and the ground, so a face lit head-on keeps its legend's colour and a face turned away keeps more of its light; Shade the hollows darkens the solids where they fold in; Firmer rims makes a see-through shell more opaque where it turns away from the eye; Nearer see-through shell in front weights each see-through shell and geological surface by how near it lies, by no more than two sorted layers differ, and leaves the see-through ground and the sections unweighted; Haze and sky fades only what lies well beyond the point the camera turns about toward the horizon's colour and lightens the backdrop at the horizon; the ground's relief is lit from four directions; hidden stretches of lines are drawn dashed; a hole is drawn as a lit tube where it is wider on the screen than its line. Bodies from cells draws a deposit body contoured between its cells' centres (as the page opens), blocky on the cells' faces, on the faces with smoothed light, or fully smoothed, never more than half a cell from the faces; its details always read its cells. Every line keeps one width on the screen: the licence boundary a thin black line and the areas' outlines a thin dashed black one, neither cased, then, each narrower than the one before and with a dark casing, the survey lines, the tracks and routes and the contours; a snapshot draws a line as many times wider as its picture is larger. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour with a soft roll-off toward white; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Draped images, sections, samples and holes are drawn unlit in their legends' colours."));
@@ -1368,8 +1364,7 @@ function wireHud(){
 // in it, as Blueprint's minimal icon buttons (the owner's decision of 4 December 2026): frame
 // the layer in the view; for a shell or a geological surface isolate it (Isolate as its details
 // give it), show its details and, for a shell, set its own opacity on a slider beneath the row.
-// A deposit body and a coincidence have no opacity of their own (a deposit body is solid where
-// it glows and see-through where it does not, a coincidence solid). The
+// A deposit body and a coincidence have no opacity of their own (both are solid). The
 // actions are faded out rather than hidden while the row is not in use, since a hidden button
 // cannot take the keyboard's focus and Tab would pass them by; they stay while one is pressed
 // (a layer isolated, a slider open), and on a screen without a pointer that hovers. They lie
@@ -1584,7 +1579,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +`<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid where they glow and see-through where they do not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  if(shellExtent!=='shell'&&ensemble.some((has,i)=>has&&!!shellOn[i]))entries.push({key:'certainty',order:legendOrder('certainty',0),
@@ -1613,14 +1608,14 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  if(planned.length){const shownPlanned=planned.filter(m=>texturedVisible[m.toggle]),c=S.textured![planned[0].index].trench!.outline_rgb||[0.19,0.16,1];
   entries.push({key:'proposed-trenches',order:legendOrder('drilling',300000),ticks:[...new Set(planned.map(toggleTick))],
    html:`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length||planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, its walls upright for their lowest 1.52 m, pits as square pits, nothing where nothing is dug; far off a line along what is dug, ticked at each bench and squared at each pit. Labelled with its id."))}</small></div></div>`});}
- // A dotted outline's swatch is a row of its dots on a chip of light ground, as it is drawn on the
- // ground image; the panel's own dark ground would hide black dots.
- const outlines=new Map<string, {classes: SceneOverlay['classes']; dotted: boolean; ticks: string[]; category: string; first: number}>();
+ // A dashed outline's swatch is a row of its dashes on a chip of light ground, as it is drawn on
+ // the ground image; the panel's own dark ground would hide black ones.
+ const outlines=new Map<string, {classes: SceneOverlay['classes']; dashed: boolean; ticks: string[]; category: string; first: number}>();
  (S.overlays||[]).forEach((ov,oi)=>{const name=ov.name||ov.title||'',key=`outline:${name}`,tick=`input[data-ov="${oi}"]`;if(!overlayVisible[oi]&&!held(key,tick))return;
-  const entry=outlines.get(name)||{classes:[],dotted:ov.line_style==='dotted',ticks:[],category:categoryOf(ov,'overlay'),first:oi};outlines.set(name,entry);entry.ticks.push(tick);
+  const entry=outlines.get(name)||{classes:[],dashed:ov.line_style==='dashed',ticks:[],category:categoryOf(ov,'overlay'),first:oi};outlines.set(name,entry);entry.ticks.push(tick);
   ov.classes.forEach(c=>{const kept=entry.classes.find(k=>k.key===c.key);if(kept)kept.count+=c.count;else entry.classes.push({...c});});});
- outlines.forEach(({classes,dotted,ticks,category,first},name)=>{entries.push({key:`outline:${name}`,order:legendOrder(category,400000+first),ticks,
-  html:`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=css(c.colour);return `<div><span class="sw${dotted?' dotted':''}" style="${dotted?`--dot:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`});});
+ outlines.forEach(({classes,dashed,ticks,category,first},name)=>{entries.push({key:`outline:${name}`,order:legendOrder(category,400000+first),ticks,
+  html:`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=css(c.colour);return `<div><span class="sw${dashed?' dashed':''}" style="${dashed?`--dash:${k}`:`background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`});});
  if(isolated)prefix=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`;
  // The ground image's own element is kept beside the list while no entry holds it.
  body.prepend(surfaceEntry);surfaceEntry.hidden=!sd;
@@ -1790,10 +1785,10 @@ function mapExtent(): Extent{const points=(S.boundary||[]).flat();if(!points.len
  return [box[0]-pad,box[1]-pad,box[2]+pad,box[3]+pad];}
 const minimap=localHole?null:SceneMinimap.create(minimapHost,mapExtent(),(e,n)=>{camera.lookAt([e-O[0],n-O[1],(GZ(e,n)-O[2])*vexag]);draw();});
 // The licence boundary over the outlines the Areas and lines group holds (the areas, the IP lines),
-// each in its own colour and, the areas', dotted, whether or not the 3-D view shows them.
+// each in its own colour and pattern (the areas' dashed), whether or not the 3-D view shows them.
 function minimapLines(): MinimapLine[]{const lines: MinimapLine[]=[],css=(c: Colour)=>`rgb(${c.map(v=>Math.round(v*255)).join(',')})`;
  (S.overlays||[]).forEach((ov,oi)=>{if(categoryOf(ov,'overlay')!=='context')return;const rings=Array.isArray(ov.rings)?ov.rings:overlayRings[oi];if(!rings)return;
-  const colours: Record<string, Colour>={};ov.classes.forEach(c=>{colours[c.key]=c.colour;});rings.forEach(r=>lines.push({points:r.pts,colour:css(colours[r.cls!]||sceneStyle.outline_fallback),width:1.2,dotted:ov.line_style==='dotted'}));});
+  const colours: Record<string, Colour>={};ov.classes.forEach(c=>{colours[c.key]=c.colour;});rings.forEach(r=>lines.push({points:r.pts,colour:css(colours[r.cls!]||sceneStyle.outline_fallback),width:1.2,dashed:ov.line_style==='dashed'}));});
  (S.boundary||[]).forEach(ring=>lines.push({points:ring,colour:css(sceneStyle.boundary),width:1.5}));return lines;}
 // Where the camera stands and the ground its view takes in: each corner of the view's sight
 // carried to the level of the point it looks at, or three spans out where it never reaches it.

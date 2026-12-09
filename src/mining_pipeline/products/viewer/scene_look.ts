@@ -49,7 +49,10 @@
 const SceneLook = (() => {
     type Bodies = "contour" | "blocky" | "smooth" | "full";
     type Look = {soft: boolean; occlusion: boolean; rim: boolean; order: boolean; haze: boolean; groundLight: boolean; hiddenLines: boolean; tubes: boolean; bodies: Bodies};
-    const DEFAULTS: Look = {soft: true, occlusion: true, rim: true, order: true, haze: true, groundLight: true, hiddenLines: true, tubes: true, bodies: "smooth"};
+    // Bodies open contoured between their cells' centres, the surface the body is recorded by,
+    // which reads as the body's shape (the owner's request of 9 December 2026, where the cells'
+    // faces, smooth-lit, read as blocks).
+    const DEFAULTS: Look = {soft: true, occlusion: true, rim: true, order: true, haze: true, groundLight: true, hiddenLines: true, tubes: true, bodies: "contour"};
     /** The switches under Display, in their order: the control's id, the setting, its words. */
     const SWITCHES: {id: string; key: Exclude<keyof Look, "bodies">; label: string}[] = [
         {id: "look-soft", key: "soft", label: "Soft light"},

@@ -9,8 +9,17 @@ const SceneMinimap = (() => {
     const letter = (code) => typeof SceneI18n !== "undefined" ? SceneI18n.letter(code) : code;
     // The largest the map is drawn, in CSS pixels, and the margin kept inside it.
     const WIDTH = 200, MAX_HEIGHT = 160, MIN_HEIGHT = 80, MARGIN = 6;
-    // The light ground a dotted line's dots are drawn on, the colour of its legend swatch's chip.
-    const DOTTED_GROUND = "#d8d2c4";
+    // The light ground a dark line is drawn on, the colour of a dashed legend swatch's chip.
+    const LIGHT_GROUND = "#d8d2c4";
+    // A line as dark as this or darker (its relative luminance, 0 to 255) is drawn on the light
+    // ground: the licence boundary and the areas' outlines are black.
+    const DARK = 80;
+    const darkLine = (css) => {
+        const rgb = /rgb\((\d+),(\d+),(\d+)\)/.exec(css.replace(/\s/g, ""));
+        return !!rgb && 0.2126 * +rgb[1] + 0.7152 * +rgb[2] + 0.0722 * +rgb[3] <= DARK;
+    };
+    // A dashed line's dash and gap, in line widths.
+    const DASH = [4, 2.5];
     // The page's colours the map draws its camera and its words in, the custom properties of the
     // page's style named here (Blueprint's blue 5 for the camera, its gold 5 for the point it looks
     // at, the text's light gray 5), with the same colours where the style gives none.
@@ -57,8 +66,8 @@ const SceneMinimap = (() => {
             context.clearRect(0, 0, width, height);
             context.lineJoin = "round";
             context.lineCap = "round";
-            // A dotted line is drawn in its dots over a band of light ground, as its legend swatch
-            // shows it: the map's own dark ground would hide black dots.
+            // A dark line is drawn over a band of light ground, as a dashed legend swatch shows
+            // it: the map's own dark ground would hide it.
             for (const line of lines) {
                 if (line.points.length < 2)
                     continue;
@@ -67,11 +76,13 @@ const SceneMinimap = (() => {
                     context.lineTo(x, y);
                 else
                     context.moveTo(x, y); });
-                if (line.dotted) {
-                    context.strokeStyle = DOTTED_GROUND;
+                if (darkLine(line.colour)) {
+                    context.strokeStyle = LIGHT_GROUND;
                     context.lineWidth = line.width + 1.6;
                     context.stroke();
-                    context.setLineDash([line.width, line.width]);
+                }
+                if (line.dashed) {
+                    context.setLineDash(DASH.map(k => k * line.width));
                     context.lineCap = "butt";
                 }
                 context.strokeStyle = line.colour;

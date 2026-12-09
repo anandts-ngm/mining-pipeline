@@ -1,9 +1,10 @@
 """The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
 shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
 choice of 7 December 2026), its leading deposit model's colour on its label's dot, glowing in one
-white as strongly as that model's Bayes factor against barren ground, none below 3, solid where it
-glows and see-through where it does not; a body whose run ranks barren ground first is filled like
-the rest and glows by the same rule. Colour bodies by deposit model, under Display, fills them in
+white as strongly as that model's Bayes factor against barren ground, none below 3, and solid
+whether it glows or not (the owner's request of 9 December 2026); a body whose run ranks barren
+ground first is filled like the rest and glows by the same rule. Colour bodies by deposit model,
+under Display and on when the page opens (the owner's request of 9 December 2026), fills them in
 their models' colours."""
 
 from __future__ import annotations
@@ -127,6 +128,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const wait=()=>{try{const ground=surfaces[surfaceIndex];if(!ground||ground.status!=='ready'){draw();setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],1000);
   result.opened=S.bodies.map((_,i)=>visible[i]);result.opacity=S.bodies.map((_,i)=>bodyOpacity(i));
+  // Colour bodies by deposit model opens on; the quantities' fills are read with it off.
+  const tick=document.getElementById('by-model');result.byModelOn=!!tick&&tick.checked;tick.checked=false;tick.dispatchEvent(new Event('change'));
   result.ticks=[...document.querySelectorAll('#layers-deposits input[data-i]')].map(t=>t.checked);
   // How much each body's halo brightens a ring of the screen just outside its silhouette, per
   // channel (the picture with the bodies shown less the picture with them hidden), and the
@@ -145,7 +148,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
   draw();result.labelDots=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
   result.treeDots=[...document.querySelectorAll('#layers-deposits .sw')].map(s=>[s.className,s.style.background]);
   // Colour bodies by deposit model, under Display.
-  const tick=document.getElementById('by-model');result.byModelOff=!!tick&&!tick.checked;
   tick.checked=true;tick.dispatchEvent(new Event('change'));
   result.byModel=read().map(s=>s.centre);result.legendByModel=document.getElementById('legend-layers').textContent;
   result.labelDotsByModel=[...document.querySelectorAll('#labels .deposit')].map(l=>l.style.getPropertyValue('--swatch'));
@@ -178,13 +180,9 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert "error" not in result, result
     assert result["glError"] == 0
     assert all(result["opened"]) and result["ticks"] == [True] * len(BODIES), result
-    # A body that glows is solid and one that does not see-through, whatever its run ranks first
-    # (the owner's choice of 7 December 2026).
-    assert result["opacity"] == [1, 1, 1, 0.45, 1, 0.45, 1]
-    # What lies behind a see-through body shows through it: its red, the fill's strongest channel,
-    # rises above the grey view behind it by less than three quarters of a solid red body's.
-    lift = np.array(result["centre"], float)[:, 0] - np.array(result["behind"], float)[:, 0]
-    assert max(lift[3], lift[5]) < 0.75 * lift[1], lift
+    # Every body is solid, whether it glows or not and whatever its run ranks first (the owner's
+    # request of 9 December 2026, where one that did not glow was see-through).
+    assert result["opacity"] == [1] * len(BODIES)
     ring = np.array(result["ring"])
     very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
     # The halo: brightest for very strong evidence, then strong, then positive; none below 3; a
@@ -233,9 +231,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         assert 0 < lead < toward_key.sum() - away.sum(), (k, lit[k], hard[k])
 
     # Toward its silhouette a glowing body turns whiter, the more so the stronger its evidence: its
-    # saturation falls; a body below 3 turns no whiter. Being see-through, its firmer rim (the
-    # page opens with it) lets less of the grey behind it through there, so its colour is if
-    # anything stronger toward its silhouette.
+    # saturation falls; a body below 3 turns no whiter.
     whiter = saturation(centre) - saturation(rim)
     assert whiter[0] > whiter[1] > whiter[2] > 0.07, (whiter, centre, rim)
     assert whiter[3] < 0.03 and whiter[5] < 0.03, whiter
@@ -245,11 +241,11 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert len(result["labelDots"]) >= 4 and dots <= models, result["labelDots"]
     assert all("dot" in kind.split() for kind, _ in result["treeDots"]), result["treeDots"]
     assert {background.replace(" ", "") for _, background in result["treeDots"]} == models
-    # Colour bodies by deposit model is off when the page opens; on, it fills the bodies in their
+    # Colour bodies by deposit model is on when the page opens; on, it fills the bodies in their
     # models' colours (the porphyry's copper, its green about 0.58 of its red and its blue about
-    # 0.36) and the legend names the deposit types as the fill; off again, the quantities' colours
-    # come back. The labels' dots keep the models' colours throughout.
-    assert result["byModelOff"], result
+    # 0.36) and the legend names the deposit types as the fill; off, the quantities' colours come
+    # back. The labels' dots keep the models' colours throughout.
+    assert result["byModelOn"], result
     by_model = np.array(result["byModel"])
     green, blue = _ratios(
         color_ramps.hex_to_rgb(color_ramps.DEPOSIT_MODEL_COLOURS["porphyry_cu_mo"])
@@ -274,7 +270,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "Evidence (white glow)",
         "very strong, a Bayes factor above 150: brightest glow (2)",
         "positive, a Bayes factor of 3 to 20: faint glow (2)",
-        "below 3: no glow, see-through (2)",
+        "below 3: no glow (2)",
         "Kass and Raftery, 1995",
         "Barren ground ranked first",
         "Barren ground ranked first, drawn as the rest: 2, 1 of them glowing",

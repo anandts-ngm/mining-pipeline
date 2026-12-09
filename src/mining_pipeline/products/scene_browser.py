@@ -505,7 +505,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hud select{width:100%}
 #hud .sw,#legend .sw,#panel .sw{display:inline-block;flex:none;width:12px;height:12px;margin-top:2px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);vertical-align:-1px}
 #legend .sw.glow{box-shadow:0 0 6px 1px var(--glow),inset 0 0 0 1px rgba(255,255,255,.35)}
-#legend .sw.dotted{background:linear-gradient(90deg,var(--dot) 0 2px,transparent 0) 1px 50%/4px 2px repeat-x,#d8d2c4}
+#legend .sw.dashed{background:linear-gradient(90deg,var(--dash) 0 5px,transparent 0) 0 50%/8px 1.5px repeat-x,#d8d2c4}
 #hud .proposed-hole{padding-left:24px}#hud .proposed-hole .sw{margin:0}
 #hud small,#legend small{color:var(--muted);font-size:var(--fs-note)}
 #hud label.shell small{display:block;margin-top:1px}

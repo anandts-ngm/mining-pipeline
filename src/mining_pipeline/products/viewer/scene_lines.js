@@ -13,29 +13,32 @@
    A line here keeps one width on the screen at any distance: each segment is a quad laid on the
    screen round its two ends, as wide as the line and its casing, and the fragment shader keeps
    the pixels within the line's half width of the segment (a capsule, so joints and ends are
-   round): its core in the line's colour and a casing round it in a dark tone (a light one round a
-   dark line). The casing is drawn first for the whole line, so no segment's casing covers its
+   round): its core in the line's colour and, where its weight has one, a casing round it in a dark
+   tone (a light one round a dark line). The casing is drawn first for the whole line, so no segment's casing covers its
    neighbour's core. Widths are CSS pixels, drawn times the device's pixel ratio and times a
    snapshot's scale, so a print at four times the screen draws its lines four times as wide, as
    it draws everything else. Edges are smoothed by the canvas's multisampling (alpha to coverage).
    A line on the ground is laid on the ground's own triangles and pulled toward the eye by PULL of
    its half widths, so the relief beside it does not cut into it; where the ground or a body still
    hides it, it is drawn again dashed and faint (``hidden``) rather than left out. Lines are
-   weighted by their place in the hierarchy (WEIGHTS).
+   weighted by their place in the hierarchy, the licence boundary and the areas thin and uncased
+   beside it (WEIGHTS).
 
-   Dots and dashes keep their size on the screen and their place on the ground: their centres lie
-   a whole power of two of metres apart along the line, the power that spaces them between a
-   least spacing and twice that in pixels, every other one fading out as the camera draws back
-   toward the next power (the areas' dotted outlines, the owner's choice of 24 November 2026), so
-   they do not crawl along the line as the camera moves. Nothing here changes a value. */
+   Dashes keep their size on the screen and their place on the ground: they repeat every whole
+   power of two of metres along the line, the power that spaces them between a least spacing and
+   twice that in pixels, so they do not crawl along the line as the camera moves. Nothing here
+   changes a value. */
 const SceneLines = (() => {
-    // The hierarchy of lines, heaviest first (the drawing standard of the 3-D view: the licence
-    // boundary over the areas over the survey lines over the tracks and routes, then the
-    // contours): each heavier line is wider in its core and in its whole drawn width. ``frame`` is
-    // the view's own grid, floor and droppers and an IP section's frame, hairlines.
+    // The hierarchy of lines, heaviest first (the drawing standard of the 3-D view: the survey
+    // lines over the tracks and routes, then the contours): each heavier line is wider in its core
+    // and in its whole drawn width. ``frame`` is the view's own grid, floor and droppers and an IP
+    // section's frame, hairlines. The licence boundary and the areas' outlines stand outside it:
+    // thin black lines without a casing, the boundary solid and the areas dashed (the owner's
+    // request of 9 December 2026, where they were the two heaviest lines, cased, and read as
+    // doubled lines at a licence's scale).
     const WEIGHTS = {
-        boundary: { width: 3.5, casing: 1.5 },
-        area: { width: 2.75, casing: 1.25 },
+        boundary: { width: 1.5, casing: 0 },
+        area: { width: 1.5, casing: 0 },
         survey: { width: 2.25, casing: 1 },
         track: { width: 1.75, casing: 0.75 },
         contour: { width: 1.25, casing: 0.5 },
@@ -44,9 +47,9 @@ const SceneLines = (() => {
         // over its deposit body), as a hole's sleeve is wider than its trace; outside the order.
         sleeve: { width: 6, casing: 1 },
     };
-    const ORDER = ["boundary", "area", "survey", "track", "contour", "frame"];
+    const ORDER = ["survey", "track", "contour", "frame"];
     // The dark casing round a light line (Blueprint's dark gray 1, #1c2127) and the light one
-    // round a dark line, such as the areas' black dots (Blueprint's light gray 5, #f6f7f9). Not
+    // round a dark line (Blueprint's light gray 5, #f6f7f9). Not
     // Blueprint's black: that is the open feature's rim, kept for it alone
     // (color_ramps.RESERVED_SCENE_COLOURS).
     const DARK_CASING = [0.11, 0.129, 0.153], LIGHT_CASING = [0.965, 0.969, 0.976];
@@ -59,9 +62,6 @@ const SceneLines = (() => {
     // that apart, at HIDDEN_ALPHA of the line's colour and HIDDEN_WIDTH of its core, uncased. A
     // dashed line (``dashed``, a planned line) is dashed the same way, whole and cased.
     const DASH_SPACING_PX = 10, HIDDEN_ALPHA = 0.55, HIDDEN_WIDTH = 0.8;
-    // The round dots of a dotted line: DOT_PX across, centred DOT_SPACING_PX to twice that apart
-    // (the areas' dots as the owner chose them on 24 November 2026).
-    const DOT_PX = 3, DOT_SPACING_PX = 6;
     // three.js's GreaterDepth (6), which the vendored bundle does not name: a hidden stretch is
     // drawn only where something nearer the eye has been drawn over it.
     const GREATER_DEPTH = 6;
@@ -134,10 +134,7 @@ void main(){vec3 a=(modelViewMatrix*vec4(position,1.)).xyz,b=(modelViewMatrix*ve
     // the core, 1 the core, 2 a hidden stretch, dashed and faint), in CSS pixels, smoothed over a
     // pixel at the edge: a segment's capsule, a tick's bar across the line (as thick as the line,
     // ``lineKind`` 1), an arrow's triangle pointing along it (2) or a square (3). ``lineStyle`` 1
-    // dots the line, 2 dashes it;
-    // ``lineDots`` holds the dots' size and least spacing in pixels and the metres a pixel spans a
-    // metre from the eye; a dot is a square DOT_PX on a side, whole within it and smoothed over
-    // the pixel outside, so it is DOT_PX dark pixels across wherever it falls on the pixel grid.
+    // dashes the line. ``linePixel`` is the metres a CSS pixel spans a metre from the eye.
     // ``lineFar`` (metres, pixels) keeps a line only where that many metres a pixel's distance
     // away span fewer pixels than that on the screen: a trench's line, drawn far off where its
     // channel is too narrow to see and left out close up where the channel shows, as a hole's
@@ -145,28 +142,26 @@ void main(){vec3 a=(modelViewMatrix*vec4(position,1.)).xyz,b=(modelViewMatrix*ve
     // three.js's clipping chunk, which the engine puts into every shader of its own, fades the
     // opacity it calls diffuseColor where a material smooths its edges by multisampling, as these
     // do, so the shader keeps one and draws with it.
-    const FRAGMENT = `uniform vec3 lineColour;uniform vec3 lineCasing;uniform float lineAlpha;uniform vec2 lineSize;uniform int linePass;uniform int lineStyle;uniform vec3 lineDots;uniform vec2 lineFar;
+    const FRAGMENT = `uniform vec3 lineColour;uniform vec3 lineCasing;uniform float lineAlpha;uniform vec2 lineSize;uniform int linePass;uniform int lineStyle;uniform float linePixel;uniform vec2 lineFar;
 varying vec4 lineAt;varying float lineMetres;varying float lineEye;varying float lineKind;
 vec4 diffuseColor=vec4(1.);
-float period(float spacing,out float level,out float top){float px=max(lineEye*lineDots.z,1e-6);level=log2(px*spacing);top=ceil(level);return exp2(top);}
-void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*lineDots.z)discard;vec2 at=lineAt.xy/lineAt.z;float len=lineAt.w/lineAt.z,grow=linePass==0?lineSize.y:0.,core=linePass==2?lineSize.x*${HIDDEN_WIDTH.toFixed(2)}:lineSize.x,outside;
+float period(float spacing,out float level,out float top){float px=max(lineEye*linePixel,1e-6);level=log2(px*spacing);top=ceil(level);return exp2(top);}
+void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2 at=lineAt.xy/lineAt.z;float len=lineAt.w/lineAt.z,grow=linePass==0?lineSize.y:0.,core=linePass==2?lineSize.x*${HIDDEN_WIDTH.toFixed(2)}:lineSize.x,outside;
  if(lineKind<.5)outside=(at.y<0.?length(at):at.y>len?length(vec2(at.x,at.y-len)):abs(at.x))-core-grow;
  else if(lineKind<1.5)outside=max(abs(at.x)-lineMetres*.5,abs(at.y)-core)-grow;
  else if(lineKind<2.5){float l=lineMetres*.5,y=at.y/l;outside=max(-at.y-l,abs(at.x)-.6*l*(1.-y)*.5)-grow;}
  else outside=max(abs(at.x),abs(at.y))-lineMetres*.5-grow;
  float a=clamp(.5-outside,0.,1.);
- if(lineStyle==1&&lineKind<.5){float level,top,p=period(lineDots.y,level,top),k=floor(lineMetres/p+.5),px=max(lineEye*lineDots.z,1e-6);
-  a=clamp(1.-(max(abs((lineMetres-k*p)/px),abs(at.x))-lineDots.x*.5-grow),0.,1.);if(mod(k,2.)>.5)a*=smoothstep(0.,.3,top-level);}
- if((linePass==2||lineStyle==2)&&lineKind<.5){float level,top,p=period(${DASH_SPACING_PX.toFixed(1)},level,top);if(fract(lineMetres/p)>.6)a=0.;}
+ if((linePass==2||lineStyle==1)&&lineKind<.5){float level,top,p=period(${DASH_SPACING_PX.toFixed(1)},level,top);if(fract(lineMetres/p)>.6)a=0.;}
  if(linePass==2)a*=${HIDDEN_ALPHA.toFixed(2)};
  a*=diffuseColor.a;if(a<=0.)discard;gl_FragColor=vec4(linePass==0?lineCasing:lineColour,a*lineAlpha);}`;
     /** The uniforms every line shares, set once a frame (``frame``). */
-    const shared = { lineView: { value: [1, 1, 1] }, lineDots: { value: [DOT_PX, DOT_SPACING_PX, 0] } };
+    const shared = { lineView: { value: [1, 1, 1] }, linePixel: { value: 0 } };
     /** Set once a frame: the canvas's device pixels, the device pixels a CSS pixel takes (times a
         snapshot's scale), and the metres a CSS pixel of the screen spans a metre from the eye. */
     function frame(width, height, density, pxm) {
         shared.lineView.value = [width, height, density];
-        shared.lineDots.value = [DOT_PX, DOT_SPACING_PX, pxm];
+        shared.linePixel.value = pxm;
     }
     /** The materials of one set of lines, in the order they are drawn: its casing (where it has
         one), its core and, where asked, its hidden stretches; ``make`` builds a shader material
@@ -174,7 +169,7 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*lineDots.z)discard;vec
     function materials(look, make) {
         const own = (pass) => ({
             ...shared, lineColour: { value: look.colour }, lineCasing: { value: look.casing ?? casingFor(look.colour) }, lineAlpha: { value: look.alpha ?? 1 },
-            lineSize: { value: [look.weight.width / 2, look.weight.casing] }, linePass: { value: pass }, lineStyle: { value: look.dotted ? 1 : look.dashed ? 2 : 0 }, linePull: { value: look.pull ?? PULL },
+            lineSize: { value: [look.weight.width / 2, look.weight.casing] }, linePass: { value: pass }, lineStyle: { value: look.dashed ? 1 : 0 }, linePull: { value: look.pull ?? PULL },
             lineFar: { value: look.far ? [look.far.metres, look.far.px] : [0, 0] },
         });
         const opaque = (look.alpha ?? 1) >= 1 && !look.always;
@@ -222,6 +217,6 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*lineDots.z)discard;vec
         });
         return { step, indices: [...chosen.values()].sort((a, b) => a - b) };
     }
-    return { WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, DOT_PX, DOT_SPACING_PX, PULL, HIDDEN_ALPHA, VERTEX, FRAGMENT,
+    return { WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, PULL, HIDDEN_ALPHA, VERTEX, FRAGMENT,
         casingFor, geometry, frame, materials, reach, weightOf, stationNumbers };
 })();

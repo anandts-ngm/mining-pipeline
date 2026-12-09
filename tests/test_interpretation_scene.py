@@ -115,11 +115,11 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     assert facts["colour_standard"] == color_ramps.STYLE_VERSION
     assert facts["layers"]["drapes"] == ["Terrain hillshade (sun 315/45)"]
     assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Areas"]
-    # The areas are a dotted black line, however the packages colour them; the ground is drawn
+    # The areas are a dashed black line, however the packages colour them; the ground is drawn
     # at 30 % over what lies beneath it.
     payload = json.loads(embedded.group(1))
     (areas,) = payload["overlays"]
-    assert areas["line_style"] == "dotted"
+    assert areas["line_style"] == "dashed"
     assert {tuple(item["colour"]) for item in areas["classes"]} == {(0.0, 0.0, 0.0)}
     assert payload["ground_opacity_over_solids"] == 0.3 and "surface_opacity" not in payload
     stored = json.loads((tmp_path / "out" / "Scene_Facts.json").read_text(encoding="utf-8"))

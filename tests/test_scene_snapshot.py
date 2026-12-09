@@ -182,7 +182,7 @@ def test_the_snapshots_legend_is_the_panels_grouped_entries_kept_within_the_pict
     facts, out = _view(tmp_path)
     page = before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), LEGEND_CHECKS)
     result = browser_result(
-        browser, tmp_path, page, "legend-result", window="1400,470", budget_ms=8000, timeout=120,
+        browser, tmp_path, page, "legend-result", window="1400,420", budget_ms=8000, timeout=120,
     )  # fmt: skip
     assert "error" not in result, result
     width, height = result["view"]
@@ -195,10 +195,10 @@ def test_the_snapshots_legend_is_the_panels_grouped_entries_kept_within_the_pict
     assert titles == [title for title in result["panel"] if title != "Depth of investigation"]
     assert titles[0] == "Deposit-hypothesis bodies (2)"
     lines = [words for _, words in tall["lines"]]
+    # Colour bodies by deposit model is on when the page opens, so the deposit types are the
+    # bodies' colour.
     for words in (
-        "Measured quantity (fill)",
-        "Chargeability (1)",
-        "Deposit type (dot on the label)",
+        "Deposit type (colour)",
         "Cu(-Au-Mo) skarn (1)",
         "Porphyry Cu-Mo(-Au) stockwork (1)",
         "Evidence (white glow)",

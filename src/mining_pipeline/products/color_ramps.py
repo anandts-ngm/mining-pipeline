@@ -367,12 +367,13 @@ SELECTION_ACCENT_COLOUR = "#4c90f0"
 #: the only grey the view draws beside its bodies and shells, which are never grey, lit as a
 #: hillshade is (:func:`scene_style`, ``relief``).
 RELIEF_COLOUR = "#8f8a80"
-#: The licence boundary's line in the 3-D view: a lighter red than the sheets'
-#: (``map_sheets.BOUNDARY_COLOUR``, #bf0d0d), which is made for paper and is lost on the view's
-#: dark backdrop. Against the backdrop's foot and top (:data:`BACKDROP_BOTTOM_COLOUR`,
-#: :data:`BACKDROP_TOP_COLOUR`) this red has a WCAG 2 contrast of 4.05:1 and 1.83:1, the
-#: sheets' 2.5:1 and 1.14:1; it lies 30.2 CIEDE2000 from the relief grey.
-LICENCE_BOUNDARY_SCENE_COLOUR = "#f23333"
+#: The licence boundary's line in the 3-D view: a thin black line without a casing, as the areas'
+#: outlines are black and dashed (the owner's request of 9 December 2026, where it was a lighter
+#: red than the sheets', which keep theirs, ``map_sheets.BOUNDARY_COLOUR``). It is drawn on the
+#: ground, where it has a WCAG 2 contrast of 6.1:1 against the relief grey and lies 44 CIEDE2000
+#: from it; off the ground, against the backdrop's top and foot, 2.9:1 and 1.3:1. It lies 4.7
+#: from the selection's rim, which is told from it by its shape round the picked feature.
+LICENCE_BOUNDARY_SCENE_COLOUR = "#000000"
 #: The measured line in the 3-D view, drawn through whatever lies in front of it: a yellow green
 #: no layer draws data in.
 MEASURE_COLOUR = "#d6ff59"
@@ -455,7 +456,7 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 #:
 #: - chargeability: plasma's yellow end, the IP sections' anomalous yellow;
 #: - magnetic (susceptibility and magnetisation amplitude): the geophysics rainbow's red,
-#:   softened, so it is no alarm red and stays clear of the licence boundary's red line;
+#:   softened, so it is no alarm red;
 #: - resistivity and conductivity: viridis's green. No deposit-hypotheses run yet scores a body
 #:   in a resistivity model; the colour is kept for the first one.
 #:
@@ -463,9 +464,9 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 #: within a hue window that keeps its palette's intent (OKLCH 94 to 114 degrees for the yellow,
 #: 18 to 40 for the red, 128 to 160 for the green), for the largest smallest CIEDE2000 to the
 #: other two, to every colour the view keeps for one meaning (:data:`RESERVED_SCENE_COLOURS`), to
-#: the trench brown, the proposed trenches' colour, the licence boundary's red
-#: (:data:`LICENCE_BOUNDARY_SCENE_COLOUR`) and the backdrop's two ends
-#: (:data:`BACKDROP_TOP_COLOUR`, :data:`BACKDROP_BOTTOM_COLOUR`), for normal
+#: the trench brown, the proposed trenches' colour, the licence boundary's line (red when they
+#: were searched, black since 9 December 2026, :data:`LICENCE_BOUNDARY_SCENE_COLOUR`) and the
+#: backdrop's two ends (:data:`BACKDROP_TOP_COLOUR`, :data:`BACKDROP_BOTTOM_COLOUR`), for normal
 #: vision and for protan and deutan vision as Machado, Oliveira and Fernandes (2009) simulate it.
 #: The red, the nearest to anything, was then searched again among the sRGB codes about it, since
 #: rounding to a code moves a colour by a few tenths.

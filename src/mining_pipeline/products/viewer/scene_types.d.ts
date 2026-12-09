@@ -293,7 +293,7 @@ type SceneDeposit = {
         before 30 November 2026 has none, and glows by ``evidence``. */
     glow?: 'weak' | 'positive' | 'strong' | 'very strong';
     /** Its run ranks barren ground above every deposit model: drawn as every other body is,
-        solid where it glows and see-through where it does not, its label saying so. */
+        solid, its label saying so. */
     barren_first?: boolean;
     /** The kind of body the inventory drew: ``magnetic``, or ``electrical`` (chargeable). */
     method: string;
@@ -783,8 +783,8 @@ type SceneOverlay = EvidenceRecord & {
         them: the view's areas, observed lines (the IP lines), trenches (historical or proposed,
         each named at its first point whatever its size on the screen) or any other feature. */
     label_role?: 'area' | 'line' | 'trench' | 'feature';
-    /** How its outlines are drawn: a dotted line (the areas'), else a solid line. */
-    line_style?: 'dotted';
+    /** How its outlines are drawn: a dashed line (the areas'), else a solid line. */
+    line_style?: 'dashed';
     /** Below a half, its outlines are contours, drawn at the contours' weight
         (SceneLines.weightOf): the contours drawn between a grid's cell centres. */
     line_width?: number;
@@ -1311,7 +1311,7 @@ type Clip = {mode: 0} | ClipSlab | ClipAbove;
 
 /** A line on the overview map, in world eastings and northings, with its CSS colour and width,
     and whether it is dotted. */
-type MinimapLine = {points: number[][]; colour: string; width: number; dotted?: boolean};
+type MinimapLine = {points: number[][]; colour: string; width: number; dashed?: boolean};
 /** The camera on the overview map, in world eastings and northings: where it stands, the point
     it looks at and the ground its view takes in. */
 type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};

@@ -1154,7 +1154,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             return marks;
         }
         function installOverlay(oi, rings) {
-            const ov = S.overlays[oi], colours = new Map(ov.classes.map(c => [c.key, c.colour])), dotted = ov.line_style === "dotted", weight = SceneLines.weightOf(ov);
+            const ov = S.overlays[oi], colours = new Map(ov.classes.map(c => [c.key, c.colour])), dashed = ov.line_style === "dashed", weight = SceneLines.weightOf(ov);
             const byClass = new Map();
             rings.forEach((ring, ri) => {
                 if (ring.pts.length < 2)
@@ -1168,7 +1168,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             });
             const sets = [];
             byClass.forEach((group, cls) => {
-                const set = lineSet(group.paths, { colour: colours.get(cls) || o.style.outline_fallback, weight, dotted, hidden: true }, `overlay:${oi}`, ORDER.lines, group.marks);
+                const set = lineSet(group.paths, { colour: colours.get(cls) || o.style.outline_fallback, weight, dashed, hidden: true }, `overlay:${oi}`, ORDER.lines, group.marks);
                 if (set)
                     sets.push(set);
             });
@@ -1215,7 +1215,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const weight = { width: built.weight.width + 2, casing: built.weight.casing + 0.5 };
             highlightSet = lineSet([path], { colour: (ring && colours.get(ring.cls)) || o.style.outline_fallback, weight }, "", ORDER.lines + 0.5, ring ? stationMarks(ring, path) : []);
         }
-        // The licence boundary, the heaviest line on the ground.
+        // The licence boundary, a thin black line on the ground.
         const boundary = lineSet((S.boundary || []).map(ring => draped(ring)), { colour: o.style.boundary, weight: SceneLines.WEIGHTS.boundary, hidden: true }, "boundary", ORDER.lines);
         let boundaryShown = true;
         // ------------------------------------------------------------------ geological surfaces

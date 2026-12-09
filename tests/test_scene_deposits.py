@@ -720,8 +720,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp_path):
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
     rank with their leading model and weight, a magnetic body called in words; every body is shown
-    when the page opens, solid if it glows and see-through if it does not (the owner's choice of 7
-    December 2026), and the shells of their inversions hidden, a tick away and solid when switched
+    when the page opens, solid whether it glows or not (the owner's request of 9 December 2026),
+    and the shells of their inversions hidden, a tick away and solid when switched
     on (the owner's decision of 3 December 2026). Each is labelled by its rank, its leading
     model's short name, and that model's Bayes factor against barren ground with its band of
     evidence (the full name, the weights and barren ground first on its label's hover), in one
@@ -757,7 +757,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert "· barren ground first, weight 0." in result["rows"][1]
     assert [checked for _, checked in result["ticks"]] == [True, True]
     assert result["inGeophysics"] == []
-    assert result["visible"] == [True, True] and result["opacity"] == [1, 0.45]
+    assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
     assert result["shellsOpen"] == 0
     assert result["shellOn"] == [True, 1, True]
     # Both bodies are named alike at opening: the one a deposit model leads and the barren-first
@@ -785,26 +785,28 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     # swatch is its leading deposit model's dot.
     assert result["barrenSwitch"] == 0
     assert all(cls == "sw dot" and float(opacity) == 1 for cls, opacity in result["swatches"])
+    # Colour bodies by deposit model is on when the page opens, so the legend names the deposit
+    # types as the bodies' colour and not the quantities measured (the owner's request of 9
+    # December 2026).
+    assert "Measured quantity (fill)" not in result["legend"], result["legend"]
     for words in (
         "Deposit-hypothesis bodies (2)",
-        "Measured quantity (fill)",
-        "Chargeability (1)",
-        "Magnetic susceptibility or magnetisation (1)",
-        "Deposit type (dot on the label)",
+        "Deposit type (colour)",
         "Porphyry Cu-Mo(-Au) stockwork (1)",
         "Cu(-Au-Mo) skarn (1)",
         "Evidence (white glow)",
         "positive, a Bayes factor of 3 to 20: faint glow (1)",
-        "below 3: no glow, see-through (1)",
+        "below 3: no glow (1)",
         "Barren ground ranked first, drawn as the rest: 1,",
         "the shells of their inversions open hidden",
     ):
         assert words in result["legend"], (words, result["legend"])
     assert "Barren more likely" not in result["legend"]
     assert (
-        "See-through, as every body that does not glow is, so what lies inside it shows. Filled "
-        "in the colour of what was measured, Magnetic susceptibility or magnetisation;"
-        in result["barrenDetails"]
+        "Solid, as every deposit body is. Filled in its leading deposit model's colour, the dot on "
+        "its label's, while Colour bodies by deposit model, under Display, is on, as it is when the "
+        "page opens, and otherwise in the colour of what was measured, Magnetic susceptibility or "
+        "magnetisation." in result["barrenDetails"]
     )
     for words in (
         "Deposit-hypothesis body",
@@ -813,8 +815,8 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "5.4",
         "0.68",
         "positive, a Bayes factor of 3 to 20: faint glow",
-        "Solid, as every body that glows is. Filled in the colour of what was measured, "
-        "Chargeability; the dot on its label",
+        "Solid, as every deposit body is.",
+        "otherwise in the colour of what was measured, Chargeability.",
         "reference (1)",
         "ip: IP_3D:IP3D",
         "hypotheses",
@@ -923,9 +925,13 @@ window.addEventListener('load',()=>setTimeout(()=>{
   camera.frame([hole.e-O[0],hole.n-O[1],(z-O[2])*vexag],120);
   const read=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl_.readPixels(0,0,canvas.width,canvas.height,gl_.RGBA,gl_.UNSIGNED_BYTE,data);
    const p=project(hole.e,hole.n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  // Colour bodies by deposit model opens on: the stretch is in the body's model's colour; off, in
+  // the body's own.
+  const tick=document.getElementById('by-model');result.byModelOn=tick.checked;
+  result.modelColour=S.bodies[bi].deposit.model_colour;result.opened=read();
+  tick.checked=false;tick.dispatchEvent(new Event('change'));
   result.colour=c.colour;result.shown=read();
-  const tick=document.getElementById('by-model');tick.checked=true;tick.dispatchEvent(new Event('change'));
-  result.modelColour=S.bodies[bi].deposit.model_colour;result.byModel=read();
+  tick.checked=true;tick.dispatchEvent(new Event('change'));result.byModel=read();
   tick.checked=false;tick.dispatchEvent(new Event('change'));result.shownAgain=read();
   updateLegend();result.legend=document.getElementById('legend-body').textContent;
   inspector.inspect('hole:'+hi);result.details=document.getElementById('feature-inspector').textContent;
@@ -944,7 +950,8 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     """In the page the hole's stretch inside the body is drawn in the body's colour, through the
     body's surface, while the body is shown, with a legend line saying so and the stretch in the
     hole's details, and in the body's leading model's colour while Colour bodies by deposit model
-    is on; hidden, the body leaves the hole its ordinary trace there."""
+    is on, as it is when the page opens; hidden, the body leaves the hole its ordinary trace
+    there."""
 
     from mining_pipeline.products import color_ramps
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -962,6 +969,8 @@ def test_the_page_draws_the_stretch_in_its_bodys_colour_while_the_body_is_shown(
     body = [round(255 * v) for v in color_ramps.hex_to_rgb(result["colour"])]
     assert np.abs(np.array(result["shown"]) - body).max() <= 3, (result["shown"], body)
     model = [round(255 * v) for v in color_ramps.hex_to_rgb(result["modelColour"])]
+    assert result["byModelOn"], result
+    assert np.abs(np.array(result["opened"]) - model).max() <= 3, (result["opened"], model)
     assert np.abs(np.array(result["byModel"]) - model).max() <= 3, (result["byModel"], model)
     assert np.abs(np.array(result["shownAgain"]) - body).max() <= 3, result["shownAgain"]
     # The hole is a historical one, so its ordinary trace is the historical holes' sage.

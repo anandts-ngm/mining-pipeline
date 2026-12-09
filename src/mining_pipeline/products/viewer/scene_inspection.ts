@@ -503,17 +503,13 @@ const SceneInspection = (() => {
     const DEPOSIT_SOURCES: Record<string, string> = {magnetic: "Magnetic body", electrical: "Chargeable body"};
     // What a deposit body's fill says (color_ramps.BODY_FILL_COLOURS), in the legend's order.
     const FILL_NAMES: Record<string, string> = {chargeability: "Chargeability", magnetic: "Magnetic susceptibility or magnetisation", resistivity: "Resistivity or conductivity"};
-    // The bands of evidence a deposit body glows in (scene_page.GLOW); in the others it is drawn
-    // see-through.
-    const GLOWING_BANDS: Record<string, boolean> = {positive: true, strong: true, "very strong": true};
-    // How a deposit body is drawn: solid where it glows and see-through where it does not, and
-    // in what colour. A page written before the bodies were filled by their quantity (7 December
-    // 2026) records no fill, and fills its bodies in their leading deposit models' colours.
+    // How a deposit body is drawn: solid, as every deposit body is, and in what colour. A page
+    // written before the bodies were filled by their quantity (7 December 2026) records no fill,
+    // and fills its bodies in their leading deposit models' colours.
     function depositDrawn(d: SceneDeposit): string {
-        const glows = !!GLOWING_BANDS[d.glow ?? d.evidence ?? ""];
-        const how = say(glows ? "Solid, as every body that glows is." : "See-through, as every body that does not glow is, so what lies inside it shows.");
+        const how = say("Solid, as every deposit body is.");
         const colour = d.fill
-            ? format("Filled in the colour of what was measured, {0}; the dot on its label is its leading deposit model's colour, which Colour bodies by deposit model, under Display, fills it in instead.", say(FILL_NAMES[d.fill] ?? d.fill))
+            ? format("Filled in its leading deposit model's colour, the dot on its label's, while Colour bodies by deposit model, under Display, is on, as it is when the page opens, and otherwise in the colour of what was measured, {0}.", say(FILL_NAMES[d.fill] ?? d.fill))
             : say("In its leading deposit model's colour.");
         const barren = barrenFirst(d) ? [say("Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.")] : [];
         return [how, colour, ...barren].join(" ");

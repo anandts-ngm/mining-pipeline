@@ -47,7 +47,10 @@
    neighbours (Taubin's smoothing, which does not shrink the body) but never more than half a
    cell from where they were. */
 const SceneLook = (() => {
-    const DEFAULTS = { soft: true, occlusion: true, rim: true, order: true, haze: true, groundLight: true, hiddenLines: true, tubes: true, bodies: "smooth" };
+    // Bodies open contoured between their cells' centres, the surface the body is recorded by,
+    // which reads as the body's shape (the owner's request of 9 December 2026, where the cells'
+    // faces, smooth-lit, read as blocks).
+    const DEFAULTS = { soft: true, occlusion: true, rim: true, order: true, haze: true, groundLight: true, hiddenLines: true, tubes: true, bodies: "contour" };
     /** The switches under Display, in their order: the control's id, the setting, its words. */
     const SWITCHES = [
         { id: "look-soft", key: "soft", label: "Soft light" },

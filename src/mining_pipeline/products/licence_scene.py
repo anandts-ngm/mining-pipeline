@@ -682,11 +682,12 @@ def scope_heading(
 #: opens, so they show through it; elsewhere the ground is opaque. The page's ground opacity
 #: control, which opens at 1, scales it and the opacity of the rest of the ground alike.
 GROUND_OPACITY_OVER_SOLIDS = 0.3
-#: The areas' outlines in the view: a dotted black line, in every licence's view (the owner's
-#: choice of 24 November 2026), its dots keeping their size on the screen; the packages' maps
-#: keep their own dark green (``map_sheets.AREA_COLOUR``).
+#: The areas' outlines in the view: a thin dashed black line without a casing, in every licence's
+#: view (the owner's request of 9 December 2026, where they were dotted, the choice of 24
+#: November), its dashes keeping their size on the screen; the packages' maps keep their own dark
+#: green (``map_sheets.AREA_COLOUR``).
 AREA_OUTLINE_COLOUR = "#000000"
-AREA_OUTLINE_STYLE = "dotted"
+AREA_OUTLINE_STYLE = "dashed"
 
 
 def open_drape(drapes: Sequence[dict]) -> None:
@@ -1006,7 +1007,7 @@ def outline_overlay(
 ) -> dict | None:
     """Named outlines (the areas a package draws) as ground ribbons, one class per outline,
     whose labels the page ranks as areas' names (``label_role``), above every other label;
-    ``line_style`` ``dotted`` draws them as a dotted line (``AREA_OUTLINE_STYLE``)."""
+    ``line_style`` ``dashed`` or ``dotted`` draws them dashed or dotted (``AREA_OUTLINE_STYLE``)."""
 
     from mining_pipeline.products.scene_compose import outline_rings
 

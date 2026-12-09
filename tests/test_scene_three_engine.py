@@ -54,6 +54,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const ready=()=>!!three&&three.pending()===0;
  const wait=()=>{try{if(!ready()){draw();setTimeout(wait,20);return;}
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(__DEPTH__-O[2])*vexag],1000);
+  // Colour bodies by deposit model opens on; the quantities' fills are read with it off.
+  const tick=document.getElementById('by-model');result.byModelOn=tick.checked;tick.checked=false;tick.dispatchEvent(new Event('change'));
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);return data;};
   const read=()=>{const data=pixels();
    const at=(x,y)=>{const i=4*((canvas.height-1-Math.round(y))*canvas.width+Math.round(x));return [data[i],data[i+1],data[i+2]];};
@@ -64,7 +66,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const shown=read();S.bodies.forEach((_,i)=>{visible[i]=false;});const hidden=read();S.bodies.forEach((_,i)=>{visible[i]=true;});
   result.ring=shown.map((s,i)=>s.ring.map((v,c)=>v-hidden[i].ring[c]));result.centre=shown.map(s=>s.centre);result.rim=shown.map(s=>s.rim);
   // Colour bodies by deposit model, under Display, on and off again.
-  const tick=document.getElementById('by-model');tick.checked=true;tick.dispatchEvent(new Event('change'));
+  tick.checked=true;tick.dispatchEvent(new Event('change'));
   result.byModel=read().map(s=>s.centre);tick.checked=false;tick.dispatchEvent(new Event('change'));result.back=read().map(s=>s.centre);
   // How many pixels are drawn in the mark's line and in its rim.
   const count=(data,rgb)=>{let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-rgb[0])<=3&&Math.abs(data[i+1]-rgb[1])<=3&&Math.abs(data[i+2]-rgb[2])<=3)n++;return n;};
@@ -114,8 +116,9 @@ def test_three_draws_the_deposit_bodies_and_their_glow(drawn) -> None:
     centre = np.array(drawn["centre"])
     whiter = saturation(centre) - saturation(np.array(drawn["rim"]))
     assert whiter[0] > whiter[1] > whiter[2] > 0.07, whiter
-    # Colour bodies by deposit model fills the bodies in their models' colours, and off again
-    # their quantities' colours come back.
+    # Colour bodies by deposit model, on when the page opens, fills the bodies in their models'
+    # colours, and off their quantities' colours come back.
+    assert drawn["byModelOn"], drawn
     by_model = np.array(drawn["byModel"])
     assert np.abs(by_model - centre)[:3].max() > 30, by_model
     assert np.abs(np.array(drawn["back"]) - centre).max() <= 2, drawn["back"]

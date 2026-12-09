@@ -436,14 +436,10 @@ def test_below_detection_takes_one_grey_that_means_nothing_else():
     assert style["missing_color"] != style["qualified_color"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The Areas outlines are dotted (the owner's choice of 24 November 2026), where the "
-    "standard keeps dots for ground that is concealed or beyond the depth of investigation; the "
-    "owner to choose (BACKLOG.md, 3-D view).",
-)
 def test_dots_are_kept_for_concealed_ground():
-    assert licence_scene.AREA_OUTLINE_STYLE != "dotted"
+    # The Areas outlines are dashed (the owner's request of 9 December 2026), so dots stay for
+    # ground that is concealed or beyond the depth of investigation.
+    assert licence_scene.AREA_OUTLINE_STYLE == "dashed"
 
 
 #: Words with a meaning of their own under the JORC Code (2012), which the view's exploration

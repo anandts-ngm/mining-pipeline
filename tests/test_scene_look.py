@@ -138,16 +138,17 @@ def test_a_line_keeps_its_width_on_the_screen_as_the_camera_zooms(lines):
 
 
 def test_the_lines_weights_follow_their_order(lines):
-    # The licence boundary widest, then a survey line, then a track: 6.5, 4.25 and 3.25 pixels
-    # with their casings, which whole pixels tell apart only from the boundary down (the
-    # weights' own order is checked exactly in test_the_lines_weights_and_the_look_switches_words).
+    # A survey line, then a track: 4.25 and 3.25 pixels with their casings, which whole pixels do
+    # not always tell apart; the licence boundary a thin line of 1.5 pixels without a casing (the
+    # owner's request of 9 December 2026), narrower than either (the weights' own order is
+    # checked exactly in test_the_lines_weights_and_the_look_switches_words).
     for view in (lines["far"], lines["near"]):
-        assert view["boundary"] > view["ip"] >= view["track"], lines
+        assert view["ip"] >= view["track"] > view["boundary"] > 0, lines
 
 
 #: Run before the first frame, as the snapshot's own test takes its pictures
 #: (test_scene_snapshot.py): snapshots at once and twice the screen, and the width of the
-#: boundary's red core across x = 125 in each.
+#: boundary's black line across x = 125 in each.
 SNAPSHOT = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
@@ -166,7 +167,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const decode=async buffer=>{const bitmap=await held(createImageBitmap(new Blob([buffer],{type:'image/png'})));const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
    const x=c.getContext('2d');x.drawImage(bitmap,0,0);return {width:c.width,height:c.height,data:x.getImageData(0,0,c.width,c.height).data};};
   const [one,two]=await Promise.all(shots.map(decode));
-  const off=p=>p[0]>150&&p[1]<120&&p[2]<120;
+  const off=p=>p[0]<70&&p[1]<70&&p[2]<70;
   const p=project(125,-300,GZ(125,-300)),H=canvas.height;
   result.shots=[[one,1],[two,2]].map(([image,scale])=>{const top=image.height-scale*H,x=Math.round(p.x*scale),y=top+Math.round((H-1-p.y)*scale);
    let width=0;for(let dy=-12*scale;dy<=12*scale;dy++){const i=4*((y+dy)*image.width+x);if(off([image.data[i],image.data[i+1],image.data[i+2]]))width++;}return width;});
@@ -269,6 +270,9 @@ def test_the_lines_weights_and_the_look_switches_words(tmp_path):
 const fail=m=>{throw Error(m);};
 const W=SceneLines.WEIGHTS,order=SceneLines.ORDER.map(k=>W[k]);
 for(let k=1;k<order.length;k++)if(!(order[k-1].width+2*order[k-1].casing>order[k].width+2*order[k].casing))fail('weights out of order at '+SceneLines.ORDER[k]);
+// The licence boundary and the areas: thin lines without a casing, beside the order.
+for(const k of ['boundary','area'])if(W[k].casing!==0||W[k].width>1.5||SceneLines.ORDER.includes(k))fail('not thin and uncased: '+k);
+if(SceneLook.DEFAULTS.bodies!=='contour')fail('bodies open '+SceneLook.DEFAULTS.bodies);
 if(SceneLines.weightOf({label_role:'area'})!==W.area||SceneLines.weightOf({label_role:'line'})!==W.survey||SceneLines.weightOf({})!==W.track||SceneLines.weightOf({line_width:0.3})!==W.contour)fail('weightOf');
 const numbered=SceneLines.stationNumbers([0,50,100,150,200,250,300],1);if(numbered.step!==100||numbered.indices.join()!=='0,2,4,6')fail(JSON.stringify(numbered));
 const words=[...SceneLook.SWITCHES.map(s=>s.label),...SceneLook.BODY_CHOICES.map(c=>c.label),'Bodies from cells','Focus','Leave focus'];
