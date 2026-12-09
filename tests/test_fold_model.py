@@ -223,6 +223,44 @@ def test_the_fold_is_read_from_the_declaration_and_checked(tmp_path):
     assert reasons[0] == "" and "shorter" in reasons[1]
 
 
+def test_the_axis_is_fitted_to_the_bedding_in_the_block_and_refused_where_undetermined(tmp_path):
+    """Nudengiin Khar's licence-wide bedding girdles about 328/40 only by joining areas whose own
+    bedding does not girdle; the Altan Jim block's five poles girdle on their own. Bedding
+    outside the block is another domain and leaves the axis alone, and a block whose poles
+    cluster gives no axis."""
+
+    declaration = tmp_path / "structures.json"
+    declaration.write_text(json.dumps({"project": "Test"}), encoding="utf-8")
+    extent = (BLOCK[0] - 200, BLOCK[1] - 200, BLOCK[2] + 200, BLOCK[3] + 200)
+    folded = _cylindrical_bedding(AXIS, np.linspace(-60.0, 60.0, 6), noise_deg=2.0)
+    across = _cylindrical_bedding((150.0, 10.0), np.linspace(-80.0, 80.0, 12), noise_deg=2.0)
+    inside = [(BLOCK[0] + 100.0 * n, BLOCK[1] + 100.0) for n in range(len(folded))]
+    outside = [(BLOCK[2] + 5000.0, BLOCK[1] + 100.0 * n) for n in range(len(across))]
+    measured = _measured([*folded, *across], [*inside, *outside])
+
+    fold = fo.FoldModel.read(
+        declaration, fo.FoldSettings(bootstrap_samples=200), epsg=EPSG, extent=extent,
+        measured=measured, terrain_of=_terrain,
+    )  # fmt: skip
+
+    assert fold.axis_record["poles"] == len(folded)
+    assert "inside the model block" in fold.axis_record["source"]
+    truth = stats.line_vectors(*AXIS)[0]
+    assert math.degrees(math.acos(min(1.0, abs(float(fold.axis @ truth))))) < 6.0
+    clustered = _measured([(40.0, 60.0), (42.0, 61.0), (41.0, 59.0), (39.0, 60.0), (40.0, 62.0)],
+                          inside[:5])  # fmt: skip
+    with pytest.raises(ValueError, match="undetermined: the poles cluster"):
+        fo.FoldModel.read(
+            declaration, fo.FoldSettings(bootstrap_samples=50), epsg=EPSG, extent=extent,
+            measured=clustered, terrain_of=_terrain,
+        )  # fmt: skip
+    with pytest.raises(ValueError, match="4 measured bedding attitudes inside the model block"):
+        fo.FoldModel.read(
+            declaration, fo.FoldSettings(bootstrap_samples=50), epsg=EPSG, extent=extent,
+            measured=measured.iloc[:4], terrain_of=_terrain,
+        )  # fmt: skip
+
+
 def test_the_gempy_model_is_built_on_the_folded_bedding_and_records_it(tmp_path):
     pytest.importorskip("gempy")
     from mining_pipeline.core.geology import fault_model as fm

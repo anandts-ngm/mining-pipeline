@@ -37,12 +37,20 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
 
 def _lineaments(epsg: int, frame, settings, *, terrain_run, magnetics_run):
-    """The named lineament sets of the runs given, and where each came from."""
+    """The named lineament sets of the runs given, and where each came from. A terrain run's
+    lines a geologist accepted (``core.lineaments.apply_review``) are ``accepted lineament``,
+    those rejected are left out and the rest stay ``terrain lineament``, the draft."""
 
     import geopandas as gpd
+    import pandas as pd
 
+    from mining_pipeline.core import lineaments
     from mining_pipeline.core.drilling import structure_map
-    from mining_pipeline.core.geology.structural_analysis import MAGNETIC_EDGE, TERRAIN_LINEAMENT
+    from mining_pipeline.core.geology.structural_analysis import (
+        ACCEPTED_LINEAMENT,
+        MAGNETIC_EDGE,
+        TERRAIN_LINEAMENT,
+    )
     from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     found, records = [], []
@@ -52,11 +60,21 @@ def _lineaments(epsg: int, frame, settings, *, terrain_run, magnetics_run):
         if not paths:
             raise ValueError(f"{terrain_run} holds no {name}: run terrain.process with lineaments")
         for path in paths:
-            draft = read_layer_in(path, layer, epsg)
-            found.append((TERRAIN_LINEAMENT, draft))
+            drawn = read_layer_in(path, layer, epsg)
+            # A draft written before reviews were declared has no review field: all draft.
+            state = (
+                drawn["review"].fillna("").astype(str)
+                if "review" in drawn.columns
+                else pd.Series("", index=drawn.index)
+            )
+            accepted = drawn[state == lineaments.ACCEPTED]
+            draft = drawn[(state != lineaments.ACCEPTED) & (state != lineaments.REJECTED)]
+            found += [(ACCEPTED_LINEAMENT, accepted), (TERRAIN_LINEAMENT, draft)]
             records.append({"title": f"{TERRAIN_LINEAMENT}: {path.name}", "kind": "lineaments",
-                            "files": 1, "rows": len(draft), "kept": len(draft),
-                            "length_km": round(float(draft.length.sum()) / 1000.0, 3)})  # fmt: skip
+                            "files": 1, "rows": len(drawn), "kept": len(accepted) + len(draft),
+                            "accepted": len(accepted), "rejected": int((state == lineaments.REJECTED).sum()),
+                            "unreviewed": len(draft),
+                            "length_km": round(float(drawn.length.sum()) / 1000.0, 3)})  # fmt: skip
     if magnetics_run is not None:
         grid = structure_map.magnetic_tilt_grid(Path(magnetics_run))
         if grid is None:

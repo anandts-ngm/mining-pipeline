@@ -794,9 +794,7 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     superseded: list[dict[str, str]] = []
     flagged = []
     kept = merged.copy()
-    for positions in _records(
-        merged, identified, key, geometry_signature, columns, readings
-    ):
+    for positions in _records(merged, identified, key, geometry_signature, columns, readings):
         versions: dict[str, int] = {}
         for row in positions:  # most recently edited first
             if content[row] in versions:

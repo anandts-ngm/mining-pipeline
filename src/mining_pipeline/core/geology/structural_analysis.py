@@ -1,21 +1,39 @@
 """The structural analysis of a licence and of each of its detail areas.
 
-The measured attitudes of each structure type are summarised by their poles' Fisher mean, its
-concentration and cone of confidence, and their density on the lower-hemisphere net (Kamb).
-The poles of bedding and foliation, apart and together, give the fold axis of their pi-girdle
-with its resampled uncertainty. Strikes are counted in rose diagrams: of the measured planes of
-each type, one per measurement, and of the mapped traces and lineaments, by length in straight
-pieces. Where the mapped faults and the lineaments cross, the crossings are counted in a
-density raster, and along each mapped fault every piece is compared with the fault's own trend:
-a piece turned clockwise of it would open under dextral slip and one turned anticlockwise under
-sinistral slip, so a bend is a candidate dilational site under one sense of slip, which the map
-does not record. The statistics are those of ``orientation_statistics``; every parameter is
-declared in :class:`AnalysisSettings` and recorded with the results.
+The poles of each measured structure type are first named by their form
+(``orientation_statistics.shape``): a cluster, a girdle, not distinguishable from uniform
+(Bingham's test), or too few to tell. Only a cluster has a Fisher mean, with its concentration
+and cone of confidence; every form keeps the eigenvectors of its orientation tensor, which
+describe a girdle where a mean would sit between its arms. Where a type has enough poles
+(``set_minimum``), they are separated into sets by k-means for axes, kept only where their
+silhouette shows real structure. The poles' density on the lower-hemisphere net is counted by
+Kamb's method.
+
+The poles of bedding, and apart those of foliation, give the fold axis of their pi-girdle with
+its resampled uncertainty; the two are not fitted together, because foliation need not be
+parallel to bedding. An axis is undetermined where the poles cluster or its cone is too wide
+(``orientation_statistics.fold_axis_doubt``). The licence's axis joins its areas into one
+domain, which holds only where the fold is cylindrical across them (Ramsay and Huber 1987, The
+Techniques of Modern Structural Geology, volume 2): it is determined only where the poles of
+every area holding enough of them girdle about a determined axis of their own and those axes
+agree within their cones.
+
+Strikes are counted in rose diagrams: of the measured planes of each type, one per measurement,
+and of the mapped traces and lineaments, by length in straight pieces. Where the declared line
+sets cross, the crossings are counted per pair of sets and in a density raster; the segments of
+an unreviewed lineament draft are never counted crossing each other, since one edge-detection
+pass breaks one relief edge into many crossing segments. Along each mapped fault every piece is
+compared with the fault's own trend: a piece turned clockwise of it would open under dextral slip
+and one turned anticlockwise under sinistral slip, so a bend is a candidate dilational site under
+one sense of slip, which the map does not record. The statistics are those of
+``orientation_statistics``; every parameter is declared in :class:`AnalysisSettings` and recorded
+with the results. Nothing here enters deposit scoring.
 
 Lines come as one table of line sets (``source``): the mapped traces of each type as
-``mapped <type>``, the terrain run's lineament draft as ``terrain lineament`` and the zero lines
-of a magnetic run's tilt derivative as ``magnetic edge``, the names the drill package's structure
-sheet gives them (``core.drilling.package_scene.STRUCTURE_SOURCES``).
+``mapped <type>``, the terrain run's lineaments a geologist accepted as ``accepted lineament``,
+those not yet reviewed as ``terrain lineament`` and the zero lines of a magnetic run's tilt
+derivative as ``magnetic edge``, the names the drill package's structure sheet gives them
+(``core.drilling.package_scene.STRUCTURE_SOURCES``).
 """
 
 from __future__ import annotations
@@ -33,6 +51,8 @@ from mining_pipeline.core.geology import orientation_statistics as stats
 from mining_pipeline.core.geology.structures import FABRIC_TYPES, TYPES
 
 __all__ = [
+    "ACCEPTED_LINEAMENT",
+    "DRAFT_SETS",
     "LICENCE",
     "AnalysisSettings",
     "StructuralAnalysis",
@@ -43,8 +63,11 @@ __all__ = [
 #: The name the whole licence's statistics are given beside its detail areas.
 LICENCE = "Licence"
 TERRAIN_LINEAMENT = "terrain lineament"
+ACCEPTED_LINEAMENT = "accepted lineament"
 MAGNETIC_EDGE = "magnetic edge"
-FABRIC_SETS = (*((kind,) for kind in FABRIC_TYPES), FABRIC_TYPES)
+#: Line sets drawn by a machine and not reviewed, whose lines are never counted crossing each
+#: other.
+DRAFT_SETS = frozenset({TERRAIN_LINEAMENT})
 
 
 class AnalysisSettings(BaseModel):
@@ -63,11 +86,23 @@ class AnalysisSettings(BaseModel):
     bootstrap_samples: int = Field(default=1000, ge=0)
     confidence: float = Field(default=0.95, gt=0.5, lt=1.0)
     seed: int = Field(default=0, ge=0)
+    #: The widest cone of a determined fold axis (``orientation_statistics.AXIS_CONE_LIMIT_DEG``).
+    axis_cone_limit_deg: float = Field(default=stats.AXIS_CONE_LIMIT_DEG, gt=0.0, le=90.0)
+    #: Bingham's test rejects uniform poles below this chance.
+    uniformity_p: float = Field(default=0.05, gt=0.0, lt=0.5)
+    #: Poles needed before their form (cluster or girdle) is named and a cluster given a mean.
+    form_minimum: int = Field(default=5, ge=3)
+    #: Poles of one type needed before they are separated into sets, the most sets sought, the
+    #: fewest poles a set may hold and the mean silhouette the sets must reach.
+    set_minimum: int = Field(default=20, ge=6)
+    most_sets: int = Field(default=4, ge=2)
+    set_smallest: int = Field(default=5, ge=3)
+    set_silhouette: float = Field(default=0.5, gt=0.0, lt=1.0)
     rose_bin_deg: float = Field(default=10.0, gt=0.0, le=45.0)
     #: Lines are measured in straight pieces about this long, for the roses and the bends.
     piece_m: float = Field(default=100.0, gt=0.0)
     #: The line sets whose crossings are counted, and the counting grid.
-    density_sources: tuple[str, ...] = ("mapped fault", TERRAIN_LINEAMENT, MAGNETIC_EDGE)
+    density_sources: tuple[str, ...] = ("mapped fault", ACCEPTED_LINEAMENT, MAGNETIC_EDGE)
     #: Lines meeting at less than this angle are not counted as crossing: two near-parallel
     #: drafts of one break cross at a shallow angle many times without being two structures.
     crossing_minimum_angle_deg: float = Field(default=20.0, ge=0.0, le=90.0)
@@ -87,11 +122,13 @@ class StructuralAnalysis:
     settings: AnalysisSettings
     areas: list[str]
     orientations: pd.DataFrame
+    sets: pd.DataFrame
     fold_axes: pd.DataFrame
     densities: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray, float]]
     roses: pd.DataFrame
     rose_summary: pd.DataFrame
     intersections: Any
+    crossing_pairs: pd.DataFrame
     density: dict[str, Any] | None
     bends: Any
     notes: list[str] = field(default_factory=list)
@@ -107,6 +144,18 @@ def _geoframe(rows, columns: Sequence[str], crs):
 
 
 LINE_COLUMNS = ("source", "title", "line", "geometry")
+_MEAN = (
+    "mean_dip_direction_deg", "mean_dip_deg", "mean_strike_deg", "pole_trend_deg",
+    "pole_plunge_deg", "resultant", "k", "alpha95_deg",
+)  # fmt: skip
+#: The orientation table: each type's form and eigenvectors (principal first), and its Fisher
+#: mean where its poles cluster (empty otherwise).
+ORIENTATION_COLUMNS = (
+    "area", "type", "count", "form", "bingham_p", "e1_trend_deg", "e1_plunge_deg",
+    "e2_trend_deg", "e2_plunge_deg", "e3_trend_deg", "e3_plunge_deg", *_MEAN, "s1", "s2", "s3",
+    "woodcock_k", "woodcock_c", "sets",
+)  # fmt: skip
+SET_COLUMNS = ("area", "type", "set", "count", "silhouette", *_MEAN)
 
 
 def line_sets(traces, lineaments: Sequence[tuple[str, Any]] = (), *, crs=None):
@@ -167,27 +216,57 @@ def _pieces(lines, piece_m: float) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=columns)
 
 
-def _orientation_rows(area: str, measurements, settings: AnalysisSettings, densities) -> list:
+def _mean_columns(mean: stats.Mean) -> dict[str, Any]:
+    direction, dip = (mean.trend + 180.0) % 360.0, 90.0 - mean.plunge
+    return {
+        "mean_dip_direction_deg": direction, "mean_dip_deg": dip,
+        "mean_strike_deg": (direction - 90.0) % 360.0,
+        "pole_trend_deg": mean.trend, "pole_plunge_deg": mean.plunge,
+        "resultant": mean.resultant, "k": mean.k, "alpha95_deg": mean.alpha95,
+    }  # fmt: skip
+
+
+def _orientation_rows(area: str, measurements, settings: AnalysisSettings, densities, sets):
+    """Each type's row of the orientation table; the rows of its sets are added to ``sets``."""
+
     rows = []
     for kind in TYPES:
         part = measurements[measurements["type"] == kind]
         if not len(part):
             continue
         poles = stats.pole_vectors(part["dip_direction_deg"], part["dip_deg"])
-        mean = stats.fisher_mean(poles)
-        direction, dip = (mean.trend + 180.0) % 360.0, 90.0 - mean.plunge
-        rows.append(
-            {
-                "area": area, "type": kind, "count": mean.count,
-                "mean_dip_direction_deg": direction, "mean_dip_deg": dip,
-                "mean_strike_deg": (direction - 90.0) % 360.0,
-                "pole_trend_deg": mean.trend, "pole_plunge_deg": mean.plunge,
-                "resultant": mean.resultant, "k": mean.k, "alpha95_deg": mean.alpha95,
-                "s1": mean.eigenvalues[0], "s2": mean.eigenvalues[1], "s3": mean.eigenvalues[2],
-                "woodcock_k": mean.shape_k, "woodcock_c": mean.strength_c,
-            }
-        )  # fmt: skip
-        if mean.count >= settings.kamb_minimum:
+        form = stats.shape(poles, p=settings.uniformity_p, minimum=settings.form_minimum)
+        row: dict[str, Any] = {
+            "area": area, "type": kind, "count": form.count, "form": form.form,
+            "bingham_p": form.bingham_p,
+            **{f"e{i}_{name}": value for i, axis in enumerate(form.axes, start=1)
+               for name, value in zip(("trend_deg", "plunge_deg"), axis, strict=True)},
+            "s1": form.eigenvalues[0], "s2": form.eigenvalues[1], "s3": form.eigenvalues[2],
+            "woodcock_k": form.shape_k, "woodcock_c": form.strength_c,
+        }  # fmt: skip
+        if form.form == stats.CLUSTER:
+            row |= _mean_columns(stats.fisher_mean(poles))
+        found = (
+            stats.axial_sets(
+                poles,
+                most=settings.most_sets,
+                smallest=settings.set_smallest,
+                silhouette=settings.set_silhouette,
+                seed=settings.seed,
+            )  # fmt: skip
+            if form.count >= settings.set_minimum
+            else None
+        )
+        row["sets"] = 0 if found is None else len(found.centres)
+        if found is not None:
+            for number in range(len(found.centres)):
+                members = poles[found.labels == number]
+                sets.append(
+                    {"area": area, "type": kind, "set": number + 1, "count": len(members),
+                     "silhouette": found.silhouette, **_mean_columns(stats.fisher_mean(members))}
+                )  # fmt: skip
+        rows.append(row)
+        if form.count >= settings.kamb_minimum:
             densities[(area, kind)] = stats.kamb_density(
                 poles, sigma=settings.kamb_sigma, nodes=settings.stereonet_nodes
             )
@@ -196,15 +275,14 @@ def _orientation_rows(area: str, measurements, settings: AnalysisSettings, densi
 
 def _fold_rows(area: str, measurements, settings: AnalysisSettings) -> list:
     rows = []
-    for fabric in FABRIC_SETS:
-        part = measurements[measurements["type"].isin(fabric)]
-        name = " and ".join(fabric)
-        row: dict[str, Any] = {"area": area, "fabric": name, "count": len(part)}
+    for fabric in FABRIC_TYPES:
+        part = measurements[measurements["type"] == fabric]
+        row: dict[str, Any] = {"area": area, "fabric": fabric, "count": len(part)}
         if len(part) < settings.fold_axis_minimum:
             if len(part):
                 rows.append(
-                    row | {"status": f"not fitted: {len(part)} poles, fewer than "
-                                     f"{settings.fold_axis_minimum}"}
+                    row | {"determined": False, "status": f"not fitted: {len(part)} poles, "
+                           f"fewer than {settings.fold_axis_minimum}"}
                 )  # fmt: skip
             continue
         axis = stats.fold_axis(
@@ -213,9 +291,7 @@ def _fold_rows(area: str, measurements, settings: AnalysisSettings) -> list:
             confidence=settings.confidence,
             seed=settings.seed,
         )
-        status = "fitted"
-        if math.isfinite(axis.shape_k) and axis.shape_k > 1.0:
-            status = "fitted; the poles cluster more than they girdle (K > 1), so the axis is weak"
+        doubt = stats.fold_axis_doubt(axis, cone_limit_deg=settings.axis_cone_limit_deg)
         rows.append(
             row | {
                 "trend_deg": axis.trend, "plunge_deg": axis.plunge,
@@ -225,10 +301,56 @@ def _fold_rows(area: str, measurements, settings: AnalysisSettings) -> list:
                 "girdle_dip_direction_deg": axis.girdle_dip_direction,
                 "girdle_dip_deg": axis.girdle_dip, "s1": axis.eigenvalues[0],
                 "s2": axis.eigenvalues[1], "s3": axis.eigenvalues[2], "woodcock_k": axis.shape_k,
-                "status": status,
+                "determined": not doubt,
+                "status": "determined" if not doubt else f"undetermined: {doubt}",
             }
         )  # fmt: skip
     return rows
+
+
+def _one_domain(folds: list[dict[str, Any]], areas: Sequence[str], minimum: int) -> None:
+    """Mark the licence's fold axis of a fabric undetermined where its areas do not show one
+    cylindrical fold: an area holding enough poles whose own axis is undetermined, or two areas
+    whose axes differ by more than the wider of their cones. Where areas are declared but none
+    holds enough poles, nothing shows that the licence's girdle is one fold rather than the
+    spread between differently oriented beds of separate areas."""
+
+    if not areas:
+        return
+    for licence in (row for row in folds if row["area"] == LICENCE and row.get("determined")):
+        fabric = licence["fabric"]
+        tested = [
+            row for row in folds
+            if row["area"] != LICENCE and row["fabric"] == fabric and "trend_deg" in row
+        ]  # fmt: skip
+        reasons = [
+            f"the {fabric} of {row['area']} gives no axis of its own "
+            f"({row['status'].removeprefix('undetermined: ')})"
+            for row in tested
+            if not row["determined"]
+        ]
+        axes = [
+            (row, stats.line_vectors(row["trend_deg"], row["plunge_deg"])[0])
+            for row in tested
+            if row["determined"]
+        ]
+        for i, (first, a) in enumerate(axes):
+            for second, b in axes[i + 1 :]:
+                angle = math.degrees(math.acos(min(1.0, abs(float(a @ b)))))
+                if angle > max(first["cone_deg"], second["cone_deg"]):
+                    reasons.append(
+                        f"the axes of {first['area']} and {second['area']} differ by {angle:.0f} "
+                        "degrees, more than their cones"
+                    )
+        if not tested:
+            reasons.append(
+                f"no area holds the {minimum} poles of {fabric} that would show a girdle of its "
+                "own, so the licence's may join differently oriented beds of separate areas "
+                "rather than one fold"
+            )
+        if reasons:
+            licence["determined"] = False
+            licence["status"] = "undetermined: " + "; ".join(reasons)
 
 
 def _rose_rows(area: str, measurements, pieces: pd.DataFrame, settings: AnalysisSettings):
@@ -281,7 +403,8 @@ def _local_strike(line, point, step: float = 10.0) -> float:
 
 def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
     """The points where two lines of ``sources`` cross at ``minimum_angle_deg`` or more, each
-    with the two sets and the angle between them; parts of one line never cross each other."""
+    with the two sets and the angle between them; parts of one line never cross each other, nor
+    two lines of one draft set (:data:`DRAFT_SETS`)."""
 
     from shapely.strtree import STRtree
 
@@ -296,6 +419,8 @@ def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
         for j in tree.query(geometry, predicate="intersects"):
             j = int(j)
             if j <= i or chosen.at[i, "line"] == chosen.at[j, "line"]:
+                continue
+            if chosen.at[i, "source"] == chosen.at[j, "source"] in DRAFT_SETS:
                 continue
             crossing = geometry.intersection(geometries[j])
             points = [crossing] if crossing.geom_type == "Point" else [
@@ -317,9 +442,9 @@ def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
     return _geoframe(rows, columns, lines.crs)
 
 
-def _crossing_density(points, frame, settings: AnalysisSettings) -> dict[str, Any] | None:
+def _density_grid(points, frame, settings: AnalysisSettings) -> tuple[np.ndarray, Any]:
     """Crossings per square kilometre within ``density_radius_m`` of each cell's centre over
-    ``frame`` (west, south, east, north)."""
+    ``frame`` (west, south, east, north), and the grid's transform."""
 
     from affine import Affine
     from scipy.spatial import KDTree
@@ -339,12 +464,37 @@ def _crossing_density(points, frame, settings: AnalysisSettings) -> dict[str, An
         )
         area_km2 = math.pi * settings.density_radius_m**2 / 1e6
         density = (np.asarray(counts, float) / area_km2).reshape(xx.shape).astype("float32")
+    return density, Affine(cell, 0.0, west, 0.0, -cell, north)
+
+
+def _crossing_pairs(points, frame, settings: AnalysisSettings) -> pd.DataFrame:
+    """Each pair of line sets that cross: its crossings, their share of all and the highest
+    density they reach alone, so a density drawn of every pair says which pair makes it."""
+
+    columns = ["source_a", "source_b", "crossings", "share", "peak_per_km2", "draft"]
+    if not len(points):
+        return pd.DataFrame(columns=columns)
+    rows = []
+    for (a, b), part in points.groupby(["source_a", "source_b"], sort=True):
+        grid, _ = _density_grid(part, frame, settings)
+        rows.append(
+            {"source_a": a, "source_b": b, "crossings": len(part),
+             "share": len(part) / len(points), "peak_per_km2": float(grid.max()),
+             "draft": bool({a, b} & DRAFT_SETS)}
+        )  # fmt: skip
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _crossing_density(points, frame, settings: AnalysisSettings) -> dict[str, Any] | None:
+    """The crossing density over ``frame`` (:func:`_density_grid`), with its unit and scale."""
+
+    density, transform = _density_grid(points, frame, settings)
     return {
         "array": density,
-        "transform": Affine(cell, 0.0, west, 0.0, -cell, north),
+        "transform": transform,
         "unit": "crossings per km2",
         "radius_m": settings.density_radius_m,
-        "cell_m": cell,
+        "cell_m": settings.density_cell_m,
     }
 
 
@@ -408,12 +558,12 @@ def analyse(
     (:func:`line_sets`) over the licence and each named area ((name, geometry)); the crossing
     density is gridded over ``frame`` (west, south, east, north)."""
 
-    orientations, folds, bins, summary = [], [], [], []
+    orientations, sets, folds, bins, summary = [], [], [], [], []
     densities: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
     pieces = _pieces(lines, settings.piece_m)
     for name, geometry in [(LICENCE, None), *areas]:
         inside = _clip(measurements, geometry)
-        orientations += _orientation_rows(name, inside, settings, densities)
+        orientations += _orientation_rows(name, inside, settings, densities, sets)
         folds += _fold_rows(name, inside, settings)
         area_pieces = (
             pieces if geometry is None else _pieces(_clip(lines, geometry), settings.piece_m)
@@ -421,6 +571,7 @@ def analyse(
         rose_bins, rose_summary = _rose_rows(name, inside, area_pieces, settings)
         bins += rose_bins
         summary += rose_summary
+    _one_domain(folds, [name for name, _ in areas], settings.fold_axis_minimum)
     crossings = _crossings(lines, settings.density_sources, settings.crossing_minimum_angle_deg)
     present = sorted(set(lines["source"]) & set(settings.density_sources)) if len(lines) else []
     notes = []
@@ -432,12 +583,14 @@ def analyse(
     return StructuralAnalysis(
         settings=settings,
         areas=[LICENCE, *(name for name, _ in areas)],
-        orientations=pd.DataFrame(orientations),
+        orientations=pd.DataFrame(orientations, columns=list(ORIENTATION_COLUMNS)),
+        sets=pd.DataFrame(sets, columns=list(SET_COLUMNS)),
         fold_axes=pd.DataFrame(folds),
         densities=densities,
         roses=pd.DataFrame(bins),
         rose_summary=pd.DataFrame(summary),
         intersections=crossings,
+        crossing_pairs=_crossing_pairs(crossings, frame, settings),
         density=_crossing_density(crossings, frame, settings),
         bends=_bends(pieces, lines, lines.crs, settings),
         notes=notes,

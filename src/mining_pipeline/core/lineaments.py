@@ -17,6 +17,12 @@ deterministic, but "is this line a fault or a road?" is geology. Outputs are sta
 "Machine draft — requires geologist review" and must never feed scoring without that review.
 scikit-image is an optional ``[dem]``-extra dependency; callers degrade gracefully (skip with
 a note) when :class:`LineamentError` is raised.
+
+The review is declared, never edited into the draft (:class:`LineamentReview`): a layer of the
+draft's lines as a geologist marked them, each accepted or rejected in a declared field. Each
+draft line takes the state of the review line that lies on it (:func:`apply_review`), in its
+``review`` field, and its ``validation_status`` says so; a line no review line lies on stays a
+draft. Only an accepted line is a lineament a consumer may count as structure.
 """
 
 from __future__ import annotations
@@ -30,12 +36,98 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DRAFT_VALIDATION = "Machine draft — requires geologist review"
 DRAFT_LIMITATION = (
     "Automated edge/Hough extraction; may include roads/rivers/artefacts — not a structural "
     "interpretation until reviewed; never ore proof"
 )
+#: The review states a draft line takes (:func:`apply_review`); a line with neither is a draft.
+ACCEPTED, REJECTED = "accepted", "rejected"
+VALIDATION = {
+    ACCEPTED: "Accepted by geologist review",
+    REJECTED: "Rejected by geologist review",
+}
+
+
+class LineamentReview(BaseModel):
+    """A geologist's review of a lineament draft: a line layer (``path``, ``layer``) of draft
+    lines, each marked in ``field`` with one of the ``accepted`` or ``rejected`` values (matched
+    with surrounding spaces and case ignored). A review line takes a draft line where every
+    point of each lies within ``match_tolerance_m`` of the other (their Hausdorff distance): a
+    copy of the draft, saved in another format or projection, moves its vertices by far less,
+    and two draft segments of one relief edge lie farther apart."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: Path
+    layer: str | None = None
+    field: str = Field(default="review", min_length=1)
+    accepted: tuple[str, ...] = (ACCEPTED,)
+    rejected: tuple[str, ...] = (REJECTED,)
+    match_tolerance_m: float = Field(default=1.0, gt=0.0)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _states_differ(self) -> LineamentReview:
+        accepted = {value.strip().casefold() for value in self.accepted}
+        if not accepted or accepted & {value.strip().casefold() for value in self.rejected}:
+            raise ValueError("a lineament review names accepted values, none also rejected")
+        return self
+
+
+def apply_review(draft, review, settings: LineamentReview) -> tuple[object, dict[str, int]]:
+    """``draft`` with each line's ``review`` state and ``validation_status`` from the ``review``
+    lines lying on it (see :class:`LineamentReview`), and the counts of accepted, rejected and
+    unreviewed draft lines and of review lines that lie on no draft line. Where review lines of
+    both states lie on one draft line it stays a draft: the review does not say which."""
+
+    from shapely.strtree import STRtree
+
+    marked = review.to_crs(draft.crs) if review.crs != draft.crs else review
+    column = next(
+        (name for name in marked.columns if name.casefold() == settings.field.casefold()), None
+    )
+    if column is None:
+        raise ValueError(f"{settings.path}: the lineament review has no field {settings.field}")
+    accepted = {value.strip().casefold() for value in settings.accepted}
+    rejected = {value.strip().casefold() for value in settings.rejected}
+    states = [
+        ACCEPTED if text in accepted else REJECTED if text in rejected else ""
+        for text in (str(value).strip().casefold() for value in marked[column].fillna(""))
+    ]
+    lines = list(draft.geometry)
+    tree = STRtree(lines)
+    found: dict[int, set[str]] = {}
+    unmatched = 0
+    for geometry, state in zip(marked.geometry, states, strict=True):
+        if geometry is None or geometry.is_empty or not state:
+            continue
+        near = [
+            int(index)
+            for index in tree.query(geometry.buffer(settings.match_tolerance_m))
+            if lines[int(index)].hausdorff_distance(geometry) <= settings.match_tolerance_m
+        ]
+        if not near:
+            unmatched += 1
+        for index in near:
+            found.setdefault(index, set()).add(state)
+    review_column = [
+        next(iter(found[index])) if len(found.get(index, ())) == 1 else ""
+        for index in range(len(lines))
+    ]
+    out = draft.assign(
+        review=review_column,
+        validation_status=[VALIDATION.get(state, DRAFT_VALIDATION) for state in review_column],
+    )
+    counts = {
+        ACCEPTED: review_column.count(ACCEPTED),
+        REJECTED: review_column.count(REJECTED),
+        "unreviewed": review_column.count(""),
+        "review_lines_on_no_draft_line": unmatched,
+    }
+    return out, counts
 
 
 class LineamentError(RuntimeError):
@@ -234,6 +326,7 @@ def extract_lineaments(hillshade_paths: list[Path], *, params: LineamentParams =
                 "n_illumination_axes": int(len(family_edges)),
                 "evidence_axes": families_here,
                 "hough_seed": int(params.hough_seed),
+                "review": "",
                 "validation_status": DRAFT_VALIDATION,
                 "limitation": DRAFT_LIMITATION,
                 "source": "multi-azimuth hillshade Canny+Hough (deterministic first pass)",

@@ -94,13 +94,17 @@ def test_each_area_gets_its_own_means_fold_axis_and_roses():
     folds = _rows(result.fold_axes, "fabric")
     axis = folds[("West", "bedding")]
     assert (axis["trend_deg"], axis["plunge_deg"]) == pytest.approx((30.0, 15.0), abs=1.0)
-    assert axis["status"] == "fitted"
+    assert axis["status"] == "determined" and axis["determined"]
+    # The licence's bedding is all West's, which girdles about its own axis: one domain.
+    assert folds[("Licence", "bedding")]["determined"]
     assert ("West", "foliation") not in folds
     orientations = _rows(result.orientations, "type")
     faults = orientations[("Licence", "fault")]
-    # Two planes dipping south-east and one steeply north-west are one steep set.
-    assert faults["count"] == 3 and faults["mean_dip_deg"] > 75.0
-    assert faults["mean_strike_deg"] % 180.0 == pytest.approx(31.0, abs=3.0)
+    # Two planes dipping south-east and one steeply north-west are one steep set, but three
+    # poles are too few to tell a cluster from a girdle: no mean, the principal axis instead.
+    assert faults["form"] == "too few" and math.isnan(faults["mean_dip_deg"])
+    assert faults["count"] == 3 and faults["e1_plunge_deg"] < 15.0
+    assert (faults["e1_trend_deg"] + 90.0) % 180.0 == pytest.approx(31.0, abs=3.0)
     assert ("West", "fault") not in orientations
     # Three faults are too few to contour; twelve bedding planes are enough.
     assert ("Licence", "fault") not in result.densities
@@ -117,26 +121,177 @@ def _rows(frame: pd.DataFrame, key: str) -> dict[tuple[str, str], dict]:
     return {(row["area"], row[key]): row for row in frame.to_dict("records")}
 
 
-def test_two_drafts_of_one_source_cross_as_different_lines():
-    """A terrain run may hold a draft per file under one source; a line of one draft crossing a
-    line of the other is a crossing, which equal ids would hide."""
+def test_a_girdle_has_no_mean_but_its_eigenvectors_and_a_cluster_its_fisher_mean():
+    """Nudengiin Khar's joints lie on a girdle (K 0.41): their Fisher mean, 093/71, sits between
+    the girdle's arms on no joint. A girdle keeps its eigenvectors, the third its pole; uniform
+    poles and two poles are named so and given no mean either."""
 
-    def draft(line):
-        return gpd.GeoDataFrame(geometry=[line], crs=EPSG)  # ty: ignore[no-matching-overload]
+    rng = np.random.default_rng(3)
+    uniform = rng.normal(size=(40, 3))
+    uniform /= np.linalg.norm(uniform, axis=1)[:, None]
+    scattered = [stats.plane_from_pole(v) for v in uniform]
+    measurements = _measurements(
+        _folded_bedding(12, x=X0)
+        + [("joint", d, dip, X0, Y0) for d, dip in scattered]
+        + [("vein", 40.0 + i, 60.0 + i % 3, X0, Y0) for i in range(6)]
+        + [("dyke", 10.0, 80.0, X0, Y0), ("dyke", 12.0, 82.0, X0, Y0), ("dyke", 9.0, 81.0, X0, Y0)]
+    )  # fmt: skip
 
-    lines = sa.line_sets(
-        _traces([]),
-        [
-            ("terrain lineament", draft(LineString([(X0 - 200, Y0), (X0 + 200, Y0)]))),
-            ("terrain lineament", draft(LineString([(X0, Y0 - 200), (X0, Y0 + 200)]))),
-        ],
-    )
-    assert list(lines.line) == ["terrain lineament#1", "terrain lineament#2"]
     result = sa.analyse(
-        _measurements([]), lines, areas=[], frame=(X0 - 500, Y0 - 500, X0 + 500, Y0 + 500),
+        measurements, sa.line_sets(_traces([])), areas=[], frame=(X0, Y0, X0 + 100, Y0 + 100),
+        settings=sa.AnalysisSettings(bootstrap_samples=50),
+    )  # fmt: skip
+
+    rows = {row["type"]: row for row in result.orientations.to_dict("records")}
+    girdle = rows["bedding"]
+    assert girdle["form"] == "girdle" and girdle["bingham_p"] < 0.05
+    assert math.isnan(girdle["mean_dip_deg"]) and math.isnan(girdle["k"])
+    axis = stats.line_vectors(girdle["e3_trend_deg"], girdle["e3_plunge_deg"])[0]
+    assert abs(float(axis @ stats.line_vectors(30.0, 15.0)[0])) > math.cos(math.radians(2.0))
+    assert rows["joint"]["form"] == "uniform" and math.isnan(rows["joint"]["mean_dip_deg"])
+    assert rows["vein"]["form"] == "cluster"
+    assert rows["vein"]["mean_dip_direction_deg"] == pytest.approx(42.5, abs=1.0)
+    assert rows["dyke"]["form"] == "too few" and math.isnan(rows["dyke"]["k"])
+    assert set(result.orientations.columns) == set(sa.ORIENTATION_COLUMNS)
+
+
+def _cluster(trend: float, plunge: float, count: int, rng, spread_deg: float = 5.0):
+    centre = stats.line_vectors(trend, plunge)[0]
+    vectors = centre + rng.normal(0.0, math.radians(spread_deg), (count, 3))
+    return [stats.plane_from_pole(v / np.linalg.norm(v)) for v in vectors]
+
+
+def test_joints_of_two_sets_are_separated_and_one_set_is_left_whole():
+    rng = np.random.default_rng(0)
+    two = _cluster(90.0, 5.0, 14, rng) + _cluster(0.0, 10.0, 10, rng)
+    one = _cluster(45.0, 20.0, 24, rng)
+    measurements = _measurements(
+        [("joint", d, dip, X0, Y0) for d, dip in two]
+        + [("vein", d, dip, X0, Y0) for d, dip in one]
+        + [("fault", d, dip, X0, Y0) for d, dip in two[:12]]
+    )  # fmt: skip
+
+    result = sa.analyse(
+        measurements, sa.line_sets(_traces([])), areas=[], frame=(X0, Y0, X0 + 100, Y0 + 100),
         settings=sa.AnalysisSettings(bootstrap_samples=0),
     )  # fmt: skip
-    assert len(result.intersections) == 1
+
+    counts = result.orientations.set_index("type")["sets"].to_dict()
+    # Twelve faults are fewer than the 20 poles sets are sought in.
+    assert counts == {"fault": 0, "joint": 2, "vein": 0}
+    joints = result.sets[result.sets["type"] == "joint"].set_index("set")
+    assert list(joints["count"]) == [14, 10] and (joints["silhouette"] >= 0.5).all()
+    first = stats.line_vectors(joints.loc[1, "pole_trend_deg"], joints.loc[1, "pole_plunge_deg"])
+    assert abs(float(first[0] @ stats.line_vectors(90.0, 5.0)[0])) > math.cos(math.radians(5))
+
+
+def test_the_licence_axis_is_undetermined_where_an_area_does_not_girdle_on_its_own():
+    """Nudengiin Khar: the licence's 19 bedding poles girdle about 328/40, but Nogoon Tolgoi's
+    eight cluster (K 1.84) and no other area holds five, so the girdle joins differently dipping
+    beds of separate areas; it is not shown to be one fold."""
+
+    west = box(X0 - 1000, Y0 - 1000, X0 + 500, Y0 + 1000)
+    east = box(X0 + 2000, Y0 - 1000, X0 + 4000, Y0 + 1000)
+    rng = np.random.default_rng(1)
+    # East's beds all dip one way: their poles cluster at one point of West's girdle, so the
+    # licence's poles together still girdle about West's axis.
+    (_, direction, dip, _, _) = _folded_bedding(1, x=X0)[0]
+    east_beds = _cluster((direction + 180.0) % 360.0, 90.0 - dip, 6, rng, spread_deg=3.0)
+    measurements = _measurements(
+        _folded_bedding(12, x=X0) + [("bedding", d, b, X0 + 3000, Y0) for d, b in east_beds]
+    )  # fmt: skip
+    settings = sa.AnalysisSettings(bootstrap_samples=200)
+    frame = (X0 - 1000, Y0 - 1000, X0 + 4000, Y0 + 1000)
+
+    result = sa.analyse(
+        measurements, sa.line_sets(_traces([])), areas=[("West", west), ("East", east)],
+        frame=frame, settings=settings,
+    )  # fmt: skip
+
+    folds = _rows(result.fold_axes, "fabric")
+    assert folds[("West", "bedding")]["determined"]
+    assert not folds[("East", "bedding")]["determined"]
+    assert folds[("East", "bedding")]["status"].startswith("undetermined: the poles cluster")
+    licence = folds[("Licence", "bedding")]
+    assert not licence["determined"] and "the bedding of East gives no axis" in licence["status"]
+    # Without areas the licence is one domain, its own test the only one.
+    alone = sa.analyse(
+        measurements[measurements["easting"] < X0 + 1000], sa.line_sets(_traces([])), areas=[],
+        frame=frame, settings=settings,
+    )  # fmt: skip
+    assert _rows(alone.fold_axes, "fabric")[("Licence", "bedding")]["determined"]
+    # Areas declared but none holding five poles: nothing shows the girdle is one fold.
+    few = sa.analyse(
+        measurements, sa.line_sets(_traces([])), areas=[("Elsewhere", box(0, 0, 1, 1))],
+        frame=frame, settings=settings,
+    )  # fmt: skip
+    assert (
+        "no area holds the 5 poles"
+        in _rows(few.fold_axes, "fabric")[("Licence", "bedding")]["status"]
+    )
+
+
+def test_a_fold_axis_with_a_wide_cone_is_undetermined():
+    """Poles spread evenly in every direction (a cube's faces and corners) girdle about no axis:
+    the resampled axes scatter over a cone wider than 45 degrees, which holds axes at right
+    angles to each other."""
+
+    corners = [(x, y, 1.0) for x in (-1.0, 1.0) for y in (-1.0, 1.0)]
+    poles = np.array([(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), *corners])
+    poles /= np.linalg.norm(poles, axis=1)[:, None]
+    axis = stats.fold_axis(poles, samples=300, confidence=0.95, seed=0)
+    assert axis.cone > 45.0
+    assert stats.fold_axis_doubt(axis).startswith(f"its cone of {axis.cone:.0f} degrees")
+
+
+def test_bingham_tells_uniform_axes_from_a_cluster():
+    rng = np.random.default_rng(4)
+    uniform = rng.normal(size=(200, 3))
+    uniform /= np.linalg.norm(uniform, axis=1)[:, None]
+    assert stats.bingham_uniformity(uniform)[1] > 0.05
+    clustered = stats.line_vectors(40.0 + rng.normal(0, 5, 20), 30.0 + rng.normal(0, 5, 20))
+    statistic, chance = stats.bingham_uniformity(clustered)
+    assert chance < 1e-6 and statistic > 30.0
+
+
+def test_the_segments_of_one_draft_never_cross_each_other_but_accepted_lineaments_do():
+    """Nudengiin Khar's crossing density was 5,849 crossings of the terrain draft's own segments
+    and 6,545 of the draft with magnetic edges, against 141 of mapped faults with the draft: the
+    picture was of the draft. A draft's segments, from one pass of edge detection, are not
+    counted crossing each other; lineaments a geologist accepted are; each pair of sets has its
+    count, share and peak density."""
+
+    def frame_of(*lines):
+        return gpd.GeoDataFrame(geometry=list(lines), crs=EPSG)  # ty: ignore[no-matching-overload]
+
+    across = LineString([(X0 - 200, Y0), (X0 + 200, Y0)])
+    along = LineString([(X0, Y0 - 200), (X0, Y0 + 200)])
+    lines = sa.line_sets(
+        _traces([("fault", LineString([(X0 + 100, Y0 - 300), (X0 + 100, Y0 + 300)]))]),
+        [
+            ("terrain lineament", frame_of(across)),
+            ("terrain lineament", frame_of(along)),
+            ("accepted lineament", frame_of(across, along)),
+        ],
+    )
+    sources = ("mapped fault", "terrain lineament", "accepted lineament")
+    result = sa.analyse(
+        _measurements([]), lines, areas=[], frame=(X0 - 500, Y0 - 500, X0 + 500, Y0 + 500),
+        settings=sa.AnalysisSettings(bootstrap_samples=0, density_sources=sources),
+    )  # fmt: skip
+
+    pairs = result.crossing_pairs.set_index(["source_a", "source_b"])
+    assert ("terrain lineament", "terrain lineament") not in pairs.index
+    assert pairs.loc[("accepted lineament", "accepted lineament"), "crossings"] == 1
+    assert pairs.loc[("mapped fault", "terrain lineament"), "draft"]
+    assert not pairs.loc[("accepted lineament", "mapped fault"), "draft"]
+    assert pairs["crossings"].sum() == len(result.intersections)
+    assert pairs["share"].sum() == pytest.approx(1.0)
+    assert (pairs["peak_per_km2"] > 0).all()
+    # By default only reviewed lineaments are counted.
+    assert sa.AnalysisSettings().density_sources == (
+        "mapped fault", "accepted lineament", "magnetic edge"
+    )  # fmt: skip
 
 
 def test_crossings_are_counted_per_square_kilometre_around_each_cell():

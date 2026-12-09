@@ -3,9 +3,14 @@
 Bedding folded about one axis is cylindrical: every bedding plane contains the fold axis, so its
 pole lies on the great circle normal to the axis (the pi-girdle; Ramsay 1967, Folding and
 Fracturing of Rocks, McGraw-Hill). The axis is the eigenvector of the smallest eigenvalue of
-the poles' orientation tensor (Woodcock 1977), here fitted to every bedding attitude the
-structure declaration measured, as the geology package fits it (``structural_analysis``), with
-its uncertainty from resampling the poles.
+the poles' orientation tensor (Woodcock 1977), fitted to the bedding attitudes the structure
+declaration measured inside the model block, with its uncertainty from resampling the poles. The
+block is the fold's domain: bedding elsewhere in the licence may belong to other folds or none,
+and a girdle drawn through the poles of separate areas can be the spread between differently
+oriented beds rather than one fold (Ramsay and Huber 1987, The Techniques of Modern Structural
+Geology, volume 2). The axis is refused where the geology package would call it undetermined
+(``orientation_statistics.fold_axis_doubt``): the poles cluster more than they girdle, or the
+axis's cone is wider than 45 degrees.
 
 A form line is the trace of one bed on the ground, so the chord between two of its points
 lies in that bed. Beside the fold axis, which also lies in it, the chord fixes the bed's plane,
@@ -57,6 +62,8 @@ class FoldSettings:
     bootstrap_samples: int = 1000
     confidence: float = 0.95
     bootstrap_seed: int = 0
+    axis_minimum: int = 5
+    axis_cone_limit_deg: float = stats.AXIS_CONE_LIMIT_DEG
     radius_m: float = 250.0
     parallel_tolerance_deg: float = 20.0
     form_line_minimum_m: float = 30.0
@@ -69,6 +76,8 @@ class FoldSettings:
             raise ValueError("geology.folds.parallel_tolerance_deg must lie within (0, 90)")
         if not 0.0 < self.confidence < 1.0 or self.bootstrap_samples < 1:
             raise ValueError("the fold axis needs resamples and a confidence within (0, 1)")
+        if self.axis_minimum < 3 or not 0.0 < self.axis_cone_limit_deg <= 90.0:
+            raise ValueError("the fold axis needs three poles or more and a cone within (0, 90]")
 
     @classmethod
     def from_spec(cls, spec: dict[str, Any]) -> FoldSettings:
@@ -89,13 +98,17 @@ FOLD_BASES = {
     "need not be parallel to bedding.",
     "form_lines": "The declaration's trace layers whose lines are bedding form lines; left out, "
     "every trace typed bedding.",
-    "axis": "Left out, the axis is fitted to the poles of every measured bedding attitude of "
-    "the declaration (the pi-axis; Ramsay 1967, Woodcock 1977); declared, it is (trend, "
-    "plunge) in degrees.",
+    "axis": "Left out, the axis is fitted to the poles of the measured bedding attitudes inside "
+    "the model block, the fold's domain (the pi-axis; Ramsay 1967, Woodcock 1977; Ramsay and "
+    "Huber 1987); declared, it is (trend, plunge) in degrees.",
     "bootstrap_samples": "1,000 resamplings of the poles for the axis's uncertainty, as the "
     "geology package fits it (structural_analysis.AnalysisSettings).",
     "confidence": "The cone holding 95 % of the resampled axes, as the geology package.",
     "bootstrap_seed": "Seed 0, as the geology package, so both report one axis.",
+    "axis_minimum": "Five poles, as the geology package fits a fold axis "
+    "(structural_analysis.AnalysisSettings.fold_axis_minimum).",
+    "axis_cone_limit_deg": "As the geology package (orientation_statistics.AXIS_CONE_LIMIT_DEG): "
+    "a cone wider than 45 degrees holds axes at right angles to each other.",
     "radius_m": "As measured_orientation_radius_m (250 m): bedding farther than that from a "
     "contact does not set it.",
     "parallel_tolerance_deg": "Judgement: a chord within 20 degrees of the axis fixes the plane "
@@ -197,7 +210,11 @@ class FoldModel:
             if measured is not None and len(measured)
             else pd.DataFrame(columns=["easting", "northing", "dip_direction_deg", "dip_deg"])
         )
-        poles = stats.pole_vectors(bedding_all["dip_direction_deg"], bedding_all["dip_deg"])
+        inside = bedding_all[
+            bedding_all["easting"].between(extent[0], extent[2])
+            & bedding_all["northing"].between(extent[1], extent[3])
+        ]
+        poles = stats.pole_vectors(inside["dip_direction_deg"], inside["dip_deg"])
         if settings.axis is not None:
             axis = stats.line_vectors(*settings.axis)[0]
             record = {
@@ -207,9 +224,11 @@ class FoldModel:
             }
             draws = np.zeros((0, 3))
         else:
-            if len(poles) < 3:
+            if len(poles) < settings.axis_minimum:
                 raise ValueError(
-                    "geology.folds needs three measured bedding attitudes for its axis"
+                    f"geology.folds: {len(poles)} measured bedding attitudes inside the model "
+                    f"block, fewer than the {settings.axis_minimum} a fold axis is fitted to; "
+                    "declare geology.folds.axis or leave the folds out"
                 )
             fitted = stats.fold_axis(
                 poles,
@@ -217,9 +236,17 @@ class FoldModel:
                 confidence=settings.confidence,
                 seed=settings.bootstrap_seed,
             )
+            doubt = stats.fold_axis_doubt(fitted, cone_limit_deg=settings.axis_cone_limit_deg)
+            if doubt:
+                raise ValueError(
+                    f"geology.folds: the axis of the {len(poles)} bedding poles inside the model "
+                    f"block is undetermined: {doubt}; declare geology.folds.axis or leave the "
+                    "folds out"
+                )
             axis = stats.line_vectors(fitted.trend, fitted.plunge)[0]
             record = {
-                "source": "fitted to the poles of every measured bedding attitude",
+                "source": "fitted to the poles of the measured bedding attitudes inside the "
+                "model block",
                 "trend_deg": round(fitted.trend, 2),
                 "plunge_deg": round(fitted.plunge, 2),
                 "cone_deg": round(fitted.cone, 2),
@@ -247,10 +274,6 @@ class FoldModel:
             if part.geom_type == "LineString" and part.length > 0
         ]
         planes = form_line_planes(clipped, axis, terrain_of, settings)
-        inside = bedding_all[
-            bedding_all["easting"].between(extent[0], extent[2])
-            & bedding_all["northing"].between(extent[1], extent[3])
-        ]
         model = cls(settings, axis, record, inside.copy(), planes, terrain_of, draws)
         model.axis_record = {**record, **model.consistency()}
         return model
@@ -432,7 +455,8 @@ class FoldModel:
             "axis": self.axis_record,
             "scenario_axes": axes,
             "scenario_axis_basis": "each jointly sampled model takes one resampled pi-axis of "
-            "the measured bedding poles in turn; measured attitudes stay as measured",
+            "the measured bedding poles inside the block in turn; measured attitudes stay as "
+            "measured",
             "bedding_in_block": int(len(self.bedding)),
             "form_lines": self.form_lines.to_dict("records"),
         }

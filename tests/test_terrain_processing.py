@@ -6,10 +6,12 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 import rasterio
 from rasterio.transform import from_origin
 from rasterio.windows import Window
+from shapely.geometry import LineString
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
@@ -366,6 +368,8 @@ def test_lineament_draft_follows_a_scarp_and_needs_two_illuminations(tmp_path):
     assert ((frame["azimuth_deg"] - 135).abs() < 15).all()
     assert (frame["validation_status"] == "Machine draft — requires geologist review").all()
 
+    assert set(frame["review"].fillna("")) == {""}
+
     single = processing.process(
         _spec(source, derivatives=shades[:1], lineaments={"source": "ground"}),
         tmp_path / "one",
@@ -373,6 +377,27 @@ def test_lineament_draft_follows_a_scarp_and_needs_two_illuminations(tmp_path):
     )
     assert single["lineaments"]["status"] == "blocked"
     assert any("two hillshade" in note for note in single["limitations"])
+
+    # A geologist's copy of the draft, the first line accepted, the rest rejected, and a line
+    # of their own the draft never drew: the review is declared and bound, the draft takes it.
+    marked = frame[["geometry"]].assign(Review=["Accepted"] + ["rejected"] * (len(frame) - 1))
+    own = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"Review": ["accepted"]},
+        geometry=[LineString([(601000, 5098000), (601500, 5098500)])],
+        crs=frame.crs,
+    )
+    pd.concat([marked.to_crs(4326), own.to_crs(4326)]).to_file(tmp_path / "review.gpkg")
+    review = {"path": "review.gpkg", "field": "review", "match_tolerance_m": 1.0, "basis": "test"}
+    spec = _spec(source, derivatives=shades,
+                 lineaments={"source": "ground", "min_length_m": 600, "review": review})  # fmt: skip
+    assert (tmp_path / "review.gpkg").resolve() in processing.source_paths(spec, base=tmp_path)
+    reviewed = processing.process(spec, tmp_path / "reviewed", base=tmp_path)
+    counts = reviewed["lineaments"]["review"]
+    assert (counts["accepted"], counts["rejected"]) == (1, len(frame) - 1)
+    assert counts["unreviewed"] == 0 and counts["review_lines_on_no_draft_line"] == 1
+    again = gpd.read_file(_product(reviewed, "ground:lineaments"), layer="lineament_draft")
+    assert list(again["review"]) == ["accepted"] + ["rejected"] * (len(frame) - 1)
+    assert again["validation_status"].iloc[0] == "Accepted by geologist review"
 
 
 @pytest.mark.parametrize(

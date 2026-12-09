@@ -24,6 +24,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificPrerequisiteError,
     canonical_parameters,
 )
+from mining_pipeline.core.lineaments import LineamentReview
 from mining_pipeline.core.methodology import DemProcessingProfile, load_terrain_profiles
 from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.core.terrain import global_dem, stack
@@ -98,10 +99,12 @@ class Comparison(_Spec):
 
 
 class TerrainLineaments(_Spec):
-    """A machine-drafted lineament layer from one source's requested hillshades."""
+    """A machine-drafted lineament layer from one source's requested hillshades, with the
+    geologist's review of it where one is declared (``core.lineaments.LineamentReview``)."""
 
     source: Identifier
     min_length_m: Positive = 500.0
+    review: LineamentReview | None = None
 
 
 class TerrainProcessing(_Spec):
@@ -179,6 +182,11 @@ def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
                     "vertical offset verification must establish the declared transformation"
                 )
             found.append(path)
+    if settings.lineaments is not None and settings.lineaments.review is not None:
+        review = _resolve(settings.lineaments.review.path, base)
+        if not review.is_file():
+            raise FileNotFoundError(review)
+        found.append(review)
     return tuple(dict.fromkeys(found))
 
 
@@ -511,10 +519,13 @@ def _compare(comparison, records, output, base):
     }
 
 
-def _lineaments(request, records, output):
-    """Draft lineament segments from one source's hillshades; never fails the terrain run."""
+def _lineaments(request, records, output, base):
+    """Draft lineament segments from one source's hillshades, each with its declared review
+    state; never fails the terrain run for want of the draft, but a declared review that cannot
+    be read fails it."""
 
     from mining_pipeline.core import lineaments
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     record = records[request.source]
     folder = Path(record["path"]).parent
@@ -543,6 +554,12 @@ def _lineaments(request, records, output):
     }
     if frame.empty:
         return facts, []
+    if request.review is not None:
+        review = request.review
+        marked = read_layer_in(_resolve(review.path, base), review.layer, frame.crs.to_epsg())
+        frame, counts = lineaments.apply_review(frame, marked, review)
+        facts["review"] = {"path": str(_resolve(review.path, base)), **counts,
+                           "basis": review.basis}  # fmt: skip
     path = folder / "lineaments.gpkg"
     frame.to_file(path, layer="lineament_draft", driver="GPKG")
     return facts, [
@@ -745,7 +762,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             )
     lineament_facts = None
     if settings.lineaments is not None:
-        lineament_facts, vectors = _lineaments(settings.lineaments, records, output)
+        lineament_facts, vectors = _lineaments(settings.lineaments, records, output, base)
         products.extend(vectors)
         if lineament_facts["status"] != "completed":
             limitations.append(lineament_facts["reason"])

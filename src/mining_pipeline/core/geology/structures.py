@@ -382,7 +382,9 @@ def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> _Reading:
         return _failed("dip outside 0-90 degrees", f"dip {dip:g} outside 0-90 degrees")
     for name, value in (("dip direction", dip_direction), ("strike", strike)):
         if math.isfinite(value) and not 0.0 <= value <= 360.0:
-            return _failed(f"{name} outside 0-360 degrees", f"{name} {value:g} outside 0-360 degrees")
+            return _failed(
+                f"{name} outside 0-360 degrees", f"{name} {value:g} outside 0-360 degrees"
+            )
     tolerance = item.strike_tolerance_deg
     if item.convention == "dip_direction":
         if not math.isfinite(dip_direction):
@@ -494,7 +496,9 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "recorded_strike": _text(fields["strike"][position]),
                 "recorded_dip": _text(fields["dip"][position]),
             }
-            reading = _attitude(item, recorded["dip_direction"], recorded["strike"], recorded["dip"])
+            reading = _attitude(
+                item, recorded["dip_direction"], recorded["strike"], recorded["dip"]
+            )
             if reading.reason:
                 reasons += 1
                 set_aside.append({**provenance, "check": reading.check, "reason": reading.reason})
