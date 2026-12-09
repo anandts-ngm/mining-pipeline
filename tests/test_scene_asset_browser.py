@@ -11,7 +11,7 @@ from mining_pipeline.core.datasets.scene_transport import (
     scene_asset_dependencies,
 )
 from mining_pipeline.products.scene_assets import write_scene_document
-from mining_pipeline.products.scene_compose import png_data_uri
+from mining_pipeline.products.scene_compose import textured_mesh
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
@@ -58,46 +58,49 @@ const expectedRing=EXPECTED_RING;
 const expectedImages=EXPECTED_IMAGES,expectedPixels=EXPECTED_PIXELS;
 const expect=(condition,message)=>{if(!condition)throw Error(message);};
 const wait=async(predicate,message)=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('Timed out: '+message);};
-const choose=index=>{drape.value=String(index);drape.dispatchEvent(new Event('change'));};
+const section=(index,enabled)=>{const checkbox=document.querySelector(`input[data-tx="Preview ${index}"]`);checkbox.checked=enabled;checkbox.dispatchEvent(new Event('change'));};
+const uploaded=count=>()=>{draw();return assetProbe.uploads.length===count;};
 const toggle=enabled=>{const checkbox=document.querySelector('input[data-ov="0"]');checkbox.checked=enabled;checkbox.dispatchEvent(new Event('change'));};
 const assetURL=ref=>new URL(ref.scene_asset.path,document.baseURI).href;
 const requestCount=url=>assetProbe.scripts.filter(item=>item.source===url).length;
-const arrived=index=>three.state('ground:'+index)==='ready',overlayDrawn=()=>three.stats().geometries;
+const overlayDrawn=()=>three.stats().geometries;
 window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
   expect(location.protocol==='file:'&&isSecureContext,'Local secure context is unavailable');
-  const hiddenImageURL=assetURL(S.surfaces[1].image),overlayURL=assetURL(S.overlays[0].rings);
-  await wait(()=>arrived(0),'default image upload');
-  expect(assetProbe.images.length===1&&assetProbe.uploads.length===1,'Hidden raster decoded or uploaded at startup');
-  expect(assetProbe.textures.size===1,'Default preview has no resident texture');
-  expect(assetProbe.uploads[0].source===expectedImages[0],'Default verified payload changed');
-  expect(JSON.stringify(assetProbe.uploads[0].pixel)===JSON.stringify(expectedPixels[0]),'Default preview pixels changed');
+  const hiddenImageURL=assetURL(S.textured[1].image),overlayURL=assetURL(S.overlays[0].rings);
+  await wait(uploaded(1),'shown section image upload');
+  expect(assetProbe.images.length===1,'Hidden section image decoded or uploaded at startup');
+  expect(assetProbe.textures.size===1,'Shown section has no resident texture');
+  expect(assetProbe.uploads[0].source===expectedImages[0],'Shown verified payload changed');
+  expect(JSON.stringify(assetProbe.uploads[0].pixel)===JSON.stringify(expectedPixels[0]),'Shown section pixels changed');
   expect(requestCount(hiddenImageURL)===0&&requestCount(overlayURL)===0,'Hidden asset requested at startup');
   expect(overlayFeatures.length===0&&overlayRings[0]==null,'Hidden overlay allocated resources at startup');
-  const baseGeometries=overlayDrawn();
   const initialUploads=assetProbe.uploads.length,initialImages=assetProbe.images.length;
-  draw();draw();expect(assetProbe.uploads.length===initialUploads,'Draw repeats the selected upload');
+  draw();draw();expect(assetProbe.uploads.length===initialUploads,'Draw repeats the shown upload');
 
-  assetProbe.paused.add(hiddenImageURL);choose(1);
-  expect(assetProbe.heldScripts.length===1,'Cancellation test did not hold the requested asset');
-  choose(0);await wait(()=>arrived(0),'replacement default image');
-  expect(assetProbe.images.length===initialImages+1,'Pending hidden asset created an image');
-  const uploadsBeforeRelease=assetProbe.uploads.length,imagesBeforeRelease=assetProbe.images.length;
+  // A section switched off lets its picture go.
+  section(0,false);draw();expect(assetProbe.textures.size===0,'A section switched off retains its texture');
+  // A section switched off while its picture is still on its way never decodes it.
+  assetProbe.paused.add(hiddenImageURL);section(1,true);
+  await wait(()=>{draw();return assetProbe.heldScripts.length===1;},'held section image request');
+  section(1,false);draw();
   assetProbe.release(hiddenImageURL);await wait(()=>assetProbe.pendingScripts.size===0,'cancelled image asset verification');
-  expect(assetProbe.uploads.length===uploadsBeforeRelease&&assetProbe.images.length===imagesBeforeRelease,'Stale asset callback decoded or uploaded a cancelled raster');
-  expect(three.state('ground:1')==='idle','Cancelled raster owns image or texture state');
+  draw();
+  expect(assetProbe.uploads.length===initialUploads&&assetProbe.images.length===initialImages,'Stale asset callback decoded or uploaded a cancelled raster');
+  expect(assetProbe.textures.size===0,'Cancelled raster owns a texture');
 
-  choose(1);await wait(()=>arrived(1),'hidden image selection');
-  expect(assetProbe.uploads.at(-1).source===expectedImages[1],'Selected hidden image payload changed');
-  expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[1]),'Selected hidden image pixels changed');
-  expect(assetProbe.textures.size===1,'Image selection retains more than one texture');
-  choose(-1);expect(assetProbe.textures.size===0,'None selection retains a raster texture');
-  for(const index of [0,1,0,1]){choose(index);await wait(()=>arrived(index),'repeated image selection');
-   expect(assetProbe.textures.size===1,'Repeated selection leaks raster textures');
-   expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[index]),'Repeated selection changes pixels');}
-  choose(-1);expect(assetProbe.textures.size===0,'Final None selection retains a texture');
+  section(1,true);await wait(uploaded(initialUploads+1),'hidden section image');
+  expect(assetProbe.uploads.at(-1).source===expectedImages[1],'Switched-on section payload changed');
+  expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[1]),'Switched-on section pixels changed');
+  expect(assetProbe.textures.size===1,'One section shown retains more than one texture');
+  section(1,false);draw();expect(assetProbe.textures.size===0,'A section switched off retains a raster texture');
+  for(const index of [0,1,0,1]){const before=assetProbe.uploads.length;section(index,true);await wait(uploaded(before+1),'repeated section image');
+   expect(assetProbe.textures.size===1,'Repeated switching leaks raster textures');
+   expect(JSON.stringify(assetProbe.uploads.at(-1).pixel)===JSON.stringify(expectedPixels[index]),'Repeated switching changes pixels');
+   section(index,false);draw();expect(assetProbe.textures.size===0,'A section switched off again retains a texture');}
   expect(assetProbe.images.every(image=>!image.getAttribute('src')&&image.onload===null&&image.onerror===null),'Decoded images retain sources or callbacks');
+  const baseGeometries=overlayDrawn();
 
   assetProbe.paused.add(overlayURL);toggle(true);toggle(false);
   expect(assetProbe.heldScripts.length===1,'Overlay cancellation did not hold its asset');
@@ -144,25 +147,17 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
     scene["drillholes"] = []
     scene["geology"] = []
     pixels = [[17, 41, 93, 255], [203, 61, 7, 255]]
-    images = [png_data_uri(np.full((2, 2, 4), pixel, dtype=np.uint8)) for pixel in pixels]
-    scene["surfaces"] = [
-        {
-            "name": f"Qualified preview {index}",
-            "extent": [-100, -100, 100, 100],
-            "image": image,
-            "visible_default": index == 0,
-            "role": "derived_result",
-            "qualification": "display preview; source resolution retained separately",
-            "scientific_metadata": {
-                "source_id": f"source-raster-{index}",
-                "source_sha256": "d" * 64,
-                "bands": [1],
-                "wavelength_nm": [560],
-                "crs": "EPSG:32649",
-            },
-        }
-        for index, image in enumerate(images)
-    ]
+    # Two upright sections behind the overlay, each its own layer, only the first shown at opening.
+    corners = [[-100, 80, -60], [100, 80, -60], [100, 80, 0], [-100, 80, 0]]
+    scene["textured"] = [
+        textured_mesh(
+            f"Qualified preview {index}", f"Preview {index}", corners, [[0, 1, 2], [0, 2, 3]],
+            [[0, 0], [1, 0], [1, 1], [0, 1]], np.full((2, 2, 4), pixel, dtype=np.uint8),
+            legend={}, visible=index == 0,
+        )
+        for index, pixel in enumerate(pixels)
+    ]  # fmt: skip
+    images = [record["image"] for record in scene["textured"]]
     ring = {
         "cls": "source",
         "pts": [[-60, -40], [-20, -40]],
@@ -192,12 +187,18 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
     path = tmp_path / "packaged_scene.html"
     write_scene_document(path, scene, asset_threshold_bytes=0)
     transported = read_scene_payload(path, hydrate=False)
-    assert all("scene_asset" in surface["image"] for surface in transported["surfaces"])
+    assert all("scene_asset" in section["image"] for section in transported["textured"])
     assert "scene_asset" in transported["overlays"][0]["rings"]
-    assert read_scene_payload(path) == original_scene
+    # The writer packs the sections' geometry for the page (scene_assets); all else, their
+    # pictures among it, reads back as given.
+    written = read_scene_payload(path)
+    assert {**written, "textured": None} == {**original_scene, "textured": None}
+    assert [section["image"] for section in written["textured"]] == images
     dependencies = scene_asset_dependencies(transported, path.parent)
     hashes = {asset: hashlib.sha256(asset.read_bytes()).hexdigest() for asset in dependencies}
-    assert len(hashes) == 3
+    # The two sections' pictures, the geometry they share (one file, its content being the
+    # same) and the overlay's rings.
+    assert len(hashes) == 4
     page = path.read_text(encoding="utf8")
     marker = '<script id="scene"'
     assert page.count(marker) == 1
@@ -229,5 +230,5 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
     assert hashes == {
         asset: hashlib.sha256(asset.read_bytes()).hexdigest() for asset in dependencies
     }
-    assert read_scene_payload(path) == original_scene
+    assert read_scene_payload(path) == written
     assert scene == original_scene

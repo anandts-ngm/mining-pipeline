@@ -7,6 +7,7 @@ closing them returns to the panel open before."""
 from __future__ import annotations
 
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import cell_record
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.scenes import _scene
 from tests.test_scene_labels import _crowded_scene
@@ -117,7 +118,7 @@ KEYBOARD = _checks(r"""
   buttons[0].click();const summary=document.querySelector('#hud>details>summary');summary.focus();
   key(summary,'Escape');result.fromPanel=[panels.open,document.activeElement===buttons[0],document.getElementById('hud').hidden];
   // Esc in a list closes the list's choices, not the panel.
-  buttons[0].click();document.getElementById('layers-maps').open=true;
+  buttons[0].click();for(const group of document.querySelectorAll('#hud details'))group.open=true;
   const list=document.querySelector('#hud select');if(list){list.focus();key(list,'Escape');}result.fromList=panels.open;
   // A panel closed from code while the focus is inside it hands the focus to the strip.
   summary.focus();panels.show(null);result.handedBack=document.activeElement===buttons[0];
@@ -130,12 +131,7 @@ KEYBOARD = _checks(r"""
 
 def test_the_action_bar_is_a_toolbar_for_the_keyboard_and_speaks_mongolian(tmp_path):
     browser = require_browser("the action bar's keyboard")
-    scene = _view()
-    scene["surfaces"] = [
-        {"name": "Terrain hillshade", "extent": [-1000, -500, 1000, 500], "category": "base",
-         "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="},
-    ]  # fmt: skip
-    page = before_first_draw(render_scene_html(scene), KEYBOARD)
+    page = before_first_draw(render_scene_html(_view()), KEYBOARD)
     result = browser_result(browser, tmp_path, page, "bar-result", window="1400,900")
     assert "error" not in result, result["error"]
     assert result["stops"] == [0, -1, -1, -1]
@@ -184,7 +180,11 @@ DETAILS = _checks(r"""
 
 def test_a_picked_feature_opens_its_details_and_closing_them_returns(tmp_path):
     browser = require_browser("the details panel")
-    page = before_first_draw(render_scene_html(_scene()), DETAILS)
+    scene = _scene()
+    # The body: a slab of 20 m cells under the whole square, its top at the ground's height.
+    centres = [[x, y, -10.0] for x in range(-90, 100, 20) for y in range(-90, 100, 20)]
+    scene["bodies"][0]["cell_mask"] = cell_record(centres, 20.0)
+    page = before_first_draw(render_scene_html(scene), DETAILS)
     result = browser_result(browser, tmp_path, page, "bar-result", window="1200,800")
     assert "error" not in result, result["error"]
     assert result["picked"] == ["details", False, "body:0"]

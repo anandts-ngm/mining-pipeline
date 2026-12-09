@@ -68,12 +68,12 @@ assert.deepEqual([rows['Depth below ground'],rows.Volume,rows.Length,rows.Size],
 // its volume and top depth at once; its model and fit, and how its surface is drawn, behind More.
 const shellBody={name:'ip',quantity:'chargeability',level:12,unit:'mV/V',scope:'ip-3d: IP_3D',fit_status:'FIT_TARGET_REACHED',
  doi_state:'computed',decision_use:'targeting',decision_basis:'fit reached',render_method:'marching cubes',display_cell_m:25,boundary_closure:'closed',
- surface_smoothing:{refine:2,model_sigma_cells:1,taubin_iterations:10,taubin_pass_band:0.1},planning_excluded:true,exclusion_reason:'diagnostic',
+ planning_excluded:true,exclusion_reason:'diagnostic',
  volume_m3:2e6,depth_to_top_m:12.5,doi_constrained_fraction:0.8,parts:[{part:1,volume_m3:2e6,depth_to_top_m:12.5,strike_length_m:300}]},shell=SceneInspection.bodyDetails(shellBody,32648);
 assert.deepEqual(shell.rows.map(r=>r[0]),['Type','Threshold','Status','Volume','Top depth','Components']);
 assert.deepEqual(shell.sections.map(s=>[s.title,!!s.open]),[['Model and fit',true],['How it is drawn',true],['Location',false],['Part 1',false]]);
 assert.deepEqual(shell.sections[0].rows.map(r=>r[0]),['Model','Fit','DOI state','DOI coverage','Decision use','Decision basis','Exclusion reason']);
-assert.deepEqual(shell.sections[1].rows.map(r=>r[0]),['Surface','Contouring grid','Model smoothing','Surface smoothing','Display cell','Surface limits']);
+assert.deepEqual(shell.sections[1].rows.map(r=>r[0]),['Surface','Display cell','Surface limits']);
 // A magnetic shell its model's sensitivity ensemble draws: the share of it all nine inversions
 // agree on at once, how certain it is in full behind More; a part of it keeps the shell's share
 // behind More.

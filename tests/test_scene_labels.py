@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import json
 
-import numpy as np
-
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
     before_first_draw,
@@ -21,6 +18,7 @@ from tests.helpers.browser import (
     run_product_script,
 )
 from tests.helpers.scenes import _scene
+from tests.test_scene_isolation import cube_cells
 
 
 def _label(text, x, y, rank, *, width=40, height=12, order=0, **extra):
@@ -154,13 +152,6 @@ def _deposit(rank: int, model: str, label: str, weight: float, area: str) -> dic
     return {"run": "hyp", "target": f"t{rank}", "body": f"IP3D-0{rank}", "area": area, "rank": rank, "ranked": 3, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
 
 
-def _cube(centre, half):
-    corners = np.array([[x, y, z] for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)], float)
-    faces = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
-             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
-    return np.asarray(centre) + half * corners, np.array(faces)
-
-
 def _crowded_scene():
     """An area whose name sits where three deposit bodies and twenty short IP lines are labelled."""
 
@@ -218,7 +209,7 @@ def _crowded_scene():
                 "parts": [],
                 "deposit": _deposit(rank, key, label, weight, "Altan Jim"),
                 "area": "Altan Jim",
-                **encode_display_surface(*_cube(centre, 15.0)),
+                "cell_mask": cube_cells(centre, 15.0),
             }
         )
     return scene
@@ -316,7 +307,7 @@ def test_every_body_is_named_in_one_style_each_readable_with_a_line_back_where_i
         if k % 3 == 2:
             deposit.update(barren_first=True, evidence="barren", glow="none")
         centre = (8 * (k % 6) - 20, 8 * (k // 6) - 12, -40)
-        scene["bodies"].append({**body, "name": f"IP3D-{k + 1:02d}", "deposit": deposit, **encode_display_surface(*_cube(centre, 3.0))})  # fmt: skip
+        scene["bodies"].append({**body, "name": f"IP3D-{k + 1:02d}", "deposit": deposit, "cell_mask": cube_cells(centre, 3.0, 2.0)})  # fmt: skip
     page = before_first_draw(render_scene_html(scene), CROWD_CHECKS)
     result = browser_result(
         browser, tmp_path, page, "crowd-result", window="1200,800", budget_ms=5000

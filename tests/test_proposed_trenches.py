@@ -5,6 +5,8 @@ too."""
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 from shapely.geometry import box
@@ -434,7 +436,8 @@ def test_the_view_draws_the_programme_trenches_and_no_proposed_survey(tmp_path):
     assert facts["layers"]["overlays"] == ["Sub-areas"]
     labels = {ring.get("label") for overlay in page["overlays"] for ring in overlay["rings"]}
     assert not any(str(label).startswith("F01-") for label in labels), labels
-    assert not any("survey" in note.casefold() for note in page["scene_notes"])
+    # A hole's path is desurveyed; no note speaks of a survey.
+    assert not any(re.search(r"survey", note.casefold()) for note in page["scene_notes"])
     assert "proposed_surveys" not in facts and "proposed_surveys" not in facts["layers"]
 
 
@@ -679,9 +682,9 @@ def test_a_trench_no_vehicle_reaches_carries_its_asterisk_flag_and_footnote_in_t
 
 def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
     """The details of a hole and a trench kept without an accessible site, their flag and the
-    footnote their asterisk refers to, their collar slope and route, and the programme's
-    vehicle reach and collar slope (every class of each) with their legends, read in Mongolian;
-    only the data names stay as recorded."""
+    footnote their asterisk refers to, and their collar slope and route read in Mongolian; only
+    the data names stay as recorded. The programme's vehicle reach and collar slope are not laid
+    on the ground, which carries no image (the owner's decision of 9 December 2026)."""
 
     from rasterio.transform import from_origin
 
@@ -724,8 +727,7 @@ def test_a_hole_and_a_trench_no_vehicle_reaches_read_in_mongolian(tmp_path):
     data |= {"TV01-TR01", "TV01-TR02", *(hole["id"] for hole in scene["drillholes"])}
     data |= {"TH-01*", "TV01-0001", "TV01-0002", "TV01-0003", "TV01-0004"}
     assert [hole["label"] for hole in scene["drillholes"]][:2] == ["TH-01* · #1", "TH-02 · #2"]
-    (slope,) = [s for s in scene["surfaces"] if s["name"] == "Collar slope"]
-    assert len(slope["legend"]["classes"]) == 3
+    assert "surfaces" not in scene
     result = _mongolian(tmp_path, page, data)
     assert "error" not in result, result
     assert result["leftovers"] == [], result["leftovers"]

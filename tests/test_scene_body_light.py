@@ -4,8 +4,6 @@ solid and not as glazed plastic."""
 
 from __future__ import annotations
 
-import base64
-
 import numpy as np
 
 from mining_pipeline.products import color_ramps
@@ -13,6 +11,7 @@ from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import SHELL_PATTERNS, shell_colour
 from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
+from tests.test_scene_frame_and_ground import _cells
 
 
 def test_magnetic_shells_take_their_levels_colour_on_one_scale_hotter_inwards():
@@ -46,58 +45,48 @@ def test_magnetic_shells_take_their_levels_colour_on_one_scale_hotter_inwards():
     assert SHELL_PATTERNS == {"mvi_amplitude": "stripes"}
 
 
-def _sphere(radius: float, rings: int = 24, segments: int = 48) -> dict[str, str]:
-    """A closed sphere as the scene stores a body's surface (base64 float32 vertices and uint32
-    faces): a real shell is curved, and only a curved surface turns some face to where a
-    highlight would lie."""
-
-    theta = np.linspace(0.0, np.pi, rings + 1)
-    phi = np.linspace(0.0, 2 * np.pi, segments, endpoint=False)
-    t, f = np.meshgrid(theta, phi, indexing="ij")
-    points = np.c_[
-        (radius * np.sin(t) * np.cos(f)).ravel(),
-        (radius * np.sin(t) * np.sin(f)).ravel(),
-        (radius * np.cos(t)).ravel() - radius,
-    ].astype("<f4")
-    faces = []
-    for i in range(rings):
-        for j in range(segments):
-            a, b = i * segments + j, i * segments + (j + 1) % segments
-            c, d = a + segments, b + segments
-            faces += [a, c, b, b, c, d]
-    return {
-        "vertices": base64.b64encode(points.tobytes()).decode(),
-        "faces": base64.b64encode(np.asarray(faces, "<u4").tobytes()).decode(),
-    }
-
-
 def test_a_striped_shell_shows_in_the_rendered_body_without_a_highlight(tmp_path):
+    """Two like balls of model cells seen from above, the right one striped: the stripes darken
+    a share of its pixels, not all of them and not none, and neither shows a highlight, since
+    the matte light gives no pixel more green than its colour and its light alone give."""
+
     browser = require_browser("striped shells and the matte body")
     scene = _scene()
     scene["drillholes"] = []
     scene["geology"] = []
-    scene["bodies"] = scene["bodies"][:1]
-    scene["bodies"][0]["colour"] = [0.85, 0.13, 0.13]
-    scene["bodies"][0].update(_sphere(90.0))
+    scene["bounds"].update(emin=-200, emax=200)
+    body = {**scene["bodies"][0], "colour": [0.85, 0.13, 0.13]}
+    scene["bodies"] = [
+        {**body, "name": "Plain", "cell_mask": _cells((-80.0, 0.0, -60.0), 60.0, 10.0, round_=True)},
+        {**body, "name": "Striped", "pattern": "stripes",
+         "cell_mask": _cells((80.0, 0.0, -60.0), 60.0, 10.0, round_=True)},
+    ]  # fmt: skip
     page = render_scene_html(scene)
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
- try {
-  showGround=showFloor=showDepths=false;bodyAlpha=1;
-  const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);canvas.getContext('webgl2').readPixels(0,0,canvas.width,canvas.height,WebGL2RenderingContext.RGBA,WebGL2RenderingContext.UNSIGNED_BYTE,data);return data;};
-  const red=(p,i)=>p[i]>60&&p[i]>2*p[i+2];
-  const plain=pixels();S.bodies[0].pattern='stripes';meshes[0].stripes=true;three.reshape('body:0');const striped=pixels();
-  let body=0,darker=0,highlight=0;
-  // A pixel of the body whose four neighbours are of it too: at the silhouette the canvas's
+ const finish=()=>{const out=document.createElement('pre');out.id='light-result';out.textContent=JSON.stringify(result);document.body.append(out);};
+ const wait=()=>{try{
+  if(three?.pending()!==0){draw();setTimeout(wait,20);return;}
+  draw();const gl=canvas.getContext('webgl2'),W=canvas.width,H=canvas.height,p=new Uint8Array(W*H*4);
+  gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,p);
+  const red=i=>p[i]>60&&p[i]>2*p[i+2];
+  // A pixel of a body whose four neighbours are of it too: at the silhouette the canvas's
   // multisampling blends the backdrop into the body's colour.
-  const W=4*canvas.width,inside=i=>[i,i-4,i+4,i-W,i+W].every(j=>j>=0&&j<plain.length&&red(plain,j));
-  for(let i=0;i<plain.length;i+=4){if(!inside(i))continue;body++;
-   if(striped[i]<plain[i]*0.7)darker++;
-   if(plain[i+1]>0.13*255+12)highlight++;}
-  result.body=body;result.darker=darker;result.highlight=highlight;result.glError=canvas.getContext('webgl2').getError();
- }catch(e){result.error=String(e);}
- const out=document.createElement('pre');out.id='light-result';out.textContent=JSON.stringify(result);document.body.append(out);
+  const inside=i=>[i,i-4,i+4,i-4*W,i+4*W].every(j=>j>=0&&j<p.length&&red(j));
+  const middle=project(0,0,-60).x*W/canvas.clientWidth;
+  const plain=[],striped=[];let highlight=0;
+  for(let i=0;i<p.length;i+=4){if(!inside(i))continue;(((i/4)%W)<middle?plain:striped).push(p[i]);
+   if(p[i+1]>0.13*255+12)highlight++;}
+  // The plain ball's tops, its commonest red, are the light a face turned up takes.
+  const counts=new Map();plain.forEach(v=>counts.set(v,(counts.get(v)||0)+1));
+  const top=[...counts].sort((a,b)=>b[1]-a[1])[0][0];
+  Object.assign(result,{plain:plain.length,striped:striped.length,top,highlight,
+   plainDarker:plain.filter(v=>v<0.7*top).length,darker:striped.filter(v=>v<0.7*top).length,
+   glError:gl.getError()});
+  finish();
+ }catch(e){result.error=String(e);finish();}};
+ showGround=showFloor=showDepths=false;bodyAlpha=1;camera.orient(0,0);wait();
 },100));
 """
     page = page.replace(FIRST_DRAW, checks + FIRST_DRAW)
@@ -109,9 +98,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
     )  # fmt: skip
     assert "error" not in result, result
     assert result["glError"] == 0
-    assert result["body"] > 200, result
-    # Stripes darken a share of the body's pixels, not all of them and not none.
-    assert 0.15 * result["body"] < result["darker"] < 0.7 * result["body"], result
+    assert result["plain"] > 200 and result["striped"] > 200, result
+    # Stripes darken a share of the striped ball's pixels, not all of them and not none; the
+    # plain ball, seen from above, is almost all its tops.
+    assert 0.15 * result["striped"] < result["darker"] < 0.7 * result["striped"], result
+    assert result["plainDarker"] < 0.15 * result["plain"], result
     # No pixel's green rises above what the colour and its light alone give: a highlight, which
-    # whitens a face toward the light, would lift it where the sphere turns toward the key.
+    # whitens a face toward the light, would lift it.
     assert result["highlight"] == 0, result

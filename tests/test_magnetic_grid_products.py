@@ -662,8 +662,6 @@ def _sheet(product: str, values, extent):
         "tilt_derivative",
         "horizontal_gradient",
         "analytic_signal",
-        "horizontal_tilt_angle",
-        "theta_map",
     ],
 )
 def test_a_derivative_or_edge_detector_sheet_draws_no_contours(product):
