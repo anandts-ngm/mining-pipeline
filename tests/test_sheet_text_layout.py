@@ -806,7 +806,7 @@ def test_a_value_of_information_of_nothing_says_why_beside_its_zero():
 
 
 def test_a_target_worth_nothing_in_most_outcomes_says_so_rather_than_a_range_of_zeros():
-    from mining_pipeline.products.drill_package_outputs import value_words
+    from mining_pipeline.products.drill_package_value import value_words
 
     words = value_words(
         {

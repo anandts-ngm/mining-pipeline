@@ -30,6 +30,7 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.body_holes import body_evidence
 from mining_pipeline.core.drilling.collar_sites import flagged
+from mining_pipeline.core.drilling.design_records import body_models
 from mining_pipeline.core.drilling.hole_tiers import (
     DEPOSIT_BODY,
     EXPLORATION,
@@ -541,14 +542,12 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
 def _model_expectation(S: PackageScene, d: dict[str, Any]) -> None:
     """Put first among what a deposit-body hole should cut what its body's leading deposit model
     expects inside the body, as a trench on the body is told to look for it
-    (``trench_strip.look_for``): the minerals carrying the model's elements, its alteration and
-    its magnetic and IP responses from the deposit catalogue. The minerals the hole's own values
-    name (chargeable or strongly magnetic stretches) then read against the model's, rather than
-    as base-metal sulphides whatever the body (the review of 9 December 2026)."""
+    (``design_records.body_models``): the minerals carrying the model's elements, its alteration
+    and its magnetic and IP responses from the deposit catalogue. The minerals the hole's own
+    values name (chargeable or strongly magnetic stretches) then read against the model's,
+    rather than as base-metal sulphides whatever the body (the review of 9 December 2026)."""
 
-    from mining_pipeline.core.drilling.trench_strip import look_for
-
-    found = look_for(S, {"kind": DEPOSIT_BODY, "row": d["row"]})
+    found = body_models(S, d["row"], 1)
     if not found:
         return
     model, row, dip = found[0], d["row"], d["dip"]

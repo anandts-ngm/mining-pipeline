@@ -361,6 +361,10 @@ def _targets(value_run, rule, held, rate: str) -> dict[tuple[str, str], Any]:
     return found
 
 
+#: What a mineralised log alone would need of a target to turn its decision to a go
+#: (``information_value._flip``): its chance of a deposit now, and the chance and mean value at
+#: which the log would; a hole carries them of the target it learns about (``information_<name>``).
+FLIP_FIELDS = ("p_deposit_now", "flip_p_deposit_now", "flip_value_mean_now_usd")
 #: A hole's and a target's columns repeated at each base rate (``<name>_<rate>``) beside those
 #: of record.
 HOLE_RATED = (
@@ -369,18 +373,14 @@ HOLE_RATED = (
     "value_of_information_usd",
     "net_value_of_information_usd",
     "hole_class",
-    "information_p_deposit_now",
-    "information_flip_p_deposit_now",
-    "information_flip_value_mean_now_usd",
+    *(f"information_{name}" for name in FLIP_FIELDS),
 )
 TARGET_RATED = (
     "decision",
     "value_mean_usd",
     "value_of_information_given_crossing_usd",
     "programme_value_of_information_usd",
-    "p_deposit_now",
-    "flip_p_deposit_now",
-    "flip_value_mean_now_usd",
+    *FLIP_FIELDS,
 )
 
 
@@ -572,12 +572,9 @@ def _hole_row(
         "target_p_economic_high": row.get("p_economic_high"),
         "information_target": best[1] if best else None,
         "information_target_kind": best[0] if best else None,
-        # What a mineralised log alone would need of the target it learns about to turn its
-        # decision to a go (information_value._flip): its chance of a deposit now, and the
-        # chance and mean value at which the log would.
         **{
             f"information_{name}": information[best].get(name) if best else None
-            for name in ("p_deposit_now", "flip_p_deposit_now", "flip_value_mean_now_usd")
+            for name in FLIP_FIELDS
         },
         "value_of_information_usd": value,
         "value_of_information_se_usd": learnt[best]["se"] if best else 0.0,

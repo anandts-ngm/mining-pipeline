@@ -5,15 +5,15 @@ Pages, in order: a summary (opening with the target model's test against the dri
 where they falsify it, ``drill_model_test``, and with the tier of the near-miss holes it proposes
 beside its target holes or of the near-miss or best exploration holes it proposes in their place,
 ``package_tiers``, saying why no target hole was designed where none was, and naming each
-programme hole in one line), one design page per programme hole, the design table,
-the blind back-test
-where the run made one (``drill_backtest_page``), the plan, the long
-sections (``drill_package_long``: along the IP lines and through the target volumes no line
-passes over), each on a page of chargeability, one of resistivity and one of magnetic
-susceptibility, a joint 3-D model's panel below the line's 2.5-D panel on the first two, a vertical section along every drawn hole and Pareto-optimal option, the logs of
-the drilled holes near the targets, and the Methods and Sources sheets. With ``hole_data`` each
-drawn hole also gets a folder of the data it was read from; with a second run, a comparison page
-and table say what changed.
+programme hole in one line), one design page per programme hole, the design table, the blind
+back-test where the run made one (``drill_backtest_page``), the plan, a vertical section along
+every drawn hole and Pareto-optimal option, the logs of the drilled holes near the targets, an
+appendix of the long sections (``drill_package_long``: along the IP lines and through the target
+volumes no line passes over), each on a page of chargeability, one of resistivity and one of
+magnetic susceptibility, a joint 3-D model's panel below the line's 2.5-D panel on the first two,
+and the Methods and Sources sheets. With ``hole_data`` each drawn hole also gets a folder of the
+data it was read from; with a second run, a comparison page and table say what changed
+(``drill_package_compare``).
 """
 
 from __future__ import annotations
@@ -71,11 +71,13 @@ from mining_pipeline.products import (
     drill_package_contingent,
     drill_package_outputs,
     drill_package_trenches,
+    drill_package_value,
     package_outputs,
     sheet_package,
 )
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
+from mining_pipeline.products.drill_package_compare import compare_runs, comparison_pages
 from mining_pipeline.products.drill_package_contingent import design_stage
 from mining_pipeline.products.drill_package_hole_section import section_figure, toe_spread
 from mining_pipeline.products.drill_package_ip import (
@@ -410,7 +412,7 @@ def design_rows(S: PackageScene):
             "hit_fraction": round(num(row.get("hit_fraction")), 3),
             "crossing_chance": round(crossing_chance(row), 3),
             "expected_target_m": round(num(row.get("expected_target_m")), 1),
-            **drill_package_outputs.value_of(d),
+            **drill_package_value.value_of(d),
         }
         # Where a near-miss or best exploration hole passes through the ground it is aimed at.
         for name in ("ground_from_m", "ground_to_m"):
@@ -549,7 +551,7 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                 "exit": f"{fmt_q(triple(r, 'exit_along_m'), '.1f')} along; {fmt_q(triple(r, 'exit_vertical_m'), '.1f')} vertical",
                 "minerals": r["expected_minerals"],
                 "values": r["expected_values"],
-                "class": drill_package_outputs.class_cell(S, r),
+                "class": drill_package_value.class_cell(S, r),
             }
         )
     valued = "value_of_information_usd" in table
@@ -595,8 +597,8 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         "the body's own cells. Field: approved by the field team, a candidate, or blocked where its site "
         "breaks a limit. Full columns in the CSV."
         + (NOT_TARGET_NOTE if (table["tier"] != TARGET).any() else "")
-        + (f"\n{drill_package_outputs.CLASS_NOTE}" if valued else "")
-        + (f" {drill_package_outputs.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
+        + (f"\n{drill_package_value.CLASS_NOTE}" if valued else "")
+        + (f" {drill_package_value.RIG_DAYS_NOTE}" if "rig_time_by_rig" in table else "")
         + (f"\n{footnote}" if (footnote := unsited_note(S.designs)) else "")
     )
     return table_pages(
@@ -626,7 +628,7 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
 
     e, n, z = d["collar"]
     row, dip = d["row"], d["dip"]
-    value = drill_package_outputs.value_of(d)
+    value = drill_package_value.value_of(d)
     role = drill_package_contingent.contingent_role(S, d)
     body = body_size_lines(S, d, _wrap)
     crossed = drill_package_bodies.crossing_lines(S, d, _wrap)
@@ -639,7 +641,7 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         *(
             [
                 "CLASS AND VALUE",
-                *_wrap(drill_package_outputs.value_words(value)),
+                *_wrap(drill_package_value.value_words(value)),
                 *(_wrap(rated) if (rated := _rated(S, d)) else []),
                 "",
             ]
@@ -727,14 +729,14 @@ def _extension(S: PackageScene, d: dict) -> str:
 
 
 def _rated(S: PackageScene, d: dict) -> str:
-    """A design page's value of the hole at each base rate (``drill_package_outputs.rate_words``)
+    """A design page's value of the hole at each base rate (``drill_package_value.rate_words``)
     from its row of the hole-value run."""
 
     row = d["row"].get("value")
     if not isinstance(row, dict):
         return ""
     facts = getattr(S, "hole_value_facts", None) or {}
-    return drill_package_outputs.rate_words(row, facts.get("base_rate"))
+    return drill_package_value.rate_words(row, facts.get("base_rate"))
 
 
 def interval_lines(d: dict, interpretations: dict | None = None) -> list[str]:
@@ -915,14 +917,14 @@ def programme_lines(S: PackageScene) -> list[str]:
         ]
     )
     for d in options:
-        value = drill_package_outputs.value_of(d)
+        value = drill_package_value.value_of(d)
         out.append(
             f"  {marked(d['design_id'], d['row'])}{'' if d['pareto'] else ' (contingent plan)'}: "
             f"E {d['collar'][0]:.0f} N "
             f"{d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
             f"{d['dip']:.0f}, {d['length']:.0f} m; hit {num(d['row'].get('hit_fraction')):.2f}; entry p50 "
             f"{fmt_q(d['entry'][1:2], '.1f')} m, exit p50 {fmt_q(d['exit'][1:2], '.1f')} m"
-            + (f"; {drill_package_outputs.value_brief(value)}" if value else "")
+            + (f"; {drill_package_value.value_brief(value)}" if value else "")
         )
     out += drill_package_contingent.contingent_plan_lines(S)
     out += ["", "PAGES"]
@@ -1247,191 +1249,6 @@ def write_hole_data(
     return [str(p.relative_to(folder.parent)) for p in sorted(folder.rglob("*")) if p.is_file()]
 
 
-# ---- run comparison ------------------------------------------------------------------------------
-def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
-    """What changed from another run of the same area: its surface source, its target volumes and
-    the drawn holes, as rows of (part, item, quantity, this run, other run)."""
-
-    rows = []
-
-    def add(part, item, quantity, this, that):
-        rows.append(
-            {"part": part, "item": item, "quantity": quantity, "this_run": this, "other_run": that}
-        )
-
-    def load(path):
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-    mine = load(S.run / "04_surface/Surface_Summary.json").get("elements", {})
-    theirs = load(other / "04_surface/Surface_Summary.json").get("elements", {})
-    for el in sorted(set(mine) | set(theirs)):
-        a, b = mine.get(el, {}), theirs.get(el, {})
-        for quantity, pick in (
-            ("fence (ppm)", lambda r: r.get("fence_ppm")),
-            ("stations", lambda r: r.get("samples")),
-            ("stations above the fence", lambda r: r.get("above_fence")),
-            ("indicator range (m)", lambda r: r.get("variogram", {}).get("range_m")),
-            ("leave-one-out Brier score", lambda r: r.get("loo_brier")),
-            ("Brier score of the constant share", lambda r: r.get("loo_brier_climatology")),
-            ("share of columns supported", lambda r: r.get("supported_columns_fraction")),
-            ("pXRF infill readings", lambda r: (r.get("infill") or {}).get("readings")),
-        ):
-            add("surface", el, quantity, pick(a), pick(b))
-
-    def regions(root):
-        path = root / "05_targets/Target_Regions.csv"
-        return pd.read_csv(path).set_index("region_id") if path.is_file() else pd.DataFrame()
-
-    other_root = other / "08_sensitivity" / S.variant if S.variant else other
-    a, b = regions(S.design_root), regions(other_root)
-    for mine, theirs, shared in paired_regions(S, other, other_root):
-        item = mine or f"{theirs} (other run only)"
-        add("target volumes", item, "volume in the other run", mine, theirs)
-        add("target volumes", item, "cells shared", shared, shared)
-        for quantity in (
-            "cells",
-            "volume_m3",
-            "centroid_easting",
-            "centroid_northing",
-            "centroid_elevation_m",
-            "persistence_mean",
-            "evidence_surface",
-        ):
-            add(
-                "target volumes",
-                item,
-                quantity,
-                a.at[mine, quantity] if mine in a.index and quantity in a else None,
-                b.at[theirs, quantity] if theirs in b.index and quantity in b else None,
-            )
-    name = "Declared_Designs.csv" if S.settings.declared else "Drill_Programme.csv"
-    key = "design_id" if S.settings.declared else "drill_hole_id"
-    path = other_root / "06_designs" / name
-    previous = pd.read_csv(path).set_index(key) if path.is_file() else pd.DataFrame()
-    for d in [d for d in S.designs if d["programme"]]:
-        wanted = d["design_id"] if S.settings.declared else d["run_hole_id"]
-        before = previous.loc[wanted].to_dict() if wanted in previous.index else {}
-        for quantity in (
-            "hit_fraction",
-            "deviated_hit_fraction",
-            "expected_target_m",
-            "entry_m_p50",
-            "exit_m_p50",
-            "easting",
-            "northing",
-            "azimuth_deg",
-            "dip_deg",
-            "planned_depth_m",
-        ):
-            add("holes", d["name"], quantity, d["row"].get(quantity), before.get(quantity))
-    return pd.DataFrame(rows)
-
-
-def paired_regions(S: PackageScene, other: Path, other_root: Path) -> list[tuple]:
-    """This run's target volumes paired with another run's by the cells they share, as
-    (this run's id, the other run's id, shared cells).
-
-    Volume ids are ranks by size, so one id can name different bodies in two runs. Each volume is
-    paired with the other run's volume it shares most cells with; a volume sharing no cell with
-    any, or every volume when the two runs' grids differ, stands alone with None beside it.
-    """
-
-    from mining_pipeline.core.drilling.package_scene import region_ranks
-
-    mine = S.region.reshape(S.grid.shape) if S.region.ndim == 1 else S.region
-    path = other_root / "05_targets/Target_Model.npz"
-    theirs = None
-    if path.is_file():
-        model = np.load(path)
-        if tuple(int(v) for v in model["shape"]) == S.grid.shape and np.allclose(
-            model["origin"], S.grid.origin
-        ):
-            spec = json.loads((other / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
-            overrides = {
-                v["name"]: v.get("overrides", {})
-                for v in spec.get("sensitivity", {}).get("variants", [])
-            }.get(S.variant or "", {})
-            table = other_root / "05_targets/Target_Regions.csv"
-            theirs = region_ranks(
-                spec,
-                model,
-                pd.read_csv(table) if table.is_file() else pd.DataFrame(),
-                overrides,
-            ).reshape(S.grid.shape)
-    mine_ids = [int(v) for v in np.unique(mine) if v > 0]
-    if theirs is None:
-        their_ids = []
-        if (other_root / "05_targets/Target_Regions.csv").is_file():
-            their_ids = [
-                int(str(r)[2:])
-                for r in pd.read_csv(other_root / "05_targets/Target_Regions.csv").region_id
-            ]
-        return [(f"TV{r:02d}", None, None) for r in mine_ids] + [
-            (None, f"TV{r:02d}", None) for r in their_ids
-        ]
-    pairs, matched = [], set()
-    for r in mine_ids:
-        counts = np.bincount(theirs[mine == r].astype(int), minlength=1)
-        counts[0] = 0
-        best = int(counts.argmax())
-        if counts[best] > 0:
-            pairs.append((f"TV{r:02d}", f"TV{best:02d}", int(counts[best])))
-            matched.add(best)
-        else:
-            pairs.append((f"TV{r:02d}", None, 0))
-    pairs += [
-        (None, f"TV{r:02d}", 0)
-        for r in (int(v) for v in np.unique(theirs) if v > 0)
-        if r not in matched
-    ]
-    return pairs
-
-
-def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> list:
-    def show(value):
-        number = num(value)
-        if np.isfinite(number):
-            return (
-                f"{number:,.3f}".rstrip("0").rstrip(".") if abs(number) < 1000 else f"{number:,.0f}"
-            )
-        return (
-            "" if value is None or (isinstance(value, float) and math.isnan(value)) else str(value)
-        )
-
-    changed = comparison[
-        [show(a) != show(b) for a, b in zip(comparison.this_run, comparison.other_run, strict=True)]
-    ]
-    rows = [
-        {
-            "part": r.part,
-            "item": r.item,
-            "quantity": r.quantity,
-            "this": show(r.this_run),
-            "other": show(r.other_run),
-        }
-        for r in changed.itertuples()
-    ]
-    parts = other.parts
-    other_id = parts[parts.index("runs") + 1] if "runs" in parts else other.name
-    columns = [
-        ("Part", 0.12, "part"),
-        ("Item", 0.14, "item"),
-        ("Quantity", 0.28, "quantity"),
-        (f"This run ({S.run_id})", 0.2, "this"),
-        (f"Run {other_id}", 0.2, "other"),
-    ]
-    return table_pages(
-        f"{S.title}: what changed from run {other_id}",
-        columns,
-        rows,
-        size=7.0,
-        subtitle="Only the values that differ. Surface: each element's fence, stations and indicator from the runs' "
-        "Surface_Summary.json; target volumes from their Target_Regions.csv, each paired with the other run's volume "
-        "it shares most cells with (ids are ranks by size in each run); holes "
-        "from the drawn holes' rows in each run's design tables.",
-    )
-
-
 # ---- facts ----------------------------------------------------------------------------------
 def package_facts(
     D: PackageDrawing,
@@ -1533,7 +1350,7 @@ def package_facts(
                 "exit_vertical": list(vertical(d["exit"], d["dip"])),
                 "target_m": d["target_m"],
                 "hit_fraction": num(d["row"].get("hit_fraction")),
-                "value": drill_package_outputs.value_of(d) or None,
+                "value": drill_package_value.value_of(d) or None,
                 "toe_lateral_spread_p90_m": num(d["row"].get("toe_lateral_spread_p90_m")),
                 "zone_values": d["zone_values"],
                 "soil": d["soil"],

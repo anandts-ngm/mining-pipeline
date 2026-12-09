@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ABSENCE_BASIS",
     "ABSENCE_SOURCES",
+    "GEOPHYSICAL_SOURCES",
     "IP_GROUPS",
     "IP_HYPOTHESES",
     "IP_READING",
@@ -105,6 +106,10 @@ def outcome_level(spec: dict[str, Any]) -> float:
 #: count a measured low grade against the target at their full reliability, and the satellite
 #: source and the structure never count against it.
 ABSENCE_SOURCES = ("ip", "magnetics", "surface")
+#: The geophysical sources: a drill calculation needs one of them
+#: (``drill_targeting.check_geophysical_evidence``), and a deposit-body hole runs on as deep as
+#: one sees (``drill_body_holes.model_support``).
+GEOPHYSICAL_SOURCES = ("ip", "magnetics")
 #: Why an absence counts for less than a presence; the processing standard gives the default.
 ABSENCE_BASIS = (
     "A source's non-anomalous reading counts against a target with its own reliability, the "

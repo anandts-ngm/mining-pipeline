@@ -23,6 +23,31 @@ from mining_pipeline.core.spatial.model_cells import cell_boxes, cells_around
 
 # Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
 CHI_EDGES = (0.001, 0.005, 0.01)
+CHI_WORDS = ("non-magnetic", "weakly magnetic", "moderately magnetic", "strongly magnetic")
+
+
+def rng(a, b, spec, unit=""):
+    """'a-b unit', or 'a unit' when both ends print the same."""
+
+    left, right = format(a, spec), format(b, spec)
+    return (left if left == right else f"{left}-{right}") + (f" {unit}" if unit else "")
+
+
+def fval(v, kind):
+    """A model value in the precision its quantity needs: SI to two significant figures, other
+    quantities by magnitude."""
+
+    if not np.isfinite(v):
+        return "-"
+    if kind == "chi":
+        return np.format_float_positional(v, precision=2, unique=False, fractional=False, trim="-")
+    a = abs(v)
+    return f"{v:,.0f}" if a >= 100 else f"{v:.1f}" if a >= 1 else f"{v:.2g}"
+
+
+def rngv(a, b, kind, unit=""):
+    left, right = fval(a, kind), fval(b, kind)
+    return (left if left == right else f"{left}-{right}") + (f" {unit}" if unit else "")
 
 
 def num(value) -> float:

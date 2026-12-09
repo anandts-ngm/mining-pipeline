@@ -24,6 +24,7 @@ from mining_pipeline.core.drilling.package_models import merged_spans
 __all__ = [
     "MINERAL_OF",
     "DesignTables",
+    "body_models",
     "design_tables",
     "drawn_rows",
     "merged_rocks",
@@ -60,6 +61,61 @@ def sulphides(elements) -> list[str]:
     """The sulphide (or oxide) carrying each of ``elements`` the package names a mineral for."""
 
     return [MINERAL_OF[element] for element in elements if element in MINERAL_OF]
+
+
+def body_models(S: Any, row: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+    """What a deposit body's leading deposit model and the next ones its run ranks expect (up to
+    ``limit``, barren ground left out), for the trench and hole that test it to look for: each
+    with the minerals that carry its pathfinder elements (:func:`sulphides`), its alteration
+    groups, and the elements, setting and magnetic and IP responses the deposit catalogue
+    (``config/methodology/deposit_models.json``) gives it. ``row`` is the trench's or hole's
+    record of its body (``body_target``, ``body_model``, ``body_model_label``,
+    ``body_bayes_factor``); its run's ranking is the package's (``deposit_rankings``) where it
+    holds one, else the body's leading model alone. The catalogue joins the package's inputs."""
+
+    import math
+
+    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
+    from mining_pipeline.core.methodology import methodology_resource_path
+
+    def finite(value) -> float:
+        number = float(pd.to_numeric(value, errors="coerce"))
+        return number if math.isfinite(number) else math.nan
+
+    path = methodology_resource_path("deposit_models.json")
+    catalogue, library = load_catalogue(path)
+    S.inputs.append(("deposit catalogue", path, True))
+    ranked = (getattr(S, "deposit_rankings", None) or {}).get(str(row.get("body_target")))
+    if ranked is None:
+        ranked = [
+            {"model": row.get("body_model"), "label": row.get("body_model_label"),
+             "barren": False, "bayes_factor_vs_barren": finite(row.get("body_bayes_factor")),
+             "rank": None}
+        ]  # fmt: skip
+    found = []
+    for item in [m for m in ranked if not m.get("barren")][:limit]:
+        model = catalogue.models.get(str(item["model"]))
+        if model is None:
+            continue
+        found.append(
+            {
+                "model": str(item["model"]),
+                "label": model.label,
+                "rank": item.get("rank"),
+                "bayes_factor": finite(item.get("bayes_factor_vs_barren")),
+                "minerals": sulphides(model.suite.elements),
+                "alteration": [
+                    library.groups[group].label.split(" (")[0]
+                    for group in model.alteration_groups
+                    if group in library.groups
+                ],
+                "elements": model.expected.get("elements", ""),
+                "setting": model.expected.get("geology", ""),
+                "magnetic": model.expected.get("magnetic", ""),
+                "ip": model.expected.get("ip", ""),
+            }
+        )
+    return found
 
 
 def programme_area(folder: Path) -> str | None:

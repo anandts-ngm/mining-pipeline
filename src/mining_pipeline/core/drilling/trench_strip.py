@@ -705,15 +705,14 @@ def chainage_points(S: PackageScene, log: StripLog, every: float = CHAINAGE_STEP
 
 # ---- what to look for ------------------------------------------------------------------------
 def look_for(S: PackageScene, t: dict) -> list[dict[str, Any]]:
-    """What a trench's logging should look for. For a deposit-body trench, its body's leading
-    deposit model and the next ones its run ranks (up to :data:`LOOK_FOR_MODELS`, barren ground
-    left out), each with the minerals that carry its pathfinder elements
-    (``design_records.sulphides``, the drill package's own), the alteration groups and the
-    elements and setting the deposit catalogue (``config/methodology/deposit_models.json``)
-    gives it. For another trench, the minerals carrying the elements the run reads. Empty where
-    the package holds neither."""
+    """What a trench's logging should look for. For a deposit-body trench, what its body's
+    leading deposit model and the next ones its run ranks expect (up to
+    :data:`LOOK_FOR_MODELS`; ``design_records.body_models``, which a deposit-body hole reads
+    too). For another trench, the minerals carrying the elements the run reads
+    (``design_records.sulphides``, the drill package's own). Empty where the package holds
+    neither."""
 
-    from mining_pipeline.core.drilling.design_records import sulphides
+    from mining_pipeline.core.drilling.design_records import body_models, sulphides
 
     if t["kind"] != "deposit body":
         minerals = sulphides(S.elements)
@@ -723,41 +722,4 @@ def look_for(S: PackageScene, t: dict) -> list[dict[str, Any]]:
             if minerals
             else []
         )  # fmt: skip
-    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
-    from mining_pipeline.core.methodology import methodology_resource_path
-
-    path = methodology_resource_path("deposit_models.json")
-    catalogue, library = load_catalogue(path)
-    S.inputs.append(("deposit catalogue", path, True))
-    target = str(t["row"].get("body_target"))
-    ranked = (getattr(S, "deposit_rankings", None) or {}).get(target)
-    if ranked is None:
-        ranked = [
-            {"model": t["row"].get("body_model"), "label": t["row"].get("body_model_label"),
-             "barren": False, "bayes_factor_vs_barren": _number(t["row"].get("body_bayes_factor")),
-             "rank": None}
-        ]  # fmt: skip
-    found = []
-    for item in [m for m in ranked if not m.get("barren")][:LOOK_FOR_MODELS]:
-        model = catalogue.models.get(str(item["model"]))
-        if model is None:
-            continue
-        found.append(
-            {
-                "model": str(item["model"]),
-                "label": model.label,
-                "rank": item.get("rank"),
-                "bayes_factor": _number(item.get("bayes_factor_vs_barren")),
-                "minerals": sulphides(model.suite.elements),
-                "alteration": [
-                    library.groups[group].label.split(" (")[0]
-                    for group in model.alteration_groups
-                    if group in library.groups
-                ],
-                "elements": model.expected.get("elements", ""),
-                "setting": model.expected.get("geology", ""),
-                "magnetic": model.expected.get("magnetic", ""),
-                "ip": model.expected.get("ip", ""),
-            }
-        )
-    return found
+    return body_models(S, t["row"], LOOK_FOR_MODELS)

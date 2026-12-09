@@ -30,6 +30,7 @@ from mining_pipeline.core.drilling.package_models import (
     ip_columns,
     nice,
     num,
+    rng,
     sample_magnetics,
     vertical,
     within_spread,
@@ -39,7 +40,6 @@ from mining_pipeline.core.drilling.package_scene import (
     composite_words,
     fmt_q,
     grid_fields,
-    rng,
 )
 from mining_pipeline.core.ip.model_support import at_bound
 from mining_pipeline.products import color_ramps, map_sheets, section_interpolation, section_panel

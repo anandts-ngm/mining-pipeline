@@ -42,6 +42,7 @@ from mining_pipeline.core.drilling.positions import (
     position_draws,
     require_terrain_margin,
 )
+from mining_pipeline.core.interpretation.evidence_sources import GEOPHYSICAL_SOURCES
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.engine.workflows.drill_context import (
     Context,
@@ -159,10 +160,6 @@ def check_drilled_evidence(spec: dict[str, Any]) -> None:
             f"the specification declares no holes but {', '.join(reads_holes)}, which read "
             "drilled intervals"
         )
-
-
-#: The geophysical sources a drill calculation needs one of (``check_geophysical_evidence``).
-GEOPHYSICAL_SOURCES = ("ip", "magnetics")
 
 
 def check_geophysical_evidence(spec: dict[str, Any]) -> None:

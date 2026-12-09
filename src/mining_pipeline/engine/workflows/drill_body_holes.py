@@ -530,7 +530,7 @@ def model_support(model) -> np.ndarray:
     the cells it supports, above its depth of investigation and inside its reach; below it the
     body test can commit mass against a target, never for one, so those cells are not seen."""
 
-    from mining_pipeline.engine.workflows.drill_targeting import GEOPHYSICAL_SOURCES
+    from mining_pipeline.core.interpretation.evidence_sources import GEOPHYSICAL_SOURCES
 
     seen = np.zeros(model.grid.count, bool)
     for name in GEOPHYSICAL_SOURCES:

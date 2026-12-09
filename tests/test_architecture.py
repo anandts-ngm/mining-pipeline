@@ -107,7 +107,7 @@ def test_domain_processing_does_not_depend_on_runs_or_rendering():
 #: 30 October 2026. They may only shrink: split one, then lower or remove its
 #: entry here.
 LARGE_MODULES = {
-    "core/drilling/package_scene.py": 1750,
+    "core/drilling/package_scene.py": 1700,
     "core/geology/geological_model.py": 2575,
     "engine/workflows/magnetics.py": 1750,
     "products/inversion_figures.py": 2200,
@@ -117,7 +117,6 @@ LARGE_MODULES = {
 
 #: Functions and methods over the 300-line default, pinned the same way.
 LONG_FUNCTIONS = {
-    "core/drilling/package_scene.py::design_expectations": 375,
     "core/geology/geological_model.py::build_geological_model": 700,
     "core/ip/inversion_3d.py::_invert_lines_3d": 350,
     "core/magnetics/bodies.py::write_scope_bodies": 375,

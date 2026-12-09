@@ -1079,7 +1079,7 @@ def test_with_the_economics_filter_a_package_draws_only_the_holes_worth_drilling
 
 def test_a_package_carries_each_drawn_hole_s_time_on_the_rigs_beside_its_cost(tmp_path):
     from mining_pipeline.products.drill_package import design_lines
-    from mining_pipeline.products.drill_package_outputs import class_cell
+    from mining_pipeline.products.drill_package_value import class_cell
 
     spec, run = _synthetic_run(tmp_path)
     classes = {"D-0001": "resource", "D-0002": "exploration", "D-0003": "exploration"}
@@ -1716,7 +1716,7 @@ def test_values_along_a_hole_fall_into_runs_of_one_class():
 
 
 def test_compared_volumes_are_paired_by_the_cells_they_share(tmp_path):
-    from mining_pipeline.products.drill_package import paired_regions
+    from mining_pipeline.products.drill_package_compare import paired_regions
 
     shape = (10, 10, 4)
     # This run holds one body; the other run holds the same body and a larger new one, so the
@@ -2987,7 +2987,7 @@ def test_long_sections_are_drawn_only_along_lines_a_drawn_hole_lies_by(monkeypat
 
 
 def test_a_design_table_counts_more_than_three_alternatives_rather_than_naming_them():
-    from mining_pipeline.products.drill_package_outputs import class_cell
+    from mining_pipeline.products.drill_package_value import class_cell
 
     row = {
         "design_id": "D-0001",
