@@ -609,7 +609,7 @@ def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking
     layers are the walking survey's, so its summary states the walking survey's facts and each
     area is drawn from its block."""
 
-    from mining_pipeline.products import magnetics_package
+    from mining_pipeline.products import magnetics_package, magnetics_package_notes
 
     run = _walked_run(tmp_path / "run")
     read = read_run(run, EPSG)
@@ -658,10 +658,10 @@ def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking
     # and each grid sheet states how far apart the lines it was walked on lie.
     from types import SimpleNamespace
 
-    rtp = " ".join(magnetics_package._rtp_note(read, "ground", "reduced_to_pole"))
+    rtp = " ".join(magnetics_package_notes._rtp_note(read, "ground", "reduced_to_pole"))
     assert "inclination of 66.5 degrees" in rtp and "rtp_assumption_supported is false" in rtp
     context = SimpleNamespace(run=read, terrain=None, geology=())
-    resolution = magnetics_package._resolution_note(context, "ground")  # ty: ignore[invalid-argument-type]
+    resolution = magnetics_package_notes._resolution_note(context, "ground")  # ty: ignore[invalid-argument-type]
     assert "10 m cells along the lines" in resolution and "50 m apart" in resolution
     assert "Reid 1980" in resolution and "predicted to 9 nT RMS" in resolution
     methods = " ".join(magnetics_package._methods(context))  # ty: ignore[invalid-argument-type]
@@ -669,6 +669,6 @@ def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking
     assert "skill of only 0.17" in methods and "about one line spacing below" in methods
     # A licence sheet marks every pick but names only the strongest.
     many = gpd.GeoDataFrame({"rank": list(range(1, 51))}, geometry=[Point(X0, Y1)] * 50, crs=EPSG)  # ty: ignore[no-matching-overload]
-    note = magnetics_package._picks_note(None, many)  # ty: ignore[invalid-argument-type]
+    note = magnetics_package_notes._picks_note(None, many)  # ty: ignore[invalid-argument-type]
     assert "all 50" not in note and "50 anomaly picks is marked" in note
-    assert f"the {magnetics_package.LICENCE_NAMED_PICKS} strongest named" in note
+    assert f"the {magnetics_package_notes.LICENCE_NAMED_PICKS} strongest named" in note

@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics import interpretation
+from mining_pipeline.core.magnetics import equivalent_sources, interpretation
 from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets
 
 EPSG = 32649
@@ -513,10 +513,10 @@ def test_equivalent_sources_sit_at_least_one_line_spacing_below_the_readings():
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
 
     settings = CampaignSettings(target_epsg=EPSG)
-    assert interpretation.equivalent_source_depth(settings) == 20.0
-    assert interpretation.equivalent_source_depth(settings, 90.9) == pytest.approx(90.9)
-    assert interpretation.equivalent_source_depth(settings, 12.0) == 20.0
-    assert interpretation.equivalent_source_depth(settings, float("nan")) == 20.0
+    assert equivalent_sources.equivalent_source_depth(settings) == 20.0
+    assert equivalent_sources.equivalent_source_depth(settings, 90.9) == pytest.approx(90.9)
+    assert equivalent_sources.equivalent_source_depth(settings, 12.0) == 20.0
+    assert equivalent_sources.equivalent_source_depth(settings, float("nan")) == 20.0
 
 
 def test_a_block_note_goes_on_that_blocks_sheets_only():

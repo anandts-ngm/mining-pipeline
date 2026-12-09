@@ -78,7 +78,7 @@ def continue_readings(
 
     import pandas as pd
 
-    from mining_pipeline.core.magnetics.interpretation import (
+    from mining_pipeline.core.magnetics.equivalent_sources import (
         MIN_REDUCED_READINGS_FOR_GRID,
         _block_reduce,
         _cv_metrics,

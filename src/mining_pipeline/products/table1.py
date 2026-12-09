@@ -182,7 +182,7 @@ def write(folder: Path, stem: str, rows: Sequence[Row]) -> Path:
 
 # ---- words ---------------------------------------------------------------------------------------
 def line_out_skill_text(skill, survey: str) -> str:
-    """What a leave-one-line-out skill (``magnetics.interpretation._cv_metrics``) says of ``survey``'s grid between its
+    """What a leave-one-line-out skill (``magnetics.equivalent_sources._cv_metrics``) says of ``survey``'s grid between its
     lines, as a sentence for a sheet's notes; empty where no skill was recorded."""
 
     if skill is None or not np.isfinite(float(skill)):

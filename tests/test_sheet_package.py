@@ -194,12 +194,12 @@ def test_a_failed_save_keeps_the_sheet_that_was_there(tmp_path):
 
 
 def test_a_missing_value_reads_as_a_dash_on_every_sheet():
-    from mining_pipeline.products import magnetics_package
+    from mining_pipeline.products import magnetics_package_notes
 
     assert map_sheets.format_value(None) == "-"
     assert map_sheets.format_value(float("nan")) == "-"
-    assert magnetics_package._number(float("nan"), 1) == "-"
-    assert magnetics_package._number(12.34, 1) == "12.3"
+    assert magnetics_package_notes._number(float("nan"), 1) == "-"
+    assert magnetics_package_notes._number(12.34, 1) == "12.3"
 
 
 @pytest.mark.parametrize(

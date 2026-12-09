@@ -9,7 +9,7 @@ import pytest
 from shapely.geometry import LineString, Point, box
 
 from mining_pipeline.core import survey_lines
-from mining_pipeline.core.magnetics import interpretation, processing
+from mining_pipeline.core.magnetics import equivalent_sources, processing
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.processing import LineDetectionSettings
 
@@ -117,7 +117,7 @@ def test_equivalent_sources_sit_one_own_line_spacing_below_each_reading():
         line_spacing_m=[100.0, 25.0]
     )
     ground = _lines([(5_000.0, 6_000.0, 0.0)]).assign(line_spacing_m=[10.0])
-    scale = interpretation.source_depth_scale(
+    scale = equivalent_sources.source_depth_scale(
         {"airborne": airborne, "ground": ground}, 50.0, settings
     )
     assert scale is not None
@@ -131,11 +131,11 @@ def test_equivalent_sources_sit_one_own_line_spacing_below_each_reading():
             "source": ["airborne"] * 4 + ["ground"] * 2,
         }
     )
-    depths = interpretation.source_depths(reduced, 50.0, scale)
+    depths = equivalent_sources.source_depths(reduced, 50.0, scale)
     # 100 m and 25 m lines; the ground line's 10 m is raised to the 20 m shallowest depth.
     np.testing.assert_allclose(depths, [100.0, 100.0, 25.0, 25.0, 20.0, 20.0])
 
-    gridder = interpretation._fit_sources(reduced, settings, depth=50.0, depth_scale=scale)
+    gridder = equivalent_sources._fit_sources(reduced, settings, depth=50.0, depth_scale=scale)
     np.testing.assert_allclose(gridder.points_[2], 1_030.0 - depths)
-    np.testing.assert_allclose(interpretation.source_depths(reduced, 50.0), 50.0)
-    assert interpretation.source_depth_scale({"": airborne}, None, settings) is None
+    np.testing.assert_allclose(equivalent_sources.source_depths(reduced, 50.0), 50.0)
+    assert equivalent_sources.source_depth_scale({"": airborne}, None, settings) is None

@@ -239,14 +239,15 @@ def test_records_colliding_on_a_header_day_are_named_for_the_day_they_correct(tm
 
 
 def test_readings_left_in_a_base_gap_are_judged_against_the_day_s_record(tmp_path):
-    """Nudengiin Khar's Base_0820.txt lost rows to garbled transfers, leaving gaps of up to 415 s
-    that the campaign does not interpolate across; the contractor did. Those readings are judged
-    against the record the campaign used that day, not matched to a quiet record of another day
-    whose free datum absorbs the level."""
+    """A base record that lost ten minutes to garbled transfers holds too few unbroken stretches
+    of that width to test a bridge across it (``corrections.BRIDGE_MIN_CUTS``), so the campaign
+    leaves the readings in the gap uncorrected; the contractor interpolated across it. Those
+    readings are judged against the record the campaign used that day, not matched to a quiet
+    record of another day whose free datum absorbs the level."""
 
     a = _record("base_0823.txt", DAY1.replace(hour=1), 120, "a", 58_657.0)
     gap = a["timestamp_utc"].between(
-        DAY1.replace(hour=1, minute=40), DAY1.replace(hour=1, minute=45)
+        DAY1.replace(hour=1, minute=40), DAY1.replace(hour=1, minute=50)
     )
     a = a.loc[~gap].reset_index(drop=True)
     quiet = _record("base_0824.txt", DAY2.replace(hour=1), 120, "a", 58_700.0)
@@ -254,7 +255,7 @@ def test_readings_left_in_a_base_gap_are_judged_against_the_day_s_record(tmp_pat
     walked = _walk(DAY1.replace(hour=1, minute=10), 3_000, 279_100.0, "GROUND-L001")
     readings = _campaign(walked, _merged(a, quiet))
     left = readings["diurnal_corrected_nt"].isna()
-    assert 250 < left.sum() < 320
+    assert 580 < left.sum() < 620
     table = _write_ngm(tmp_path / "NGM_Magnetic_TMI.txt", _contractor_rows(walked, a))
 
     comparison = _compare([table], readings, _merged(a, quiet))

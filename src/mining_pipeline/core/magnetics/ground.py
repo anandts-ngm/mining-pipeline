@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.magnetics import corrections, interpretation
+from mining_pipeline.core.magnetics import corrections, equivalent_sources, interpretation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.ground_readers import _locate_measurement
 from mining_pipeline.core.magnetics.processing import (
@@ -425,26 +425,7 @@ def process_ground_campaign(
         )
     points, base_metrics = corrections.apply_optional_base_correction(points, base, settings)
     base_complete = bool(base_metrics["base_coverage_fraction"] == 1.0)
-    if base is None or base.empty:
-        gaps.append("No contemporaneous base record was supplied for the ground survey.")
-    elif not base_complete:
-        gaps.append(
-            f"{base_metrics['base_gap_observations']:,} walking reading(s) lie outside the base "
-            "record or across a gap in it too wide to bridge. They keep the measured field "
-            "(shifted by the datum less the station's typical field where one fixed station is "
-            "declared) and carry the base field's RMS variation about its levels "
-            f"({base_metrics['base_gap_uncertainty_nt']:.2f} nT) as an uncertainty of their own, "
-            "which weights them down in the gridding fit."
-        )
-    if base_metrics.get("base_bridged_observations"):
-        gaps.append(
-            f"{base_metrics['base_bridged_observations']:,} walking reading(s) fall in gaps of up "
-            f"to {base_metrics['base_bridged_max_gap_s']:.0f} s within one base record; the base "
-            "field was interpolated linearly across each gap, whose error measured on the "
-            "record's own unbroken stretches (at most "
-            f"{base_metrics['base_bridge_uncertainty_max_nt']:.2f} nT RMS) they carry as an "
-            "uncertainty."
-        )
+    gaps.extend(_base_gaps(base, base_metrics))
     igrf = corrections.igrf14(points)
     for column in igrf:
         points[column] = igrf[column]
@@ -492,7 +473,7 @@ def process_ground_campaign(
             terrain_of(points["easting_m"].to_numpy(float), points["northing_m"].to_numpy(float)),
             dtype=float,
         )
-        points[interpretation.READING_ELEVATION] = np.where(
+        points[equivalent_sources.READING_ELEVATION] = np.where(
             np.isfinite(terrain),
             terrain + float(settings.ground_sensor_height_m),
             points["gps_altitude_m"].to_numpy(float),
@@ -562,6 +543,33 @@ def process_ground_campaign(
         prediction_surface=surface,
         support=support,
     )
+
+
+def _base_gaps(base, base_metrics: dict) -> list[str]:
+    """What the base correction left uncorrected or bridged, as the run's gap sentences."""
+
+    if base is None or base.empty:
+        return ["No contemporaneous base record was supplied for the ground survey."]
+    gaps = []
+    if base_metrics["base_coverage_fraction"] != 1.0:
+        gaps.append(
+            f"{base_metrics['base_gap_observations']:,} walking reading(s) lie outside the base "
+            "record or across a gap in it too wide to bridge. They keep the measured field "
+            "(shifted by the datum less the station's typical field where one fixed station is "
+            "declared) and carry the base field's RMS variation about its levels "
+            f"({base_metrics['base_gap_uncertainty_nt']:.2f} nT) as an uncertainty of their own, "
+            "which weights them down in the gridding fit."
+        )
+    if base_metrics.get("base_bridged_observations"):
+        gaps.append(
+            f"{base_metrics['base_bridged_observations']:,} walking reading(s) fall in gaps of up "
+            f"to {base_metrics['base_bridged_max_gap_s']:.0f} s within one base record; the base "
+            "field was interpolated linearly across each gap, whose error measured on the "
+            "record's own unbroken stretches (at most "
+            f"{base_metrics['base_bridge_uncertainty_max_nt']:.2f} nT RMS) they carry as an "
+            "uncertainty."
+        )
+    return gaps
 
 
 def _position_error(points, spacing: float, settings: CampaignSettings) -> dict:

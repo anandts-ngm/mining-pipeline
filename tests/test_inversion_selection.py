@@ -138,7 +138,7 @@ def test_exported_residuals_use_the_actual_averaged_receiver_positions(survey_fr
 def test_leave_one_line_out_caps_the_number_of_held_out_lines():
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics import interpretation
+    from mining_pipeline.core.magnetics import equivalent_sources
 
     rows = []
     for line_number in range(20):
@@ -159,12 +159,12 @@ def test_leave_one_line_out_caps_the_number_of_held_out_lines():
         geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
         crs="EPSG:32649",
     )
-    capped = interpretation._leave_one_line_out(
+    capped = equivalent_sources._leave_one_line_out(
         block, "levelled_nt", CampaignSettings(target_epsg=EPSG, lolo_max_lines=5)
     )
     assert len(capped) == 5
     assert [row["line_id"] for row in capped] == ["L000", "L005", "L010", "L014", "L019"]
-    everything = interpretation._leave_one_line_out(
+    everything = equivalent_sources._leave_one_line_out(
         block, "levelled_nt", CampaignSettings(target_epsg=EPSG, lolo_max_lines=0)
     )
     assert len(everything) == 20

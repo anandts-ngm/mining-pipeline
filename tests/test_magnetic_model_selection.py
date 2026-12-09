@@ -5,7 +5,9 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
-from mining_pipeline.core.magnetics.interpretation import select_equivalent_source_parameters
+from mining_pipeline.core.magnetics.equivalent_sources import (
+    select_equivalent_source_parameters,
+)
 
 
 def _lines():
@@ -80,7 +82,7 @@ def test_the_fit_weights_each_reading_by_its_uncertainty():
     """Readings taken in a base gap, offset by a diurnal swing the base did not remove and
     carrying that swing as their uncertainty, pull a weighted fit far less than the rest."""
 
-    from mining_pipeline.core.magnetics.interpretation import _fit_sources
+    from mining_pipeline.core.magnetics.equivalent_sources import _fit_sources
 
     block = _lines()
     truth = block["levelled_nt"].to_numpy(float)

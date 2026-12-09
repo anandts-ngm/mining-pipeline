@@ -22,11 +22,11 @@ from mining_pipeline.core.magnetics.corrections import (
     igrf14,
     parse_base_files,
 )
+from mining_pipeline.core.magnetics.equivalent_sources import _cv_metrics
 from mining_pipeline.core.magnetics.ground import (
     _parse_gsm_walking_file,
     estimate_dem_vertical_alignment,
 )
-from mining_pipeline.core.magnetics.interpretation import _cv_metrics
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
     MagneticProcessingError,

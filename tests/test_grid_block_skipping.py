@@ -11,10 +11,8 @@ import pytest
 from shapely.geometry import LineString
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.interpretation import (
-    MIN_REDUCED_READINGS_FOR_GRID,
-    build_interpretation_grids,
-)
+from mining_pipeline.core.magnetics.equivalent_sources import MIN_REDUCED_READINGS_FOR_GRID
+from mining_pipeline.core.magnetics.interpretation import build_interpretation_grids
 
 EPSG = 32646
 LEFT, BOTTOM = 450_000.0, 5_100_000.0

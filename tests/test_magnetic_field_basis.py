@@ -203,7 +203,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
     import pandas as pd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.magnetics import interpretation
+    from mining_pipeline.core.magnetics import equivalent_sources, interpretation
 
     first = _frame()
     second = _frame(easting=685_674.0)
@@ -234,7 +234,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
             x, y, _z = coordinates
             return np.sin((x - 685_524.0) / 40) + np.cos((y - 5_452_380.7) / 30)
 
-    monkeypatch.setattr(interpretation, "_gridder", lambda *_a, **_kw: AnalyticalGrid())
+    monkeypatch.setattr(equivalent_sources, "_gridder", lambda *_a, **_kw: AnalyticalGrid())
     monkeypatch.setattr(
         interpretation,
         "select_equivalent_source_parameters",

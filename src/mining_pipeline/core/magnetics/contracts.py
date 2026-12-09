@@ -378,7 +378,7 @@ class CampaignSettings:
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12
     #: Choose each block's equivalent-source depth and damping by how well they predict withheld
-    #: tuning lines (``interpretation.select_equivalent_source_parameters``), each candidate
+    #: tuning lines (``equivalent_sources.select_equivalent_source_parameters``), each candidate
     #: fitted on a window of ``equivalent_source_tuning_observation_limit`` reduced readings
     #: around a tuning line's middle, instead of the fixed depth of one line spacing and damping
     #: of one. The depths tried are the fixed depth times each of
