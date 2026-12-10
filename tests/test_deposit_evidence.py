@@ -1773,7 +1773,9 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
     assert record["scored"][0]["kind"] == "joint 3-D model" and record["scored"][0]["weight"] == 1
     (other,) = record["unscored"]
     assert other["model"] == "line L" and other["kind"] == "2.5-D section"
-    assert other["owned_by"] == ["model"] and other["support_unit"] == "m2"
+    assert other["support_unit"] == "m2"
+    ((owner, rule),) = [(item["model"], item["rule"]) for item in other["owned_by"]]
+    assert (owner, rule) == ("model", "3-D model before 2.5-D section")
     assert record["scored_level"] == "chargeable"
     assert record["unscored_level"] == "not chargeable" and record["disagrees"] is True
     back = evidence_contract.Observation.from_record(json.loads(json.dumps(found.record())))
@@ -1798,6 +1800,65 @@ def test_a_section_reads_the_ground_below_the_3d_models_depth_of_investigation()
     found = evidence.ip_level(AREA, [model, line], CUTS.kind_cuts("ip"))
     kinds = {item["model"]: item["kind"] for item in found.representation["scored"]}
     assert kinds == {"model": "joint 3-D model", "line L": "2.5-D section"}
+
+
+def test_no_rule_gives_a_place_to_a_model_that_does_not_interpret_it():
+    # A joint model admitted down to 100 m and a section of its line down to 200 m.
+    model = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: d < 100.0, readings=("L",))
+    line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("L",))
+    beside = np.abs(model.y - 500.0) <= CELL / 2.0
+    for ownership, first in (("provisional", "3-D model"), ("reversed", "2.5-D section")):
+        owned = {cells.source: cells for cells in evidence.one_per_place([model, line], ownership)}
+        on_model, on_line = owned["model"], owned["line L"]
+        assert on_model.ownership == on_line.ownership == ownership
+        # Below the model's depth of investigation the section keeps every place, whatever the
+        # rule, and the model's cells there neither own nor give up a place.
+        below = on_line.depth > 100.0
+        assert (_owners(on_line)[below] < 0).all()
+        assert (_owners(on_model)[~model.supported] < 0).all()
+        # Where both interpret the ground, the rule gives it to one and records why.
+        taken = _owners(on_line) >= 0 if first == "3-D model" else _owners(on_model) >= 0
+        loser = on_line if first == "3-D model" else on_model
+        expected = ~below if first == "3-D model" else model.supported & beside
+        assert np.array_equal(taken, expected)
+        rule = loser.owner_rule
+        assert rule is not None and (rule[taken] == 0).all() and (rule[~taken] == -1).all()
+        winner = on_model if first == "3-D model" else on_line
+        assert (_owners(winner) < 0).all()
+        (entry,) = loser.owned_by(np.ones(loser.value.size, bool))
+        assert entry == {
+            "model": winner.source,
+            "rule": evidence.OWNERSHIP[ownership][0],
+            "cells": int(taken.sum()),
+        }
+        assert entry["rule"].startswith(first)
+    with pytest.raises(ValueError, match="ownership"):
+        evidence.one_per_place([model, line], "finest")  # ty: ignore[invalid-argument-type]
+
+
+def test_the_reversed_rule_reverses_each_key_but_the_name():
+    west, east = _overlapping(east_cell=12.5)
+    # Provisional: the finer east model owns all of the overlap, by its cell.
+    first, second = evidence.one_per_place([west, east])
+    assert (_owners(second) < 0).all()
+    overlap = _owners(first) >= 0
+    assert first.owner_rule is not None and (first.owner_rule[overlap] == 1).all()
+    # Reversed: the coarser west model owns it, by its cell, so a run can show how far the
+    # results rest on the rule.
+    first, second = evidence.one_per_place([west, east], "reversed")
+    assert (_owners(first) < 0).all()
+    overlap = _owners(second) >= 0
+    assert np.array_equal(overlap, east.x < 600)
+    assert second.owner_rule is not None and (second.owner_rule[overlap] == 1).all()
+    assert second.owned_by(overlap) == [
+        {"model": "west", "rule": "coarser inversion cell", "cells": int(overlap.sum())}
+    ]
+    # Equal cells: each model owns the far side of the midway between the cores, by distance.
+    west, east = _overlapping()
+    first, second = evidence.one_per_place([west, east], "reversed")
+    assert np.array_equal(_owners(first) < 0, (west.x < 400) | (west.x > 500))
+    assert first.owner_rule is not None
+    assert set(first.owner_rule[_owners(first) >= 0].tolist()) == {2}
 
 
 def _cut(cells: Cells, keep: np.ndarray) -> Cells:
@@ -1862,7 +1923,9 @@ def test_two_models_of_one_survey_count_the_ground_once_and_two_surveys_both_cou
     _same_reading(alone, found)
     assert len(found.representation["scored"]) == 1
     (other,) = found.representation["unscored"]
-    assert other["owned_by"] == [found.representation["scored"][0]["model"]]
+    # The copy stands on the same ground with the same cells: only the name decides.
+    ((owner, rule),) = [(item["model"], item["rule"]) for item in other["owned_by"]]
+    assert (owner, rule) == (found.representation["scored"][0]["model"], "model name")
     assert found.representation["disagrees"] is False
     # Two surveys (a flown and a walked one) are independent readings: both are scored.
     walked = replace(west, source="walked", readings=("sha256:walked",))

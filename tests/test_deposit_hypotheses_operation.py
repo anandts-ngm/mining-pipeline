@@ -344,6 +344,32 @@ def test_a_withheld_chargeability_fit_is_not_read_and_its_models_resistivity_is(
     assert (resistivity["read"], resistivity["decision_use"]) == (True, "eligible")
 
 
+def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import execute
+    from tests.test_deposit_evidence import _ip3d_run
+
+    run, _ = _ip3d_run(tmp_path)
+    spec = _specification(tmp_path)
+    native = json.loads(spec.read_text(encoding="utf-8"))
+    del native["geochemistry"]
+    facts = {}
+    for ownership in (None, "reversed"):
+        if ownership is not None:
+            # A run that departs from the standard's provisional rule says why.
+            native["ownership"] = ownership
+            native["standard_exceptions"] = {"ownership": "The sensitivity to the rule."}
+        spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+        out = tmp_path / f"out-{ownership}"
+        execute(spec, out, ip_volume_runs=[run])
+        path = out / "package" / f"{STEM}_Facts.json"
+        facts[ownership] = json.loads(path.read_text(encoding="utf-8"))["inputs"]["ownership"]
+    assert facts == {None: "provisional", "reversed": "reversed"}
+    native["ownership"] = "finest cell"
+    spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="ownership"):
+        execute(spec, tmp_path / "out-wrong", ip_volume_runs=[run])
+
+
 def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     _result, folder = scored
     for name in (".gpkg", ".xlsx", ".qgz", "_Facts.json", "_Summary.md", "_Index.json"):

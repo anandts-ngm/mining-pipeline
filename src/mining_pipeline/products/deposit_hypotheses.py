@@ -260,8 +260,8 @@ def representation_columns(item) -> dict[str, Any]:
     (``Observation.representation``), so a change in a target's evidence can be traced to the
     model that carries it: each scored model with its kind and its weight in the pooled reading;
     each model whose cells under the target another representation of the same readings owns,
-    with its owners; what those cells alone would read; and whether it differs from what was
-    scored. Empty for evidence read from no model cells."""
+    with its owners and the key of the rule that gave each its places; what those cells alone
+    would read; and whether it differs from what was scored. Empty for evidence read from no model cells."""
 
     found = item.representation or {}
 
@@ -276,7 +276,14 @@ def representation_columns(item) -> dict[str, Any]:
             found.get("scored"), lambda entry: f"weight {entry['weight']:.2f}"
         ),
         "unscored_representation": models(
-            found.get("unscored"), lambda entry: "owned by " + ", ".join(entry["owned_by"])
+            found.get("unscored"),
+            lambda entry: (
+                "owned by "
+                + ", ".join(
+                    f"{item['model']} by {item['rule']} ({item['cells']} cells)"
+                    for item in entry["owned_by"]
+                )
+            ),
         ),
         "unscored_level": found.get("unscored_level"),
         "representations_disagree": found.get("disagrees"),
