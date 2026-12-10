@@ -1759,6 +1759,67 @@ def test_refining_a_mesh_changes_no_share_of_ground():
     )
 
 
+def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_with_volume():
+    cuts = CUTS.kind_cuts("ip")
+    # A 3-D model chargeable under a quarter of the area at every depth (its volume), and a
+    # section of another survey's line across the same ground chargeable along half its length
+    # (its area in the line's plane).
+    model = _ip(_hot, lambda *a: 100.0, readings=("sha256:grid",))
+    line = _section(
+        lambda x, y, d: np.where(_band(x, 400, 500), 30.0, 2.0), readings=("sha256:line",)
+    )
+    own = {
+        cells.source: evidence.ip_level(AREA, [cells], cuts).measure["chargeable_share"]
+        for cells in (model, line)
+    }
+    assert own == pytest.approx({"model": 0.25, "line L": 0.5})
+    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts)
+    scored = {item["model"]: item for item in found.representation["scored"]}
+    assert {name: item["support_unit"] for name, item in scored.items()} == {
+        "model": "m3",
+        "line L": "m2",
+    }
+    # Each model's share is a share of its own support; the shares are pooled by the share of
+    # the target's plan each model sees (the whole area, a strip half its width), so square
+    # metres of section are never added to cubic metres of model.
+    plan = {name: item["plan_share"] for name, item in scored.items()}
+    assert plan == pytest.approx({"model": 1.0, "line L": 0.5})
+    pooled = sum(plan[name] * own[name] for name in own) / sum(plan.values())
+    assert found.measure["chargeable_share"] == pytest.approx(pooled)
+    # Added as like quantities, the model's cubic metres would drown the section's square
+    # metres; counted as cells, its 512 cells would outweigh the section's 64.
+    support = {cells.source: cells.support()[_under(cells)] for cells in (model, line)}
+    by_support = sum(support[name].sum() * own[name] for name in own) / sum(
+        item.sum() for item in support.values()
+    )
+    by_count = sum(support[name].size * own[name] for name in own) / sum(
+        item.size for item in support.values()
+    )
+    assert abs(pooled - by_support) > 0.05 and abs(pooled - by_count) > 0.05
+    # Refining either model's mesh, or both, over the same support changes no contribution to
+    # the scores: the same reading, weight and posterior.
+    before = evidence_contract.score(CUTS, {"ip": found})
+    for refined in (
+        [_refined(model), line],
+        [model, _refined(line)],
+        [_refined(model), _refined(line)],
+    ):
+        again = evidence.ip_level(AREA, evidence.one_per_place(refined), cuts)
+        _same_reading(found, again)
+        after = evidence_contract.score(CUTS, {"ip": again})
+        assert evidence_contract.weights(CUTS, {"ip": again}) == pytest.approx(
+            evidence_contract.weights(CUTS, {"ip": found})
+        )
+        assert after["log_likelihood"] == pytest.approx(before["log_likelihood"])
+        assert after["probabilities"] == pytest.approx(before["probabilities"])
+
+
+def _under(cells: Cells) -> np.ndarray:
+    """The cells of ``cells`` under the area :data:`AREA` (400 to 600 m east and north)."""
+
+    return _band(cells.x, 400, 600) & (np.abs(cells.y - 500.0) < 100.0)
+
+
 def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_model_reads():
     cuts = CUTS.kind_cuts("ip")
     model = _ip(_hot, lambda *a: 100.0, readings=("sha256:L",))
