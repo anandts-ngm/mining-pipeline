@@ -719,6 +719,7 @@ def geology_ensemble(
 
     from mining_pipeline.core.geology.scenario_weighting import (
         OUTSIDE,
+        LogEvidence,
         LoggedClasses,
         drill_log_likelihood,
         held_out_scores,
@@ -939,15 +940,40 @@ def geology_ensemble(
         **({} if structure is None else {"structure": structure_summary(model.manifest)}),
         **({} if magnetic is None else {"magnetic_likelihood": _magnetic_summary(magnetic)}),
     }
+    magnetic_log_likelihood = None if magnetic is None else magnetic["log_likelihood"]
     return {
         "classes": target_classes,
         "weights": weights,
         "log_likelihood": log_likelihood,
-        "magnetic_log_likelihood": None if magnetic is None else magnetic["log_likelihood"],
+        "magnetic_log_likelihood": magnetic_log_likelihood,
         "weighting_applied": weighting_applied,
         "holes": list(logged.holes),
         "fields": fields,
         "summary": summary,
         "table": table,
         "faults": faults,
+        "log_evidence": LogEvidence(
+            predicted=predicted,
+            logged=logged,
+            log_likelihood=log_likelihood,
+            categories=len(rules),
+            minimum_ess_fraction=fraction,
+            unscored=frozenset({*map(str, conditioned), *map(str, blind)}),
+            magnetic_log_likelihood=magnetic_log_likelihood,
+        ),
+        "conditioning_holes": sorted({*map(str, conditioned), *_cover_pins(model.manifest)}),
+    }
+
+
+def _cover_pins(manifest: dict[str, Any] | None) -> set[str]:
+    """The holes whose logged cover thickness pins the geological models' cover: a hold-out
+    cannot take such a hole's log out of the models without building them again."""
+
+    cover = (manifest or {}).get("cover_model") or {}
+    if not cover.get("holes_pinning"):
+        return set()
+    return {
+        str(row["hole_id"])
+        for row in cover.get("observations") or []
+        if row.get("state") == "accepted" and row.get("hole_id") is not None
     }

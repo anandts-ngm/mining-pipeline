@@ -264,3 +264,47 @@ def paired_holdout_comparison(
         "bootstrap_draws": int(draws),
         "bootstrap_seed": int(seed),
     }
+
+
+#: The prediction objectives a held-out interval is scored under, by its distance to the
+#: nearest hole whose data the fold kept (:func:`prediction_objectives`): ``infill`` between
+#: holes at the drilling's own spacing, ``step-out`` up to a step beyond it, and ``greenfield``
+#: farther. A near neighbour is not leakage, but a prediction there rests on the neighbour's own
+#: observations, so each objective is reported on its own.
+OBJECTIVES = ("infill", "step-out", "greenfield")
+
+
+def collar_spacing(collars) -> float | None:
+    """The median distance from each collar to its nearest other collar, in metres: the
+    drilling's typical spacing. ``collars`` is (holes, 2) eastings and northings; ``None`` with
+    fewer than two holes. Collar positions are known before a hole's outcome is, so a hold-out
+    may use every hole's."""
+
+    from scipy.spatial import KDTree
+
+    xy = np.asarray(collars, dtype=float).reshape(-1, 2)
+    if len(xy) < 2:
+        return None
+    distance, _ = KDTree(xy).query(xy, k=2)
+    return float(np.median(distance[:, 1]))
+
+
+def prediction_objectives(
+    distance_m, spacing_m: float | None, *, infill_spacings: float, step_out_spacings: float
+) -> np.ndarray:
+    """Each held-out interval's prediction objective (:data:`OBJECTIVES`) from its distance to
+    the nearest kept hole: ``infill`` within ``infill_spacings`` of the drilling's spacing,
+    ``step-out`` within ``step_out_spacings`` of it, ``greenfield`` beyond. Without a spacing
+    (fewer than two holes) or a distance, the interval is ``unclassified``."""
+
+    if not 0.0 < infill_spacings <= step_out_spacings:
+        raise ValueError("the infill reach must be positive and no farther than the step-out reach")
+    d = np.asarray(distance_m, dtype=float)
+    found = np.full(d.shape, "unclassified", dtype=object)
+    if spacing_m is None or not np.isfinite(spacing_m) or spacing_m <= 0:
+        return found
+    known = np.isfinite(d)
+    found[known] = "greenfield"
+    found[known & (d <= step_out_spacings * spacing_m)] = "step-out"
+    found[known & (d <= infill_spacings * spacing_m)] = "infill"
+    return found

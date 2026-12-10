@@ -27,6 +27,7 @@ from mining_pipeline.core.drilling.source_skill import (
     source_skill,
 )
 from mining_pipeline.core.drilling.target_test import HeldOutHole
+from mining_pipeline.core.interpretation.evidence_sources import calibration_support
 from mining_pipeline.core.interpretation.target_model import SourceReading
 from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
 from mining_pipeline.engine.workflows.drill_declared import declared_holes
@@ -65,6 +66,68 @@ __all__ = [
 #: (``core.drilling.source_skill``), beside their summaries in ``07_holdout``.
 HOLDOUT_SKILL_FILE = "Historical_Holdout_Source_Skill.csv"
 BLIND_SKILL_FILE = "Blind_Test_Source_Skill.csv"
+
+
+#: How far a hold-out keeps a withheld hole out of what the run learned from the drilling
+#: (``holdout.isolation``). ``shared``: every fold refits what is built from drilled analyses
+#: and logged structure without its hole, and shares the run's geology, whose scenario weights
+#: and the choice to apply them were made with every hole's logs. ``complete``: each fold also
+#: weighs the scenarios, and chooses whether to, without its hole
+#: (``scenario_weighting.weights_without``), and a hole whose logs shaped the geological models
+#: themselves (logged contacts, the cover it pins) is not scored, since only a model built again
+#: without it could hold it out. The blind tests are isolated the same way.
+ISOLATIONS = ("shared", "complete")
+DEFAULT_ISOLATION = "shared"
+#: The step along a kept hole at which its path is sampled to measure a withheld interval's
+#: distance to it; a numerical resolution, a metre at most off the distance.
+TRACE_STEP_M = 2.0
+
+
+def holdout_isolation(holdout: dict[str, Any]) -> str:
+    """The isolation the ``holdout`` block declares (:data:`ISOLATIONS`), the default where it
+    declares none."""
+
+    isolation = holdout.get("isolation", DEFAULT_ISOLATION)
+    if isolation not in ISOLATIONS:
+        raise ValueError(f"holdout.isolation must be one of {ISOLATIONS}, not {isolation!r}")
+    return str(isolation)
+
+
+def _isolated_weights(ctx, shared: SharedEvidence, exclude) -> np.ndarray | None:
+    """The scenario weights of a fold without the holes in ``exclude`` under complete isolation
+    (``None``, the run's own, under shared isolation or where no log weighs the scenarios)."""
+
+    from mining_pipeline.core.geology.scenario_weighting import weights_without
+
+    if holdout_isolation(ctx.spec.get("holdout", {})) != "complete":
+        return None
+    evidence = shared.geology.get("log_evidence")
+    return None if evidence is None else weights_without(evidence, exclude)[0]
+
+
+def unseparable_holes(ctx, shared: SharedEvidence, candidates) -> list[str]:
+    """The holes of ``candidates`` a complete hold-out cannot score: their logs shaped the
+    geological models every fold shares (``conditioning_holes``). None under shared
+    isolation."""
+
+    if holdout_isolation(ctx.spec.get("holdout", {})) != "complete":
+        return []
+    conditioning = {str(hole) for hole in shared.geology.get("conditioning_holes", ())}
+    return sorted(str(hole) for hole in candidates if str(hole) in conditioning)
+
+
+def _hole_traces(ctx, positions: dict[str, HolePosition]) -> dict[str, np.ndarray]:
+    from mining_pipeline.core.drilling.positions import nominal_positions
+
+    return {
+        str(hole): nominal_positions(
+            position,
+            np.arange(0.0, float(position.length_m) + TRACE_STEP_M, TRACE_STEP_M),
+            terrain=ctx.terrain,
+        )
+        for hole, position in positions.items()
+        if position is not None
+    }
 
 
 def _path_cells(ctx: Context, position: HolePosition, depths, draws: int, rng):
@@ -222,16 +285,18 @@ def _blind_model(
     Their logs leave the geology weights, their analyses leave the downhole evidence, the grade
     model and the reliability fits, and their logged structure leaves the structural source.
     Where magnetic readings weigh the geology too, they weigh it again after the logs, as they
-    do in the run.
+    do in the run. Under complete isolation (``holdout.isolation``) the choice to apply the log
+    weights is made again without them too.
     """
 
     from mining_pipeline.core.geology.scenario_weighting import posterior_weights, tempered_update
 
     geology = shared.geology
-    weights = None
+    weights = _isolated_weights(ctx, shared, exclude)
     columns = [geology["holes"].index(hole) for hole in exclude if hole in geology.get("holes", ())]
     if (
-        geology.get("weighting_applied", True)
+        weights is None
+        and geology.get("weighting_applied", True)
         and geology.get("log_likelihood") is not None
         and columns
     ):
@@ -452,14 +517,35 @@ def holdout_predictions(
     median and mean over the realisations (``<source>_target_mass_median`` and ``_mean``) and,
     where it has one, its reading (``<source>_reading``). Given ``readings``, each source's
     reading is added to it by name, for the skill table.
+
+    Under complete isolation (``holdout.isolation``) each fold weighs the geological scenarios
+    without its hole, and a hole whose logs shaped the geological models is not scored
+    (:func:`unseparable_holes`). Where ``holdout.objectives`` is declared, every interval
+    records its distance to the nearest path of a hole the fold kept
+    (``distance_to_kept_hole_m``) and its prediction objective (``objective``,
+    ``validation.prediction_objectives``) against the drilling's collar spacing.
     """
 
     from concurrent.futures import ThreadPoolExecutor
 
+    from scipy.spatial import KDTree
+
+    from mining_pipeline.core.drilling.positions import nominal_positions
+    from mining_pipeline.core.drilling.validation import collar_spacing, prediction_objectives
+
     spec = ctx.spec["holdout"]
     intervals = shared.intervals
     historical = sorted(intervals.hole_id.unique()) if len(intervals) else []
+    unseparable = set(unseparable_holes(ctx, shared, historical))
+    historical = [hole for hole in historical if str(hole) not in unseparable]
     positions = holes.positions()
+    objectives = spec.get("objectives")
+    traces = _hole_traces(ctx, positions) if objectives is not None else {}
+    spacing = (
+        collar_spacing([[p.easting, p.northing] for p in positions.values() if p is not None])
+        if objectives is not None
+        else None
+    )
 
     def fold(index_hole):
         index, hole_id = index_hole
@@ -474,8 +560,28 @@ def holdout_predictions(
             label=f"_fold_{hole_id}",
             realisations=int(spec["fold_realisations"]),
             write=False,
+            geology_weights=_isolated_weights(ctx, shared, (hole_id,)),
         )
         depths = ((withheld.from_m + withheld.to_m) / 2).to_numpy(float)
+        objective_columns = {}
+        if objectives is not None:
+            kept = [trace for hole, trace in traces.items() if hole != str(hole_id)]
+            distance = (
+                KDTree(np.concatenate(kept)).query(
+                    nominal_positions(positions[hole_id], depths, terrain=ctx.terrain)
+                )[0]
+                if kept
+                else np.full(len(depths), np.nan)
+            )
+            objective_columns = {
+                "distance_to_kept_hole_m": distance,
+                "objective": prediction_objectives(
+                    distance,
+                    spacing,
+                    infill_spacings=float(objectives["infill_spacings"]),
+                    step_out_spacings=float(objectives["step_out_spacings"]),
+                ),
+            }
         cells = _path_cells(ctx, positions[hole_id], depths, int(spec["position_draws"]), rng)
         inside = cells >= 0
         landed = inside.sum(axis=0)
@@ -514,6 +620,7 @@ def holdout_predictions(
                 **{f"reliability_{name}": value for name, value in fits.items()},
                 **{f"absence_reliability_{name}": value for name, value in absences.items()},
                 **priors,
+                **objective_columns,
             }
         )
         evidence = source_evidence(
@@ -557,6 +664,8 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
     table = holdout_predictions(ctx, holes, shared, held, readings)
     table.to_csv(out / "Historical_Holdout.csv", index=False)
     spec = ctx.spec["holdout"]
+    candidates = sorted(shared.intervals.hole_id.unique()) if len(shared.intervals) else []
+    unseparable = unseparable_holes(ctx, shared, candidates)
     inside = table.draws_inside_grid if len(table) else pd.Series(dtype=float)
     outside, dropped = int((inside < 1).sum()), int((inside == 0).sum())
     summary = {
@@ -566,7 +675,21 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         "intervals_dropped_outside_grid": dropped,
         "roc_auc": None,
         "basis": "Pooled over held-out historical holes; within-hole composites are correlated, so the interval is a bootstrap over holes. Reliabilities fitted to drilled outcomes are refitted in every fold from the holes it keeps. An interval is scored on its position draws inside the grid.",
+        "isolation": holdout_isolation(spec),
+        "calibration_support": calibration_support(ctx.spec["targets"]),
+        "not_held_out": unseparable,
     }
+    if unseparable:
+        ctx.notes.append(
+            f"Historical hold-out: {', '.join(unseparable)} not scored: "
+            + ("its logs" if len(unseparable) == 1 else "their logs")
+            + " shaped the geological models every fold shares, so only models built again "
+            "without "
+            + ("it" if len(unseparable) == 1 else "them")
+            + " could hold "
+            + ("it" if len(unseparable) == 1 else "them")
+            + " out."
+        )
     if outside:
         ctx.notes.append(
             f"Historical hold-out: {outside} of {len(table)} withheld intervals had position "
@@ -589,8 +712,40 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         summary["fold_reliabilities"] = fold_reliabilities(
             table, ctx.spec["targets"]["sources"], skill=summary["source_skill"]
         )
+        if "objective" in table:
+            summary["objectives"] = objective_scores(ctx, table)
     write_json(out / "Historical_Holdout_Summary.json", summary)
     return {"summary": summary, "table": table, "held_out": held}
+
+
+def objective_scores(ctx, table: pd.DataFrame) -> dict[str, Any]:
+    """The held-out skill under each prediction objective (``validation.OBJECTIVES``) on its
+    own intervals, with the holes behind it, and the rule that set the objectives."""
+
+    from mining_pipeline.core.drilling.validation import OBJECTIVES, holdout_metrics
+
+    spec = ctx.spec["holdout"]
+    rule = spec["objectives"]
+    found: dict[str, Any] = {
+        "rule": {key: rule[key] for key in ("infill_spacings", "step_out_spacings")},
+        "basis": "Each held-out interval's objective is set by its distance to the nearest path "
+        "of a hole the fold kept, against the median distance between neighbouring collars: "
+        "infill within infill_spacings of it, step-out within step_out_spacings, greenfield "
+        "beyond. A near neighbour is not leakage, but a prediction there rests on the "
+        "neighbour's own observations, so the objectives are scored apart.",
+    }
+    for name in (*OBJECTIVES, "unclassified"):
+        rows = table[(table.objective == name) & table.belief_without_hole.notna()]
+        if not len(rows):
+            continue
+        found[name] = holdout_metrics(
+            rows.belief_without_hole,
+            rows.mineralised,
+            rows.hole_id,
+            draws=int(spec.get("bootstrap_draws", 2000)),
+            seed=ctx.seed,
+        )
+    return found
 
 
 def held_out_discrimination(skill: dict[str, Any] | None, source: str) -> dict[str, Any] | None:
@@ -710,11 +865,12 @@ def check_variants(ctx: Context) -> None:
     assemblage has groups, and a deposit-type link it declares resolves against the runs it
     names and leaves the linked sources' reading shares alone; its dependent sources
     group a magnetic likelihood with the magnetic source that reads the same run
-    (``drill_dependence.check_dependent_sources``); and its calibration method is one there is
-    (``calibration_weights.calibration_method``).
+    (``drill_dependence.check_dependent_sources``); and its calibration can be made as declared
+    (``evidence_sources.check_calibration``) and its hold-out isolation is one there is
+    (:func:`holdout_isolation`).
     """
 
-    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
+    from mining_pipeline.core.interpretation.evidence_sources import check_calibration
     from mining_pipeline.core.interpretation.geophysical_members import volume_model_patterns
     from mining_pipeline.core.remote_sensing.assemblage_support import (
         SatelliteSource,
@@ -732,7 +888,8 @@ def check_variants(ctx: Context) -> None:
                 read_assemblage(block, ctx.path(block.folder))
             check_link_overrides(ctx.spec, overrides)
             check_dependent_sources(changed, ctx.path)
-            calibration_method(changed.get("targets", {}))
+            check_calibration(changed)
+            holdout_isolation(changed.get("holdout", {}))
             deposit_type_link(replace(ctx, spec=changed))
         except (KeyError, ValueError, FileNotFoundError) as error:
             reason = error.args[0] if isinstance(error, KeyError) and error.args else error

@@ -589,18 +589,33 @@ def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
 
 def _fit_note(fit) -> str:
     """What the drilled intervals made of a fitted source's reliability, in words, with how
-    much of it is the declared prior and how much the drilling."""
+    much of it is the declared prior and how much the drilling, what the prior is, and how the
+    support was measured."""
+
+    from mining_pipeline.core.interpretation.source_calibration import (
+        PRIOR_KINDS,
+        UNRECORDED_READING,
+    )
 
     name = f"Fitted reliability of {fit.source}"
+    provenance = fit.provenance
+    prior = (
+        f" Its declared prior is {PRIOR_KINDS.get(provenance.prior_kind, UNRECORDED_READING)}"
+        + (f" ({provenance.prior_basis})" if provenance.prior_basis else "")
+        + "."
+    )
+    measured = f" Its support was measured {provenance.support}." if provenance.support else ""
     if fit.support <= 0:
         return (
             f"{name}: no drilled interval lies under its support, so the drilling cannot test "
-            f"it and its declared reliability {fit.declared:g} stands, unvalidated."
+            f"it and its declared reliability {fit.declared:g} stands, unvalidated.{prior}"
+            f"{measured}"
         )
     if fit.lift is None:
         return (
             f"{name}: every drilled interval is mineralised, so the drilling cannot tell it "
             f"from chance and its declared reliability {fit.declared:g} stands, unvalidated."
+            f"{prior}{measured}"
         )
     shares, counting = fit.shares, fit.counting
     holes = (
@@ -615,8 +630,8 @@ def _fit_note(fit) -> str:
         f"{100 * shares['data_share']:.0f} % the drilling: {fit.support:.1f} {counting.unit}' "
         f"worth of support{holes}, {fit.mineralised_support:.1f} of it on mineralised "
         f"intervals, a precision of {fit.precision:.3f} against a base rate of "
-        f"{fit.base_rate:.3f}. It is {shares['validation_reading']}. Every hold-out fold "
-        "refits it from the holes it keeps."
+        f"{fit.base_rate:.3f}. It is {shares['validation_reading']}.{prior}{measured} Every "
+        "hold-out fold refits it from the holes it keeps."
     )
 
 
@@ -638,14 +653,20 @@ def target_model(
     Sources that declare ``fit_prior_count`` are discounted to the reliability measured on the
     drilled intervals of holes outside ``exclude_holes``. A declared grade model is refitted
     from the holes outside ``exclude_holes``, so a withheld hole never shapes the grades it is
-    tested against. ``link`` draws the deposit types from a link other than the specification's
-    own (``drill_falsification.rejuvenate``'s renewed types).
+    tested against. Where the specification declares cross-fitted support
+    (``targets.calibration.support``), the sources built from the drilling are measured at each
+    kept hole as built without that hole too (``evidence_sources.cross_fitted_support``).
+    ``link`` draws the deposit types from a link other than the specification's own
+    (``drill_falsification.rejuvenate``'s renewed types).
     """
 
+    from mining_pipeline.core.interpretation import evidence_sources as evidence
     from mining_pipeline.core.interpretation.attainability import best_cell, target_attainability
     from mining_pipeline.core.interpretation.calibration_weights import calibration_method
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
+        calibration_support,
+        cross_fitted_support,
         drilled_sources,
         grade_evidence,
     )
@@ -698,6 +719,25 @@ def target_model(
         drilled.append(grade.source)
         if grade.support is not None:
             measured[grade.source.name] = grade.support
+    support_measured = {source.name: evidence.SUPPORT_FIXED for source in shared.fixed}
+    support_measured |= {source.name: evidence.SUPPORT_IN_SAMPLE for source in drilled}
+    if grade is not None:
+        support_measured[grade.source.name] = evidence.SUPPORT_KRIGED_OUT
+    if calibration_support(spec) == "cross_fitted" and len(shared.intervals):
+        inner = cross_fitted_support(
+            ctx.spec,
+            holes,
+            grid,
+            shared.intervals,
+            shared.cells,
+            terrain=ctx.terrain,
+            resolve=ctx.path,
+            below=shared.below,
+            exclude_holes=exclude_holes,
+            cache=ctx.grade_fits,
+        )
+        measured.update(inner)
+        support_measured |= dict.fromkeys(inner, evidence.SUPPORT_CROSS_FITTED)
     sources, fits, absence_fits = calibrated_sources(
         [*shared.fixed, *drilled],
         sources_spec,
@@ -708,6 +748,7 @@ def target_model(
         measured_against=shared.against,
         below=shared.below,
         method=calibration_method(spec),
+        support_measured=support_measured,
     )
     if write and not tuple(exclude_holes):
         ctx.notes.extend(_fit_note(fit) for fit in fits)
@@ -1293,8 +1334,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     The invocation is bound through this, so a specification that reads neither IP nor
     magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
-    (:func:`check_drilled_evidence`), whose calibration method is none there is
-    (``calibration_weights.calibration_method``), whose surveys cannot be valued
+    (:func:`check_drilled_evidence`), whose calibration cannot be made as declared
+    (``evidence_sources.check_calibration``), whose hold-out isolation is none there is
+    (``drill_holdout.holdout_isolation``), whose surveys cannot be valued
     (``survey_design.check_surveys``), or whose access, site terrain or vehicle reach cannot be
     read (``collar_sites.site_paths``), is refused before a run exists.
     """
@@ -1302,15 +1344,17 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     import glob
 
     from mining_pipeline.core.drilling.survey_design import check_surveys
-    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
+    from mining_pipeline.core.interpretation.evidence_sources import check_calibration
     from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
+    from mining_pipeline.engine.workflows.drill_holdout import holdout_isolation
 
     def resolve(value) -> Path:
         return beside(value, base)
 
     check_geophysical_evidence(spec)
     check_drilled_evidence(spec)
-    calibration_method(spec.get("targets", {}))
+    check_calibration(spec)
+    holdout_isolation(spec.get("holdout", {}))
     check_surveys(spec)
     check_dependent_sources(spec, resolve)
     found: list[Path] = [

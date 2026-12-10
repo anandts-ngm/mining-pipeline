@@ -7,10 +7,17 @@ the grade model kriged from them and logged or trenched structure lose a held-ou
 observations, so they are rebuilt per hold-out fold (:func:`drilled_sources`,
 :func:`grade_evidence`). Every reliability, threshold and option comes from the
 specification's ``targets.sources`` block.
+
+A reliability fitted to drilled intervals reads each source's support at them. A source built
+from the drilling holds each interval's own hole there, unless the support is cross-fitted
+(``targets.calibration.support``, :func:`cross_fitted_support`): each hole's support is then
+read from the source built without that hole, as the source will meet ground no hole has
+reached. The in-sample support stays the default, so a run made before it can be made again.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -44,8 +51,12 @@ __all__ = [
     "MAGNETIC_HYPOTHESES",
     "MAGNETIC_READING",
     "GradeEvidence",
+    "SUPPORTS",
     "absence_share",
     "calibrated_sources",
+    "calibration_support",
+    "check_calibration",
+    "cross_fitted_support",
     "downhole_favour",
     "drilled_sources",
     "fixed_sources",
@@ -87,6 +98,67 @@ def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame
     # mineralised nor barren, so it can neither calibrate a source nor test one.
     intervals = intervals[np.isfinite(known)].assign(mineralised=known[np.isfinite(known)] > 0)
     return intervals.reset_index(drop=True)
+
+
+#: How a fitted source's support at the drilled intervals is read
+#: (``targets.calibration.support``): ``in_sample`` from the source the fit's drilling built,
+#: each interval's own hole included, or ``cross_fitted`` from the source built without the
+#: interval's own hole (:func:`cross_fitted_support`).
+SUPPORTS = ("in_sample", "cross_fitted")
+DEFAULT_SUPPORT = "in_sample"
+#: How each kind of support was measured, in words, for a fit's record.
+SUPPORT_FIXED = "on the source's own layer, which no drilled hole built"
+SUPPORT_IN_SAMPLE = (
+    "in-sample: each interval's own hole helped build the layer its support was read from"
+)
+SUPPORT_KRIGED_OUT = (
+    "each interval kriged without its own hole, from variograms and score transforms fitted with it"
+)
+SUPPORT_CROSS_FITTED = (
+    "cross-fitted: each interval's support read from the source built without its own hole"
+)
+
+
+def calibration_support(targets: dict[str, Any]) -> str:
+    """The support the ``targets`` block declares its fits read (``calibration.support``), the
+    default where it declares none."""
+
+    support = targets.get("calibration", {}).get("support", DEFAULT_SUPPORT)
+    if support not in SUPPORTS:
+        raise ValueError(f"targets.calibration.support must be one of {SUPPORTS}, not {support!r}")
+    return str(support)
+
+
+def _fitted_downhole_groups(spec: dict[str, Any]) -> list[str]:
+    sources_spec = spec.get("targets", {}).get("sources", {})
+    groups = sources_spec.get("downhole", {}).get("groups", {})
+    return sorted(
+        name for name in groups if sources_spec.get(name, {}).get("fit_prior_count") is not None
+    )
+
+
+def check_calibration(spec: dict[str, Any]) -> None:
+    """Refuse a specification whose calibration cannot be made as declared: an unknown
+    counting method or support, a prior of no declared kind or without its basis
+    (``source_calibration.prior_provenance``), or a fitted downhole group read in-sample, whose
+    support at a drilled interval would be that interval's own analyses."""
+
+    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
+    from mining_pipeline.core.interpretation.source_calibration import prior_provenance
+
+    targets = spec.get("targets", {})
+    calibration_method(targets)
+    support = calibration_support(targets)
+    for name, block in targets.get("sources", {}).items():
+        if isinstance(block, dict) and block.get("fit_prior_count") is not None:
+            prior_provenance(name, block)
+    fitted = _fitted_downhole_groups(spec)
+    if fitted and support != "cross_fitted":
+        raise ValueError(
+            f"downhole groups {fitted} declare fit_prior_count, but in-sample their support at a "
+            "drilled interval is that interval's own analyses, so the fit would grade the "
+            "analyses on themselves; declare targets.calibration.support 'cross_fitted'"
+        )
 
 
 def outcome_level(spec: dict[str, Any]) -> float:
@@ -216,6 +288,7 @@ def calibrated_sources(
     measured_against: dict[str, np.ndarray] | None = None,
     below: np.ndarray | None = None,
     method: str = "composites",
+    support_measured: dict[str, str] | None = None,
 ):
     """Each source that declares ``fit_prior_count`` discounted to its fitted reliability, and
     a source of :data:`ABSENCE_SOURCES` to its fitted absence reliability as well.
@@ -229,14 +302,17 @@ def calibrated_sources(
     ``measured_against`` hold the support for and against the target already measured for
     sources that do not change between folds (see :func:`measured_masses`); any other fitted
     source is measured here, and with ``below`` its layers are kept for the realisations as
-    there. Returns the sources (fitted ones replaced by discounted copies sharing their
-    layers), the reliability fits and the absence fits made.
+    there. Every fit records its prior's declared kind and basis and, from
+    ``support_measured`` (source name to words), how its support was measured. Returns the
+    sources (fitted ones replaced by discounted copies sharing their layers), the reliability
+    fits and the absence fits made.
     """
 
     from mining_pipeline.core.interpretation.calibration_weights import calibration_design
     from mining_pipeline.core.interpretation.source_calibration import (
         fit_absence_reliability,
         fit_reliability,
+        prior_provenance,
         rescaled_source,
         unit_masses,
     )
@@ -265,6 +341,10 @@ def calibrated_sources(
             if active is None and below is not None:
                 active = ActiveCells.where(below)
             support, against = unit_masses(source, cells, reliability=declared, active=active)
+        provenance = dataclasses.replace(
+            prior_provenance(source.name, declared_spec),
+            support=(support_measured or {}).get(source.name),
+        )
         fit = fit_reliability(
             source.name,
             support[keep],
@@ -273,6 +353,7 @@ def calibrated_sources(
             prior_count=float(prior),
             design=design,
         )
+        fit = dataclasses.replace(fit, provenance=provenance)
         fits.append(fit)
         absence = None
         if fitting_absence and against is not None:
@@ -286,6 +367,7 @@ def calibrated_sources(
                 prior_count=float(prior),
                 design=design,
             )
+            absence_fit = dataclasses.replace(absence_fit, provenance=provenance)
             absence_fits.append(absence_fit)
             absence = absence_fit.fitted
         out.append(rescaled_source(source, fit.fitted, declared=declared, absence=absence))
@@ -784,6 +866,7 @@ def drilled_sources(
         structural_source,
     )
 
+    check_calibration(spec)
     excluded = set(exclude_holes)
     sources_spec = spec["targets"]["sources"]
     sources: list[SourceModel] = []
@@ -1023,4 +1106,98 @@ def _grade_support(models, elements, intervals, cells, excluded, centres, inside
                 model.information(prediction) * model.exceedance(model.target_cutoff, prediction),
             )
         support[rows] = np.where(inside, mass.reshape(draws.shape), 0.0).mean(axis=1)
+    return support
+
+
+def cross_fitted_support(
+    spec: dict[str, Any],
+    holes: HoleEvidence,
+    grid: VoxelGrid,
+    intervals: pd.DataFrame,
+    cells: np.ndarray,
+    *,
+    terrain,
+    resolve: Callable[[Any], Path],
+    below: np.ndarray,
+    exclude_holes: Iterable[str] = (),
+    cache=None,
+) -> dict[str, np.ndarray]:
+    """The support per unit reliability at the outcome intervals of every fitted source built
+    from the drilling, each hole's read from the sources built without that hole as well as
+    without ``exclude_holes``: inner cross-fitting.
+
+    A source built from the drilling (logged or trenched structure, a downhole group, the grade
+    model with its variograms and score transforms) holds each drilled hole's own observations
+    at that hole, so in-sample its support there is the hole describing itself, which it never
+    is where the source is used on ground no hole has reached. Built without the hole, the
+    sources read the hole as they read undrilled ground. The intervals of holes in
+    ``exclude_holes`` keep zero support, since no fit counts them. A source missing once a hole
+    is left out (no structural zone left, say) supports nothing at that hole. The grade models
+    come from ``cache`` (a ``grade_cache.GradeFitCache``) where one is given, so a fit made
+    without the same holes is reused.
+    """
+
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.source_calibration import unit_masses
+
+    sources_spec = spec["targets"]["sources"]
+    excluded = {str(hole) for hole in exclude_holes}
+    seed = int(spec.get("seed", 20261012))
+    drilled_names = ["structure", *sources_spec.get("downhole", {}).get("groups", {})]
+    names = [
+        name
+        for name in drilled_names
+        if sources_spec.get(name, {}).get("fit_prior_count") is not None
+    ]
+    grade = (
+        "grade_model" in spec
+        and sources_spec.get("grade_model", {}).get("fit_prior_count") is not None
+    )
+    support = {
+        name: np.zeros(len(intervals)) for name in [*names, *(["grade_model"] if grade else [])]
+    }
+    if not support or not len(intervals):
+        return support
+    cells = np.asarray(cells)
+    inside_ground = np.asarray(below, dtype=bool).reshape(-1)
+    centres = cell_centres(grid) if grade else None
+    fits = cache if cache is not None else GradeFitCache()
+    hole_ids = intervals.hole_id.astype(str).to_numpy()
+    for index, hole in enumerate(sorted(set(hole_ids))):
+        if hole in excluded:
+            continue
+        rows = np.flatnonzero(hole_ids == hole)
+        without = excluded | {hole}
+        if names:
+            drilled, _ = drilled_sources(
+                spec,
+                holes,
+                grid,
+                terrain=terrain,
+                resolve=resolve,
+                # Each hole has a generator of its own, so its support does not depend on which
+                # other holes a fold leaves out or in what order the holes are read.
+                rng=np.random.default_rng((seed, 43, index)),
+                exclude_holes=without,
+            )
+            for source in drilled:
+                if source.name in names:
+                    reliability = float(sources_spec[source.name]["reliability"])
+                    support[source.name][rows] = unit_masses(
+                        source, cells[rows], reliability=reliability
+                    )[0]
+        if grade:
+            fitted = fits.fit(
+                spec["grade_model"], holes, terrain=terrain, exclude_holes=without, seed=seed
+            )
+            support["grade_model"][rows] = _grade_support(
+                fitted.models,
+                list(spec["grade_model"]["elements"]),
+                intervals.iloc[rows],
+                cells[rows],
+                excluded,
+                centres,
+                inside_ground,
+            )
     return support

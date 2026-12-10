@@ -48,6 +48,15 @@ that prior and how much the drilling (``prior_share`` and ``data_share``), the h
 lies in, and in words whether the drilling measured it at all (``validation``). A fit that is
 mostly its prior is largely unvalidated by the drilling: its declared value is not established,
 and it is not lowered for that reason either, since too little support says nothing about it.
+
+A specification says what kind of prior each fitted source declares (``prior.kind`` beside
+``fit_prior_count``, :data:`PRIOR_KINDS`) and on what basis; a source that says nothing keeps its
+declared value as an existing assumption with no recorded basis, so no basis is invented for it.
+A prior estimated from the drilling a fit is made from (``fold_local``) rests on the same
+intervals the fit counts, so it carries no pseudo-count of its own (``fit_prior_count`` zero):
+counting it as a prior as well as in the likelihood would count those intervals twice. Every fit
+records its prior's kind and basis, and how the support it was measured on was built
+(:class:`Provenance`).
 """
 
 from __future__ import annotations
@@ -67,8 +76,12 @@ from mining_pipeline.core.interpretation.target_model import ActiveCells, Source
 __all__ = [
     "INTERVAL_CONFIDENCE",
     "LARGELY_PRIOR",
+    "PRIOR_KINDS",
+    "UNRECORDED",
+    "UNRECORDED_READING",
     "VALIDATION_WORDS",
     "AbsenceFit",
+    "Provenance",
     "ReliabilityFit",
     "fit_absence_reliability",
     "fit_reliability",
@@ -76,6 +89,7 @@ __all__ = [
     "unit_masses",
     "unit_support",
     "fit_validation",
+    "prior_provenance",
 ]
 
 #: The confidence of a fit's interval: the hold-outs' own (``validation.holdout_metrics``).
@@ -119,6 +133,67 @@ def _shares(support: float, prior: float, measured: bool) -> dict[str, Any]:
         "validation": word,
         "validation_reading": VALIDATION_WORDS[word],
     }
+
+
+#: The kinds of prior a fitted source may declare (``prior.kind``), in words. A source that
+#: declares none is ``unrecorded``, which a specification cannot declare.
+PRIOR_KINDS = {
+    "literature": "informed by published studies",
+    "independent": "calibrated on drilling outside the data the run evaluates",
+    "fold_local": (
+        "estimated in each fit from the drilling that fit keeps; it rests on the intervals the "
+        "fit counts, so it adds no pseudo-count"
+    ),
+    "judgement": "an expert judgement",
+    "weakly_informative": "weakly informative",
+}
+UNRECORDED = "unrecorded"
+UNRECORDED_READING = "an existing assumption with no recorded basis, unvalidated"
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """What a fit's declared prior is (``prior_kind`` of :data:`PRIOR_KINDS`, or
+    ``unrecorded``) and its basis in words, and how the support the fit counts was measured
+    (``support``, in words; ``None`` where not recorded)."""
+
+    prior_kind: str = UNRECORDED
+    prior_basis: str | None = None
+    support: str | None = None
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "prior_kind": self.prior_kind,
+            "prior_kind_reading": PRIOR_KINDS.get(self.prior_kind, UNRECORDED_READING),
+            "prior_basis": self.prior_basis,
+            "support_measured": self.support,
+        }
+
+
+def prior_provenance(name: str, block: dict[str, Any]) -> Provenance:
+    """The prior provenance a fitted source's specification ``block`` declares (``prior``,
+    with ``kind`` and ``basis``), refused where it is not one of :data:`PRIOR_KINDS`, has no
+    basis, or is ``fold_local`` with a pseudo-count (``fit_prior_count`` above zero)."""
+
+    declared = block.get("prior")
+    if declared is None:
+        return Provenance()
+    if not isinstance(declared, dict) or set(declared) - {"kind", "basis"}:
+        raise ValueError(f"targets.sources.{name}.prior holds only a kind and a basis")
+    kind = declared.get("kind")
+    if kind not in PRIOR_KINDS:
+        raise ValueError(
+            f"targets.sources.{name}.prior.kind must be one of {sorted(PRIOR_KINDS)}, not {kind!r}"
+        )
+    basis = declared.get("basis")
+    if not isinstance(basis, str) or not basis.strip():
+        raise ValueError(f"targets.sources.{name}.prior needs its basis in words")
+    if kind == "fold_local" and float(block.get("fit_prior_count") or 0.0) != 0.0:
+        raise ValueError(
+            f"targets.sources.{name}: a fold-local prior is estimated from the intervals the fit "
+            "counts, so a pseudo-count would count them twice; declare fit_prior_count 0"
+        )
+    return Provenance(prior_kind=str(kind), prior_basis=basis.strip())
 
 
 @dataclass(frozen=True)
@@ -194,6 +269,7 @@ class ReliabilityFit:
     precision: float | None = None
     lift: float | None = None
     counting: Counting = Counting()
+    provenance: Provenance = Provenance()
 
     @property
     def shares(self) -> dict[str, Any]:
@@ -214,6 +290,7 @@ class ReliabilityFit:
             "support_on_mineralised": self.mineralised_support,
             "prior_count": self.prior_count,
             **self.shares,
+            **self.provenance.as_record(),
             "intervals": self.intervals,
             **self.counting.as_record(),
         }
@@ -240,6 +317,7 @@ class AbsenceFit:
     miss_rate: float | None = None
     decrease: float | None = None
     counting: Counting = Counting()
+    provenance: Provenance = Provenance()
 
     @property
     def shares(self) -> dict[str, Any]:
@@ -260,6 +338,7 @@ class AbsenceFit:
             "against_on_mineralised": self.mineralised_against,
             "prior_count": self.prior_count,
             **self.shares,
+            **self.provenance.as_record(),
             "intervals": self.intervals,
             **self.counting.as_record(),
         }
