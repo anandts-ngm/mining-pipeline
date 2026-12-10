@@ -291,3 +291,72 @@ def test_a_drill_calculation_reads_a_model_inside_its_core_above_the_same_floor(
     assert np.array_equal(supported[0], supported[1])
     # The cells under the floor hold at most a quarter of the core; cells at the floor stay.
     assert 0.75 * in_core.sum() <= supported[0].sum() < 0.80 * in_core.sum()
+
+
+def test_held_to_its_floor_a_magnetic_member_is_no_target_under_its_runs_lowest_body_level(
+    tmp_path,
+):
+    """The model's susceptibility rises from 0.001 SI at the core's edge to 0.051 SI at its
+    middle, and its run was given body levels of 0.01, 0.02 and 0.05 SI: held to the lowest, a
+    cell seen under 0.01 SI is no target and commits nothing without a body test, and only a
+    cell at or above it and above the member's median may be one. Not held to it, the method of
+    record, the member is read as before, and the scope records what the floor would do."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.target_sources import geophysical_source
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    grid = VoxelGrid(origin=(WEST, SOUTH, TOP - CORE_DEPTH), cell=CELL, shape=(16, 16, 8))
+    ground = np.full((16, 16), TOP)
+    path, record = _write_model(tmp_path / "inversion" / SCOPE, 1)
+    metadata = path.parent / f"{SCOPE}_Inversion_Metadata_v01.json"
+    metadata.write_text(
+        json.dumps({**record, "body_absolute_levels_si": [0.01, 0.02, 0.05]}), encoding="utf-8"
+    )
+    spec = {
+        "doi_threshold": 0.2,
+        "maximum_depth_m": 400.0,
+        "sensitivity_percentile": PERCENTILE,
+        "models": [
+            {
+                "pattern": str(path),
+                "quantity": "susceptibility_si",
+                "kind": "scalar",
+                "sensitivity_field": "sensitivity",
+            }
+        ],
+    }
+
+    def read(floored):
+        found = magnetic_members(spec, grid, ground, resolve=lambda p: p, floored=floored)
+        (member,) = found["members"]["scalar"]
+        (scope,) = found["scopes"]
+        layer = geophysical_source(
+            "magnetics",
+            [member],
+            threshold_percentiles=[50.0],
+            reliability=0.6,
+            width_fraction=0.25,
+        ).layer(0)
+        return member, scope, layer
+
+    member, scope, layer = read(True)
+    seen = member.supported
+    weak = seen & (member.values < 0.01)
+    assert weak.any() and (seen & ~weak).any()
+    assert np.array_equal(member.below_floor, weak)
+    median = float(np.median(member.values[seen]))
+    assert np.array_equal(member.positive, seen & (member.values > median) & ~weak)
+    assert layer.target[weak] == pytest.approx(0.0) and layer.against[weak] == pytest.approx(0.0)
+    assert scope["floor"] == 0.01 and scope["physical_floor_applied"] is True
+    states = scope["cell_states_per_member"][0]
+    assert states["below_floor"] == int(weak.sum())
+    assert states["may_be_target"] == int(member.positive.sum())
+    # The method of record reads the same cells with no floor: its median, under 0.002 SI, sets
+    # its 50th-percentile threshold, and ground under the floor is taken for a target.
+    plain, unfloored, before = read(False)
+    assert np.array_equal(plain.supported, seen)
+    assert plain.below_floor is None and plain.positive is None and plain.least is None
+    assert unfloored["physical_floor_applied"] is False
+    assert unfloored["cell_states_per_member"] == scope["cell_states_per_member"]
+    assert median < 0.002 and before.target[weak].max() > 0.5

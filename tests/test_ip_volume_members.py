@@ -201,10 +201,11 @@ def test_a_joint_model_cell_counts_only_beside_its_lines_within_its_doi_and_off_
     expected &= ~_cells(east=(65.0,), north=(-5.0, 5.0, 15.0), up=(-15.0,))
     assert np.array_equal(member.supported, expected)
     assert np.isnan(member.values[~expected]).all()
-    # Ranked among the model's own supported cells, by volume: all are 10 m cubes here.
+    # Ranked among the model's own supported cells, by volume: all are 10 m cubes here, so each
+    # cell's mid-rank is its place less a half, over their count.
     values = _chargeability(*CENTRES[expected].T)
     assert member.values[expected] == pytest.approx(
-        (np.argsort(np.argsort(values)) + 1) / expected.sum()
+        (np.argsort(np.argsort(values)) + 0.5) / expected.sum()
     )
     (record,) = found["volumes"]
     assert record["chargeability_lines"] == ["L1"] and not record["ensemble"]
@@ -254,9 +255,48 @@ def test_a_joint_model_ranks_each_chargeability_fit_within_itself(tmp_path):
     (member,) = found["members"]
     for east in ((25.0, 35.0, 45.0), (55.0, 65.0, 75.0)):
         own = member.supported & _cells(east=east, north=(-5.0, 5.0, 15.0))
-        # Each fit's most chargeable cell takes rank 1: the two decay windows are not on one
-        # scale, so each is ranked on its own.
-        assert own.any() and np.nanmax(member.values[own]) == pytest.approx(1.0)
+        # Each fit's most chargeable cell takes the top rank of its own fit, 1 less half its
+        # share: the two decay windows are not on one scale, so each is ranked on its own.
+        assert own.any() and np.nanmax(member.values[own]) == pytest.approx(1.0 - 0.5 / own.sum())
+
+
+def test_held_to_its_floors_a_joint_model_judges_each_fit_by_its_own_definitions_floor(tmp_path):
+    """Two chargeability fits of one model, west and east of 50 m, whose definitions' floors
+    are 8 and 70 mV/V: held to them, a cell of the eastern fit under 70 mV/V is under its floor
+    although the western fit's cells, all under 50 mV/V, are not under theirs."""
+
+    path = _write_volume(
+        tmp_path, unseen_ip=(), unseen_dc=(), fits=lambda x, y, z: np.where(x < 50.0, 1.0, 2.0)
+    )
+    metadata = path.parent / "IP_3D_Inversion_Metadata_v01.json"
+    record = json.loads(metadata.read_text(encoding="utf-8"))
+    record["chargeability_groups"] = [
+        {
+            "group": group,
+            "scope": f"IP_3D_W{group}",
+            "lines": ["L1"],
+            "chargeable_floor_mv_v": floor,
+        }
+        for group, floor in ((1, 8.0), (2, 70.0))
+    ]
+    metadata.write_text(json.dumps(record), encoding="utf-8")
+    found = ip_volume_members(
+        _spec(path), GRID, GROUND, resolve=lambda pattern: Path(pattern), notes=[], floored=True
+    )
+    (member,) = found["members"]
+    (volume,) = found["volumes"]
+    east = CENTRES[:, 0] >= 50.0
+    value = _chargeability(*CENTRES.T)
+    assert member.supported[east].any() and member.supported[~east].any()
+    assert np.array_equal(member.below_floor, member.supported & east & (value < 70.0))
+    assert member.below_floor.any() and not member.below_floor[~east].any()
+    assert not (member.positive & member.below_floor).any()
+    assert {
+        fit: item["chargeable_floor_mv_v"] for fit, item in volume["chargeability_fits"].items()
+    } == {
+        "1": 8.0,
+        "2": 70.0,
+    }
 
 
 def test_the_joint_model_s_posterior_weighs_its_cells(tmp_path):

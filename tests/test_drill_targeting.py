@@ -145,12 +145,28 @@ def test_an_unconfigured_element_never_counts_as_evidence():
     assert downhole_favour(table, ELEMENTS).empty
 
 
+def test_a_line_of_one_value_ranks_in_its_middle_not_at_its_top():
+    """A uniform section has no high ground: every cell takes the rank 0.5. Taken as the share
+    at or below its own value, every cell ranked 1.0, the line's top, until 10 December 2026."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import within_line_rank_of
+
+    area = np.array([25.0, 100.0, 400.0, 1600.0])
+    ranks = within_line_ranks(np.full(4, 2.0), np.ones(4, bool), area)
+    assert ranks.tolist() == pytest.approx([0.5] * 4)
+    # A level above every value ranks 1, one at them 0.5, one below them 0.
+    assert within_line_rank_of(8.0, np.full(4, 2.0), np.ones(4, bool), area) == 1.0
+    assert within_line_rank_of(2.0, np.full(4, 2.0), np.ones(4, bool), area) == 0.5
+    assert within_line_rank_of(1.0, np.full(4, 2.0), np.ones(4, bool), area) == 0.0
+
+
 def test_line_ranks_ignore_unsupported_cells():
     values = np.array([5.0, 1.0, 100.0, 3.0])
     supported = np.array([True, True, False, True])
     ranks = within_line_ranks(values, supported, np.full(4, 25.0))
     assert np.isnan(ranks[2])
-    assert ranks[[1, 3, 0]].tolist() == pytest.approx([1 / 3, 2 / 3, 1.0])
+    # Each cell's mid-rank: the share below it and half its own.
+    assert ranks[[1, 3, 0]].tolist() == pytest.approx([1 / 6, 1 / 2, 5 / 6])
 
 
 def test_line_ranks_are_shares_of_the_section_area_not_of_the_cell_count():
@@ -165,11 +181,11 @@ def test_line_ranks_are_shares_of_the_section_area_not_of_the_cell_count():
     # Ranked by count, the top tenth was the four highest cells: a hundredth of the area.
     assert area[top_tenth].sum() / area.sum() == pytest.approx(0.1)
     assert top_tenth.sum() == 40
-    assert ranks.max() == 1.0
-    # A cell's rank is the share of the area at or below its own value, so equal values share
-    # one rank and the lowest cell's rank is its own share.
+    assert ranks.max() == pytest.approx(1.0 - 12.5 / 10_000.0)
+    # A cell's rank is the share of the area below its own value and half the share equal to
+    # it, so equal values share one rank.
     tied = within_line_ranks(np.array([2.0, 2.0, 5.0]), np.ones(3, bool), np.array([1.0, 3.0, 4.0]))
-    assert tied.tolist() == pytest.approx([0.5, 0.5, 1.0])
+    assert tied.tolist() == pytest.approx([0.25, 0.25, 0.75])
     with pytest.raises(ValueError, match="area"):
         within_line_ranks(np.array([1.0, 2.0]), np.ones(2, bool), np.array([1.0, 0.0]))
 
@@ -495,9 +511,12 @@ def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tm
     kept = spanned & ~at_floor & ~at_ceiling
     assert bounded.supported[kept].all()
     expected = np.where(uncharged, 0.0, _chargeability(along, elevation))
-    assert bounded.values[kept] == pytest.approx(rankdata(expected[kept]) / kept.sum())
-    assert bounded.values[(along == 75.0) & (elevation == -15.0)] == pytest.approx(1.0)
-    assert bounded.values[uncharged] == pytest.approx(1.0 / kept.sum())
+    # Equal areas: each cell's mid-rank is its rank less a half, over the count.
+    mid = (rankdata(expected[kept]) - 0.5) / kept.sum()
+    assert bounded.values[kept] == pytest.approx(mid)
+    top = (along == 75.0) & (elevation == -15.0)
+    assert bounded.values[top] == pytest.approx(1.0 - 0.5 / kept.sum())
+    assert bounded.values[uncharged] == pytest.approx(0.5 / kept.sum())
     (line,) = found["lines"]
     assert line["electrode_span_m"] == [20.0, 80.0]
     assert line["members_without_recorded_bounds"] == ["member_02"]
@@ -513,10 +532,11 @@ def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tm
     assert any("zero chargeability stays evidence" in note for note in notes)
 
 
-def _write_line(folder, line_id, northing, chargeability, *, unseen=(), cell_m=10.0):
+def _write_line(folder, line_id, northing, chargeability, *, unseen=(), cell_m=10.0, record=None):
     """One line running east at ``northing``: ten section cells 5 m below ground, 5 to 95 m
     along, measured from end to end, with one accepted member. The cells at the ``unseen``
-    positions along lie below its depth of investigation."""
+    positions along lie below its depth of investigation. ``record`` adds to its run's
+    record."""
 
     along = np.arange(5.0, 100.0, 10.0)
     pd.DataFrame(
@@ -553,6 +573,7 @@ def _write_line(folder, line_id, northing, chargeability, *, unseen=(), cell_m=1
                 "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
+                **(record or {}),
             }
         ),
         encoding="utf-8",
@@ -591,8 +612,8 @@ def test_where_two_corridors_overlap_a_cell_keeps_the_nearer_line_that_sees_it(
     falling = np.arange(10.0, 0.0, -1.0)
     _write_line(tmp_path, "L2", second_northing, falling, unseen=(75.0, 85.0, 95.0))
     nan = np.nan
-    first = np.array([1, 2, 3, 4, nan, nan, 5, 6, 7, nan]) / 7.0
-    second = np.array([7, 6, 5, 4, 3, 2, 1, nan, nan, nan]) / 7.0
+    first = (np.array([1, 2, 3, 4, nan, nan, 5, 6, 7, nan]) - 0.5) / 7.0
+    second = (np.array([7, 6, 5, 4, 3, 2, 1, nan, nan, nan]) - 0.5) / 7.0
     # Where the nearer line cannot see, the farther one that can is read.
     first_nearer = np.where(np.isnan(first), second, first)
     expected = np.column_stack(
@@ -617,7 +638,142 @@ def test_a_section_of_mixed_cell_sizes_is_ranked_by_area(tmp_path):
     _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), cell_m=sizes)
     values, supported = _line_member(tmp_path, ["L1_Model_v01.parquet"], shape=(10, 1, 1))
     assert supported.all()
-    assert values[:, 0] == pytest.approx(np.cumsum(sizes**2) / np.sum(sizes**2))
+    area = sizes**2
+    assert values[:, 0] == pytest.approx((np.cumsum(area) - area / 2.0) / np.sum(area))
+
+
+#: A line's run as the IP processing records it: the chargeable floor of its definition and
+#: the error model of one chargeability reading.
+FLOORED = {
+    "settings": {"chargeable_min_mv_v": 8.0, "ip_relative_error": 0.03, "ip_noise_floor_mv_v": 0.2}
+}
+
+
+def _floored_line(folder, chargeability, *, floored=True):
+    """The one option of one line of ten cells holding ``chargeability``, its run recording
+    :data:`FLOORED`, on a grid of one row of ten 10 m cells, with the line's record and the
+    option's layer at the 90th percentile."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.target_sources import geophysical_source
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    _write_line(folder, "L1", 5.0, np.asarray(chargeability, dtype=float), record=FLOORED)
+    found = ip_section_members(
+        {
+            "section_models": ["L1_Model_v01.parquet"],
+            "lateral_support_m": 20.0,
+            "doi_threshold": 0.4,
+        },
+        VoxelGrid(origin=(0.0, 0.0, -10.0), cell=10.0, shape=(10, 1, 1)),
+        np.zeros((10, 1)),
+        resolve=lambda pattern: folder / pattern,
+        notes=[],
+        floored=floored,
+    )
+    (member,) = found["members"]
+    (line,) = found["lines"]
+    source = geophysical_source(
+        "ip",
+        [member],
+        threshold_percentiles=[90.0],
+        reliability=0.6,
+        width_fraction=0.25,
+        ranked=True,
+    )
+    return member, line, source.layer(0)
+
+
+def test_a_uniform_section_under_its_floor_is_neither_a_target_nor_evidence_against_one(tmp_path):
+    """A line of 2 mV/V throughout, under its definition's floor of 8 mV/V: no cell stands out
+    and none is chargeable, and with no body test nothing says a target is ruled out there, so
+    it commits nothing either way. Ranked as the share at or below its own value, every cell
+    ranked 1.0 and committed target mass, until 10 December 2026."""
+
+    member, line, layer = _floored_line(tmp_path, np.full(10, 2.0))
+    assert member.supported.all() and member.below_floor.all()
+    assert not member.positive.any() and not member.reads().any()
+    assert layer.target == pytest.approx(0.0) and layer.against == pytest.approx(0.0)
+    assert line["physical_floor_applied"] is True
+    assert line["chargeable_floor_mv_v"] == 8.0
+    assert line["section_cell_states_per_member"] == [
+        {"may_be_target": 0, "above_floor_not_standing_out": 0, "below_floor": 10}
+    ]
+    # Not held to its floor, the method of record, the line ranks 0.5 throughout, under every
+    # threshold, and counts against a target everywhere; its record says what the floor would do.
+    member, line, layer = _floored_line(tmp_path, np.full(10, 2.0), floored=False)
+    assert member.values == pytest.approx(np.full(10, 0.5))
+    assert member.below_floor is None and member.positive is None and member.least is None
+    assert layer.target.max() < 0.01 and (layer.against > 0.5).all()
+    assert line["physical_floor_applied"] is False
+    assert line["section_cell_states_per_member"][0]["below_floor"] == 10
+
+
+def test_a_uniform_section_above_its_floor_stands_out_nowhere_and_is_no_target(tmp_path):
+    """A line of 20 mV/V throughout is chargeable everywhere but holds nothing standing above
+    its own ground by more than one reading's error (3 % of 20 and 0.2 mV/V): no target, and
+    every cell, seen and without contrast, counts against one."""
+
+    member, line, layer = _floored_line(tmp_path, np.full(10, 20.0))
+    assert member.supported.all() and not member.below_floor.any() and not member.positive.any()
+    assert line["background_mv_v_per_member"] == [20.0]
+    assert line["least_target_mv_v_per_member"] == pytest.approx([20.0 + 0.6 + 0.2])
+    assert layer.target == pytest.approx(0.0)
+    assert (layer.against > 0.5).all()
+
+
+def test_on_a_line_with_contrast_only_ground_above_the_floor_and_its_background_may_be_a_target(
+    tmp_path,
+):
+    """Chargeability 1 to 10 mV/V along a line whose floor is 8: the cells under 8 commit
+    nothing, without a body test; 8, 9 and 10 stand above the median of 5.5 by more than one
+    reading's error and may be targets, judged at the line's 90th percentile as before."""
+
+    chargeability = np.arange(1.0, 11.0)
+    member, line, layer = _floored_line(tmp_path, chargeability)
+    assert np.array_equal(member.below_floor, chargeability < 8.0)
+    assert np.array_equal(member.positive, chargeability >= 8.0)
+    assert line["section_cell_states_per_member"] == [
+        {"may_be_target": 3, "above_floor_not_standing_out": 0, "below_floor": 7}
+    ]
+    under = chargeability < 8.0
+    assert layer.target[under] == pytest.approx(0.0) and layer.against[under] == pytest.approx(0.0)
+    # The floor's rank, 0.75, lies under the 90th percentile, so the cells above it are judged
+    # exactly as without the floor.
+    plain, _line, unfloored = _floored_line(tmp_path, chargeability, floored=False)
+    assert layer.target[~under] == pytest.approx(unfloored.target[~under])
+    assert layer.against[~under] == pytest.approx(unfloored.against[~under])
+    assert layer.target[-1] > 0.5 and unfloored.target[under].max() > 0.0
+
+
+def test_the_least_target_is_the_definitions_floor_or_one_reading_error_above_the_ground():
+    from mining_pipeline.core.interpretation.geophysical_members import ChargeableLeast
+
+    # A GDP-32 definition's floor, as a section records it beside its zones.
+    gdp = ChargeableLeast.of({"chargeable_zones": {"floor_mv_v": 16.7}, **FLOORED})
+    assert gdp.floor == 16.7
+    assert gdp.least(5.0) == 16.7
+    assert gdp.least(20.0) == pytest.approx(20.0 + 0.03 * 20.0 + 0.2)
+    # A run that recorded no floor and no error model asks only to stand above its ground.
+    bare = ChargeableLeast.of({})
+    assert bare.floor is None and bare.relative == 0.0 and bare.noise == 0.0
+    assert 3.0 < bare.least(3.0) < 3.0 + 1e-12
+    assert "no chargeability error model" in bare.basis
+    assert gdp.record()["least_excess"] == {
+        "relative": 0.03,
+        "noise_mv_v": 0.2,
+        "basis": gdp.basis,
+    }
+
+
+def test_the_physical_floor_is_off_unless_the_specification_turns_it_on():
+    from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
+
+    assert physical_floor_reading(None) is False
+    assert physical_floor_reading({}) is False
+    assert physical_floor_reading({"physical_floor": True}) is True
+    with pytest.raises(ValueError, match="physical_floor"):
+        physical_floor_reading({"physical_floor": "yes"})
 
 
 def test_a_section_run_without_an_ensemble_is_refused(tmp_path):
@@ -897,6 +1053,8 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         "ip": {"lines": [], "members": [], "left_out": []},
         "magnetics": {"scopes": []},
         "posterior": {},
+        "physical_floor": False,
+        "cell_states": {"ip": {}, "magnetics": {}},
     }
     stand_ins = {
         "build_grid": lambda ctx: None,
@@ -972,6 +1130,8 @@ def test_the_operation_result_records_the_ip_models_the_reader_left_out(tmp_path
         "ip": {"lines": [{"line_id": "L1"}], "members": [], "left_out": left_out},
         "magnetics": {"scopes": []},
         "posterior": {},
+        "physical_floor": False,
+        "cell_states": {"ip": {}, "magnetics": {}},
     }
     stand_ins = {
         "build_grid": lambda ctx: None,

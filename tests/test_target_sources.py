@@ -11,6 +11,7 @@ from mining_pipeline.core.interpretation.target_sources import (
     halo_values,
     host_rock_source,
     indicator_source,
+    member_cell_states,
     plane_normal,
     structural_source,
     surface_source,
@@ -72,6 +73,83 @@ def test_a_line_ranked_within_itself_keeps_its_threshold_whatever_lines_lie_else
     assert not np.allclose(
         first_line_belief(first, ranked=False), first_line_belief(first | second, ranked=False)
     )
+
+
+def test_a_member_held_to_its_floor_commits_by_the_state_of_each_cell():
+    """The three states of the review of 10 December 2026, on eight cells ranked within their
+    line at a 90th-percentile threshold: cell 0 is seen under the floor and not tested, so it
+    commits nothing; cell 1 is seen under it and tested, so it counts against as far as the
+    test rules a body out; cell 2 ranks high on a line where nothing stands out (its least rank
+    is 1), so it is no target and counts against; cells 3 to 5 may be targets and are judged as
+    without the floor; cell 6 is unseen and tested, cell 7 unseen and untested."""
+
+    from mining_pipeline.core.interpretation.body_detection import BodyBound
+
+    values = np.array([0.95, 0.95, 0.95, 0.95, 0.92, 0.5, np.nan, np.nan])
+    supported = np.array([True] * 6 + [False] * 2)
+    below = np.array([True, True] + [False] * 6)
+    positive = np.array([False, False, False, True, True, True, False, False])
+    least = np.array([0.5, 0.5, 1.0, 0.5, 0.5, 0.5, -np.inf, -np.inf])
+    bound = BodyBound(
+        cells=np.array([1, 6]),
+        background=np.array([2.0, 2.0]),
+        estimate=np.array([0.0, 0.0]),
+        information=np.array([4.0, 4.0]),
+        absolute=lambda threshold: np.array([8.0, 8.0]),
+    )
+
+    def layer(member):
+        return geophysical_source(
+            "ip",
+            [member],
+            threshold_percentiles=[90.0],
+            reliability=0.6,
+            width_fraction=0.25,
+            ranked=True,
+        ).layer(0)
+
+    held = GridMember(
+        "m", values, supported, bound, least=least, positive=positive, below_floor=below
+    )
+    found = layer(held)
+    plain = layer(
+        GridMember(
+            "m",
+            values,
+            supported & ~below,
+            BodyBound(
+                np.array([6]),
+                np.array([2.0]),
+                np.zeros(1),
+                np.full(1, 4.0),
+                absolute=lambda threshold: np.array([8.0]),
+            ),
+        )
+    )
+    assert found.target[[0, 1, 2, 6, 7]] == pytest.approx(0.0)
+    assert found.against[0] == 0.0 and found.against[7] == 0.0
+    assert found.against[1] == pytest.approx(0.6 * bound.against(0.9)[0]) and found.against[1] > 0.5
+    assert found.against[2] > 0.5
+    assert found.target[3:6] == pytest.approx(plain.target[3:6])
+    assert found.against[3:6] == pytest.approx(plain.against[3:6])
+    assert found.target[3] > 0.3
+    assert member_cell_states([held]) == {
+        "m": {
+            "may_be_target": 3,
+            "above_floor_not_standing_out": 1,
+            "below_floor_tested": 1,
+            "below_floor_inconclusive": 1,
+            "unseen_tested": 1,
+        }
+    }
+    # A bound may hold a cell seen under the floor, never one the member reads.
+    reads_one = BodyBound(np.array([2]), np.zeros(1), np.zeros(1), np.ones(1))
+    with pytest.raises(ValueError, match="reads"):
+        layer(
+            GridMember(
+                "m", values, supported, reads_one, least=least, positive=positive, below_floor=below
+            )
+        )
 
 
 def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
