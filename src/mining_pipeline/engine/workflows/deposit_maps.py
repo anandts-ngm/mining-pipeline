@@ -207,6 +207,7 @@ def execute(
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.deposit_hypotheses import (
         licence_boundary,
+        missing_reasons,
         read_ip,
         read_magnetics,
         read_samples,
@@ -238,7 +239,7 @@ def execute(
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
-    ip, _ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    ip, resistivity, _ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
@@ -264,20 +265,13 @@ def execute(
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
+        resistivity=resistivity,
         samples=samples,
         rocks=rocks,
         systems=systems,
         geology=geology,
         unjudged=surface.unjudged,
-        missing={
-            "magnetic": "no magnetic run was supplied",
-            "ip": "no IP run was supplied",
-            "resistivity": "no joint 3-D IP run was supplied",
-            "geochemistry": "no soil population was read",
-            "rock_geochemistry": "no rock-chip population was read",
-            "mineral_system": "no mineral-systems run was supplied",
-            "geology": "no geological map was declared",
-        },
+        missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
     )
     grid = maps.MapGrid.over(boundary, spec.grid.cell_m, spec.epsg)
     minimum = compiled.cut("geochemistry", "minimum_samples")

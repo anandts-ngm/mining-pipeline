@@ -7,8 +7,11 @@ form:
   (:func:`~mining_pipeline.core.interpretation.body_inventory.volume_inventory`), so every cell
   counts the same ground whatever the octree cell it came from, and keeps the inventory's mask of
   interpretable ground; its bodies become targets of their own;
-* a joint 3-D IP model adds its resistivity, the cells its resistivity DOI admits and the levels
-  of the conductor (and, where its run drew them, resistor) shells written beside it;
+* a joint 3-D IP model's chargeability fits add the model's resistivity and the cells its
+  resistivity DOI admits, by which chargeable ground is split; the model's resistivity is also a
+  layer of its own (:func:`resistivity_cells`), painted wherever the model holds one and read
+  with the levels of the conductor (and, where its run drew them, resistor) shells written
+  beside it;
 * a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
 * surface samples are judged against their population's fence (:func:`judged_samples`), each
   result carrying its element's reliability (a pXRF element's from its laboratory gate), a pXRF
@@ -25,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -54,6 +58,7 @@ __all__ = [
     "judged_samples",
     "lattice_cells",
     "prefer_laboratory",
+    "resistivity_cells",
     "resistivity_keep",
     "rock_units",
     "section_cells",
@@ -116,7 +121,8 @@ def shell_levels(scope: Path) -> dict[str, float]:
 def resistivity_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
     held at a bound, inside the run's judged resistivity DOI, its core and its depth core.
-    ``metadata`` is the record of one chargeability fit (``ip.contracts.chargeability_views``)."""
+    ``metadata`` is the model's own record: the resistivity is the model's, one for all its
+    chargeability fits, and so is its DOI."""
 
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
@@ -141,20 +147,28 @@ def resistivity_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
 
 
 def ip_volume_cells(
-    model, result, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
+    model,
+    result,
+    metadata: Mapping[str, Any],
+    source: str,
+    *,
+    record: Mapping[str, Any] | None = None,
 ) -> Cells:
-    """A joint 3-D model's lattice cells with chargeability and resistivity, the run's chargeable
-    threshold, its shells, and the resistivity dividing conductive from resistive chargeable
-    ground: the split the run recorded with its chargeable classes (``chargeable_classes``, the
-    median resistivity of its resolved core, by which it drew its class shells), else the median
-    resistivity of the cells its resistivity DOI admits. ``metadata`` is the record of one
-    chargeability fit (``ip.contracts.chargeability_views``)."""
+    """A joint 3-D model's lattice cells of one chargeability fit with chargeability and
+    resistivity, the fit's chargeable threshold, and the resistivity dividing conductive from
+    resistive chargeable ground: the split the run recorded with its chargeable classes
+    (``chargeable_classes``, the median resistivity of its resolved core, by which it drew its
+    class shells), else the median resistivity of the cells its resistivity DOI admits.
+    ``metadata`` is the record of the fit (``ip.contracts.chargeability_views``) and ``record``
+    the model's own, whose resistivity DOI admits the resistivity (``metadata`` where omitted, a
+    model of one fit). The model's resistivity is read as evidence by :func:`resistivity_cells`.
+    """
 
     own, cells = lattice_cells(model, result, source)
     rho = np.asarray(
         model.arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float
     )[own]
-    dc = resistivity_keep(model, metadata)[own]
+    dc = resistivity_keep(model, metadata if record is None else record)[own]
     usable = dc & np.isfinite(rho) & (rho > 0)
     threshold = metadata.get("chargeable_threshold_mv_v")
     recorded = (metadata.get("chargeable_classes") or {}).get("resistivity_split_ohm_m")
@@ -165,21 +179,47 @@ def ip_volume_cells(
         if usable.any()
         else None
     )
-    return Cells(
-        source=source,
+    return replace(
+        cells,
         method="ip_3d",
-        x=cells.x,
-        y=cells.y,
-        depth=cells.depth,
-        value=cells.value,
-        supported=cells.supported,
         resistivity=rho,
         dc_supported=dc,
         chargeable_mv_v=float(threshold) if threshold is not None else None,
         resistivity_split_ohm_m=split,
+    )
+
+
+def resistivity_cells(
+    model, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
+) -> Cells | None:
+    """A joint 3-D model's resistivity as a layer of evidence of its own, one per model.
+
+    The model holds one resistivity, fitted to every line's DC readings, those whose
+    chargeability it also inverted and the resistivity-only lines alike; its chargeability fits
+    each hold their own ground. The resistivity is therefore painted on the inventory's lattice
+    over every cell the model holds a resistivity in (``body_inventory.painted`` on the field
+    ``resistivity_ohm_m``), whichever fit's ground it lies in, interpreted inside the model's
+    own resistivity DOI (:func:`resistivity_keep`, from ``metadata``, the model's own record,
+    never a fit's) and read with the levels of the conductor and resistor shells its run drew
+    (:func:`shell_levels`). ``model`` is any of the model's chargeability fits
+    (``body_inventory.ip_volume_models``): they share the one resistivity, so which fit is read
+    first or how many there are changes nothing here. ``None`` where the model holds no
+    resistivity."""
+
+    from mining_pipeline.core.interpretation.body_inventory import painted
+
+    field = "resistivity_ohm_m"
+    rho = np.asarray(model.arrays.get(field, np.full(len(model.centres), np.nan)), float)
+    if not (np.isfinite(rho) & (rho > 0)).any():
+        return None
+    layer = replace(model, field=field)
+    own, cells = lattice_cells(layer, painted(layer), source)
+    return replace(
+        cells,
+        method="resistivity_3d",
+        supported=resistivity_keep(model, metadata)[own],
         conductor_ms_m=shells.get("conductor_ms_m"),
         resistor_ohm_m=shells.get("resistor_ohm_m"),
-        z=cells.z,
     )
 
 

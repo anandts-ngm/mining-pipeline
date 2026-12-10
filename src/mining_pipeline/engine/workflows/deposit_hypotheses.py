@@ -29,6 +29,7 @@ __all__ = [
     "DepositHypothesesSpec",
     "SurfaceSamples",
     "execute",
+    "missing_reasons",
     "read_ip",
     "read_magnetics",
     "read_samples",
@@ -185,13 +186,41 @@ def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
     return cells, bodies, facts
 
 
+def missing_reasons(
+    magnetic_runs: Sequence[Path], ip_volume_runs: Sequence[Path], ip_runs: Sequence[Path]
+) -> dict[str, str]:
+    """Why each kind of evidence no model was read for is absent (``EvidenceInputs.missing``):
+    no run was supplied, or every model of the runs supplied was withheld or held none, which
+    the notes give model by model."""
+
+    unread = "no {} of the runs supplied could be read (the notes say why)"
+    return {
+        "magnetic": unread.format("magnetic model")
+        if magnetic_runs
+        else "no magnetic run was supplied",
+        "ip": unread.format("IP model") if ip_volume_runs or ip_runs else "no IP run was supplied",
+        "resistivity": unread.format("joint 3-D model's resistivity")
+        if ip_volume_runs
+        else "no joint 3-D IP run was supplied",
+        "geochemistry": "no soil population was read",
+        "rock_geochemistry": "no rock-chip population was read",
+        "mineral_system": "no mineral-systems run was supplied",
+        "geology": "no geological map was declared",
+    }
+
+
 def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
-    line's cells, the 3-D models' bodies and a record of each model read or withheld."""
+    line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
+    and a record of each model read or withheld.
+
+    The resistivity is read once per joint model, whatever its chargeability fits, wherever one
+    of its fits is read."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
         ip_volume_cells,
+        resistivity_cells,
         section_cells,
         shell_levels,
     )
@@ -199,7 +228,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.model_support import ModelSupport
 
-    cells, bodies, facts = [], [], []
+    cells, resistivity, bodies, facts = [], [], [], []
     for run in volume_runs:
         run = Path(run)
         run_id = _run_id(run)
@@ -209,33 +238,48 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
         if not models:
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue
-        shells = shell_levels(scope)
-        # Each chargeability fit is read as a model of its own, by its own threshold; the
-        # model's one resistivity (its conductor and resistor shells) is read with the first fit
-        # read, so its cells are counted once.
-        resistivity_read = False
+        # Each chargeability fit is read as a model of its own, by its own threshold.
+        fits_read = False
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
             result = None if withheld else inventory.volume_inventory(model)
             if result is not None:
-                own = {} if resistivity_read else shells
-                cells.append(ip_volume_cells(model, result, view, own, label))
+                cells.append(ip_volume_cells(model, result, view, label, record=metadata))
                 bodies += [(label, run_id, body) for body in result.bodies]
-                resistivity_read = True
+                fits_read = True
             facts.append(
                 {
                     "run": run_id,
                     "model": model.scope,
-                    "shells": shells,
                     "bodies": len(result.bodies) if result is not None else 0,
                     "read": not withheld,
                     **model.support.fields(),
                 }
             )
-        if resistivity_read and "resistor_ohm_m" not in shells:
-            notes.append(f"{run_id} drew no resistor shell: ground outside its conductors is "
-                         "scored as resistive or neutral")  # fmt: skip
+        shells = shell_levels(scope)
+        label = f"{run_id}:{scope.name}:resistivity"
+        # The model's resistivity is admitted with its chargeability fits: where every fit is
+        # withheld, so is the resistivity.
+        layer = resistivity_cells(models[0], metadata, shells, label) if fits_read else None
+        if layer is None and fits_read:
+            notes.append(f"{label}: the model holds no resistivity; it gave no evidence")
+        if layer is not None:
+            resistivity.append(layer)
+            if "conductor_ms_m" not in shells:
+                notes.append(f"{run_id} drew no conductor shell: its resistivity gives no "
+                             "evidence")  # fmt: skip
+            elif "resistor_ohm_m" not in shells:
+                notes.append(f"{run_id} drew no resistor shell: ground outside its conductors "
+                             "is scored as resistive or neutral")  # fmt: skip
+        facts.append(
+            {
+                "run": run_id,
+                "model": "resistivity",
+                "shells": shells,
+                "read": layer is not None,
+            }
+        )
     lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []
     for line in lines:
         label = f"{line.run_id}:{line.line_id}"
@@ -252,7 +296,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
                 **support.fields(),
             }
         )
-    return cells, bodies, facts
+    return cells, resistivity, bodies, facts
 
 
 @dataclass(frozen=True)
@@ -451,7 +495,7 @@ def execute(
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, magnetic_bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
-    ip, ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    ip, resistivity, ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
@@ -476,20 +520,13 @@ def execute(
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
+        resistivity=resistivity,
         samples=surface.soils,
         rocks=surface.rocks,
         systems=systems,
         geology=geology,
         unjudged=surface.unjudged,
-        missing={
-            "magnetic": "no magnetic run was supplied",
-            "ip": "no IP run was supplied",
-            "resistivity": "no joint 3-D IP run was supplied",
-            "geochemistry": "no soil population was read",
-            "rock_geochemistry": "no rock-chip population was read",
-            "mineral_system": "no mineral-systems run was supplied",
-            "geology": "no geological map was declared",
-        },
+        missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
     )
     targets = [
         evidence.Target(f"area:{name}", evidence.AREA, name, name, geometry, 0.0, math.inf)
