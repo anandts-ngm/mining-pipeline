@@ -90,16 +90,15 @@ def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
     assert grid.shape == (15, 30, 30) and cell == CELL
     assert np.isfinite(grid).all()
-    smoothed = isosurfaces.smooth_grid(grid, 1.0)
     level = float(np.percentile(amplitude, 97))
-    surface = isosurfaces.extract_isosurface(smoothed, origin, cell, level)
+    surface = isosurfaces.extract_isosurface(grid, origin, cell, level)
     assert surface is not None and surface.n_cells > 20 and surface.n_open_edges == 0
     points = np.asarray(surface.points)
     assert abs(points[:, 0].mean() - BODY_CENTRE[0]) < 2 * CELL
     assert abs(points[:, 1].mean() - BODY_CENTRE[1]) < 2 * CELL
     assert abs(points[:, 2].mean() - BODY_CENTRE[2]) < 2 * CELL
 
-    footprint = bodies.footprints(smoothed, origin, cell, level, _terrain, epsg=EPSG)
+    footprint = bodies.footprints(grid, origin, cell, level, _terrain, epsg=EPSG)
     assert len(footprint) == 1
     from shapely.geometry import Point
 
@@ -129,7 +128,7 @@ def test_the_regular_grid_stands_on_the_models_own_cells():
     np.testing.assert_allclose(origin, corner, atol=1e-6)
     assert spacing == cell and grid.shape == (12, 12, 12)
     np.testing.assert_array_equal(grid[index[:, 2], index[:, 1], index[:, 0]], values)
-    surface = isosurfaces.extract_isosurface(grid, origin, spacing, 0.5, smooth=False)
+    surface = isosurfaces.extract_isosurface(grid, origin, spacing, 0.5)
     assert surface is not None
     points = np.asarray(surface.points)
     middle = corner + 6.0 * cell
@@ -168,7 +167,8 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     np.testing.assert_allclose((bounds[:2] + bounds[2:]) / 2, centre[:2], atol=1e-8)
 
     # Contoured on a grid twice as fine, interpolated between the same cells, the sphere keeps
-    # its centre and size and comes closer to round: more triangles, less spread of the radius.
+    # its centre, size and roundness on more triangles: nothing smoothed, either radius spreads
+    # by under one per cent.
     fine_grid, fine_origin, fine_cell = isosurfaces.refine_grid(grid, origin, cell, 2)
     assert fine_grid.shape == tuple(2 * n - 1 for n in grid.shape) and fine_cell == cell / 2
     # Every cell centre is a sample of the finer grid and keeps its value; the samples between
@@ -187,7 +187,8 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     fine_radius = np.linalg.norm(fine - centre, axis=1)
     assert refined.n_cells > 2 * surface.n_cells
     assert abs(np.median(fine_radius) - true_radius) < 0.25 * CELL
-    assert fine_radius.std() < radius.std()
+    assert abs(np.median(radius) - true_radius) < 0.25 * CELL
+    assert max(fine_radius.std(), radius.std()) < 0.01 * true_radius
     # A blank cell stays blank at the finer spacing, and its neighbours are not dragged towards a
     # fill value: blanking the sphere's eastern half leaves the western half as it was, and the
     # samples on the face between the last cell and the first blank one take the cell's value
@@ -472,22 +473,36 @@ def _conductor_model():
     return centres, widths, conductivity, held, cluster, lone
 
 
-def _nearest_vertex_m(directory, stem_glob: str, point) -> float:
+def _vertex_distances_m(directory, stem_glob: str, point) -> np.ndarray:
     from mining_pipeline.core.spatial.model_surfaces import read_surface
 
     distances = [
-        np.linalg.norm(read_surface(path)[0] - point, axis=1).min()
-        for path in directory.glob(stem_glob)
+        np.linalg.norm(read_surface(path)[0] - point, axis=1) for path in directory.glob(stem_glob)
     ]
     assert distances, stem_glob
-    return float(min(distances))
+    return np.concatenate(distances)
+
+
+def _nearest_vertex_m(directory, stem_glob: str, point) -> float:
+    return float(_vertex_distances_m(directory, stem_glob, point).min())
+
+
+def _reach_m(directory, point) -> float:
+    """How far from ``point`` the shells around it reach: the farthest of their vertices within
+    five cells of it."""
+
+    distances = _vertex_distances_m(directory, "*_Body_v01.ply", point)
+    return float(distances[distances < 5 * CELL].max())
 
 
 def test_held_cells_are_left_out_and_conductivity_is_contoured_on_its_logarithm(tmp_path):
     """Cells the inversion held at a bound it was given are unknown: out of the percentile
-    population and inside no shell. Conductivity is painted, smoothed and contoured on its
-    logarithm, so one extreme cell does not lift its neighbours past the level as it does on the
-    linear scale; the levels are still stated in mS/m and the manifest records both."""
+    population and inside no shell. Conductivity is painted, interpolated and contoured on its
+    logarithm, so one extreme cell does not lift the samples around it past the level as it does
+    on the linear scale: nothing smoothed, the cell is wrapped on its own (the owner's decision of
+    10 December 2026), its shell inside its own cell's corners on the logarithm and reaching into
+    its neighbours on the linear scale. The levels are still stated in mS/m and the manifest
+    records both."""
 
     centres, widths, conductivity, held, cluster, lone = _conductor_model()
     log10 = {"conductivity": "log10"}
@@ -525,22 +540,24 @@ def test_held_cells_are_left_out_and_conductivity_is_contoured_on_its_logarithm(
         # In mS/m, between the background and the broad conductor's peak.
         assert body["unit"] == "mS/m" and 1.0 < body["level"] < 20.0
         assert "mS/m" in body["label"]
-    # The broad conductor's shells stay about 140 m from either; a shell around one of them
+    # The broad conductor's shells stay about 140 m from the held cluster; a shell around it
     # would come within 100 m of its centre.
-    for point in (cluster, lone):
-        assert _nearest_vertex_m(logged, "*_Body_v01.ply", point) > 5 * CELL
+    assert _nearest_vertex_m(logged, "*_Body_v01.ply", cluster) > 5 * CELL
+    corner = np.sqrt(3.0) / 2.0 * CELL
+    assert _reach_m(logged, lone) < corner
 
     # Each is needed: on the logarithm alone the held cluster gets a shell of its own, leaving out
-    # the held cells alone the lone cell does, and on the linear scale with nothing left out, as
-    # conductor shells were contoured before, both do.
-    for name, scale, left_out, shelled in (
-        ("log10_only", log10, None, (True, False)),
-        ("held_only", None, held_cells, (False, True)),
-        ("linear", None, None, (True, True)),
+    # the held cells alone the lone cell's shell reaches into its neighbours, and on the linear
+    # scale with nothing left out, as conductor shells were contoured before, both happen.
+    for name, scale, left_out, cluster_shelled, lone_spreads in (
+        ("log10_only", log10, None, True, False),
+        ("held_only", None, held_cells, False, True),
+        ("linear", None, None, True, True),
     ):
         out, manifest = write(name, scale, left_out)
-        for point, near in zip((cluster, lone), shelled, strict=True):
-            assert (_nearest_vertex_m(out, "*_Body_v01.ply", point) < 5 * CELL) is near, name
+        near = _nearest_vertex_m(out, "*_Body_v01.ply", cluster) < 5 * CELL
+        assert near is cluster_shelled, name
+        assert (_reach_m(out, lone) > CELL) is lone_spreads, name
     assert manifest["contour_scale"] == {"conductivity": "linear"}
     assert manifest["held_at_bound"] == {}
     assert {body["held_at_bound_field"] for body in manifest["bodies"]} == {""}
@@ -558,9 +575,8 @@ def test_part_metrics_measure_each_blob_against_the_ground_above_it():
     )
     amplitude = amplitude + 0.08 * np.exp(-(second**2))
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
-    smoothed = isosurfaces.smooth_grid(grid, 1.0)
     surface = isosurfaces.extract_isosurface(
-        smoothed, origin, cell, float(np.percentile(amplitude, 98))
+        grid, origin, cell, float(np.percentile(amplitude, 98))
     )
     parts = bodies.part_metrics(surface, _terrain)
 
@@ -726,9 +742,8 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
 
     centres, widths, amplitude = _voxel_model()
     grid, origin, cell = bodies.build_regular_grid(centres, widths, amplitude, cell=CELL)
-    smoothed = isosurfaces.smooth_grid(grid, 1.0)
     level = float(np.percentile(amplitude, 97))
-    surface = isosurfaces.extract_isosurface(smoothed, origin, cell, level)
+    surface = isosurfaces.extract_isosurface(grid, origin, cell, level)
     assert surface is not None and surface.n_open_edges == 0
     closed_volume = float(abs(surface.volume))
 
@@ -741,14 +756,14 @@ def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
     assert np.isnan(unmeasured[0]["volume_m3"])
     assert unmeasured[0]["volume_basis"] == "open surface, not measured"
 
-    measured = bodies.part_metrics(torn, _terrain, voxels=(smoothed, origin, cell, level))
+    measured = bodies.part_metrics(torn, _terrain, voxels=(grid, origin, cell, level))
     part = measured[0]
     assert not part["closed"] and part["volume_basis"] == bodies.OPEN_VOLUME_BASIS
     # Voxel counting a ~100 m body on 20 m cells agrees with the mesh to well within a factor of two.
     assert 0.5 * closed_volume < part["volume_m3"] < 1.5 * closed_volume
     assert part["volume_m3"] % CELL**3 == 0.0  # whole voxels
 
-    intact = bodies.part_metrics(surface, _terrain, voxels=(smoothed, origin, cell, level))
+    intact = bodies.part_metrics(surface, _terrain, voxels=(grid, origin, cell, level))
     assert intact[0]["closed"] and intact[0]["volume_basis"] == "closed surface"
     assert intact[0]["volume_m3"] == closed_volume
 
@@ -769,7 +784,7 @@ def test_an_open_part_on_finer_samples_counts_the_model_cells_it_wraps():
     grid[0, 0, 0] = 0.0
     origin = (1_000.0, 2_000.0, 1_000.0)
     samples = isosurfaces.contour_samples(grid, origin, CELL, 2)
-    surface = isosurfaces.extract_isosurface(*samples, 1.0, smooth=False)
+    surface = isosurfaces.extract_isosurface(*samples, 1.0)
     assert surface is not None and surface.n_open_edges == 0
     points = np.asarray(surface.points)
     low, high = np.asarray(origin) + 2 * CELL, np.asarray(origin) + 5 * CELL

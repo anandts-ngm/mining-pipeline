@@ -1,6 +1,8 @@
 """The surface a level of a model is drawn as: the model, painted on a regular grid and masked
-(``bodies.build_regular_grid``), smoothed, cut to the cells its masks keep, sampled finer and
-contoured with marching cubes.
+(``bodies.build_regular_grid``), cut to the cells its masks keep, sampled finer between the cell
+centres and contoured with marching cubes. Nothing is smoothed, neither the model nor the surface
+(the owner's decision of 10 December 2026), so the surface holds exactly the cell centres at or
+above its level.
 
 A run's shells (``bodies.write_scope_bodies``), the 3-D view's solids of them
 (``products.scene_solids``) and its coincidences (``products.scene_coincidence``) are all
@@ -24,31 +26,9 @@ CONTOUR_REFINE = 2
 #: gigabytes. It is counted after the grid is cut to the cells its masks keep.
 REFINED_SAMPLES = 20_000_000
 #: Cells kept around the masked model when its grid is cut for contouring
-#: (:func:`crop_to_finite`): the Gaussian of one cell a percentile level is smoothed with reads
-#: four cells (four standard deviations) away.
-CROP_MARGIN_CELLS = 4
-#: The surface pass a shell contoured on a smoothed model takes (:func:`_tidy_surface`): this
-#: many iterations of a Taubin filter with this pass band, which the 3-D view states beside the
-#: shell.
-TAUBIN_ITERATIONS = 20
-TAUBIN_PASS_BAND = 0.1
-
-
-def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
-    """Normalised Gaussian smoothing that ignores NaN cells and leaves them NaN."""
-
-    from scipy import ndimage
-
-    if sigma_cells <= 0:
-        return grid
-    finite = np.isfinite(grid)
-    filled = np.where(finite, grid, 0.0)
-    numerator = ndimage.gaussian_filter(filled, sigma_cells, mode="nearest")
-    weight = ndimage.gaussian_filter(finite.astype(float), sigma_cells, mode="nearest")
-    with np.errstate(invalid="ignore", divide="ignore"):
-        smoothed = numerator / weight
-    smoothed[~finite] = np.nan
-    return smoothed
+#: (:func:`crop_to_finite`): one blank cell beyond the last kept one, which is all a surface
+#: needs to close.
+CROP_MARGIN_CELLS = 1
 
 
 def crop_to_finite(grid: np.ndarray, origin, cell: float, *others: np.ndarray, margin: int):
@@ -56,9 +36,8 @@ def crop_to_finite(grid: np.ndarray, origin, cell: float, *others: np.ndarray, m
     ``margin`` cells on every side (as far as the grid reaches), with the cut grid's origin.
 
     A model painted whole spans its padding, kilometres of cells its masks then blank. Cut to
-    the cells left, the same surface is contoured from a small part of the samples. A margin at
-    least as wide as a smoothing's reach leaves the smoothing unchanged, since every cell it
-    reads beyond the box is blank either way. A grid with no finite cell is returned whole.
+    the cells left, the same surface is contoured from a small part of the samples. A grid with
+    no finite cell is returned whole.
     """
 
     finite = np.isfinite(grid)
@@ -158,7 +137,7 @@ def contour_samples(
     return refine_grid(padded, tuple(float(value) - cell for value in origin), cell, refine)
 
 
-def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, smooth: bool = True):
+def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
     """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
 
     The surface crosses between the centre of each cell above the level and the centre of its
@@ -166,8 +145,7 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, s
     cell counts as far below the level, so beside one the surface closes near the centre of the
     last cell it wraps. On the samples of :func:`contour_samples` the last sample beside a blank
     model cell lies on the face of the model cell it is read from, so there the surface closes
-    at that face. With ``smooth`` it then takes the surface pass (:func:`_tidy_surface`), which
-    is for a model already smoothed: the surface of a model as inverted is left as contoured.
+    at that face. The surface is left as contoured (:func:`_tidy_surface`).
     """
 
     from skimage import measure
@@ -194,18 +172,16 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, s
             origin[2] + vertices[:, 0] - cell / 2,
         )
     )
-    return _tidy_surface(world, faces, smooth=smooth)
+    return _tidy_surface(world, faces)
 
 
-def _tidy_surface(vertices: np.ndarray, faces: np.ndarray, *, smooth: bool = True):
-    """The contoured triangles as one clean surface, thinned to ``MAX_TRIANGLES`` and, with
-    ``smooth``, passed through a Taubin filter.
+def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):
+    """The contoured triangles as one clean surface, thinned to ``MAX_TRIANGLES``.
 
-    The filter is a low-pass several cells wide, so it also shrinks whatever is as narrow as the
-    cells. Measured on blocks of cells contoured as inverted, it leaves a single cell 0.00 of
-    its contoured volume, a rod one cell wide 0.13, a cube two cells wide 0.76 and a cube three
-    cells wide 0.97. A narrow strong body is what a fixed level exists to show, so the surface
-    of a model as inverted is not filtered; a model already smoothed holds nothing that narrow.
+    No filter smooths it: a smoothing filter is a low-pass several cells wide, which shrinks
+    whatever is as narrow as the cells (a Taubin pass, measured on blocks of cells, left a single
+    cell none of its contoured volume and a rod one cell wide 0.13 of it), and a narrow strong
+    body is what a shell exists to show.
     """
 
     import pyvista as pv
@@ -222,10 +198,8 @@ def _tidy_surface(vertices: np.ndarray, faces: np.ndarray, *, smooth: bool = Tru
             surface = surface.decimate_pro(
                 1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
             )
-        if smooth:
-            surface = surface.smooth_taubin(n_iter=TAUBIN_ITERATIONS, pass_band=TAUBIN_PASS_BAND)
     except ValueError, RuntimeError:
-        # Decimation or smoothing is cosmetic; a body that resists them is still a body.
+        # Decimation is cosmetic; a body that resists it is still a body.
         pass
     surface = surface.compute_normals(consistent_normals=True, auto_orient_normals=True)
     return surface

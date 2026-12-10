@@ -61,7 +61,6 @@ def test_native_body_manifest_gis_and_shared_scene_preserve_geometry_metric_base
         epsg=32649,
         terrain_of=lambda e, n: np.zeros_like(e),
         levels=(80,),
-        smoothing_cells=0,
         level_unit="mV/V",
     )
     manifest = json.loads(

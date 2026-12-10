@@ -33,7 +33,6 @@ def test_public_mesh_manifest_and_gis_caveats_follow_the_source_quantity(
         epsg=32649,
         terrain_of=lambda e, n: np.zeros_like(e),
         levels=(80,),
-        smoothing_cells=0,
         level_unit=unit,
     )
     manifest = json.loads(

@@ -317,8 +317,8 @@ def write_resistivity_bodies(
     ``RESISTIVITY_AT_BOUND``) are unknown, so they are neither in the percentile population nor
     inside a shell: a cell held at the floor is no conductor, nor one held at the ceiling a
     resistor. Both sets are contoured on a logarithmic scale, since the resistivity spans as many
-    decades as the bounds allow and smoothing it on its own scale lets one extreme cell lift its
-    neighbours past the level; the levels are still stated in each set's unit. Each record counts
+    decades as the bounds allow and interpolating it between cell centres on its own scale lets
+    one extreme cell lift the samples around it past the level; the levels are still stated in each set's unit. Each record counts
     the held cells among the active cells and those of the resistivity's ``core``.
     """
 

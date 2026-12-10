@@ -109,16 +109,20 @@ def test_a_fixed_level_shell_wraps_the_cells_at_or_above_its_level(tmp_path, wid
     assert body["volume_m3"] == pytest.approx(_volume(points, faces), rel=1e-3)
 
 
-def test_a_percentile_level_is_of_the_smoothed_model_and_says_so(tmp_path):
+def test_every_level_is_of_the_model_as_inverted_and_says_so(tmp_path):
+    """Nothing a shell is drawn from is smoothed (the owner's decision of 10 December 2026): a
+    percentile is ranked over the model's own cells, as a fixed level is contoured on them."""
+
     centres = _cells()
-    blob = np.exp(-(((centres - centres.mean(axis=0)) / (3 * CELL)) ** 2).sum(axis=1))
-    found = _write(tmp_path, LEVEL / 10 + LEVEL * blob, absolute_levels_si=(LEVEL / 2,))
-    by_kind = {body["level_kind"]: body for body in found}
-    assert by_kind["percentile"]["level_model"] == contour_levels.SMOOTHED_MODEL
-    assert by_kind["absolute"]["level_model"] == contour_levels.UNSMOOTHED_MODEL
-    # With no smoothing asked for, a percentile is of the model as inverted too.
-    plain = _write(tmp_path / "plain", LEVEL / 10 + LEVEL * blob, smoothing_cells=0.0)
-    assert {body["level_model"] for body in plain} == {contour_levels.UNSMOOTHED_MODEL}
+    values = LEVEL / 10 + LEVEL * np.exp(
+        -(((centres - centres.mean(axis=0)) / (3 * CELL)) ** 2).sum(axis=1)
+    )
+    found = _write(tmp_path, values, absolute_levels_si=(LEVEL / 2,))
+    assert {body["level_kind"] for body in found} == {"percentile", "absolute"}
+    assert {body["level_model"] for body in found} == {contour_levels.UNSMOOTHED_MODEL}
+    for body in found:
+        if body["level_kind"] == "percentile":
+            assert body["level"] == pytest.approx(np.percentile(values, body["percentile"]))
 
 
 def _scope(tmp_path, values_of, *, held_of=None, metadata=None):
@@ -505,17 +509,16 @@ def test_a_percentile_is_ranked_inside_the_depth_of_investigation(tmp_path):
 
 def test_a_percentile_population_is_the_resolved_cells_or_else_the_core():
     grid = np.random.default_rng(7).random((6, 6, 6))
-    models = {"absolute": grid, "percentile": grid}
     resolved = np.zeros(grid.shape, dtype=bool)
     resolved[3:] = True
-    (spec,), population = contour_levels.level_specs(models, resolved, (90.0,), (), "linear")
+    (spec,), population = contour_levels.level_specs(grid, resolved, (90.0,), (), "linear")
     assert population == contour_levels.POPULATION_INSIDE_DOI
     assert spec[2] == spec[3] == pytest.approx(np.percentile(grid[3:], 90.0))
     # Too few resolved cells to rank, or no depth of investigation at all: the whole core.
     resolved[:] = False
     resolved[0, 0, :5] = True
     for selection in (resolved, None):
-        (spec,), population = contour_levels.level_specs(models, selection, (90.0,), (), "linear")
+        (spec,), population = contour_levels.level_specs(grid, selection, (90.0,), (), "linear")
         assert population == contour_levels.POPULATION_CORE
         assert spec[3] == pytest.approx(np.percentile(grid, 90.0))
 

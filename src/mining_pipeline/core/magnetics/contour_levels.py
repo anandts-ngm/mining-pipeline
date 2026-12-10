@@ -8,21 +8,22 @@ here and from what each body records, so the two hold the same cells.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
-#: The scales a quantity can be painted, smoothed, interpolated and contoured on. A quantity
-#: spanning several decades, such as conductivity, is contoured on ``log10``: smoothed on its
-#: own scale, one cell a thousand times its neighbours would lift them all past any level. The
-#: levels are still stated in the quantity's own unit. Bodies recorded before the scale was
+#: The scales a quantity can be painted, interpolated and contoured on. A quantity spanning
+#: several decades, such as conductivity, is contoured on ``log10``: interpolated between cell
+#: centres on its own scale, one cell a thousand times its neighbours would lift the samples
+#: around it past any level. The levels are still stated in the quantity's own unit. Bodies recorded before the scale was
 #: recorded were contoured on ``linear``.
 CONTOUR_SCALES: tuple[str, ...] = ("linear", "log10")
-#: Which model a body's level is of (``IsoBody.level_model``). A fixed level is of the model as
-#: inverted: its shell wraps the model's own cells at or above the level, so it reads alike in
-#: every model. A percentile level is of the model smoothed over ``smoothing_cells``, which it
-#: is ranked and contoured on. A body recorded before the record existed has neither word and
-#: was contoured on the smoothed model, whichever its level.
+#: Which model a body's level is of (``IsoBody.level_model``). Every level, fixed or percentile,
+#: is ranked and contoured on the model as inverted, so its shell wraps the model's own cells at
+#: or above it (the owner's decision of 10 December 2026: nothing a body is drawn from is
+#: smoothed). Bodies written before then ranked and contoured a percentile level on the model
+#: smoothed by a Gaussian of one cell and record ``SMOOTHED_MODEL``; a body recorded before the
+#: record existed has neither word and was contoured on the smoothed model, whichever its level.
 UNSMOOTHED_MODEL = "unsmoothed"
 SMOOTHED_MODEL = "smoothed"
 #: The cells a percentile level is ranked over (``IsoBody.percentile_population``): the core
@@ -118,7 +119,7 @@ def inside_doi(doi_grid, threshold: float) -> np.ndarray | None:
 
 
 def level_specs(
-    models: Mapping[str, np.ndarray],
+    model: np.ndarray,
     resolved: np.ndarray | None,
     levels: Sequence[float],
     absolute_levels: Sequence[float],
@@ -129,10 +130,9 @@ def level_specs(
     """The levels a quantity's shells are drawn at and the cells its percentiles were ranked
     over.
 
-    ``models`` holds the grid each kind of level is contoured from, on the contour ``scale``:
-    the model as painted for a fixed level (``absolute``) and its smoothed copy for a
-    ``percentile``. A spec's level is in the quantity's own unit, which every record states,
-    and its contour the same level on the scale, which the grid is contoured at.
+    ``model`` is the grid every level is ranked over and contoured from, the model as painted,
+    on the contour ``scale``. A spec's level is in the quantity's own unit, which every record
+    states, and its contour the same level on the scale, which the grid is contoured at.
 
     A percentile is ranked over the cells inside the depth of investigation (``resolved``).
     Ranked over the whole core it is a level of ground the data do not constrain wherever most
@@ -148,19 +148,18 @@ def level_specs(
     """
 
     specs: list[LevelSpec] = []
-    smoothed = models["percentile"]
-    finite = np.isfinite(smoothed)
+    finite = np.isfinite(model)
     inside = finite if resolved is None else finite & resolved
     if resolved is not None and inside.sum() >= MIN_POPULATION_CELLS:
-        ranked, population = smoothed[inside], POPULATION_INSIDE_DOI
+        ranked, population = model[inside], POPULATION_INSIDE_DOI
     else:
-        ranked, population = smoothed[finite], POPULATION_CORE
+        ranked, population = model[finite], POPULATION_CORE
     for percentile in levels:
         contour = float(np.percentile(ranked, percentile))
         specs.append(
             ("percentile", float(percentile), float(from_contour_scale(contour, scale)), contour)
         )
-    painted = models["absolute"][np.isfinite(models["absolute"])]
+    painted = model[finite]
     for cutoff in absolute_levels:
         contour = float(to_contour_scale(float(cutoff), scale))
         a_body = painted.min() < contour and float((painted >= contour).mean()) < 0.5

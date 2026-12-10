@@ -1,10 +1,9 @@
-"""Smooth 3-D bodies from the inversion voxel models.
+"""3-D bodies from the inversion voxel models.
 
-The octree inversion mesh is resampled onto a regular grid and contoured with marching cubes: at
-fixed levels of the model as inverted, and at percentile levels of the magnetisation amplitude
-(or susceptibility) after light smoothing. The result
-is a set of closed triangulated surfaces in projected coordinates and metres of elevation, so they
-sit exactly beneath the 2-D maps. Each body is written as PLY and OBJ (any 3-D viewer, ParaView,
+The octree inversion mesh is resampled onto a regular grid and contoured with marching cubes
+between the cell centres, at fixed levels and at percentile levels of the model as inverted,
+nothing smoothed. The result is a set of closed triangulated surfaces in projected coordinates
+and metres of elevation, so they sit exactly beneath the 2-D maps. Each body is written as PLY and OBJ (any 3-D viewer, ParaView,
 Blender), as a MultiPolygon Z GeoPackage layer that QGIS draws natively in its 3-D map, its
 footprint and depth-to-top are written as GeoPackage polygons, and a self-contained interactive
 WebGL scene (no external libraries) shows the bodies under the residual field image. Like the
@@ -42,7 +41,6 @@ from mining_pipeline.core.magnetics.isosurfaces import (
     contour_samples,
     crop_to_finite,
     extract_isosurface,
-    smooth_grid,
 )
 from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.sensitivity_doi import sensitivity_floor
@@ -69,8 +67,8 @@ QUANTITY_UNITS: dict[str, str] = {
 #: How the surfaces are made and what the sensitivity cut is a share of, as a manifest states
 #: them.
 SURFACE_METHOD = (
-    "Cell-centre containment and marching cubes: a fixed level on the model as inverted, "
-    "a percentile level on the model after Gaussian smoothing"
+    "Cell-centre containment and marching cubes: fixed and percentile levels on the model as "
+    "inverted, nothing smoothed"
 )
 SENSITIVITY_CUT_BASIS = "share of the core's volume, each cell weighted by its volume"
 
@@ -184,8 +182,9 @@ class IsoBody:
     #: The model field marking the cells left out of the contouring because the inversion held
     #: them at a bound it was given (1 where held); empty where no cell was left out for that.
     held_at_bound_field: str = ""
-    #: Whether ``level`` is of the model as inverted or of its smoothed copy
-    #: (``UNSMOOTHED_MODEL``, ``SMOOTHED_MODEL``); a view contouring the model again reads it.
+    #: Whether ``level`` is of the model as inverted, as every level written since 10 December
+    #: 2026 is, or of its smoothed copy (``UNSMOOTHED_MODEL``, ``SMOOTHED_MODEL``); the default
+    #: is what a body recorded before the record existed was contoured on.
     level_model: str = SMOOTHED_MODEL
     #: The cells a percentile level was ranked over (``POPULATION_INSIDE_DOI``,
     #: ``POPULATION_CORE``); empty for a fixed level, which is ranked over nothing.
@@ -755,7 +754,6 @@ def write_scope_bodies(
     epsg: int,
     terrain_of,
     levels: Sequence[float] = BODY_LEVELS,
-    smoothing_cells: float = 1.0,
     max_depth_m: float | None = None,
     footprint_geometry=None,
     footprint_basis: str | None = None,
@@ -778,8 +776,7 @@ def write_scope_bodies(
     ``level_unit`` names the unit every level is stated in - SI for the magnetic quantities,
     mV/V for chargeability - and goes into each body's record, its label and its file stem.
 
-    ``contour_scale`` per quantity is the scale its values are painted, smoothed, ranked and
-    contoured on (``contour_levels.CONTOUR_SCALES``, ``linear`` where unnamed); the levels are
+    ``contour_scale`` per quantity is the scale its values are painted, ranked and contoured on (``contour_levels.CONTOUR_SCALES``, ``linear`` where unnamed); the levels are
     still recorded in ``level_unit``. ``held_at_bound`` per quantity is the model field marking
     the cells its inversion held at a bound it was given and those cells (one flag per cell);
     they are left out of the percentile population and the shells
@@ -796,10 +793,9 @@ def write_scope_bodies(
     (``sensitivity_doi.sensitivity_floor``), so a shell never extends into the ground the data
     see least.
 
-    ``absolute_levels_si`` adds shells at fixed cutoffs beside the percentile ones. A fixed
-    level is contoured on the model as painted, so its shell wraps every cell at or above it
-    however narrow the body; a percentile level is ranked and contoured on the model smoothed
-    over ``smoothing_cells``. Each body records which (``level_model``). ``wrap_most`` draws a
+    ``absolute_levels_si`` adds shells at fixed cutoffs beside the percentile ones. Every level
+    is ranked and contoured on the model as painted, nothing smoothed, so its shell wraps every
+    cell at or above it however narrow the body (``level_model``). ``wrap_most`` draws a
     fixed level even where most of the quantity's cells reach it (``contour_levels.level_specs``).
 
     The masked grid is cut to the cells its masks keep (:func:`crop_to_finite`) and every shell
@@ -841,8 +837,6 @@ def write_scope_bodies(
     grids_meta = {}
     core = core_cells(centres, terrain_of, max_depth_m, footprint_geometry)
     cutoff = float(min_sensitivity_percentile or 0.0)
-    # Without smoothing a percentile is ranked and contoured on the model as inverted too.
-    percentile_model = SMOOTHED_MODEL if smoothing_cells > 0 else UNSMOOTHED_MODEL
     for quantity, values in quantities.items():
         support = (model_support or {}).get(quantity) or body_model_support({}, quantity)
         scale = scales[quantity]
@@ -885,26 +879,18 @@ def write_scope_bodies(
         if prepared is None:
             continue
         grid, origin, spacing, doi_grid, vector_grids, grids_meta[quantity] = prepared
-        # A fixed level is contoured on the model as painted, a percentile on its smoothed copy.
-        models = {"absolute": grid, "percentile": smooth_grid(grid, smoothing_cells)}
         refine = contour_refine(grid)
-        samples: dict[str, tuple[np.ndarray, tuple[float, ...], float]] = {}
+        samples = contour_samples(grid, origin, spacing, refine)
         resolved = inside_doi(doi_grid, doi_threshold)
         specs, population = level_specs(
-            models, resolved, levels, absolute_levels_si, scale, wrap_most=wrap_most
+            grid, resolved, levels, absolute_levels_si, scale, wrap_most=wrap_most
         )
         absolute_rank = 0
         for level_kind, percentile, level, contour in specs:
             if level <= 0 and quantity != "susceptibility":
                 continue
             fixed = level_kind == "absolute"
-            model = models[level_kind]
-            level_model = UNSMOOTHED_MODEL if fixed else percentile_model
-            if level_kind not in samples:
-                samples[level_kind] = contour_samples(model, origin, spacing, refine)
-            surface = extract_isosurface(
-                *samples[level_kind], contour, smooth=level_model == SMOOTHED_MODEL
-            )
+            surface = extract_isosurface(*samples, contour)
             if surface is None or surface.n_cells == 0:
                 continue
             stem = _body_stem(scope, quantity, percentile, level, level_unit)
@@ -917,7 +903,7 @@ def write_scope_bodies(
             measured = part_metrics(
                 surface,
                 terrain_of,
-                voxels=(model, origin, spacing, contour),
+                voxels=(grid, origin, spacing, contour),
                 refine=refine,
                 vector_grids=vector_grids,
                 field=inducing_field,
@@ -925,8 +911,8 @@ def write_scope_bodies(
             measured = [{**part, **support.fields()} for part in measured]
             watertight = surface.n_open_edges == 0
             volume = float(abs(surface.volume)) if watertight else _summed_volume(measured)
-            footprint = footprints(model, origin, spacing, contour, terrain_of, epsg=epsg)
-            constrained = constrained_fraction(model, doi_grid, contour, doi_threshold)
+            footprint = footprints(grid, origin, spacing, contour, terrain_of, epsg=epsg)
+            constrained = constrained_fraction(grid, doi_grid, contour, doi_threshold)
             footprint = footprint.assign(
                 level=level,
                 quantity=quantity,
@@ -957,7 +943,7 @@ def write_scope_bodies(
                 doi_basis=quantity_basis,
                 contour_scale=scale,
                 held_at_bound_field=held_field if held is not None else "",
-                level_model=level_model,
+                level_model=UNSMOOTHED_MODEL,
                 contour_refine=refine,
                 percentile_population="" if fixed else population,
                 centroid_easting_m=float(points[:, 0].mean()),
@@ -1071,7 +1057,6 @@ def write_scope_bodies(
                 if inducing_field is not None
                 else None
             ),
-            "smoothing_cells": smoothing_cells,
             "core_depth_m": max_depth_m,
             "footprint_basis": footprint_basis,
             # The ground the bodies were contoured within, in the scope's CRS, so a
@@ -1241,7 +1226,6 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
             body["render_method"] = manifest.get("surface_method")
-            body["smoothing_cells"] = manifest.get("smoothing_cells")
             body["boundary_closure"] = manifest.get("boundary_closure")
             body["display_cell_m"] = (manifest.get("grids", {}).get(body["quantity"], {})).get(
                 "cell_m"
