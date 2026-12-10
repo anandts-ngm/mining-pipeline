@@ -16,9 +16,12 @@ covering the whole block.
 
 **Where the body ends.** There is no contact in an inversion, so the level is the 90th
 percentile of the masked population, bracketed by the 80th and 95th. Every geometric quantity
-is reported as the span across those three, because that span is the estimate. A magnetic level
-is never below the lowest fixed body level its run was given (:class:`LevelFloor`), so a model
-without contrast draws no body.
+is reported as the span across those three, because that span is the estimate. No level is
+below the model's physical floor (:class:`LevelFloor`: a magnetic run's lowest fixed body level,
+a chargeability fit's definition floor), so a model without contrast draws no body; a
+chargeability fit's body level is not below its recorded chargeable threshold either, while
+its bracket is free of that threshold. A bracketing level the floor sets at the body level
+tests nothing and is marked so (``bracket_levels``).
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ import numpy as np
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.interpretation import section_coverage as sc
 from mining_pipeline.core.interpretation import target_geometry as tg
-from mining_pipeline.core.ip.contracts import IP3D_SCOPE
+from mining_pipeline.core.ip.contracts import IP3D_SCOPE, recorded_chargeable_floor
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 from mining_pipeline.core.magnetics.model_quality import (
     held_cells,
@@ -48,6 +51,7 @@ from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
 __all__ = [
     "BodyCells",
     "CampaignTargets",
+    "SECTION_BRACKET_FACTORS",
     "LevelFloor",
     "block_models",
     "chargeability_level_floor",
@@ -57,6 +61,7 @@ __all__ = [
     "magnetic_level_floor",
     "mesh_cells",
     "scope_words",
+    "section_bracket",
     "target_row",
 ]
 
@@ -86,47 +91,131 @@ MIN_BODY_CELLS = 8
 #: Below this area a zone in section is a couple of refined cells, not a target. Judgement:
 #: 2,500 m2 is a 50 m square, two 25 m cells on a side as for a body.
 MIN_SECTION_AREA_M2 = 2500.0
+#: Section zones are cut at the line's chargeable threshold. Judgement: the bracket moves it by
+#: a fifth either way, because the zone's edge is a choice.
+SECTION_BRACKET_FACTORS = (0.8, 1.2)
+
+
+def section_bracket(threshold: float, floor: float | None) -> tuple[float, ...]:
+    """The levels a line's chargeable zones are bracketed at: its chargeable threshold times
+    each of :data:`SECTION_BRACKET_FACTORS`, never below the line's chargeable floor ``floor``
+    (``ip.contracts.recorded_chargeable_floor``), under which no cell is chargeable. Where the
+    floor set the threshold the lower level is the threshold itself and tests nothing."""
+
+    least = float(floor) if floor is not None and math.isfinite(float(floor)) else -math.inf
+    return tuple(max(float(threshold) * factor, least) for factor in SECTION_BRACKET_FACTORS)
 
 
 @dataclass(frozen=True)
 class LevelFloor:
-    """The lowest level a model's bodies may be drawn at (``None``: none applies), and why.
+    """The floors a model's body levels are held to (``None``: none applies), and why.
 
     A percentile of a model's own values is met by a tenth of any model, so a model without
-    contrast would draw bodies, and strong ones, like any other. The floor is absolute: a
-    body's level is its percentile's value or the floor, whichever is higher.
+    contrast would draw bodies, and strong ones, like any other. ``value`` is the physical floor
+    (T_physical): the least value of the quantity read as the rock a body stands for, below
+    which no level is drawn, a cutoff variant's and an ensemble member's included. ``nominal``,
+    where given, is a further floor of the body level and the strong level alone: a joint 3-D
+    chargeability fit's recorded chargeable threshold, so that no body is drawn of ground its run
+    does not call chargeable.
+
+    The body level is T_nominal, the higher of the 90th percentile and both floors; a cutoff
+    variant's level T_variant(q) is the higher of the q-th percentile and the physical floor
+    alone (:meth:`bracket`), so the nominal level never becomes the variants' minimum. With the
+    recorded threshold as every cutoff's floor, the 80th-percentile cutoff of a fit whose
+    threshold lay above its 80th percentile coincided with its body level and tested nothing
+    (the external review of 10 December 2026).
     """
 
     value: float | None
     basis: str
+    nominal: float | None = None
+    nominal_basis: str = ""
 
-    def level(self, population: np.ndarray, percentile: float) -> float:
-        """The level drawn at one percentile of ``population``, never below the floor."""
+    def level(self, population: np.ndarray, percentile: float, *, nominal: bool = False) -> float:
+        """The level drawn at one percentile of ``population``, never below the physical floor,
+        nor, with ``nominal`` (the body level and the strong level), below the nominal floor."""
 
         found = float(np.percentile(population, percentile))
-        return found if self.value is None else max(found, self.value)
+        floors = (self.value, self.nominal if nominal else None)
+        return max([found, *(floor for floor in floors if floor is not None)])
+
+    def _set_by(self, found: float) -> str:
+        level = max([found, *(floor for floor in (self.value, self.nominal) if floor is not None)])
+        if found >= level:
+            return "percentile"
+        return "floor" if self.value is not None and self.value >= level else "recorded threshold"
 
     def facts(self, population: np.ndarray) -> dict[str, Any]:
-        """What set the body level: the percentile's value, the floor, and which of the two."""
+        """What set the body level: the percentile's value, the floors, and which of them."""
 
         found = float(np.percentile(population, LEVEL_PERCENTILE))
         return {
             "level_percentile_value": found,
             "level_floor": self.value,
             "level_floor_basis": self.basis,
-            "level_set_by": "percentile" if self.value is None or found >= self.value else "floor",
+            "level_nominal_floor": self.nominal,
+            "level_nominal_floor_basis": self.nominal_basis or None,
+            "level_set_by": self._set_by(found),
         }
 
+    def bracket(self, population: np.ndarray, level: float) -> list[dict[str, Any]]:
+        """The cutoff variants' levels around the body level ``level``, one per
+        :data:`BRACKET_PERCENTILES`: each percentile's value, its level (never below the
+        physical floor), whether the percentile or the floor set it, and the level it coincides
+        with (``coincides_with``: ``base`` for the body level, else the earlier cutoff's name),
+        where it tests nothing that level does not already."""
+
+        found: list[dict[str, Any]] = []
+        for percentile in BRACKET_PERCENTILES:
+            value = float(np.percentile(population, percentile))
+            drawn = self.level(population, percentile)
+            same = (
+                "base"
+                if math.isclose(drawn, level, rel_tol=1e-9, abs_tol=0.0)
+                else next(
+                    (
+                        item["name"]
+                        for item in found
+                        if math.isclose(drawn, item["level"], rel_tol=1e-9, abs_tol=0.0)
+                    ),
+                    None,
+                )
+            )
+            found.append(
+                {
+                    "name": f"cutoff p{percentile:g}",
+                    "percentile": percentile,
+                    "percentile_value": value,
+                    "level": drawn,
+                    "set_by": "percentile"
+                    if self.value is None or value >= self.value
+                    else "floor",
+                    "coincides_with": same,
+                }
+            )
+        return found
+
     def lead(self, population: np.ndarray, unit: str) -> str:
-        """How a level basis opens: the level, and the percentile and floor it comes from."""
+        """How a level basis opens: the level, and the percentile and floors it comes from."""
 
         found = float(np.percentile(population, LEVEL_PERCENTILE))
         name = f"p{LEVEL_PERCENTILE:g}"
-        if self.value is None:
-            return f"{name} = {found:.5g} {unit}"
-        if found >= self.value:
-            return f"{name} = {found:.5g} {unit} (not below the floor of {self.value:.5g} {unit})"
-        return f"the floor of {self.value:.5g} {unit} (above the {name} = {found:.5g} {unit})"
+        floor = f"the floor of {self.value:.5g} {unit}" if self.value is not None else None
+        recorded = (
+            f"the recorded chargeable threshold of {self.nominal:.5g} {unit}"
+            if self.nominal is not None
+            else None
+        )
+        named = [text for text in (floor, recorded) if text]
+        set_by = self._set_by(found)
+        if set_by == "percentile":
+            return f"{name} = {found:.5g} {unit}" + (
+                f" (not below {' or '.join(named)})" if named else ""
+            )
+        lead, other = (floor, recorded) if set_by == "floor" else (recorded, floor)
+        return f"{lead} (above the {name} = {found:.5g} {unit}" + (
+            f" and {other})" if other else ")"
+        )
 
 
 #: A model of a quantity no floor is declared for.
@@ -134,33 +223,38 @@ NO_FLOOR = LevelFloor(None, "no floor is declared for this quantity, so no floor
 
 
 def chargeability_level_floor(view: Mapping[str, Any]) -> LevelFloor:
-    """The floor of a joint 3-D chargeability fit's body level: the chargeable threshold its run
-    recorded for it (``chargeable_threshold_mv_v`` of its view, ``chargeability_views``).
+    """The floors of a joint 3-D chargeability fit's levels (``view``, one of
+    ``chargeability_views``): the floor of its chargeability definition as its run recorded it
+    (``ip.contracts.recorded_chargeable_floor``), under every level, and the chargeable threshold
+    its run recorded (``chargeable_threshold_mv_v``), under its body level and strong level.
 
-    The run took that threshold as the higher of the floor of the fit's chargeability definition
-    and the fit's 90th percentile by volume inside its IP depth of investigation, the rule a
-    2.5-D section's chargeable cells keep to. With it as the floor no body is drawn of ground
-    weaker than the run itself calls chargeable: a model without contrast reaches its own 90th
-    percentile in a tenth of its ground. A record without the threshold (a run from before it
-    was recorded) gives no floor.
+    The run took that threshold as the higher of the definition's floor and the fit's 90th
+    percentile by volume inside its IP depth of investigation, the rule a 2.5-D section's
+    chargeable cells keep to. Under it no body is drawn of ground weaker than the run itself
+    calls chargeable: a model without contrast reaches its own 90th percentile in a tenth of its
+    ground. The cutoff variants and the members are held to the definition's floor alone, so a
+    cutoff below the threshold still tests a lower level. A record without either gives no such
+    floor.
     """
 
-    from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
-
     threshold = view.get("chargeable_threshold_mv_v")
-    if not isinstance(threshold, int | float) or not math.isfinite(float(threshold)):
-        return LevelFloor(
-            None,
-            "the fit's record holds no chargeable threshold (a run from before it was "
-            "recorded), so no floor applies",
-        )
+    recorded = isinstance(threshold, int | float) and math.isfinite(float(threshold))
     floor = recorded_chargeable_floor(view)
     of_floor = f"its definition's floor of {floor:g} mV/V" if floor is not None else "its floor"
     return LevelFloor(
-        float(threshold),
+        floor,
+        f"{floor:g} mV/V, the floor of the fit's chargeability definition as its run recorded it "
+        "(chargeable_floor_mv_v): the least chargeability the run calls chargeable, under which no "
+        "level is drawn, a cutoff's or a member's included"
+        if floor is not None
+        else "the fit's record holds no floor of its chargeability definition, so no physical "
+        "floor applies",
+        float(threshold) if recorded else None,
         f"{float(threshold):.4g} mV/V, the fit's chargeable threshold: the higher of {of_floor} "
         "and its 90th percentile by volume inside its IP depth of investigation, as its run "
-        "recorded it (chargeable_threshold_mv_v)",
+        "recorded it (chargeable_threshold_mv_v); the body level is never below it"
+        if recorded
+        else "",
     )
 
 
@@ -332,7 +426,8 @@ def _targets_for_model(
     ``held`` marks, by rule, the cells the fit held at a bound, which the mask leaves out as the
     body inventory's does (``body_inventory._keep``); the facts count, by rule, the cells each
     set aside that the mask would otherwise keep (``cells_set_aside``). No level, the bracket's
-    included, is drawn below ``level_floor``, as in the inventory. Returns ``(targets, masks,
+    included, is drawn below ``level_floor``'s physical floor, and the body level not below its
+    nominal floor, as in the inventory. Returns ``(targets, masks,
     lattice, facts)``; the lattice is ``None`` when nothing survives the mask, so the caller
     records the fact instead of contouring padding.
     """
@@ -409,8 +504,9 @@ def _targets_for_model(
         else None
     )
     population = grid[np.isfinite(grid)]
-    level = level_floor.level(population, LEVEL_PERCENTILE)
-    bracket = [level_floor.level(population, q) for q in BRACKET_PERCENTILES]
+    level = level_floor.level(population, LEVEL_PERCENTILE, nominal=True)
+    cutoffs = level_floor.bracket(population, level)
+    bracket = [item["level"] for item in cutoffs]
     doi_mask = f"DOI <= {doi_threshold}" if doi is not None else "no DOI mask"
     found = tg.volume_targets(
         grid,
@@ -463,6 +559,7 @@ def _targets_for_model(
         "level": level,
         **level_floor.facts(population),
         "bracket": bracket,
+        "bracket_levels": cutoffs,
         "body_count": len(found),
         "geometry_basis": "common-grid approximation; centre sampling of native cells",
         "native_cell_volume_above_level_m3": float(
@@ -982,9 +1079,14 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
             if state.doi_state == "computed" and held_threshold is not None
             else float("nan")
         )
+        bracket = (
+            section_bracket(threshold, recorded_chargeable_floor(line.metadata))
+            if threshold is not None
+            else None
+        )
         found = (
             []
-            if threshold is None
+            if threshold is None or bracket is None
             else tg.section_targets(
                 model,
                 line_id=line_id,
@@ -994,9 +1096,10 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 source=f"{line_id} 2.5-D DC/IP inversion",
                 level_basis=(
                     f"{threshold:.2f} mV/V, the line's own chargeable threshold from the "
-                    "inversion; bracketed +/-20 % because the zone boundary is a choice"
+                    "inversion; bracketed at 0.8 and 1.2 times, never below the line's "
+                    "chargeable floor, because the zone boundary is a choice"
                 ),
-                bracket=(threshold * 0.8, threshold * 1.2),
+                bracket=bracket,
                 min_area_m2=MIN_SECTION_AREA_M2,
                 doi_threshold=doi_threshold,
                 prefix=f"{line_id}-IP",
@@ -1033,9 +1136,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 "quantity": "chargeability_mv_v",
                 "unit": "mV/V",
                 "threshold_mv_v": threshold,
-                "threshold_bracket_mv_v": [threshold * 0.8, threshold * 1.2]
-                if threshold is not None
-                else None,
+                "threshold_bracket_mv_v": list(bracket) if bracket is not None else None,
                 "threshold_status": "recorded" if threshold is not None else "unassessed",
                 "doi_threshold": held_threshold,
                 "doi_basis": ip_doi_basis(line.metadata) if state.doi_state == "computed" else None,

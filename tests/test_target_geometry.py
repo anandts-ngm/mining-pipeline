@@ -1032,3 +1032,21 @@ def test_a_vertical_long_axis_has_no_trend():
     orientation = tg.orientation_of(axes, extents, cell=CELL)
     assert math.isnan(orientation.long_axis_azimuth_deg)
     assert orientation.long_axis_plunge_deg == pytest.approx(90.0, abs=0.5)
+
+
+def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():
+    """A volume ratio of one from levels that all coincide with the body's own says nothing of
+    the body: no ratio is given and the body is called neither separable nor stable."""
+
+    same = tg.threshold_extent_record({"volume_m3": (8.0, 8.0)}, levels=(0.01, 0.01, 0.01))
+    assert same["threshold_extent_status"] == "not_tested"
+    assert same["threshold_volume_ratio"] is None
+    assert "No meaningful threshold variation tested" in same["threshold_extent_qualification"]
+    lower = tg.threshold_extent_record({"volume_m3": (8.0, 12.0)}, levels=(0.05, 0.02, 0.05))
+    assert lower["threshold_extent_status"] == "one_sided"
+    assert lower["threshold_volume_ratio"] == pytest.approx(1.5)
+    assert "was not tested" in lower["threshold_extent_qualification"]
+    moved = tg.threshold_extent_record({"volume_m3": (8.0, 12.0)}, levels=(0.05, 0.02, 0.08))
+    assert moved["threshold_extent_status"] == "below_large_change_criterion"
+    wide = tg.threshold_extent_record({"volume_m3": (8.0, 800.0)}, levels=(0.05, 0.02, 0.05))
+    assert wide["threshold_extent_status"] == "unresolved"

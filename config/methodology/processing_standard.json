@@ -734,7 +734,7 @@
         "rock_classes.magnetic_models": "Scalar susceptibility is read beside chargeability and resistivity because it is the quantity a rock's magnetite content sets directly; the MVI amplitude carries remanence as well.",
         "geochemistry?.reach_m": "A drilled composite speaks for a body within 50 m of its cells, twice the 25 m model cell.",
         "geochemistry?.fences": "The follow-up levels the drill studies use (Mo 0.01 %, Ag 10 g/t) and conventional anomaly levels for Cu, Zn and Pb.",
-        "sheets.minimum_persistence": "A body gets a report sheet only where every declared variant (cutoff, DOI measure, ensemble member) draws it, so it depends on none of those choices.",
+        "sheets.minimum_persistence": "A body gets a report sheet where every declared variant that tests something (cutoff, DOI measure, ensemble member) detects it: a detection is one shared cell, so this says the body is found whichever of those choices is made, not that its geometry is stable, which each body's stability (kept share, intersection over union, size ratio, centroid shift, turn of its axes, splits and merges) states beside it. A cutoff whose level coincides with the body's own, where the floor sets both, tests nothing and is not counted; a body no variant tests is not called persistent (external review of 10 December 2026).",
         "sheets.decision_use": "A body gets a report sheet only where its model may carry a drill decision."
       }
     },

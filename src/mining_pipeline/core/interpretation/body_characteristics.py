@@ -288,8 +288,8 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
     inventory measured), the share of its cells inside the depth of investigation its model is
     judged by (``inside_doi_share``, by ``doi_basis``) and inside each other one it records,
     the spread of its plane over the variants with one (``plane_spread_deg``: P50 and P90), each
-    cutoff and depth-of-investigation variant's depths and volume where the inventory drew
-    variants, its ensemble members (how many there are and draw it, and the median share of its
+    depth-of-investigation variant's and each cutoff's that tests something (one coinciding with
+    the body's level draws it again) depths and volume where the inventory drew variants, its ensemble members (how many there are and draw it, and the median share of its
     cells they keep) and whether it is separable at its level (``target_geometry``'s threshold
     extent)."""
 
@@ -315,8 +315,10 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
                 if item.get("present")
             },
         }
+        # A cutoff whose level coincides with the body's own draws the body again and tests
+        # nothing (``body_inventory.tested_variants``), so the view does not show it as one.
         for item in body.variants or ()
-        if item.get("family") in ("cutoff", "doi")
+        if item.get("family") in ("cutoff", "doi") and not item.get("coincides_with")
     ]
     members = [item for item in body.variants or () if item.get("family") == "member"]
     present = [item for item in members if item.get("present")]

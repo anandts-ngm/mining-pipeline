@@ -111,6 +111,14 @@ THRESHOLD_EXTENT_WARNING = (
     "{ratio:,.0f}x, which means that at the looser level it merges with the ground around it. "
     + THRESHOLD_EXTENT_READING
 )
+#: Said of a body whose bracketing levels all coincide with its own level, where the models'
+#: floor sets every one of them: nothing about its edge was tested, so neither a volume ratio
+#: nor separability is stated.
+NO_THRESHOLD_VARIATION = (
+    "No meaningful threshold variation tested: every bracketing level coincides with the body's "
+    "own level of {level:.5g}, so how its extent moves with the cutoff is unknown; it is "
+    "neither shown separable nor stable at its threshold."
+)
 
 
 @dataclass(frozen=True)
@@ -901,7 +909,7 @@ def volume_targets(
                     continue
                 if finite:
                     bands[name] = (min(finite), max(finite))
-        threshold_extent = threshold_extent_record(bands)
+        threshold_extent = threshold_extent_record(bands, levels=(float(level), *brackets))
         targets.append(
             VolumeTarget(
                 target_id=f"{prefix}{rank:02d}",
@@ -925,22 +933,57 @@ def volume_targets(
     return targets
 
 
-def threshold_extent_record(bands: dict[str, tuple[float, float]]) -> dict[str, Any]:
-    """Whether a body is separable at its threshold, from its volume span across the cutoffs."""
+def threshold_extent_record(
+    bands: dict[str, tuple[float, float]], *, levels: Sequence[float] | None = None
+) -> dict[str, Any]:
+    """Whether a body is separable at its threshold, from its volume span across the cutoffs.
+
+    ``levels`` are the body's own level followed by its bracketing levels. Where every
+    bracketing level coincides with its own (the floor setting them all), the bracket tested
+    nothing: the status is ``not_tested`` and no ratio is given, since a ratio of one there
+    says nothing of the body. Where only some coincide, the ratio covers the side that moved
+    and the qualification says which side did not.
+    """
 
     volume = bands.get("volume_m3")
     if volume is None or not all(math.isfinite(value) for value in volume) or volume[0] <= 0:
         return {}
+    moved: list[float] = []
+    still: list[float] = []
+    if levels is not None and len(levels) > 1:
+        own = float(levels[0])
+        for other in levels[1:]:
+            same = math.isclose(float(other), own, rel_tol=1e-9, abs_tol=0.0)
+            (still if same else moved).append(float(other))
+        if not moved:
+            return {
+                "threshold_volume_ratio": None,
+                "threshold_extent_status": "not_tested",
+                "threshold_extent_qualification": NO_THRESHOLD_VARIATION.format(level=own),
+            }
     ratio = volume[1] / volume[0]
     unresolved = ratio >= THRESHOLD_VOLUME_RATIO_LIMIT
+    qualification = (
+        THRESHOLD_EXTENT_WARNING.format(ratio=ratio)
+        if unresolved
+        else (
+            f"Across the bracketing levels its volume spans {ratio:,.2f}x, below the "
+            "large-change criterion; this does not establish geological resolution."
+        )
+    )
+    if still:
+        sides = ", ".join(f"{value:.5g}" for value in moved)
+        qualification += (
+            f" Only the level{'s' if len(moved) > 1 else ''} {sides} moved from the body's own; "
+            f"{len(still)} bracketing level{'s' if len(still) > 1 else ''} coincide"
+            f"{'' if len(still) > 1 else 's'} with it, so that side of its edge was not tested."
+        )
     return {
         "threshold_volume_ratio": ratio,
-        "threshold_extent_status": "unresolved" if unresolved else "below_large_change_criterion",
-        "threshold_extent_qualification": (
-            THRESHOLD_EXTENT_WARNING.format(ratio=ratio)
-            if unresolved
-            else "Threshold volume span is below the large-change criterion; this does not establish geological resolution."
+        "threshold_extent_status": (
+            "unresolved" if unresolved else "one_sided" if still else "below_large_change_criterion"
         ),
+        "threshold_extent_qualification": qualification,
     }
 
 

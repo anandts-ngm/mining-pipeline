@@ -8,8 +8,8 @@ near it carry above their fences (``body_geochemistry``). The levels and the pos
 ``deposit_hypotheses``; nothing here holds a probability.
 
 Every body stays in the inventory's table, GeoPackage and cells. Only a body the declared
-:class:`SheetRule` selects, one that persists across the variants or whose model may carry a
-drill decision, also gets a report sheet, and the reason is recorded with it.
+:class:`SheetRule` selects, one detected in the variants that test something or whose model may
+carry a drill decision, also gets a report sheet, and the reason is recorded with it.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from mining_pipeline.core.interpretation.body_inventory import (
     InventoryBody,
     ModelBodies,
     persistence,
+    tested_variants,
 )
 
 __all__ = ["SheetRule", "assess_bodies", "body_observations"]
@@ -34,9 +35,13 @@ __all__ = ["SheetRule", "assess_bodies", "body_observations"]
 class SheetRule:
     """Which bodies get a report sheet: those that persist, and those fit for a drill decision.
 
-    A body persists where its share of the variants it is present in (:func:`persistence`)
-    reaches ``minimum_persistence``; a body is fit for a decision where its model's decision use
-    is one of ``decision_uses``. Either earns a sheet, and the reasons travel with the body.
+    A body persists where the share of the variants that test something it is present in
+    (:func:`persistence`) reaches ``minimum_persistence``: a share of detections, one shared cell
+    making a body present, which says nothing of how much of it each variant keeps (that is
+    ``body_inventory.stability``). A body none of whose variants tests anything, every cutoff
+    coinciding with its level and no other variant drawn, is not called persistent. A body is
+    fit for a decision where its model's decision use is one of ``decision_uses``. Either earns a
+    sheet, and the reasons travel with the body.
     """
 
     minimum_persistence: float
@@ -60,9 +65,13 @@ class SheetRule:
     def reasons(self, body: InventoryBody) -> list[str]:
         found = []
         share = persistence(body)
-        present = sum(1 for variant in body.variants if variant.get("present"))
+        tested = tested_variants(body.variants)
+        present = sum(1 for variant in tested if variant.get("present"))
         if share is not None and share >= self.minimum_persistence - 1e-9:
-            found.append(f"persistent: present in {present} of {len(body.variants)} variants")
+            found.append(
+                f"persistent: detected in {present} of the {len(tested)} variants that test "
+                "something"
+            )
         use = str(body.record.get("decision_use") or "")
         if use in self.decision_uses:
             found.append(f"decision use {use}")
@@ -70,12 +79,14 @@ class SheetRule:
 
     def statement(self) -> str:
         share = (
-            "every variant"
+            "every variant that tests something"
             if math.isclose(self.minimum_persistence, 1.0)
-            else f"at least {100 * self.minimum_persistence:g} % of the variants"
+            else f"at least {100 * self.minimum_persistence:g} % of the variants that test something"
         )
         return (
-            f"a sheet for a body present in {share}, or whose decision use is "
+            f"a sheet for a body detected in {share} (a cutoff that coincides with the body's "
+            "level tests nothing; a detection is one shared cell, and how much of the body each "
+            f"variant keeps is its stability), or whose decision use is "
             f"{' or '.join(self.decision_uses)} ({self.basis})"
         )
 
@@ -193,7 +204,7 @@ def assess_bodies(
         observed = body_observations(body, relation, records, split_ohm_m, model.cuts)
         scored = hypotheses.posterior(model, observed, evidence)
         spans: dict[str, list[float]] = {}
-        for variant in body.variants:
+        for variant in tested_variants(body.variants):
             if not variant.get("present"):
                 continue
             varied = body_observations(

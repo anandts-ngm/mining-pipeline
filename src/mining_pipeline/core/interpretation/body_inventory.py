@@ -3,17 +3,22 @@
 A body is drawn exactly as the interpreted-body table draws it (:mod:`target_table`): a
 3-D model is masked to the ground the data constrain (its own judged depth of investigation,
 the 25th-percentile sensitivity floor and the depth core), painted on a 25 m lattice and cut at
-the 90th percentile of what is left, or at the model's floor where that is higher
-(``target_table.LevelFloor``: a magnetic model's lowest fixed body level, a joint 3-D
-chargeability fit's chargeable threshold); a 2.5-D section zone is the line's chargeable cells at its
-recorded chargeable threshold, within the line's judged chargeability depth of investigation,
-among the cells its readings determine (:mod:`inventory_sections`). That base body keeps its
-identifier.
+its nominal level T_nominal: the 90th percentile of what is left, or the model's physical floor
+where that is higher, or, for a joint 3-D chargeability fit, its recorded chargeable threshold
+where that is higher still (``target_table.LevelFloor``: a magnetic model's lowest fixed body
+level, a chargeability fit's definition floor); a 2.5-D section zone is the line's chargeable
+cells at its recorded chargeable threshold, within the line's judged chargeability depth of
+investigation, among the cells its readings determine (:mod:`inventory_sections`). That base
+body keeps its identifier.
 
 No single cut is the body, so every body is redrawn in variants that each change one choice:
 
-* ``cutoff``: the level moved to the 80th and 95th percentiles (sections: the threshold times
-  0.8 and 1.2), the bracket the interpreted-body table already reports;
+* ``cutoff``: the level moved to the 80th and 95th percentiles, never below the physical floor
+  but free of the nominal level (T_variant(q) = max(T_physical, Q_q); sections: the threshold
+  times 0.8 and 1.2, never below the line's floor), the bracket the interpreted-body table
+  already reports. A cutoff whose level coincides with the base level, or with another
+  cutoff's, tests nothing: it is kept and marked ``coincides_with``, and counted in neither
+  the persistence nor the stability;
 * ``doi``: the other depth-of-investigation measure where the model carries both, the
   reference pair and the sensitivity DOI, at the base level;
 * ``member``: each accepted member of the inversion's sensitivity ensemble at its own 90th
@@ -22,10 +27,14 @@ No single cut is the body, so every body is redrawn in variants that each change
 
 The same body in a variant is the connected region holding the base body's peak cell, or failing
 that the region overlapping most of it. A body no variant region meets is absent there, and the
-share of variants it is present in is its persistence; one shared cell makes it present, so each
-variant also records the share of the body's cells it keeps. Each geometric quantity is reported as
-its base value with the lowest and highest value over the variants it is present in, and the
-span of each family separately, so a reader sees which choice moves it.
+share of the variants that test something it is present in is its persistence, a share of
+detections: one shared cell makes it present. How far its geometry holds is given beside it
+(:func:`stability`): each variant records the share of the body's cells its region keeps, their
+intersection over their union, the ratio of their sizes, how far its centroid moved, how its
+long axis and plane turned, and whether the body split or merged there and with which bodies.
+Each geometric quantity is reported as its base value with the lowest and highest value over
+the variants it is present in, and the span of each family separately, so a reader sees which
+choice moves it.
 
 A tabular body (intermediate span at least three times the shortest, the rule used for drill
 targets) gets a plane: the principal axes of its cells give its dip and dip direction, and its
@@ -62,12 +71,14 @@ from mining_pipeline.core.interpretation.target_table import (
     MIN_BODY_CELLS,
     MIN_SECTION_AREA_M2,
     NO_FLOOR,
+    SECTION_BRACKET_FACTORS,
     SENSITIVITY_PERCENTILE,
     LevelFloor,
     block_prefix,
     chargeability_level_floor,
     magnetic_level_floor,
     mesh_cells,
+    section_bracket,
     target_row,
 )
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
@@ -95,6 +106,8 @@ __all__ = [
     "plane_stands",
     "plan_trace",
     "section_inventory",
+    "stability",
+    "tested_variants",
     "volume_inventory",
 ]
 
@@ -102,9 +115,6 @@ __all__ = [
 #: the two percentile shells the magnetic campaign draws (``bodies.BODY_LEVELS``), never below
 #: the body level its floor sets.
 STRONG_PERCENTILE = 97.0
-#: Section zones are cut at the line's chargeable threshold. Judgement: the bracket moves it by
-#: a fifth either way, as the interpreted-body table does, because the zone's edge is a choice.
-SECTION_BRACKET_FACTORS = (0.8, 1.2)
 #: A body is open at depth where at least this share of its columns ends on ground the model
 #: does not interpret. Judgement: half, the share at which most of its base is where the data
 #: stop seeing and not where the model closes it.
@@ -116,8 +126,29 @@ OPEN_PLANE_MIN_DIP_DEG = 45.0
 PRESENCE_BASIS = (
     "a body is present in a variant where the variant's region holds its peak cell or, failing "
     "that, shares at least one cell with it; base_cells_kept_share is the share of the base "
-    "body's cells that region holds, so a body can be present with little of it left"
+    "body's cells that region holds, so a body can be present with little of it left. "
+    "Persistence counts detections over the variants that test something; a cutoff whose level "
+    "coincides with the base level or another cutoff's (coincides_with) is not counted. The "
+    "geometry's stability is given apart (stability: kept share, intersection over union, size "
+    "ratio, centroid shift, turn of the long axis and plane, splits and merges)"
 )
+#: What the stability summary of a body is, recorded with it.
+STABILITY_BASIS = (
+    "over the variants that test something (a cutoff coinciding with the base level or another "
+    "cutoff's tests nothing and is left out), an absent variant keeping none of the body: the "
+    "smallest share of the body's cells a variant's region keeps; the smallest and median "
+    "intersection over union of the body's cells and the region's (Jaccard); the smallest and "
+    "largest ratio of the region's size to the body's (volume for a 3-D body, section area for "
+    "a 2.5-D zone); the farthest the region's centroid lies from the body's; the most its long "
+    "axis turned and its plunge changed where both are elongated (longest span at least 1.5 "
+    "times the next), and its dip and strike where both keep a plane; how many variants split "
+    "the body's cells between regions or merged it with other bodies, and which. No threshold "
+    "is applied to any of them: they describe how the geometry moves and decide nothing"
+)
+#: A long axis is compared between a body and a variant only where both are elongated: their
+#: longest span at least this many times the next (``body_characteristics.ELONGATED``, Zingg's
+#: class), since a nearly round body's long axis is any direction.
+_ELONGATED = 1.5
 #: Geometry carried as a range for a 3-D body. The volume is the anomaly's on the model's cells
 #: (``NO_RESOURCE_STATEMENT``); it also judges separability across the cutoffs.
 VOLUME_RANGES = (
@@ -714,18 +745,165 @@ def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -
     return int(np.argmax(np.bincount(shared)))
 
 
-def _kept(region: np.ndarray, base_mask: np.ndarray) -> float:
-    """The share of a base body's cells that a variant's region holds."""
+def _compared(
+    labels: np.ndarray,
+    sizes: np.ndarray,
+    region: int,
+    mask: np.ndarray,
+    min_cells: int,
+    centroid,
+) -> dict[str, Any]:
+    """How the variant region numbered ``region`` (of ``labels``, whose regions hold ``sizes``
+    cells) compares with the base body ``mask``: the share of the body's cells it keeps, their
+    intersection over their union, the ratio of its size to the body's, how far its centroid
+    lies from the body's (``centroid`` gives a mask's) and into how many regions at least
+    ``min_cells`` in size, the least a body is drawn of, the body's cells fall."""
 
-    return float(np.count_nonzero(region & base_mask) / np.count_nonzero(base_mask))
+    within = labels == region
+    shared = int(np.count_nonzero(within & mask))
+    base = int(np.count_nonzero(mask))
+    size = int(sizes[region])
+    held = np.unique(labels[mask])
+    held = held[held > 0]
+    return {
+        "base_cells_kept_share": shared / base,
+        "jaccard": shared / (base + size - shared),
+        "size_ratio": size / base,
+        "centroid_shift_m": float(np.linalg.norm(centroid(within) - centroid(mask))),
+        "split_into": int(np.count_nonzero(sizes[held] >= min_cells)),
+    }
+
+
+def _absent(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {**entry, "present": False, "base_cells_kept_share": 0.0, "jaccard": 0.0}
+
+
+def _topology(compared: Mapping[str, Any], merged_with: Sequence[str]) -> dict[str, Any]:
+    """Whether the body stayed one region of its own in a variant, split between regions of a
+    drawable size, merged into the region of other bodies (``merged_with``: their ids), or both."""
+
+    split = compared["split_into"] > 1
+    merged = bool(merged_with)
+    return {
+        "merged_with": list(merged_with),
+        "topology": "split and merged"
+        if split and merged
+        else "split"
+        if split
+        else "merged"
+        if merged
+        else "separate",
+    }
+
+
+def _axis(trend: Any, plunge: Any) -> np.ndarray | None:
+    if not isinstance(plunge, int | float) or not math.isfinite(float(plunge)):
+        return None
+    dip = math.radians(float(plunge))
+    if not isinstance(trend, int | float) or not math.isfinite(float(trend)):
+        return np.array((0.0, 0.0, -1.0))
+    bearing = math.radians(float(trend))
+    return np.array(
+        (math.sin(bearing) * math.cos(dip), math.cos(bearing) * math.cos(dip), -math.sin(dip))
+    )
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float | np.floating):
+        return None
+    return float(value) if math.isfinite(float(value)) else None
+
+
+def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, float | None]:
+    """How a 3-D body's attitude moved in a variant (both ``_attitude`` records): the angle
+    between their long axes and the change in plunge where both are elongated, and the change
+    in dip and in strike (as a line, so 10 and 190 degrees are the same) where both keep a
+    plane. Each is ``None`` where it is not defined for both."""
+
+    found: dict[str, float | None] = dict.fromkeys(
+        ("long_axis_turn_deg", "plunge_change_deg", "dip_change_deg", "strike_change_deg")
+    )
+    elongated = all(
+        (_finite(item.get("length_to_width")) or 0.0) >= _ELONGATED for item in (base, variant)
+    )
+    first = _axis(base.get("long_axis_azimuth_deg"), base.get("long_axis_plunge_deg"))
+    second = _axis(variant.get("long_axis_azimuth_deg"), variant.get("long_axis_plunge_deg"))
+    if elongated and first is not None and second is not None:
+        cosine = float(np.clip(abs(first @ second), 0.0, 1.0))
+        found["long_axis_turn_deg"] = math.degrees(math.acos(cosine))
+        found["plunge_change_deg"] = abs(
+            float(variant["long_axis_plunge_deg"]) - float(base["long_axis_plunge_deg"])
+        )
+    found["dip_change_deg"] = _change(base.get("dip_deg"), variant.get("dip_deg"))
+    turn = _change(base.get("strike_deg"), variant.get("strike_deg"))
+    if found["dip_change_deg"] is not None and turn is not None:
+        found["strike_change_deg"] = min(turn % 180.0, 180.0 - turn % 180.0)
+    else:
+        found["dip_change_deg"] = None
+    return found
+
+
+def _change(before: Any, after: Any) -> float | None:
+    """How far a quantity moved, ``None`` where either value is missing."""
+
+    first, second = _finite(before), _finite(after)
+    return abs(second - first) if first is not None and second is not None else None
+
+
+def tested_variants(variants: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The variants that test something: every one but a cutoff whose level coincides with the
+    base level or with another cutoff's (``coincides_with``), which draws nothing new."""
+
+    return [item for item in variants if not item.get("coincides_with")]
 
 
 def persistence(body: InventoryBody) -> float | None:
-    """The share of a body's variants it is present in, ``None`` where it has no variant."""
+    """The share of the variants that test something (:func:`tested_variants`) a body is
+    present in, a share of detections that says nothing of how much of it is kept
+    (:func:`stability`); ``None`` where no variant tests anything."""
 
-    if not body.variants:
+    tested = tested_variants(body.variants)
+    if not tested:
         return None
-    return sum(1 for variant in body.variants if variant.get("present")) / len(body.variants)
+    return sum(1 for variant in tested if variant.get("present")) / len(tested)
+
+
+def stability(body: InventoryBody) -> dict[str, Any]:
+    """How a body's geometry holds over the variants that test something
+    (:data:`STABILITY_BASIS`): the least of each overlap and the most of each move, ``None``
+    where no variant gives one. An absent variant keeps none of the body."""
+
+    tested = tested_variants(body.variants)
+    present = [item for item in tested if item.get("present")]
+
+    def values(name: str, items) -> list[float]:
+        return [value for item in items if (value := _finite(item.get(name))) is not None]
+
+    kept = values("base_cells_kept_share", tested)
+    jaccard = values("jaccard", tested)
+    ratio = values("size_ratio", present)
+
+    def most(name: str) -> float | None:
+        found = values(name, present)
+        return max(found) if found else None
+
+    return {
+        "variants_tested": len(tested),
+        "variants_coinciding": len(body.variants) - len(tested),
+        "kept_share_min": min(kept) if kept else None,
+        "jaccard_min": min(jaccard) if jaccard else None,
+        "jaccard_median": float(np.median(jaccard)) if jaccard else None,
+        "size_ratio_low": min(ratio) if ratio else None,
+        "size_ratio_high": max(ratio) if ratio else None,
+        "centroid_shift_max_m": most("centroid_shift_m"),
+        "long_axis_turn_max_deg": most("long_axis_turn_deg"),
+        "plunge_change_max_deg": most("plunge_change_deg"),
+        "dip_change_max_deg": most("dip_change_deg"),
+        "strike_change_max_deg": most("strike_change_deg"),
+        "variants_split": sum(1 for item in present if item.get("split_into", 0) > 1),
+        "variants_merged": sum(1 for item in present if item.get("merged_with")),
+        "merged_with": sorted({other for item in present for other in item.get("merged_with", ())}),
+    }
 
 
 def _upward_normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
@@ -837,7 +1015,8 @@ def _attitude_basis(attitude: Mapping[str, Any]) -> str:
 
 
 def _ranges(base: Mapping[str, Any], variants: Sequence[Mapping[str, Any]], names) -> dict:
-    """Base, low and high of each quantity over the variants the body is present in."""
+    """Base, low and high of each quantity over ``variants`` (those that test something) the
+    body is present in."""
 
     found: dict[str, dict[str, Any]] = {}
     present = [item for item in variants if item.get("present")]
@@ -962,6 +1141,7 @@ def volume_inventory(
         else None,
         "variants": [],
         "variant_presence": PRESENCE_BASIS,
+        "variant_stability": STABILITY_BASIS,
         **model.support.fields(),
     }
     result = ModelBodies(
@@ -976,16 +1156,21 @@ def volume_inventory(
     if population.size < MIN_BODY_CELLS:
         facts["empty_reason"] = "Too few interpretable cells to draw a body."
         return result
-    # No level is drawn below the model's floor: the body level, the strong level (so strong
-    # ground is never weaker than a body) and every cutoff and member level alike.
+    # No level is drawn below the model's physical floor; the body level and the strong level
+    # (so strong ground is never weaker than a body) are not drawn below its nominal floor
+    # either, the cutoffs and members are free of it (``LevelFloor``).
     floor = model.level_floor
-    level = floor.level(population, LEVEL_PERCENTILE)
-    strong = floor.level(population, STRONG_PERCENTILE)
+    level = floor.level(population, LEVEL_PERCENTILE, nominal=True)
+    strong = floor.level(population, STRONG_PERCENTILE, nominal=True)
+    cutoffs = {item["name"]: item for item in floor.bracket(population, level)}
     result.level, result.strong_level = level, strong
     facts.update(
         level=level,
         strong_level=strong,
         **floor.facts(population),
+        threshold_physical=floor.value,
+        threshold_nominal=level,
+        cutoff_levels=list(cutoffs.values()),
         population_percentiles={
             f"p{q:g}": float(np.percentile(population, q)) for q in (50, 80, 90, 95, 97, 99)
         },
@@ -1022,12 +1207,30 @@ def volume_inventory(
     )
     masks = tg.connected_bodies(base_grid, level, min_cells=MIN_BODY_CELLS)
     peaks = [_peak(base_grid, mask) for mask in masks]
+    ids = [target.target_id for target in targets]
+    base_shapes = [
+        _attitude(
+            target.orientation,
+            lattice.centres(mask),
+            lattice.cell,
+            open_base_fraction(mask, base_grid),
+        )
+        if target.orientation is not None
+        else None
+        for target, mask in zip(targets, masks, strict=True)
+    ]
+
+    def centroid(mask: np.ndarray) -> np.ndarray:
+        return lattice.centres(mask).mean(axis=0)
+
     measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
     for variant in _volume_variants(model) if variants else ():
         values = np.asarray(model.arrays[variant.field], dtype=float)
+        bracketed: Mapping[str, Any] = {}
         if variant.family == "cutoff":
             grid = base_grid
-            variant_level = floor.level(population, float(variant.percentile or 90.0))
+            bracketed = cutoffs[variant.name]
+            variant_level = float(bracketed["level"])
         else:
             grid = _lookup(owner, values, _keep(model, variant.field, variant.doi))
             finite = grid[np.isfinite(grid)]
@@ -1038,15 +1241,28 @@ def volume_inventory(
                 if finite.size
                 else float("nan")
             )
-        entry = {"name": variant.name, "family": variant.family, "level": variant_level}
+        entry = {
+            "name": variant.name,
+            "family": variant.family,
+            "level": variant_level,
+            **(
+                {
+                    "percentile_value": bracketed["percentile_value"],
+                    "set_by": bracketed["set_by"],
+                    "coincides_with": bracketed["coincides_with"],
+                }
+                if bracketed
+                else {}
+            ),
+        }
         facts["variants"].append({**entry, "doi": variant.doi})
-        labels = tg.label_regions(grid, variant_level)[0]
-        peak_labels = [int(labels[peak]) for peak in peaks]
+        labels, count = tg.label_regions(grid, variant_level)
+        sizes = np.bincount(labels.ravel(), minlength=count + 1)
+        regions = [_matched(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)]
         for index, mask in enumerate(masks):
-            region = _matched(labels, peaks[index], mask)
+            region = regions[index]
             if not region:
-                absent = {**entry, "present": False, "base_cells_kept_share": 0.0}
-                measured_variants[index].append(absent)
+                measured_variants[index].append(_absent(entry))
                 continue
             region_mask = labels == region
             measured = tg.measure_body(
@@ -1065,20 +1281,29 @@ def volume_inventory(
                 lattice.cell,
                 open_base_fraction(region_mask, grid),
             )
+            compared = _compared(labels, sizes, region, mask, MIN_BODY_CELLS, centroid)
+            base_shape = base_shapes[index]
             measured_variants[index].append(
                 {
                     **entry,
                     "present": True,
-                    "base_cells_kept_share": _kept(region_mask, mask),
-                    "merged_with": sum(
-                        1
-                        for other, label in enumerate(peak_labels)
-                        if other != index and label == region
+                    **compared,
+                    **_topology(
+                        compared,
+                        [
+                            ids[other]
+                            for other, found in enumerate(regions)
+                            if other != index and found == region
+                        ],
                     ),
                     **{name: measured[name] for name in _VOLUME_MEASURES},
                     "plan_area_m2": _plan_area(region_mask, lattice.cell),
                     "true_thickness_m": shape["true_thickness_m"],
                     "dip_deg": shape["dip_deg"],
+                    "strike_deg": shape["strike_deg"],
+                    "long_axis_azimuth_deg": shape["long_axis_azimuth_deg"],
+                    "long_axis_plunge_deg": shape["long_axis_plunge_deg"],
+                    **(_turned(base_shape, shape) if base_shape is not None else {}),
                     "shape": shape["shape"],
                     "shape_class": shape["shape_class"],
                     "base_open_fraction": shape["base_open_fraction"],
@@ -1094,15 +1319,15 @@ def volume_inventory(
             target,
             acquisition_ids=model.acquisition_ids,
             qualification=(*target.qualification, *model.qualification),
-            **tg.threshold_extent_record(spans),
+            **tg.threshold_extent_record(
+                spans, levels=(level, *(item["level"] for item in cutoffs.values()))
+            ),
             **model.support.fields(),
         )
         points = lattice.centres(mask)
-        if target.orientation is None:
+        shape = base_shapes[index]
+        if shape is None:
             raise ValueError(f"{target.target_id}: a 3-D body was measured without its axes")
-        shape = _attitude(
-            target.orientation, points, lattice.cell, open_base_fraction(mask, base_grid)
-        )
         # The volume as the deposit-hypotheses package measures the same cells, so the two agree.
         size = of_cells(points, lattice.cell)
         base_measured = {
@@ -1135,12 +1360,12 @@ def volume_inventory(
                 scope=model.scope,
                 record=record,
                 variants=variants_here,
-                ranges=_ranges(base_measured, variants_here, VOLUME_RANGES),
+                ranges=_ranges(base_measured, tested_variants(variants_here), VOLUME_RANGES),
                 points=points,
                 cell=lattice.cell,
                 attitude={
                     **{key: value for key, value in shape.items() if key != "normal"},
-                    **_plane_spread(shape["normal"], variants_here),
+                    **_plane_spread(shape["normal"], tested_variants(variants_here)),
                     "basis": _attitude_basis(shape),
                     "normal": None
                     if shape["normal"] is None
@@ -1226,9 +1451,13 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
         (
             _Variant(f"cutoff x{factor:g}", "cutoff", "chargeability_mv_v", section.judged),
             base,
-            section.threshold_mv_v * factor,
+            level,
         )
-        for factor in SECTION_BRACKET_FACTORS
+        for factor, level in zip(
+            SECTION_BRACKET_FACTORS,
+            section_bracket(section.threshold_mv_v, section.chargeable_min_mv_v),
+            strict=True,
+        )
     ]
     found += [
         (
@@ -1261,6 +1490,30 @@ def _section_variants(section: SectionModel) -> list[tuple[_Variant, np.ndarray,
     return found
 
 
+def _coinciding(
+    variants: Sequence[tuple[_Variant, np.ndarray, float]], threshold: float
+) -> dict[str, dict[str, Any]]:
+    """Each section cutoff's ``coincides_with``: ``base`` where its level is the line's
+    threshold (the floor set both), the earlier cutoff's name where it is that one's, else
+    ``None``."""
+
+    found: dict[str, dict[str, Any]] = {}
+    seen: list[tuple[str, float]] = []
+    for variant, _values, level in variants:
+        if variant.family != "cutoff":
+            continue
+        same = (
+            "base"
+            if math.isclose(level, threshold, rel_tol=1e-9, abs_tol=0.0)
+            else next(
+                (name for name, other in seen if math.isclose(level, other, rel_tol=1e-9)), None
+            )
+        )
+        found[variant.name] = {"coincides_with": same}
+        seen.append((variant.name, level))
+    return found
+
+
 def section_inventory(section: SectionModel) -> ModelBodies:
     """Every chargeable zone of one line, with its variants and ranges.
 
@@ -1285,6 +1538,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
     wanted = [*columns, "easting", "northing", "depth_m", "_row", "resistivity_ohm_m"]
     painted, along_axis, elevation_axis, pixel = tg.paint_section(frame, wanted)
     min_cells = max(1, int(round(MIN_SECTION_AREA_M2 / pixel**2)))
+    coinciding = _coinciding(variants, section.threshold_mv_v)
     facts: dict[str, Any] = {
         "model": section.key,
         "path": str(section.path),
@@ -1297,11 +1551,20 @@ def section_inventory(section: SectionModel) -> ModelBodies:
         "members": len(section.members),
         "electrode_spacing_m": section.electrode_spacing_m,
         "painted_cell_m": pixel,
+        "threshold_physical": section.chargeable_min_mv_v or None,
+        "threshold_nominal": section.threshold_mv_v,
         "variants": [
-            {"name": variant.name, "family": variant.family, "level": level, "doi": variant.doi}
+            {
+                "name": variant.name,
+                "family": variant.family,
+                "level": level,
+                "doi": variant.doi,
+                **coinciding.get(variant.name, {}),
+            }
             for variant, _values, level in variants
         ],
         "variant_presence": PRESENCE_BASIS,
+        "variant_stability": STABILITY_BASIS,
         **section.set_aside.record(section_doi(section, section.judged)),
         **section.support.fields(),
     }
@@ -1320,42 +1583,73 @@ def section_inventory(section: SectionModel) -> ModelBodies:
     )
     masks = tg.section_regions(base_plane, section.threshold_mv_v, min_cells)
     peaks = [_peak(base_plane, mask) for mask in masks]
+    ids = [f"{section.line_id}-IP{rank:02d}" for rank in range(1, len(masks) + 1)]
+    base_measures = [
+        tg.measure_section(mask, painted, along_axis, elevation_axis, pixel, "_v0", None)
+        for mask in masks
+    ]
+    elevations = np.broadcast_to(elevation_axis[:, None], base_plane.shape)
+
+    def centroid(mask: np.ndarray) -> np.ndarray:
+        return np.array(
+            [
+                float(np.nanmean(painted["easting"][mask])),
+                float(np.nanmean(painted["northing"][mask])),
+                float(np.mean(elevations[mask])),
+            ]
+        )
+
     measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
     for number, (variant, _values, level) in enumerate(variants):
         if variant.family == "base":
             continue
-        labels = tg.label_regions(painted[f"_v{number}"], level)[0]
-        peak_labels = [int(labels[peak]) for peak in peaks]
+        labels, count = tg.label_regions(painted[f"_v{number}"], level)
+        sizes = np.bincount(labels.ravel(), minlength=count + 1)
+        regions = [_matched(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)]
+        entry = {
+            "name": variant.name,
+            "family": variant.family,
+            "level": level,
+            **coinciding.get(variant.name, {}),
+        }
         for index, mask in enumerate(masks):
-            region = _matched(labels, peaks[index], mask)
-            entry = {"name": variant.name, "family": variant.family, "level": level}
+            region = regions[index]
             if not region:
-                absent = {**entry, "present": False, "base_cells_kept_share": 0.0}
-                measured_variants[index].append(absent)
+                measured_variants[index].append(_absent(entry))
                 continue
             measured = tg.measure_section(
                 labels == region, painted, along_axis, elevation_axis, pixel, f"_v{number}", None
             )
+            compared = _compared(labels, sizes, region, mask, min_cells, centroid)
             measured_variants[index].append(
                 {
                     **entry,
                     "present": True,
-                    "base_cells_kept_share": _kept(labels == region, mask),
-                    "merged_with": sum(
-                        1
-                        for other, label in enumerate(peak_labels)
-                        if other != index and label == region
+                    **compared,
+                    **_topology(
+                        compared,
+                        [
+                            ids[other]
+                            for other, found in enumerate(regions)
+                            if other != index and found == region
+                        ],
                     ),
                     **{name: measured[name] for name in SECTION_RANGES},
+                    # The dip a single section shows is apparent (``SECTION_BLIND``): its change
+                    # is the only turn a 2.5-D zone can show.
+                    "dip_change_deg": _change(
+                        base_measures[index].get("apparent_dip_deg"),
+                        measured.get("apparent_dip_deg"),
+                    ),
                     "base_open_fraction": open_base_fraction(
                         labels == region, painted[f"_v{number}"]
                     ),
                 }
             )
     for rank, mask in enumerate(masks, start=1):
-        measured = tg.measure_section(mask, painted, along_axis, elevation_axis, pixel, "_v0", None)
+        measured = base_measures[rank - 1]
         open_fraction = open_base_fraction(mask, base_plane)
-        body_id = f"{section.line_id}-IP{rank:02d}"
+        body_id = ids[rank - 1]
         rows = painted["_row"][mask]
         rows = rows[np.isfinite(rows)].astype(np.int64)
         resistivity = painted["resistivity_ohm_m"][mask]
@@ -1382,7 +1676,12 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                     if section.judged
                     else "model (no DOI)"
                 )
-                + "; bracketed at 0.8 and 1.2 times"
+                + "; bracketed at 0.8 and 1.2 times, never below the line's floor"
+                + (
+                    f" of {section.chargeable_min_mv_v:g} mV/V"
+                    if section.chargeable_min_mv_v
+                    else ""
+                )
             ),
             **_exportable(
                 {
@@ -1415,7 +1714,9 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                 scope=section.line_id,
                 record=record,
                 variants=measured_variants[rank - 1],
-                ranges=_ranges(measured, measured_variants[rank - 1], SECTION_RANGES),
+                ranges=_ranges(
+                    measured, tested_variants(measured_variants[rank - 1]), SECTION_RANGES
+                ),
                 points=points,
                 cell=pixel,
                 attitude={

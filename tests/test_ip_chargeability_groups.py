@@ -184,11 +184,12 @@ def test_the_body_inventory_reads_each_fit_as_a_model_of_its_own(two_windows):
     assert second.acquisition_ids == ("IP:T3",)
     assert second.support.fit_status.startswith("DC ")
     # Each fit's bodies are cut no lower than the chargeable threshold its run recorded, the
-    # level its own sections and shells call chargeable, and each body names the lines beside
-    # it.
+    # level its own sections and shells call chargeable, its cutoffs no lower than the floor of
+    # its chargeability definition, and each body names the lines beside it.
     for model, group in zip((first, second), metadata["chargeability_groups"], strict=True):
-        assert model.level_floor.value == group["chargeable_threshold_mv_v"]
-        assert "chargeable threshold" in model.level_floor.basis
+        assert model.level_floor.nominal == group["chargeable_threshold_mv_v"]
+        assert "chargeable threshold" in model.level_floor.nominal_basis
+        assert model.level_floor.value == group["chargeable_floor_mv_v"]
         assert set(model.line_reach) == set(group["lines"])
         drawn = inventory.volume_inventory(model, variants=False)
         if drawn.level is not None:
