@@ -168,8 +168,7 @@ class ActiveCells:
 
 
 #: Which end of a source's reading the source takes as favourable to the target; ``either`` for
-#: a source whose options read it both ways (the magnetics' magnetite-bearing core and its
-#: magnetite-destructive halo).
+#: a source whose options read it both ways (the magnetics' high and the low beside it).
 READING_ENDS = ("higher", "lower", "either")
 
 

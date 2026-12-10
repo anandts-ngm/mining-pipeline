@@ -367,9 +367,10 @@ def halo_values(
 ) -> GridMember:
     """A competing reading of the same model: low values lying close to high ones.
 
-    For a magnetite-destructive alteration halo around a magnetic core, the favourable ground
-    is not the high itself but the low-susceptibility shell within ``distance_m`` of it; for
-    the IP's reading beside the target, ground that is not chargeable within ``distance_m`` of
+    For the magnetic reading of a low beside a high, the favourable ground is not the high
+    itself but the low ground within ``distance_m`` of it (a magnetite-destructive shell is one
+    hypothesis for such a low, not what the model shows); for the IP's reading beside the
+    target, ground that is not chargeable within ``distance_m`` of
     chargeable ground. High is at or above the member's ``high_percentile``-th percentile and
     low at or below its ``low_percentile``-th, each taken as :func:`geophysical_source` takes a
     threshold: the rank q/100 itself for a ``ranked`` member, so every line is judged by its own

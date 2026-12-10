@@ -758,7 +758,8 @@ def _methods(context) -> list[str]:
     return [
         "Each cell of the grid is scored as the centre of a disc of the window radius, read by "
         "the deposit-hypotheses operation's rules for a detail area: the magnetic models' high "
-        "and halo ground and the IP fits' chargeable ground against each run's ground outside "
+        "ground and low ground beside it and the IP fits' chargeable ground against each run's "
+        "ground outside "
         "the window, the resistivity shells, the soils against their fences, the rock chips at "
         "their own percentiles, the map units and intrusion bands, and the mineral systems "
         "against their run's share.",

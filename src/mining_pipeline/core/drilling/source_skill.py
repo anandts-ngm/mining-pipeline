@@ -60,7 +60,8 @@ SKILL_BASIS = {
         "reliability, averaged over the draws the realisation's option reads and over the "
         "realisations; an interval no option reads has none and is left out. It is ranked with "
         "the end the source takes as favourable first (ranks_first), and higher first for a "
-        "source whose options favour either end, as the magnetics' core and halo readings do, "
+        "source whose options favour either end, as the magnetics' readings of a high and of a "
+        "low beside a high do, "
         "where an AUC below 0.5 says low readings come first."
     ),
     "roc_auc_pooled": (
