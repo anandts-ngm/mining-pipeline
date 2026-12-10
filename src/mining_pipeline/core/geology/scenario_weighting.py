@@ -37,6 +37,7 @@ from mining_pipeline.core.drilling.validation import brier_score, log_score
 
 __all__ = [
     "KISH_BASIS",
+    "LogEvidence",
     "LoggedClasses",
     "drill_log_likelihood",
     "effective_size",
@@ -45,6 +46,7 @@ __all__ = [
     "leave_one_hole_out",
     "posterior_weights",
     "tempered_update",
+    "weights_without",
 ]
 
 #: What the effective sample size of a set of weights measures.
@@ -428,3 +430,80 @@ def held_out_scores(scored) -> dict[str, Any]:
             "holes went through"
         )
     return found
+
+
+@dataclass(frozen=True)
+class LogEvidence:
+    """What a run's weighting of the geological scenarios by the drill logs rests on, kept so
+    that a model built without some holes weighs the scenarios as the run would have without
+    their logs (:func:`weights_without`).
+
+    ``predicted`` is the class each realisation gives each logged sample at each position draw
+    (realisations, draws, samples), ``logged`` the samples, ``log_likelihood`` each
+    realisation's log-likelihood per logged hole in ``logged.holes`` order, ``unscored`` the
+    holes the run's decision to apply the log weights does not score (those whose logs shaped
+    the models, and the blind tests), and ``magnetic_log_likelihood`` the magnetic readings'
+    log-likelihood that weighs the scenarios after the logs, where one does.
+    """
+
+    predicted: np.ndarray
+    logged: LoggedClasses
+    log_likelihood: np.ndarray
+    categories: int
+    minimum_ess_fraction: float
+    unscored: frozenset[str]
+    magnetic_log_likelihood: np.ndarray | None = None
+
+
+def weights_without(evidence: LogEvidence, exclude) -> tuple[np.ndarray, bool]:
+    """The scenario weights, and whether the log weights are applied, of a run whose drill logs
+    lacked the holes in ``exclude``.
+
+    The decision to apply the log weights is the run's (``drill_ensemble``): they are applied
+    only where they forecast the scored holes better than equal weights, each scored hole
+    forecast by the weights of every other hole (:func:`leave_one_hole_out`). Here it is taken
+    again over the remaining holes alone, so a withheld hole neither weighs the scenarios nor
+    chooses whether they are weighed. The magnetic readings then weigh them as in the run. With
+    nothing excluded it gives the run's own weights.
+    """
+
+    excluded = {str(hole) for hole in exclude}
+    holes = [str(hole) for hole in evidence.logged.holes]
+    ll = np.asarray(evidence.log_likelihood, dtype=float)
+    count = ll.shape[0]
+    kept = [index for index, hole in enumerate(holes) if hole not in excluded]
+    mask = ~np.isin(np.asarray(evidence.logged.hole).astype(str), sorted(excluded))
+    remaining = LoggedClasses(
+        hole=np.asarray(evidence.logged.hole)[mask],
+        observed=np.asarray(evidence.logged.observed)[mask],
+        length_m=np.asarray(evidence.logged.length_m)[mask],
+    )
+    loo = leave_one_hole_out(
+        np.asarray(evidence.predicted)[:, :, mask],
+        remaining,
+        ll[:, kept],
+        categories=evidence.categories,
+        minimum_ess_fraction=evidence.minimum_ess_fraction,
+    )
+    scored = loo[~loo.hole_id.astype(str).isin(evidence.unscored)] if len(loo) else loo
+    held = held_out_scores(scored)
+    applied = (
+        held["weighted"] is not None
+        and held["equal"] is not None
+        and held["weighted"] < held["equal"]
+    )
+    if applied:
+        # Summed over the kept holes alone: subtracting a withheld hole's column from the total
+        # would leave its values in the last bits of the weights.
+        weights = posterior_weights(
+            ll[:, kept], minimum_ess_fraction=evidence.minimum_ess_fraction
+        )[0]
+    else:
+        weights = np.full(count, 1.0 / count)
+    if evidence.magnetic_log_likelihood is not None:
+        weights = tempered_update(
+            weights,
+            evidence.magnetic_log_likelihood,
+            minimum_ess_fraction=evidence.minimum_ess_fraction,
+        )[0]
+    return weights, bool(applied)
