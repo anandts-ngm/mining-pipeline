@@ -210,6 +210,7 @@ def execute(
     from mining_pipeline.core.interpretation import deposit_maps as maps
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_sources import rock_units, system_rasters
+    from mining_pipeline.core.interpretation.evidence_inputs import EvidenceInputs
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.deposit_hypotheses import (
         licence_boundary,
@@ -271,7 +272,7 @@ def execute(
     compiled = replace(compiled, dependence=spec.dependence())
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
-    inputs = evidence.EvidenceInputs(
+    inputs = EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
         resistivity=resistivity,

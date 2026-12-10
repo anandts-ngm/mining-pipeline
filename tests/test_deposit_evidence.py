@@ -15,14 +15,19 @@ from shapely.geometry import box
 
 from mining_pipeline.core.interpretation import deposit_evidence as evidence
 from mining_pipeline.core.interpretation import deposit_sources as sources
-from mining_pipeline.core.interpretation import evidence_contract
-from mining_pipeline.core.interpretation.deposit_evidence import Cells, Target
+from mining_pipeline.core.interpretation import (
+    evidence_contract,
+    evidence_inputs,
+    evidence_ownership,
+    geophysical_levels,
+)
 from mining_pipeline.core.interpretation.deposit_models import (
     LICENCE_SCHEMA,
     Catalogue,
     LicenceHypotheses,
     compile_hypotheses,
 )
+from mining_pipeline.core.interpretation.evidence_inputs import Cells, Target
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "config" / "methodology" / "deposit_models.json"
@@ -60,9 +65,9 @@ CUTS = _compiled()
 #: setting off by default (``deposit_hypotheses.EvidenceSettings``): every cell counted by its
 #: size (``ground_weighting``), the IP with no half-plan gate (``ip_partial_coverage``), and the
 #: acquisition and morphology dependency groups.
-GROUND = evidence.ReadingRule(ground_weighting=True)
-PARTIAL = evidence.ReadingRule(ip_partial_coverage=True)
-REVIEWED_RULE = evidence.ReadingRule(ground_weighting=True, ip_partial_coverage=True)
+GROUND = evidence_inputs.ReadingRule(ground_weighting=True)
+PARTIAL = evidence_inputs.ReadingRule(ip_partial_coverage=True)
+REVIEWED_RULE = evidence_inputs.ReadingRule(ground_weighting=True, ip_partial_coverage=True)
 REVIEWED = replace(
     CUTS, dependence=frozenset({evidence_contract.ACQUISITION, evidence_contract.MORPHOLOGY})
 )
@@ -84,7 +89,7 @@ def _cells(value, *, supported=None, method="magnetic", ground=None, **extra) ->
     return Cells("model", method, x, y, d, values, keep, **extra)
 
 
-AREA = Target("area:A", evidence.AREA, "A", "A", box(400, 400, 600, 600), 0.0, 200.0)
+AREA = Target("area:A", evidence_inputs.AREA, "A", "A", box(400, 400, 600, 600), 0.0, 200.0)
 
 
 def _band(x, low, high):
@@ -124,7 +129,9 @@ def _with_body(west, east, south=0.0, north=1000.0):
 )
 def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, level):
     cells = _cells(value)
-    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"), rule=GROUND)
+    found = geophysical_levels.magnetic_level(
+        AREA, [cells], CUTS.kind_cuts("magnetic"), rule=GROUND
+    )
     assert found.levels == (level,)
     assert found.measure["cells"] == 8 * 8 * 8
     # The levels the run gave, in its own unit, stand with the observation.
@@ -153,7 +160,7 @@ def test_by_default_a_magnetic_runs_levels_are_the_percentiles_of_its_cells():
     the share of its cells."""
 
     cells = _cells(_with_body(450, 550, 450, 550))
-    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
     assert found.levels == ("direct",)
     (record,) = found.measure["models"]
     supported = cells.value[cells.supported]
@@ -171,7 +178,7 @@ def _strip(share: float) -> Target:
 
     half = 500.0 * share
     return Target(
-        "area:S", evidence.AREA, "S", "S", box(500 - half, 0, 500 + half, 1000), 0.0, 200.0
+        "area:S", evidence_inputs.AREA, "S", "S", box(500 - half, 0, 500 + half, 1000), 0.0, 200.0
     )
 
 
@@ -180,7 +187,7 @@ def test_an_area_holding_most_of_a_magnetic_run_is_not_judged_by_it(share):
     # A magnetic body fills a tenth of the run, and the area holds most of the run: the ground
     # left outside it is too little to say what the run's ordinary ground is.
     cells = _cells(_with_body(450, 550))
-    found = evidence.magnetic_level(_strip(share), [cells], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(_strip(share), [cells], CUTS.kind_cuts("magnetic"))
     assert found.levels is None and "more than half" in found.reason
     (run,) = found.measure["models_not_judging"]
     assert run["share_of_run"] == pytest.approx(share)
@@ -194,7 +201,9 @@ def test_magnetic_ground_is_judged_against_the_runs_ground_outside_the_area():
     def value(x, y, d):
         return np.where(_band(x, 450, 550) | _band(x, 900, 925), 0.05, _ground(x, y, d))
 
-    found = evidence.magnetic_level(_strip(0.5), [_cells(value)], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(
+        _strip(0.5), [_cells(value)], CUTS.kind_cuts("magnetic")
+    )
     assert found.levels == ("direct",)
     assert found.measure["direct_share"] == pytest.approx(0.2)
     assert found.measure["run_direct_share"] == pytest.approx(0.05)
@@ -203,14 +212,14 @@ def test_magnetic_ground_is_judged_against_the_runs_ground_outside_the_area():
 
 def test_a_uniform_model_shows_no_magnetic_enrichment():
     # One value everywhere: its percentiles coincide, so it has no high and no low ground.
-    flat = evidence.magnetic_level(
+    flat = geophysical_levels.magnetic_level(
         AREA, [_cells(lambda x, y, d: np.full(x.shape, 0.01))], CUTS.kind_cuts("magnetic")
     )
     assert flat.levels == ("absent",)
     assert flat.measure["direct_ratio"] == 0.0 and flat.measure["halo_ratio"] == 0.0
     # Values without spatial structure: the area holds its run's own shares of high and of halo
     # ground, so neither is enriched; only the high cells scattered nearby remain.
-    noise = evidence.magnetic_level(
+    noise = geophysical_levels.magnetic_level(
         AREA,
         [_cells(lambda x, y, d: np.random.default_rng(3).random(x.shape))],
         CUTS.kind_cuts("magnetic"),
@@ -223,9 +232,9 @@ def test_a_uniform_model_shows_no_magnetic_enrichment():
 def test_the_same_ground_reads_differently_in_a_more_magnetic_run():
     # The quiet ground of the absent case, in a run whose eastern half is strongly magnetic:
     # its 90th percentile now lies in that half and the area sits beside it.
-    quiet = evidence.magnetic_level(AREA, [_cells(_ground)], CUTS.kind_cuts("magnetic"))
+    quiet = geophysical_levels.magnetic_level(AREA, [_cells(_ground)], CUTS.kind_cuts("magnetic"))
     assert quiet.levels == ("absent",)
-    loud = evidence.magnetic_level(
+    loud = geophysical_levels.magnetic_level(
         AREA, [_cells(_with_body(650, 1000))], CUTS.kind_cuts("magnetic")
     )
     assert loud.levels in {("halo",), ("adjacent",)}
@@ -242,7 +251,7 @@ def test_a_licence_may_set_the_magnetic_percentiles_with_their_basis():
     assert compiled.cuts["magnetic"]["halo_below_percentile"]["set_by"] == "licence"
     # With only the run's lowest tenth counted low, none of the area's ground is a halo, and the
     # magnetic body beside it makes it adjacent.
-    found = evidence.magnetic_level(AREA, [_cells(_with_body(575, 650))], cuts)
+    found = geophysical_levels.magnetic_level(AREA, [_cells(_with_body(575, 650))], cuts)
     assert found.levels == ("adjacent",)
     with pytest.raises(ValueError, match="percentile"):
         _compiled(
@@ -262,21 +271,23 @@ def test_the_halo_is_measured_beside_its_own_high_level_and_moves_nothing_else()
 
     # Highest at the square's centre and falling away in plan, alike at every depth.
     cells = _cells(lambda x, y, d: -np.hypot(x - 500.0, y - 500.0))
-    base = evidence.magnetic_background(cells, cuts())
+    base = geophysical_levels.magnetic_background(cells, cuts())
     # The catalogue declares one high level for both: the halo lies beside the very ground the
     # direct level calls high.
     assert CUTS.kind_cuts("magnetic")["halo_high_percentile"] == 90.0
     assert base.halo_high == base.direct_from
     # At the drilling specifications' 95th percentile only the halo moves: it lies beside the
     # higher ground alone, a part of the halo beside the 90th.
-    higher = evidence.magnetic_background(cells, cuts(halo_high_percentile=95.0))
+    higher = geophysical_levels.magnetic_background(cells, cuts(halo_high_percentile=95.0))
     assert (higher.direct_from, higher.halo_below) == (base.direct_from, base.halo_below)
     assert np.array_equal(higher.high, base.high) and higher.halo_high > base.halo_high
     assert base.halo.any() and higher.halo.any()
     assert not (higher.halo & ~base.halo).any() and higher.halo.sum() < base.halo.sum()
-    ring = Target("area:ring", evidence.AREA, "ring", "ring", box(740, 450, 790, 550), 0.0, 200.0)
+    ring = Target(
+        "area:ring", evidence_inputs.AREA, "ring", "ring", box(740, 450, 790, 550), 0.0, 200.0
+    )
     read = {
-        q: evidence.magnetic_level(ring, [cells], cuts(halo_high_percentile=q))
+        q: geophysical_levels.magnetic_level(ring, [cells], cuts(halo_high_percentile=q))
         for q in (90.0, 95.0)
     }
     assert read[90.0].measure["direct_share"] == read[95.0].measure["direct_share"]
@@ -289,16 +300,16 @@ def test_low_ground_outside_the_interpretable_mask_is_unknown_not_halo():
 
     # West of a magnetic body, the ground under the area lies below the run's median and within
     # 150 m of the body: a halo.
-    west = Target("area:W", evidence.AREA, "W", "W", box(400, 400, 560, 600), 0.0, 200.0)
+    west = Target("area:W", evidence_inputs.AREA, "W", "W", box(400, 400, 560, 600), 0.0, 200.0)
     cells = _cells(_with_body(575, 650))
     cuts = CUTS.kind_cuts("magnetic")
-    assert evidence.magnetic_level(west, [cells], cuts).levels == ("halo",)
+    assert geophysical_levels.magnetic_level(west, [cells], cuts).levels == ("halo",)
     # The inventory's mask leaves out the cells a fit held at its floor
     # (test_body_inventory.test_cells_a_fit_held_at_a_bound_are_left_out_of_the_bodies_and_their_level);
     # that low ground is then unknown, out of the run's percentiles, and only the body beside
     # the area remains.
     held = _band(cells.x, 400, 500) & _band(cells.y, 400, 600)
-    found = evidence.magnetic_level(west, [replace(cells, supported=~held)], cuts)
+    found = geophysical_levels.magnetic_level(west, [replace(cells, supported=~held)], cuts)
     assert found.levels == ("adjacent",)
     assert found.measure["cells"] == 128
     (record,) = found.measure["models"]
@@ -308,7 +319,7 @@ def test_low_ground_outside_the_interpretable_mask_is_unknown_not_halo():
 
 def test_ground_no_magnetic_model_interprets_is_not_observed():
     cells = _cells(lambda x, y, d: np.full(x.shape, 0.05), supported=lambda x, y, d: x > 700)
-    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
     assert found.levels is None and "interprets" in found.reason
 
 
@@ -343,7 +354,7 @@ def _hot(x, y, d):
     ],
 )
 def test_chargeable_ground_is_conductive_or_resistive_by_its_models_split(rho, level):
-    found = evidence.ip_level(AREA, [_ip(_hot, rho)], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [_ip(_hot, rho)], CUTS.kind_cuts("ip"))
     assert found.levels == (level,)
     assert found.measure["chargeable_share"] == pytest.approx(16 / 64)
 
@@ -354,14 +365,16 @@ def test_the_ip_split_reads_only_chargeable_cells_inside_the_resistivity_doi():
     # Conductive above 75 m and resistive below: the median of every chargeable cell under the
     # area is resistive, of those inside a resistivity DOI reaching 75 m conductive.
     deep = _ip(_hot, lambda x, y, d: np.where(d < 75.0, 50.0, 2000.0))
-    assert evidence.ip_level(AREA, [deep], CUTS.kind_cuts("ip")).levels == ("chargeable_resistive",)
+    assert geophysical_levels.ip_level(AREA, [deep], CUTS.kind_cuts("ip")).levels == (
+        "chargeable_resistive",
+    )
     shallow = replace(deep, dc_supported=deep.depth < 75.0)
-    found = evidence.ip_level(AREA, [shallow], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [shallow], CUTS.kind_cuts("ip"))
     assert found.levels == ("chargeable_conductive",)
     # Sixteen chargeable columns, three of their cells inside the DOI.
     assert found.measure["split_cells"] == 16 * 3
     outside = replace(deep, dc_supported=np.zeros(deep.depth.size, bool))
-    found = evidence.ip_level(AREA, [outside], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [outside], CUTS.kind_cuts("ip"))
     assert found.levels == evidence_contract.SPLIT_BY_RESISTIVITY
     assert "resistivity DOI" in found.reason
 
@@ -370,20 +383,20 @@ def test_ip_fits_speak_for_the_share_of_a_targets_plan_they_see():
     # A fit interpreting only the ground west of 425 m sees the western 2 of the area's 8
     # lattice columns closer than 50 m: it speaks for that quarter of its plan and no more.
     strip = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: x < 425.0)
-    found = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"), rule=PARTIAL)
+    found = geophysical_levels.ip_level(AREA, [strip], CUTS.kind_cuts("ip"), rule=PARTIAL)
     assert found.levels == ("not_chargeable",)
     assert found.measure["covered_share"] == pytest.approx(2 / 8)
     assert found.support.weight == pytest.approx(2 / 8)
     # The method of record: a fit seeing less than half the plan does not speak for it.
-    gated = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
+    gated = geophysical_levels.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
     assert gated.levels is None and "less than the 50 % needed" in gated.reason
     assert gated.measure["covered_share"] == pytest.approx(2 / 8)
-    whole = evidence.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
+    whole = geophysical_levels.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
     assert whole.support.covered_share == whole.support.weight == pytest.approx(1.0)
     assert whole.support.unit == "cells" and whole.source == ("model",)
     # A magnetic model seeing part of a target counts as that part of one observation.
     magnetic = _cells(_with_body(450, 550, 450, 550), supported=lambda x, y, d: x < 525.0)
-    found = evidence.magnetic_level(AREA, [magnetic], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(AREA, [magnetic], CUTS.kind_cuts("magnetic"))
     assert found.observed
     assert found.support.weight == pytest.approx(found.support.covered_share)
     assert found.support.covered_share == pytest.approx(6 / 8)
@@ -391,14 +404,16 @@ def test_ip_fits_speak_for_the_share_of_a_targets_plan_they_see():
 
 def test_chargeable_ground_without_resistivity_allows_both_and_nearby_ground_is_adjacent():
     cells = _ip(_hot, lambda x, y, d: np.full(x.shape, np.nan))
-    found = evidence.ip_level(AREA, [cells], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [cells], CUTS.kind_cuts("ip"))
     assert found.levels == ("chargeable_conductive", "chargeable_resistive")
     beside = _ip(lambda x, y, d: np.where(_band(x, 650, 680), 30.0, 2.0), lambda *a: 100.0)
-    assert evidence.ip_level(AREA, [beside], CUTS.kind_cuts("ip")).levels == (
+    assert geophysical_levels.ip_level(AREA, [beside], CUTS.kind_cuts("ip")).levels == (
         "adjacent_chargeable",
     )
     quiet = _ip(lambda x, y, d: np.full(x.shape, 2.0), lambda *a: 100.0)
-    assert evidence.ip_level(AREA, [quiet], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
+    assert geophysical_levels.ip_level(AREA, [quiet], CUTS.kind_cuts("ip")).levels == (
+        "not_chargeable",
+    )
 
 
 def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeable():
@@ -408,7 +423,7 @@ def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeab
     # the chargeability has no structure, the area included.
     noise = _ip(lambda x, y, d: np.random.default_rng(5).random(x.shape), lambda *a: 100.0)
     noise = replace(noise, chargeable_mv_v=float(np.percentile(noise.value, 90)))
-    found = evidence.ip_level(AREA, [noise], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [noise], CUTS.kind_cuts("ip"))
     assert found.measure["chargeable_share"] >= CUTS.cut("ip", "chargeable_minimum_share")
     assert found.measure["run_chargeable_share"] == pytest.approx(0.1, abs=0.01)
     assert 0.5 < found.measure["chargeable_ratio"] < 1.5
@@ -418,7 +433,7 @@ def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeab
     # Twice the share of the fit's ground outside the area makes it chargeable: half the area
     # against a twelfth of the ground outside it.
     hot = _ip(lambda x, y, d: np.where(_band(x, 400, 500), 30.0, 2.0), lambda *a: 100.0)
-    rich = evidence.ip_level(AREA, [hot], CUTS.kind_cuts("ip"))
+    rich = geophysical_levels.ip_level(AREA, [hot], CUTS.kind_cuts("ip"))
     assert rich.measure["run_chargeable_share"] == pytest.approx(1 / 12)
     assert rich.measure["chargeable_ratio"] == pytest.approx(6.0)
     assert rich.levels == ("chargeable_conductive",)
@@ -436,7 +451,7 @@ def test_an_area_holding_most_of_an_ip_fit_is_not_judged_by_it(share):
     # 1/share times the fit's own: never twice it, whatever the area holds, so it could only
     # read not chargeable, and that counted against every sulphide model. The fit says nothing
     # of the area instead.
-    found = evidence.ip_level(
+    found = geophysical_levels.ip_level(
         _strip(share), [_ip(_survey_body, lambda *a: 100.0)], CUTS.kind_cuts("ip"), adjacency=False
     )
     assert found.levels is None and "more than half" in found.reason
@@ -456,13 +471,15 @@ def test_chargeable_ground_is_judged_against_the_fits_ground_outside_the_area():
         return np.where(_band(x, 450, 550) | _band(x, 900, 925), 60.0, 5.0)
 
     cuts = CUTS.kind_cuts("ip")
-    found = evidence.ip_level(_strip(0.5), [_ip(charge, lambda *a: 100.0)], cuts, adjacency=False)
+    found = geophysical_levels.ip_level(
+        _strip(0.5), [_ip(charge, lambda *a: 100.0)], cuts, adjacency=False
+    )
     assert found.levels == ("chargeable_conductive",)
     assert found.measure["chargeable_share"] == pytest.approx(0.2)
     assert found.measure["run_chargeable_share"] == pytest.approx(0.05)
     assert found.measure["chargeable_ratio"] == pytest.approx(4.0)
     # The body alone, wholly inside the area: no chargeable ground lies outside to compare with.
-    alone = evidence.ip_level(
+    alone = geophysical_levels.ip_level(
         _strip(0.5), [_ip(_survey_body, lambda *a: 100.0)], cuts, adjacency=False
     )
     assert alone.levels == ("chargeable_conductive",)
@@ -483,12 +500,12 @@ def test_an_area_is_judged_only_by_the_fits_that_reach_beyond_it():
         source="line L1",
     )
     cuts = CUTS.kind_cuts("ip")
-    found = evidence.ip_level(AREA, [line, _ip(_hot, lambda *a: 100.0)], cuts)
+    found = geophysical_levels.ip_level(AREA, [line, _ip(_hot, lambda *a: 100.0)], cuts)
     assert found.levels == ("chargeable_conductive",)
     assert found.measure["cells"] == 512
     assert [item["model"] for item in found.measure["models"]] == ["model"]
     assert [item["model"] for item in found.measure["fits_not_judging"]] == ["line L1"]
-    alone = evidence.ip_level(AREA, [line], cuts)
+    alone = geophysical_levels.ip_level(AREA, [line], cuts)
     assert alone.levels is None and "line L1" in alone.reason
 
 
@@ -499,7 +516,7 @@ def test_an_area_reads_only_chargeable_or_not_and_a_body_keeps_its_neighbours():
     rows = compiled.model.likelihoods["ip"]
     # A chargeable band from 150 m east of the area: beside it, not under it.
     beside = _ip(lambda x, y, d: np.where(_band(x, 750, 850), 30.0, 2.0), lambda *a: 100.0)
-    inputs = evidence.EvidenceInputs(ip=[beside])
+    inputs = evidence_inputs.EvidenceInputs(ip=[beside])
     area = evidence.assemble(AREA, inputs, compiled)["ip"]
     assert area.levels == ("adjacent_chargeable", "not_chargeable")
     assert "chargeable or not only" in area.reason
@@ -509,12 +526,14 @@ def test_an_area_reads_only_chargeable_or_not_and_a_body_keeps_its_neighbours():
         chargeable = row["chargeable_conductive"] + row["chargeable_resistive"]
         assert scored["contributions"]["ip"]["likelihood"][key] == pytest.approx(1 - chargeable)
     # A body the same distance away reads the chargeable ground beside it.
-    body = replace(AREA, kind=evidence.BODY, footprint=box(600, 400, 700, 600), depth_to_m=200.0)
+    body = replace(
+        AREA, kind=evidence_inputs.BODY, footprint=box(600, 400, 700, 600), depth_to_m=200.0
+    )
     near = evidence.assemble(body, inputs, compiled)["ip"]
     assert near.levels == ("adjacent_chargeable",)
     # A concentrated band under the area still reads chargeable.
     under = _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0)
-    rich = evidence.assemble(AREA, evidence.EvidenceInputs(ip=[under]), compiled)["ip"]
+    rich = evidence.assemble(AREA, evidence_inputs.EvidenceInputs(ip=[under]), compiled)["ip"]
     assert rich.levels == ("chargeable_conductive",)
 
 
@@ -529,9 +548,9 @@ def test_each_line_is_judged_against_its_own_background():
         _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0),
         source="line L2",
     )
-    alone = evidence.ip_level(AREA, [band], CUTS.kind_cuts("ip"))
+    alone = geophysical_levels.ip_level(AREA, [band], CUTS.kind_cuts("ip"))
     assert alone.levels == ("chargeable_conductive",)
-    both = evidence.ip_level(AREA, [everywhere, band], CUTS.kind_cuts("ip"))
+    both = geophysical_levels.ip_level(AREA, [everywhere, band], CUTS.kind_cuts("ip"))
     shares = {item["model"]: item["run_chargeable_share"] for item in both.measure["models"]}
     assert shares == pytest.approx({"model": 1.0, "line L2": 1 / 12})
     expected = (1.0 * 512 + 512 / 12) / 1024
@@ -545,10 +564,12 @@ def test_each_cell_is_judged_by_its_own_runs_threshold():
 
     cells = _ip(_hot, lambda *a: 100.0)
     unjudged = replace(cells, chargeable_mv_v=None, source="line L9")
-    found = evidence.ip_level(AREA, [unjudged], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [unjudged], CUTS.kind_cuts("ip"))
     assert found.levels is None and "line L9" in found.reason
     high = replace(cells, chargeable_mv_v=50.0)
-    assert evidence.ip_level(AREA, [high], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
+    assert geophysical_levels.ip_level(AREA, [high], CUTS.kind_cuts("ip")).levels == (
+        "not_chargeable",
+    )
 
 
 def _resistivity(rho, **extra) -> Cells:
@@ -563,17 +584,20 @@ def test_resistivity_is_read_against_the_shells_the_run_drew():
 
     conductive = _resistivity(lambda x, y, d: np.where(_band(x, 400, 550), 50.0, 500.0))
     cuts = CUTS.kind_cuts("resistivity")
-    no_shell = evidence.resistivity_level(AREA, [conductive], cuts)
+    no_shell = geophysical_levels.resistivity_level(AREA, [conductive], cuts)
     assert no_shell.levels is None and "conductor shell" in no_shell.reason
     shelled = replace(conductive, conductor_ms_m=10.0)
-    assert evidence.resistivity_level(AREA, [shelled], cuts).levels == ("conductive",)
+    assert geophysical_levels.resistivity_level(AREA, [shelled], cuts).levels == ("conductive",)
     resistive = replace(shelled, value=np.full(shelled.value.size, 500.0))
     # Without a resistor shell, ground outside the conductors is resistive or neutral.
-    assert evidence.resistivity_level(AREA, [resistive], cuts).levels == ("resistive", "neutral")
-    assert evidence.resistivity_level(
+    assert geophysical_levels.resistivity_level(AREA, [resistive], cuts).levels == (
+        "resistive",
+        "neutral",
+    )
+    assert geophysical_levels.resistivity_level(
         AREA, [replace(resistive, resistor_ohm_m=400.0)], cuts
     ).levels == ("resistive",)
-    assert evidence.resistivity_level(
+    assert geophysical_levels.resistivity_level(
         AREA, [replace(resistive, resistor_ohm_m=1000.0)], cuts
     ).levels == ("neutral",)
 
@@ -876,8 +900,8 @@ def _system(counts, *, minimum=2):
     from rasterio.transform import from_origin
 
     counts = np.asarray(counts, dtype=np.uint8)
-    observed = counts != evidence.NOT_OBSERVED
-    return evidence.SystemRaster(
+    observed = counts != evidence_inputs.NOT_OBSERVED
+    return evidence_inputs.SystemRaster(
         "porphyry",
         counts,
         from_origin(0.0, 1000.0, 10.0, 10.0),
@@ -890,7 +914,7 @@ def _system(counts, *, minimum=2):
 def test_a_system_is_expressed_where_it_stands_above_its_runs_own_share():
     counts = np.ones((100, 100), dtype=np.uint8)
     counts[40:60, 40:60] = 3  # rows 40-60 run from 600 m down to 400 m north
-    counts[:, 90:] = evidence.NOT_OBSERVED
+    counts[:, 90:] = evidence_inputs.NOT_OBSERVED
     system = _system(counts)
     cuts = CUTS.kind_cuts("mineral_system")
     inside = evidence.mineral_system_levels(AREA.footprint, {"porphyry": system}, cuts)
@@ -1164,12 +1188,12 @@ def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_read
     # As read: a joint model's east fit and its resistivity name their common line.
     fits, layers, _bodies, _facts = read_ip([_grouped_ip3d_run(tmp_path, (0, 1))], [], 32648, [])
     east = Target(
-        "area:east", evidence.AREA, "east", "east",
+        "area:east", evidence_inputs.AREA, "east", "east",
         box(600_125, 5_000_050, 600_200, 5_000_150), 0.0, 200.0,
     )  # fmt: skip
     read = {
-        "ip": evidence.ip_level(east, fits, CUTS.kind_cuts("ip"), rule=REVIEWED_RULE),
-        "resistivity": evidence.resistivity_level(
+        "ip": geophysical_levels.ip_level(east, fits, CUTS.kind_cuts("ip"), rule=REVIEWED_RULE),
+        "resistivity": geophysical_levels.resistivity_level(
             east, layers, CUTS.kind_cuts("resistivity"), rule=REVIEWED_RULE
         ),
     }
@@ -1207,7 +1231,7 @@ def test_a_digitised_polygon_that_crosses_itself_is_measured_on_its_repaired_out
 def test_a_bodys_shape_size_and_depth_follow_the_cuts_and_an_area_shows_none():
     body = Target(
         "body:b",
-        evidence.BODY,
+        evidence_inputs.BODY,
         "b",
         "A",
         box(0, 0, 10, 10),
@@ -1236,7 +1260,7 @@ def test_a_bodys_shape_size_and_depth_follow_the_cuts_and_an_area_shows_none():
 
 def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
     compiled = _compiled()
-    inputs = evidence.EvidenceInputs(
+    inputs = evidence_inputs.EvidenceInputs(
         magnetic=[_cells(_ground)],
         missing={"geochemistry": "no assay or pXRF run was supplied"},
     )
@@ -1417,7 +1441,7 @@ def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
     assert cells.supported.any() and np.nanmax(cells.value) == pytest.approx(0.05)
     over = Target(
         "area:slab",
-        evidence.AREA,
+        evidence_inputs.AREA,
         "slab",
         "slab",
         box(CENTRE[0] - 60, CENTRE[1] - 60, CENTRE[0] + 60, CENTRE[1] + 60),
@@ -1426,7 +1450,7 @@ def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
     )
     # The column over the sheet holds about twice the run's share of high ground: only the
     # ground near the sheet is constrained, so the sheet is a sixth of the run's core.
-    column = evidence.magnetic_level(over, [cells], CUTS.kind_cuts("magnetic"))
+    column = geophysical_levels.magnetic_level(over, [cells], CUTS.kind_cuts("magnetic"))
     assert column.measure["direct_ratio"] > 1.5
     (body,) = result.bodies
     target = sources.body_target(body, "body:slab", "slab")
@@ -1435,12 +1459,12 @@ def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
     # outside it. Read as the prism of its footprint between its top and base, the dipping
     # sheet would take in most of the run's core, the ground above and below it, and the run
     # could not judge it.
-    own = evidence.magnetic_level(target, [cells], CUTS.kind_cuts("magnetic"))
+    own = geophysical_levels.magnetic_level(target, [cells], CUTS.kind_cuts("magnetic"))
     assert own.levels == ("direct",) and own.measure["direct_share"] == 1.0
     assert own.measure["run_direct_share"] == 0.0
     from dataclasses import replace
 
-    prism = evidence.magnetic_level(
+    prism = geophysical_levels.magnetic_level(
         replace(target, points=None), [cells], CUTS.kind_cuts("magnetic")
     )
     assert prism.levels is None and "more than half" in prism.reason
@@ -1504,15 +1528,20 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     assert layer is not None and layer.conductor_ms_m == 10.0 and cells.conductor_ms_m is None
     # The chargeable block: columns 2-5 of the 25 m grid from 600,000 E and 5,000,000 N.
     block = Target(
-        "area:block", evidence.AREA, "block", "block",
+        "area:block", evidence_inputs.AREA, "block", "block",
         box(600_050, 5_000_050, 600_150, 5_000_150), 0.0, 200.0,
     )  # fmt: skip
-    ip = evidence.ip_level(block, [cells], CUTS.kind_cuts("ip"))
+    ip = geophysical_levels.ip_level(block, [cells], CUTS.kind_cuts("ip"))
     assert ip.levels == ("chargeable_conductive",)
-    resistivity = evidence.resistivity_level(block, [layer], CUTS.kind_cuts("resistivity"))
+    resistivity = geophysical_levels.resistivity_level(
+        block, [layer], CUTS.kind_cuts("resistivity")
+    )
     assert resistivity.levels == ("conductive",)
     # The chargeability fit's cells are no resistivity evidence of their own.
-    assert evidence.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity")).levels is None
+    assert (
+        geophysical_levels.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity")).levels
+        is None
+    )
 
 
 def _grouped_ip3d_run(tmp_path, order):
@@ -1549,7 +1578,7 @@ def test_a_joint_models_resistivity_is_read_once_whatever_the_order_of_its_fits(
     # Ground under the east fit's line only: read with the first fit's lattice, the
     # resistivity there was lost whenever the west fit came first.
     east = Target(
-        "area:east", evidence.AREA, "east", "east",
+        "area:east", evidence_inputs.AREA, "east", "east",
         box(600_125, 5_000_050, 600_200, 5_000_150), 0.0, 200.0,
     )  # fmt: skip
     cuts = CUTS.kind_cuts("resistivity")
@@ -1566,7 +1595,7 @@ def test_a_joint_models_resistivity_is_read_once_whatever_the_order_of_its_fits(
         assert layer.readings == ("sha256:T1-hash", "sha256:T2-hash", "sha256:T3-hash")
         assert sorted(fit.readings for fit in fits) == [("sha256:T1-hash",), ("sha256:T2-hash",)]
         assert any(item["model"] == "resistivity" and item["read"] for item in facts)
-        found.append(evidence.resistivity_level(east, [layer], cuts))
+        found.append(geophysical_levels.resistivity_level(east, [layer], cuts))
     first, second = found
     assert first.observed and first.levels == second.levels
     assert first.measure == second.measure
@@ -1606,13 +1635,15 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     assert not layer.supported[layer.x < 600_025.0].any()
     assert layer.supported[layer.x > 600_025.0].all()
     strip = Target(
-        "area:strip", evidence.AREA, "strip", "strip",
+        "area:strip", evidence_inputs.AREA, "strip", "strip",
         box(600_000, 5_000_000, 600_020, 5_000_200), 0.0, 200.0,
     )  # fmt: skip
-    floored = evidence.ReadingRule(resistivity_sensitivity_floor=True)
-    found = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"), rule=floored)
+    floored = evidence_inputs.ReadingRule(resistivity_sensitivity_floor=True)
+    found = geophysical_levels.resistivity_level(
+        strip, [layer], CUTS.kind_cuts("resistivity"), rule=floored
+    )
     assert found.levels is None and "sensitivity floor" in found.reason
-    unfloored = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
+    unfloored = geophysical_levels.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
     assert unfloored.reason == "no joint 3-D model's resistivity DOI reaches the ground under it"
 
 
@@ -1666,7 +1697,7 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     cells = sources.ip_volume_cells(model, result, metadata, "IP3D")
     body = sources.body_target(result.bodies[0], "body:ip", "block")
     assert body.selected == {"ip": ("chargeable_conductive", "chargeable_resistive")}
-    found = evidence.assemble(body, evidence.EvidenceInputs(ip=[cells]), compiled)
+    found = evidence.assemble(body, evidence_inputs.EvidenceInputs(ip=[cells]), compiled)
     assert found["ip"].levels == ("chargeable_conductive",)
     assert found["ip"].given == ("chargeable_conductive", "chargeable_resistive")
     scored = evidence_contract.score(compiled, found)
@@ -1682,7 +1713,7 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     _owner, lattice = sources.lattice_cells(magnetic, drawn, "MAG:SCALAR")
     sheet = sources.body_target(drawn.bodies[0], "body:sheet", "slab")
     assert sheet.selected == {"magnetic": ("direct",)}
-    found = evidence.assemble(sheet, evidence.EvidenceInputs(magnetic=[lattice]), compiled)
+    found = evidence.assemble(sheet, evidence_inputs.EvidenceInputs(magnetic=[lattice]), compiled)
     assert found["magnetic"].levels == found["magnetic"].given == ("direct",)
     scored = evidence_contract.score(compiled, {"magnetic": found["magnetic"]})
     assert set(scored["contributions"]["magnetic"]["likelihood"].values()) == {1.0}
@@ -1724,14 +1755,21 @@ def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
     assert cells.chargeable_mv_v == 10.0
     assert cells.supported.sum() == np.count_nonzero(line.admitted("ip"))
     assert cells.resistivity_split_ohm_m is not None
-    over = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 300, N0 + 50), 0, 200)
-    found = evidence.ip_level(over, [cells], CUTS.kind_cuts("ip"))
+    over = Target(
+        "area:l", evidence_inputs.AREA, "l", "l", box(E0, N0 - 50, E0 + 300, N0 + 50), 0, 200
+    )
+    found = geophysical_levels.ip_level(over, [cells], CUTS.kind_cuts("ip"))
     assert found.levels is not None and found.measure["cells"] > 0
     # An area over most of the line leaves too little of the line outside it to judge it by.
-    most = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 500, N0 + 50), 0, 200)
-    assert evidence.ip_level(most, [cells], CUTS.kind_cuts("ip")).levels is None
+    most = Target(
+        "area:l", evidence_inputs.AREA, "l", "l", box(E0, N0 - 50, E0 + 500, N0 + 50), 0, 200
+    )
+    assert geophysical_levels.ip_level(most, [cells], CUTS.kind_cuts("ip")).levels is None
     # A line draws no shells, so it says nothing of the resistivity evidence.
-    assert evidence.resistivity_level(over, [cells], CUTS.kind_cuts("resistivity")).levels is None
+    assert (
+        geophysical_levels.resistivity_level(over, [cells], CUTS.kind_cuts("resistivity")).levels
+        is None
+    )
 
 
 def test_an_assay_runs_soils_give_the_molybdenum_suite_its_strength(tmp_path):
@@ -1783,14 +1821,16 @@ def test_the_magnetic_level_keeps_what_does_not_depend_on_the_target_between_tar
     cells = _cells(_with_body(575, 650))
     cuts = CUTS.kind_cuts("magnetic")
     cache: dict = {}
-    first = evidence.magnetic_level(AREA, [cells], cuts, cache)
+    first = geophysical_levels.magnetic_level(AREA, [cells], cuts, cache)
     built = []
-    real = evidence.magnetic_background
-    monkeypatch.setattr(evidence, "magnetic_background", lambda *a: built.append(1) or real(*a))
-    again = evidence.magnetic_level(AREA, [cells], cuts, cache)
+    real = geophysical_levels.magnetic_background
+    monkeypatch.setattr(
+        geophysical_levels, "magnetic_background", lambda *a: built.append(1) or real(*a)
+    )
+    again = geophysical_levels.magnetic_level(AREA, [cells], cuts, cache)
     assert built == []
     assert (again.levels, again.measure) == (first.levels, first.measure)
-    assert evidence.magnetic_level(AREA, [cells], cuts).levels == first.levels
+    assert geophysical_levels.magnetic_level(AREA, [cells], cuts).levels == first.levels
 
 
 # --------------------------------------------------------------------------- one reading per place
@@ -1858,7 +1898,7 @@ def test_refining_a_mesh_changes_no_share_of_ground():
     cuts = CUTS.kind_cuts("ip")
 
     def ip(models):
-        return evidence.ip_level(AREA, models, cuts, rule=GROUND)
+        return geophysical_levels.ip_level(AREA, models, cuts, rule=GROUND)
 
     coarse = _ip(_hot, lambda x, y, d: np.where(_band(x, 450, 550), 50.0, 500.0))
     fine = _refined(coarse)
@@ -1872,13 +1912,13 @@ def test_refining_a_mesh_changes_no_share_of_ground():
     magnetic = _cells(_with_body(450, 550, 450, 550))
     cuts = CUTS.kind_cuts("magnetic")
     _same_reading(
-        evidence.magnetic_level(AREA, [magnetic], cuts, rule=GROUND),
-        evidence.magnetic_level(AREA, [_refined(magnetic)], cuts, rule=GROUND),
+        geophysical_levels.magnetic_level(AREA, [magnetic], cuts, rule=GROUND),
+        geophysical_levels.magnetic_level(AREA, [_refined(magnetic)], cuts, rule=GROUND),
     )
     # The method of record counts cells: the refined section's eight cells to the 3-D model's
     # one move the pooled share, the defect ground_weighting corrects.
-    by_count = evidence.ip_level(AREA, [coarse, _refined(line)], CUTS.kind_cuts("ip"))
-    plain = evidence.ip_level(AREA, [coarse, line], CUTS.kind_cuts("ip"))
+    by_count = geophysical_levels.ip_level(AREA, [coarse, _refined(line)], CUTS.kind_cuts("ip"))
+    plain = geophysical_levels.ip_level(AREA, [coarse, line], CUTS.kind_cuts("ip"))
     assert by_count.measure["chargeable_share"] != plain.measure["chargeable_share"]
 
 
@@ -1893,10 +1933,12 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
     )
     own = {}
     for cells in (model, line):
-        alone = evidence.ip_level(AREA, [cells], cuts, rule=GROUND)
+        alone = geophysical_levels.ip_level(AREA, [cells], cuts, rule=GROUND)
         own[cells.source] = alone.measure["chargeable_share"]
     assert own == pytest.approx({"model": 0.25, "line L": 0.5})
-    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts, rule=GROUND)
+    found = geophysical_levels.ip_level(
+        AREA, evidence_ownership.one_per_place([model, line]), cuts, rule=GROUND
+    )
     scored = {item["model"]: item for item in found.representation["scored"]}
     assert {name: item["support_unit"] for name, item in scored.items()} == {
         "model": "m3",
@@ -1920,7 +1962,7 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
     )
     assert abs(pooled - by_support) > 0.05 and abs(pooled - by_count) > 0.05
     # The method of record pools the two as one population of cells: by count.
-    plain = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts)
+    plain = geophysical_levels.ip_level(AREA, evidence_ownership.one_per_place([model, line]), cuts)
     assert plain.measure["chargeable_share"] == pytest.approx(by_count)
     # Refining either model's mesh, or both, over the same support changes no contribution to
     # the scores: the same reading, weight and posterior.
@@ -1930,7 +1972,9 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
         [model, _refined(line)],
         [_refined(model), _refined(line)],
     ):
-        again = evidence.ip_level(AREA, evidence.one_per_place(refined), cuts, rule=GROUND)
+        again = geophysical_levels.ip_level(
+            AREA, evidence_ownership.one_per_place(refined), cuts, rule=GROUND
+        )
         _same_reading(found, again)
         after = evidence_contract.score(CUTS, {"ip": again})
         assert evidence_contract.weights(CUTS, {"ip": again}) == pytest.approx(
@@ -1951,8 +1995,10 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
     model = _ip(_hot, lambda *a: 100.0, readings=("sha256:L",))
     # The 2.5-D section of the same line reads nothing chargeable under the area.
     line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("sha256:L",))
-    alone = evidence.ip_level(AREA, [model], cuts, rule=GROUND)
-    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts, rule=GROUND)
+    alone = geophysical_levels.ip_level(AREA, [model], cuts, rule=GROUND)
+    found = geophysical_levels.ip_level(
+        AREA, evidence_ownership.one_per_place([model, line]), cuts, rule=GROUND
+    )
     _same_reading(alone, found)
     assert found.source == ("model",)
     record = found.representation
@@ -1970,7 +2016,9 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
     # A section of other readings is evidence of its own, weighed by the share of the plan it
     # sees (a strip half the area wide) against the model's whole plan, not by its cells.
     other_line = replace(line, readings=("sha256:M",))
-    both = evidence.ip_level(AREA, evidence.one_per_place([model, other_line]), cuts, rule=GROUND)
+    both = geophysical_levels.ip_level(
+        AREA, evidence_ownership.one_per_place([model, other_line]), cuts, rule=GROUND
+    )
     assert both.source == ("model", "line L")
     plan = {item["model"]: item["plan_share"] for item in both.representation["scored"]}
     assert plan == pytest.approx({"model": 1.0, "line L": 0.5})
@@ -1980,11 +2028,11 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
 def test_a_section_reads_the_ground_below_the_3d_models_depth_of_investigation():
     model = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: d < 100.0, readings=("L",))
     line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("L",))
-    model, line = evidence.one_per_place([model, line])
+    model, line = evidence_ownership.one_per_place([model, line])
     assert line.owner is not None and line.owners == ("model",)
     # The model owns the section's places inside its DOI; the section keeps those below.
     assert np.array_equal(line.owner < 0, line.depth > 100.0)
-    found = evidence.ip_level(AREA, [model, line], CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, [model, line], CUTS.kind_cuts("ip"))
     kinds = {item["model"]: item["kind"] for item in found.representation["scored"]}
     assert kinds == {"model": "joint 3-D model", "line L": "2.5-D section"}
 
@@ -1995,7 +2043,10 @@ def test_no_rule_gives_a_place_to_a_model_that_does_not_interpret_it():
     line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("L",))
     beside = np.abs(model.y - 500.0) <= CELL / 2.0
     for ownership, first in (("provisional", "3-D model"), ("reversed", "2.5-D section")):
-        owned = {cells.source: cells for cells in evidence.one_per_place([model, line], ownership)}
+        owned = {
+            cells.source: cells
+            for cells in evidence_ownership.one_per_place([model, line], ownership)
+        }
         on_model, on_line = owned["model"], owned["line L"]
         assert on_model.ownership == on_line.ownership == ownership
         # Below the model's depth of investigation the section keeps every place, whatever the
@@ -2015,12 +2066,12 @@ def test_no_rule_gives_a_place_to_a_model_that_does_not_interpret_it():
         (entry,) = loser.owned_by(np.ones(loser.value.size, bool))
         assert entry == {
             "model": winner.source,
-            "rule": evidence.OWNERSHIP[ownership][0],
+            "rule": evidence_inputs.OWNERSHIP[ownership][0],
             "cells": int(taken.sum()),
         }
         assert entry["rule"].startswith(first)
     with pytest.raises(ValueError, match="ownership"):
-        evidence.one_per_place([model, line], "finest")  # ty: ignore[invalid-argument-type]
+        evidence_ownership.one_per_place([model, line], "finest")  # ty: ignore[invalid-argument-type]
 
 
 def test_with_ownership_off_every_model_reads_every_place_it_interprets():
@@ -2029,9 +2080,9 @@ def test_with_ownership_off_every_model_reads_every_place_it_interprets():
 
     model = _ip(_hot, lambda *a: 100.0, readings=("L",))
     line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("L",))
-    kept = evidence.one_per_place([model, line], "off")
+    kept = evidence_ownership.one_per_place([model, line], "off")
     assert kept == [model, line] and all(cells.owner is None for cells in kept)
-    found = evidence.ip_level(AREA, kept, CUTS.kind_cuts("ip"))
+    found = geophysical_levels.ip_level(AREA, kept, CUTS.kind_cuts("ip"))
     assert found.source == ("model", "line L")
     assert found.representation["unscored"] == []
 
@@ -2039,13 +2090,13 @@ def test_with_ownership_off_every_model_reads_every_place_it_interprets():
 def test_the_reversed_rule_reverses_each_key_but_the_name():
     west, east = _overlapping(east_cell=12.5)
     # Provisional: the finer east model owns all of the overlap, by its cell.
-    first, second = evidence.one_per_place([west, east])
+    first, second = evidence_ownership.one_per_place([west, east])
     assert (_owners(second) < 0).all()
     overlap = _owners(first) >= 0
     assert first.owner_rule is not None and (first.owner_rule[overlap] == 1).all()
     # Reversed: the coarser west model owns it, by its cell, so a run can show how far the
     # results rest on the rule.
-    first, second = evidence.one_per_place([west, east], "reversed")
+    first, second = evidence_ownership.one_per_place([west, east], "reversed")
     assert (_owners(first) < 0).all()
     overlap = _owners(second) >= 0
     assert np.array_equal(overlap, east.x < 600)
@@ -2055,7 +2106,7 @@ def test_the_reversed_rule_reverses_each_key_but_the_name():
     ]
     # Equal cells: each model owns the far side of the midway between the cores, by distance.
     west, east = _overlapping()
-    first, second = evidence.one_per_place([west, east], "reversed")
+    first, second = evidence_ownership.one_per_place([west, east], "reversed")
     assert np.array_equal(_owners(first) < 0, (west.x < 400) | (west.x > 500))
     assert first.owner_rule is not None
     assert set(first.owner_rule[_owners(first) >= 0].tolist()) == {2}
@@ -2093,33 +2144,37 @@ def _owners(cells: Cells) -> np.ndarray:
 
 def test_each_place_two_models_of_one_survey_interpret_is_read_once():
     west, east = _overlapping()
-    first, second = evidence.one_per_place([west, east])
+    first, second = evidence_ownership.one_per_place([west, east])
     # Equal cells: each owns the overlap on its own side of the midway between their cores.
     assert np.array_equal(_owners(first) < 0, west.x < 500)
     assert np.array_equal(_owners(second) < 0, east.x > 500)
     # The owner does not depend on the order the models were read in.
-    swapped = {cells.source: _owners(cells) for cells in evidence.one_per_place([east, west])}
+    swapped = {
+        cells.source: _owners(cells) for cells in evidence_ownership.one_per_place([east, west])
+    }
     assert np.array_equal(swapped["west"], _owners(first))
     assert np.array_equal(swapped["east"], _owners(second))
     # Padding outside a core moves no centre: the boundary stays midway between the cores.
     west, east = _overlapping(padded=True)
-    first, second = evidence.one_per_place([west, east])
+    first, second = evidence_ownership.one_per_place([west, east])
     assert np.array_equal((_owners(first) < 0) & west.supported, west.supported & (west.x < 500))
     assert np.array_equal((_owners(second) < 0) & east.supported, east.supported & (east.x > 500))
     # A finer model owns all of the overlap.
     west, east = _overlapping(east_cell=12.5)
-    first, second = evidence.one_per_place([west, east])
+    first, second = evidence_ownership.one_per_place([west, east])
     assert np.array_equal(_owners(first) < 0, west.x < 400) and (_owners(second) < 0).all()
 
 
 def test_two_models_of_one_survey_count_the_ground_once_and_two_surveys_both_count():
     cuts = CUTS.kind_cuts("magnetic")
     west, _ = _overlapping()
-    alone = evidence.magnetic_level(AREA, [west], cuts)
+    alone = geophysical_levels.magnetic_level(AREA, [west], cuts)
     # A copy of the same model, as two scopes inverting the same readings over the same ground
     # would give: read once, the reading is the model's own.
     copy = replace(west, source="copy")
-    found = evidence.magnetic_level(AREA, evidence.one_per_place([west, copy]), cuts)
+    found = geophysical_levels.magnetic_level(
+        AREA, evidence_ownership.one_per_place([west, copy]), cuts
+    )
     _same_reading(alone, found)
     assert len(found.representation["scored"]) == 1
     (other,) = found.representation["unscored"]
@@ -2129,7 +2184,9 @@ def test_two_models_of_one_survey_count_the_ground_once_and_two_surveys_both_cou
     assert found.representation["disagrees"] is False
     # Two surveys (a flown and a walked one) are independent readings: both are scored.
     walked = replace(west, source="walked", readings=("sha256:walked",))
-    found = evidence.magnetic_level(AREA, evidence.one_per_place([west, walked]), cuts)
+    found = geophysical_levels.magnetic_level(
+        AREA, evidence_ownership.one_per_place([west, walked]), cuts
+    )
     assert set(found.source) == {"west", "walked"}
     assert found.representation["unscored"] == []
 
@@ -2148,35 +2205,35 @@ def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
         "slope", "magnetic", x, np.arange(20.0) * 1000.0 * (x > 1000), depth, value,
         np.ones(20, bool), z=ground - depth, cell_m=CELL,
     )  # fmt: skip
-    background = evidence.magnetic_background(cells, cuts)
+    background = geophysical_levels.magnetic_background(cells, cuts)
     assert background.high.tolist()[:3] == [True, False, False]
     assert background.halo.tolist()[:3] == [False, False, True]
     # Cells without an elevation have no distances in three dimensions.
     with pytest.raises(ValueError, match="elevation"):
-        evidence.magnetic_background(replace(cells, z=None), cuts)
+        geophysical_levels.magnetic_background(replace(cells, z=None), cuts)
 
 
 def test_the_ip_counts_as_the_share_of_the_plan_it_sees_without_a_step():
     cuts = CUTS.kind_cuts("ip")
     # A 1,250 m strip of ground sampled in 50 columns; the fit sees 24 or 25 of them.
-    strip = Target("area:S", evidence.AREA, "S", "S", box(0, 400, 1250, 425), 0.0, 200.0)
+    strip = Target("area:S", evidence_inputs.AREA, "S", "S", box(0, 400, 1250, 425), 0.0, 200.0)
     found = {
-        (cut, rule): evidence.ip_level(
+        (cut, rule): geophysical_levels.ip_level(
             strip,
             [_ip(_hot, lambda *a: 100.0, supported=lambda x, y, d, c=cut: x < c)],
             cuts,
             rule=rule,
         )
         for cut in (575.0, 600.0)
-        for rule in (PARTIAL, evidence.ReadingRule())
+        for rule in (PARTIAL, evidence_inputs.ReadingRule())
     }
     assert found[(575.0, PARTIAL)].observed and found[(600.0, PARTIAL)].observed
     assert found[(575.0, PARTIAL)].levels == found[(600.0, PARTIAL)].levels
     assert found[(575.0, PARTIAL)].support.weight == pytest.approx(0.48)
     assert found[(600.0, PARTIAL)].support.weight == pytest.approx(0.50)
     # The method of record steps from nothing to a half at minimum_coverage.
-    assert not found[(575.0, evidence.ReadingRule())].observed
-    assert found[(600.0, evidence.ReadingRule())] == found[(600.0, PARTIAL)]
+    assert not found[(575.0, evidence_inputs.ReadingRule())].observed
+    assert found[(600.0, evidence_inputs.ReadingRule())] == found[(600.0, PARTIAL)]
 
 
 def test_a_bodys_shape_size_and_depth_share_one_weight():

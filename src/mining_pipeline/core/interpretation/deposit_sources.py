@@ -16,8 +16,8 @@ form:
 * a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
 * every model names the readings it was fitted to (``Cells.readings``: each IP line's source
   file by its hash, :func:`line_readings`; a magnetic scope's survey files,
-  :func:`magnetic_readings`), by which ``deposit_evidence.one_per_place`` knows two models stand
-  for the same readings;
+  :func:`magnetic_readings`), by which ``evidence_ownership.one_per_place`` knows two models
+  stand for the same readings;
 * surface samples are judged against their population's fence (:func:`judged_samples`), each
   result carrying its element's reliability (a pXRF element's from its laboratory gate), a pXRF
   result of a sample a laboratory population also reports is left out for the laboratory's
@@ -42,7 +42,8 @@ import numpy as np
 from pydantic import Field, field_validator
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
-from mining_pipeline.core.interpretation.deposit_evidence import (
+from mining_pipeline.core.interpretation.deposit_models import LEVELS
+from mining_pipeline.core.interpretation.evidence_inputs import (
     BODY,
     NOT_OBSERVED,
     Cells,
@@ -50,7 +51,6 @@ from mining_pipeline.core.interpretation.deposit_evidence import (
     SystemRaster,
     Target,
 )
-from mining_pipeline.core.interpretation.deposit_models import LEVELS
 
 __all__ = [
     "SELECTED_BY",

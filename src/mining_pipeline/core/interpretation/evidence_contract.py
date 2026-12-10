@@ -4,10 +4,11 @@ observation is weighted and scored.
 Every operation that scores the deposit evidence reads it through this contract: the deposit
 hypotheses (areas and bodies) and the deposit maps (each cell a window), the deposit check, the
 update after drilling, the stability of the ranking and the value of information. Each kind of
-evidence is read once, by one reader (``deposit_evidence``), into an :class:`Observation` that
-carries, beside its levels, the support it rests on (:class:`Support`), the runs it was read
-from, which representation of its readings was scored where several stand for them
-(:attr:`Observation.representation`) and its reliability (:class:`Reliability`). It is scored
+evidence is read once, by one reader (``deposit_evidence``, ``geophysical_levels``), into an
+:class:`Observation` that carries, beside its levels, the support it rests on
+(:class:`Support`), the runs it was read from, which representation of its readings was scored
+where several stand for them (:attr:`Observation.representation`) and its reliability
+(:class:`Reliability`). It is scored
 with one exponent (:func:`weights`): its dependency group's share (:func:`group_shares`,
 :func:`dependency_group`) times its support's weight times its reliability. One without a
 reliability is set aside: recorded with its levels, never scored. :func:`score` is the one
@@ -147,7 +148,7 @@ class Observation:
 
     ``representation``, for a kind read from model cells, records which representation of the
     readings was scored under the target and which was not, where several models stand for the
-    same readings (``deposit_evidence.one_per_place``): ``scored``, each model scored with its
+    same readings (``evidence_ownership.one_per_place``): ``scored``, each model scored with its
     kind, cells, physical support and the share of the level it carries; ``unscored``, each
     model whose cells under the target another representation of the same readings owns, with
     the models that own them; ``unscored_level``, what those cells alone would read, and
@@ -155,7 +156,7 @@ class Observation:
     scored.
 
     ``readings`` names the readings the models it was scored from were fitted to
-    (``deposit_evidence.Cells.readings``), by which two kinds read from one acquisition are
+    (``evidence_inputs.Cells.readings``), by which two kinds read from one acquisition are
     known to depend on each other (:func:`dependency_group`).
     """
 

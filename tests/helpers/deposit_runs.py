@@ -138,7 +138,7 @@ def hypotheses_run(
     (easting, northing, elevation), their size and, optionally, each centre's depth below
     ground; a body it does not name has none. ``project`` names the licence the run records."""
 
-    from mining_pipeline.core.interpretation.deposit_evidence import Target
+    from mining_pipeline.core.interpretation.evidence_inputs import Target
 
     held = cells or {}
     return _scored_run(
@@ -186,8 +186,8 @@ def body_hypotheses_run(
     import math
     from dataclasses import replace
 
-    from mining_pipeline.core.interpretation.deposit_evidence import AREA, Target
     from mining_pipeline.core.interpretation.deposit_sources import body_target
+    from mining_pipeline.core.interpretation.evidence_inputs import AREA, Target
     from mining_pipeline.engine.workflows.deposit_hypotheses import read_ip, read_magnetics
 
     notes: list[str] = []

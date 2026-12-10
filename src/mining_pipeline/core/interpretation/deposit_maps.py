@@ -51,6 +51,7 @@ from mining_pipeline.core.interpretation.deposit_hypotheses import (
     observation_likelihood,
 )
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
+from mining_pipeline.core.interpretation.evidence_inputs import AREA, EvidenceInputs, Target
 
 __all__ = [
     "FAMILIES",
@@ -335,7 +336,7 @@ def _area_at(x: float, y: float, areas: Sequence[tuple[str, Any]]) -> str | None
 
 def evaluate(
     grid: MapGrid,
-    inputs: evidence.EvidenceInputs,
+    inputs: EvidenceInputs,
     compiled: CompiledHypotheses,
     *,
     radius_m: float,
@@ -346,7 +347,7 @@ def evaluate(
 ) -> list[dict[str, evidence_contract.Observation]]:
     """Every scored cell's observations, in the order of :meth:`MapGrid.centres`.
 
-    Each cell's window is a target of the area kind (``deposit_evidence.AREA``) from
+    Each cell's window is a target of the area kind (``evidence_inputs.AREA``) from
     ``depth_from_m`` down, belonging to the detail area its centre lies in (whose own maps
     then give its host rock), and is read by ``deposit_evidence.assemble``, the soils and rock
     chips being each population's results within its own radius of the cell (``reach``, from
@@ -367,8 +368,8 @@ def evaluate(
     found = []
     for index, (x, y) in enumerate(zip(xs, ys, strict=True)):
         name = _area_at(float(x), float(y), areas)
-        target = evidence.Target(
-            f"cell:{index}", evidence.AREA, f"cell {index}", name,
+        target = Target(
+            f"cell:{index}", AREA, f"cell {index}", name,
             window(float(x), float(y), radius_m), float(depth_from_m), math.inf,
         )  # fmt: skip
         here_soils = here_rocks = None

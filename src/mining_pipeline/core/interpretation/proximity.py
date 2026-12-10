@@ -4,7 +4,7 @@ northing and elevation.
 Halo ground is a magnetic low beside a magnetic high: low ground lying close to high ground.
 It is what the models show, not an alteration halo, which only geological evidence (logged or
 mapped alteration, assays) can show; a magnetite-destructive shell is one hypothesis for it. The
-deposit evidence (``deposit_evidence.magnetic_background``) and the drill calculation
+deposit evidence (``geophysical_levels.magnetic_background``) and the drill calculation
 (``target_sources.halo_values``) both mark it, by this one rule (:func:`halo`): a low cell is
 halo ground where the centre of a high cell lies within the distance of its own centre, the
 distance included. Distances are taken in elevation, never in depth below ground: under sloping

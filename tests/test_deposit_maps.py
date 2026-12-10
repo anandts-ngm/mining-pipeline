@@ -16,10 +16,10 @@ import pandas as pd
 import pytest
 from shapely.geometry import MultiPolygon, box
 
-from mining_pipeline.core.interpretation import deposit_evidence as evidence
 from mining_pipeline.core.interpretation import deposit_map_validation as check
 from mining_pipeline.core.interpretation import deposit_maps as maps
 from mining_pipeline.core.interpretation import evidence_contract
+from mining_pipeline.core.interpretation.evidence_inputs import Cells, EvidenceInputs
 from mining_pipeline.core.qaqc import Decision
 from tests.test_deposit_hypotheses_operation import EPSG, _runs, _specification
 
@@ -122,7 +122,7 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
         compiled.kind_cuts("geochemistry"), notes,
     )  # fmt: skip
     systems = system_rasters(Path(runs["mineral_systems_run"]), EPSG, list(compiled.systems))
-    inputs = evidence.EvidenceInputs(
+    inputs = EvidenceInputs(
         samples=surface.soils, rocks=surface.rocks, systems=systems, unjudged=surface.unjudged
     )
     grid = maps.MapGrid.over(box(600_000, 5_399_800, 601_000, 5_402_400), 400.0, EPSG)
@@ -240,7 +240,7 @@ def test_a_station_grid_wider_than_the_window_is_read_without_a_lattice(tmp_path
     compiled = load_licence(tmp_path / "test_deposit_priors.json")
     spacing, count = 300.0, 8
     samples = _soil_grid(spacing, count, across)
-    inputs = evidence.EvidenceInputs(samples=samples)
+    inputs = EvidenceInputs(samples=samples)
     grid = maps.MapGrid.over(box(-900, -900, 3_200, 3_200), 100.0, EPSG)
     reach = maps.surface_reach(samples, "soil", 250.0, 3)
     (soil,) = reach.values()
@@ -307,7 +307,7 @@ def test_ground_no_inverted_magnetic_model_covers_is_not_observed_by_the_magneti
 
     _specification(tmp_path)
     compiled = load_licence(tmp_path / "test_deposit_priors.json")
-    inverted = evidence.Cells(
+    inverted = Cells(
         source="inverted", method="magnetic",
         x=np.repeat(np.linspace(600_400, 600_600, 9), 9),
         y=np.tile(np.linspace(5_000_400, 5_000_600, 9), 9),
@@ -315,9 +315,7 @@ def test_ground_no_inverted_magnetic_model_covers_is_not_observed_by_the_magneti
         supported=np.ones(81, dtype=bool), z=np.full(81, 950.0),
     )  # fmt: skip
     grid = maps.MapGrid.over(box(600_000, 5_000_000, 601_000, 5_001_000), 250.0, EPSG)
-    cells = maps.evaluate(
-        grid, evidence.EvidenceInputs(magnetic=[inverted]), compiled, radius_m=150.0
-    )
+    cells = maps.evaluate(grid, EvidenceInputs(magnetic=[inverted]), compiled, radius_m=150.0)
     x, y = grid.centres()
     far = (np.abs(x - 600_500) > 300) | (np.abs(y - 5_000_500) > 300)
     assert far.any()

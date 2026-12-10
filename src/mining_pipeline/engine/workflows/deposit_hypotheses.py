@@ -21,9 +21,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.interpretation.deposit_evidence import Ownership, ReadingRule
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.interpretation.evidence_contract import dependence
+from mining_pipeline.core.interpretation.evidence_inputs import (
+    AREA,
+    BODY,
+    EvidenceInputs,
+    Ownership,
+    ReadingRule,
+    Target,
+)
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import geology_map, sheet_package
 
@@ -81,11 +88,11 @@ class EvidenceSettings(BaseModel):
     records them in its facts (``evidence_settings``).
 
     - ``ownership`` (fixes 6 and 8): how a place two models of the same readings interpret is
-      read (``deposit_evidence.Ownership``): by every model that interprets it (``off``), or by
+      read (``evidence_inputs.Ownership``): by every model that interprets it (``off``), or by
       one, given by the provisional rule or by its reverse (``provisional``, ``reversed``).
     - ``ground_weighting`` (fix 6): every model cell counted by its physical size, the models
       pooled by the share of a target's plan each sees, and a magnetic run's levels taken by
-      volume (``deposit_evidence.ReadingRule``).
+      volume (``evidence_inputs.ReadingRule``).
     - ``ip_partial_coverage``: the IP counts as the share of a target's plan its fits see,
       however small, where otherwise it is not observed below the catalogue's
       ``minimum_coverage``.
@@ -223,7 +230,7 @@ def read_magnetics(
     Each model names the survey files its scope was inverted from, as its run's campaign
     manifest records them (``deposit_sources.magnetic_readings``), and where two models of one
     survey interpret the same place it is owned by one where ``settings.ownership`` names a rule
-    (``deposit_evidence.one_per_place``); each model's record counts the places another owns,
+    (``evidence_ownership.one_per_place``); each model's record counts the places another owns,
     by owner and by the key of the rule that gave them."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
@@ -295,13 +302,13 @@ def missing_reasons(
 
 def _one_per_place(cells: list, facts: list[dict[str, Any]], ownership: Ownership) -> list:
     """``cells`` with each place several models of the same readings interpret owned by one
-    (``deposit_evidence.one_per_place``, by the rule ``ownership`` names), each model's record
+    (``evidence_ownership.one_per_place``, by the rule ``ownership`` names), each model's record
     (``facts``, by its ``source``) counting the interpreted places another model owns, by owner
     and by the key of the rule that gave them (``Cells.owned_by``)."""
 
     import numpy as np
 
-    from mining_pipeline.core.interpretation.deposit_evidence import one_per_place
+    from mining_pipeline.core.interpretation.evidence_ownership import one_per_place
 
     cells = one_per_place(cells, ownership)
     records = {item.get("source"): item for item in facts}
@@ -331,7 +338,7 @@ def read_ip(
     (``ip.model_support.resistivity_model_support``), even where every fit is withheld; with
     ``settings.resistivity_sensitivity_floor`` only above its DC fit's sensitivity floor. Where
     a joint 3-D model and a 2.5-D section of one of its lines interpret the same place, it is
-    owned by one where ``settings.ownership`` names a rule (``deposit_evidence.one_per_place``),
+    owned by one where ``settings.ownership`` names a rule (``evidence_ownership.one_per_place``),
     as are places two joint models of the same lines share."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
@@ -663,7 +670,7 @@ def execute(
     compiled = replace(compiled, dependence=spec.dependence())
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
-    inputs = evidence.EvidenceInputs(
+    inputs = EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
         resistivity=resistivity,
@@ -676,7 +683,7 @@ def execute(
         rule=spec.reading_rule(),
     )
     targets = [
-        evidence.Target(f"area:{name}", evidence.AREA, name, name, geometry, 0.0, math.inf)
+        Target(f"area:{name}", AREA, name, name, geometry, 0.0, math.inf)
         for name, geometry in areas
     ]
     for label, run_id, body in (*magnetic_bodies, *ip_bodies):
@@ -729,7 +736,7 @@ def execute(
     )
     return {
         "areas": facts["areas"],
-        "bodies": len([t for t in targets if t.kind == evidence.BODY]),
+        "bodies": len([t for t in targets if t.kind == BODY]),
         "outputs": facts["outputs"],
         "notes": notes,
         "qualification": product.QUALIFICATION,
