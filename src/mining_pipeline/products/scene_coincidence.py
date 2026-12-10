@@ -67,6 +67,7 @@ def _magnetic(runs: Sequence[tuple[str, Path]], notes: list[str]) -> list:
     inventory paints them, with its bodies."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.body_coincidence import PaintedModel
     from mining_pipeline.core.interpretation.target_table import block_models
 
@@ -79,7 +80,7 @@ def _magnetic(runs: Sequence[tuple[str, Path]], notes: list[str]) -> list:
             continue
         for scope, paths, metadata in scopes:
             try:
-                for model in inventory.magnetic_models(scope, paths, metadata):
+                for model in inventory_volumes.magnetic_models(scope, paths, metadata):
                     if model.tag in COINCIDENCE_TAGS:
                         result = inventory.volume_inventory(model, variants=False)
                         found.append(PaintedModel(f"{run_id}: {scope}", model, result))
@@ -93,6 +94,7 @@ def _chargeable(runs: Sequence[tuple[str, Path]], notes: list[str]) -> list:
     each with the chargeable threshold its run recorded and its chargeable bodies at it."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.body_coincidence import (
         PaintedModel,
         chargeable_bodies,
@@ -108,7 +110,7 @@ def _chargeable(runs: Sequence[tuple[str, Path]], notes: list[str]) -> list:
             notes.append(f"{run_id}: its joint 3-D model or its record is not at hand.")
             continue
         metadata = json.loads(record.read_text(encoding="utf-8"))
-        models = inventory.ip_volume_models(model_path, metadata)
+        models = inventory_volumes.ip_volume_models(model_path, metadata)
         if not models:
             notes.append(f"{run_id}: its model holds no chargeability with depths below ground.")
             continue

@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pytest
 
-from mining_pipeline.core.interpretation import body_inventory, target_table
+from mining_pipeline.core.interpretation import body_inventory, inventory_volumes, target_table
 
 CELL = 25.0
 SHAPE_XYZ = (32, 16, 8)
@@ -64,7 +64,7 @@ def _run(root, *, mark_core: bool, padding_gain: float = 2.0):
     (folder / f"{SCOPE}_Inversion_Metadata_v01.json").write_text(
         json.dumps(record), encoding="utf-8"
     )
-    (model,) = body_inventory.magnetic_models(SCOPE, {"scalar": path}, record)
+    (model,) = inventory_volumes.magnetic_models(SCOPE, {"scalar": path}, record)
     return root, model, centres
 
 

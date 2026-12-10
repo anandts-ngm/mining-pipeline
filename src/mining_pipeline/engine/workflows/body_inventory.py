@@ -22,6 +22,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation import body_inventory as inventory
+from mining_pipeline.core.interpretation import inventory_volumes
 from mining_pipeline.core.interpretation.inventory_sections import section_model
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.strict_json import finite_or_none
@@ -74,7 +75,7 @@ def _magnetic(spec: dict[str, Any], base: Path):
     for scope in spec.get("magnetics", {}).get("scopes", []):
         metadata = json.loads(beside(scope["metadata"], base).read_text(encoding="utf-8"))
         paths = {kind: beside(scope[kind], base) for kind in ("scalar", "mvi") if scope.get(kind)}
-        for model in inventory.magnetic_models(
+        for model in inventory_volumes.magnetic_models(
             str(scope["scope"]), paths, metadata, reference_pair=scope.get("reference_pair")
         ):
             found.append((model, inventory.volume_inventory(model)))
@@ -87,7 +88,7 @@ def _electrical(spec: dict[str, Any], base: Path):
     volume = spec.get("ip", {}).get("volume")
     if volume:
         metadata = json.loads(beside(volume["metadata"], base).read_text(encoding="utf-8"))
-        for model in inventory.ip_volume_models(beside(volume["model"], base), metadata):
+        for model in inventory_volumes.ip_volume_models(beside(volume["model"], base), metadata):
             results.append(inventory.volume_inventory(model))
     return sections, results
 

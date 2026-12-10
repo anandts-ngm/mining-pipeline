@@ -4,7 +4,7 @@
 the lowest and highest value over the variants that test something (a 3-D body's volume among
 them, with its cells and their size: the geophysical anomaly's on the model's cells, as
 ``core.interpretation.body_dimensions`` measures it), how many variants detect it and how far its
-geometry holds across them (``body_inventory.stability``), the plane of a tabular body, the
+geometry holds across them (``body_stability.stability``), the plane of a tabular body, the
 relation to the other method, the rock-class shares, the deposit-model posterior and the
 elements crossing their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
 footprints (``volume_bodies``) and the 2.5-D zones' plan traces (``section_zones``), with every
@@ -32,9 +32,11 @@ import numpy as np
 
 from mining_pipeline.core.interpretation.body_inventory import (
     NO_RESOURCE_STATEMENT,
-    persistence,
     plan_footprint,
     plan_trace,
+)
+from mining_pipeline.core.interpretation.body_stability import (
+    persistence,
     stability,
     tested_variants,
 )

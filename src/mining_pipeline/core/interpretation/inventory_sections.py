@@ -1,4 +1,5 @@
-"""The 2.5-D DC/IP sections as the body inventory reads them (:mod:`body_inventory`).
+"""The 2.5-D DC/IP sections as the body inventory reads them (:mod:`body_inventory`); the 3-D
+models are read by ``inventory_volumes``.
 
 A section is read from its model table and the metadata written beside it: its in-core cells,
 its chargeable threshold, its depth-of-investigation measures and its accepted ensemble members.

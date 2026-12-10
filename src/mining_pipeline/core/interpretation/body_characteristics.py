@@ -316,7 +316,7 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
             },
         }
         # A cutoff whose level coincides with the body's own draws the body again and tests
-        # nothing (``body_inventory.tested_variants``), so the view does not show it as one.
+        # nothing (``body_stability.tested_variants``), so the view does not show it as one.
         for item in body.variants or ()
         if item.get("family") in ("cutoff", "doi") and not item.get("coincides_with")
     ]

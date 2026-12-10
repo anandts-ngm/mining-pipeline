@@ -12,7 +12,11 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.interpretation import body_inventory as inventory
-from mining_pipeline.core.interpretation import inventory_sections
+from mining_pipeline.core.interpretation import (
+    body_stability,
+    inventory_sections,
+    inventory_volumes,
+)
 from mining_pipeline.core.interpretation.section_cells import section_set_aside
 
 EPSG = 32649
@@ -116,9 +120,9 @@ def _write_scope(
     return {"scalar": path, "metadata": meta}
 
 
-def _models(paths: dict[str, Path], **kwargs) -> list[inventory.VolumeModel]:
+def _models(paths: dict[str, Path], **kwargs) -> list[inventory_volumes.VolumeModel]:
     metadata = json.loads(paths["metadata"].read_text(encoding="utf-8"))
-    return inventory.magnetic_models(
+    return inventory_volumes.magnetic_models(
         "block_MAG_B01", {"scalar": paths["scalar"]}, metadata, **kwargs
     )
 
@@ -375,7 +379,9 @@ def test_a_model_judged_on_its_sensitivity_doi_keeps_its_usable_pair_as_the_doi_
     # A pair its record does not call usable is not read, whatever the file holds.
     metadata = json.loads(paths["metadata"].read_text(encoding="utf-8"))
     metadata["depth_of_investigation"]["reference_pair"] = {"status": "NOT_ESTIMATED"}
-    (refused,) = inventory.magnetic_models("block_MAG_B01", {"scalar": paths["scalar"]}, metadata)
+    (refused,) = inventory_volumes.magnetic_models(
+        "block_MAG_B01", {"scalar": paths["scalar"]}, metadata
+    )
     assert set(refused.dois) == {"sensitivity"}
     (declared,) = _models(paths, reference_pair={"usable": False, "basis": "rewritten"})
     assert set(declared.dois) == {"sensitivity"}
@@ -431,9 +437,9 @@ def test_cutoffs_the_floor_sets_at_the_body_level_test_nothing_and_say_so(tmp_pa
         "No meaningful threshold variation tested"
         in (body.record["threshold_extent_qualification"])
     )
-    held = inventory.stability(body)
+    held = body_stability.stability(body)
     assert (held["variants_tested"], held["variants_coinciding"]) == (1, 2)
-    assert inventory.persistence(body) == 1.0
+    assert body_stability.persistence(body) == 1.0
     # The interpreted-body table draws the same levels and says the same.
     from mining_pipeline.core.interpretation import target_table
 
@@ -461,7 +467,7 @@ def test_a_line_whose_floor_sets_its_threshold_has_no_lower_cutoff(tmp_path):
     assert levels["cutoff x1.2"]["coincides_with"] is None
     assert (result.facts["threshold_physical"], result.facts["threshold_nominal"]) == (8.0, 8.0)
     assert result.bodies and all(
-        inventory.stability(body)["variants_coinciding"] == 1 for body in result.bodies
+        body_stability.stability(body)["variants_coinciding"] == 1 for body in result.bodies
     )
     from mining_pipeline.core.interpretation.target_table import section_bracket
 
@@ -490,12 +496,12 @@ def test_a_variant_sharing_one_cell_is_a_detection_but_keeps_almost_nothing(tmp_
     assert member["size_ratio"] == pytest.approx(1.0)
     assert member["centroid_shift_m"] == pytest.approx(3 * CELL * np.sqrt(3))
     assert member["topology"] == "separate" and member["merged_with"] == []
-    assert inventory.persistence(body) == 1.0
-    held = inventory.stability(body)
+    assert body_stability.persistence(body) == 1.0
+    held = body_stability.stability(body)
     assert held["kept_share_min"] == pytest.approx(1 / 64)
     assert held["jaccard_min"] == pytest.approx(1 / 127)
     assert held["centroid_shift_max_m"] == pytest.approx(3 * CELL * np.sqrt(3))
-    assert "Persistence counts detections" in inventory.PRESENCE_BASIS
+    assert "Persistence counts detections" in body_stability.PRESENCE_BASIS
 
 
 def test_a_variant_that_joins_two_bodies_or_splits_one_says_so(tmp_path):
@@ -525,11 +531,11 @@ def test_a_variant_that_joins_two_bodies_or_splits_one_says_so(tmp_path):
         (joined,) = [item for item in body.variants if item["name"] == "member 01"]
         assert joined["topology"] == "merged" and joined["merged_with"] == [other.body_id]
         assert joined["size_ratio"] == pytest.approx(3.0)
-        assert inventory.stability(body)["merged_with"] == [other.body_id]
+        assert body_stability.stability(body)["merged_with"] == [other.body_id]
     cut_body = min(result.bodies, key=lambda body: float(body.points[:, 0].mean()))
     (parted,) = [item for item in cut_body.variants if item["name"] == "member 02"]
     assert parted["split_into"] == 2 and parted["topology"] == "split"
-    assert inventory.stability(cut_body)["variants_split"] == 1
+    assert body_stability.stability(cut_body)["variants_split"] == 1
 
 
 def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
@@ -538,16 +544,18 @@ def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
 
     rod = {"length_to_width": 4.0, "long_axis_plunge_deg": 30.0}
     east, west = {**rod, "long_axis_azimuth_deg": 90.0}, {**rod, "long_axis_azimuth_deg": 270.0}
-    turned = inventory._turned(east, west)
+    turned = body_stability._turned(east, west)
     assert turned["long_axis_turn_deg"] == pytest.approx(60.0)
     assert turned["plunge_change_deg"] == pytest.approx(0.0)
     level = {"length_to_width": 4.0, "long_axis_plunge_deg": 0.0}
-    assert inventory._turned(
+    assert body_stability._turned(
         {**level, "long_axis_azimuth_deg": 0.0}, {**level, "long_axis_azimuth_deg": 180.0}
     )["long_axis_turn_deg"] == pytest.approx(0.0, abs=1e-6)
     # A nearly round body's long axis is any direction, so its turn is not given.
-    assert inventory._turned({**east, "length_to_width": 1.2}, west)["long_axis_turn_deg"] is None
-    planes = inventory._turned(
+    assert (
+        body_stability._turned({**east, "length_to_width": 1.2}, west)["long_axis_turn_deg"] is None
+    )
+    planes = body_stability._turned(
         {"dip_deg": 40.0, "strike_deg": 10.0}, {"dip_deg": 55.0, "strike_deg": 185.0}
     )
     assert planes["dip_change_deg"] == pytest.approx(15.0)
@@ -1333,7 +1341,7 @@ def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_pa
         "depth_core_m": 400.0,
         "lines": [],
     }
-    (volume,) = inventory.ip_volume_models(model_path, metadata)
+    (volume,) = inventory_volumes.ip_volume_models(model_path, metadata)
     assert volume.judged == "reference_pair" and set(volume.dois) == {
         "reference_pair",
         "sensitivity",
@@ -1369,7 +1377,7 @@ def test_a_joint_model_s_cells_held_at_a_bound_are_left_out_of_its_bodies_and_co
     }
     _write_ip3d_scope(tmp_path, metadata, doi_value=0.1)
     path = tmp_path / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu"
-    (plain,) = inventory.ip_volume_models(path, metadata)
+    (plain,) = inventory_volumes.ip_volume_models(path, metadata)
     # A model written before the runs marked their held cells sets none aside.
     assert inventory.volume_inventory(plain).facts["cells_set_aside"] is None
     model = pv.read(path)
@@ -1382,7 +1390,7 @@ def test_a_joint_model_s_cells_held_at_a_bound_are_left_out_of_its_bodies_and_co
     model.cell_data[CHARGEABILITY_AT_BOUND] = ceiling.astype(float)
     model.cell_data[RESISTIVITY_AT_BOUND] = limit.astype(float)
     model.save(path)
-    (volume,) = inventory.ip_volume_models(path, metadata)
+    (volume,) = inventory_volumes.ip_volume_models(path, metadata)
     result = inventory.volume_inventory(volume)
     assert result.facts["cells_set_aside"] == {
         "at_resistivity_bound": 8,
@@ -1488,7 +1496,7 @@ def test_a_sheet_rule_needs_a_proper_share_and_its_basis():
         points=np.zeros((1, 3)),
         cell=25.0,
     )
-    assert inventory.persistence(body) == 0.75
+    assert body_stability.persistence(body) == 0.75
     assert rule.reasons(body) == ["persistent: detected in 3 of the 4 variants that test something"]
     body.variants = [{"present": True}, {"present": False}]
     assert rule.reasons(body) == []
@@ -1498,9 +1506,9 @@ def test_a_sheet_rule_needs_a_proper_share_and_its_basis():
     # has no persistence and is not called persistent.
     body.record["decision_use"] = "diagnostic_only"
     body.variants = [{"present": True, "coincides_with": "base"}] * 2
-    assert inventory.persistence(body) is None and rule.reasons(body) == []
+    assert body_stability.persistence(body) is None and rule.reasons(body) == []
     body.variants = [{"present": True, "coincides_with": "base"}, {"present": False}]
-    assert inventory.persistence(body) == 0.0
+    assert body_stability.persistence(body) == 0.0
     assert "variants that test something" in rule.statement()
 
 
@@ -1571,8 +1579,8 @@ def test_a_bodys_peak_depth_median_and_supporting_lines():
     }
     # Cells 25 m wide 40 m north of A: within A's reach, and within B's by half a cell.
     points = np.array([[500.0, 40.0, 1000.0], [525.0, 40.0, 1000.0]])
-    assert inventory._supporting_lines(points, reach, 25.0) == ("A", "B")
-    assert inventory._supporting_lines(points, {}, 25.0) == ()
+    assert inventory_volumes._supporting_lines(points, reach, 25.0) == ("A", "B")
+    assert inventory_volumes._supporting_lines(points, {}, 25.0) == ()
 
 
 def test_the_line_reach_is_the_runs_own_footprint_width():
@@ -1594,7 +1602,7 @@ def test_the_line_reach_is_the_runs_own_footprint_width():
             {"lines": ["A", "R"], "nearest_m": 400.0},
         ],
     }
-    reach = inventory._line_reach(metadata, ["A", "B"])
+    reach = inventory_volumes._line_reach(metadata, ["A", "B"])
     # Half the 200 m between the fit's lines, kept within half to two electrode spacings.
     assert set(reach) == {"A", "B"} and reach["A"][1] == 100.0
     np.testing.assert_array_equal(reach["B"][0], [[0.0, 200.0], [500.0, 200.0]])

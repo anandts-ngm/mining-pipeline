@@ -56,15 +56,15 @@ def run_models(kind: str, run: Path) -> Iterator[Any]:
     """The models of a magnetic run's inversion scopes (``kind`` ``magnetic``) or of a joint 3-D
     IP run's chargeability fits (``electrical``), as the body inventory reads them."""
 
-    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.target_table import block_models
 
     if kind == "magnetic":
         for scope, paths, metadata in block_models(run):
-            yield from inventory.magnetic_models(scope, paths, metadata)
+            yield from inventory_volumes.magnetic_models(scope, paths, metadata)
         return
     model, metadata = _joint_record(run)
-    yield from inventory.ip_volume_models(model, metadata)
+    yield from inventory_volumes.ip_volume_models(model, metadata)
 
 
 def _joint_record(run: Path) -> tuple[Path, dict[str, Any]]:

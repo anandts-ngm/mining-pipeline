@@ -362,7 +362,7 @@ def magnetic_level(
     more than half cannot judge it
     (:func:`_holds_most`) and is left out; where no run can, the level is not observed. The
     levels, the runs' shares and the ratios are recorded with the observation. A cell its fit
-    held at a bound lies outside the inventory's interpretable mask (``body_inventory._keep``),
+    held at a bound lies outside the inventory's interpretable mask (``inventory_volumes._keep``),
     so it is unknown here: neither high nor low (halo) ground, and out of the run's percentiles.
 
     With ``rule.ground_weighting`` every share is a share of ground: within a run each cell

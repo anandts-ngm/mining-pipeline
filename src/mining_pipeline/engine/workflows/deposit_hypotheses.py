@@ -234,6 +234,7 @@ def read_magnetics(
     by owner and by the key of the rule that gave them."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.deposit_sources import (
         lattice_cells,
         magnetic_readings,
@@ -252,7 +253,7 @@ def read_magnetics(
         manifest = json.loads(manifests[0].read_text("utf-8")) if len(manifests) == 1 else {}
         for scope, paths, metadata in scopes:
             readings = magnetic_readings(manifest, scope)
-            for model in inventory.magnetic_models(scope, paths, metadata):
+            for model in inventory_volumes.magnetic_models(scope, paths, metadata):
                 if model.tag not in tags:
                     continue
                 label = f"{run_id}:{model.key}"
@@ -342,6 +343,7 @@ def read_ip(
     as are places two joint models of the same lines share."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.deposit_sources import (
         ip_volume_cells,
         resistivity_cells,
@@ -360,7 +362,9 @@ def read_ip(
         run_id = _run_id(run)
         scope = run / "inversion" / "IP_3D"
         metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-        models = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+        models = inventory_volumes.ip_volume_models(
+            scope / "IP_3D_Chargeability_Model_v01.vtu", metadata
+        )
         if not models:
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue

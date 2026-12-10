@@ -34,7 +34,8 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.interpretation.body_inventory import ModelBodies, VolumeModel
+from mining_pipeline.core.interpretation.body_inventory import ModelBodies
+from mining_pipeline.core.interpretation.inventory_volumes import VolumeModel
 from mining_pipeline.core.interpretation.target_table import MIN_BODY_CELLS
 
 __all__ = [

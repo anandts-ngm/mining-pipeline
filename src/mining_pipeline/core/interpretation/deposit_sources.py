@@ -171,14 +171,14 @@ def resistivity_keep(
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
     held at a bound, inside the run's judged resistivity DOI, its core and its depth core, and,
     with ``sensitivity_floor``, where the DC fit's own sensitivity (``sensitivity_dc``) reaches
-    the floor the inventory reads every model above (``body_inventory.sensitivity_admits``).
+    the floor the inventory reads every model above (``inventory_volumes.sensitivity_admits``).
     ``metadata`` is the model's own record: the resistivity is the model's, one for all its
     chargeability fits, and so are its DOI and its sensitivity.
 
     ``sensitivity_floor`` is the deposit specifications' ``resistivity_sensitivity_floor``
     (fix 5's condition, a scientific-method change), off until the owner approves it."""
 
-    from mining_pipeline.core.interpretation.body_inventory import sensitivity_admits
+    from mining_pipeline.core.interpretation.inventory_volumes import sensitivity_admits
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
     arrays = model.arrays
@@ -258,7 +258,7 @@ def ip_volume_cells(
 def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: bool = False):
     """A joint 3-D model's resistivity as a model of its own, painted as the body inventory
     paints a model, with the model cells it is interpreted in: ``model`` (any of the model's
-    chargeability fits, ``body_inventory.ip_volume_models``; they share the one resistivity) on
+    chargeability fits, ``inventory_volumes.ip_volume_models``; they share the one resistivity) on
     the field ``resistivity_ohm_m``, painted over every cell the model holds a resistivity in,
     whichever fit's ground it lies in (``body_inventory.painted``), and :func:`resistivity_keep`
     on ``metadata``, the model's own record, never a fit's, with the DC fit's sensitivity floor

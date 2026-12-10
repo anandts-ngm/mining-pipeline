@@ -1514,11 +1514,14 @@ def _ip3d_run(tmp_path):
 
 def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp_path):
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
 
     run, _ = _ip3d_run(tmp_path)
     scope = run / "inversion" / "IP_3D"
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    (model,) = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+    (model,) = inventory_volumes.ip_volume_models(
+        scope / "IP_3D_Chargeability_Model_v01.vtu", metadata
+    )
     result = inventory.volume_inventory(model)
     shells = sources.shell_levels(scope)
     assert shells == {"conductor_ms_m": 10.0}
@@ -1606,6 +1609,7 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     import pyvista as pv
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
 
     run, _ = _ip3d_run(tmp_path)
     scope = run / "inversion" / "IP_3D"
@@ -1618,7 +1622,7 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     )
     grid.save(path)
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    (model,) = inventory.ip_volume_models(path, metadata)
+    (model,) = inventory_volumes.ip_volume_models(path, metadata)
     west = np.asarray(model.centres)[:, 0] < 600_025.0
     keep = sources.resistivity_keep(model, metadata, sensitivity_floor=True)
     assert not keep[west].any() and keep[~west].all()
@@ -1656,7 +1660,7 @@ def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path)
 
     import pyvista as pv
 
-    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
 
     run, _ = _ip3d_run(tmp_path)
@@ -1667,7 +1671,7 @@ def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path)
     grid.cell_data["sensitivity_dc"] = np.where(west, 1e-6, 1.0)
     grid.save(path)
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    (model,) = inventory.ip_volume_models(path, metadata)
+    (model,) = inventory_volumes.ip_volume_models(path, metadata)
     keep = sources.resistivity_keep(model, metadata, sensitivity_floor=True)
     assert keep.any() and not keep[np.asarray(model.centres)[:, 0] < 600_025.0].any()
     floored = {
@@ -1684,6 +1688,7 @@ def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path)
 
 def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from tests.test_body_inventory import _models, _write_scope
 
     compiled = _compiled()
@@ -1692,7 +1697,9 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     run, _ = _ip3d_run(tmp_path)
     scope = run / "inversion" / "IP_3D"
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    (model,) = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+    (model,) = inventory_volumes.ip_volume_models(
+        scope / "IP_3D_Chargeability_Model_v01.vtu", metadata
+    )
     result = inventory.volume_inventory(model)
     cells = sources.ip_volume_cells(model, result, metadata, "IP3D")
     body = sources.body_target(result.bodies[0], "body:ip", "block")

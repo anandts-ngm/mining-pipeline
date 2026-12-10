@@ -170,10 +170,11 @@ def test_the_body_inventory_reads_each_fit_as_a_model_of_its_own(two_windows):
     chargeability alone, and its record is its fit's."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
 
     result, out, _origin, _block, _cc = two_windows
     metadata = _metadata(out)
-    first, second = inventory.ip_volume_models(result.model, metadata)
+    first, second = inventory_volumes.ip_volume_models(result.model, metadata)
     assert (first.scope, first.tag, second.scope, second.tag) == (
         IP3D_SCOPE, "IP3D", "IP_3D_2", "IP3D2"
     )  # fmt: skip

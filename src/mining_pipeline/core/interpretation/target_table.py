@@ -381,7 +381,7 @@ MODEL_FILES = {"scalar": "Scalar_Susceptibility_Model", "mvi": "MVI_Sparse_Spher
 
 
 def block_models(deliverables: Path) -> list[tuple[str, dict[str, Path], dict[str, Any]]]:
-    """Every inverted block scope of a campaign folder, as ``body_inventory.magnetic_models``
+    """Every inverted block scope of a campaign folder, as ``inventory_volumes.magnetic_models``
     reads it: the scope, the model files it wrote by kind (``scalar``, ``mvi``) and its
     inversion record."""
 
@@ -424,7 +424,7 @@ def _targets_for_model(
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
     ``held`` marks, by rule, the cells the fit held at a bound, which the mask leaves out as the
-    body inventory's does (``body_inventory._keep``); the facts count, by rule, the cells each
+    body inventory's does (``inventory_volumes._keep``); the facts count, by rule, the cells each
     set aside that the mask would otherwise keep (``cells_set_aside``). No level, the bracket's
     included, is drawn below ``level_floor``'s physical floor, and the body level not below its
     nominal floor, as in the inventory. Returns ``(targets, masks,

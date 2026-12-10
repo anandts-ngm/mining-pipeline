@@ -181,7 +181,7 @@ def test_targets_and_inventory_bodies_are_cut_at_the_same_sensitivity(tmp_path, 
     """With the core marked, padding of any extent leaves the floor where it was. A model that
     marks no core is cut over the cells within its core depth."""
 
-    from mining_pipeline.core.interpretation import body_inventory, target_table
+    from mining_pipeline.core.interpretation import inventory_volumes, target_table
 
     floors, kept = [], []
     for rings in (1, 4):
@@ -191,9 +191,9 @@ def test_targets_and_inventory_bodies_are_cut_at_the_same_sensitivity(tmp_path, 
             run, SCOPE.removeprefix("block_")
         )
         floors.append(facts[f"{SCOPE.removeprefix('block_')}:SCALAR"]["sensitivity_floor"])
-        (model,) = body_inventory.magnetic_models(SCOPE, {"scalar": path}, record)
+        (model,) = inventory_volumes.magnetic_models(SCOPE, {"scalar": path}, record)
         core = _octree(rings)[3]
-        kept.append(body_inventory._keep(model, model.field, model.judged)[core])
+        kept.append(inventory_volumes._keep(model, model.field, model.judged)[core])
     centres, widths, sensitivity, core = _octree(1)
     volumes = widths.prod(axis=1)
     if mark_core:

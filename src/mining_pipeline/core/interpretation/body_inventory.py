@@ -29,12 +29,12 @@ The same body in a variant is the connected region holding the base body's peak 
 that the region overlapping most of it. A body no variant region meets is absent there, and the
 share of the variants that test something it is present in is its persistence, a share of
 detections: one shared cell makes it present. How far its geometry holds is given beside it
-(:func:`stability`): each variant records the share of the body's cells its region keeps, their
-intersection over their union, the ratio of their sizes, how far its centroid moved, how its
-long axis and plane turned, and whether the body split or merged there and with which bodies.
-Each geometric quantity is reported as its base value with the lowest and highest value over
-the variants it is present in, and the span of each family separately, so a reader sees which
-choice moves it.
+(``body_stability.stability``): each variant records the share of the body's cells its region
+keeps, their intersection over their union, the ratio of their sizes, how far its centroid
+moved, how its long axis and plane turned, and whether the body split or merged there and with
+which bodies. Each geometric quantity is reported as its base value with the lowest and highest
+value over the variants it is present in, and the span of each family separately, so a reader
+sees which choice moves it.
 
 A tabular body (intermediate span at least three times the shortest, the rule used for drill
 targets) gets a plane: the principal axes of its cells give its dip and dip direction, and its
@@ -52,17 +52,33 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT, of_cells
-from mining_pipeline.core.interpretation.inventory_sections import (
-    SectionModel,
-    ip_doi_fields,
-    section_doi,
+from mining_pipeline.core.interpretation.body_stability import (
+    PRESENCE_BASIS,
+    STABILITY_BASIS,
+    _absent,
+    _change,
+    _compared,
+    _matched,
+    _plane_spread,
+    _ranges,
+    _topology,
+    _turned,
+    tested_variants,
+)
+from mining_pipeline.core.interpretation.inventory_sections import SectionModel, section_doi
+from mining_pipeline.core.interpretation.inventory_volumes import (
+    _DOI_LABEL,
+    VolumeModel,
+    _held,
+    _interpretable,
+    _keep,
+    _supporting_lines,
 )
 from mining_pipeline.core.interpretation.target_table import (
     BRACKET_PERCENTILES,
@@ -70,45 +86,26 @@ from mining_pipeline.core.interpretation.target_table import (
     LEVEL_PERCENTILE,
     MIN_BODY_CELLS,
     MIN_SECTION_AREA_M2,
-    NO_FLOOR,
     SECTION_BRACKET_FACTORS,
     SENSITIVITY_PERCENTILE,
-    LevelFloor,
-    block_prefix,
-    chargeability_level_floor,
-    magnetic_level_floor,
-    mesh_cells,
     section_bracket,
     target_row,
 )
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
-from mining_pipeline.core.magnetics.model_quality import (
-    held_cells,
-    magnetic_doi_basis,
-    magnetic_model_support,
-)
-from mining_pipeline.core.model_support import ModelSupport, doi_supported_fraction
-from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
+from mining_pipeline.core.model_support import doi_supported_fraction
 
 __all__ = [
     "NO_RESOURCE_STATEMENT",
     "InventoryBody",
     "Lattice",
     "ModelBodies",
-    "VolumeModel",
-    "ip_volume_models",
-    "magnetic_models",
     "open_base_fraction",
     "painted",
-    "persistence",
     "plan_footprint",
     "plane_of",
     "plane_stands",
     "plan_trace",
     "section_inventory",
-    "sensitivity_admits",
-    "stability",
-    "tested_variants",
     "volume_inventory",
 ]
 
@@ -123,33 +120,6 @@ OPEN_BASE_SHARE = 0.5
 #: An open body keeps its plane only if it dips at least this steeply. Judgement: at 45 degrees
 #: a level cut runs as much along a plane as across it; flatter, the cut sets the thickness.
 OPEN_PLANE_MIN_DIP_DEG = 45.0
-#: Why a body counts as present in a variant, recorded with every model's variants.
-PRESENCE_BASIS = (
-    "a body is present in a variant where the variant's region holds its peak cell or, failing "
-    "that, shares at least one cell with it; base_cells_kept_share is the share of the base "
-    "body's cells that region holds, so a body can be present with little of it left. "
-    "Persistence counts detections over the variants that test something; a cutoff whose level "
-    "coincides with the base level or another cutoff's (coincides_with) is not counted. The "
-    "geometry's stability is given apart (stability: kept share, intersection over union, size "
-    "ratio, centroid shift, turn of the long axis and plane, splits and merges)"
-)
-#: What the stability summary of a body is, recorded with it.
-STABILITY_BASIS = (
-    "over the variants that test something (a cutoff coinciding with the base level or another "
-    "cutoff's tests nothing and is left out), an absent variant keeping none of the body: the "
-    "smallest share of the body's cells a variant's region keeps; the smallest and median "
-    "intersection over union of the body's cells and the region's (Jaccard); the smallest and "
-    "largest ratio of the region's size to the body's (volume for a 3-D body, section area for "
-    "a 2.5-D zone); the farthest the region's centroid lies from the body's; the most its long "
-    "axis turned and its plunge changed where both are elongated (longest span at least 1.5 "
-    "times the next), and its dip and strike where both keep a plane; how many variants split "
-    "the body's cells between regions or merged it with other bodies, and which. No threshold "
-    "is applied to any of them: they describe how the geometry moves and decide nothing"
-)
-#: A long axis is compared between a body and a variant only where both are elongated: their
-#: longest span at least this many times the next (``body_characteristics.ELONGATED``, Zingg's
-#: class), since a nearly round body's long axis is any direction.
-_ELONGATED = 1.5
 #: Geometry carried as a range for a 3-D body. The volume is the anomaly's on the model's cells
 #: (``NO_RESOURCE_STATEMENT``); it also judges separability across the cutoffs.
 VOLUME_RANGES = (
@@ -191,7 +161,6 @@ NO_RESOURCE_STATEMENT = (
     "deposit-hypotheses package measures it (core.interpretation.body_dimensions). "
     + ANOMALY_STATEMENT
 )
-_DOI_LABEL = {"reference_pair": "reference-pair DOI", "sensitivity": "sensitivity DOI"}
 
 
 @dataclass(frozen=True)
@@ -234,54 +203,6 @@ class Lattice:
         ix, iy, iz = index[inside].astype(np.int64).T
         flat[inside] = np.ravel_multi_index((iz, iy, ix), self.shape)
         return flat
-
-
-@dataclass
-class VolumeModel:
-    """One 3-D model: a magnetic scalar or MVI model, or a 3-D chargeability volume.
-
-    ``dois`` maps each available depth-of-investigation measure (``reference_pair``,
-    ``sensitivity``) to its cell array; ``judged`` names the one its run judged the model by.
-    ``members`` are the cell arrays of the accepted ensemble members. No body of the model is
-    drawn below ``level_floor``. ``held_at_bound`` gives, per model field, the cells its fit held
-    at a bound by rule, as a joint DC/IP model's are read (``section_cells.volume_set_aside``);
-    ``None`` where they are read from a magnetic model's marks (``model_quality.held_cells``).
-    ``line_reach`` gives, for a joint DC/IP model, each line whose readings the field was fitted
-    to, as its stations in plan and how far beside them the model's ground reaches
-    (:func:`_line_reach`): a body that comes that close to a line is supported by it.
-    """
-
-    scope: str
-    tag: str
-    method: str
-    quantity: str
-    unit: str
-    field: str
-    source: str
-    prefix: str
-    path: Path
-    centres: np.ndarray
-    widths: np.ndarray
-    arrays: dict[str, np.ndarray]
-    depth: np.ndarray
-    core_depth_m: float
-    dois: dict[str, str]
-    judged: str | None
-    doi_threshold: float
-    members: tuple[str, ...]
-    support: ModelSupport
-    depth_caveat: str
-    in_core: np.ndarray | None = None
-    acquisition_ids: tuple[str, ...] = ()
-    qualification: tuple[str, ...] = ()
-    doi_notes: tuple[str, ...] = ()
-    level_floor: LevelFloor = NO_FLOOR
-    held_at_bound: Mapping[str, Mapping[str, np.ndarray]] | None = None
-    line_reach: Mapping[str, tuple[np.ndarray, float]] = field(default_factory=dict)
-
-    @property
-    def key(self) -> str:
-        return f"{self.scope}:{self.tag}"
 
 
 @dataclass
@@ -333,283 +254,6 @@ class InventoryBody:
     along: np.ndarray | None = None
     facts: dict[str, Any] = field(default_factory=dict)
     depths: np.ndarray | None = None
-
-
-# --------------------------------------------------------------------------- loading
-
-
-def _magnetic_doi_fields(
-    basis: str | None, record: Any, arrays: Mapping[str, np.ndarray], declared: Mapping | None
-) -> tuple[dict[str, str], str | None, list[str]]:
-    """The DOI measures a magnetic model carries and the one it is judged by (``basis``, from
-    its DOI ``record``).
-
-    ``doi_index`` is the reference pair only where the model's record says it was judged by a
-    usable pair. A model judged on its sensitivity DOI by declaration (``doi_basis``
-    ``sensitivity``, the standard) keeps a usable pair's index as ``reference_pair_doi_index``,
-    which is then the model's other measure. A scope may declare its pair unusable (a model
-    rewritten after its record), and then only its sensitivity DOI stands.
-    """
-
-    notes: list[str] = []
-    dois: dict[str, str] = {}
-    pair = record.get("reference_pair") if isinstance(record, Mapping) else None
-    kept = isinstance(pair, Mapping) and pair.get("status") == "ESTIMATED"
-    if declared is not None and declared.get("usable") is False:
-        notes.append(f"Reference pair declared unusable: {declared.get('basis', '')}".strip())
-    elif basis == "reference_pair" and "doi_index" in arrays:
-        dois["reference_pair"] = "doi_index"
-    elif basis == "sensitivity" and kept and "reference_pair_doi_index" in arrays:
-        dois["reference_pair"] = "reference_pair_doi_index"
-    if "sensitivity_doi_index" in arrays:
-        dois["sensitivity"] = "sensitivity_doi_index"
-    judged = basis if basis in dois else next(iter(dois), None)
-    return dois, judged, notes
-
-
-def _doi_threshold(record: Any, default: float) -> float:
-    if isinstance(record, Mapping):
-        for candidate in (
-            record.get("threshold"),
-            (record.get("sensitivity") or {}).get("threshold"),
-        ):
-            if isinstance(candidate, int | float) and 0 < float(candidate) < 1:
-                return float(candidate)
-    return float(default)
-
-
-def magnetic_models(
-    scope: str,
-    paths: Mapping[str, Path],
-    metadata: Mapping,
-    *,
-    reference_pair: Mapping | None = None,
-) -> list[VolumeModel]:
-    """The scalar and MVI models of one magnetic scope, ready for the inventory.
-
-    ``paths`` maps ``scalar`` and ``mvi`` to the scope's model files and ``metadata`` is its
-    inversion record. The MVI body is drawn on the amplitude in SI (effective susceptibility),
-    the unit its ensemble members are stored in; A/m is that times the inducing field's H, and
-    the cut, hence every body, is the same in either unit.
-    """
-
-    specs = (
-        ("scalar", "SCALAR", "susceptibility", "susceptibility_si"),
-        ("mvi", "MVI", "magnetisation amplitude", "magnetization_amplitude_si"),
-    )
-    core_depth = float((metadata.get("mesh") or {}).get("depth_core_m", 250.0))
-    scalar_depth = None
-    models: list[VolumeModel] = []
-    for kind, tag, quantity, field_name in specs:
-        path = paths.get(kind)
-        if path is None or not Path(path).is_file():
-            continue
-        centres, widths, arrays = mesh_cells(Path(path))
-        if field_name not in arrays:
-            continue
-        depth = arrays.get("depth_below_surface_m")
-        if depth is None:
-            if scalar_depth is None or scalar_depth[0].shape != centres.shape:
-                raise ValueError(f"{scope} {tag}: no depth below surface and no scalar model's")
-            depth = scalar_depth[1]
-        if kind == "scalar":
-            scalar_depth = (centres, depth)
-        record = metadata.get(
-            "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation"
-        )
-        dois, judged, notes = _magnetic_doi_fields(
-            magnetic_doi_basis(metadata, kind), record, arrays, reference_pair
-        )
-        support = magnetic_model_support(metadata, kind)
-        if reference_pair is not None and reference_pair.get("usable") is False and judged:
-            support = replace(
-                support,
-                doi_state="computed",
-                decision_basis=(
-                    f"{support.decision_basis} The inventory judges this model by its "
-                    f"{_DOI_LABEL[judged]}, because the scope declares its reference pair "
-                    f"unusable: {reference_pair.get('basis', '')}"
-                ).strip(),
-            )
-        qualification: tuple[str, ...] = ()
-        if kind == "scalar":
-            assumption = metadata.get("scalar_assumption") or (
-                "induced magnetisation along the inducing field (not recorded in the metadata)"
-            )
-            qualification = (
-                f"The scalar model assumes {assumption}: induced magnetisation only; where "
-                "remanence matters trust the MVI body.",
-            )
-        models.append(
-            VolumeModel(
-                scope=scope,
-                tag=tag,
-                method="magnetic",
-                quantity=quantity,
-                unit="SI",
-                field=field_name,
-                source=f"{scope.removeprefix('block_')} {tag} inversion",
-                prefix=f"{block_prefix(scope)}-{tag}-",
-                path=Path(path),
-                centres=centres,
-                widths=widths,
-                arrays=arrays,
-                depth=np.asarray(depth, dtype=float),
-                core_depth_m=core_depth,
-                dois=dois,
-                judged=judged,
-                doi_threshold=_doi_threshold(record, 0.2),
-                members=tuple(
-                    sorted(name for name in arrays if name.startswith(f"{field_name}_member_"))
-                ),
-                support=support,
-                depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
-                # Models written before 12 November 2026 carry no core and are read whole.
-                in_core=arrays.get("in_core"),
-                acquisition_ids=(f"MAG:{scope.removeprefix('block_')}",),
-                qualification=qualification,
-                doi_notes=tuple(notes),
-                level_floor=magnetic_level_floor(metadata),
-            )
-        )
-    return models
-
-
-def ip_volume_models(path: Path, metadata: Mapping) -> list[VolumeModel]:
-    """The chargeability of a joint 3-D DC/IP inversion, one model per chargeability fit
-    (``ip.contracts.chargeability_views``), none without its fields. A model whose lines
-    measured chargeability over two decay windows holds each fit's values in its own ground
-    (``ip.contracts.CHARGEABILITY_GROUP_FIELD``); each is read as a model of its own, so the
-    percentiles that draw its bodies are never taken over the other fit's values. The first fit
-    keeps the scope and tag of a model of one fit."""
-
-    from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD, chargeability_views
-
-    centres, widths, arrays = mesh_cells(Path(path))
-    if "chargeability_mv_v" not in arrays or "depth_below_surface_m" not in arrays:
-        return []
-    models = []
-    for view in chargeability_views(metadata):
-        number = int(view["chargeability_group"])
-        own = dict(arrays)
-        if CHARGEABILITY_GROUP_FIELD in arrays:
-            fit = np.asarray(arrays[CHARGEABILITY_GROUP_FIELD], dtype=float)
-            charge = np.asarray(arrays["chargeability_mv_v"], dtype=float)
-            own["chargeability_mv_v"] = np.where(fit == number, charge, np.nan)
-        models.append(_ip_volume_model(Path(path), view, centres, widths, own, number))
-    return models
-
-
-def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, number: int):
-    """One chargeability fit of a joint 3-D model, read from the view of its own record."""
-
-    from mining_pipeline.core.interpretation.section_cells import volume_set_aside
-    from mining_pipeline.core.ip.model_support import (
-        electrical_model_support,
-        ip_doi_basis,
-        recorded_doi_threshold,
-    )
-
-    dois, judged = ip_doi_fields(ip_doi_basis(metadata), arrays)
-    threshold = recorded_doi_threshold(metadata)
-    members = tuple(
-        sorted(name for name in arrays if name.startswith("chargeability_mv_v_member_"))
-    )
-    records = {
-        f"chargeability_mv_v_{item.get('member_field_suffix')}": item
-        for item in (metadata.get("sensitivity_ensemble") or {}).get("members", [])
-    }
-    count = len(centres)
-    # A member its run kept no record of has no bounds to judge it by, and nothing is set aside.
-    held = {
-        "chargeability_mv_v": volume_set_aside(arrays, count),
-        **{name: volume_set_aside(arrays, count, records.get(name, {})) for name in members},
-    }
-    # The chargeability comes from the lines whose chargeability was inverted.
-    lines = [
-        str(line.get("line_id"))
-        for line in metadata.get("lines", [])
-        if line.get("line_id") and line.get("chargeability_inverted") is not False
-    ]
-    tag = "IP3D" if number == 1 else f"IP3D{number}"
-    return VolumeModel(
-        scope=str(metadata.get("chargeability_scope") or "IP_3D"),
-        tag=tag,
-        method="electrical",
-        quantity="chargeability",
-        unit="mV/V",
-        field="chargeability_mv_v",
-        source="joint 3-D DC/IP inversion",
-        prefix=f"{tag}-",
-        path=Path(path),
-        centres=centres,
-        widths=widths,
-        arrays=arrays,
-        depth=arrays["depth_below_surface_m"],
-        core_depth_m=float(
-            metadata.get("depth_core_m") or (metadata.get("mesh") or {}).get("depth_core_m", 300.0)
-        ),
-        dois=dois,
-        judged=judged,
-        doi_threshold=threshold if threshold is not None else 0.4,
-        members=members,
-        support=electrical_model_support(metadata),
-        depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,
-        in_core=arrays.get("in_core"),
-        acquisition_ids=tuple(f"IP:{line}" for line in lines),
-        level_floor=chargeability_level_floor(metadata),
-        held_at_bound={name: aside.by_rule for name, aside in held.items() if aside.bounded},
-        line_reach=_line_reach(metadata, lines),
-    )
-
-
-def _line_reach(metadata: Mapping, lines: Sequence[str]) -> dict[str, tuple[np.ndarray, float]]:
-    """Each of ``lines`` of a joint DC/IP model as its stations in plan, with how far beside its
-    lines the model's ground reaches: the width its run widened its footprint by
-    (``ip.chargeability_groups.footprint_width``), from those lines' spacing alone."""
-
-    from mining_pipeline.core.ip.chargeability_groups import footprint_width
-
-    wanted = set(lines)
-    facts = [item for item in metadata.get("lines") or () if str(item.get("line_id")) in wanted]
-    spacings = [float(item.get("electrode_spacing_m") or 0.0) for item in facts]
-    spacings = [value for value in spacings if value > 0]
-    if not spacings:
-        return {}
-    separations = [
-        pair
-        for pair in metadata.get("line_separations_m") or ()
-        if {str(line) for line in pair.get("lines", ())} <= wanted
-    ]
-    width, _between = footprint_width(separations, float(np.median(spacings)))
-    reach = {}
-    for item in facts:
-        stations = sorted(item.get("stations") or (), key=lambda s: float(s.get("station_m", 0)))
-        plan = np.array([[s.get("easting"), s.get("northing")] for s in stations], dtype=float)
-        plan = plan[np.isfinite(plan).all(axis=1)] if len(plan) else plan
-        if len(plan):
-            reach[str(item["line_id"])] = (plan, width)
-    return reach
-
-
-def _supporting_lines(
-    points: np.ndarray, reach: Mapping[str, tuple[np.ndarray, float]], cell: float
-) -> tuple[str, ...]:
-    """The lines a body's cell centres ``points`` come within reach of in plan, sorted: within
-    the line's reach (:func:`_line_reach`) of the line drawn through its stations, plus half a
-    cell, since a centre stands for its whole cell."""
-
-    from shapely import LineString, MultiPoint, Point
-
-    if not reach or not len(points):
-        return ()
-    body = MultiPoint([tuple(point) for point in np.unique(points[:, :2], axis=0)])
-    found = []
-    for line, (plan, width) in reach.items():
-        trace = LineString(plan) if len(plan) > 1 else Point(plan[0])
-        if trace.distance(body) <= width + cell / 2.0:
-            found.append(line)
-    return tuple(sorted(found))
 
 
 # --------------------------------------------------------------------------- variants
@@ -688,234 +332,6 @@ def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = N
         values = np.where(keep[owner[painted]], values, np.nan)
     cube[painted] = values
     return cube
-
-
-def _held(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None:
-    """The cells of the model field ``field`` its fit held at a bound, by rule, or ``None``
-    where the model marks none."""
-
-    if model.held_at_bound is not None:
-        rules = model.held_at_bound.get(field)
-        return dict(rules) if rules else None
-    held = held_cells(model.arrays, field)
-    return None if held is None else {"at_bound": held}
-
-
-def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
-    """The interpretable cells of one variant, drawn on the model field ``field``: the mask the
-    interpreted-body table applies. A cell its fit held at a bound carries the limit's value, not
-    the readings', so it is left out where the model marks it (:func:`_held`), as the model's own
-    shells and their percentiles leave it out."""
-
-    keep = _interpretable(model, field, doi)
-    held = _held(model, field)
-    return keep & ~np.logical_or.reduce(list(held.values())) if held else keep
-
-
-def _interpretable(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
-    """The cells of one variant :func:`_keep` reads before the cells held at a bound are left
-    out."""
-
-    values = np.asarray(model.arrays[field], dtype=float)
-    finite = np.isfinite(model.arrays[model.field])
-    keep = finite & np.isfinite(values)
-    if (sensitivity := model.arrays.get("sensitivity")) is not None:
-        keep &= sensitivity_admits(model, sensitivity, finite)
-    if doi is not None:
-        index = model.arrays[model.dois[doi]]
-        keep &= np.isfinite(index) & (index >= 0) & (index <= model.doi_threshold)
-    keep &= np.isfinite(model.depth) & (model.depth >= 0.0) & (model.depth <= model.core_depth_m)
-    if model.in_core is not None:
-        keep &= np.isfinite(model.in_core) & (model.in_core == 1)
-    return keep
-
-
-def sensitivity_admits(model: VolumeModel, sensitivity, finite: np.ndarray) -> np.ndarray:
-    """Which of ``model``'s cells reach the sensitivity floor the inventory reads every model
-    above: the ``SENSITIVITY_PERCENTILE``-th percentile, by volume, of ``sensitivity`` over the
-    model's core cells that hold a value (``finite``; ``sensitivity_doi.sensitivity_floor``),
-    so the ground its readings barely reach is not interpreted. ``sensitivity`` is the fit's
-    own: a chargeability fit's for its chargeability, the DC fit's for the resistivity."""
-
-    sensitivity = np.asarray(sensitivity, dtype=float)
-    core = finite & model_core(model.in_core, model.depth, model.core_depth_m)
-    volumes = np.prod(model.widths, axis=1)
-    return sensitivity >= sensitivity_floor(sensitivity, volumes, SENSITIVITY_PERCENTILE, core)
-
-
-def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
-    """The variant region that is the same body: the one at its peak, else the largest overlap.
-    One shared cell is enough, so :func:`_kept` says how much of the body the region holds."""
-
-    at_peak = int(labels[peak])
-    if at_peak:
-        return at_peak
-    shared = labels[base_mask]
-    shared = shared[shared > 0]
-    if not shared.size:
-        return 0
-    return int(np.argmax(np.bincount(shared)))
-
-
-def _compared(
-    labels: np.ndarray,
-    sizes: np.ndarray,
-    region: int,
-    mask: np.ndarray,
-    min_cells: int,
-    centroid,
-) -> dict[str, Any]:
-    """How the variant region numbered ``region`` (of ``labels``, whose regions hold ``sizes``
-    cells) compares with the base body ``mask``: the share of the body's cells it keeps, their
-    intersection over their union, the ratio of its size to the body's, how far its centroid
-    lies from the body's (``centroid`` gives a mask's) and into how many regions at least
-    ``min_cells`` in size, the least a body is drawn of, the body's cells fall."""
-
-    within = labels == region
-    shared = int(np.count_nonzero(within & mask))
-    base = int(np.count_nonzero(mask))
-    size = int(sizes[region])
-    held = np.unique(labels[mask])
-    held = held[held > 0]
-    return {
-        "base_cells_kept_share": shared / base,
-        "jaccard": shared / (base + size - shared),
-        "size_ratio": size / base,
-        "centroid_shift_m": float(np.linalg.norm(centroid(within) - centroid(mask))),
-        "split_into": int(np.count_nonzero(sizes[held] >= min_cells)),
-    }
-
-
-def _absent(entry: Mapping[str, Any]) -> dict[str, Any]:
-    return {**entry, "present": False, "base_cells_kept_share": 0.0, "jaccard": 0.0}
-
-
-def _topology(compared: Mapping[str, Any], merged_with: Sequence[str]) -> dict[str, Any]:
-    """Whether the body stayed one region of its own in a variant, split between regions of a
-    drawable size, merged into the region of other bodies (``merged_with``: their ids), or both."""
-
-    split = compared["split_into"] > 1
-    merged = bool(merged_with)
-    return {
-        "merged_with": list(merged_with),
-        "topology": "split and merged"
-        if split and merged
-        else "split"
-        if split
-        else "merged"
-        if merged
-        else "separate",
-    }
-
-
-def _axis(trend: Any, plunge: Any) -> np.ndarray | None:
-    if not isinstance(plunge, int | float) or not math.isfinite(float(plunge)):
-        return None
-    dip = math.radians(float(plunge))
-    if not isinstance(trend, int | float) or not math.isfinite(float(trend)):
-        return np.array((0.0, 0.0, -1.0))
-    bearing = math.radians(float(trend))
-    return np.array(
-        (math.sin(bearing) * math.cos(dip), math.cos(bearing) * math.cos(dip), -math.sin(dip))
-    )
-
-
-def _finite(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float | np.floating):
-        return None
-    return float(value) if math.isfinite(float(value)) else None
-
-
-def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, float | None]:
-    """How a 3-D body's attitude moved in a variant (both ``_attitude`` records): the angle
-    between their long axes and the change in plunge where both are elongated, and the change
-    in dip and in strike (as a line, so 10 and 190 degrees are the same) where both keep a
-    plane. Each is ``None`` where it is not defined for both."""
-
-    found: dict[str, float | None] = dict.fromkeys(
-        ("long_axis_turn_deg", "plunge_change_deg", "dip_change_deg", "strike_change_deg")
-    )
-    elongated = all(
-        (_finite(item.get("length_to_width")) or 0.0) >= _ELONGATED for item in (base, variant)
-    )
-    first = _axis(base.get("long_axis_azimuth_deg"), base.get("long_axis_plunge_deg"))
-    second = _axis(variant.get("long_axis_azimuth_deg"), variant.get("long_axis_plunge_deg"))
-    if elongated and first is not None and second is not None:
-        cosine = float(np.clip(abs(first @ second), 0.0, 1.0))
-        found["long_axis_turn_deg"] = math.degrees(math.acos(cosine))
-        found["plunge_change_deg"] = abs(
-            float(variant["long_axis_plunge_deg"]) - float(base["long_axis_plunge_deg"])
-        )
-    found["dip_change_deg"] = _change(base.get("dip_deg"), variant.get("dip_deg"))
-    turn = _change(base.get("strike_deg"), variant.get("strike_deg"))
-    if found["dip_change_deg"] is not None and turn is not None:
-        found["strike_change_deg"] = min(turn % 180.0, 180.0 - turn % 180.0)
-    else:
-        found["dip_change_deg"] = None
-    return found
-
-
-def _change(before: Any, after: Any) -> float | None:
-    """How far a quantity moved, ``None`` where either value is missing."""
-
-    first, second = _finite(before), _finite(after)
-    return abs(second - first) if first is not None and second is not None else None
-
-
-def tested_variants(variants: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The variants that test something: every one but a cutoff whose level coincides with the
-    base level or with another cutoff's (``coincides_with``), which draws nothing new."""
-
-    return [item for item in variants if not item.get("coincides_with")]
-
-
-def persistence(body: InventoryBody) -> float | None:
-    """The share of the variants that test something (:func:`tested_variants`) a body is
-    present in, a share of detections that says nothing of how much of it is kept
-    (:func:`stability`); ``None`` where no variant tests anything."""
-
-    tested = tested_variants(body.variants)
-    if not tested:
-        return None
-    return sum(1 for variant in tested if variant.get("present")) / len(tested)
-
-
-def stability(body: InventoryBody) -> dict[str, Any]:
-    """How a body's geometry holds over the variants that test something
-    (:data:`STABILITY_BASIS`): the least of each overlap and the most of each move, ``None``
-    where no variant gives one. An absent variant keeps none of the body."""
-
-    tested = tested_variants(body.variants)
-    present = [item for item in tested if item.get("present")]
-
-    def values(name: str, items) -> list[float]:
-        return [value for item in items if (value := _finite(item.get(name))) is not None]
-
-    kept = values("base_cells_kept_share", tested)
-    jaccard = values("jaccard", tested)
-    ratio = values("size_ratio", present)
-
-    def most(name: str) -> float | None:
-        found = values(name, present)
-        return max(found) if found else None
-
-    return {
-        "variants_tested": len(tested),
-        "variants_coinciding": len(body.variants) - len(tested),
-        "kept_share_min": min(kept) if kept else None,
-        "jaccard_min": min(jaccard) if jaccard else None,
-        "jaccard_median": float(np.median(jaccard)) if jaccard else None,
-        "size_ratio_low": min(ratio) if ratio else None,
-        "size_ratio_high": max(ratio) if ratio else None,
-        "centroid_shift_max_m": most("centroid_shift_m"),
-        "long_axis_turn_max_deg": most("long_axis_turn_deg"),
-        "plunge_change_max_deg": most("plunge_change_deg"),
-        "dip_change_max_deg": most("dip_change_deg"),
-        "strike_change_max_deg": most("strike_change_deg"),
-        "variants_split": sum(1 for item in present if item.get("split_into", 0) > 1),
-        "variants_merged": sum(1 for item in present if item.get("merged_with")),
-        "merged_with": sorted({other for item in present for other in item.get("merged_with", ())}),
-    }
 
 
 def _upward_normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
@@ -1024,67 +440,6 @@ def _attitude_basis(attitude: Mapping[str, Any]) -> str:
             "depth of investigation; neither is given"
         )
     return "not tabular: a volume has no plane to dip or to be crossed"
-
-
-def _ranges(base: Mapping[str, Any], variants: Sequence[Mapping[str, Any]], names) -> dict:
-    """Base, low and high of each quantity over ``variants`` (those that test something) the
-    body is present in."""
-
-    found: dict[str, dict[str, Any]] = {}
-    present = [item for item in variants if item.get("present")]
-    for name in names:
-        values = [
-            (item["family"], float(item[name]))
-            for item in present
-            if isinstance(item.get(name), int | float) and math.isfinite(float(item[name]))
-        ]
-        base_value = base.get(name)
-        base_value = (
-            float(base_value)
-            if isinstance(base_value, int | float) and math.isfinite(float(base_value))
-            else None
-        )
-        if base_value is not None:
-            values.append(("base", base_value))
-        if not values:
-            found[name] = {"base": None, "low": None, "high": None, "families": {}}
-            continue
-        families: dict[str, list[float]] = {}
-        for family, value in values:
-            families.setdefault(family, []).append(value)
-        found[name] = {
-            "base": base_value,
-            "low": min(value for _family, value in values),
-            "high": max(value for _family, value in values),
-            "families": {
-                family: [min(items), max(items)]
-                for family, items in families.items()
-                if family != "base"
-            },
-        }
-    return found
-
-
-def _plane_spread(base_normal, variants: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    normals = [
-        np.asarray(item["normal"], dtype=float)
-        for item in variants
-        if item.get("present") and item.get("normal") is not None
-    ]
-    if base_normal is None or not normals:
-        return {
-            "plane_spread_deg_p50": None,
-            "plane_spread_deg_p90": None,
-            "planar_variants": len(normals),
-        }
-    angles = np.degrees(
-        np.arccos(np.clip(np.abs(np.asarray(normals) @ np.asarray(base_normal)), 0.0, 1.0))
-    )
-    return {
-        "plane_spread_deg_p50": float(np.percentile(angles, 50)),
-        "plane_spread_deg_p90": float(np.percentile(angles, 90)),
-        "planar_variants": len(normals),
-    }
 
 
 def _plan_area(mask: np.ndarray, cell: float) -> float:

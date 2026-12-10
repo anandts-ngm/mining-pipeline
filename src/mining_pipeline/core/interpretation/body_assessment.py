@@ -21,12 +21,8 @@ from typing import Any
 
 from mining_pipeline.core.interpretation import body_geochemistry, rock_classes
 from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
-from mining_pipeline.core.interpretation.body_inventory import (
-    InventoryBody,
-    ModelBodies,
-    persistence,
-    tested_variants,
-)
+from mining_pipeline.core.interpretation.body_inventory import InventoryBody, ModelBodies
+from mining_pipeline.core.interpretation.body_stability import persistence, tested_variants
 
 __all__ = ["SheetRule", "assess_bodies", "body_observations"]
 
@@ -38,7 +34,7 @@ class SheetRule:
     A body persists where the share of the variants that test something it is present in
     (:func:`persistence`) reaches ``minimum_persistence``: a share of detections, one shared cell
     making a body present, which says nothing of how much of it each variant keeps (that is
-    ``body_inventory.stability``). A body none of whose variants tests anything, every cutoff
+    ``body_stability.stability``). A body none of whose variants tests anything, every cutoff
     coinciding with its level and no other variant drawn, is not called persistent. A body is
     fit for a decision where its model's decision use is one of ``decision_uses``. Either earns a
     sheet, and the reasons travel with the body.

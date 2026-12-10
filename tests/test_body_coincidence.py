@@ -24,6 +24,7 @@ def _bodies(tmp_path: Path, chargeable_block, shift: float = 0.0):
     model's."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.body_coincidence import (
         PaintedModel,
         chargeable_bodies,
@@ -35,14 +36,18 @@ def _bodies(tmp_path: Path, chargeable_block, shift: float = 0.0):
     run = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC)
     ((scope, paths, record),) = block_models(run)
     (model,) = [
-        item for item in inventory.magnetic_models(scope, paths, record) if item.tag == "SCALAR"
+        item
+        for item in inventory_volumes.magnetic_models(scope, paths, record)
+        if item.tag == "SCALAR"
     ]
     painted = PaintedModel("mag: B01", model, inventory.volume_inventory(model, variants=False))
     shifted = (ORIGIN[0] + shift, ORIGIN[1], ORIGIN[2])
     ip = joint_ip_run(tmp_path / "ip", shifted, chargeable_block, epsg=EPSG)
     folder = ip / "inversion" / "IP_3D"
     record = json.loads((folder / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    (fit,) = inventory.ip_volume_models(folder / "IP_3D_Chargeability_Model_v01.vtu", record)
+    (fit,) = inventory_volumes.ip_volume_models(
+        folder / "IP_3D_Chargeability_Model_v01.vtu", record
+    )
     (view,) = chargeability_views(record)
     charged = PaintedModel("ip: IP_3D", fit, inventory.volume_inventory(fit, variants=False))
     return inventory_bodies(painted), chargeable_bodies(charged, view["chargeable_threshold_mv_v"])

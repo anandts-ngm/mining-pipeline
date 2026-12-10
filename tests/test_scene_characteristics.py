@@ -47,8 +47,7 @@ def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_by_default(
 
     import pyvista as pv
 
-    from mining_pipeline.core.interpretation import body_inventory as inventory
-    from mining_pipeline.core.interpretation import deposit_sources
+    from mining_pipeline.core.interpretation import deposit_sources, inventory_volumes
 
     run = _grouped_ip3d_run(tmp_path, (0, 1))
     path = run / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu"
@@ -62,7 +61,7 @@ def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_by_default(
     assert quantities == [{"chargeability", "resistivity"}] * 2
     scope = run / "inversion" / "IP_3D"
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
-    model = inventory.ip_volume_models(path, metadata)[0]
+    model = inventory_volumes.ip_volume_models(path, metadata)[0]
     columns = np.asarray(model.centres)[:, 0] < 600_025.0
     for floor, read in ((False, True), (True, False)):
         found = deposit_sources.resistivity_layer(model, metadata, sensitivity_floor=floor)
