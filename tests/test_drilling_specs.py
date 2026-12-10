@@ -463,14 +463,21 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # No hole has been drilled there: nothing is fitted, every trust is declared.
     assert "holes" not in spec
     cutoff = spec["targets"]["belief_threshold"]
-    choices = [spec] + [
-        _varied(spec, variant["overrides"]) for variant in spec["sensitivity"]["variants"]
-    ]
+    # The cutoff variants (the package reviews of 9 December 2026) lower the cutoff and change
+    # nothing else, to show where target volumes would first form; every other variant judges
+    # targets by trust raised and lowered at the cutoff of record.
+    choices = [spec]
+    for variant in spec["sensitivity"]["variants"]:
+        overrides = variant["overrides"]
+        if "targets.belief_threshold" in overrides:
+            assert set(overrides) == {"targets.belief_threshold"}, variant["name"]
+            assert overrides["targets.belief_threshold"] < cutoff, variant["name"]
+            continue
+        choices.append(_varied(spec, overrides))
     for choice in choices:
         # A source commits at most its reliability to the target, and Dempster's rule never
         # lifts one source's support above it, so while every reliability stays below the
-        # cutoff no source makes a target alone (the owner's method of 5 November 2026). The
-        # variants judge targets by trust raised and lowered, never by a lower cutoff.
+        # cutoff no source makes a target alone (the owner's method of 5 November 2026).
         assert choice["targets"]["belief_threshold"] == cutoff
         for name, source in choice["targets"]["sources"].items():
             if source is None:
