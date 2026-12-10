@@ -172,6 +172,18 @@ def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, A
                 readings,
                 out=out / BLIND_SKILL_FILE,
             )
+            if together_model is not None:
+                # One model predicted every blind hole, so its fits stand beside how well each
+                # source then ranked the blind holes' measured bins.
+                summary["reliability_fits"] = [
+                    {
+                        **fit.as_record(),
+                        "held_out_discrimination": held_out_discrimination(
+                            summary["source_skill"], fit.source
+                        ),
+                    }
+                    for fit in together_model["fits"]
+                ]
     if spec.get("backtest") is not None:
         found = backtest(
             ctx,
@@ -472,6 +484,13 @@ def holdout_predictions(
         covered = np.where(inside, model["model"].persistence[safe], 0.0).sum(axis=0)
         fits = {fit.source: fit.fitted for fit in model["fits"]}
         absences = {fit.source: fit.fitted for fit in model.get("absence_fits", [])}
+        priors = {
+            **{f"prior_share_{fit.source}": fit.shares["prior_share"] for fit in model["fits"]},
+            **{
+                f"absence_prior_share_{fit.source}": fit.shares["prior_share"]
+                for fit in model.get("absence_fits", [])
+            },
+        }
         prediction = HeldOutHole.predicted(
             model["model"],
             cells,
@@ -494,6 +513,7 @@ def holdout_predictions(
                 "draws_inside_grid": landed / len(cells),
                 **{f"reliability_{name}": value for name, value in fits.items()},
                 **{f"absence_reliability_{name}": value for name, value in absences.items()},
+                **priors,
             }
         )
         evidence = source_evidence(
@@ -563,19 +583,55 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         )
         summary.update(metrics)
         summary["roc_auc"] = metrics["roc_auc_pooled"]
-        summary["fold_reliabilities"] = fold_reliabilities(table, ctx.spec["targets"]["sources"])
         summary["source_skill"] = _source_skill(
             ctx, table, table.mineralised, readings, out=out / HOLDOUT_SKILL_FILE
+        )
+        summary["fold_reliabilities"] = fold_reliabilities(
+            table, ctx.spec["targets"]["sources"], skill=summary["source_skill"]
         )
     write_json(out / "Historical_Holdout_Summary.json", summary)
     return {"summary": summary, "table": table, "held_out": held}
 
 
-def fold_reliabilities(table: pd.DataFrame, sources_spec: dict[str, Any]) -> list[dict[str, Any]]:
+def held_out_discrimination(skill: dict[str, Any] | None, source: str) -> dict[str, Any] | None:
+    """How well ``source``'s target mass ranked the held-out intervals, from a hold-out's
+    ``source_skill`` block (``core.drilling.source_skill``): predictive discrimination, kept
+    apart from the reliability the fits measure. ``None`` where the hold-out did not score it."""
+
+    for record in (skill or {}).get("sources", []):
+        if record["source"] != source:
+            continue
+        mass = record["target_mass"]
+        return {
+            "intervals": record["intervals"],
+            "mineralised": record["mineralised"],
+            "holes": record["holes"],
+            **{
+                key: mass[key]
+                for key in (
+                    "roc_auc_pooled",
+                    "roc_auc_pooled_interval",
+                    "roc_auc_within_hole",
+                    "holes_with_both_classes",
+                )
+            },
+            "confidence": skill.get("confidence") if skill else None,
+        }
+    return None
+
+
+def fold_reliabilities(
+    table: pd.DataFrame, sources_spec: dict[str, Any], *, skill: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Per fitted source, the range of reliabilities the hold-out folds fitted from the holes
     each kept, beside the declared one: a source the drilling does not bear out stays low in
     every fold. A source whose absence is fitted too has a second record, its absence
-    reliability's (``side`` ``absence``)."""
+    reliability's (``side`` ``absence``).
+
+    Where the folds recorded it, the range of the declared prior's share of their fits is
+    beside it (a fit that is mostly its prior is largely unvalidated, not lowered); with the
+    hold-out's ``skill``, a presence record also carries how well the source's target mass
+    ranked the held-out intervals (:func:`held_out_discrimination`)."""
 
     from mining_pipeline.core.interpretation.evidence_sources import absence_share
 
@@ -589,17 +645,23 @@ def fold_reliabilities(table: pd.DataFrame, sources_spec: dict[str, Any]) -> lis
         declared = float(sources_spec[name]["reliability"])
         if side == "absence":
             declared *= absence_share(name, sources_spec[name]) or 1.0
-        records.append(
-            {
-                "source": name,
-                **({"side": side} if side == "absence" else {}),
-                "declared_reliability": declared,
-                "folds": int(len(per_fold)),
-                "fitted_min": float(per_fold.min()),
-                "fitted_median": float(per_fold.median()),
-                "fitted_max": float(per_fold.max()),
-            }
-        )
+        record: dict[str, Any] = {
+            "source": name,
+            **({"side": side} if side == "absence" else {}),
+            "declared_reliability": declared,
+            "folds": int(len(per_fold)),
+            "fitted_min": float(per_fold.min()),
+            "fitted_median": float(per_fold.median()),
+            "fitted_max": float(per_fold.max()),
+        }
+        shares = f"{'absence_' if side == 'absence' else ''}prior_share_{name}"
+        if shares in table:
+            per_fold_share = table.groupby("hole_id")[shares].first()
+            record["prior_share_min"] = float(per_fold_share.min())
+            record["prior_share_max"] = float(per_fold_share.max())
+        if side == "presence" and skill is not None:
+            record["held_out_discrimination"] = held_out_discrimination(skill, name)
+        records.append(record)
     return records
 
 

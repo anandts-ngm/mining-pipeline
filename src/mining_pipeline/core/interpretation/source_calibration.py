@@ -39,9 +39,15 @@ How the intervals are counted is a calibration method (``calibration_weights``):
 every interval once, as if the composites of a hole were independent; the other methods count
 holes, or the independent intervals a hole's correlated ones are worth, and every fit records
 its method, its holes and what its intervals were worth. Four things are kept apart in a fit's
-record: the reliability (the point estimate), what the intervals are worth (the effective
-count), how certain the fit is (its interval) and nothing of how well the source ranks the
+record: the reliability (the point estimate), what the evidence is worth (the effective
+sample), how certain the fit is (its interval) and nothing of how well the source ranks the
 intervals, which only the hold-outs measure (``core.drilling.source_skill``).
+
+Every fit also records where its value comes from: the declared prior, how much of the fit is
+that prior and how much the drilling (``prior_share`` and ``data_share``), the holes its support
+lies in, and in words whether the drilling measured it at all (``validation``). A fit that is
+mostly its prior is largely unvalidated by the drilling: its declared value is not established,
+and it is not lowered for that reason either, since too little support says nothing about it.
 """
 
 from __future__ import annotations
@@ -60,6 +66,8 @@ from mining_pipeline.core.interpretation.target_model import ActiveCells, Source
 
 __all__ = [
     "INTERVAL_CONFIDENCE",
+    "LARGELY_PRIOR",
+    "VALIDATION_WORDS",
     "AbsenceFit",
     "ReliabilityFit",
     "fit_absence_reliability",
@@ -67,10 +75,50 @@ __all__ = [
     "rescaled_source",
     "unit_masses",
     "unit_support",
+    "fit_validation",
 ]
 
 #: The confidence of a fit's interval: the hold-outs' own (``validation.holdout_metrics``).
 INTERVAL_CONFIDENCE = 0.9
+
+
+#: The prior's share of a fit above which the fit is mostly its declared value. Judgement:
+#: half is where the declared prior and the drilling weigh equally in the fit.
+LARGELY_PRIOR = 0.5
+#: How far the drilling measured a fit (``validation`` in its record), in words.
+VALIDATION_WORDS = {
+    "unmeasured": "unmeasured: the drilling cannot test it, so its declared value stands",
+    "largely unvalidated": (
+        "largely unvalidated: mostly its declared prior, so the drilling has not established "
+        "it, and it is not lowered for that reason either"
+    ),
+    "mostly measured": "mostly measured: the drilling weighs more in it than its declared prior",
+}
+
+
+def fit_validation(support: float, prior: float, measured: bool) -> str:
+    """Whether the drilling measured a fit (a key of :data:`VALIDATION_WORDS`): not at all, or
+    by how much its support outweighs its prior count, both in the fit's unit."""
+
+    if not measured or support <= 0:
+        return "unmeasured"
+    return "largely unvalidated" if prior / (prior + support) > LARGELY_PRIOR else "mostly measured"
+
+
+def _shares(support: float, prior: float, measured: bool) -> dict[str, Any]:
+    """A fit's record of what its value rests on: the shares of its prior and of the drilling
+    in it, and in words whether the drilling measured it. The fitted precision (or miss rate) is
+    the mean of the drilling's and the prior's weighted by these shares; the reliability is that
+    mean's lift, floored at zero."""
+
+    total = support + prior
+    word = fit_validation(support, prior, measured)
+    return {
+        "prior_share": prior / total if measured and total > 0 else 1.0,
+        "data_share": support / total if measured and total > 0 else 0.0,
+        "validation": word,
+        "validation_reading": VALIDATION_WORDS[word],
+    }
 
 
 @dataclass(frozen=True)
@@ -79,8 +127,14 @@ class Counting:
 
     ``unit`` is what the fit's support, mass against and prior count are counted in, and
     ``effective_intervals`` what all its intervals are worth together in it (their number for
-    the default method). ``between_hole_correlation`` is the correlation behind the weights of
-    a method that uses one. ``interval`` is the fitted reliability's interval at
+    the default method). ``supporting_holes`` are the holes where the source gives the values
+    any weight, and ``mineralised_supporting_holes`` those where it does on a mineralised
+    interval. ``effective_sample`` and ``effective_support`` are what the intervals, and the
+    values summed over them, are worth as independent intervals under the outcome's measured
+    dependence (``dependence``), whatever the method counts them as: a description of the
+    evidence that changes no fit. ``intraclass_correlation`` is the correlation behind the
+    weights of a method that uses one: clustering within holes, never a correlation between
+    holes. ``interval`` is the fitted reliability's interval at
     :data:`INTERVAL_CONFIDENCE`, from the Beta posterior of the precision (or miss rate) the
     fit is the mean of, the base rate held as measured; it is only as wide as the method's
     count of the evidence makes it, so under the default it treats every interval as
@@ -93,18 +147,28 @@ class Counting:
     unit: str = "intervals"
     holes: int | None = None
     effective_intervals: float | None = None
-    between_hole_correlation: float | None = None
+    intraclass_correlation: float | None = None
     interval: tuple[float, float] | None = None
     lift_between_holes: float | None = None
     lift_within_holes: float | None = None
+    supporting_holes: int | None = None
+    mineralised_supporting_holes: int | None = None
+    effective_sample: float | None = None
+    effective_support: float | None = None
+    dependence: dict[str, Any] | None = None
 
     def as_record(self) -> dict[str, Any]:
         return {
             "method": self.method,
             "unit": self.unit,
             "holes": self.holes,
+            "supporting_holes": self.supporting_holes,
+            "mineralised_supporting_holes": self.mineralised_supporting_holes,
             "effective_intervals": self.effective_intervals,
-            "between_hole_correlation": self.between_hole_correlation,
+            "effective_sample": self.effective_sample,
+            "effective_support": self.effective_support,
+            "outcome_dependence": self.dependence,
+            "intraclass_correlation": self.intraclass_correlation,
             "reliability_interval": None if self.interval is None else list(self.interval),
             "interval_confidence": INTERVAL_CONFIDENCE,
             "lift_between_holes": self.lift_between_holes,
@@ -131,6 +195,13 @@ class ReliabilityFit:
     lift: float | None = None
     counting: Counting = Counting()
 
+    @property
+    def shares(self) -> dict[str, Any]:
+        """The prior's and the drilling's shares of the fit and whether the drilling measured
+        it (``prior_share`` one where it cannot)."""
+
+        return _shares(self.support, self.prior_count, self.lift is not None)
+
     def as_record(self) -> dict:
         return {
             "source": self.source,
@@ -142,6 +213,7 @@ class ReliabilityFit:
             "support_on_intervals": self.support,
             "support_on_mineralised": self.mineralised_support,
             "prior_count": self.prior_count,
+            **self.shares,
             "intervals": self.intervals,
             **self.counting.as_record(),
         }
@@ -169,6 +241,13 @@ class AbsenceFit:
     decrease: float | None = None
     counting: Counting = Counting()
 
+    @property
+    def shares(self) -> dict[str, Any]:
+        """The prior's and the drilling's shares of the fit and whether the drilling measured
+        it (``prior_share`` one where it cannot)."""
+
+        return _shares(self.against, self.prior_count, self.decrease is not None)
+
     def as_record(self) -> dict:
         return {
             "source": self.source,
@@ -180,6 +259,7 @@ class AbsenceFit:
             "against_on_intervals": self.against,
             "against_on_mineralised": self.mineralised_against,
             "prior_count": self.prior_count,
+            **self.shares,
             "intervals": self.intervals,
             **self.counting.as_record(),
         }
@@ -216,14 +296,29 @@ def _counted(
         total, hits = float(np.sum(weights * values)), float(np.sum(weights * values * y))
         own, _ = design.weights(np.ones(len(y)), y)
         effective = float(own.sum())
-        base = float(own @ y) / effective if effective > 0 else None
+        # Summed as the default sums it, so that unit weights reproduce the default exactly.
+        base = float(np.sum(own * y)) / effective if effective > 0 else None
         prior = design.prior(prior_count, rho)
-    method, unit, holes = "composites", "intervals", None
-    between = within = None
-    if design is not None:
-        method, unit, holes = design.method, design.unit, design.holes
-        between, within = hole_lift_components(values, y, design.hole_index)
-    counting = Counting(method, unit, holes, effective, rho, None, between, within)
+    if design is None:
+        return _Counted(total, hits, base, prior, Counting(effective_intervals=effective))
+    between, within = hole_lift_components(values, y, design.hole_index)
+    present = values > 0
+    worth = design.effective_sample(values)
+    counting = Counting(
+        design.method,
+        design.unit,
+        design.holes,
+        effective,
+        rho,
+        None,
+        between,
+        within,
+        supporting_holes=len(np.unique(design.hole_index[present])),
+        mineralised_supporting_holes=len(np.unique(design.hole_index[present & (y > 0)])),
+        effective_sample=None if worth is None else worth[0],
+        effective_support=None if worth is None else worth[1],
+        dependence=None if design.dependence is None else design.dependence.as_record(),
+    )
     return _Counted(total, hits, base, prior, counting)
 
 

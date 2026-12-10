@@ -67,7 +67,7 @@ def test_the_default_method_counts_every_interval_once_and_changes_no_fit():
         record = counted.as_record()
         assert record["method"] == "composites" and record["unit"] == "intervals"
         assert record["holes"] == 6 and record["effective_intervals"] == len(table)
-        assert record["between_hole_correlation"] is None
+        assert record["intraclass_correlation"] is None
     against = 1.0 - support
     alone_absence = fit_absence_reliability("s", against, mineralised, declared=0.2, prior_count=20)
     counted_absence = fit_absence_reliability(
@@ -118,12 +118,12 @@ def test_too_few_pairs_for_a_variogram_leave_the_intraclass_correlation():
     found = outcome_dependence(
         constant.hole_id, constant.from_m, constant.to_m, constant.mineralised
     )
-    assert found.estimator == "anova" and found.between_holes == pytest.approx(1.0)
+    assert found.estimator == "anova" and found.intraclass == pytest.approx(1.0)
     assert found.effective_count(2) == pytest.approx(1.0)
     # Every hole half mineralised: the holes share nothing, whatever their length.
     mixed = _intervals({f"H{k}": [0, 1] for k in range(8)})
     found = outcome_dependence(mixed.hole_id, mixed.from_m, mixed.to_m, mixed.mineralised)
-    assert found.between_holes == 0.0
+    assert found.intraclass == 0.0
     # One hole, or no variation at all, measures nothing.
     for table in (_intervals({"A": [0, 1, 0, 1]}), _intervals({"A": [0, 0], "B": [0, 0]})):
         none = outcome_dependence(table.hole_id, table.from_m, table.to_m, table.mineralised)
@@ -136,7 +136,7 @@ def test_the_variogram_along_holes_measures_a_known_range_and_no_shared_part():
     found = outcome_dependence(table.hole_id, table.from_m, table.to_m, table.mineralised)
     assert found.estimator == "variogram"
     assert found.range_m == pytest.approx(30.0, rel=0.35)
-    assert found.between_holes < 0.1
+    assert found.intraclass < 0.1
     # Neighbours are worth less than independent intervals, a long hole more than a short one.
     assert 1.0 < found.effective_count(20) < 20.0
     assert found.effective_count(60) > found.effective_count(20)
@@ -147,7 +147,7 @@ def test_effective_weights_divide_each_hole_by_its_design_effect():
     design = calibration_design("effective", table)
     assert design.dependence is not None and design.unit == "effective intervals"
     weights, rho = design.weights(np.ones(len(table)), table.mineralised.to_numpy())
-    assert rho == design.dependence.between_holes
+    assert rho == design.dependence.intraclass
     # Equally spaced intervals: a hole of thirty is worth the effective count of thirty.
     expected = design.dependence.effective_count(30) / 30
     assert weights == pytest.approx(np.full(len(table), expected))
@@ -203,7 +203,7 @@ def test_partial_pooling_follows_how_far_holes_differ():
     fit = fit_reliability(
         "s", support, split.mineralised.to_numpy(), declared=0.3, prior_count=10, design=design
     )
-    assert fit.counting.between_hole_correlation == rho
+    assert fit.counting.intraclass_correlation == rho
     assert fit.prior_count == pytest.approx(10.0 / (1.0 + 9.0 * rho))
 
 
@@ -273,3 +273,127 @@ def test_a_withheld_hole_shapes_no_fit_whatever_the_method(method):
         [source], spec, alone, cells[~withheld.to_numpy()], method=method
     )
     assert dataclasses.asdict(fits[0]) == kept[0]
+
+
+def test_hierarchical_is_the_default_exactly_where_holes_share_nothing():
+    from mining_pipeline.core.interpretation.calibration_weights import _beta_binomial_correlation
+
+    # Ten alike holes with fractional support: every hole's hit rates, under the source and
+    # overall, are the same, so they spread less than chance would and the beta-binomial's
+    # maximum lies on its boundary, the binomial.
+    table = _intervals({f"H{k}": [1, 0, 1, 0, 0, 0, 1, 0] for k in range(10)})
+    support = np.tile([0.3, 0.7, 1.0, 0.0, 0.5, 0.2, 0.05, 0.9], 10)
+    mineralised = table.mineralised.to_numpy()
+    sizes = np.full(10, 2.5)
+    assert _beta_binomial_correlation(sizes, sizes * 0.4)[1] == 0.0
+    default = calibration_design("composites", table)
+    pooled = calibration_design("hierarchical", table)
+    weights, rho = pooled.weights(support, mineralised)
+    assert rho == 0.0 and (weights == 1.0).all()
+    assert pooled.prior(20.0, rho) == 20.0
+    for prior in (0.0, 20.0):
+        alone = fit_reliability("s", support, mineralised, declared=0.4, prior_count=prior)
+        counted = fit_reliability(
+            "s", support, mineralised, declared=0.4, prior_count=prior, design=pooled
+        )
+        # Weights, base rate, prior conversion and interval: bit for bit the default.
+        assert (counted.fitted, counted.precision, counted.lift, counted.base_rate) == (
+            alone.fitted, alone.precision, alone.lift, alone.base_rate
+        )  # fmt: skip
+        assert (counted.support, counted.mineralised_support, counted.prior_count) == (
+            alone.support, alone.mineralised_support, alone.prior_count
+        )  # fmt: skip
+        reference = fit_reliability(
+            "s", support, mineralised, declared=0.4, prior_count=prior, design=default
+        )
+        assert counted.counting.interval == reference.counting.interval
+        assert counted.counting.intraclass_correlation == 0.0
+        assert counted.counting.effective_intervals == len(table)
+    against = 1.0 - support
+    absent = fit_absence_reliability("s", against, mineralised, declared=0.2, prior_count=20)
+    pooled_absent = fit_absence_reliability(
+        "s", against, mineralised, declared=0.2, prior_count=20, design=pooled
+    )
+    assert (pooled_absent.fitted, pooled_absent.miss_rate) == (absent.fitted, absent.miss_rate)
+    # Holes that differ more than chance would are clustered: the correlation is positive.
+    _, clustered = _beta_binomial_correlation(np.full(6, 5.0), np.array([0, 5, 0, 5, 0, 5.0]))
+    assert clustered is not None and clustered > 0.5
+
+
+def test_every_fit_records_what_its_value_rests_on():
+    from mining_pipeline.engine.workflows.drill_targeting import _fit_note
+
+    table = _markov_holes(holes=16, length=40, rate=0.1, share=0.1, seed=4)
+    mineralised = table.mineralised.to_numpy()
+    design = calibration_design(DEFAULT_METHOD, table)
+    # Almost no support, as IP had at the Zuun hold-out: the fit is its declared prior.
+    faint = np.zeros(len(table))
+    faint[:40:4] = 0.02
+    fit = fit_reliability("ip", faint, mineralised, declared=0.6, prior_count=20, design=design)
+    record = fit.as_record()
+    assert record["prior_share"] > 0.99 and record["validation"] == "largely unvalidated"
+    assert record["prior_share"] + record["data_share"] == pytest.approx(1.0)
+    # Largely unvalidated is not lowered for that: the fit stays at its declared value.
+    assert fit.fitted == pytest.approx(0.6, abs=0.01)
+    assert record["supporting_holes"] == 1 and record["holes"] == 16
+    note = _fit_note(fit)
+    assert "largely unvalidated" in note and "99 % of it the declared prior" in note
+    # The default still counts every interval once, and records what they are worth under the
+    # outcome's measured dependence beside it.
+    assert record["effective_intervals"] == len(table)
+    assert record["outcome_dependence"]["estimator"] == "variogram"
+    assert 0 < record["effective_sample"] < len(table)
+    assert 0 < record["effective_support"] < fit.support
+    # Support throughout: the drilling outweighs the prior.
+    strong = fit_reliability(
+        "s", np.ones(len(table)), mineralised, declared=0.3, prior_count=20, design=design
+    )
+    assert strong.as_record()["validation"] == "mostly measured"
+    assert strong.as_record()["mineralised_supporting_holes"] == len(
+        set(table.hole_id[table.mineralised])
+    )
+    # No support: unmeasured, the declared value standing whole.
+    none = fit_reliability(
+        "s", np.zeros(len(table)), mineralised, declared=0.3, prior_count=20, design=design
+    )
+    assert none.as_record()["validation"] == "unmeasured" and none.fitted == 0.3
+    assert none.as_record()["prior_share"] == 1.0 and none.as_record()["data_share"] == 0.0
+    assert "stands, unvalidated" in _fit_note(none)
+
+
+def test_the_hold_out_records_each_fit_s_prior_share_and_held_out_discrimination():
+    from mining_pipeline.engine.workflows.drill_holdout import fold_reliabilities
+
+    table = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "B", "B"],
+            "reliability_ip": [0.59, 0.59, 0.6, 0.6],
+            "prior_share_ip": [0.99, 0.99, 0.98, 0.98],
+        }
+    )
+    skill = {
+        "confidence": 0.9,
+        "sources": [
+            {
+                "source": "ip",
+                "intervals": 4,
+                "mineralised": 1,
+                "holes": 2,
+                "target_mass": {
+                    "intervals_with_evidence": 2,
+                    "mineralised_with_evidence": 1,
+                    "roc_auc_pooled": 0.5,
+                    "roc_auc_pooled_interval": [0.4, 0.6],
+                    "roc_auc_within_hole": 0.48,
+                    "holes_with_both_classes": 1,
+                },
+            }
+        ],
+    }
+    (record,) = fold_reliabilities(table, {"ip": {"reliability": 0.6}}, skill=skill)
+    assert (record["prior_share_min"], record["prior_share_max"]) == (0.98, 0.99)
+    held = record["held_out_discrimination"]
+    assert held["roc_auc_pooled"] == 0.5 and held["roc_auc_within_hole"] == 0.48
+    assert held["holes"] == 2 and held["confidence"] == 0.9
+    (bare,) = fold_reliabilities(table.drop(columns="prior_share_ip"), {"ip": {"reliability": 0.6}})
+    assert "prior_share_min" not in bare and "held_out_discrimination" not in bare

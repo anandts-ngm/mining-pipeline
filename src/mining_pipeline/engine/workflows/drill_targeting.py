@@ -587,25 +587,36 @@ def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
         )
 
 
-def _satellite_fit_note(fit) -> str:
-    """What the drilled intervals made of the satellite source's reliability, in words."""
+def _fit_note(fit) -> str:
+    """What the drilled intervals made of a fitted source's reliability, in words, with how
+    much of it is the declared prior and how much the drilling."""
 
+    name = f"Fitted reliability of {fit.source}"
     if fit.support <= 0:
         return (
-            "Satellite source: no drilled interval lies under its support, so the drilling "
-            f"cannot test it and its declared reliability {fit.declared:g} stands."
+            f"{name}: no drilled interval lies under its support, so the drilling cannot test "
+            f"it and its declared reliability {fit.declared:g} stands, unvalidated."
         )
     if fit.lift is None:
         return (
-            "Satellite source: every drilled interval is mineralised, so the drilling cannot "
-            f"tell it from chance and its declared reliability {fit.declared:g} stands."
+            f"{name}: every drilled interval is mineralised, so the drilling cannot tell it "
+            f"from chance and its declared reliability {fit.declared:g} stands, unvalidated."
         )
+    shares, counting = fit.shares, fit.counting
+    holes = (
+        ""
+        if counting.supporting_holes is None
+        else f" in {counting.supporting_holes} holes ({counting.mineralised_supporting_holes} "
+        "with support on a mineralised interval)"
+    )
     return (
-        f"Satellite source: reliability fitted to {fit.fitted:.3f} from the declared "
-        f"{fit.declared:g} on {fit.support:.1f} {fit.counting.unit}' worth of support, "
-        f"{fit.mineralised_support:.1f} of it on mineralised intervals: a precision of "
-        f"{fit.precision:.3f} against a base rate of {fit.base_rate:.3f} over all the "
-        "intervals; every hold-out fold refits it from the holes it keeps."
+        f"{name}: {fit.fitted:.3f} from the declared {fit.declared:g}, "
+        f"{100 * shares['prior_share']:.0f} % of it the declared prior and "
+        f"{100 * shares['data_share']:.0f} % the drilling: {fit.support:.1f} {counting.unit}' "
+        f"worth of support{holes}, {fit.mineralised_support:.1f} of it on mineralised "
+        f"intervals, a precision of {fit.precision:.3f} against a base rate of "
+        f"{fit.base_rate:.3f}. It is {shares['validation_reading']}. Every hold-out fold "
+        "refits it from the holes it keeps."
     )
 
 
@@ -699,7 +710,7 @@ def target_model(
         method=calibration_method(spec),
     )
     if write and not tuple(exclude_holes):
-        ctx.notes.extend(_satellite_fit_note(fit) for fit in fits if fit.source == "satellite")
+        ctx.notes.extend(_fit_note(fit) for fit in fits)
     geology_layer = shared.geology_layer
     if geology_weights is not None:
         import dataclasses

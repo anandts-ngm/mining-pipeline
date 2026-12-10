@@ -25,13 +25,25 @@ A calibration method (``targets.calibration.method``) says how the intervals are
   likelihood in a beta-binomial model (Williams 1975, Biometrics 31, 949-952) and every hole
   is weighted as that spread implies (Kleinman 1973, Journal of the American Statistical
   Association 68, 46-54): partial pooling over holes (Gelman and Hill 2007, Data Analysis
-  Using Regression and Multilevel/Hierarchical Models, chapter 12).
+  Using Regression and Multilevel/Hierarchical Models, chapter 12). Where the holes' hit
+  rates spread no more than chance would (the binomial, the model's boundary), the
+  correlation is exactly zero and the method is the default, weights, prior and all.
+
+Every correlation here is clustering within holes, the intraclass correlation: how much two
+intervals of the same hole share their outcome, which is the same thing as the share of the
+outcome's variance lying between holes' hit rates. None is a correlation between different
+holes: every method takes holes as independent of one another, which holes as close as twins
+are not.
 
 Every method but the default counts the prior in its own unit, as one hole of
 ``fit_prior_count`` fully supported adjacent intervals is worth under it, so that the prior
 keeps its meaning ("about one hole's worth") and the declared reliability weighs against the
 data as much as that hole would. Fewer effective observations shrink a fit towards its declared
 value and widen its interval; they do not move it up or down by themselves.
+
+Whatever the method, the outcome's dependence is measured on the fit's intervals where they
+have depths, so that every fit records what its intervals and its support are worth as
+independent observations (:meth:`CalibrationDesign.effective_sample`), the default included.
 
 What any method can learn is bounded by the holes: intervals of one hole cannot stand in for
 another hole, so where few holes are drilled no weighting makes the fit more certain.
@@ -86,16 +98,19 @@ def calibration_method(targets: dict[str, Any]) -> str:
 class Dependence:
     """The correlation of two drilled outcomes of one hole as their separation along it grows.
 
-    ``between_holes`` is the share of the outcome's variance that all of a hole's intervals
-    have in common, whatever their separation; ``within_share`` the share of the rest that two
-    neighbouring intervals still have in common, decaying exponentially with the practical
-    range ``range_m`` (95 % of the way gone there). Intervals of different holes are taken as
-    independent. ``estimator`` names how it was measured: ``variogram`` (the indicator
-    variogram along the holes), ``anova`` (the intraclass correlation alone, where too few
-    pairs make a variogram) or ``none`` (nothing to measure it on, so no correlation).
+    ``intraclass`` is the share of the outcome's variance that all of a hole's intervals have
+    in common, whatever their separation: the intraclass correlation, clustering within holes
+    (equally, the share of the variance lying between the holes' mineralised shares).
+    ``within_share`` is the share of the rest that two neighbouring intervals still have in
+    common, decaying exponentially with the practical range ``range_m`` (95 % of the way gone
+    there), which is the downhole range of the mineralisation indicator, not a range of grade
+    or across the ground. Intervals of different holes are taken as independent.
+    ``estimator`` names how it was measured: ``variogram`` (the indicator variogram along the
+    holes), ``anova`` (the intraclass correlation alone, where too few pairs make a variogram)
+    or ``none`` (nothing to measure it on, so no correlation).
     """
 
-    between_holes: float
+    intraclass: float
     within_share: float
     range_m: float | None
     spacing_m: float
@@ -110,7 +125,7 @@ class Dependence:
             if self.range_m is None
             else self.within_share * np.exp(-3.0 * lag / self.range_m)
         )
-        return np.where(lag == 0, 1.0, self.between_holes + (1.0 - self.between_holes) * within)
+        return np.where(lag == 0, 1.0, self.intraclass + (1.0 - self.intraclass) * within)
 
     def effective_count(self, count: float) -> float:
         """What ``count`` adjacent intervals of one hole, ``spacing_m`` apart, are worth as
@@ -128,7 +143,7 @@ class Dependence:
     def as_record(self) -> dict[str, Any]:
         return {
             "estimator": self.estimator,
-            "between_hole_share": self.between_holes,
+            "intraclass_correlation": self.intraclass,
             "within_hole_share": self.within_share,
             "within_hole_range_m": self.range_m,
             "spacing_m": self.spacing_m,
@@ -183,9 +198,9 @@ def outcome_dependence(hole_ids, from_m, to_m, mineralised) -> Dependence:
     except ValueError:
         model = None
     if model is not None:
-        between = min(max(1.0 - model.total / variance, 0.0), 1.0)
+        common = min(max(1.0 - model.total / variance, 0.0), 1.0)
         share = model.sill / model.total if model.total > 0 else 0.0
-        return Dependence(between, share, model.range_m, spacing, "variogram", len(names), len(y))
+        return Dependence(common, share, model.range_m, spacing, "variogram", len(names), len(y))
     means = np.bincount(index, weights=y) / counts
     k, n = len(names), len(y)
     between_square = float(np.sum(counts * (means - y.mean()) ** 2)) / (k - 1)
@@ -200,7 +215,15 @@ def _beta_binomial_correlation(trials, successes) -> tuple[float | None, float |
     """The maximum-likelihood mean and intraclass correlation of a beta-binomial over groups
     with (possibly fractional) ``trials`` and ``successes``; ``(None, None)`` where they cannot
     be told apart: fewer than two groups, no group of more than one trial, or every trial a
-    success or none."""
+    success or none.
+
+    The correlation is the one between two trials of the same group (a hole), not between
+    groups. Zero, the binomial, is the boundary of the model, where its parameters are
+    infinite; the likelihood there is evaluated exactly (at the pooled share, its maximum) and
+    chosen whenever no correlation inside the boundary does better, so that groups whose
+    shares spread no more than chance would give exactly zero, not a small number the search
+    stopped at.
+    """
 
     from scipy.optimize import minimize
     from scipy.special import betaln
@@ -218,13 +241,18 @@ def _beta_binomial_correlation(trials, successes) -> tuple[float | None, float |
         a, b = mean * spread, (1.0 - mean) * spread
         return -float(np.sum(betaln(y + a, n - y + b) - betaln(a, b)))
 
-    pooled = min(max(float(y.sum() / n.sum()), _EDGE), 1.0 - _EDGE)
+    pooled = float(y.sum() / n.sum())
     found = minimize(
         negative_log_likelihood,
-        x0=np.array([pooled, 0.5]),
+        x0=np.array([min(max(pooled, _EDGE), 1.0 - _EDGE), 0.5]),
         method="L-BFGS-B",
         bounds=[(_EDGE, 1.0 - _EDGE), (_EDGE, 1.0 - _EDGE)],
     )
+    # The beta-binomial's limit as the correlation falls to zero (its terms without the
+    # parameters left out, as above).
+    binomial = -float(np.sum(y * math.log(pooled) + (n - y) * math.log(1.0 - pooled)))
+    if binomial <= float(found.fun):
+        return pooled, 0.0
     return float(found.x[0]), float(found.x[1])
 
 
@@ -250,11 +278,14 @@ class CalibrationDesign:
     def weights(self, values, mineralised) -> tuple[np.ndarray, float | None]:
         """Each interval's weight in the method's unit when ``values`` (a source's support or
         mass against, or ones for the intervals themselves) are summed over the intervals, and
-        the between-hole correlation behind it (``None`` where the method uses none).
+        the intraclass correlation behind it, clustering within holes (``None`` where the
+        method uses none).
 
-        A hole's weights divide its values by their design effect: ``v' R v / v' v`` for the
-        hole's values ``v`` and the correlation ``R`` of its intervals' outcomes, so that a sum
-        of them counts as many independent fully weighted intervals as it is worth.
+        Under ``effective`` a hole's weights divide its values by their design effect
+        (:meth:`design_effect_weights`). Under ``hierarchical`` a hole's values count as
+        Kish's effective number of them over ``1 + rho (m - 1)``, with ``rho`` the source's
+        beta-binomial intraclass correlation (the outcome's where the source's holes cannot
+        measure one); at ``rho`` zero every weight is exactly one.
         """
 
         v = np.clip(np.asarray(values, dtype=float), 0.0, None)
@@ -266,8 +297,6 @@ class CalibrationDesign:
         counts = np.bincount(self.hole_index, minlength=self.holes).astype(float)
         if self.method == "holes":
             return 1.0 / counts[self.hole_index], None
-        weight = np.ones(len(v))
-        rho = None
         if self.method == "hierarchical":
             total = np.bincount(self.hole_index, weights=v, minlength=self.holes)
             squares = np.bincount(self.hole_index, weights=v * v, minlength=self.holes)
@@ -284,6 +313,18 @@ class CalibrationDesign:
             effect = 1.0 + rho * np.maximum(size - 1.0, 0.0)
             return 1.0 / effect[self.hole_index], rho
         assert self.dependence is not None
+        return self.design_effect_weights(v), self.dependence.intraclass
+
+    def design_effect_weights(self, values) -> np.ndarray:
+        """Each interval's weight under the outcome's measured dependence: a hole's values
+        divided by their design effect ``v' R v / v' v``, for the hole's values ``v`` and the
+        correlation ``R`` of its intervals' outcomes (Kish 1965), so that a sum of them counts
+        as many independent fully weighted intervals as it is worth."""
+
+        if self.dependence is None:
+            raise ValueError("the design has no measured dependence of the outcome")
+        v = np.clip(np.asarray(values, dtype=float), 0.0, None)
+        weight = np.ones(len(v))
         for hole in range(self.holes):
             member = np.flatnonzero(self.hole_index == hole)
             values_here = v[member]
@@ -293,7 +334,19 @@ class CalibrationDesign:
             depth = self.middle_m[member]
             correlation = self.dependence.correlation(depth[:, None] - depth[None, :])
             weight[member] = spread / float(values_here @ correlation @ values_here)
-        return weight, self.dependence.between_holes
+        return weight
+
+    def effective_sample(self, values) -> tuple[float, float] | None:
+        """What the design's intervals, and ``values`` summed over them (a source's support or
+        mass against), are worth as independent fully weighted intervals under the outcome's
+        measured dependence, whatever the method counts them as; ``None`` without a measured
+        dependence. It describes the evidence and changes no fit."""
+
+        if self.dependence is None:
+            return None
+        v = np.clip(np.asarray(values, dtype=float), 0.0, None)
+        own = self.design_effect_weights(np.ones(self.intervals))
+        return float(own.sum()), float(np.sum(self.design_effect_weights(v) * v))
 
     def prior(self, count: float, rho: float | None = None) -> float:
         """The prior of ``count`` fully supported intervals in the method's unit: what one hole
@@ -313,7 +366,9 @@ class CalibrationDesign:
 def calibration_design(method: str, intervals) -> CalibrationDesign:
     """The design of ``method`` over ``intervals`` (``hole_id``, and for the ``effective``
     method ``from_m``, ``to_m`` and ``mineralised``): the intervals a fit may use, never a
-    withheld hole's, since the dependence is measured on them."""
+    withheld hole's, since the dependence is measured on them. Whatever the method, the
+    outcome's dependence is measured where the intervals have depths and outcomes, for the
+    fit's record of what its evidence is worth (:meth:`CalibrationDesign.effective_sample`)."""
 
     if method not in METHODS:
         raise ValueError(f"calibration method must be one of {METHODS}, not {method!r}")
@@ -325,10 +380,10 @@ def calibration_design(method: str, intervals) -> CalibrationDesign:
         if has_depths
         else np.zeros(len(intervals))
     )
+    if method == "effective" and not has_depths:
+        raise ValueError("the effective calibration needs each interval's from_m and to_m")
     dependence = None
-    if method == "effective":
-        if not has_depths:
-            raise ValueError("the effective calibration needs each interval's from_m and to_m")
+    if has_depths and "mineralised" in intervals.columns:
         dependence = outcome_dependence(
             holes, intervals["from_m"], intervals["to_m"], intervals["mineralised"].to_numpy(bool)
         )

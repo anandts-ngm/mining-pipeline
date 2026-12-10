@@ -256,7 +256,7 @@ def test_the_drilled_holes_fit_its_reliability_up_where_it_predicts_and_down_whe
         fitted[name] = fit.fitted
         written = json.loads((ctx.output / "05_targets" / "Target_Summary.json").read_text())
         assert written["reliability_fits"][0]["fitted_reliability"] == fit.fitted
-        assert any(note.startswith("Satellite source: reliability fitted") for note in ctx.notes)
+        assert any(note.startswith("Fitted reliability of satellite: ") for note in ctx.notes)
         # Every hold-out fold refits it, and the summary reports it beside any other source.
         holdout = drill_holdout.historical_holdout(
             ctx, evidence, shared, out=ctx.stage("07_holdout")
