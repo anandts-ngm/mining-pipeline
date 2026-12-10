@@ -6,8 +6,10 @@ chargeability fits it reads, and records each body's ranking of the deposit mode
 footprint and depths, not its cells. The view finds each body in the same model of its own
 magnetic and joint 3-D IP runs, painted as the inventory paints it, and draws it only where the
 body found there has the footprint and depths the run recorded, so the drawn body is the ground
-the run scored. A body is drawn as its cells, as every body of the view is
-(``scene_compose.cell_record``), nothing contoured or smoothed. Every body opens shown, solid in
+the run scored. A body is drawn as every body of the view is (``scene_solids.cell_surface``): as
+the surface where its model's value crosses the body's level between the cell centres
+(``LatticeBody.field``), nothing smoothed, or as its cells (``scene_compose.cell_record``) while
+the reader asks for blocks. Every body opens shown, solid in
 the colour of the quantity it was found in (``color_ramps.BODY_FILL_COLOURS``), its leading
 deposit model's colour on its label, glowing white as strongly as the evidence for that model
 against barren ground is (``GLOW_RULE``). The bands are ``core.interpretation.deposit_bands``',
@@ -103,7 +105,9 @@ DEPOSIT_NOTE = (
     "inventory's base body of a magnetic model or a joint 3-D IP chargeability fit (its "
     "interpretable cells at or above the model's 90th percentile, or the model's floor where that "
     "is higher), found in the same model of this view's runs and drawn only where it holds the "
-    "footprint and depths the run recorded, drawn as its cells, as every body is. "
+    "footprint and depths the run recorded, drawn as every body is: the surface where its "
+    "model's value crosses the body's level between the cell centres, nothing smoothed, or its "
+    "cells while Bodies as blocks, under Display, is on. "
     "Each is labelled with its rank in its area, its leading deposit model, that model's Bayes "
     "factor against barren ground (BF) and the band of its evidence (very strong, strong, "
     "positive or weak, the bands of the glow below), and where bodies of equal evidence share a "
@@ -241,6 +245,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
     from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, cell_record
+    from mining_pipeline.products.scene_solids import cell_surface
     from mining_pipeline.products.sheet_package import safe_name
 
     model = lattice.painted
@@ -303,6 +308,11 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         named = (
             f"barren ground ranked first, relative weight {ranking['barren_weight']:.2f}; {named}"
         )
+    mask = cell_record(body.points, body.cell)
+    # Contoured on the field at or above 1 in exactly its cells: its model's value over the
+    # body's level, the model's other bodies blank, so between the cell centres the surface
+    # follows the model as a shell's does.
+    surface = cell_surface(mask, (*lattice.field(), 1.0))
     return {
         "node_id": f"deposit:{hypotheses.run_id}:{target}",
         "stem": safe_name(target, "body"),
@@ -321,7 +331,8 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         "run_id": hypotheses.run_id,
         "depth_to_top_m": float(row.depth_from_m),
         "volume_m3": record["volume_m3"],
-        "cell_mask": cell_record(body.points, body.cell),
+        "cell_mask": mask,
+        **({"surface": surface} if surface else {}),
         "description": f"Body {lattice.body_id} of {model.label}, ranked {rank['rank']} of "
         f"{rank['ranked']} in {area or 'no area'} by {hypotheses.run_id}: {named}.",
         "deposit": record,

@@ -1,14 +1,17 @@
 // scene_cell_bodies.js is generated from scene_cell_bodies.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* Every body and shell of the view is drawn as the model cells it holds (the owner's decision of
-   9 December 2026: blocks on the cells, exactly as inverted, nothing contoured or smoothed). Its
-   record's ``cell_mask`` (scene_compose.cell_mask) holds one bit a cell for the cells it holds and
-   one for those of them beyond its model's judged depth of investigation. The cells inside are
-   drawn as one closed solid, the outer faces of the inside cells; those beyond as the faces of
-   the beyond cells that face no held cell, which the page draws faint over the solid. Its pieces
-   are its cells joined through their faces, numbered as the pipeline numbers them
-   (scene_solids.cell_pieces), so a piece picked here is the record's piece of the same place.
-   Positions are absolute: the licence's grid, in metres. */
+/* The model cells every body and shell of the view holds, as inverted: what its pieces, a line's
+   crossings and its top are read from, and what it is drawn as while the reader asks for blocks
+   (Bodies as blocks; else the page draws the surface between the cells' centres its record
+   carries, scene_solids.cell_surface, the owner's decision of 10 December 2026). Its record's
+   ``cell_mask`` (scene_compose.cell_mask) holds one bit a cell for the cells it holds and one for
+   those of them beyond its model's judged depth of investigation. As blocks, the cells inside
+   are drawn as one closed solid, the outer faces of the inside cells; those beyond as the faces
+   of the beyond cells that face no held cell, which the page draws faint over the solid. Its
+   pieces are its cells joined through their faces, numbered as the pipeline numbers them
+   (scene_solids.cell_pieces), so a piece picked here is the record's piece of the same place,
+   and the surface's triangles of each piece come in that order. Positions are absolute: the
+   licence's grid, in metres. */
 const SceneCellBodies = (() => {
     /** A body's cells once inflated: the lower corner of their box, the cell's side, the cells
         along x, y and z, and the held and beyond bits, bit (k × ny + j) × nx + i. */

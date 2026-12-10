@@ -84,11 +84,11 @@ class SceneSpec(BaseModel):
     level in SI (``licence_scene.magnetic_levels``); every shell the view lists opens shown
     (``licence_scene.open_shells``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
-    as its model's cells (``scene_solids.shell_cells``), those whose DOI index is at most the
-    level its own inversion judged its depth of investigation at
+    from its model's cells (``scene_solids.shell_cells``), as the surface between their centres
+    or, while the reader asks for blocks, as the cells themselves, those whose DOI index is at
+    most the level its own inversion judged its depth of investigation at
     (``scene_models.recorded_doi_level``) at full opacity and the rest faint. ``translations``
-    maps a language
-    the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
+    maps a language the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
     sets the elements, the margin, the terrain cells, the magnetic shells and the trench
@@ -550,16 +550,21 @@ def _notes(
         f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief "
         "shaded by its slopes, with no image laid on it (the owner's decision of 9 December "
         "2026). The view draws model cells, measurements and mapped or designed vectors as they "
-        "are; only the terrain (flat triangles between the heights of its grid), the hole paths "
+        "are; only the terrain (flat triangles between the heights of its grid), the surfaces of "
+        "the shells and bodies (straight between their model's cell centres), the hole paths "
         "(minimum-curvature desurvey) and the relief shading are interpolated, and nothing is "
         "smoothed. The satellite, mineral-system, zonation and deposit maps and the magnetic and "
         "IP grids, interpolated surfaces, and their outlines stay in their packages and QGIS "
         "projects.",
         "Shells and bodies: every magnetic and IP shell, at every level its run drew, and every "
         "certain core, widest extent, coincidence volume and deposit-hypothesis body is drawn as "
-        "the outer faces of its model's own cells as inverted, each cell whose value reaches the "
-        "level held whole, nothing contoured or smoothed. A model's cells inside the depth of "
-        "investigation its own inversion judged are drawn at the opacity of bodies and shells; "
+        "the surface where its model's values as inverted cross its level, the values taken to "
+        "change in a straight line from one cell's centre to the next and nothing smoothed (the "
+        "owner's decision of 10 December 2026). So the surface holds exactly the centres of the "
+        "cells whose value reaches the level, and each piece of those cells, joined through their "
+        "faces, is a surface of its own. Bodies as blocks, under Display, draws each as those "
+        "cells instead, the outer faces of each cell held whole. A model's cells inside the depth "
+        "of investigation its own inversion judged are drawn at the opacity of bodies and shells; "
         "those beyond it, which the model holds but the readings constrain too weakly to draw "
         f"as a body, at {BEYOND_DOI_OPACITY:g} of it. Each shell's details give the share of its "
         "cells inside the depth of investigation and the index it was judged by.",

@@ -1,14 +1,19 @@
-"""The model cells each shell of the 3-D view holds, as the inversion computed them.
+"""The model cells each shell of the 3-D view holds, as the inversion computed them, and the
+surface every body of the view is drawn as.
 
-A run's shell is its model contoured at one level. The view draws the same level as the model's
-own cells instead (the owner's decision of 9 December 2026: blocks on the cells, no contouring and
-no smoothing): every cell whose value is at or above the shell's level, painted on a lattice
-standing on the model's cells, above the ground, within the core depth and the footprint its run
-drew its bodies within, at or above its run's sensitivity floor and not held at a bound of the
-inversion (:func:`shell_cells`). Nothing is cut at the depth of investigation: each cell records
-whether its model's judged depth of investigation holds it, and the page draws the cells beyond it
-faint. The cells are carried as one bit each (``scene_compose.cell_mask``), the record every body
-of the view is drawn from.
+A run's shell is its model contoured at one level. The view takes the same level on the model's
+own cells: every cell whose value is at or above the shell's level, painted on a lattice standing
+on the model's cells, above the ground, within the core depth and the footprint its run drew its
+bodies within, at or above its run's sensitivity floor and not held at a bound of the inversion
+(:func:`shell_cells`). Nothing is cut at the depth of investigation: each cell records whether its
+model's judged depth of investigation holds it, and the page draws the cells beyond it faint. The
+cells are carried as one bit each (``scene_compose.cell_mask``), the record every body of the
+view is measured, characterised and drawn from.
+
+The page draws each body as the surface where its cells' values cross the level between the cell
+centres, nothing smoothed, or as the cells themselves while the reader asks for blocks (the
+owner's decision of 10 December 2026, blocks alone since 9 December). The surface
+(:func:`cell_surface`) holds exactly the centres of the cells the blocks draw, piece by piece.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.datasets.values import optional_finite
-from mining_pipeline.products.scene_compose import cell_mask
+from mining_pipeline.products.scene_compose import cell_mask, mask_cells
 from mining_pipeline.products.scene_models import (
     ShellReading,
     shell_model,
@@ -27,7 +32,7 @@ from mining_pipeline.products.scene_models import (
     shell_values,
 )
 
-__all__ = ["PIECE_DIMENSIONS", "cell_pieces", "shell_cells"]
+__all__ = ["CELL_LEVEL", "PIECE_DIMENSIONS", "cell_pieces", "cell_surface", "shell_cells"]
 
 #: The dimensions each piece of a shell records, as ``body_dimensions.BodyDimensions`` names them.
 PIECE_DIMENSIONS = (
@@ -39,6 +44,10 @@ PIECE_DIMENSIONS = (
     "plan_width_m",
     "long_axis_bearing_deg",
 )
+#: The level a body's cells are contoured at where no field of values reproduces them
+#: (:func:`cell_surface`): each held cell counts 1 and every other 0, so the surface crosses
+#: halfway between their centres, on the face between them.
+CELL_LEVEL = 0.5
 
 
 def shell_cells(
@@ -65,7 +74,8 @@ def shell_cells(
     index otherwise; ``ip`` or ``magnetic`` stand for a model that records none) is beyond the
     depth of investigation, and the mask marks it so (``beyond``).
 
-    Each shell also gains the share of its held cells inside the depth of investigation and the
+    Each shell also gains the surface where its values cross its level between the cell centres
+    (:func:`cell_surface`, ``surface``), the share of its held cells inside the depth of investigation and the
     index and level judged by (``inside_doi_fraction``, ``inside_doi_basis``), and its pieces
     (:func:`cell_pieces`, ``solid_pieces``), each measured and characterised on its cells; where
     the run drew the same quantity of the same model at other levels, each piece names the pieces
@@ -162,6 +172,9 @@ def shell_cells(
             if mask is None:
                 continue
             shell["cell_mask"] = mask
+            surface = cell_surface(mask, (grid, origin, spacing, reading.contour))
+            if surface is not None:
+                shell["surface"] = surface
             with np.errstate(invalid="ignore"):
                 ensemble = (
                     None
@@ -265,6 +278,136 @@ def cell_pieces(held: np.ndarray) -> list[np.ndarray]:
     # Each group's indices ascend, so its first is its first cell in the page's scan order.
     ranked = sorted(range(count), key=lambda n: (-len(groups[n]), int(groups[n][0])))
     return [groups[n] for n in ranked]
+
+
+def cell_surface(mask: dict, field=None) -> dict | None:
+    """The surface the page draws a body of ``mask``'s cells as, unless the reader asks for its
+    blocks (the owner's decision of 10 December 2026): ``field`` (a (z, y, x) grid, its lower
+    corner, its cell and its level) contoured at its level between the cell centres, nothing
+    smoothed (``isosurfaces.contour_triangles`` on ``isosurfaces.contour_samples``, as finely as
+    ``isosurfaces.contour_refine`` allows for each piece's box). A shell's field is the values
+    its cells were cut from; a coincidence's or a deposit body's is a field whose cells at or
+    above its level are exactly the body's (``body_coincidence``).
+
+    The surface holds exactly the centres of the cells the mask holds: each of them reaches the
+    level, and every other cell falls short of it or is blank. A cell at or above the level that
+    the mask does not hold, another body's, is blank, and the surface closes on the face of the
+    last held cell beside it (``close_at_faces``), as it does wherever a mask blanks the next
+    cell (the ground, the core depth, a footprint), where the cell's block does. Each piece of the
+    cells (:func:`cell_pieces`) is contoured alone, the other pieces' cells blank, so two pieces
+    meeting only at an edge or a corner stay two surfaces, as their blocks stay two pieces. Where
+    ``field`` does not reproduce the mask (none given, another lattice, or a held cell short of
+    its level), the cells themselves are contoured, 1 in each held cell and 0 in every other, at
+    :data:`CELL_LEVEL`.
+
+    The surface comes in its part inside the depth of investigation and its part beyond it
+    (``inside``, ``beyond``), as the mask marks its cells: a triangle is in the part of the cell
+    of its piece nearest its middle, which is the cell it lies in where it lies in one of them.
+    Each part is a display surface (``scientific_scene.encode_display_surface``) holding the
+    triangles of each piece in turn, with how many each piece has (``triangle_groups``, in the
+    pieces' order, none for a piece wholly in the other part), so the page finds a piece's
+    triangles. A part without triangles is left out; ``None`` where no piece gives any.
+    """
+
+    from scipy.spatial import KDTree
+
+    from mining_pipeline.core.magnetics import isosurfaces
+
+    held, beyond, origin, cell = mask_cells(mask)
+    values, level = _contoured_values(held, origin, cell, field)
+    around = np.pad(held, 1)
+    parts: dict[str, list] = {"inside": [], "beyond": []}
+    for flat in cell_pieces(held):
+        k, j, i = (axis + 1 for axis in np.unravel_index(flat, held.shape))
+        box = tuple(slice(int(axis.min()) - 1, int(axis.max()) + 2) for axis in (k, j, i))
+        piece = values[box].copy()
+        own = np.zeros(piece.shape, dtype=bool)
+        own[k - box[0].start, j - box[1].start, i - box[2].start] = True
+        piece[around[box] & ~own] = np.nan
+        # ``values`` starts one cell before the mask's box.
+        corner = origin + (np.array([box[2].start, box[1].start, box[0].start]) - 1) * cell
+        samples = isosurfaces.contour_samples(
+            piece, corner, cell, isosurfaces.contour_refine(piece)
+        )
+        found = isosurfaces.contour_triangles(*samples, level, close_at_faces=True)
+        if found is None:
+            parts["inside"].append(None)
+            parts["beyond"].append(None)
+            continue
+        points, faces = found
+        far = beyond[k - 1, j - 1, i - 1]
+        if far.all() or not far.any():
+            side = np.full(len(faces), bool(far.all()))
+        else:
+            centres = origin + (np.column_stack((i, j, k)) - 0.5) * cell
+            side = far[KDTree(centres).query(points[faces].mean(axis=1))[1]]
+        parts["inside"].append((points, faces[~side]))
+        parts["beyond"].append((points, faces[side]))
+    joined = {name: _joined(pieces) for name, pieces in parts.items()}
+    surface = {name: part for name, part in joined.items() if part is not None}
+    return surface or None
+
+
+def _contoured_values(held: np.ndarray, origin, cell: float, field) -> tuple[np.ndarray, float]:
+    """The values :func:`cell_surface` contours, on the lattice of ``held`` widened by one cell on
+    every side (all a surface needs to cross to the next cell), with their level: ``field`` where
+    it reproduces ``held``, blank where it does not reach and in each cell at or above its level
+    that ``held`` does not hold; else the cells themselves at :data:`CELL_LEVEL`."""
+
+    around = np.pad(held, 1)
+    cells = (around.astype(float), CELL_LEVEL)
+    if field is None:
+        return cells
+    grid, corner, spacing, level = field
+    steps = (np.asarray(origin, dtype=float) - np.asarray(corner, dtype=float)) / cell
+    if not np.isclose(float(spacing), cell) or np.abs(steps - np.rint(steps)).max() > 1e-3:
+        return cells
+    # The grid's cell under the widened box's first cell, along z, y and x.
+    start = np.rint(steps).astype(np.int64)[::-1] - 1
+    source = tuple(
+        slice(max(int(first), 0), min(int(first) + size, length))
+        for first, size, length in zip(start, around.shape, grid.shape, strict=True)
+    )
+    if any(part.stop <= part.start for part in source):
+        return cells
+    values = np.full(around.shape, np.nan)
+    values[
+        tuple(
+            slice(part.start - int(first), part.stop - int(first))
+            for part, first in zip(source, start, strict=True)
+        )
+    ] = grid[source]
+    with np.errstate(invalid="ignore"):
+        reaches = values >= level
+    if not reaches[around].all():
+        return cells
+    values[reaches & ~around] = np.nan
+    return values, float(level)
+
+
+def _joined(pieces: list) -> dict | None:
+    """One part of a body's surface from each piece's corners and its triangles of that part
+    (``None`` for a piece that gave no surface): the corners the triangles use, each piece's
+    triangles in turn and how many each piece has (``triangle_groups``); ``None`` where no piece
+    has one."""
+
+    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+
+    corners, triangles, groups, start = [], [], [], 0
+    for item in pieces:
+        if item is None or not len(item[1]):
+            groups.append(0)
+            continue
+        points, faces = item
+        used, local = np.unique(faces.ravel(), return_inverse=True)
+        corners.append(points[used])
+        triangles.append(local.reshape(-1, 3) + start)
+        start += len(used)
+        groups.append(len(faces))
+    if not triangles:
+        return None
+    surface = encode_display_surface(np.vstack(corners), np.vstack(triangles))
+    return {**surface, "triangle_groups": groups}
 
 
 def _pieces(

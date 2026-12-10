@@ -1,12 +1,13 @@
 """The data a licence's 3-D view draws, as an Open Mining Format (OMF v1) file.
 
 A geologist opens the file in Leapfrog or another OMF reader and finds what the view shows at the
-same absolute coordinates: the ground the view draws, each body as the outer faces of its model
-cells inside its depth of investigation and, apart, beyond it, the cells of the 2.5-D IP sections
-and of the 3-D models the shells were read from, the surface samples, the drill-hole traces and
-the outlines. OMF v1
-has no field for a coordinate system, so the project's and every element's description state the
-CRS, the vertical datum where the view records one, the units and the view's run.
+same absolute coordinates: the ground the view draws, each body as the surface the view opens with
+between its model cells' centres inside its depth of investigation and, apart, beyond it (the
+outer faces of the cells for a view written before 10 December 2026), the cells of the 2.5-D IP
+sections and of the 3-D models the shells were read from, the surface samples, the drill-hole
+traces and the outlines. OMF v1 has no field for a coordinate system, so the project's and every
+element's description state the CRS, the vertical datum where the view records one, the units and
+the view's run.
 
 The geometry is read back from the page the view wrote, so the file holds what was drawn. The
 page carries no model values (a section and a sample marker are coloured images), so the section
@@ -251,11 +252,12 @@ def _terrain_surface(scene: dict, grid) -> Iterator[_Element]:
 
 
 def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
-    """Each body as the view draws it, on its model cells' outer faces
-    (``scene_compose.mask_surface``): its cells inside its model's judged depth of investigation,
-    and apart from them its cells beyond it, which the view draws faint."""
+    """Each body as the view draws it when it opens (``scene_compose.body_surface``): the surface
+    between its model cells' centres where its values cross its level, or the outer faces of its
+    cells where its record holds no surface; its part inside its model's judged depth of
+    investigation, and apart from it its part beyond it, which the view draws faint."""
 
-    from mining_pipeline.products.scene_compose import mask_surface
+    from mining_pipeline.products.scene_compose import body_surface
 
     for body in bodies:
         mask = body.get("cell_mask")
@@ -280,12 +282,18 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
         )
         share = optional_finite(body.get("inside_doi_fraction"))
         basis = body.get("inside_doi_basis")
-        points, faces = mask_surface(mask, "inside")
+        drawn = (
+            "The surface where its model's values cross its level between the centres of its "
+            "model cells, nothing smoothed, about its cells"
+            if body.get("surface")
+            else "The outer faces of its model cells"
+        )
+        points, faces = body_surface(body, "inside")
         if len(faces):
             yield _Element(
                 "surface",
                 name if not mask.get("beyond") else f"{name} (inside the DOI)",
-                f"{facts} The outer faces of its model cells"
+                f"{facts} {drawn}"
                 + (f" inside the depth of investigation ({basis})" if basis else "")
                 + (f"; {share:.0%} of its cells" if share is not None and basis else "")
                 + ".",
@@ -293,14 +301,14 @@ def _shells(bodies: Sequence[dict]) -> Iterator[_Element]:
                 faces,
                 colour=colour,
             )
-        if mask.get("beyond"):
-            points, faces = mask_surface(mask, "beyond")
+        points, faces = body_surface(body, "beyond")
+        if mask.get("beyond") and len(faces):
             yield _Element(
                 "surface",
                 f"{name} (beyond the DOI)",
-                f"{facts} The outer faces of its model cells beyond the depth of investigation "
-                f"({basis}), which the model holds but the readings constrain too weakly to draw "
-                "as a body; the view draws them faint.",
+                f"{facts} {drawn} beyond the depth of investigation ({basis}), which the model "
+                "holds but the readings constrain too weakly to draw as a body; the view draws "
+                "them faint.",
                 points,
                 faces,
                 colour=colour,

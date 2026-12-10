@@ -801,8 +801,9 @@ def write_scope_bodies(
     The masked grid is cut to the cells its masks keep (:func:`crop_to_finite`) and every shell
     is contoured on samples ``contour_refine`` times finer (:func:`contour_samples`), which each
     body records (``contour_refine``), so it closes at the face of the last cell it wraps where a
-    mask blanks the next cell or the grid ends. The 3-D view draws the cells themselves
-    (``scene_solids.shell_cells``). A body's volume is its shell's where the shell is closed and
+    mask blanks the next cell or the grid ends. The 3-D view takes the same level on the model's
+    cells (``scene_solids.shell_cells``) and draws them as the surface between their centres or
+    as the cells themselves. A body's volume is its shell's where the shell is closed and
     its parts' otherwise, each part's the model cells of the region of samples it wraps; its
     parts' depths and plan dimensions are read on the shell; its footprint, depth to top and
     constrained share on the model's cells.

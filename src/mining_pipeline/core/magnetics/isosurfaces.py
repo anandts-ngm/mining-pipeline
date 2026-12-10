@@ -4,10 +4,10 @@ centres and contoured with marching cubes. Nothing is smoothed, neither the mode
 (the owner's decision of 10 December 2026), so the surface holds exactly the cell centres at or
 above its level.
 
-A run's shells (``bodies.write_scope_bodies``), the 3-D view's solids of them
-(``products.scene_solids``) and its coincidences (``products.scene_coincidence``) are all
-contoured here on the same samples, so where a mask blanks the next cell each closes at the face
-of the last cell it wraps.
+A run's shells (``bodies.write_scope_bodies``) and the surfaces the 3-D view draws its shells,
+coincidences and deposit bodies as (``products.scene_solids.cell_surface``) are all contoured here,
+on samples refined by one rule, so where a mask blanks the next cell each closes at the face of
+the last cell it wraps.
 """
 
 from __future__ import annotations
@@ -138,14 +138,32 @@ def contour_samples(
 
 
 def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
-    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
+    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``: the
+    triangles of :func:`contour_triangles`, left as contoured and thinned to ``MAX_TRIANGLES``
+    (:func:`_tidy_surface`) for a run's shell files."""
+
+    found = contour_triangles(grid, origin, cell, level)
+    return None if found is None else _tidy_surface(*found)
+
+
+def contour_triangles(
+    grid: np.ndarray, origin, cell: float, level: float, *, close_at_faces: bool = False
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """The triangles of the closed surface where ``grid`` reaches ``level``, as marching cubes
+    gives them: their corners (E, N, Z) and the corners of each triangle, wound so that its
+    normal by the right-hand rule points out of the ground at or above the level; ``None`` where
+    no sample exceeds it.
 
     The surface crosses between the centre of each cell above the level and the centre of its
     neighbour below, so it lies within half a cell of the faces of the cells it wraps. A blank
-    cell counts as far below the level, so beside one the surface closes near the centre of the
-    last cell it wraps. On the samples of :func:`contour_samples` the last sample beside a blank
-    model cell lies on the face of the model cell it is read from, so there the surface closes
-    at that face. The surface is left as contoured (:func:`_tidy_surface`).
+    cell counts as below the least value by the level's size and 1, so beside one the surface
+    closes part of the way from the last sample it wraps towards the blank one, the further the
+    larger the values are against that margin (a run's shells, as they always have).
+    ``close_at_faces`` counts a blank cell a million times the field's range below the level
+    instead, so the surface closes on the last sample it wraps. On the samples of :func:`contour_samples` the last sample beside
+    a blank model cell lies on the face of the model cell it is read from, so there the surface
+    closes at that face, where the cell's block does (``scene_solids.cell_surface``). Nothing
+    thins or moves a corner.
     """
 
     from skimage import measure
@@ -153,7 +171,10 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
     finite = np.isfinite(grid)
     if not finite.any() or np.nanmax(grid) <= level:
         return None
-    floor = min(float(np.nanmin(grid)), level) - abs(level) - 1.0
+    least = min(float(np.nanmin(grid)), level)
+    floor = least - abs(level) - 1.0
+    if close_at_faces:
+        floor = least - 1e6 * (float(np.nanmax(grid)) - least + abs(level) + 1.0)
     volume = np.where(finite, grid, floor)
     volume = np.pad(volume, 1, mode="constant", constant_values=floor)
     try:
@@ -172,7 +193,9 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
             origin[2] + vertices[:, 0] - cell / 2,
         )
     )
-    return _tidy_surface(world, faces)
+    # Marching cubes winds its triangles inward in its own (z, y, x) order; read as (x, y, z),
+    # which swaps two axes and so turns each triangle round, they wind outward.
+    return world, np.ascontiguousarray(faces, dtype=np.int64)
 
 
 def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):

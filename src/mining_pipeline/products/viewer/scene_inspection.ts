@@ -397,12 +397,20 @@ const SceneInspection = (() => {
     // The share of full opacity the view draws a model's cells beyond its judged depth of
     // investigation at (the scene document's ``faint``), set when the details are installed.
     let faintBeyond = 0.3;
-    // How the view draws a shell or body: as the model cells it holds, as inverted, those beyond
-    // its model's judged depth of investigation faint (the owner's decisions of 9 December 2026).
+    // Whether the page draws the bodies as their cells (Bodies as blocks), set when the details
+    // are installed.
+    let drawnAsBlocks = () => false;
+    // How the view draws a shell or body: as the surface where its model crosses its level
+    // between the cell centres (the owner's decision of 10 December 2026), or as the model cells
+    // it holds, as inverted, while the reader asks for blocks; those beyond its model's judged
+    // depth of investigation faint (the owner's decisions of 9 December 2026).
     function cellRows(body: SceneBody): DetailRow[] {
         const mask = body.cell_mask;
         if (!mask) return [];
-        const rows: DetailRow[] = [["Drawn as", format("Its model's cells of {0} m, as inverted; none smoothed", number(mask.cell, 1))]];
+        const drawn = body.surface && !drawnAsBlocks()
+            ? format("The surface where its model crosses its level between the centres of its cells of {0} m; nothing smoothed", number(mask.cell, 1))
+            : format("Its model's cells of {0} m, as inverted; none smoothed", number(mask.cell, 1));
+        const rows: DetailRow[] = [["Drawn as", drawn]];
         if (finite(body.inside_doi_fraction)) rows.push(["Inside the depth of investigation", body.inside_doi_basis
             ? format("{0} of its cells, by {1}", percentOf(body.inside_doi_fraction), say(body.inside_doi_basis)) : format("{0} of its cells", percentOf(body.inside_doi_fraction))]);
         if (mask.beyond) rows.push(["Beyond the depth of investigation", format("Its cells beyond the judged depth of investigation are drawn faint, at {0} %: the readings constrain them too weakly to draw as a body", number(100 * faintBeyond, 0))]);
@@ -729,6 +737,7 @@ const SceneInspection = (() => {
         type Entry = {key: string; shown: () => boolean; details: () => Details};
         const {canvas, scene, meshes, geoMeshes, holes, overlays, state} = options;
         faintBeyond = scene.faint?.beyond_doi ?? faintBeyond;
+        drawnAsBlocks = () => !!state().blocks;
         const keys = new Map<string, Entry>();
         const add = (key: string, shown: () => boolean, details: () => Details) => { keys.set(key, {key, shown, details}); };
         meshes.forEach((mesh, i) => add(`body:${i}`, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));

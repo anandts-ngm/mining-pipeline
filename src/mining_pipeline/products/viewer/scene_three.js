@@ -380,6 +380,9 @@ ${SceneShading.GLSL}`)
         const depthMarked = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false }), MARKED, MARKED);
         // A trench's channel drawn again for its depth alone, as it is drawn: from inside.
         const depthFront = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, side: THREE.FrontSide });
+        // Whether the bodies are drawn as their cells (Bodies as blocks, under Display), not as
+        // their surfaces; off when the page opens (the owner's decision of 10 December 2026).
+        let asBlocks = false;
         const bodies = new Map(), bodyShown = new Set();
         const bodyAlpha = new Map(), bodyGhost = new Set();
         // A body's fill where the page has changed it from the one its record gives (a deposit
@@ -393,6 +396,30 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // Faces of cells (SceneCellBodies) as the graphics card takes them, with their corners'
         // normals for the halo (SceneShading.cornerNormals); the light reads the faces.
         const cellShape = (s) => geometry(local(s.positions), SceneShading.cornerNormals(s.positions, s.faces), s.faces);
+        // One part of a body's surface between its cells' centres as the graphics card takes it,
+        // with the piece each corner is of (``pieces``, from the record's triangle_groups), which
+        // a pick and a piece's outline read: a corner is of one piece only, and the bounds tree a
+        // pick builds puts the triangles in an order of its own but leaves the corners alone.
+        function surfaceShape(part) {
+            const positions = o.vertices(part), faces = o.faces(part), pieces = new Int32Array(positions.length / 3).fill(-1);
+            let t = 0;
+            part.triangle_groups.forEach((count, k) => { for (const end = t + count; t < end; t++)
+                for (let c = 0; c < 3; c++)
+                    pieces[faces[3 * t + c]] = k; });
+            const shape = geometry(local(positions), SceneShading.cornerNormals(positions, faces), faces);
+            shape.userData.pieces = pieces;
+            return shape;
+        }
+        // What a body is drawn as: its surface between its cells' centres, the parts its record
+        // carries, unless the reader asks for blocks, the record carries none (a view written
+        // before 10 December 2026) or the surface decoder failed; else its cells.
+        function bodyShapes(i, cells) {
+            const surface = S.bodies[i].surface;
+            if (surface && !asBlocks && decoding)
+                return { inside: surface.inside ? surfaceShape(surface.inside) : null, beyond: surface.beyond ? surfaceShape(surface.beyond) : null, surfaced: true };
+            const made = SceneCellBodies.surfaces(cells);
+            return { inside: made.inside ? cellShape(made.inside) : null, beyond: made.beyond ? cellShape(made.beyond) : null, surfaced: false };
+        }
         // A surface solid, see-through and as its mark, in the colours of ``look``, a number of
         // ``steps`` behind the others, the solid writing the stencil's ``marks`` (its ref and write
         // mask); the solid is drawn again for the solids' depth with the steps for the
@@ -422,14 +449,14 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // beyond the depth of investigation is ranked behind every body (two ground ranks less
         // its body's rank), so a solid wins where they meet.
         function installBody(i, cells) {
-            const bd = S.bodies[i], made = SceneCellBodies.surfaces(cells), box = SceneCellBodies.bounds(cells);
+            const bd = S.bodies[i], made = bodyShapes(i, cells), box = SceneCellBodies.bounds(cells);
             if (!made.inside && !made.beyond) {
                 bodies.set(i, "empty");
                 o.installed(i, box, cells);
                 return;
             }
             const glow = made.inside ? o.glow(i) : 0, own = new Set(), colour = bodyColour.get(i) ?? bd.colour, stripes = bd.pattern === "stripes";
-            const inside = made.inside ? cellShape(made.inside) : null;
+            const inside = made.inside;
             const body = inside ? drawn(`body:${i}`, inside, { colour, glow: [glow, 0, 1], stripes }, o.rank.body(i), glow > 0 ? [MARKED | GLOWING, MARKED | GLOWING] : [MARKED, MARKED | GLOWING], own) : null;
             const halos = [];
             if (inside && glow > 0) {
@@ -440,9 +467,37 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 own.add(mask);
                 own.add(lit);
             }
-            const beyond = made.beyond ? drawn(`body:${i}`, cellShape(made.beyond), { colour, glow: [0, 0, 1], stripes }, o.rank.beyond(i), [MARKED, MARKED | GLOWING], own) : null;
-            bodies.set(i, { body, beyond, halos, cells, own });
+            const beyond = made.beyond ? drawn(`body:${i}`, made.beyond, { colour, glow: [0, 0, 1], stripes }, o.rank.beyond(i), [MARKED, MARKED | GLOWING], own) : null;
+            bodies.set(i, { body, beyond, halos, cells, surfaced: made.surfaced, own });
             o.installed(i, box, cells);
+        }
+        // A body's drawing taken out of the scene and let go of; its cells stay with the caller.
+        function dropBody(built) {
+            for (const made of [built.body, built.beyond])
+                if (made)
+                    for (const mesh of [made.mesh, made.see, made.mark])
+                        root.remove(mesh);
+            for (const halo of built.halos)
+                root.remove(halo);
+            for (const item of built.own) {
+                seeMaterials.delete(item);
+                item.dispose();
+            }
+        }
+        // Every body drawn again as its cells (``on``) or as its surface, from the cells it
+        // already holds; the open feature's outline is made again of the new drawing.
+        function drawAsBlocks(on) {
+            if (on === asBlocks)
+                return;
+            asBlocks = on;
+            for (const [i, built] of bodies)
+                if (typeof built === "object") {
+                    dropBody(built);
+                    installBody(i, built.cells);
+                }
+            const open = outlined;
+            outline(null);
+            outline(open);
         }
         // Whether a see-through body is shown this frame.
         let seeing = false;
@@ -456,7 +511,10 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                     else {
                         bodies.set(i, "loading");
                         loading++;
-                        SceneCellBodies.read(bd.cell_mask).then(cells => installBody(i, cells))
+                        // A body with a surface waits for the surface decoder too; one the decoder
+                        // fails is drawn as its cells (bodyShapes).
+                        const decoder = bd.surface ? o.decoderReady.catch(() => undefined) : null;
+                        Promise.all([SceneCellBodies.read(bd.cell_mask), decoder]).then(([cells]) => installBody(i, cells))
                             .catch(() => bodies.set(i, "error")).finally(() => { loading--; changedSoon(); });
                     }
                 }
@@ -1296,6 +1354,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 else
                     framingShown.delete(key);
             }
+            else if (key === "blocks")
+                drawAsBlocks(on);
             // A layer whose geometry could not be loaded is loaded again when it is next shown.
             if (!on && kind === "body" && bodies.get(index) === "error")
                 bodies.delete(index);
@@ -1366,18 +1426,52 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     keyed(new THREE.Mesh(shape, selectedRim), "", ORDER.selectedRim, LAYER.last)] });
         }
         const drawnNow = (made) => () => !!made && (made.mesh.visible || made.see.visible);
-        // One piece of a body (piece:<body>:<piece>): the outer faces of its cells alone, made
-        // apart from the body's own buffers, so they can be let go of when the outline moves;
-        // null where the body has no such piece.
+        // One piece of a body (piece:<body>:<piece>) as the body is drawn: the triangles of its
+        // surface of that piece, both parts together (surfaceShape), or the outer faces of its
+        // cells alone, made apart from the body's own buffers, so they can be let go of when the
+        // outline moves; null where the body has no such piece.
         function pieceShape(key) {
             const match = /^piece:(\d+):(\d+)$/.exec(key), built = match ? bodies.get(+match[1]) : undefined, found = match ? piecesOf(+match[1]) : null;
             const k = match ? +match[2] : -1;
             if (typeof built !== "object" || !found || !(k < found.counts.length))
                 return null;
+            const shown = () => drawnNow(built.body)() || drawnNow(built.beyond)();
+            if (built.surfaced) {
+                const shape = surfacePiece([built.body, built.beyond], k);
+                return shape && { shown, shape };
+            }
             const faces = SceneCellBodies.pieceSurface(built.cells, found.labels, k);
             if (!faces)
                 return null;
-            return { shown: () => drawnNow(built.body)() || drawnNow(built.beyond)(), shape: cellShape(faces) };
+            return { shown, shape: cellShape(faces) };
+        }
+        // The triangles of piece ``k`` of a body drawn as its surface, from each of its parts, with
+        // their corners' positions and normals copied: a shape sharing the body's buffers would
+        // let them go with it.
+        function surfacePiece(parts, k) {
+            const positions = [], normals = [], faces = [];
+            for (const made of parts) {
+                if (!made)
+                    continue;
+                const shape = made.mesh.geometry, pieces = shape.userData.pieces, index = shape.index.array;
+                const at = shape.attributes.position.array, normal = shape.attributes.normal.array, renumbered = new Map();
+                for (let t = 0; t < index.length; t += 3) {
+                    if (pieces[index[t]] !== k)
+                        continue;
+                    for (let c = 0; c < 3; c++) {
+                        const v = index[t + c];
+                        let n = renumbered.get(v);
+                        if (n === undefined) {
+                            n = positions.length / 3;
+                            renumbered.set(v, n);
+                            positions.push(at[3 * v], at[3 * v + 1], at[3 * v + 2]);
+                            normals.push(normal[3 * v], normal[3 * v + 1], normal[3 * v + 2]);
+                        }
+                        faces.push(n);
+                    }
+                }
+            }
+            return faces.length ? geometry(new Float32Array(positions), normals, faces) : null;
         }
         function outline(key) {
             if (key === outlined)
@@ -1775,7 +1869,11 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const px = x - rect.left, py = y - rect.top, f = frame;
             pointer.set(px / rect.width * 2 - 1, 1 - py / rect.height * 2);
             raycaster.setFromCamera(pointer, camera);
-            const found = (hit, key = keyOfHit(hit)) => ({ key, triangle: hit.faceIndex ?? -1, point: [hit.point.x, hit.point.y, hit.point.z / f.vexag] });
+            // A body drawn as its surface knows the piece of each corner (surfaceShape).
+            const found = (hit, key = keyOfHit(hit)) => {
+                const pieces = hit.object.geometry.userData.pieces, piece = pieces && hit.face ? pieces[hit.face.a] : -1;
+                return { key, triangle: hit.faceIndex ?? -1, point: [hit.point.x, hit.point.y, hit.point.z / f.vexag], ...(piece >= 0 ? { piece } : {}) };
+            };
             const trace = nearestTrace(px, py, rect.width, rect.height, accept);
             if (trace) {
                 const channel = /^trench:(\d+)$/.exec(trace.key), built = channel ? texturedLayers.get(+channel[1]) : undefined, inside = typeof built === "object" && built.meshes[0].visible ? cast(built.meshes) : null;

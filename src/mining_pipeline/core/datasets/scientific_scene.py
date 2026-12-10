@@ -123,10 +123,13 @@ def compressed_surface(record: Mapping, *, keep_order: bool = False) -> dict:
 
     The triangles are put in meshoptimizer's order for the vertex cache, and the vertices in
     the order the triangles first use them, leaving out any no triangle uses: on Nudengiin Khar's
-    shells that order halved the triangles' bytes. ``keep_order`` keeps every vertex and triangle
-    where it is: a layer of sample markers reads its vertices in fours. Texture coordinates
-    (``uv``, float32) follow their vertices. A record already in the codecs is returned as it
-    is."""
+    shells that order halved the triangles' bytes. A surface whose triangles come in runs
+    (``triangle_groups``, how many triangles each run holds: a body's pieces,
+    ``scene_solids.cell_surface``) is put in that order within each run, the runs kept in turn,
+    so a run's triangles stay where its count says. ``keep_order`` keeps every vertex and
+    triangle where it is: a layer of sample markers reads its vertices in fours. Texture
+    coordinates (``uv``, float32) follow their vertices. A record already in the codecs is
+    returned as it is."""
 
     from mining_pipeline.core.spatial import meshopt
 
@@ -134,13 +137,23 @@ def compressed_surface(record: Mapping, *, keep_order: bool = False) -> dict:
         return dict(record)
     stored, faces = decode_surface(record)
     faces = faces.astype("<u4")
+    groups = [int(count) for count in record.get("triangle_groups") or [len(faces)]]
+    if min(groups, default=0) < 0 or sum(groups) != len(faces):
+        raise ValueError("a surface's triangle groups must count its triangles")
     if keep_order or not len(faces):
         used = np.arange(len(stored))
         triangles = faces.ravel()
     else:
-        low = int(faces.min())
-        local = faces.ravel() - low
-        flat = meshopt.vertex_cache_order(local, int(local.max()) + 1) + low
+        ordered, start = [], 0
+        for count in groups:
+            run = faces[start : start + count].ravel()
+            start += count
+            if not len(run):
+                continue
+            low = int(run.min())
+            local = run - low
+            ordered.append(meshopt.vertex_cache_order(local, int(local.max()) + 1) + low)
+        flat = np.concatenate(ordered)
         first_seen, first = np.unique(flat, return_index=True)
         used = first_seen[np.argsort(first, kind="stable")]
         renumber = np.zeros(len(stored), dtype="<u4")
@@ -180,9 +193,10 @@ def _surface(record) -> bool:
 def compressed_geometry(scene: dict) -> dict:
     """``scene`` with every display surface its records hold in meshoptimizer's codecs
     (:func:`compressed_surface`), as every scene document and page holds them: each textured
-    mesh and each geological unit. A layer of sample markers keeps its order. A surface whose
-    geometry waits in a file beside the page stays as it is. A body holds its model's cells
-    (``scene_compose.cell_mask``), not a surface. ``scene`` itself is not changed."""
+    mesh, each geological unit and each part of the surface a body is drawn as between its
+    cells' centres (``surface``; a body's cells, ``cell_mask``, are no surface). A layer of
+    sample markers keeps its order. A surface whose geometry waits in a file beside the page
+    stays as it is. ``scene`` itself is not changed."""
 
     result = dict(scene)
     for collection in ("textured", "geology"):
@@ -193,6 +207,19 @@ def compressed_geometry(scene: dict) -> dict:
                 else record
                 for record in scene[collection]
             ]
+    if scene.get("bodies"):
+        result["bodies"] = [
+            {
+                **body,
+                "surface": {
+                    name: compressed_surface(part) if _surface(part) else part
+                    for name, part in body["surface"].items()
+                },
+            }
+            if isinstance(body.get("surface"), dict)
+            else body
+            for body in scene["bodies"]
+        ]
     return result
 
 

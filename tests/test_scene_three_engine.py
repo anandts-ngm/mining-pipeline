@@ -2,7 +2,8 @@
 page's canvas, multisampled, and reads each layer itself; it draws the deposit bodies with their
 glow, composes see-through shells without sorting and lays the ground at any opacity over them,
 finds what lies under the pointer, opens its details (a shell's piece where its record measures
-its pieces) and marks it in two tones while they are open, draws and picks every piece of a
+its pieces, drawn as its surface or as its cells) and marks it in two tones while they are open,
+draws and picks every piece of a
 shell however small, gives a shell the box of all its cells, those beyond its depth of
 investigation too, lays the ground over a shell's face lying on it and draws an IP section on its
 own stretch and on the shells' scale. The light,
@@ -161,6 +162,11 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,outline:outlined()};};
   result.big=click(0,-40,-10);result.small=click(75,-20,0);
   inspector.inspect('body:0');result.whole=outlined();
+  // Bodies as blocks draws the shell as its cells: other triangles, the same pieces outlined.
+  const triangles=()=>{draw();return three.stats().triangles;},surfaces=triangles(),blocks=document.getElementById('body-blocks');
+  blocks.checked=true;blocks.dispatchEvent(new Event('change'));await settled();
+  result.blocks={big:click(0,-40,-10),small:click(75,-20,0),changed:triangles()!==surfaces};
+  inspector.inspect('body:0');result.blocks.whole=outlined();
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='pieces-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -182,8 +188,13 @@ def test_three_opens_and_outlines_the_piece_of_a_shell_under_the_pointer(tmp_pat
     assert big["key"] == "piece:0:0" and small["key"] == "piece:0:1", result
     assert big["title"].endswith("· Piece 1 of 2") and small["title"].endswith("· Piece 2 of 2")
     # Each piece is outlined alone, the smaller block's outline the shorter, and the whole
-    # shell's goes round both.
+    # shell's goes round both: on the shell's surface as the page opens, and on its cells as
+    # blocks.
     assert 0 < small["outline"] < big["outline"] < result["whole"], result
+    blocks = result["blocks"]
+    assert blocks["changed"], result
+    assert blocks["big"]["key"] == "piece:0:0" and blocks["small"]["key"] == "piece:0:1"
+    assert 0 < blocks["small"]["outline"] < blocks["big"]["outline"] < blocks["whole"], result
 
 
 #: Recorded from before the page's first script runs: each WebGL context asked for (its kind and

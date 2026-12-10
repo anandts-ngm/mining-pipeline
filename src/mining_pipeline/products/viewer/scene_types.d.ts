@@ -92,7 +92,15 @@ type SceneLayerGeometry = {
     least significant first, deflated (zlib, RFC 1950) and in base64. */
 type SceneCellMask = {encoding: "deflate_bits"; origin: number[]; cell: number; shape: number[]; held: string; beyond?: string};
 
-/** A shell or body: drawn as the model cells it holds (``cell_mask``). */
+/** One part of the surface a body is drawn as between its cells' centres
+    (scene_solids.cell_surface): its triangles, those of each piece in turn in the pieces' order
+    (SceneCellBodies.pieces), and how many each piece has, none for a piece wholly in the other
+    part. */
+type SceneBodySurface = SceneMeshRecord & {triangle_groups: number[]};
+
+/** A shell or body: drawn as the surface where its model's values cross its level between the
+    centres of the cells it holds (``surface``), or as those cells (``cell_mask``) while the reader
+    asks for blocks. */
 type SceneBody = EvidenceRecord & {
     name: string;
     colour: Colour;
@@ -147,6 +155,11 @@ type SceneBody = EvidenceRecord & {
     render_method?: string;
     display_cell_m?: number | null;
     cell_mask?: SceneCellMask;
+    /** The surface the body is drawn as unless the reader asks for blocks, nothing smoothed: its
+        part inside its model's judged depth of investigation and its part beyond it, each absent
+        where it has no triangle. A view written before 10 December 2026 has none and draws its
+        cells. */
+    surface?: {inside?: SceneBodySurface; beyond?: SceneBodySurface};
     /** The pieces of the cells the shell holds, measured where they were made
         (``scene_solids.solid_pieces``): its 6-connected groups of cells, most cells first. */
     solid_pieces?: SceneSolidPieces;
@@ -1238,6 +1251,9 @@ type InspectionState = {
     overlayVisible: boolean[];
     /** Whether a feature is drawn as a ghost while another layer is isolated; ghosts are not picked. */
     ghost?: (key: string) => boolean;
+    /** Whether the bodies are drawn as their cells (Bodies as blocks) rather than as their
+        surfaces between the cells' centres. */
+    blocks?: boolean;
 };
 
 /** Something the details of a feature offer to do, as a button under their heading. */
@@ -1291,8 +1307,8 @@ declare var SceneAssets: {
     name it (``body:<i>``, ``hole:<i>``, ``overlay:<i>:<ring>``, ``ground``), the
     triangle of the layer's drawn surface it struck (-1 for an outline or a hole's trace, which
     are found by their distance on the screen) and the point, east, north and RL in true metres
-    from the scene's origin. */
-type ScenePick = {key: string; triangle: number; point: Vec3};
+    from the scene's origin; for a body drawn as its surface, the piece the triangle is of. */
+type ScenePick = {key: string; triangle: number; point: Vec3; piece?: number};
 
 /** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
     (idle), on its way (loading), or could not be loaded or verified (error). */
@@ -1358,7 +1374,8 @@ type SceneSnapshotState = {
     trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown),
     ``crossing:<i>`` (a hole's stretch inside a deposit body), ``geology:<i>`` (a geological
     surface), ``grid`` (the ground grid and its RL post), ``floor`` (the floor and the box's
-    upright edges) and ``arrows`` (the MVI directions). */
+    upright edges), ``arrows`` (the MVI directions) and ``blocks`` (every body drawn as its
+    cells, not as its surface between their centres). */
 type SceneEngineApi = {
     show(key: string, on: boolean): void;
     /** A body or a geological surface drawn see-through at ``alpha`` below 1 (the shells'
@@ -1462,8 +1479,9 @@ type ThreeEngineOptions = {
         those beyond it, are drawn behind the others by its rank (scene_page behind), so the
         coincident faces of nested shells and bodies show in the page's order. */
     rank: {body: (body: number) => number; beyond: (body: number) => number};
-    /** A shell's or body's cells are in place: their box (west, south, low, east, north, high)
-        and the cells (SceneCellBodies.read), which the page reads its top from. */
+    /** A shell's or body's drawing is in place, as its surface or as its cells: its cells' box
+        (west, south, low, east, north, high) and the cells (SceneCellBodies.read), which the
+        page reads its top from. */
     installed: (body: number, bounds: number[] | null, cells: Awaited<ReturnType<typeof SceneCellBodies.read>>) => void;
     /** The page's reading of its textured layers (sections, sample markers, trenches): a
         record's texture coordinates, a marker layer's offsets of its vertices from their markers'

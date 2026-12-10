@@ -4,8 +4,9 @@ window.SceneAssets = (() => {
     const pending = new Map(), scripts = new WeakMap();
     const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells"]);
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
-    // textured mesh's vertices, triangles and texture coordinates. A body carries its cells on
-    // its record (cell_mask), never in a file of its own.
+    // textured mesh's vertices, triangles and texture coordinates. A body carries its cells
+    // (cell_mask) and its surface between their centres (surface) on its record, never in a file
+    // of its own.
     const geometryFields = new Set(["vertices", "faces", "uv"]);
     const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;

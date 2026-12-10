@@ -226,11 +226,17 @@ def _box(bounds: dict) -> tuple[float, float, float, float]:
 
 def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray]:
     """The page's record of one body or shell (the ``index``-th of the view's bodies): its model
-    cells (``cell_mask``) raised by its ``elevation_shift_m``, its colour and pattern and what
-    its details say of it; with the corners of its cells' box, which the view's bounds take in.
+    cells (``cell_mask``) and the surface it is drawn as between their centres (``surface``,
+    ``scene_solids.cell_surface``), each raised by its ``elevation_shift_m``, its colour and
+    pattern and what its details say of it; with the corners of its cells' box, which the view's
+    bounds take in.
     """
 
-    from mining_pipeline.core.datasets.scientific_scene import scene_body_context
+    from mining_pipeline.core.datasets.scientific_scene import (
+        decode_display_surface,
+        encode_display_surface,
+        scene_body_context,
+    )
 
     mask = body.get("cell_mask")
     if not mask:
@@ -241,6 +247,12 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         raise ValueError("body elevation shift must be finite")
     origin = np.asarray(mask["origin"], dtype=float) + [0.0, 0.0, elevation_shift]
     points = np.vstack([origin, origin + np.asarray(mask["shape"], float) * float(mask["cell"])])
+    surface = dict(body.get("surface") or {})
+    if elevation_shift:
+        for name, part in surface.items():
+            corners, faces = decode_display_surface(part)
+            raised = encode_display_surface(corners + [0.0, 0.0, elevation_shift], faces)
+            surface[name] = {**raised, "triangle_groups": part["triangle_groups"]}
     level_kind = str(body.get("level_kind") or "percentile")
     unit = (
         body["unit"]
@@ -264,6 +276,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         **on_scale,
         **({"pattern": pattern} if pattern else {}),
         "cell_mask": {**mask, "origin": [float(value) for value in origin]},
+        **({"surface": surface} if surface else {}),
         **{
             key: body[key]
             for key in (
@@ -465,6 +478,30 @@ def mask_surface(mask: dict, part: str = "held") -> tuple[np.ndarray, np.ndarray
     # lies, which must run row by row.
     faces = np.ascontiguousarray(np.vstack((index[:, [0, 1, 2]], index[:, [0, 2, 3]])))
     return points, faces
+
+
+def body_surface(record: dict, part: str = "held") -> tuple[np.ndarray, np.ndarray]:
+    """A body of the page as the page draws it when it opens, for a reader of the scene that is
+    not the page (Open Mining Format, a native scene): the surface between its cells' centres
+    (``surface``, ``scene_solids.cell_surface``) where its record holds one, else the outer faces
+    of its cells (:func:`mask_surface`); its corners and triangles wound outward. ``part`` is
+    ``inside`` (inside the depth of investigation), ``beyond`` (beyond it) or ``held`` (both)."""
+
+    from mining_pipeline.core.datasets.scientific_scene import decode_display_surface
+
+    surface = record.get("surface")
+    if not surface:
+        return mask_surface(record["cell_mask"], part)
+    corners, triangles, start = [], [], 0
+    for name in ("inside", "beyond") if part == "held" else (part,):
+        if name in surface:
+            points, faces = decode_display_surface(surface[name])
+            corners.append(points)
+            triangles.append(faces + start)
+            start += len(points)
+    if not triangles:
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
+    return np.vstack(corners), np.ascontiguousarray(np.vstack(triangles))
 
 
 #: A pattern the 3-D view draws over a quantity's shells, so two quantities on one scale stay

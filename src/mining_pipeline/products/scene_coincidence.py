@@ -3,8 +3,10 @@ solids of their own (``core.interpretation.body_coincidence`` counts the cells).
 
 The view reads each magnetic run's susceptibility models and each joint 3-D IP run's chargeability
 fits as the body inventory reads them, intersects the bodies on the inventory's lattice and draws
-each coincidence as every body is drawn: as its cells (``scene_compose.cell_record``), nothing
-contoured or smoothed.
+each coincidence as every body is drawn (``scene_solids.cell_surface``): as the surface where the
+smaller of the two models' values, each over its own body's level, crosses 1 between the cell
+centres (``Coincidence.field``), nothing smoothed, or as its cells (``scene_compose.cell_record``)
+while the reader asks for blocks.
 """
 
 from __future__ import annotations
@@ -38,9 +40,11 @@ COINCIDENCE_NOTE = (
     "at the model's floor (the lowest fixed level its run was given, 0.01 SI) where that is "
     "higher, the level the drill calculation reads. A chargeable body is the joint 3-D IP model's "
     "chargeability at or above the chargeable threshold its run recorded, inside the same kind of "
-    "ground. Pieces of fewer than 8 cells are left out. Each is drawn as its cells' outer faces, "
-    "as every body is, nothing contoured or smoothed. They open shown and take the opacity of "
-    "bodies and shells, under Display, as every body does."
+    "ground. Pieces of fewer than 8 cells are left out. Each is drawn as every body is: the "
+    "surface where the smaller of the two models' values, each over its own body's level, "
+    "crosses 1 between the cell centres, nothing smoothed, or its cells while Bodies as blocks, "
+    "under Display, is on. They open shown and take the opacity of bodies and shells, under "
+    "Display, as every body does."
 )
 
 
@@ -198,6 +202,7 @@ def coincidence_layers(
     )
     from mining_pipeline.core.interpretation.body_dimensions import of_cells as measure
     from mining_pipeline.products.scene_compose import cell_record
+    from mining_pipeline.products.scene_solids import cell_surface
 
     notes: list[str] = []
     magnetic = _magnetic(magnetics_runs, notes) if ip_volume_runs else []
@@ -250,9 +255,16 @@ def coincidence_layers(
                 if cells is not None:
                     cells.append((facts["characteristics"], centres))
                 name = f"{item.magnetic.body_id} × {item.chargeable.body_id}"
+                mask = cell_record(centres, cell)
+                # Contoured on the field at or above 1 in exactly its cells: the smaller of the
+                # magnetic value over its body's level and the chargeability over its threshold,
+                # so between the cell centres the surface follows whichever model first falls
+                # below its own level, as each model's shell does on its own.
+                surface = cell_surface(mask, (*item.field(), 1.0))
                 records.append(
                     {
-                        "cell_mask": cell_record(centres, cell),
+                        "cell_mask": mask,
+                        **({"surface": surface} if surface else {}),
                         "node_id": f"coincidence:{left.label}:{item.magnetic.body_id}:"
                         f"{right.label}:{item.chargeable.body_id}",
                         "stem": f"{item.magnetic.body_id}_x_{item.chargeable.body_id}",

@@ -200,9 +200,9 @@ class NativeScene:
         display = node["display"]
         record = self.scene.payload[display["collection"]][display["index"]]
         if record.get("cell_mask"):
-            from mining_pipeline.products.scene_compose import mask_surface
+            from mining_pipeline.products.scene_compose import body_surface
 
-            points, faces = mask_surface(record["cell_mask"])
+            points, faces = body_surface(record)
         else:
             points, faces = decode_display_surface(record)
         connectivity = np.column_stack((np.full(len(faces), 3), faces)).ravel()

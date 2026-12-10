@@ -103,6 +103,10 @@ let colourByModel=true;
 // the bodies worth a look; this switch, under Display and off when the page opens, names every
 // body.
 let labelEverything=false;
+// Every shell and body is drawn as the surface where its model's values cross its level between
+// the cell centres, nothing smoothed; this switch, under Display and off when the page opens,
+// draws each as its model's cells as inverted instead (the owner's decision of 10 December 2026).
+let bodiesAsBlocks=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return p.major;}
 // The ground is the terrain, drawn in the scene style's relief (color_ramps.RELIEF_COLOUR), a
@@ -223,10 +227,13 @@ const FILL_NAMES=SceneInspection.FILL_NAMES;
 // opacity of bodies and shells (the owner's request of 9 December 2026, where the deposit bodies
 // and coincidences were solid whatever it was), the ground the ground opacity, and isolating a
 // layer ghosts the others. A glowing body glows at any opacity.
-// Bodies of one inversion share faces: each is the outer faces of its model's cells, so two levels
-// of a model meet on one cell face wherever a cell lies at the edge of both, its chargeable
-// classes split its chargeable-threshold cells, a certain core and a widest extent lie on their
-// shell's cells, and a deposit-hypothesis body is a piece of a shell of its inversion. Drawn at
+// Bodies of one inversion share faces. As blocks each is the outer faces of its model's cells, so
+// two levels of a model meet on one cell face wherever a cell lies at the edge of both, its
+// chargeable classes split its chargeable-threshold cells, a certain core and a widest extent lie
+// on their shell's cells, and a deposit-hypothesis body is a piece of a shell of its inversion. As
+// surfaces they meet where each closes on the same cell face, where a mask blanks the next cell
+// (the ground, the core depth, the footprint), and a deposit-hypothesis body contoured at its
+// shell's level is its shell's surface about its cells. Drawn at
 // one depth, such faces took their colours pixel by pixel from whichever won the depth test, a
 // speckle that changed as the camera moved (z-fighting). The bodies of an inversion are ranked
 // (BODY_RANK): a higher level over a lower, a chargeable class over the threshold cells it splits,
@@ -697,7 +704,7 @@ function draw(){syncIsolation();if(contextLost||applyingRestoredState||switching
  const line=openLine();textured.forEach(m=>engine.show(`textured:${m.index}`,!!texturedVisible[m.toggle]&&(!line||S.textured![m.index].line_id===undefined||S.textured![m.index].line_id===line)));
  (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
  engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0&&GROUND_CELLS>0);engine.opacity('ground',groundOpacity);
- engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('arrows',showArrows);engine.droppers(droppers());
+ engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('arrows',showArrows);engine.show('blocks',bodiesAsBlocks);engine.droppers(droppers());
  engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);syncModels();
  engine.sketch(sketch.drawings());
  engine.outline(openFeature());
@@ -1067,7 +1074,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note||'Too few lines to invert on their own, so this block has no bodies.'))}</div>`;});
  if(S.bodies.length)html+=note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
  const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>say(b.inside_doi_basis!)))];
- if(judgedBases.length)html+=note(format("Each shell and body is drawn as the cells of its model that hold it, as inverted and none smoothed: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}",judgedBases.join('; '),Math.round(100*FAINT_BEYOND),floorNote()));
+ if(judgedBases.length)html+=note(format("Each shell and body is drawn as the surface where its model's values as inverted cross its level between the cell centres, nothing smoothed, or as the cells that hold it while Bodies as blocks is on: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}",judgedBases.join('; '),Math.round(100*FAINT_BEYOND),floorNote()));
  if(targets.length){html+=`<div class="grp">${escapeHTML(format('Where this survey says to test ({0})',targets.length))}</div>`;
   targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
    const q=idx>=0?parts[idx].p:null,into=q?format('into {0}: top {1} m below ground, {2} m3',`${shellName(S.bodies[parts[idx].body])} #${q.part}`,fmt(q.depth_to_top_m),vol(q.volume_m3)):'';
@@ -1082,6 +1089,7 @@ const LOOK_NOTE="Presentation only: every line keeps one width on the screen: th
 // What the page does to show the data that changes no value: each note says so.
 function displayNotes(note: (text: string)=>string){let html='';
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Sections, samples and holes are drawn unlit in their legends' colours."));
+ if(S.bodies.some(bd=>bd.surface))html+=note(say("Presentation only: each shell and body is drawn as the surface where its model's values cross its level, the values taken to change in a straight line between the centres of neighbouring cells. Nothing is smoothed, so the surface holds exactly the centres of the cells that reach the level, each piece of them a surface of its own, and each triangle is lit flat by its own normal. Bodies as blocks, under Display, draws the model's cells as inverted instead, each cell that reaches the level a whole block; the volumes, depths and dimensions are counted on those cells either way."));
  if(!localHole)html+=note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its sub-areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say(LOOK_NOTE));
@@ -1193,6 +1201,7 @@ function treeHtml(){
  const boundary=(S.boundary||[]).length&&!localHole?`<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary?'checked':''}> ${escapeHTML(say('Licence boundary'))}</label></div>`:'';
  let display=`<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
  if(S.bodies.length)display+=`<div class="row"><label>${escapeHTML(say('Opacity of bodies and shells'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
+ if(S.bodies.some(bd=>bd.surface))display+=`<div class="row"><label title="${escapeHTML(say("On: every shell and body is drawn as its model's cells as inverted, each cell whose value reaches its level a whole block. Off: as the surface where its model's values cross its level between the cell centres, nothing smoothed."))}"><input id="body-blocks" type="checkbox" ${bodiesAsBlocks?'checked':''}> ${escapeHTML(say('Bodies as blocks'))}</label></div>`;
  if(GROUND_CELLS>0)display+=`<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;
  if(S.bodies.some((_,i)=>modelColour(i)))display+=`<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel?'checked':''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
  if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("Off: a deposit-hypothesis body too weak to glow is named only while the pointer rests on it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label everything'))}</label></div>`;
@@ -1210,7 +1219,7 @@ function wireHud(){
  const toggleOf=(id: string,set: (checked: boolean)=>void)=>on(id,'change',e=>{set((e.target as HTMLInputElement).checked);updateLegend();draw();});
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
- toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('label-all',v=>{labelEverything=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
+ toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('label-all',v=>{labelEverything=v;});toggleOf('body-blocks',v=>{bodiesAsBlocks=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
  toggleOf('arw',v=>{showArrows=v;});toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  on('parts-table','click',()=>{tableOn=!tableOn;document.getElementById('parts-table')!.setAttribute('aria-pressed',String(tableOn));renderPartsTable();if(tableOn)panels.show('details');});
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
@@ -1770,14 +1779,16 @@ window.addEventListener('resize',freeLeft);
 buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
-// A clicked shell drawn in pieces opens the piece under the pointer: the point where the ray
-// meets that shell alone (scene_three's pick, kept to its key) and the piece holding the cell
-// there (scene_three's pieceAt).
+// A clicked shell drawn in pieces opens the piece under the pointer: where the ray meets that
+// shell alone (scene_three's pick, kept to its key), the piece of the triangle it strikes where
+// the shell is drawn as its surface, else the piece holding the cell there (scene_three's
+// pieceAt).
 function pieceUnder(key: string,x: number,y: number){const i=key.startsWith('body:')?+key.slice(5):-1,engine=three;
  if(!S.bodies[i]?.solid_pieces||meshes[i].geometry!=='ready'||!engine)return null;
- const p=threePick(x,y,picked=>picked===key)?.point,k=p?engine.pieceAt(i,[p[0]+O[0],p[1]+O[1],p[2]+O[2]]):null;return k==null?null:`piece:${i}:${k}`;}
+ const hit=threePick(x,y,picked=>picked===key),p=hit?.point;
+ const k=hit?.piece??(p?engine.pieceAt(i,[p[0]+O[0],p[1]+O[1],p[2]+O[2]]):null);return k==null?null:`piece:${i}:${k}`;}
 inspector=SceneInspection.install({canvas,scene:S,meshes,geoMeshes,holes,overlays:overlayFeatures,parts,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,shown:()=>!!texturedVisible[m.toggle]})),
- state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey}),sidebar:panel,active:()=>!measuring,actions:isolationActions,
+ state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:isolationActions,
  // The open feature is outlined in the view, so opening or closing its details draws it again.
  onOpen:()=>{inspecting=true;openDetails();updateLegend();draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();draw();},
  pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null});
@@ -1898,7 +1909,7 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  (S.overlays||[]).forEach((ov,oi)=>add(`o|${ov.name||ov.title||''}|${layerArea(ov)}`,`input[data-ov="${oi}"]`,!!overlayVisible[oi]));
  if(AREAS.length)Object.keys(holeAreaOn).forEach(area=>add(`h|${area}`,`input[data-holes="${CSS.escape(area)}"]`,holeAreaOn[area]!==false));else add('holes','#hol',showHoles);
  Object.keys(proposedAreaOn).forEach(area=>add(`p|${area}`,`input[data-proposed="${CSS.escape(area)}"]`,proposedAreaOn[area]!==false));
- add('boundary','#bnd',showBoundary);return out;}
+ add('boundary','#bnd',showBoundary);if(S.bodies.some(bd=>bd.surface))add('blocks','#body-blocks',bodiesAsBlocks);return out;}
 const openedLayers=new Map(linkLayers().map(layer=>[layer.tag,layer.shown]));
 // Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.
 function linkPose(): LinkPose{const t=camera.target;return {pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift};}

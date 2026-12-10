@@ -1,8 +1,9 @@
 """The pieces of a shell's cells in the 3-D view (the owner's request of 4 December 2026, the
-cells drawn as inverted since the owner's decisions of 9 December 2026): each set of cells joined
+cells read as inverted since the owner's decisions of 9 December 2026): each set of cells joined
 through their faces is a piece, the largest first, measured on its own cells; the page names the
-piece a click lands on with its length, width, thickness and depth below ground, and a deposit
-body's details lead with the same."""
+piece a click lands on with its length, width, thickness and depth below ground, whether the
+shell is drawn as its surface or as its cells (the owner's decision of 10 December 2026), and a
+deposit body's details lead with the same."""
 
 from __future__ import annotations
 
@@ -147,6 +148,16 @@ def test_a_shells_pieces_are_of_all_its_cells_inside_and_beyond_the_doi(tmp_path
     assert [record["solid_pieces"]["cells"] for record in records] == [
         shell["solid_pieces"]["cells"] for shell in shells
     ]
+    # Each record carries the surface the page draws beside the cells the blocks and every
+    # number are read from: inside and beyond the depth of investigation, in meshoptimizer's
+    # codecs, with a run of triangles for each piece.
+    for record, shell in zip(records, shells, strict=True):
+        assert record["cell_mask"] == shell["cell_mask"]
+        assert set(record["surface"]) == {"inside", "beyond"}
+        for part in record["surface"].values():
+            assert part["geometry_codec"] == "meshopt"
+            assert len(part["triangle_groups"]) == len(shell["solid_pieces"]["cells"])
+            assert sum(part["triangle_groups"]) == part["triangle_count"] > 0
 
 
 DETAILS = r"""
@@ -213,10 +224,11 @@ def _block(west, south, bottom, east, north, top, cell=10.0) -> list[list[float]
 def _pieces_view() -> dict:
     """A magnetic shell of two pieces, a block standing at the ground (40 m) and a smaller one
     east of it, with the pieces measured on their cells; and a chargeability shell beside them,
-    whose record has none."""
+    whose record has none. Each carries its surface (test_scene_body_surfaces.drawn_surface)."""
 
     from mining_pipeline.products.scene_compose import cell_record, mask_cells
     from mining_pipeline.products.scene_solids import _pieces
+    from tests.test_scene_body_surfaces import drawn_surface
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
@@ -236,6 +248,7 @@ def _pieces_view() -> dict:
         "colour": [0.85, 0.13, 0.13],
         "leading": True,
         "cell_mask": mask,
+        "surface": drawn_surface(mask),
         "solid_pieces": pieces,
     }
     chargeable = {
@@ -251,20 +264,29 @@ def _pieces_view() -> dict:
         "leading": True,
         "cell_mask": cell_record(_block(-90, -20, -20, -60, 20, 20), 10.0),
     }
+    chargeable["surface"] = drawn_surface(chargeable["cell_mask"])
     scene["bodies"] = [magnetic, chargeable]
     return scene
 
 
 CLICKS = r"""
-window.addEventListener('load',()=>setTimeout(()=>{
+window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try{
+  const settled=()=>new Promise(next=>{const wait=()=>{draw();if(three.pending()!==0){setTimeout(wait,20);return;}next();};wait();});
+  await settled();
   showGround=showFloor=false;camera.orient(0,1.2);camera.frame([20-O[0],0-O[1],(-10-O[2])*vexag],200);
-  const panel=document.getElementById('feature-inspector');
+  const panel=document.getElementById('feature-inspector'),blocks=document.getElementById('body-blocks');
   const click=(e,n,z)=>{draw();const p=project(e,n,z);canvas.dispatchEvent(new MouseEvent('click',{clientX:Math.round(p.x),clientY:Math.round(p.y),bubbles:true}));
    const rows=[...panel.querySelectorAll(':scope>dl>dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]);
    return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,rows};};
+  // Bodies as blocks, under Display, is off when the page opens: the shells are their surfaces.
+  result.blocksOff=!!blocks&&!blocks.checked;
   result.big=click(0,-40,-10);result.small=click(75,-20,0);result.ip=click(-75,-20,0);
+  // As blocks, the same clicks open the same pieces.
+  blocks.checked=true;blocks.dispatchEvent(new Event('change'));await settled();
+  result.blocks=[click(0,-40,-10).key,click(75,-20,0).key,click(-75,-20,0).key];
+  blocks.checked=false;blocks.dispatchEvent(new Event('change'));await settled();
   result.actions=(click(0,-40,-10),[...panel.querySelectorAll(':scope>.actions>button')].map(b=>b.textContent));
   SceneI18n.set('mn');result.mn={title:panel.querySelector('h2').textContent,rows:[...panel.querySelectorAll(':scope>dl>dt')].map(dt=>dt.textContent)};
   result.glError=canvas.getContext('webgl2').getError();
@@ -291,6 +313,7 @@ def test_a_click_on_a_shell_opens_the_piece_under_it(tmp_path):
     assert dict(small["rows"])["Volume"] == "48,000 m³"
     # A shell whose record has no pieces opens whole, as it did.
     assert result["ip"]["key"] == "body:1" and "Length" not in dict(result["ip"]["rows"])
+    assert result["blocksOff"] and result["blocks"] == ["piece:0:0", "piece:0:1", "body:1"]
     # A piece offers to isolate its shell and to focus on it.
     assert result["actions"] == ["Isolate", "Focus"]
     assert result["mn"]["title"].endswith("Тусдаа хэсэг 1 (2-ээс)")

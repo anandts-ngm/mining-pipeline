@@ -116,6 +116,10 @@
     // the bodies worth a look; this switch, under Display and off when the page opens, names every
     // body.
     let labelEverything = false;
+    // Every shell and body is drawn as the surface where its model's values cross its level between
+    // the cell centres, nothing smoothed; this switch, under Display and off when the page opens,
+    // draws each as its model's cells as inverted instead (the owner's decision of 10 December 2026).
+    let bodiesAsBlocks = false;
     function shown(p, i) {
         if (!visible[p.body])
             return false;
@@ -260,10 +264,13 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // opacity of bodies and shells (the owner's request of 9 December 2026, where the deposit bodies
     // and coincidences were solid whatever it was), the ground the ground opacity, and isolating a
     // layer ghosts the others. A glowing body glows at any opacity.
-    // Bodies of one inversion share faces: each is the outer faces of its model's cells, so two levels
-    // of a model meet on one cell face wherever a cell lies at the edge of both, its chargeable
-    // classes split its chargeable-threshold cells, a certain core and a widest extent lie on their
-    // shell's cells, and a deposit-hypothesis body is a piece of a shell of its inversion. Drawn at
+    // Bodies of one inversion share faces. As blocks each is the outer faces of its model's cells, so
+    // two levels of a model meet on one cell face wherever a cell lies at the edge of both, its
+    // chargeable classes split its chargeable-threshold cells, a certain core and a widest extent lie
+    // on their shell's cells, and a deposit-hypothesis body is a piece of a shell of its inversion. As
+    // surfaces they meet where each closes on the same cell face, where a mask blanks the next cell
+    // (the ground, the core depth, the footprint), and a deposit-hypothesis body contoured at its
+    // shell's level is its shell's surface about its cells. Drawn at
     // one depth, such faces took their colours pixel by pixel from whichever won the depth test, a
     // speckle that changed as the camera moved (z-fighting). The bodies of an inversion are ranked
     // (BODY_RANK): a higher level over a lower, a chargeable class over the threshold cells it splits,
@@ -1045,6 +1052,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         engine.show('grid', showGround);
         engine.show('floor', showFloor);
         engine.show('arrows', showArrows);
+        engine.show('blocks', bodiesAsBlocks);
         engine.droppers(droppers());
         engine.clip(clip);
         engine.measure(measurePoints.length === 2 ? measurePoints : null);
@@ -1692,7 +1700,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             html += note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
         const judgedBases = [...new Set(S.bodies.filter(b => b.inside_doi_basis).map(b => say(b.inside_doi_basis)))];
         if (judgedBases.length)
-            html += note(format("Each shell and body is drawn as the cells of its model that hold it, as inverted and none smoothed: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}", judgedBases.join('; '), Math.round(100 * FAINT_BEYOND), floorNote()));
+            html += note(format("Each shell and body is drawn as the surface where its model's values as inverted cross its level between the cell centres, nothing smoothed, or as the cells that hold it while Bodies as blocks is on: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}", judgedBases.join('; '), Math.round(100 * FAINT_BEYOND), floorNote()));
         if (targets.length) {
             html += `<div class="grp">${escapeHTML(format('Where this survey says to test ({0})', targets.length))}</div>`;
             targets.forEach(o => {
@@ -1718,6 +1726,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         let html = '';
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: bodies, shells and geological surfaces are lit by a key light from the viewer's upper right, a lighter sky above and a darker ground below, added in linear colour; a face lit head-on shows its legend colour, within 1.4 CIEDE2000. Sections, samples and holes are drawn unlit in their legends' colours."));
+        if (S.bodies.some(bd => bd.surface))
+            html += note(say("Presentation only: each shell and body is drawn as the surface where its model's values cross its level, the values taken to change in a straight line between the centres of neighbouring cells. Nothing is smoothed, so the surface holds exactly the centres of the cells that reach the level, each piece of them a surface of its own, and each triangle is lit flat by its own normal. Bodies as blocks, under Display, draws the model's cells as inverted instead, each cell that reaches the level a whole block; the volumes, depths and dimensions are counted on those cells either way."));
         if (!localHole)
             html += note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its sub-areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
         if (S.bodies.length || (S.geology || []).length)
@@ -1877,6 +1887,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         let display = `<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
         if (S.bodies.length)
             display += `<div class="row"><label>${escapeHTML(say('Opacity of bodies and shells'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
+        if (S.bodies.some(bd => bd.surface))
+            display += `<div class="row"><label title="${escapeHTML(say("On: every shell and body is drawn as its model's cells as inverted, each cell whose value reaches its level a whole block. Off: as the surface where its model's values cross its level between the cell centres, nothing smoothed."))}"><input id="body-blocks" type="checkbox" ${bodiesAsBlocks ? 'checked' : ''}> ${escapeHTML(say('Bodies as blocks'))}</label></div>`;
         if (GROUND_CELLS > 0)
             display += `<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;
         if (S.bodies.some((_, i) => modelColour(i)))
@@ -1903,6 +1915,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         on('body-alpha', 'input', e => { bodyAlpha = parseFloat(e.target.value); draw(); });
         toggleOf('by-model', v => { colourByModel = v; recolourDeposits(); });
         toggleOf('label-all', v => { labelEverything = v; });
+        toggleOf('body-blocks', v => { bodiesAsBlocks = v; });
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
@@ -3022,18 +3035,20 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
-    // A clicked shell drawn in pieces opens the piece under the pointer: the point where the ray
-    // meets that shell alone (scene_three's pick, kept to its key) and the piece holding the cell
-    // there (scene_three's pieceAt).
+    // A clicked shell drawn in pieces opens the piece under the pointer: where the ray meets that
+    // shell alone (scene_three's pick, kept to its key), the piece of the triangle it strikes where
+    // the shell is drawn as its surface, else the piece holding the cell there (scene_three's
+    // pieceAt).
     function pieceUnder(key, x, y) {
         const i = key.startsWith('body:') ? +key.slice(5) : -1, engine = three;
         if (!S.bodies[i]?.solid_pieces || meshes[i].geometry !== 'ready' || !engine)
             return null;
-        const p = threePick(x, y, picked => picked === key)?.point, k = p ? engine.pieceAt(i, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]) : null;
+        const hit = threePick(x, y, picked => picked === key), p = hit?.point;
+        const k = hit?.piece ?? (p ? engine.pieceAt(i, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]) : null);
         return k == null ? null : `piece:${i}:${k}`;
     }
     inspector = SceneInspection.install({ canvas, scene: S, meshes, geoMeshes, holes, overlays: overlayFeatures, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, shown: () => !!texturedVisible[m.toggle] })),
-        state: () => ({ visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, ghost: ghostKey }), sidebar: panel, active: () => !measuring, actions: isolationActions,
+        state: () => ({ visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, ghost: ghostKey, blocks: bodiesAsBlocks }), sidebar: panel, active: () => !measuring, actions: isolationActions,
         // The open feature is outlined in the view, so opening or closing its details draws it again.
         onOpen: () => { inspecting = true; openDetails(); updateLegend(); draw(); }, onClose: () => { if (inspecting) {
             inspecting = false;
@@ -3290,6 +3305,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             add('holes', '#hol', showHoles);
         Object.keys(proposedAreaOn).forEach(area => add(`p|${area}`, `input[data-proposed="${CSS.escape(area)}"]`, proposedAreaOn[area] !== false));
         add('boundary', '#bnd', showBoundary);
+        if (S.bodies.some(bd => bd.surface))
+            add('blocks', '#body-blocks', bodiesAsBlocks);
         return out;
     }
     const openedLayers = new Map(linkLayers().map(layer => [layer.tag, layer.shown]));
