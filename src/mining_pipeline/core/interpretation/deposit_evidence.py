@@ -899,7 +899,7 @@ def magnetic_level(
             return "direct"
         if stands_out(parts, "halo")[2] >= cuts["halo_from_ratio"]:
             return "halo"
-        return "neither high nor halo ground concentrated"
+        return "neither high ground nor low ground beside it concentrated"
 
     direct_share, expected_direct, direct_ratio = stands_out(scored, "direct")
     measure: dict[str, Any] = {
@@ -946,8 +946,8 @@ def magnetic_level(
         return judged(
             "adjacent",
             f"{near_high} cells at or above their run's P{direct_q:g} lie within "
-            f"{cuts['adjacent_within_m']:g} m; neither high nor halo ground is concentrated "
-            f"under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
+            f"{cuts['adjacent_within_m']:g} m; neither high ground nor low ground beside it is "
+            f"concentrated under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
         )
     return judged(
         "absent",

@@ -36,7 +36,7 @@ TARGETS = [
      {"ip": ["chargeable_resistive"]}),
 ]  # fmt: skip
 #: The catalogue's magnetic levels each reading stands for, as the Nudengiin Khar script reads
-#: them: a magnetite core is the direct level, a magnetite-destructive halo the halo and the
+#: them: a magnetic high is the direct level, a magnetic low beside a high the halo and the
 #: adjacent levels, and a target the field does not mark the absent level.
 GROUPS = {
     MAGNETIC_GROUPS["direct"]: ["direct"],
