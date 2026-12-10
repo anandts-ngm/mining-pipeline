@@ -132,7 +132,8 @@ def test_each_map_is_a_filled_lithology_layer_in_its_unit_colours_with_its_descr
     assert record["name"] == record["title"] == "Licence map" and record["area"] == "North"
     assert record["category"] == "geology" and record["geology_group"] == "Lithology"
     assert record["fill"] is True and record["label_role"] == "feature"
-    assert record["visible_default"] is True
+    # Geology opens hidden, one tick away (the owner's decision of 10 December 2026).
+    assert record["visible_default"] is False
     colours = geology_map.read_all([item], tmp_path, EPSG)[0].colours
     assert {entry["key"]: entry["label"] for entry in record["classes"]} == {
         "G1": "G1: Granite", "Q": "Q: Gravel", "S1": "S1: Schist"

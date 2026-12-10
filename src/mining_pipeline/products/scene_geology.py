@@ -463,7 +463,9 @@ def _record(
             if counts[key]
         ],
         "rings": layer.rings,
-        "visible_default": True,
+        # Geology opens hidden, each layer one tick away (the owner's decision of 10 December
+        # 2026); everything else still opens shown.
+        "visible_default": False,
         "scientific_metadata": sources[0] if len(sources) == 1 else {"sources": sources},
     }
 

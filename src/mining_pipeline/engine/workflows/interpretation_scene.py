@@ -487,7 +487,8 @@ def _sample_layers(
         # An element the pXRF run's laboratory gate holds out is drawn nowhere.
         held = set(population.evidence.element)
         elements = [element for element in spec.elements if element in held]
-        # The surface samples open hidden, each element one tick away in the Geochemistry list.
+        # The surface samples open hidden, each element one tick away in the Geochemistry list
+        # (the owner's decision of 10 December 2026: geochemistry and geology start off).
         layers += _tagged(
             licence_scene.geochemistry_layers(population, elements, terrain, visible=False),
             "geochemistry",
@@ -921,7 +922,10 @@ def modelled_faults(drill_runs) -> list[dict]:
             found = fault_surface_records(
                 manifest.parent, json.loads(manifest.read_text(encoding="utf-8"))
             )
-            records += [{**r, "node_id": f"{r['node_id']}:{run_id}"} for r in found]
+            records += [
+                {**r, "node_id": f"{r['node_id']}:{run_id}", "visible_default": False}
+                for r in found
+            ]
     return records
 
 

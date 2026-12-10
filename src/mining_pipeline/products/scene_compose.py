@@ -197,7 +197,8 @@ def write_scene_html(
         },
         "textured": [dict(record) for record in textured],
         # Geological model surfaces (GemPy units and modelled faults), drawn solid as every layer
-        # is and shown when the page opens (the owner's decision of 9 December 2026).
+        # is, and shown when the page opens unless the surface says otherwise (the licence view's
+        # modelled faults open hidden, with the rest of its geology).
         "geology": [
             {
                 "node_id": str(unit.get("node_id") or f"geology:{unit['name']}"),

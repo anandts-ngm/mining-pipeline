@@ -465,9 +465,9 @@ def test_a_runs_fault_surfaces_reach_the_3d_views_geology_surfaces(tmp_path):
         surface_elevation_m=900.0, boundary=None, status="test", geology=records,
     )  # fmt: skip
     (drawn,) = scene_transport.read_scene_payload(path)["geology"]
-    # Shown when the page opens, as everything the view draws is (the owner's decision of 9
-    # December 2026).
-    assert drawn["name"] == "Modelled fault F01" and drawn["visible_default"] is True
+    # Hidden when the page opens, with the rest of the view's geology (the owner's decision of
+    # 10 December 2026).
+    assert drawn["name"] == "Modelled fault F01" and drawn["visible_default"] is False
     # A run whose model has no faults adds nothing to the view.
     plain = tmp_path / "plain"
     (plain / "02_geology").mkdir(parents=True)
