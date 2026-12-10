@@ -22,9 +22,10 @@ the value of information.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -41,6 +42,7 @@ from mining_pipeline.core.interpretation.proximity import halo, within
 __all__ = [
     "AREA",
     "BODY",
+    "OWNERSHIP",
     "REPRESENTATION",
     "SECTION_METHODS",
     "Cells",
@@ -59,6 +61,7 @@ __all__ = [
     "ip_level",
     "magnetic_level",
     "MagneticBackground",
+    "Ownership",
     "magnetic_background",
     "mapped_shares",
     "one_per_place",
@@ -116,6 +119,29 @@ REPRESENTATION = {
     "resistivity_3d": "joint 3-D model's resistivity",
 }
 
+#: How a place several models of the same readings interpret is given to one of them
+#: (:func:`one_per_place`): by the provisional rule, or by its reverse, for the sensitivity of
+#: the results to the rule (the owner's decision of 10 December 2026: the rule is provisional,
+#: for the comparison only). The specifications of deposit hypotheses and deposit maps choose
+#: it (``ownership``, ``provisional`` by default).
+Ownership = Literal["provisional", "reversed"]
+#: The keys of each rule in the order they are compared, as each is recorded with the places it
+#: decided (:attr:`Cells.owner_rule`).
+OWNERSHIP: dict[str, tuple[str, ...]] = {
+    "provisional": (
+        "3-D model before 2.5-D section",
+        "finer inversion cell",
+        "nearer core centre",
+        "model name",
+    ),
+    "reversed": (
+        "2.5-D section before 3-D model",
+        "coarser inversion cell",
+        "farther core centre",
+        "model name",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class Cells:
@@ -139,7 +165,9 @@ class Cells:
     source file by its hash), by which two models are known to stand for the same readings.
     Where they do, ``owner`` says which of this model's places another of them owns
     (:func:`one_per_place`): -1 where this model owns the place, else the index in ``owners`` of
-    the model that does; ``None`` where no other model stands for its readings.
+    the model that does; ``None`` where no other model stands for its readings. ``owner_rule``
+    says, for each place another model owns, which key of the rule in force (``ownership``,
+    :data:`OWNERSHIP`) gave it that place, -1 elsewhere.
     """
 
     source: str
@@ -161,6 +189,8 @@ class Cells:
     readings: tuple[str, ...] = ()
     owner: np.ndarray | None = None
     owners: tuple[str, ...] = ()
+    owner_rule: np.ndarray | None = None
+    ownership: Ownership = "provisional"
 
     @property
     def section(self) -> bool:
@@ -191,6 +221,25 @@ class Cells:
         silent = np.array([name not in judging for name in self.owners], dtype=bool)
         index = np.where(mine, 0, self.owner)
         return mine | (silent[index] if silent.size else mine)
+
+    def owned_by(self, mask: np.ndarray) -> list[dict[str, Any]]:
+        """Which models own the places of the cells ``mask`` marks, each with the key of the
+        rule that gave them those places (:attr:`owner_rule`) and how many cells: one entry per
+        model and key, in the order of their names. Empty where no other model stands for this
+        model's readings."""
+
+        if self.owner is None:
+            return []
+        taken = np.asarray(mask, dtype=bool) & (self.owner >= 0)
+        rule = self.owner_rule if self.owner_rule is not None else np.full(self.owner.size, -1)
+        keys = OWNERSHIP[self.ownership]
+        found = Counter(zip(self.owner[taken].tolist(), rule[taken].tolist(), strict=True))
+        return [
+            {"model": self.owners[k], "rule": keys[r] if r >= 0 else None, "cells": count}
+            for (k, r), count in sorted(
+                found.items(), key=lambda item: (self.owners[item[0][0]], item[0][1])
+            )
+        ]
 
 
 @dataclass(frozen=True)
@@ -439,9 +488,15 @@ def _covered(
 # --------------------------------------------------------------------------- one representation
 
 
-def one_per_place(models: Sequence[Cells]) -> list[Cells]:
+def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional") -> list[Cells]:
     """``models`` with every place that several of them interpret from the same readings owned
     by one of them (:attr:`Cells.owner`).
+
+    Eligibility comes before any rule: only a model admitted for its fit and its depth of
+    investigation is given here at all (the workflow's ``_withheld`` leaves the rest out),
+    and only the places it interprets, inside its depth of investigation, core and qualified
+    support (``supported``), take part, so a cell outside them neither owns a place nor gives
+    one up, and no rule hands ground to a model that does not interpret it.
 
     Two models stand for the same readings where they were fitted to a common source file
     (:attr:`Cells.readings`): a joint 3-D model and the 2.5-D section of one of its lines, or
@@ -461,10 +516,21 @@ def one_per_place(models: Sequence[Cells]) -> list[Cells]:
     Models fitted to different readings, independent acquisitions such as a flown and a walked
     survey or two lines, keep every place they interpret: each is evidence of its own. The rule
     acts on the finished models alone and changes no inversion.
+
+    The order is provisional, for the owner's comparison (the owner's target order, in BACKLOG,
+    puts acquisition geometry and demonstrated local resolution before cell size). ``ownership``
+    ``reversed`` takes the first three keys the other way (a section before a 3-D model, the
+    coarser cell, the farther core centre), the name still last, for the sensitivity of the
+    results to the rule. Each place another model owns records which key gave it that place
+    (:attr:`Cells.owner_rule`), and the other model's reading there is kept beside the one
+    scored (``Observation.representation``).
     """
 
     from scipy.spatial import KDTree
 
+    if ownership not in OWNERSHIP:
+        raise ValueError(f"ownership is one of {sorted(OWNERSHIP)}, not {ownership!r}")
+    sign = -1.0 if ownership == "reversed" else 1.0
     models = list(models)
     shared = [
         [
@@ -506,9 +572,9 @@ def one_per_place(models: Sequence[Cells]) -> list[Cells]:
         cells, count = models[j], len(points)
         apart = np.hypot(points[:, 0] - centres[j][0], points[:, 1] - centres[j][1])
         return (
-            np.full(count, 1.0 if cells.section else 0.0),
-            np.round(_resolution(cells)[held], 6),
-            np.round(apart, 6),
+            np.full(count, sign * (1.0 if cells.section else 0.0)),
+            sign * np.round(_resolution(cells)[held], 6),
+            sign * np.round(apart, 6),
             np.full(count, named[j]),
         )
 
@@ -519,7 +585,8 @@ def one_per_place(models: Sequence[Cells]) -> list[Cells]:
             continue
         index = np.flatnonzero(interpreted[i])
         points = _xyz(cells, interpreted[i])
-        best = rank(i, points, index)
+        mine = rank(i, points, index)
+        best = tuple(key.copy() for key in mine)
         owner = np.full(cells.value.size, -1, dtype=np.int64)
         place = np.full(index.size, -1, dtype=np.int64)
         for k, j in enumerate(shared[i]):
@@ -534,8 +601,25 @@ def one_per_place(models: Sequence[Cells]) -> list[Cells]:
             for key, their in zip(best, theirs, strict=True):
                 key[where] = their[better]
         owner[index] = place
+        rule = np.full(cells.value.size, -1, dtype=np.int64)
+        rule[index] = _deciding_key(best, mine, place >= 0)
         owners = tuple(models[j].source for j in shared[i])
-        found.append(replace(cells, owner=owner, owners=owners))
+        found.append(
+            replace(cells, owner=owner, owners=owners, owner_rule=rule, ownership=ownership)
+        )
+    return found
+
+
+def _deciding_key(
+    owner: Sequence[np.ndarray], own: Sequence[np.ndarray], taken: np.ndarray
+) -> np.ndarray:
+    """For each place another model owns (``taken``), the first key of the rule at which its
+    owner's rank (``owner``) differs from this model's own (``own``): the key that decided it.
+    -1 elsewhere."""
+
+    found = np.full(taken.shape, -1, dtype=np.int64)
+    for key in reversed(range(len(own))):
+        found[taken & (owner[key] != own[key])] = key
     return found
 
 
@@ -625,12 +709,6 @@ class _Part:
             "plan_share": self.plan,
         }
 
-    def owned_by(self) -> list[str]:
-        cells = self.cells
-        if cells.owner is None:
-            return []
-        return sorted({cells.owners[k] for k in np.unique(cells.owner[self.mask]) if k >= 0})
-
 
 def _part(
     target: Target,
@@ -713,7 +791,9 @@ def _representation(
             {**part.entry(), "weight": part.plan / total if total else 0.0} for part in scored
         ],
         "scored_level": level(scored),
-        "unscored": [{**part.entry(), "owned_by": part.owned_by()} for part in unscored],
+        "unscored": [
+            {**part.entry(), "owned_by": part.cells.owned_by(part.mask)} for part in unscored
+        ],
         "unscored_level": None,
         "disagrees": None,
     }

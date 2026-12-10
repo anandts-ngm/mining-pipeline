@@ -76,6 +76,7 @@ OPERATION = ScientificOperation(
             "terrain",
             "archive_root",
             "provenance",
+            "ownership",
         }
     ),
     native_sources=_sources,

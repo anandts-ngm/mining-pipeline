@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.interpretation.deposit_evidence import Ownership
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.engine.workflows.deposit_hypotheses import MagneticChoice, PopulationChoice
@@ -92,6 +93,9 @@ class DepositMapsSpec(_Block):
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
+    #: How a place two models of the same readings interpret is given to one, as for deposit
+    #: hypotheses (``DepositHypothesesSpec.ownership``).
+    ownership: Ownership = "provisional"
 
     @model_validator(mode="after")
     def _maps_are_classed(self):
@@ -238,8 +242,12 @@ def execute(
         for item in spec.detail_areas
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
-    magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
-    ip, resistivity, _ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    magnetic, _bodies, magnetic_facts = read_magnetics(
+        magnetic_runs, tags, notes, ownership=spec.ownership
+    )
+    ip, resistivity, _ip_bodies, ip_facts = read_ip(
+        ip_volume_runs, ip_runs, spec.epsg, notes, ownership=spec.ownership
+    )
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
@@ -351,6 +359,7 @@ def execute(
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
             "ip_models": ip_facts,
+            "ownership": spec.ownership,
             "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "database_run": database_id,

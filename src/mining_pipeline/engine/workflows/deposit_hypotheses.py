@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.interpretation.deposit_evidence import Ownership
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import geology_map, sheet_package
@@ -94,6 +95,10 @@ class DepositHypothesesSpec(BaseModel):
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
     #: The processing standard's values this licence changes, each with its reason.
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
+    #: How a place two models of the same readings interpret is given to one
+    #: (``deposit_evidence.OWNERSHIP``): ``reversed`` only for the sensitivity of the results
+    #: to the provisional rule.
+    ownership: Ownership = "provisional"
 
     @model_validator(mode="after")
     def _maps_are_classed(self):
@@ -147,14 +152,21 @@ def _withheld(label: str, support, notes: list[str]) -> bool:
     return True
 
 
-def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
+def read_magnetics(
+    runs: Sequence[Path],
+    tags: Sequence[str],
+    notes: list[str],
+    *,
+    ownership: Ownership = "provisional",
+):
     """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
     lattice, their base bodies and a record of each model read or withheld.
 
     Each model names the survey files its scope was inverted from, as its run's campaign
     manifest records them (``deposit_sources.magnetic_readings``), and where two models of one
-    survey interpret the same place it is owned by one (``deposit_evidence.one_per_place``);
-    each model's record counts the places another owns."""
+    survey interpret the same place it is owned by one (``deposit_evidence.one_per_place``, by
+    the rule ``ownership`` names); each model's record counts the places another owns, by owner
+    and by the key of the rule that gave them."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -197,7 +209,7 @@ def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
                         **model.support.fields(),
                     }
                 )
-    return _one_per_place(cells, facts), bodies, facts
+    return _one_per_place(cells, facts, ownership), bodies, facts
 
 
 def missing_reasons(
@@ -223,31 +235,34 @@ def missing_reasons(
     }
 
 
-def _one_per_place(cells: list, facts: list[dict[str, Any]]) -> list:
+def _one_per_place(cells: list, facts: list[dict[str, Any]], ownership: Ownership) -> list:
     """``cells`` with each place several models of the same readings interpret owned by one
-    (``deposit_evidence.one_per_place``), each model's record (``facts``, by its ``source``)
-    counting the interpreted places another model owns, by owner."""
+    (``deposit_evidence.one_per_place``, by the rule ``ownership`` names), each model's record
+    (``facts``, by its ``source``) counting the interpreted places another model owns, by owner
+    and by the key of the rule that gave them (``Cells.owned_by``)."""
 
     import numpy as np
 
     from mining_pipeline.core.interpretation.deposit_evidence import one_per_place
 
-    cells = one_per_place(cells)
+    cells = one_per_place(cells, ownership)
     records = {item.get("source"): item for item in facts}
     for item in cells:
         record = records.get(item.source)
         if item.owner is None or record is None:
             continue
-        interpreted = item.supported & np.isfinite(item.value)
-        owned = {
-            name: int((interpreted & (item.owner == index)).sum())
-            for index, name in enumerate(item.owners)
-        }
-        record["places_owned_by"] = {name: count for name, count in owned.items() if count}
+        record["places_owned_by"] = item.owned_by(item.supported & np.isfinite(item.value))
     return cells
 
 
-def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
+def read_ip(
+    volume_runs: Sequence[Path],
+    line_runs: Sequence[Path],
+    epsg: int,
+    notes: list[str],
+    *,
+    ownership: Ownership = "provisional",
+):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
     and a record of each model read or withheld.
@@ -256,8 +271,8 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
     withheld only where its own fit and DC depth of investigation fail
     (``ip.model_support.resistivity_model_support``). Where a joint 3-D model and a 2.5-D
     section of one of its lines interpret the same place, it is owned by one
-    (``deposit_evidence.one_per_place``), as are places two joint models of the same lines
-    share."""
+    (``deposit_evidence.one_per_place``, by the rule ``ownership`` names), as are places two
+    joint models of the same lines share."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -341,7 +356,12 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
                 **support.fields(),
             }
         )
-    return _one_per_place(cells, facts), _one_per_place(resistivity, facts), bodies, facts
+    return (
+        _one_per_place(cells, facts, ownership),
+        _one_per_place(resistivity, facts, ownership),
+        bodies,
+        facts,
+    )
 
 
 @dataclass(frozen=True)
@@ -539,8 +559,12 @@ def execute(
         for item in spec.detail_areas
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
-    magnetic, magnetic_bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
-    ip, resistivity, ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    magnetic, magnetic_bodies, magnetic_facts = read_magnetics(
+        magnetic_runs, tags, notes, ownership=spec.ownership
+    )
+    ip, resistivity, ip_bodies, ip_facts = read_ip(
+        ip_volume_runs, ip_runs, spec.epsg, notes, ownership=spec.ownership
+    )
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
@@ -614,6 +638,7 @@ def execute(
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
             "ip_models": ip_facts,
+            "ownership": spec.ownership,
             "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "geology": [item.title for item in layers],

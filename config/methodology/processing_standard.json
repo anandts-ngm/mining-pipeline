@@ -745,10 +745,12 @@
             "SCALAR"
           ],
           "basis": "The scalar susceptibility model of each block, the model the body inventory's rock classes read; the MVI amplitude of the same block would draw the same bodies a second time."
-        }
+        },
+        "ownership": "provisional"
       },
       "basis": {
-        "magnetics.models": "See magnetics.basis."
+        "magnetics.models": "See magnetics.basis.",
+        "ownership": "The owner's decision of 10 December 2026: a place two models of the same readings interpret is read once, by a rule that is provisional, for the comparison only (a 3-D model before a 2.5-D section, the finer inversion cell, the nearer core centre, then the name; deposit_evidence.OWNERSHIP). reversed takes the first three keys the other way, for the sensitivity of the results to the rule. The owner's target order, which the rule does not yet follow, is in BACKLOG."
       }
     },
     "interpretation.deposit-maps": {
@@ -767,7 +769,8 @@
         "validation?": {
           "draws": 999,
           "seed": 0
-        }
+        },
+        "ownership": "provisional"
       },
       "basis": {
         "grid.cell_m": "Judgement: a fifth of the window's radius, so that the window, not the cell, sets what a map resolves and a map of 50 km2 is about 20,000 windows; no published source sets it.",
@@ -775,7 +778,8 @@
         "grid.depth_from_m": "The catalogue's areas are read from the ground down to each kind's area_depth_m; a map reads its windows the same way.",
         "magnetics.models": "See magnetics.basis.",
         "validation?.draws": "999 permutations of the holes' labels and 999 shifts of the map, the draws the mineral-systems chance test makes (library null.draws); a p-value then resolves 0.001.",
-        "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references."
+        "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references.",
+        "ownership": "See interpretation.deposit-hypotheses."
       }
     },
     "interpretation.area-ranking": {
