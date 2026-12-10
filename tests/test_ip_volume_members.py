@@ -15,11 +15,17 @@ from mining_pipeline.core.interpretation import geophysical_members
 from mining_pipeline.core.interpretation.geophysical_members import (
     CHARGEABILITY_AT_BOUND,
     RESISTIVITY_AT_BOUND,
-    VOLUME_MODEL,
+)
+from mining_pipeline.core.interpretation.ip_members import (
     ip_members,
     ip_section_members,
-    ip_volume_members,
     reading_shares,
+)
+from mining_pipeline.core.interpretation.ip_volume_members import (
+    VOLUME_DATA,
+    VOLUME_METADATA,
+    VOLUME_MODEL,
+    ip_volume_members,
     volume_model_patterns,
 )
 from mining_pipeline.core.interpretation.posterior_weight import (
@@ -51,9 +57,9 @@ def test_the_reader_names_the_joint_model_s_files_and_fields_as_the_inversion_wr
     assert geophysical_members.RESISTIVITY_AT_BOUND == volume_bodies.RESISTIVITY_AT_BOUND
     assert geophysical_members.CHARGEABILITY_AT_BOUND == volume_bodies.CHARGEABILITY_AT_BOUND
     data = f"*{inversion_3d.IP3D_SUFFIX}_Data_v01.parquet"
-    assert data == geophysical_members.VOLUME_DATA
+    assert data == VOLUME_DATA
     source = Path(inversion_3d.__file__).read_text(encoding="utf-8")
-    for name in (VOLUME_MODEL, geophysical_members.VOLUME_METADATA):
+    for name in (VOLUME_MODEL, VOLUME_METADATA):
         assert name.replace("IP_3D_", "{IP3D_SCOPE}_") in source
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core.interpretation.geophysical_members import (
+from mining_pipeline.core.interpretation.ip_volume_members import (
     VOLUME_MODEL,
     ip_volume_members,
     volume_model_files,

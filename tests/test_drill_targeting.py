@@ -401,7 +401,7 @@ def _section_with_padding(tmp_path):
 
     import math
 
-    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.ip_members import ip_section_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     along, elevation = (
@@ -584,7 +584,7 @@ def _line_member(folder, patterns, shape=(10, 4, 1)):
     """The one option of the lines under ``folder``, as (east, north) tables of its ranks and
     its support on a grid of 10 m cells whose single layer is the sections' own."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.ip_members import ip_section_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     found = ip_section_members(
@@ -654,7 +654,7 @@ def _floored_line(folder, chargeability, *, floored=True):
     :data:`FLOORED`, on a grid of one row of ten 10 m cells, with the line's record and the
     option's layer at the 90th percentile."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.ip_members import ip_section_members
     from mining_pipeline.core.interpretation.target_sources import geophysical_source
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -785,7 +785,7 @@ def test_the_physical_floor_is_off_unless_the_specification_turns_it_on():
 def test_a_section_run_without_an_ensemble_is_refused(tmp_path):
     # The licence standard leaves the ensemble off; a drill calculation reads only accepted
     # members, so such a section is refused by name rather than read as if it had none.
-    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.ip_members import ip_section_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     _section_with_padding(tmp_path)

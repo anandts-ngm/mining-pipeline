@@ -103,7 +103,7 @@ def write_joint_cells(S: PackageScene, d: dict, folder: Path, reach_m: float) ->
     import pyvista as pv
     from scipy.spatial import KDTree
 
-    from mining_pipeline.core.interpretation.geophysical_members import volume_model_files
+    from mining_pipeline.core.interpretation.ip_volume_members import volume_model_files
 
     path = np.c_[d["e"], d["n"], d["z"]]
     written = []

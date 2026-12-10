@@ -296,11 +296,9 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     and how many grid cells each member reads in each state of its floor (``cell_states``,
     ``target_sources.member_cell_states``)."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import (
-        ip_members,
-        magnetic_members,
-        physical_floor_reading,
-    )
+    from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
+    from mining_pipeline.core.interpretation.ip_members import ip_members
+    from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
     from mining_pipeline.core.interpretation.posterior_weight import (
         posterior_note,
         posterior_reading,
@@ -1428,7 +1426,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                 Path(path.replace("_Model_v01.parquet", suffix))
                 for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
             )
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.ip_volume_members import (
         volume_model_files,
         volume_model_patterns,
     )

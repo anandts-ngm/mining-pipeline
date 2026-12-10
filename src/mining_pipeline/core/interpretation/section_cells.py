@@ -6,7 +6,7 @@ bound or at the chargeability ceiling carries the value of a limit the inversion
 one the readings asked for. A cell held at zero chargeability is kept: zero is the physical floor,
 so the readings asked for as little chargeability as there can be. Every reader that takes
 section cells as evidence sets the others aside (:func:`set_aside`): the drill calculation's
-members (``geophysical_members.ip_section_members``), the IP target table's decision support
+members (``ip_members.ip_section_members``), the IP target table's decision support
 (``target_table``), the body inventory's zones (``inventory_sections.section_model``), and the
 drill design package's sections and the model check's (``drilling.package_models.read_ip_line``).
 The
@@ -15,7 +15,7 @@ rules are the inversion's own (``ip.model_support.chargeability_electrode_span``
 
 A joint 3-D model marks the cells each of its fits held at a bound itself, each fit by its own
 bounds, and every reader of its cells sets them aside by those marks (:func:`volume_set_aside`):
-the drill calculation's members (``geophysical_members.ip_volume_members``), the target table's
+the drill calculation's members (``ip_volume_members.ip_volume_members``), the target table's
 joint-model bodies (``target_table.ip3d_targets``), the body inventory's (``body_inventory``)
 and the model check's reading (``drilling.model_check.ip_volume_series``).
 """

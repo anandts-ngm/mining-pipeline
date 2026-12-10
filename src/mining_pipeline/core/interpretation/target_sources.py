@@ -197,7 +197,7 @@ def geophysical_source(
 ) -> SourceModel:
     """Options are every accepted member at every threshold bracket, equally weighted unless
     ``member_weights`` gives each member's share of the source's prior, which its brackets then
-    divide equally (the IP source's two inversions, ``geophysical_members.reading_shares``).
+    divide equally (the IP source's two inversions, ``ip_members.reading_shares``).
     Given ``reading``, the members' values are the source's reading under that description
     (:func:`member_readings`).
 

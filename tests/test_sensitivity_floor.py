@@ -245,7 +245,7 @@ def test_an_extent_takes_a_models_outline_above_the_same_floor_whatever_the_padd
 
 
 def test_a_drill_calculation_reads_a_model_inside_its_core_above_the_same_floor(tmp_path):
-    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
     from mining_pipeline.core.interpretation.target_model import cell_centres
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -300,7 +300,7 @@ def test_held_to_its_floor_a_magnetic_member_is_no_target_under_its_runs_lowest_
     cell at or above it and above the member's median may be one. Not held to it, the method of
     record, the member is read as before, and the scope records what the floor would do."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
     from mining_pipeline.core.interpretation.target_sources import geophysical_source
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -369,7 +369,7 @@ def test_a_floor_that_cannot_be_put_in_the_models_unit_is_recorded_missing_unles
 
     import pyvista as pv
 
-    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     grid = VoxelGrid(origin=(WEST, SOUTH, TOP - CORE_DEPTH), cell=CELL, shape=(16, 16, 8))

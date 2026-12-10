@@ -52,8 +52,8 @@ def read_ip_models(S: PackageScene) -> None:
 
     import pyogrio
 
-    from mining_pipeline.core.interpretation.geophysical_members import (
-        ip_evidence,
+    from mining_pipeline.core.interpretation.geophysical_members import ip_evidence
+    from mining_pipeline.core.interpretation.ip_volume_members import (
         volume_model_files,
         volume_model_patterns,
     )

@@ -430,7 +430,7 @@ def _block_file(path, values: dict):
 
 def test_magnetic_members_are_judged_against_the_sensitivity_doi(tmp_path):
     pytest.importorskip("pyvista")
-    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     grid = VoxelGrid(origin=(0.0, 0.0, -20.0), cell=10.0, shape=(2, 2, 2))
@@ -553,7 +553,7 @@ def _ip_members(tmp_path, base_dc_index=0.1, **declared):
 
     import pandas as pd
 
-    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.ip_members import ip_section_members
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     along, elevation = np.meshgrid(np.arange(5.0, 40.0, 10.0), np.arange(-5.0, -40.0, -10.0))

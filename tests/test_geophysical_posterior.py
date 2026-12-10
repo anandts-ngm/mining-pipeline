@@ -10,10 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.interpretation.geophysical_members import (
-    ip_section_members,
-    magnetic_members,
-)
+from mining_pipeline.core.interpretation.ip_members import ip_section_members
+from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
 from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
     cell_information,

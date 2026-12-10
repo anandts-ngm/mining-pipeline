@@ -19,10 +19,8 @@ from mining_pipeline.core.interpretation.evidence_sources import (
     ip_hypothesis_prior,
     magnetic_hypothesis_prior,
 )
-from mining_pipeline.core.interpretation.geophysical_members import (
-    MEMBER_DOI_CHOICES,
-    volume_model_patterns,
-)
+from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
+from mining_pipeline.core.interpretation.ip_volume_members import volume_model_patterns
 from mining_pipeline.core.remote_sensing.assemblage_support import SatelliteSource
 from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds

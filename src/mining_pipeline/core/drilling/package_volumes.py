@@ -3,7 +3,7 @@
 A specification lists them in ``geophysics.ip.volume_models``. The calculation reads a joint
 model only beside the lines whose chargeability it fitted: within ``lateral_support_m`` of their
 grounded electrodes and between the perpendiculars at each line's first and last such electrode
-(``geophysical_members.ip_volume_members``), because between lines the model only interpolates.
+(``ip_volume_members.ip_volume_members``), because between lines the model only interpolates.
 The package draws a joint model on that ground alone, by the calculation's own rule, so what it
 draws is what the calculation read; a hole's section also draws a strip between two lines' reach
 narrower than one of the model's cells, every cell of which the calculation read beside a line
@@ -63,7 +63,7 @@ def read_joint_model(path: Path, inputs: list) -> JointModel:
     run's ``inversion/IP_3D`` collection, which must verify, each file read added to ``inputs``
     as the package's other inputs are (``PackageScene.inputs``)."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.ip_volume_members import (
         VOLUME_TRACE_COLUMNS,
         _chargeability_traces,
         volume_model_files,
@@ -108,7 +108,7 @@ def _beside(
     and its distance across from that line's electrodes, by :func:`joint_columns`' rule, with
     every such candidate, used or not."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import _beside_trace
+    from mining_pipeline.core.interpretation.ip_volume_members import _beside_trace
 
     points = np.c_[np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))]
     nearest = np.full(len(points), np.inf)
@@ -132,7 +132,7 @@ def joint_columns(
     """Per column at (``e``, ``n``), the joint model and line the drill calculation reads it
     beside: the nearest line whose chargeability a fit holds, within ``lateral_m`` of its
     electrodes and between the perpendiculars at its first and last
-    (``geophysical_members``' own rule). Returns each column's index into the second list, -1
+    (``ip_volume_members``' own rule). Returns each column's index into the second list, -1
     where no model is read, and each (model index, line, fit) drawn, in the models' order."""
 
     owner, _nearest, candidates = _beside(models, lateral_m, e, n)

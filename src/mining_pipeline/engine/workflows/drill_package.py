@@ -355,7 +355,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     each scalar model with the readings it was fitted to and its inversion's record, which the
     hole data copy."""
 
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.ip_volume_members import (
         volume_model_files,
         volume_model_patterns,
     )

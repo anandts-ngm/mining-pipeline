@@ -139,7 +139,7 @@ def rebuild(path, metadata_path, data_path) -> JointModel:
     """The joint 3-D model at ``path`` (``IP_3D_Chargeability_Model_v01.vtu``) with the meshes
     its readings were fitted on, checked against the counts its run recorded; ``metadata_path``
     and ``data_path`` are the run's record and fitted readings beside it
-    (``geophysical_members.volume_model_files``)."""
+    (``ip_volume_members.volume_model_files``)."""
 
     import pyvista as pv
 

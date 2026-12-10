@@ -852,7 +852,7 @@ def check_variants(ctx: Context) -> None:
     """
 
     from mining_pipeline.core.interpretation.evidence_sources import check_calibration
-    from mining_pipeline.core.interpretation.geophysical_members import volume_model_patterns
+    from mining_pipeline.core.interpretation.ip_volume_members import volume_model_patterns
     from mining_pipeline.core.remote_sensing.assemblage_support import (
         SatelliteSource,
         read_assemblage,

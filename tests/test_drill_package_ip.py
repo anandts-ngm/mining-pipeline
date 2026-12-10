@@ -96,7 +96,7 @@ def test_the_package_leaves_out_what_the_calculation_leaves_out(tmp_path, monkey
 
     from mining_pipeline.core.drilling import package_ip
     from mining_pipeline.core.drilling.package_scene import PackageScene
-    from mining_pipeline.core.interpretation.geophysical_members import ip_members
+    from mining_pipeline.core.interpretation.ip_members import ip_members
     from tests.test_ip_volume_members import (
         DIAGNOSTIC_SUPPORT,
         GRID,
