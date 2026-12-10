@@ -210,7 +210,7 @@ def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
             if not any(key[0] == run_id for key in wanted):
                 continue
             try:
-                for model, _ in run_models(kind, Path(run)):
+                for model in run_models(kind, Path(run)):
                     if (run_id, model.key) in wanted:
                         painted[run_id, model.key] = PaintedModel(
                             f"{run_id}: {model.key}", model, inventory.volume_inventory(model)

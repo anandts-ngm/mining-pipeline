@@ -66,6 +66,7 @@ __all__ = [
     "magnetic_readings",
     "prefer_laboratory",
     "resistivity_cells",
+    "resistivity_layer",
     "resistivity_keep",
     "rock_units",
     "section_cells",
@@ -245,22 +246,16 @@ def ip_volume_cells(
     )
 
 
-def resistivity_cells(
-    model, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
-) -> Cells | None:
-    """A joint 3-D model's resistivity as a layer of evidence of its own, one per model.
-
-    The model holds one resistivity, fitted to every line's DC readings, those whose
-    chargeability it also inverted and the resistivity-only lines alike; its chargeability fits
-    each hold their own ground. The resistivity is therefore painted on the inventory's lattice
-    over every cell the model holds a resistivity in (``body_inventory.painted`` on the field
-    ``resistivity_ohm_m``), whichever fit's ground it lies in, interpreted inside the model's
-    own resistivity DOI (:func:`resistivity_keep`, from ``metadata``, the model's own record,
-    never a fit's) and read with the levels of the conductor and resistor shells its run drew
-    (:func:`shell_levels`). It names every line as its readings. ``model`` is any of the
-    model's chargeability fits (``body_inventory.ip_volume_models``): they share the one
-    resistivity, so which fit is read first or how many there are changes nothing here.
-    ``None`` where the model holds no resistivity."""
+def resistivity_layer(model, metadata: Mapping[str, Any]):
+    """A joint 3-D model's resistivity as a model of its own, painted as the body inventory
+    paints a model, with the model cells it is interpreted in: ``model`` (any of the model's
+    chargeability fits, ``body_inventory.ip_volume_models``; they share the one resistivity) on
+    the field ``resistivity_ohm_m``, painted over every cell the model holds a resistivity in,
+    whichever fit's ground it lies in (``body_inventory.painted``), and :func:`resistivity_keep`
+    on ``metadata``, the model's own record, never a fit's. The deposit evidence
+    (:func:`resistivity_cells`) and the 3-D view's body characteristics
+    (``products.scene_characteristics``) both read the resistivity so. ``None`` where the model
+    holds no resistivity."""
 
     from mining_pipeline.core.interpretation.body_inventory import painted
 
@@ -268,14 +263,35 @@ def resistivity_cells(
     rho = np.asarray(model.arrays.get(field, np.full(len(model.centres), np.nan)), float)
     if not (np.isfinite(rho) & (rho > 0)).any():
         return None
-    layer = replace(model, field=field)
+    layer = replace(model, field=field, quantity="resistivity", unit="ohm m")
+    return layer, painted(layer), resistivity_keep(model, metadata)
+
+
+def resistivity_cells(
+    model, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
+) -> Cells | None:
+    """A joint 3-D model's resistivity as a layer of evidence of its own, one per model.
+
+    The model holds one resistivity, fitted to every line's DC readings, those whose
+    chargeability it also inverted and the resistivity-only lines alike; its chargeability fits
+    each hold their own ground. The resistivity is therefore read as a layer of its own
+    (:func:`resistivity_layer`), painted over every cell the model holds a resistivity in and
+    interpreted where its own DC fit sees the ground, and read with the levels of the conductor
+    and resistor shells its run drew (:func:`shell_levels`). It names every line as its
+    readings. Which fit is read first or how many there are changes nothing here. ``None``
+    where the model holds no resistivity."""
+
+    found = resistivity_layer(model, metadata)
+    if found is None:
+        return None
+    layer, painting, keep = found
     own, cells = lattice_cells(
-        layer, painted(layer), source, readings=line_readings(metadata.get("lines") or ())
+        layer, painting, source, readings=line_readings(metadata.get("lines") or ())
     )
     return replace(
         cells,
         method="resistivity_3d",
-        supported=resistivity_keep(model, metadata)[own],
+        supported=keep[own],
         conductor_ms_m=shells.get("conductor_ms_m"),
         resistor_ohm_m=shells.get("resistor_ohm_m"),
     )
