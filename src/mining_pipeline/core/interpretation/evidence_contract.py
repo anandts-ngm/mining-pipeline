@@ -150,6 +150,10 @@ class Observation:
     the models that own them; ``unscored_level``, what those cells alone would read, and
     ``disagrees``, whether that differs from what was scored. It is a record and is never
     scored.
+
+    ``readings`` names the readings the models it was scored from were fitted to
+    (``deposit_evidence.Cells.readings``), by which two kinds read from one acquisition are
+    known to depend on each other (:func:`dependency_group`).
     """
 
     levels: tuple[str, ...] | None
@@ -160,6 +164,7 @@ class Observation:
     source: tuple[str, ...] = ()
     reliability: Reliability = DECLARED
     representation: Mapping[str, Any] | None = None
+    readings: tuple[str, ...] = ()
 
     @property
     def observed(self) -> bool:
@@ -197,6 +202,7 @@ class Observation:
             "source": list(self.source),
             "reliability": self.reliability.record(),
             "representation": None if self.representation is None else dict(self.representation),
+            "readings": list(self.readings),
         }
 
     @classmethod
@@ -215,12 +221,14 @@ class Observation:
             source=tuple(str(item) for item in record.get("source") or ()),
             reliability=DECLARED if reliability is None else Reliability.from_record(reliability),
             representation=None if representation is None else dict(representation),
+            readings=tuple(str(item) for item in record.get("readings") or ()),
         )
 
 
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
-#: The dependency group the IP and the resistivity form where both read one model's resistivity.
+#: The dependency group the IP and the resistivity form where they are read from one
+#: acquisition or the IP reads the resistivity of its own model.
 ELECTRICAL = "electrical"
 #: The kinds measured on one body's cells as its model drew them at one threshold, and the
 #: dependency group they form.
@@ -240,12 +248,16 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
       its fences shows every suite absent at once, and n members scored apart would multiply one
       fact n times over. A laboratory and a pXRF result of the same sample are one result before
       any suite is read (``deposit_sources.prefer_laboratory``).
-    - The IP and the resistivity are one group (``electrical``) where the target is chargeable
-      and its IP level reads the split: chargeable ground is conductive or resistive by the
-      median resistivity of the same model's chargeable cells, which the resistivity evidence
-      reads again from that model's shells. Where the IP allows both chargeable levels it read no
-      resistivity, and where it is not chargeable it says nothing of the split, so the two count
-      apart.
+    - The IP and the resistivity are one group (``electrical``) where they were read from one
+      acquisition, models fitted to common readings (:attr:`Observation.readings`): a joint
+      model's chargeability fits and its resistivity, or a 2.5-D section of one of its lines and
+      its resistivity. A line's chargeability and resistivity are measured together, by the
+      same electrodes in the same readings, so they share its errors, its coverage and its
+      depth of investigation, and two kinds read from them are not independent evidence. They
+      are one group too where the target is chargeable and its IP level reads the split:
+      chargeable ground is conductive or resistive by the median resistivity of the same
+      model's chargeable cells, which the resistivity evidence reads again. Read from different
+      acquisitions, and the IP reading no split, the two count apart.
     - A body's shape, plan size and depth to top are one group (``morphology``): all three are
       measured on the same cells, those its model holds at or above the one threshold the body
       was drawn at, so a choice of threshold or a smooth model's spread moves them together, and
@@ -261,17 +273,21 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
         return name.split(":", 1)[0]
     if name in MORPHOLOGY_KINDS:
         return MORPHOLOGY
-    if name in ("ip", "resistivity") and _split_by_resistivity(observations):
+    if name in ("ip", "resistivity") and _electrical(observations):
         return ELECTRICAL
     return name
 
 
-def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
+def _electrical(observations: Mapping[str, Observation]) -> bool:
+    """Whether the IP and the resistivity, both scored, are one group: read from common
+    readings, or the IP reading the split by its own model's resistivity."""
+
     ip, resistivity = observations.get("ip"), observations.get("resistivity")
     if ip is None or resistivity is None or not ip.scored or not resistivity.scored:
         return False
     levels = set(ip.levels or ())
-    return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
+    split = len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
+    return split or bool(set(ip.readings) & set(resistivity.readings))
 
 
 def group_shares(
