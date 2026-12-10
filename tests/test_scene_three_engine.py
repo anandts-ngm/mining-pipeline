@@ -162,7 +162,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,outline:outlined()};};
   result.big=click(0,-40,-10);result.small=click(75,-20,0);
   inspector.inspect('body:0');result.whole=outlined();
-  // Bodies as blocks draws the shell as its cells: other triangles, the same pieces outlined.
+  // Show bodies as blocks draws the shell as its cells: other triangles, the same pieces outlined.
   const triangles=()=>{draw();return three.stats().triangles;},surfaces=triangles(),blocks=document.getElementById('body-blocks');
   blocks.checked=true;blocks.dispatchEvent(new Event('change'));await settled();
   result.blocks={big:click(0,-40,-10),small:click(75,-20,0),changed:triangles()!==surfaces};

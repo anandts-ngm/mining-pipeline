@@ -380,7 +380,7 @@ ${SceneShading.GLSL}`)
         const depthMarked = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false }), MARKED, MARKED);
         // A trench's channel drawn again for its depth alone, as it is drawn: from inside.
         const depthFront = material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, side: THREE.FrontSide });
-        // Whether the bodies are drawn as their cells (Bodies as blocks, under Display), not as
+        // Whether the bodies are drawn as their cells (Show bodies as blocks, under Display), not as
         // their surfaces; off when the page opens (the owner's decision of 10 December 2026).
         let asBlocks = false;
         const bodies = new Map(), bodyShown = new Set();

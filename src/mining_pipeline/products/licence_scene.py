@@ -374,22 +374,38 @@ def licence_wide_ground(shells: Sequence[dict]) -> None:
 MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
 
+#: The quantities of a joint 3-D IP model drawn as context for its chargeable bodies, never as
+#: bodies themselves: its conductors, its resistors and its chargeable ground split by the
+#: resistivity around it.
+CONTEXT_QUANTITIES = (
+    "conductivity",
+    "resistivity",
+    "chargeable_conductive",
+    "chargeable_resistive",
+)
+
+
 def open_shells(shells: Sequence[dict]) -> None:
-    """The shells the view opens with: every one, each model at every level its run drew (the
-    owner's decision of 9 December 2026, where one level of each quantity of an inversion opened
-    at a time, the conductors and resistors and a licence-wide magnetic model over the area
-    models opened hidden): each magnetic model's shells at the levels the view lists, each 3-D IP
-    model's chargeability shells, its classes of chargeable ground by resistivity, its conductors
-    and its resistors, even where their campaign or fit keeps them from planning, as a
-    diagnostic magnetic model's do. The leading shell of each quantity (``leading``) is its first
-    fixed level where it has one, else its 90th percentile, else its first by rank."""
+    """The shells the view opens with, and the leading shell of each quantity of each inversion
+    (``leading``): its first fixed level where it has one, else its 90th percentile, else its
+    first by rank. The leading level is the level its bodies are cut at.
+
+    The page opens on the shells that are bodies (the owner's decision of 10 December 2026,
+    after every shell opened shown on 9 December): each model's leading shell and its shells at
+    higher levels, its stronger cores. A shell that is context opens hidden, one tick away:
+    a shell below its quantity's leading level (a percentile shell under the chargeable
+    threshold or the floor, which holds ground the model does not count as anomalous), a
+    magnetisation amplitude shell of an inversion that also modelled susceptibility (a second
+    model of the same readings, while the bodies and their scores are read on susceptibility),
+    and a joint 3-D IP model's conductors, resistors and chargeable ground by resistivity
+    (:data:`CONTEXT_QUANTITIES`). A shell opens or stays hidden whatever its campaign or fit
+    keeps from planning."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
         groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
     for group in groups.values():
-        for shell in group:
-            shell["visible_default"] = True
+        quantities = {_shell_kind(shell)[0] for shell in group}
         for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
             levels = [shell for shell in group if _shell_kind(shell)[0] == quantity]
             lead = (
@@ -397,8 +413,15 @@ def open_shells(shells: Sequence[dict]) -> None:
                 or _first_shell(group, quantity, "percentile", 90.0)
                 or min(levels, key=lambda shell: int(shell.get("rank") or 0))
             )
+            context = quantity in CONTEXT_QUANTITIES or (
+                quantity == "mvi_amplitude" and "susceptibility" in quantities
+            )
+            floor = optional_finite(lead.get("level"))
             for shell in levels:
                 shell["leading"] = shell is lead
+                level = optional_finite(shell.get("level"))
+                below = floor is not None and level is not None and level < floor
+                shell["visible_default"] = not (context or below)
 
 
 def magnetic_levels(
@@ -702,6 +725,10 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     below their depth of investigation, the section's display grid (``section``,
     ``ip_section_display.line_section``) re-hung the same depth below the view's terrain, so the
     section's top meets the ground the holes and shells are drawn on.
+
+    The two curtains hang in the same place, so only the chargeability one opens shown (where
+    ``visible``); the resistivity one is context and opens hidden, one tick away (the owner's
+    decision of 10 December 2026).
     """
 
     from mining_pipeline.core.ip.section_products import doi_constrained
@@ -786,7 +813,7 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                 ),
                 "scale": color_ramps.SHELL_SCALE_OF[name],
             },
-            visible=visible,
+            visible=visible and name == "chargeability",
         )
         layer["stretch_image"] = png_data_uri(stretched)
         # The line the curtain hangs from, and its frame: its top along the ground, as deep as

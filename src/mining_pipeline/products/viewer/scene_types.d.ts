@@ -1251,7 +1251,7 @@ type InspectionState = {
     overlayVisible: boolean[];
     /** Whether a feature is drawn as a ghost while another layer is isolated; ghosts are not picked. */
     ghost?: (key: string) => boolean;
-    /** Whether the bodies are drawn as their cells (Bodies as blocks) rather than as their
+    /** Whether the bodies are drawn as their cells (Show bodies as blocks) rather than as their
         surfaces between the cells' centres. */
     blocks?: boolean;
 };
