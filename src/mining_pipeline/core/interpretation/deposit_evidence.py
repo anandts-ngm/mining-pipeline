@@ -1138,8 +1138,9 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
     their runs drew (``deposit_models`` evidence ``resistivity`` states the rule).
 
     Each model's resistivity is a layer of its own (``deposit_sources.resistivity_cells``),
-    interpreted inside its own resistivity DOI wherever the model holds a resistivity, under
-    every chargeability fit's lines and the resistivity-only lines alike. Within a model each
+    interpreted wherever its own DC fit sees the ground (its resistivity DOI, core and
+    sensitivity floor, ``deposit_sources.resistivity_keep``), under every chargeability fit's
+    lines and the resistivity-only lines alike. Within a model each
     cell counts by its volume; models are pooled by the share of the target's plan each sees,
     and a place two models of the same lines interpret is read once (:func:`one_per_place`)."""
 
@@ -1172,7 +1173,10 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
 
     scored, unscored = _readings(reads, build)
     if not scored:
-        return _unobserved("no joint 3-D model's resistivity DOI reaches the ground under it")
+        return _unobserved(
+            "no joint 3-D model interprets its resistivity under it (inside its DC fit's depth "
+            "of investigation, core and sensitivity floor)"
+        )
     count = sum(part.count for part in scored)
     minimum = cuts["shell_minimum_share"]
 
