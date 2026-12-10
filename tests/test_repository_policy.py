@@ -123,16 +123,8 @@ def test_only_the_methodology_of_the_root_configuration_is_shared() -> None:
     assert artifact_violations(REPOSITORY_ROOT, shared) == ()
 
 
-#: The GitHub Actions workflow, kept in the GitHub repository only, and the GitLab pipeline.
-GITHUB_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"
+#: The one CI pipeline, run by GitLab on the workstation's runner.
 GITLAB_PIPELINE = REPOSITORY_ROOT / ".gitlab-ci.yml"
-
-
-@pytest.fixture
-def github_workflow() -> str:
-    if not GITHUB_WORKFLOW.is_file():
-        pytest.skip("the GitHub workflow is kept in the GitHub repository only")
-    return GITHUB_WORKFLOW.read_text(encoding="utf8")
 
 
 def test_yaml_is_reserved_for_ci_pipeline_syntax() -> None:
@@ -148,23 +140,16 @@ def test_yaml_is_reserved_for_ci_pipeline_syntax() -> None:
         and (REPOSITORY_ROOT / value).is_file()
     }
 
-    assert PurePosixPath(".gitlab-ci.yml") in paths
-    assert all(
-        path == PurePosixPath(".gitlab-ci.yml") or path.parent == PurePosixPath(".github/workflows")
-        for path in paths
-    )
+    # GitHub's Actions are disabled since 10 December 2026, so a GitHub workflow is refused like
+    # any other YAML: it would hold checks that never run.
+    assert paths == {PurePosixPath(".gitlab-ci.yml")}
 
 
 def test_ci_test_targets_still_exist() -> None:
-    workflows = [GITLAB_PIPELINE]
-    if GITHUB_WORKFLOW.parent.is_dir():
-        workflows += [p for p in GITHUB_WORKFLOW.parent.iterdir() if p.suffix in {".yml", ".yaml"}]
-    missing = []
-    for workflow in workflows:
-        for target in re.findall(r"(?<![\w/])tests/[\w./:-]+", workflow.read_text(encoding="utf8")):
-            path = target.split("::", 1)[0]
-            if not (REPOSITORY_ROOT / path).exists():
-                missing.append(f"{workflow.name}: {target}")
+    targets = re.findall(r"(?<![\w/])tests/[\w./:-]+", GITLAB_PIPELINE.read_text(encoding="utf8"))
+    missing = [
+        target for target in targets if not (REPOSITORY_ROOT / target.split("::", 1)[0]).exists()
+    ]
     assert not missing, "CI references deleted test targets: " + ", ".join(missing)
 
 
@@ -188,9 +173,24 @@ def test_gitlab_jobs_run_on_the_workstation_on_the_one_declared_python() -> None
         for job in jobs.values()
     )
     project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
-    supported = re.fullmatch(r">=3\.(\d+),<3\.\d+", project["project"]["requires-python"])
-    assert supported is not None
+    declared = project["project"]["requires-python"]
+    supported = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", declared)
+    assert supported is not None, f"requires-python should pin one minor version: {declared}"
+    assert int(supported.group(2)) == int(supported.group(1)) + 1, declared
+    # Every job runs the interpreter the project declares, and only that one: no job names
+    # another, through uv's own setting or a matrix of jobs.
     assert pipeline["variables"]["UV_PYTHON"] == f"3.{supported.group(1)}"
+    assert "--python" not in GITLAB_PIPELINE.read_text(encoding="utf8")
+    for name, entry in pipeline.items():
+        if isinstance(entry, dict) and name != "variables":
+            assert "parallel" not in entry and "UV_PYTHON" not in entry.get("variables", {}), name
+    # Each job declares the time it may take, so a stalled job frees the workstation's one
+    # runner by then.
+    assert {name: job["timeout"] for name, job in jobs.items()} == {
+        "check": "20m",
+        "test": "60m",
+        "pydantic-floor": "20m",
+    }
     # Pipelines run for the default branch only, pushed, scheduled or started by hand, never
     # for another branch or a merge request from a fork, which would run its code on the
     # workstation.
@@ -222,10 +222,26 @@ def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> 
         "git diff --check",
     ):
         assert required in pipeline, required
+    # Windows gives a process no network isolation of its own, so no job may claim it and run
+    # the network policy's test that needs it.
+    assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in pipeline
+    assert "unshare" not in pipeline
     jobs = _gitlab_pipeline()
-    for name in ("test", "pydantic-floor"):
-        script = "\n".join(jobs[name]["script"])
-        assert "MINING_PIPELINE_TEST_WHEEL" in script and "tests/test_wheel_prompts.py" in script
+    # Each job tests the one wheel it built, by path and SHA-256, installed outside the checkout;
+    # the full job also opens a native 3-D view from it.
+    wheel_steps = (
+        "python -m build --wheel --no-isolation",
+        "expected one wheel",
+        "$env:MINING_PIPELINE_TEST_WHEEL = ",
+        "$env:MINING_PIPELINE_TEST_WHEEL_SHA256 = ",
+    )
+    test = "\n".join(jobs["test"]["script"])
+    assert _in_order(
+        test,
+        (*wheel_steps, '$env:MINING_PIPELINE_REQUIRE_NATIVE = "1"', "tests/test_wheel_prompts.py"),
+    )
+    floor = "\n".join(jobs["pydantic-floor"]["script"])
+    assert _in_order(floor, (*wheel_steps, "tests/test_wheel_prompts.py"))
 
 
 def test_gitlab_quick_checks_run_on_every_pipeline_and_the_full_suite_on_schedule_or_by_hand() -> (
@@ -339,16 +355,6 @@ def test_gitlab_quick_checks_refuse_a_viewer_script_without_its_pair(
         assert f"viewer scripts without their .ts or .js: {unpaired}" in result.stdout + (
             result.stderr
         )
-
-
-def test_github_ci_compares_the_viewer_javascript_with_its_typescript_before_the_suite(
-    github_workflow: str,
-) -> None:
-    job = re.search(
-        r"^  test:\n(.*?)(?=^  [\w-]+:\n|\Z)", github_workflow, re.MULTILINE | re.DOTALL
-    )
-    assert job is not None
-    assert _in_order(job.group(1), (*VIEWER_TYPESCRIPT_CHECKS, "python -m pytest -q -n"))
 
 
 def test_node_toolchain_is_the_pinned_packages_alone() -> None:
@@ -541,91 +547,6 @@ def test_node_toolchain_policy_requires_a_tracked_lockfile(tmp_path: Path) -> No
     assert node_toolchain_violations(untracked) == ("package-lock.json is not tracked",)
     (untracked / "package-lock.json").unlink()
     assert node_toolchain_violations(untracked) == ("package-lock.json is missing",)
-
-
-def test_ci_targets_windows_on_the_one_declared_python(github_workflow: str) -> None:
-    import tomllib
-
-    workflow = github_workflow
-    runners = re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE)
-    # Every job runs on the workstation unless the repository variable names hosted runners.
-    assert runners and set(runners) == {
-        "${{ fromJSON(vars.CI_RUNS_ON || "
-        '\'["self-hosted", "Windows", "X64", "mining-pipeline"]\') }}'
-    }
-    # On a self-hosted runner an explicit cache request uploads the machine's whole uv cache.
-    assert "enable-cache" not in workflow
-    project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
-    declared = project["project"]["requires-python"]
-    supported = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", declared)
-    assert supported is not None, f"requires-python should pin one minor version: {declared}"
-    assert int(supported.group(2)) == int(supported.group(1)) + 1, declared
-    # Every CI job runs the interpreter the project declares, and only that one.
-    assert set(re.findall(r'python-version: "([0-9.]+)"', workflow)) == {f"3.{supported.group(1)}"}
-    assert "matrix" not in workflow
-    assert "shell: pwsh" in workflow
-    assert "unshare --net" not in workflow
-    assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in workflow
-
-
-def test_production_desktop_runner_accepts_only_main_branch_validation(
-    github_workflow: str,
-) -> None:
-    import yaml
-
-    workflow = yaml.load(github_workflow, Loader=yaml.BaseLoader)
-    triggers = workflow["on"]
-    assert not {"pull_request", "pull_request_target", "workflow_run"} & triggers.keys()
-    assert triggers["push"]["branches"] == ["main"]
-    assert {"workflow_dispatch", "schedule"} <= triggers.keys()
-    for job in workflow["jobs"].values():
-        assert "github.ref == 'refs/heads/main'" in job["if"]
-
-
-def test_ci_actions_use_immutable_commit_references(github_workflow: str) -> None:
-    workflow = github_workflow
-    actions = re.findall(r"^\s+(?:- )?uses: (\S+)", workflow, re.MULTILINE)
-    assert actions and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) for action in actions)
-
-
-def test_windows_ci_preserves_capabilities_and_exact_wheel_validation(
-    github_workflow: str,
-) -> None:
-    workflow = github_workflow
-    for required in (
-        "uv lock --check",
-        "uv sync --locked --all-extras",
-        "pip-audit --no-deps --disable-pip",
-        'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
-        'MINING_PIPELINE_REQUIRE_BASH: "1"',
-        "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }}",
-        # Hosted runners get the time two cores need; a stalled workstation run stops sooner.
-        "timeout-minutes: ${{ vars.CI_RUNS_ON && 90 || 60 }}",
-        "timeout-minutes: ${{ vars.CI_RUNS_ON && 45 || 20 }}",
-        "python -m build --wheel --no-isolation",
-        "tests/test_wheel_prompts.py",
-        "tests/test_network_policy.py",
-        "MINING_PIPELINE_TEST_WHEEL_SHA256",
-        "needs: [test, pydantic-floor]",
-    ):
-        assert required in workflow, required
-    for job_name in ("test", "pydantic-floor"):
-        job = re.search(
-            rf"^  {job_name}:\n(.*?)(?=^  [\w-]+:\n|\Z)",
-            workflow,
-            re.MULTILINE | re.DOTALL,
-        )
-        assert job is not None
-        for required in (
-            "assert len(wheels) == 1, wheels",
-            "wheel = wheels[0].resolve()",
-            "hashlib.sha256(wheel.read_bytes()).hexdigest()",
-            "stream.write(f'MINING_PIPELINE_TEST_WHEEL={wheel}",
-            "stream.write(f'MINING_PIPELINE_TEST_WHEEL_SHA256={digest}",
-            "tests/test_wheel_prompts.py",
-        ):
-            assert required in job.group(1), (job_name, required)
-    assert "export MINING_PIPELINE_TEST_WHEEL" not in workflow
 
 
 @pytest.mark.parametrize(

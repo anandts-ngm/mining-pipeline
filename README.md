@@ -154,10 +154,10 @@ uv run --no-sync python -m pytest -n 8
 On a machine that is running a long inversion, use at most `-n 2` and one suite at a time,
 so the tests do not take the memory the inversion needs.
 
-CI runs on both remotes. GitLab CI runs on the workstation's own runner: every push gets the
-quick checks (lock, dependency audit, lint, format, types and the viewer), and the full
-suite, the wheel and the dependency floor run nightly or when started by hand. GitHub
-Actions run when GitHub is pushed.
+CI runs on GitLab only, from `.gitlab-ci.yml` on the workstation's own runner: every push gets
+the quick checks (lock, dependency audit, lint, format, types and the viewer), and the full
+suite, the wheel and the dependency floor run nightly or when started by hand. GitHub runs no
+checks; its Actions are disabled since 10 December 2026.
 
 ## Repository layout
 
@@ -181,7 +181,7 @@ BACKLOG.md               planned work, open items and known gaps, by area
 The repository has two remotes that do not share commits. GitLab
 (`net-mining-group/mining-engine`) is where the work is shared; each publish adds one
 snapshot commit made from `main`, so GitLab's hashes never match local ones. GitHub holds the
-full history and is updated about once a month.
+full history; every publish goes to both, with `git publish --github`.
 
 ```text
 git publish --dry-run     show what would be published
