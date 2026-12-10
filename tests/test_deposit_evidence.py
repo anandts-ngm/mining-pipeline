@@ -1565,6 +1565,39 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     assert found.levels is None and "sensitivity floor" in found.reason
 
 
+def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path):
+    """The other way round from the drill members' test: however high the floors its
+    chargeability is held to (a fit's definition's, a section's, the run's own setting), a joint
+    model's resistivity is read in the same cells, those its DC fit sees above the DC fit's own
+    sensitivity floor (``deposit_sources.resistivity_keep``). The two floors act on two
+    quantities and never on the same one twice."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
+
+    run, _ = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    path = scope / "IP_3D_Chargeability_Model_v01.vtu"
+    grid = pv.read(path)
+    west = np.asarray(grid.cell_centers().points)[:, 0] < 600_025.0
+    grid.cell_data["sensitivity_dc"] = np.where(west, 1e-6, 1.0)
+    grid.save(path)
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    (model,) = inventory.ip_volume_models(path, metadata)
+    keep = sources.resistivity_keep(model, metadata)
+    assert keep.any() and not keep[np.asarray(model.centres)[:, 0] < 600_025.0].any()
+    floored = {
+        **metadata,
+        "chargeable_zones": {"floor_mv_v": 1e6},
+        "chargeable_floor_mv_v": 1e6,
+        "settings": {**metadata.get("settings", {}), "chargeable_min_mv_v": 1e6},
+    }
+    assert recorded_chargeable_floor(floored) == 1e6
+    assert np.array_equal(sources.resistivity_keep(model, floored), keep)
+
+
 def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from tests.test_body_inventory import _models, _write_scope

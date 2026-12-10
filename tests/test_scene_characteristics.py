@@ -54,3 +54,29 @@ def test_the_view_reads_no_resistivity_where_the_models_dc_sensitivity_is_below_
     # The westmost column lies below the DC fit's sensitivity floor: its chargeability, judged
     # by its own fit's sensitivity, is read there and its resistivity is not.
     assert quantities == [{"chargeability"}, {"chargeability", "resistivity"}]
+
+
+def test_the_view_admits_a_joint_models_resistivity_through_the_deposit_evidences_own_layer(
+    tmp_path, monkeypatch
+):
+    """One implementation: the view reads a joint model's resistivity in the cells
+    ``deposit_sources.resistivity_layer`` admits and no others, once per model, so a change to
+    what the deposit evidence admits is a change to what the view reads."""
+
+    from mining_pipeline.core.interpretation import deposit_sources
+
+    original = deposit_sources.resistivity_layer
+    calls = []
+
+    def admits_nothing(model, metadata, **settings):
+        calls.append(model.scope)
+        layer, painting, keep = original(model, metadata, **settings)
+        return layer, painting, np.zeros_like(keep)
+
+    monkeypatch.setattr(deposit_sources, "resistivity_layer", admits_nothing)
+    run = _grouped_ip3d_run(tmp_path, (0, 1))
+    bodies = [_body(600_037.5), _body(600_162.5)]
+    read_properties(bodies, [], [("ip-run", run)])
+    assert len(calls) == 1
+    for record, _ in bodies:
+        assert {item["quantity"] for item in record["properties"]} == {"chargeability"}

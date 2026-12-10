@@ -299,6 +299,45 @@ def test_held_to_its_floors_a_joint_model_judges_each_fit_by_its_own_definitions
     }
 
 
+def test_a_joint_models_dc_sensitivity_moves_none_of_its_fits_held_to_their_floors(tmp_path):
+    """The drill calculation holds each chargeability fit of a joint model to its own
+    definition's floor; the deposit evidence reads the model's resistivity only above its DC
+    fit's own sensitivity floor (``deposit_sources.resistivity_keep``). The DC fit's sensitivity
+    is the resistivity's alone: a model whose DC fit barely sees its western half gives the same
+    members, cell for cell, so no second floor reaches the chargeability."""
+
+    import pyvista as pv
+
+    path = _write_volume(
+        tmp_path, unseen_ip=(), unseen_dc=(), fits=lambda x, y, z: np.where(x < 50.0, 1.0, 2.0)
+    )
+    metadata = path.parent / "IP_3D_Inversion_Metadata_v01.json"
+    record = json.loads(metadata.read_text(encoding="utf-8"))
+    record["chargeability_groups"] = [
+        {"group": group, "scope": f"IP_3D_W{group}", "lines": ["L1"], "chargeable_floor_mv_v": f}
+        for group, f in ((1, 8.0), (2, 70.0))
+    ]
+    metadata.write_text(json.dumps(record), encoding="utf-8")
+
+    def member():
+        found = ip_volume_members(
+            _spec(path), GRID, GROUND, resolve=lambda pattern: Path(pattern), notes=[], floored=True
+        )
+        (only,) = found["members"]
+        return only
+
+    before = member()
+    grid = pv.read(path)
+    east = np.asarray(grid.cell_centers().points)[:, 0]
+    grid.cell_data["sensitivity_dc"] = np.where(east < 50.0, 1e-9, 1.0)
+    grid.save(path)
+    after = member()
+    assert before.below_floor is not None and before.below_floor.any()
+    for name in ("supported", "below_floor", "positive"):
+        assert np.array_equal(getattr(after, name), getattr(before, name)), name
+    assert np.array_equal(after.values, before.values, equal_nan=True)
+
+
 def test_the_joint_model_s_posterior_weighs_its_cells(tmp_path):
     def ratio(x, y, z):
         return x / 100.0
