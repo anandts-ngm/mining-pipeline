@@ -224,6 +224,38 @@ def test_a_licence_may_set_the_magnetic_percentiles_with_their_basis():
         )
 
 
+def test_the_halo_is_measured_beside_its_own_high_level_and_moves_nothing_else():
+    def cuts(**declared):
+        # A wider low band than the catalogue's, so that low ground comes within the halo
+        # distance of the high ground in this field.
+        found = {"halo_below_percentile": {"value": 80.0, "basis": "a wider low band"}}
+        found.update({name: {"value": value, "basis": "test"} for name, value in declared.items()})
+        return _compiled(evidence_cuts={"magnetic": found}).kind_cuts("magnetic")
+
+    # Highest at the square's centre and falling away in plan, alike at every depth.
+    cells = _cells(lambda x, y, d: -np.hypot(x - 500.0, y - 500.0))
+    base = evidence.magnetic_background(cells, cuts())
+    # The catalogue declares one high level for both: the halo lies beside the very ground the
+    # direct level calls high.
+    assert CUTS.kind_cuts("magnetic")["halo_high_percentile"] == 90.0
+    assert base.halo_high == base.direct_from
+    # At the drilling specifications' 95th percentile only the halo moves: it lies beside the
+    # higher ground alone, a part of the halo beside the 90th.
+    higher = evidence.magnetic_background(cells, cuts(halo_high_percentile=95.0))
+    assert (higher.direct_from, higher.halo_below) == (base.direct_from, base.halo_below)
+    assert np.array_equal(higher.high, base.high) and higher.halo_high > base.halo_high
+    assert base.halo.any() and higher.halo.any()
+    assert not (higher.halo & ~base.halo).any() and higher.halo.sum() < base.halo.sum()
+    ring = Target("area:ring", evidence.AREA, "ring", "ring", box(740, 450, 790, 550), 0.0, 200.0)
+    read = {
+        q: evidence.magnetic_level(ring, [cells], cuts(halo_high_percentile=q))
+        for q in (90.0, 95.0)
+    }
+    assert read[90.0].measure["direct_share"] == read[95.0].measure["direct_share"]
+    assert read[90.0].measure["models"][0]["halo_high_from"] == base.halo_high
+    assert read[95.0].measure["halo_high_percentile"] == 95.0
+
+
 def test_low_ground_outside_the_interpretable_mask_is_unknown_not_halo():
     from dataclasses import replace
 
