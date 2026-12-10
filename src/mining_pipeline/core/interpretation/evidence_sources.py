@@ -215,13 +215,17 @@ def calibrated_sources(
     measured: dict[str, np.ndarray] | None = None,
     measured_against: dict[str, np.ndarray] | None = None,
     below: np.ndarray | None = None,
+    method: str = "composites",
 ):
     """Each source that declares ``fit_prior_count`` discounted to its fitted reliability, and
     a source of :data:`ABSENCE_SOURCES` to its fitted absence reliability as well.
 
     The fits use only intervals of holes outside ``exclude_holes``, so a held-out hole never
     chooses the reliability it is graded with, and the base rate they measure the source
-    against is the mineralised share of those same intervals. ``measured`` and
+    against is the mineralised share of those same intervals. ``method`` counts those
+    intervals (``calibration_weights``; every interval once by default), and whatever it
+    measures to count them, such as how far outcomes stay correlated down a hole, it measures
+    on them alone. ``measured`` and
     ``measured_against`` hold the support for and against the target already measured for
     sources that do not change between folds (see :func:`measured_masses`); any other fitted
     source is measured here, and with ``below`` its layers are kept for the realisations as
@@ -229,6 +233,7 @@ def calibrated_sources(
     layers), the reliability fits and the absence fits made.
     """
 
+    from mining_pipeline.core.interpretation.calibration_weights import calibration_design
     from mining_pipeline.core.interpretation.source_calibration import (
         fit_absence_reliability,
         fit_reliability,
@@ -240,6 +245,11 @@ def calibrated_sources(
     excluded = set(exclude_holes)
     keep = ~intervals.hole_id.isin(excluded).to_numpy() if len(intervals) else np.zeros(0, bool)
     mineralised = intervals.mineralised.to_numpy(bool) if len(intervals) else np.zeros(0, bool)
+    design = None
+    if len(intervals) and any(
+        sources_spec.get(source.name, {}).get("fit_prior_count") is not None for source in sources
+    ):
+        design = calibration_design(method, intervals[keep])
     out, fits, absence_fits = [], [], []
     for source in sources:
         declared_spec = sources_spec.get(source.name, {})
@@ -261,6 +271,7 @@ def calibrated_sources(
             mineralised[keep],
             declared=declared,
             prior_count=float(prior),
+            design=design,
         )
         fits.append(fit)
         absence = None
@@ -273,6 +284,7 @@ def calibrated_sources(
                 mineralised[keep],
                 declared=share * declared,
                 prior_count=float(prior),
+                design=design,
             )
             absence_fits.append(absence_fit)
             absence = absence_fit.fitted

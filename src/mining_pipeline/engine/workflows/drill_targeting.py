@@ -602,7 +602,7 @@ def _satellite_fit_note(fit) -> str:
         )
     return (
         f"Satellite source: reliability fitted to {fit.fitted:.3f} from the declared "
-        f"{fit.declared:g} on {fit.support:.1f} intervals' worth of support, "
+        f"{fit.declared:g} on {fit.support:.1f} {fit.counting.unit}' worth of support, "
         f"{fit.mineralised_support:.1f} of it on mineralised intervals: a precision of "
         f"{fit.precision:.3f} against a base rate of {fit.base_rate:.3f} over all the "
         "intervals; every hold-out fold refits it from the holes it keeps."
@@ -632,6 +632,7 @@ def target_model(
     """
 
     from mining_pipeline.core.interpretation.attainability import best_cell, target_attainability
+    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
         drilled_sources,
@@ -695,6 +696,7 @@ def target_model(
         measured=measured,
         measured_against=shared.against,
         below=shared.below,
+        method=calibration_method(spec),
     )
     if write and not tuple(exclude_holes):
         ctx.notes.extend(_satellite_fit_note(fit) for fit in fits if fit.source == "satellite")
@@ -1280,7 +1282,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     The invocation is bound through this, so a specification that reads neither IP nor
     magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
-    (:func:`check_drilled_evidence`), whose surveys cannot be valued
+    (:func:`check_drilled_evidence`), whose calibration method is none there is
+    (``calibration_weights.calibration_method``), whose surveys cannot be valued
     (``survey_design.check_surveys``), or whose access, site terrain or vehicle reach cannot be
     read (``collar_sites.site_paths``), is refused before a run exists.
     """
@@ -1288,6 +1291,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     import glob
 
     from mining_pipeline.core.drilling.survey_design import check_surveys
+    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
     from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 
     def resolve(value) -> Path:
@@ -1295,6 +1299,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     check_geophysical_evidence(spec)
     check_drilled_evidence(spec)
+    calibration_method(spec.get("targets", {}))
     check_surveys(spec)
     check_dependent_sources(spec, resolve)
     found: list[Path] = [

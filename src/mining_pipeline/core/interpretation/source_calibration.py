@@ -34,17 +34,32 @@ evidential belief functions of Carranza and Hale (2003, Ore Geology Reviews 22, 
 
 The fit is a parameter choice, so a hold-out test must make it inside each fold, from the
 holes that fold keeps; otherwise the withheld holes would grade a reliability they chose.
+
+How the intervals are counted is a calibration method (``calibration_weights``): by default
+every interval once, as if the composites of a hole were independent; the other methods count
+holes, or the independent intervals a hole's correlated ones are worth, and every fit records
+its method, its holes and what its intervals were worth. Four things are kept apart in a fit's
+record: the reliability (the point estimate), what the intervals are worth (the effective
+count), how certain the fit is (its interval) and nothing of how well the source ranks the
+intervals, which only the hold-outs measure (``core.drilling.source_skill``).
 """
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.interpretation.calibration_weights import (
+    CalibrationDesign,
+    hole_lift_components,
+)
 from mining_pipeline.core.interpretation.target_model import ActiveCells, SourceModel
 
 __all__ = [
+    "INTERVAL_CONFIDENCE",
     "AbsenceFit",
     "ReliabilityFit",
     "fit_absence_reliability",
@@ -54,13 +69,56 @@ __all__ = [
     "unit_support",
 ]
 
+#: The confidence of a fit's interval: the hold-outs' own (``validation.holdout_metrics``).
+INTERVAL_CONFIDENCE = 0.9
+
+
+@dataclass(frozen=True)
+class Counting:
+    """How a fit counted its intervals (``calibration_weights``).
+
+    ``unit`` is what the fit's support, mass against and prior count are counted in, and
+    ``effective_intervals`` what all its intervals are worth together in it (their number for
+    the default method). ``between_hole_correlation`` is the correlation behind the weights of
+    a method that uses one. ``interval`` is the fitted reliability's interval at
+    :data:`INTERVAL_CONFIDENCE`, from the Beta posterior of the precision (or miss rate) the
+    fit is the mean of, the base rate held as measured; it is only as wide as the method's
+    count of the evidence makes it, so under the default it treats every interval as
+    independent. ``lift_between_holes`` and ``lift_within_holes`` take the unshrunk lift apart
+    into which holes the source favours and where within them
+    (``calibration_weights.hole_lift_components``).
+    """
+
+    method: str = "composites"
+    unit: str = "intervals"
+    holes: int | None = None
+    effective_intervals: float | None = None
+    between_hole_correlation: float | None = None
+    interval: tuple[float, float] | None = None
+    lift_between_holes: float | None = None
+    lift_within_holes: float | None = None
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "method": self.method,
+            "unit": self.unit,
+            "holes": self.holes,
+            "effective_intervals": self.effective_intervals,
+            "between_hole_correlation": self.between_hole_correlation,
+            "reliability_interval": None if self.interval is None else list(self.interval),
+            "interval_confidence": INTERVAL_CONFIDENCE,
+            "lift_between_holes": self.lift_between_holes,
+            "lift_within_holes": self.lift_within_holes,
+        }
+
 
 @dataclass(frozen=True)
 class ReliabilityFit:
     source: str
     declared: float
     fitted: float
-    #: Support summed over the drilled intervals, and over the mineralised ones among them.
+    #: Support summed over the drilled intervals, and over the mineralised ones among them,
+    #: in the counting's unit.
     support: float
     mineralised_support: float
     prior_count: float
@@ -71,6 +129,7 @@ class ReliabilityFit:
     #: rate before the floor at zero; ``None`` where the drilling cannot measure them.
     precision: float | None = None
     lift: float | None = None
+    counting: Counting = Counting()
 
     def as_record(self) -> dict:
         return {
@@ -84,6 +143,7 @@ class ReliabilityFit:
             "support_on_mineralised": self.mineralised_support,
             "prior_count": self.prior_count,
             "intervals": self.intervals,
+            **self.counting.as_record(),
         }
 
 
@@ -107,6 +167,7 @@ class AbsenceFit:
     #: cannot measure them.
     miss_rate: float | None = None
     decrease: float | None = None
+    counting: Counting = Counting()
 
     def as_record(self) -> dict:
         return {
@@ -120,7 +181,63 @@ class AbsenceFit:
             "against_on_mineralised": self.mineralised_against,
             "prior_count": self.prior_count,
             "intervals": self.intervals,
+            **self.counting.as_record(),
         }
+
+
+@dataclass(frozen=True)
+class _Counted:
+    total: float
+    hits: float
+    base: float | None
+    prior: float
+    counting: Counting
+
+
+def _counted(
+    name: str,
+    values: np.ndarray,
+    y: np.ndarray,
+    prior_count: float,
+    design: CalibrationDesign | None,
+) -> _Counted:
+    """The sums a fit takes over its intervals: ``values`` and ``values`` on mineralised
+    intervals, the base rate and the prior count, each in the unit ``design`` counts in (every
+    interval once without one)."""
+
+    if design is not None and design.intervals != len(y):
+        raise ValueError(f"{name}: the calibration design counts other intervals")
+    if design is None or design.method == "composites":
+        total, hits = float(values.sum()), float((values * y).sum())
+        base = float(y.mean()) if len(y) else None
+        prior, effective, rho = float(prior_count), float(len(y)), None
+    else:
+        weights, rho = design.weights(values, y)
+        total, hits = float(np.sum(weights * values)), float(np.sum(weights * values * y))
+        own, _ = design.weights(np.ones(len(y)), y)
+        effective = float(own.sum())
+        base = float(own @ y) / effective if effective > 0 else None
+        prior = design.prior(prior_count, rho)
+    method, unit, holes = "composites", "intervals", None
+    between = within = None
+    if design is not None:
+        method, unit, holes = design.method, design.unit, design.holes
+        between, within = hole_lift_components(values, y, design.hole_index)
+    counting = Counting(method, unit, holes, effective, rho, None, between, within)
+    return _Counted(total, hits, base, prior, counting)
+
+
+def _posterior_interval(successes: float, failures: float) -> tuple[float, float] | None:
+    """The central :data:`INTERVAL_CONFIDENCE` interval of a Beta posterior with these
+    (fractional) counts, prior included; ``None`` where it is improper."""
+
+    from scipy.stats import beta
+
+    if successes <= 0 or failures <= 0:
+        return None
+    tail = (1.0 - INTERVAL_CONFIDENCE) / 2.0
+    low, high = beta.ppf([tail, 1.0 - tail], successes, failures)
+    return float(low), float(high)
 
 
 def unit_support(
@@ -186,12 +303,16 @@ def fit_reliability(
     *,
     declared: float,
     prior_count: float,
+    design: CalibrationDesign | None = None,
 ) -> ReliabilityFit:
     """The lift of the source's Beta-shrunk precision over the base rate, floored at zero.
 
     ``support`` and ``mineralised`` hold every interval the fit may use, whether the source
-    supports it or not. The base rate ``b`` is the mineralised share of them all, and the
-    precision the support-weighted mineralised share::
+    supports it or not. ``design`` counts them (``calibration_weights.calibration_design``
+    over the same intervals); without one, or under the default method, every interval counts
+    once. The base rate ``b`` is the mineralised share of them all, and the precision the
+    support-weighted mineralised share, each sum taken in the design's unit, as the prior
+    count is::
 
         precision = (sum of support on mineralised + a) / (sum of support + prior_count)
         lift      = (precision - b) / (1 - b)
@@ -200,7 +321,11 @@ def fit_reliability(
     intervals of full support at the precision whose lift is ``declared``. The lift is then the
     mean of the measured lift and the declared reliability, weighted by the support and the
     prior count, so with little support the declared value stands. The reliability is the
-    lift, and zero where the source does no better than the base rate.
+    lift, and zero where the source does no better than the base rate. Under a method other
+    than the default the prior count is what one hole of ``prior_count`` adjacent fully
+    supported intervals is worth in its unit (``CalibrationDesign.prior``), so a method that
+    counts the drilling as fewer independent observations shrinks the fit further towards the
+    declared value and widens its interval, without moving it either way by itself.
 
     Judgement: the prior is centred on the precision whose lift is ``declared``, not on
     ``declared`` itself, so that a declared reliability and a fitted one are the same kind of
@@ -218,27 +343,35 @@ def fit_reliability(
         raise ValueError(f"{name}: one support value per drilled interval")
     if not 0.0 <= declared <= 1.0 or prior_count < 0:
         raise ValueError(f"{name}: the prior needs a reliability in [0, 1] and a nonnegative count")
-    total, hits = float(s.sum()), float((s * y).sum())
-    base = float(y.mean()) if len(y) else None
+    counted = _counted(name, s, y, prior_count, design)
+    total, hits, base, prior = counted.total, counted.hits, counted.base, counted.prior
     precision = lift = None
     fitted = declared
+    counting = counted.counting
     if base is not None and total > 0:
         prior_precision = base + declared * (1.0 - base)
-        precision = (hits + prior_count * prior_precision) / (total + prior_count)
+        precision = (hits + prior * prior_precision) / (total + prior)
         if base < 1.0:
             lift = (precision - base) / (1.0 - base)
             fitted = min(max(lift, 0.0), 1.0)
+            found = _posterior_interval(
+                hits + prior * prior_precision, total - hits + prior * (1.0 - prior_precision)
+            )
+            if found is not None:
+                low, high = (min(max((q - base) / (1.0 - base), 0.0), 1.0) for q in found)
+                counting = dataclasses.replace(counting, interval=(low, high))
     return ReliabilityFit(
         name,
         declared,
         float(fitted),
         total,
         hits,
-        float(prior_count),
+        float(prior),
         len(s),
         base,
         precision,
         lift,
+        counting,
     )
 
 
@@ -249,11 +382,13 @@ def fit_absence_reliability(
     *,
     declared: float,
     prior_count: float,
+    design: CalibrationDesign | None = None,
 ) -> AbsenceFit:
     """The decrease of the Beta-shrunk miss rate below the base rate, floored at zero.
 
     ``against`` is each interval's mass against the target per unit reliability and
-    ``mineralised`` its outcome, over every interval the fit may use. The base rate ``b`` is the
+    ``mineralised`` its outcome, over every interval the fit may use, counted by ``design`` as
+    :func:`fit_reliability` counts them. The base rate ``b`` is the
     mineralised share of them all and the miss rate the share of the mass against that lies on
     mineralised intervals::
 
@@ -278,18 +413,27 @@ def fit_absence_reliability(
         raise ValueError(f"{name}: one mass against the target per drilled interval")
     if not 0.0 <= declared <= 1.0 or prior_count < 0:
         raise ValueError(f"{name}: the prior needs a reliability in [0, 1] and a nonnegative count")
-    total, misses = float(a_i.sum()), float((a_i * y).sum())
-    base = float(y.mean()) if len(y) else None
+    counted = _counted(name, a_i, y, prior_count, design)
+    total, misses, base, prior = counted.total, counted.hits, counted.base, counted.prior
     miss = decrease = None
     fitted = declared
+    counting = counted.counting
     if base is not None and total > 0:
-        miss = (misses + prior_count * base * (1.0 - declared)) / (total + prior_count)
+        prior_miss = base * (1.0 - declared)
+        miss = (misses + prior * base * (1.0 - declared)) / (total + prior)
         if base > 0.0:
             decrease = (base - miss) / base
             fitted = min(max(decrease, 0.0), 1.0)
+            found = _posterior_interval(
+                misses + prior * prior_miss, total - misses + prior * (1.0 - prior_miss)
+            )
+            if found is not None:
+                # A higher miss rate is a smaller decrease, so the bounds change places.
+                high, low = (min(max((base - q) / base, 0.0), 1.0) for q in found)
+                counting = dataclasses.replace(counting, interval=(low, high))
     return AbsenceFit(
-        name, declared, float(fitted), total, misses, float(prior_count), len(a_i), base, miss,
-        decrease,
+        name, declared, float(fitted), total, misses, float(prior), len(a_i), base, miss,
+        decrease, counting,
     )  # fmt: skip
 
 
@@ -306,8 +450,6 @@ def rescaled_source(
     side of any cell, so fitted reliabilities up to one keep every cell's committed mass within
     one.
     """
-
-    import dataclasses
 
     if declared <= 0 or not 0.0 <= reliability <= 1.0:
         raise ValueError(f"{source.name}: reliabilities must lie in (0, 1]")

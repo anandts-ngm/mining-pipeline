@@ -646,11 +646,13 @@ def check_variants(ctx: Context) -> None:
     joint 3-D IP models it lists are named as model files, a satellite block it changes names
     an assemblage its mineral-systems run maps, with no more ``minimum_groups`` than that
     assemblage has groups, and a deposit-type link it declares resolves against the runs it
-    names and leaves the linked sources' reading shares alone; and its dependent sources
+    names and leaves the linked sources' reading shares alone; its dependent sources
     group a magnetic likelihood with the magnetic source that reads the same run
-    (``drill_dependence.check_dependent_sources``).
+    (``drill_dependence.check_dependent_sources``); and its calibration method is one there is
+    (``calibration_weights.calibration_method``).
     """
 
+    from mining_pipeline.core.interpretation.calibration_weights import calibration_method
     from mining_pipeline.core.interpretation.geophysical_members import volume_model_patterns
     from mining_pipeline.core.remote_sensing.assemblage_support import (
         SatelliteSource,
@@ -668,6 +670,7 @@ def check_variants(ctx: Context) -> None:
                 read_assemblage(block, ctx.path(block.folder))
             check_link_overrides(ctx.spec, overrides)
             check_dependent_sources(changed, ctx.path)
+            calibration_method(changed.get("targets", {}))
             deposit_type_link(replace(ctx, spec=changed))
         except (KeyError, ValueError, FileNotFoundError) as error:
             reason = error.args[0] if isinstance(error, KeyError) and error.args else error
