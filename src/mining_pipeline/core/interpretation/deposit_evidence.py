@@ -161,7 +161,8 @@ class Cells:
     cell): a cell's physical support is its volume, or for a 2.5-D section its area in the
     line's plane (:meth:`support`), so a model's share of anything is a share of ground and not
     of cells. ``model_cell_m`` is the edge of the inversion's own cell each was read from, the
-    model's resolution there. ``readings`` names the readings the model was fitted to (each
+    inversion's discretisation there, which says nothing of what the model resolves.
+    ``readings`` names the readings the model was fitted to (each
     source file by its hash), by which two models are known to stand for the same readings.
     Where they do, ``owner`` says which of this model's places another of them owns
     (:func:`one_per_place`): -1 where this model owns the place, else the index in ``owners`` of
@@ -507,8 +508,11 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
 
     1. a 3-D model before a 2.5-D section: it inverted the readings of every line around the
        place together, where a section sees its own line's plane alone;
-    2. the model whose own inversion cell there is finest (:attr:`Cells.model_cell_m`): it
-       resolves the place best;
+    2. the model whose own inversion cell there is finer (:attr:`Cells.model_cell_m`): a
+       deterministic tie-break between models the first key leaves level, not a judgement that
+       the finer cell resolves the place better (a cell's size is the inversion's
+       discretisation; what a model resolves depends on the readings, their geometry and the
+       regularisation, which no key here measures);
     3. the model whose core's centre lies nearest the place in plan: the farther from it, the
        nearer the edge of the model, where its data end and its padding begins;
     4. the model's name, so the owner never depends on the order the models were read in.
@@ -517,7 +521,13 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
     survey or two lines, keep every place they interpret: each is evidence of its own. The rule
     acts on the finished models alone and changes no inversion.
 
-    The order is provisional, for the owner's comparison (the owner's target order, in BACKLOG,
+    Sharing some readings is not holding the same information: a joint model of three lines
+    and the section of one of them share that line's readings alone, and two magnetic models
+    of overlapping blocks share the survey files of the overlap. The rule treats any shared
+    readings as one acquisition for the places both models interpret, a recorded limitation
+    (BACKLOG) rather than a measure of how much the two depend on each other.
+
+    The rule is provisional, for the owner's comparison (the owner's target order, in BACKLOG,
     puts acquisition geometry and demonstrated local resolution before cell size). ``ownership``
     ``reversed`` takes the first three keys the other way (a section before a 3-D model, the
     coarser cell, the farther core centre), the name still last, for the sensitivity of the
@@ -573,7 +583,7 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
         apart = np.hypot(points[:, 0] - centres[j][0], points[:, 1] - centres[j][1])
         return (
             np.full(count, sign * (1.0 if cells.section else 0.0)),
-            sign * np.round(_resolution(cells)[held], 6),
+            sign * np.round(_inversion_cell(cells)[held], 6),
             sign * np.round(apart, 6),
             np.full(count, named[j]),
         )
@@ -635,7 +645,7 @@ def _edges(cells: Cells) -> np.ndarray:
     return np.broadcast_to(np.asarray(cells.cell_m, dtype=float), (cells.value.size,))
 
 
-def _resolution(cells: Cells) -> np.ndarray:
+def _inversion_cell(cells: Cells) -> np.ndarray:
     if cells.model_cell_m is not None:
         return np.asarray(cells.model_cell_m, dtype=float)
     return _edges(cells)

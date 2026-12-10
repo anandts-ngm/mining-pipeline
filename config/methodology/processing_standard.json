@@ -750,7 +750,7 @@
       },
       "basis": {
         "magnetics.models": "See magnetics.basis.",
-        "ownership": "The owner's decision of 10 December 2026: a place two models of the same readings interpret is read once, by a rule that is provisional, for the comparison only (a 3-D model before a 2.5-D section, the finer inversion cell, the nearer core centre, then the name; deposit_evidence.OWNERSHIP). reversed takes the first three keys the other way, for the sensitivity of the results to the rule. The owner's target order, which the rule does not yet follow, is in BACKLOG."
+        "ownership": "The owner's decision of 10 December 2026: a place two models of the same readings interpret is read once, by a rule that is provisional, for the comparison only (a 3-D model before a 2.5-D section, the finer inversion cell as a deterministic tie-break and no measure of resolution, the nearer core centre, then the name; deposit_evidence.OWNERSHIP). Any shared readings make two models one acquisition for the places both interpret, though sharing some readings is not holding the same information, a limitation recorded in BACKLOG. reversed takes the first three keys the other way, for the sensitivity of the results to the rule. The owner's target order, which the rule does not yet follow, is in BACKLOG."
       }
     },
     "interpretation.deposit-maps": {
