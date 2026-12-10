@@ -95,6 +95,7 @@ __all__ = [
     "plane_stands",
     "plan_trace",
     "section_inventory",
+    "sensitivity_admits",
     "volume_inventory",
 ]
 
@@ -688,9 +689,7 @@ def _interpretable(model: VolumeModel, field: str, doi: str | None) -> np.ndarra
     finite = np.isfinite(model.arrays[model.field])
     keep = finite & np.isfinite(values)
     if (sensitivity := model.arrays.get("sensitivity")) is not None:
-        core = finite & model_core(model.in_core, model.depth, model.core_depth_m)
-        volumes = np.prod(model.widths, axis=1)
-        keep &= sensitivity >= sensitivity_floor(sensitivity, volumes, SENSITIVITY_PERCENTILE, core)
+        keep &= sensitivity_admits(model, sensitivity, finite)
     if doi is not None:
         index = model.arrays[model.dois[doi]]
         keep &= np.isfinite(index) & (index >= 0) & (index <= model.doi_threshold)
@@ -698,6 +697,19 @@ def _interpretable(model: VolumeModel, field: str, doi: str | None) -> np.ndarra
     if model.in_core is not None:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
     return keep
+
+
+def sensitivity_admits(model: VolumeModel, sensitivity, finite: np.ndarray) -> np.ndarray:
+    """Which of ``model``'s cells reach the sensitivity floor the inventory reads every model
+    above: the ``SENSITIVITY_PERCENTILE``-th percentile, by volume, of ``sensitivity`` over the
+    model's core cells that hold a value (``finite``; ``sensitivity_doi.sensitivity_floor``),
+    so the ground its readings barely reach is not interpreted. ``sensitivity`` is the fit's
+    own: a chargeability fit's for its chargeability, the DC fit's for the resistivity."""
+
+    sensitivity = np.asarray(sensitivity, dtype=float)
+    core = finite & model_core(model.in_core, model.depth, model.core_depth_m)
+    volumes = np.prod(model.widths, axis=1)
+    return sensitivity >= sensitivity_floor(sensitivity, volumes, SENSITIVITY_PERCENTILE, core)
 
 
 def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:

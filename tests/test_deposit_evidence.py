@@ -1458,6 +1458,41 @@ def test_a_joint_models_resistivity_is_read_once_whatever_the_order_of_its_fits(
     assert first.support == second.support
 
 
+def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_ground(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+
+    run, _ = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    path = scope / "IP_3D_Chargeability_Model_v01.vtu"
+    grid = pv.read(path)
+    # The DC fit barely sees the westmost column, an eighth of the core; the chargeability
+    # fit's own sensitivity is the same everywhere.
+    grid.cell_data["sensitivity_dc"] = np.where(
+        np.asarray(grid.cell_centers().points)[:, 0] < 600_025.0, 1e-6, 1.0
+    )
+    grid.save(path)
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    (model,) = inventory.ip_volume_models(path, metadata)
+    west = np.asarray(model.centres)[:, 0] < 600_025.0
+    keep = sources.resistivity_keep(model, metadata)
+    assert not keep[west].any() and keep[~west].all()
+    # The chargeability is judged by its own fit's sensitivity and is read there.
+    painted = inventory.painted(model)
+    assert painted.keep is not None and painted.keep[west].all()
+    layer = sources.resistivity_cells(model, metadata, sources.shell_levels(scope), "IP3D rho")
+    assert layer is not None
+    assert not layer.supported[layer.x < 600_025.0].any()
+    assert layer.supported[layer.x > 600_025.0].all()
+    strip = Target(
+        "area:strip", evidence.AREA, "strip", "strip",
+        box(600_000, 5_000_000, 600_020, 5_000_200), 0.0, 200.0,
+    )  # fmt: skip
+    found = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
+    assert found.levels is None and "sensitivity floor" in found.reason
+
+
 def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from tests.test_body_inventory import _models, _write_scope

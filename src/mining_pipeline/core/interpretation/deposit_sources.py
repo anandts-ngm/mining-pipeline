@@ -166,10 +166,13 @@ def shell_levels(scope: Path) -> dict[str, float]:
 
 def resistivity_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
-    held at a bound, inside the run's judged resistivity DOI, its core and its depth core.
-    ``metadata`` is the model's own record: the resistivity is the model's, one for all its
-    chargeability fits, and so is its DOI."""
+    held at a bound, inside the run's judged resistivity DOI, its core and its depth core, where
+    the DC fit's own sensitivity (``sensitivity_dc``) reaches the floor the inventory reads every
+    model above (``body_inventory.sensitivity_admits``). ``metadata`` is the model's own record:
+    the resistivity is the model's, one for all its chargeability fits, and so are its DOI and
+    its sensitivity."""
 
+    from mining_pipeline.core.interpretation.body_inventory import sensitivity_admits
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
     arrays = model.arrays
@@ -189,6 +192,8 @@ def resistivity_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
     if "resistivity_at_bound" in arrays:
         keep &= np.asarray(arrays["resistivity_at_bound"], dtype=float) != 1
+    if (sensitivity := arrays.get("sensitivity_dc")) is not None:
+        keep &= sensitivity_admits(model, sensitivity, np.isfinite(rho) & (rho > 0))
     return keep
 
 
