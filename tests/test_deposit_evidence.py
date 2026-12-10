@@ -70,6 +70,7 @@ def _cells(value, *, supported=None, method="magnetic", ground=None, **extra) ->
     keep = np.ones(x.size, bool) if supported is None else supported(x, y, d)
     surface = np.full(x.size, 1000.0) if ground is None else ground(x, y)
     extra.setdefault("z", surface - d)
+    extra.setdefault("cell_m", CELL)
     return Cells("model", method, x, y, d, values, keep, **extra)
 
 
@@ -119,8 +120,11 @@ def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, leve
     # The levels the run gave, in its own unit, stand with the observation.
     (record,) = found.measure["models"]
     supported = cells.value[cells.supported]
-    assert record["direct_from"] == pytest.approx(np.percentile(supported, 90))
-    assert record["halo_below"] == pytest.approx(np.percentile(supported, 50))
+    # Percentiles by volume, each a cell's own value: equal cells, so the 90th is the value of
+    # the cell nine tenths of the run's cells lie at or below.
+    ordered = np.sort(supported)
+    assert record["direct_from"] == ordered[int(np.ceil(0.9 * ordered.size)) - 1]
+    assert record["halo_below"] == ordered[int(np.ceil(0.5 * ordered.size)) - 1]
     assert found.measure["direct_from_percentile"] == 90.0
     # So do the shares of the run's ground outside the area and the ratios the area's own
     # shares bear to them.
@@ -1592,6 +1596,89 @@ def test_the_magnetic_level_keeps_what_does_not_depend_on_the_target_between_tar
     assert evidence.magnetic_level(AREA, [cells], cuts).levels == first.levels
 
 
+# --------------------------------------------------------------------------- shares of ground
+
+
+def _section(value, *, cell=CELL, northing=500.0, source="line L", **extra) -> Cells:
+    """A 2.5-D section along ``northing`` across the 1 km square, ``cell`` m cells from the
+    ground (flat at 1,000 m) to 200 m deep, judged at 10 mV/V and split at 200 ohm m."""
+
+    along = np.arange(cell / 2, 1000.0, cell)
+    depth = np.arange(cell / 2, 200.0, cell)
+    x, d = (a.ravel() for a in np.meshgrid(along, depth, indexing="ij"))
+    y = np.full(x.size, northing)
+    values = np.asarray(value(x, y, d), dtype=float) * np.ones(x.size)
+    return Cells(
+        source, "ip_2d", x, y, d, values, np.ones(x.size, bool),
+        resistivity=np.full(x.size, 100.0), dc_supported=np.ones(x.size, bool),
+        chargeable_mv_v=10.0, resistivity_split_ohm_m=200.0, z=1000.0 - d, cell_m=cell,
+        **extra,
+    )  # fmt: skip
+
+
+def _refined(cells: Cells) -> Cells:
+    """``cells`` with every cell split into its eight halves (a section's into its four), each
+    holding its parent's values: the same model on a finer mesh."""
+
+    half = float(cells.cell_m) / 4.0
+    sides = (-half, half)
+    if cells.section:
+        offsets = [(dx, 0.0, dd) for dx in sides for dd in sides]
+    else:
+        offsets = [(dx, dy, dd) for dx in sides for dy in sides for dd in sides]
+    count = len(offsets)
+
+    def spread(array):
+        return None if array is None else np.repeat(np.asarray(array), count)
+
+    shift = np.tile(np.asarray(offsets), (cells.value.size, 1))
+    depth = spread(cells.depth) + shift[:, 2]
+    return replace(
+        cells,
+        x=spread(cells.x) + shift[:, 0],
+        y=spread(cells.y) + shift[:, 1],
+        depth=depth,
+        z=spread(cells.z) - shift[:, 2],
+        value=spread(cells.value),
+        supported=spread(cells.supported),
+        resistivity=spread(cells.resistivity),
+        dc_supported=spread(cells.dc_supported),
+        cell_m=float(cells.cell_m) / 2.0,
+    )
+
+
+def _same_reading(first, second) -> None:
+    assert first.levels == second.levels
+    assert first.support.weight == pytest.approx(second.support.weight)
+    for name in ("chargeable_share", "run_chargeable_share", "chargeable_ratio", "direct_share",
+                 "run_direct_share", "conductor_shell_share"):  # fmt: skip
+        if name in first.measure:
+            assert first.measure[name] == pytest.approx(second.measure[name]), name
+
+
+def test_refining_a_mesh_changes_no_share_of_ground():
+    cuts = CUTS.kind_cuts("ip")
+    coarse = _ip(_hot, lambda x, y, d: np.where(_band(x, 450, 550), 50.0, 500.0))
+    fine = _refined(coarse)
+    assert fine.value.size == 8 * coarse.value.size
+    _same_reading(evidence.ip_level(AREA, [coarse], cuts), evidence.ip_level(AREA, [fine], cuts))
+    line = _section(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0))
+    _same_reading(
+        evidence.ip_level(AREA, [line], cuts), evidence.ip_level(AREA, [_refined(line)], cuts)
+    )
+    # Pooled, the section and the 3-D model of other readings weigh by the plan each sees,
+    # never by their cells: refining either leaves the pooled reading as it was.
+    _same_reading(
+        evidence.ip_level(AREA, [coarse, line], cuts),
+        evidence.ip_level(AREA, [fine, _refined(line)], cuts),
+    )
+    magnetic = _cells(_with_body(450, 550, 450, 550))
+    _same_reading(
+        evidence.magnetic_level(AREA, [magnetic], CUTS.kind_cuts("magnetic")),
+        evidence.magnetic_level(AREA, [_refined(magnetic)], CUTS.kind_cuts("magnetic")),
+    )
+
+
 def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
     cuts = CUTS.kind_cuts("magnetic")
     # One high cell under ground at 1,000 m; two low cells 100 m east of it: one at the same
@@ -1604,7 +1691,7 @@ def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
     value = np.array([1.0, 0.0, 0.0, *np.full(17, 0.5)])
     cells = Cells(
         "slope", "magnetic", x, np.arange(20.0) * 1000.0 * (x > 1000), depth, value,
-        np.ones(20, bool), z=ground - depth,
+        np.ones(20, bool), z=ground - depth, cell_m=CELL,
     )  # fmt: skip
     background = evidence.magnetic_background(cells, cuts)
     assert background.high.tolist()[:3] == [True, False, False]

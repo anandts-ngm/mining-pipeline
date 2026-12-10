@@ -75,7 +75,8 @@ ABOVE_MAXIMUM = "at or above the observed maximum"
 def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
     """The painted lattice cells of one inventory model as :class:`Cells` of its own quantity,
     with the model cell each lattice cell was painted from. Its cells are supported where the
-    inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound."""
+    inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound.
+    Each carries the lattice's cell, whose volume is the ground it stands for."""
 
     if result.lattice is None or result.owner is None or result.keep is None:
         raise ValueError(f"{source}: the inventory painted no lattice")
@@ -92,6 +93,7 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
         value=np.asarray(model.arrays[model.field], dtype=float)[own],
         supported=np.asarray(result.keep, dtype=bool)[own],
         z=points[:, 2],
+        cell_m=float(result.lattice.cell),
     )
     return own, cells
 
@@ -226,8 +228,9 @@ def resistivity_cells(
 def section_cells(line, source: str) -> Cells:
     """A 2.5-D line's cells inside its own chargeability DOI, judged by its own chargeable
     threshold, with the area-weighted median resistivity of its cells inside its resistivity DOI
-    as its conductive-resistive split (``section_products.resistivity_split``). A line draws no
-    shells, so it says nothing of the resistivity evidence."""
+    as its conductive-resistive split (``section_products.resistivity_split``). Each cell stands
+    for its area in the line's plane (``cell_m`` square). A line draws no shells, so it says
+    nothing of the resistivity evidence."""
 
     from mining_pipeline.core.ip.section_products import resistivity_split
 
@@ -239,6 +242,7 @@ def section_cells(line, source: str) -> Cells:
     for column, what in (("depth_m", "depth below ground"), ("elevation_m", "elevation")):
         if column not in frame:
             raise ValueError(f"{source}: the section records no {what} of its cells")
+    edge = frame["cell_m"].to_numpy(float)
     return Cells(
         source=source,
         method="ip_2d",
@@ -254,6 +258,7 @@ def section_cells(line, source: str) -> Cells:
         else None,
         resistivity_split_ohm_m=float(split) if split is not None else None,
         z=frame["elevation_m"].to_numpy(float),
+        cell_m=edge,
     )
 
 
