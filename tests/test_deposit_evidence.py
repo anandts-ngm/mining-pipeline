@@ -306,13 +306,14 @@ def test_the_ip_split_reads_only_chargeable_cells_inside_the_resistivity_doi():
     assert "resistivity DOI" in found.reason
 
 
-def test_ip_fits_that_see_too_little_of_a_targets_plan_do_not_speak_for_it():
+def test_ip_fits_speak_for_the_share_of_a_targets_plan_they_see():
     # A fit interpreting only the ground west of 425 m sees the western 2 of the area's 8
-    # lattice columns closer than 50 m: a quarter of its plan, under the half required.
+    # lattice columns closer than 50 m: it speaks for that quarter of its plan and no more.
     strip = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: x < 425.0)
     found = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
-    assert found.levels is None and "less than the 50 % needed" in found.reason
+    assert found.levels == ("not_chargeable",)
     assert found.measure["covered_share"] == pytest.approx(2 / 8)
+    assert found.support.weight == pytest.approx(2 / 8)
     whole = evidence.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
     assert whole.support.covered_share == whole.support.weight == pytest.approx(1.0)
     assert whole.support.unit == "cells" and whole.source == ("model",)
@@ -1815,6 +1816,22 @@ def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
     # Cells without an elevation have no distances in three dimensions.
     with pytest.raises(ValueError, match="elevation"):
         evidence.magnetic_background(replace(cells, z=None), cuts)
+
+
+def test_the_ip_counts_as_the_share_of_the_plan_it_sees_without_a_step():
+    cuts = CUTS.kind_cuts("ip")
+    # A 1,250 m strip of ground sampled in 50 columns; the fit sees 24 or 25 of them.
+    strip = Target("area:S", evidence.AREA, "S", "S", box(0, 400, 1250, 425), 0.0, 200.0)
+    found = {
+        cut: evidence.ip_level(
+            strip, [_ip(_hot, lambda *a: 100.0, supported=lambda x, y, d, c=cut: x < c)], cuts
+        )
+        for cut in (575.0, 600.0)
+    }
+    assert found[575.0].observed and found[600.0].observed
+    assert found[575.0].levels == found[600.0].levels
+    assert found[575.0].support.weight == pytest.approx(0.48)
+    assert found[600.0].support.weight == pytest.approx(0.50)
 
 
 def test_a_bodys_shape_size_and_depth_share_one_weight():
