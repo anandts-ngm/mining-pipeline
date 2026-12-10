@@ -1064,6 +1064,46 @@ def test_ip_and_resistivity_count_once_where_the_ip_reads_the_resistivity_split(
         assert "resistivity" not in weights
 
 
+def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_reads(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import read_ip
+
+    def observations(ip_readings, rho_readings):
+        return {
+            "ip": evidence_contract.Observation(("not_chargeable",), "t", readings=ip_readings),
+            "resistivity": evidence_contract.Observation(
+                ("conductive",), "t", readings=rho_readings
+            ),
+        }
+
+    # A joint model's chargeability fit of line T1 and the model's resistivity of T1 to T3:
+    # one acquisition, so one weight shared, though the IP reads no split.
+    same = observations(("sha256:T1",), ("sha256:T1", "sha256:T2", "sha256:T3"))
+    assert evidence_contract.dependency_group("ip", same) == evidence_contract.ELECTRICAL
+    assert evidence_contract.weights(CUTS, same) == pytest.approx({"ip": 0.5, "resistivity": 0.5})
+    # Another survey's line: independent evidence, each counted whole.
+    apart = observations(("sha256:L9",), ("sha256:T1", "sha256:T2"))
+    assert evidence_contract.weights(CUTS, apart) == pytest.approx({"ip": 1.0, "resistivity": 1.0})
+    # The record keeps the readings, so a run read back weighs them as it did.
+    back = {
+        name: evidence_contract.Observation.from_record(json.loads(json.dumps(item.record())))
+        for name, item in same.items()
+    }
+    assert evidence_contract.weights(CUTS, back) == evidence_contract.weights(CUTS, same)
+    # As read: a joint model's east fit and its resistivity name their common line.
+    fits, layers, _bodies, _facts = read_ip([_grouped_ip3d_run(tmp_path, (0, 1))], [], 32648, [])
+    east = Target(
+        "area:east", evidence.AREA, "east", "east",
+        box(600_125, 5_000_050, 600_200, 5_000_150), 0.0, 200.0,
+    )  # fmt: skip
+    read = {
+        "ip": evidence.ip_level(east, fits, CUTS.kind_cuts("ip")),
+        "resistivity": evidence.resistivity_level(east, layers, CUTS.kind_cuts("resistivity")),
+    }
+    assert read["ip"].scored and read["resistivity"].scored
+    assert read["ip"].readings == ("sha256:T2-hash",)
+    assert evidence_contract.dependency_group("ip", read) == evidence_contract.ELECTRICAL
+
+
 def test_a_map_code_no_rock_unit_matches_is_refused():
     with pytest.raises(ValueError, match="C₁"):
         sources.rock_units([("licence", None, _map([("C₁", box(0, 0, 10, 10))]))], TABLE)

@@ -693,6 +693,12 @@ def _readings(
     return scored, unscored
 
 
+def _read_from(parts: Sequence[_Part]) -> tuple[str, ...]:
+    """The readings the scored models were fitted to, each once (``Observation.readings``)."""
+
+    return tuple(sorted({reading for part in parts for reading in part.cells.readings}))
+
+
 def _representation(
     scored: Sequence[_Part], unscored: Sequence[_Part], level: Callable[[Sequence[_Part]], str]
 ) -> dict[str, Any]:
@@ -830,7 +836,7 @@ def magnetic_level(
     def judged(level: str, reason: str) -> Observation:
         return Observation(
             (level,), reason, measure, support=support, source=sources,
-            representation=representation,
+            representation=representation, readings=_read_from(scored),
         )  # fmt: skip
 
     if direct_ratio >= cuts["direct_from_ratio"]:
@@ -1076,7 +1082,7 @@ def ip_level(
     def judged(levels: tuple[str, ...], reason: str) -> Observation:
         return Observation(
             levels, reason, measure, support=support, source=sources,
-            representation=representation,
+            representation=representation, readings=_read_from(scored),
         )  # fmt: skip
 
     against = (
@@ -1212,7 +1218,7 @@ def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str
     def judged(reason: str) -> Observation:
         return Observation(
             levels, reason, measure, support=support, source=sources,
-            representation=representation,
+            representation=representation, readings=_read_from(scored),
         )  # fmt: skip
 
     if levels == ("conductive",):
