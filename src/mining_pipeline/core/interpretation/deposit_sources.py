@@ -6,13 +6,18 @@ form:
 * a 3-D magnetic or chargeability model is painted on the body inventory's 25 m lattice
   (:func:`~mining_pipeline.core.interpretation.body_inventory.volume_inventory`), so every cell
   counts the same ground whatever the octree cell it came from, and keeps the inventory's mask of
-  interpretable ground; its bodies become targets of their own;
+  interpretable ground and the size of the octree cell each was painted from; its bodies become
+  targets of their own;
 * a joint 3-D IP model's chargeability fits add the model's resistivity and the cells its
   resistivity DOI admits, by which chargeable ground is split; the model's resistivity is also a
   layer of its own (:func:`resistivity_cells`), painted wherever the model holds one and read
   with the levels of the conductor (and, where its run drew them, resistor) shells written
   beside it;
 * a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
+* every model names the readings it was fitted to (``Cells.readings``: each IP line's source
+  file by its hash, :func:`line_readings`; a magnetic scope's survey files,
+  :func:`magnetic_readings`), by which ``deposit_evidence.one_per_place`` knows two models stand
+  for the same readings;
 * surface samples are judged against their population's fence (:func:`judged_samples`), each
   result carrying its element's reliability (a pXRF element's from its laboratory gate), a pXRF
   result of a sample a laboratory population also reports is left out for the laboratory's
@@ -57,6 +62,8 @@ __all__ = [
     "judged_rocks",
     "judged_samples",
     "lattice_cells",
+    "line_readings",
+    "magnetic_readings",
     "prefer_laboratory",
     "resistivity_cells",
     "resistivity_keep",
@@ -72,11 +79,14 @@ __all__ = [
 ABOVE_MAXIMUM = "at or above the observed maximum"
 
 
-def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
+def lattice_cells(
+    model, result, source: str, *, readings: Sequence[str] = ()
+) -> tuple[np.ndarray, Cells]:
     """The painted lattice cells of one inventory model as :class:`Cells` of its own quantity,
     with the model cell each lattice cell was painted from. Its cells are supported where the
     inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound.
-    Each carries the lattice's cell, whose volume is the ground it stands for."""
+    Each carries the lattice's cell and the size of the model cell it was painted from (the edge
+    of a cube of its volume), and the model the ``readings`` it was fitted to."""
 
     if result.lattice is None or result.owner is None or result.keep is None:
         raise ValueError(f"{source}: the inventory painted no lattice")
@@ -84,6 +94,7 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
     own = result.owner[painted]
     points = result.lattice.centres(painted)
     ground = model.centres[:, 2] + np.asarray(model.depth, dtype=float)
+    inverted = np.cbrt(np.prod(np.asarray(model.widths, dtype=float), axis=1))
     cells = Cells(
         source=source,
         method=model.method,
@@ -94,8 +105,41 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
         supported=np.asarray(result.keep, dtype=bool)[own],
         z=points[:, 2],
         cell_m=float(result.lattice.cell),
+        model_cell_m=inverted[own],
+        readings=tuple(readings),
     )
     return own, cells
+
+
+def line_readings(lines: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The readings of IP lines as a model names them: each line's source file by its hash where
+    its run recorded one (``source_sha256``), so a joint 3-D model and the 2.5-D section of one
+    of its lines are known to share it, else by its line id."""
+
+    return tuple(
+        f"sha256:{line['source_sha256']}"
+        if line.get("source_sha256")
+        else f"line:{line.get('line_id')}"
+        for line in lines
+    )
+
+
+def magnetic_readings(manifest: Mapping[str, Any], scope: str) -> tuple[str, ...]:
+    """The survey files a magnetic scope was inverted from, by their hashes, as its run's campaign
+    manifest records them: the walked files a ground scope (``block_GROUND_*``) interprets
+    (``RETAINED_FOR_GROUND_INTERPRETATION``), the flown files any other scope interprets
+    (``RETAINED_FOR_INTERPRETATION``). Two scopes over overlapping ground that name a common
+    file invert the same survey's readings there; a flown and a walked scope never do."""
+
+    ground = scope.removeprefix("block_").startswith("GROUND_")
+    wanted = "RETAINED_FOR_GROUND_INTERPRETATION" if ground else "RETAINED_FOR_INTERPRETATION"
+    return tuple(
+        sorted(
+            f"sha256:{row['sha256']}"
+            for row in manifest.get("sources") or ()
+            if row.get("processing_disposition") == wanted and row.get("sha256")
+        )
+    )
 
 
 def shell_levels(scope: Path) -> dict[str, float]:
@@ -163,10 +207,15 @@ def ip_volume_cells(
     class shells), else the median resistivity of the cells its resistivity DOI admits.
     ``metadata`` is the record of the fit (``ip.contracts.chargeability_views``) and ``record``
     the model's own, whose resistivity DOI admits the resistivity (``metadata`` where omitted, a
-    model of one fit). The model's resistivity is read as evidence by :func:`resistivity_cells`.
-    """
+    model of one fit). The cells name as their readings the lines whose chargeability the fit
+    inverted. The model's resistivity is read as evidence by :func:`resistivity_cells`."""
 
-    own, cells = lattice_cells(model, result, source)
+    lines = [
+        line
+        for line in metadata.get("lines") or ()
+        if line.get("chargeability_inverted") is not False
+    ]
+    own, cells = lattice_cells(model, result, source, readings=line_readings(lines))
     rho = np.asarray(
         model.arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float
     )[own]
@@ -203,10 +252,10 @@ def resistivity_cells(
     ``resistivity_ohm_m``), whichever fit's ground it lies in, interpreted inside the model's
     own resistivity DOI (:func:`resistivity_keep`, from ``metadata``, the model's own record,
     never a fit's) and read with the levels of the conductor and resistor shells its run drew
-    (:func:`shell_levels`). ``model`` is any of the model's chargeability fits
-    (``body_inventory.ip_volume_models``): they share the one resistivity, so which fit is read
-    first or how many there are changes nothing here. ``None`` where the model holds no
-    resistivity."""
+    (:func:`shell_levels`). It names every line as its readings. ``model`` is any of the
+    model's chargeability fits (``body_inventory.ip_volume_models``): they share the one
+    resistivity, so which fit is read first or how many there are changes nothing here.
+    ``None`` where the model holds no resistivity."""
 
     from mining_pipeline.core.interpretation.body_inventory import painted
 
@@ -215,7 +264,9 @@ def resistivity_cells(
     if not (np.isfinite(rho) & (rho > 0)).any():
         return None
     layer = replace(model, field=field)
-    own, cells = lattice_cells(layer, painted(layer), source)
+    own, cells = lattice_cells(
+        layer, painted(layer), source, readings=line_readings(metadata.get("lines") or ())
+    )
     return replace(
         cells,
         method="resistivity_3d",
@@ -229,8 +280,9 @@ def section_cells(line, source: str) -> Cells:
     """A 2.5-D line's cells inside its own chargeability DOI, judged by its own chargeable
     threshold, with the area-weighted median resistivity of its cells inside its resistivity DOI
     as its conductive-resistive split (``section_products.resistivity_split``). Each cell stands
-    for its area in the line's plane (``cell_m`` square). A line draws no shells, so it says
-    nothing of the resistivity evidence."""
+    for its area in the line's plane (``cell_m`` square) and names the line's source file as its
+    readings (:func:`line_readings`). A line draws no shells, so it says nothing of the
+    resistivity evidence."""
 
     from mining_pipeline.core.ip.section_products import resistivity_split
 
@@ -259,6 +311,8 @@ def section_cells(line, source: str) -> Cells:
         resistivity_split_ohm_m=float(split) if split is not None else None,
         z=frame["elevation_m"].to_numpy(float),
         cell_m=edge,
+        model_cell_m=edge,
+        readings=line_readings([{**line.metadata, "line_id": line.line_id}]),
     )
 
 

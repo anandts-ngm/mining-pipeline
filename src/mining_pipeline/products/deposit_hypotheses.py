@@ -229,8 +229,9 @@ def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
     """What an observation rests on and how it was weighed, as the evidence tables write it: its
     dependency group (``evidence_contract.dependency_group``) and its share of it
     (``group_share``), its support's count, unit, covered share and weight, its reliability and
-    why, its runs, and the power its likelihood was raised to (``weight``; empty where it was not
-    scored)."""
+    why, its runs, which representation of its readings was scored and which was not
+    (:func:`representation_columns`), and the power its likelihood was raised to (``weight``;
+    empty where it was not scored)."""
 
     from mining_pipeline.core.interpretation.evidence_contract import (
         dependency_group,
@@ -249,7 +250,36 @@ def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
         "reliability": item.reliability.value if item.observed else None,
         "reliability_basis": item.reliability.basis if item.observed else None,
         "source": "; ".join(item.source),
+        **representation_columns(item),
         "weight": contribution.get("weight") if contribution else None,
+    }
+
+
+def representation_columns(item) -> dict[str, Any]:
+    """Which representation of an observation's readings was scored and which was not
+    (``Observation.representation``), so a change in a target's evidence can be traced to the
+    model that carries it: each scored model with its kind and its weight in the pooled reading;
+    each model whose cells under the target another representation of the same readings owns,
+    with its owners; what those cells alone would read; and whether it differs from what was
+    scored. Empty for evidence read from no model cells."""
+
+    found = item.representation or {}
+
+    def models(entries, extra) -> str | None:
+        text = "; ".join(
+            f"{entry['model']} ({entry['kind']}, {extra(entry)})" for entry in entries or ()
+        )
+        return text or None
+
+    return {
+        "scored_representation": models(
+            found.get("scored"), lambda entry: f"weight {entry['weight']:.2f}"
+        ),
+        "unscored_representation": models(
+            found.get("unscored"), lambda entry: "owned by " + ", ".join(entry["owned_by"])
+        ),
+        "unscored_level": found.get("unscored_level"),
+        "representations_disagree": found.get("disagrees"),
     }
 
 
@@ -310,6 +340,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                         "group": scored["groups"].get(name),
                         "group_share": scored["group_shares"].get(name),
                         "support_weight": item.support.weight if item.support else None,
+                        **representation_columns(item),
                         "model": key,
                         "weight": contribution.get("weight", 1.0),
                         "likelihood": contribution["likelihood"][key],

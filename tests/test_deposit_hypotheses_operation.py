@@ -251,6 +251,9 @@ def test_each_contribution_names_its_group_share_its_support_and_the_model_it_wa
         * pd.Series([reliability[key] for key in keys]).to_numpy(float)
     )
     assert contributions["weight"].to_numpy(float) == pytest.approx(expected)
+    magnetic = contributions[contributions.evidence == "magnetic"]
+    assert len(magnetic)
+    assert magnetic.scored_representation.str.contains("3-D magnetic model").all()
 
 
 def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored_them(
