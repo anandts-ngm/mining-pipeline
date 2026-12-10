@@ -225,9 +225,12 @@ def _leading(compiled, scored) -> str | None:
     return next((key for key in scored["ranked"] if key != compiled.barren), None)
 
 
-def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
+def evidence_columns(
+    name: str, item, observations, scored, dependence: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """What an observation rests on and how it was weighed, as the evidence tables write it: its
-    dependency group (``evidence_contract.dependency_group``) and its share of it
+    dependency group (``evidence_contract.dependency_group``, under the groups ``dependence``
+    the scoring applied, ``CompiledHypotheses.dependence``) and its share of it
     (``group_share``), its support's count, unit, covered share and weight, its reliability and
     why, its runs, which representation of its readings was scored and which was not
     (:func:`representation_columns`), and the power its likelihood was raised to (``weight``;
@@ -240,7 +243,7 @@ def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
     support = item.support
     contribution = (scored.get("contributions") or {}).get(name) if item.scored else None
     return {
-        "group": dependency_group(name, observations) if item.observed else None,
+        "group": dependency_group(name, observations, dependence) if item.observed else None,
         "group_share": (scored.get("group_shares") or {}).get(name),
         "support_count": support.count if support is not None else None,
         "support_unit": support.unit if support is not None else None,
@@ -324,7 +327,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "levels": _levels(item.levels),
                     "drawn_as": _levels(item.given),
                     "reason": item.reason,
-                    **evidence_columns(name, item, observations, scored),
+                    **evidence_columns(name, item, observations, scored, compiled.dependence),
                     "measure": json.dumps(
                         finite_or_none(item.measure), ensure_ascii=False, allow_nan=False
                     ),
@@ -711,6 +714,21 @@ class HypothesesRun:
 
         record = (self.facts.get("licence") or {}).get("barren_from_map")
         return with_barren_rows(compiled, record) if record else compiled
+
+    def scored_as(self, compiled):
+        """``compiled`` as this run scored its targets: barren ground's rows as the run took them
+        (:meth:`barren_rows`), and the dependency groups its specification applied beyond the
+        method of record (its facts' ``evidence_settings``, ``evidence_contract.dependence``; a
+        run recorded before the settings applied none). An operation that scores the run's
+        observations again, or weighs a hole or a reading against its targets, reads the
+        licence through it, so the two never weigh the evidence apart."""
+
+        from dataclasses import replace
+
+        from mining_pipeline.core.interpretation.evidence_contract import dependence
+
+        settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
+        return replace(self.barren_rows(compiled), dependence=dependence(settings))
 
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``

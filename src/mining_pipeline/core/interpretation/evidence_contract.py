@@ -20,7 +20,7 @@ observation whole (:meth:`Observation.record`), and every consumer reads it back
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -28,7 +28,9 @@ from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
 
 __all__ = [
+    "ACQUISITION",
     "DECLARED",
+    "DEPENDENCE_SETTINGS",
     "ELECTRICAL",
     "MORPHOLOGY",
     "MORPHOLOGY_KINDS",
@@ -41,6 +43,7 @@ __all__ = [
     "Reliability",
     "Support",
     "bayes_factors",
+    "dependence",
     "dependency_group",
     "group_shares",
     "score",
@@ -227,16 +230,34 @@ class Observation:
 
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
-#: The dependency group the IP and the resistivity form where they are read from one
-#: acquisition or the IP reads the resistivity of its own model.
+#: The dependency group the IP and the resistivity form where the IP reads the resistivity of
+#: its own model, and, where the scoring applies :data:`ACQUISITION`, where they are read from
+#: one acquisition.
 ELECTRICAL = "electrical"
 #: The kinds measured on one body's cells as its model drew them at one threshold, and the
-#: dependency group they form.
+#: dependency group they form where the scoring applies it.
 MORPHOLOGY_KINDS = ("shape", "size", "depth")
 MORPHOLOGY = "morphology"
+#: The name under which a scoring applies the acquisition rule of :data:`ELECTRICAL`.
+ACQUISITION = "acquisition"
+#: The setting of the deposit specifications (``deposit_hypotheses.EvidenceSettings``) that
+#: applies each dependency group beyond the method of record.
+DEPENDENCE_SETTINGS = {ACQUISITION: "acquisition_group", MORPHOLOGY: "morphology_group"}
 
 
-def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
+def dependence(settings: Mapping[str, Any]) -> frozenset[str]:
+    """The dependency groups beyond the method of record that ``settings``, a specification's
+    evidence settings as a run records them, apply (``CompiledHypotheses.dependence``); none
+    for a run recorded before the settings were."""
+
+    return frozenset(group for group, key in DEPENDENCE_SETTINGS.items() if settings.get(key))
+
+
+def dependency_group(
+    name: str,
+    observations: Mapping[str, Observation],
+    dependence: Collection[str] = frozenset(),
+) -> str:
     """The dependency group of the observation ``name`` among ``observations``: the observations
     of one group are read from the same samples or the same model cells, so together they count
     as one observation, sharing its weight (:func:`weights`).
@@ -248,46 +269,52 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
       its fences shows every suite absent at once, and n members scored apart would multiply one
       fact n times over. A laboratory and a pXRF result of the same sample are one result before
       any suite is read (``deposit_sources.prefer_laboratory``).
-    - The IP and the resistivity are one group (``electrical``) where they were read from one
-      acquisition, models fitted to common readings (:attr:`Observation.readings`): a joint
-      model's chargeability fits and its resistivity, or a 2.5-D section of one of its lines and
-      its resistivity. A line's chargeability and resistivity are measured together, by the
-      same electrodes in the same readings, so they share its errors, its coverage and its
-      depth of investigation, and two kinds read from them are not independent evidence. They
-      are one group too where the target is chargeable and its IP level reads the split:
-      chargeable ground is conductive or resistive by the median resistivity of the same
-      model's chargeable cells, which the resistivity evidence reads again. Read from different
-      acquisitions, and the IP reading no split, the two count apart.
-    - A body's shape, plan size and depth to top are one group (``morphology``): all three are
-      measured on the same cells, those its model holds at or above the one threshold the body
-      was drawn at, so a choice of threshold or a smooth model's spread moves them together, and
-      counted apart they would credit one thresholded body three times over.
+    - The IP and the resistivity are one group (``electrical``) where the target is chargeable
+      and its IP level reads the split: chargeable ground is conductive or resistive by the
+      median resistivity of the same model's chargeable cells, which the resistivity evidence
+      reads again. Where ``dependence`` holds :data:`ACQUISITION` they are one group too where
+      they were read from one acquisition, models fitted to common readings
+      (:attr:`Observation.readings`): a joint model's chargeability fits and its resistivity, or
+      a 2.5-D section of one of its lines and its resistivity. A line's chargeability and
+      resistivity are measured together, by the same electrodes in the same readings, so they
+      share its errors, its coverage and its depth of investigation, and two kinds read from
+      them are not independent evidence. Otherwise the two count apart.
+    - Where ``dependence`` holds :data:`MORPHOLOGY`, a body's shape, plan size and depth to top
+      are one group (``morphology``): all three are measured on the same cells, those its model
+      holds at or above the one threshold the body was drawn at, so a choice of threshold or a
+      smooth model's spread moves them together, and counted apart they would credit one
+      thresholded body three times over. Without it each is a group of its own.
     - Every other kind is a group of its own. The host rock and the intrusion proximity, read
       from the same polygons, are joined by the chain rule (the catalogue's ``given``) rather than
       by a shared weight. Different methods on different samples or cells are taken as
       independent given the deposit model, the naive-Bayes assumption of weights of evidence
       (Bonham-Carter 1994, ch. 9), which Agterberg and Cheng's (2002) test can check.
+
+    ``dependence`` names the groups of the external review of 10 December 2026 the scoring
+    applies (``CompiledHypotheses.dependence``), each a scientific-method change off until the
+    owner approves it.
     """
 
     if ":" in name:
         return name.split(":", 1)[0]
-    if name in MORPHOLOGY_KINDS:
+    if name in MORPHOLOGY_KINDS and MORPHOLOGY in dependence:
         return MORPHOLOGY
-    if name in ("ip", "resistivity") and _electrical(observations):
+    if name in ("ip", "resistivity") and _electrical(observations, ACQUISITION in dependence):
         return ELECTRICAL
     return name
 
 
-def _electrical(observations: Mapping[str, Observation]) -> bool:
-    """Whether the IP and the resistivity, both scored, are one group: read from common
-    readings, or the IP reading the split by its own model's resistivity."""
+def _electrical(observations: Mapping[str, Observation], acquisition: bool) -> bool:
+    """Whether the IP and the resistivity, both scored, are one group: the IP reading the split
+    by its own model's resistivity, or, by the ``acquisition`` rule, read from common
+    readings."""
 
     ip, resistivity = observations.get("ip"), observations.get("resistivity")
     if ip is None or resistivity is None or not ip.scored or not resistivity.scored:
         return False
     levels = set(ip.levels or ())
     split = len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
-    return split or bool(set(ip.readings) & set(resistivity.readings))
+    return split or (acquisition and bool(set(ip.readings) & set(resistivity.readings)))
 
 
 def group_shares(
@@ -304,7 +331,8 @@ def group_shares(
     members: dict[str, list[str]] = {}
     for name, item in observations.items():
         if item.scored and name in compiled.model.likelihoods:
-            members.setdefault(dependency_group(name, observations), []).append(name)
+            group = dependency_group(name, observations, compiled.dependence)
+            members.setdefault(group, []).append(name)
     return {
         name: float(totals.get(group, 1.0)) / len(names)
         for group, names in members.items()
@@ -357,7 +385,9 @@ def score(
         weights=exponents,
         given={name: item.given for name, item in observations.items() if item.given},
     )
-    scored["groups"] = {name: dependency_group(name, observations) for name in exponents}
+    scored["groups"] = {
+        name: dependency_group(name, observations, compiled.dependence) for name in exponents
+    }
     scored["group_shares"] = group_shares(compiled, observations)
     scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {

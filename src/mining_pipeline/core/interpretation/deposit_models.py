@@ -155,6 +155,7 @@ CUTS: dict[str, tuple[str, ...]] = {
         "adjacent_within_m",
         "area_depth_m",
         "coverage_within_m",
+        "minimum_coverage",
     ),
     "resistivity": ("shell_minimum_share", "area_depth_m", "coverage_within_m"),
     "geochemistry": (
@@ -193,7 +194,7 @@ _PERCENTILES = frozenset(
         "rock_strong_percentile",
     }
 )
-_WEIGHTS = frozenset({"rock_family_weight"})
+_WEIGHTS = frozenset({"rock_family_weight", "minimum_coverage"})
 #: What a licence's prior may rest on: evidence the scoring never reads. The catalogue defines
 #: each (``priors.basis_kinds``) and must declare exactly these.
 PRIOR_BASES = ("regional_setting", "belt_deposits", "base_rate", "uninformative")
@@ -521,6 +522,11 @@ class CompiledHypotheses:
     Bayes factor is taken against. ``barren_rows`` records barren ground's rows taken from the
     licence's own maps (:func:`barren_from_shares`), ``None`` while it scores by the catalogue's.
     ``system_labels`` names each linked system as the mineral-systems library does, for pages.
+    ``dependence`` names the dependency groups the scoring applies beyond the method of record
+    (``evidence_contract.ACQUISITION``, ``evidence_contract.MORPHOLOGY``; see
+    ``evidence_contract.dependency_group``), each a scientific-method change off until the owner
+    approves it; a run sets it from its specification, and an operation scoring a run's
+    observations again takes it from the run (``HypothesesRun.scored_as``).
     """
 
     model: HypothesisModel
@@ -534,6 +540,7 @@ class CompiledHypotheses:
     barren: str
     barren_rows: dict[str, Any] | None = None
     system_labels: dict[str, str] = field(default_factory=dict)
+    dependence: frozenset[str] = frozenset()
 
     def system_label(self, system: str) -> str:
         return self.system_labels.get(system, system)

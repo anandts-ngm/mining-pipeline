@@ -175,10 +175,14 @@ def compiled_for(
     licence: LicenceInputs, catalogue: Catalogue, document: LicenceHypotheses
 ) -> CompiledHypotheses:
     """The licence's hypotheses compiled from ``catalogue`` and the licence ``document``, barren
-    ground's map rows taken again from the shares its run recorded, as the run took them."""
+    ground's map rows taken again from the shares its run recorded, as the run took them, and
+    scored with the dependency groups the run applied."""
 
-    compiled = compile_hypotheses(
-        catalogue, document, licence.compiled.systems, paths=licence.compiled.paths
+    compiled = replace(
+        compile_hypotheses(
+            catalogue, document, licence.compiled.systems, paths=licence.compiled.paths
+        ),
+        dependence=licence.compiled.dependence,
     )
     record = licence.compiled.barren_rows
     if not record:

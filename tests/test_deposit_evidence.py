@@ -56,6 +56,16 @@ def _compiled(models=None, evidence_cuts=None):
 
 
 CUTS = _compiled()
+#: The external review's changes of 10 December 2026 to how the evidence is read, each a
+#: setting off by default (``deposit_hypotheses.EvidenceSettings``): every cell counted by its
+#: size (``ground_weighting``), the IP with no half-plan gate (``ip_partial_coverage``), and the
+#: acquisition and morphology dependency groups.
+GROUND = evidence.ReadingRule(ground_weighting=True)
+PARTIAL = evidence.ReadingRule(ip_partial_coverage=True)
+REVIEWED_RULE = evidence.ReadingRule(ground_weighting=True, ip_partial_coverage=True)
+REVIEWED = replace(
+    CUTS, dependence=frozenset({evidence_contract.ACQUISITION, evidence_contract.MORPHOLOGY})
+)
 
 
 def _cells(value, *, supported=None, method="magnetic", ground=None, **extra) -> Cells:
@@ -114,7 +124,7 @@ def _with_body(west, east, south=0.0, north=1000.0):
 )
 def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, level):
     cells = _cells(value)
-    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"), rule=GROUND)
     assert found.levels == (level,)
     assert found.measure["cells"] == 8 * 8 * 8
     # The levels the run gave, in its own unit, stand with the observation.
@@ -135,6 +145,24 @@ def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, leve
     assert found.measure["direct_ratio"] == pytest.approx(
         found.measure["direct_share"] / found.measure["run_direct_share"]
     )
+
+
+def test_by_default_a_magnetic_runs_levels_are_the_percentiles_of_its_cells():
+    """The method of record (``ground_weighting`` off): a run's levels are numpy's
+    percentiles of its interpreted cells, linear between ranks, and the target's high share is
+    the share of its cells."""
+
+    cells = _cells(_with_body(450, 550, 450, 550))
+    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    assert found.levels == ("direct",)
+    (record,) = found.measure["models"]
+    supported = cells.value[cells.supported]
+    assert record["direct_from"] == float(np.percentile(supported, 90.0))
+    assert record["halo_below"] == float(np.percentile(supported, 50.0))
+    high = (cells.value >= record["direct_from"]) & (cells.value > record["halo_below"])
+    inside = _band(cells.x, 400, 600) & _band(cells.y, 400, 600)
+    assert found.measure["direct_share"] == high[inside].mean()
+    assert found.measure["run_direct_share"] == high[~inside].mean()
 
 
 def _strip(share: float) -> Target:
@@ -342,10 +370,14 @@ def test_ip_fits_speak_for_the_share_of_a_targets_plan_they_see():
     # A fit interpreting only the ground west of 425 m sees the western 2 of the area's 8
     # lattice columns closer than 50 m: it speaks for that quarter of its plan and no more.
     strip = _ip(_hot, lambda *a: 100.0, supported=lambda x, y, d: x < 425.0)
-    found = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
+    found = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"), rule=PARTIAL)
     assert found.levels == ("not_chargeable",)
     assert found.measure["covered_share"] == pytest.approx(2 / 8)
     assert found.support.weight == pytest.approx(2 / 8)
+    # The method of record: a fit seeing less than half the plan does not speak for it.
+    gated = evidence.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
+    assert gated.levels is None and "less than the 50 % needed" in gated.reason
+    assert gated.measure["covered_share"] == pytest.approx(2 / 8)
     whole = evidence.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
     assert whole.support.covered_share == whole.support.weight == pytest.approx(1.0)
     assert whole.support.unit == "cells" and whole.source == ("model",)
@@ -1110,17 +1142,25 @@ def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_read
     # A joint model's chargeability fit of line T1 and the model's resistivity of T1 to T3:
     # one acquisition, so one weight shared, though the IP reads no split.
     same = observations(("sha256:T1",), ("sha256:T1", "sha256:T2", "sha256:T3"))
-    assert evidence_contract.dependency_group("ip", same) == evidence_contract.ELECTRICAL
-    assert evidence_contract.weights(CUTS, same) == pytest.approx({"ip": 0.5, "resistivity": 0.5})
+    group = evidence_contract.dependency_group("ip", same, REVIEWED.dependence)
+    assert group == evidence_contract.ELECTRICAL
+    assert evidence_contract.weights(REVIEWED, same) == pytest.approx(
+        {"ip": 0.5, "resistivity": 0.5}
+    )
+    # The method of record: the IP reading no split, the two count apart.
+    assert evidence_contract.dependency_group("ip", same) == "ip"
+    assert evidence_contract.weights(CUTS, same) == pytest.approx({"ip": 1.0, "resistivity": 1.0})
     # Another survey's line: independent evidence, each counted whole.
     apart = observations(("sha256:L9",), ("sha256:T1", "sha256:T2"))
-    assert evidence_contract.weights(CUTS, apart) == pytest.approx({"ip": 1.0, "resistivity": 1.0})
+    assert evidence_contract.weights(REVIEWED, apart) == pytest.approx(
+        {"ip": 1.0, "resistivity": 1.0}
+    )
     # The record keeps the readings, so a run read back weighs them as it did.
     back = {
         name: evidence_contract.Observation.from_record(json.loads(json.dumps(item.record())))
         for name, item in same.items()
     }
-    assert evidence_contract.weights(CUTS, back) == evidence_contract.weights(CUTS, same)
+    assert evidence_contract.weights(REVIEWED, back) == evidence_contract.weights(REVIEWED, same)
     # As read: a joint model's east fit and its resistivity name their common line.
     fits, layers, _bodies, _facts = read_ip([_grouped_ip3d_run(tmp_path, (0, 1))], [], 32648, [])
     east = Target(
@@ -1128,12 +1168,15 @@ def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_read
         box(600_125, 5_000_050, 600_200, 5_000_150), 0.0, 200.0,
     )  # fmt: skip
     read = {
-        "ip": evidence.ip_level(east, fits, CUTS.kind_cuts("ip")),
-        "resistivity": evidence.resistivity_level(east, layers, CUTS.kind_cuts("resistivity")),
+        "ip": evidence.ip_level(east, fits, CUTS.kind_cuts("ip"), rule=REVIEWED_RULE),
+        "resistivity": evidence.resistivity_level(
+            east, layers, CUTS.kind_cuts("resistivity"), rule=REVIEWED_RULE
+        ),
     }
     assert read["ip"].scored and read["resistivity"].scored
     assert read["ip"].readings == ("sha256:T2-hash",)
-    assert evidence_contract.dependency_group("ip", read) == evidence_contract.ELECTRICAL
+    group = evidence_contract.dependency_group("ip", read, REVIEWED.dependence)
+    assert group == evidence_contract.ELECTRICAL
 
 
 def test_a_map_code_no_rock_unit_matches_is_refused():
@@ -1548,12 +1591,17 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
     (model,) = inventory.ip_volume_models(path, metadata)
     west = np.asarray(model.centres)[:, 0] < 600_025.0
-    keep = sources.resistivity_keep(model, metadata)
+    keep = sources.resistivity_keep(model, metadata, sensitivity_floor=True)
     assert not keep[west].any() and keep[~west].all()
+    # The method of record reads the resistivity inside its DOI and core whatever its
+    # sensitivity.
+    assert sources.resistivity_keep(model, metadata).all()
     # The chargeability is judged by its own fit's sensitivity and is read there.
     painted = inventory.painted(model)
     assert painted.keep is not None and painted.keep[west].all()
-    layer = sources.resistivity_cells(model, metadata, sources.shell_levels(scope), "IP3D rho")
+    layer = sources.resistivity_cells(
+        model, metadata, sources.shell_levels(scope), "IP3D rho", sensitivity_floor=True
+    )
     assert layer is not None
     assert not layer.supported[layer.x < 600_025.0].any()
     assert layer.supported[layer.x > 600_025.0].all()
@@ -1561,8 +1609,11 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
         "area:strip", evidence.AREA, "strip", "strip",
         box(600_000, 5_000_000, 600_020, 5_000_200), 0.0, 200.0,
     )  # fmt: skip
-    found = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
+    floored = evidence.ReadingRule(resistivity_sensitivity_floor=True)
+    found = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"), rule=floored)
     assert found.levels is None and "sensitivity floor" in found.reason
+    unfloored = evidence.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
+    assert unfloored.reason == "no joint 3-D model's resistivity DOI reaches the ground under it"
 
 
 def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path):
@@ -1586,7 +1637,7 @@ def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path)
     grid.save(path)
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
     (model,) = inventory.ip_volume_models(path, metadata)
-    keep = sources.resistivity_keep(model, metadata)
+    keep = sources.resistivity_keep(model, metadata, sensitivity_floor=True)
     assert keep.any() and not keep[np.asarray(model.centres)[:, 0] < 600_025.0].any()
     floored = {
         **metadata,
@@ -1595,7 +1646,9 @@ def test_a_joint_models_chargeable_floors_move_none_of_its_resistivity(tmp_path)
         "settings": {**metadata.get("settings", {}), "chargeable_min_mv_v": 1e6},
     }
     assert recorded_chargeable_floor(floored) == 1e6
-    assert np.array_equal(sources.resistivity_keep(model, floored), keep)
+    assert np.array_equal(sources.resistivity_keep(model, floored, sensitivity_floor=True), keep)
+    unfloored = sources.resistivity_keep(model, metadata)
+    assert np.array_equal(sources.resistivity_keep(model, floored), unfloored)
 
 
 def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
@@ -1803,25 +1856,30 @@ def _same_reading(first, second) -> None:
 
 def test_refining_a_mesh_changes_no_share_of_ground():
     cuts = CUTS.kind_cuts("ip")
+
+    def ip(models):
+        return evidence.ip_level(AREA, models, cuts, rule=GROUND)
+
     coarse = _ip(_hot, lambda x, y, d: np.where(_band(x, 450, 550), 50.0, 500.0))
     fine = _refined(coarse)
     assert fine.value.size == 8 * coarse.value.size
-    _same_reading(evidence.ip_level(AREA, [coarse], cuts), evidence.ip_level(AREA, [fine], cuts))
+    _same_reading(ip([coarse]), ip([fine]))
     line = _section(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0))
-    _same_reading(
-        evidence.ip_level(AREA, [line], cuts), evidence.ip_level(AREA, [_refined(line)], cuts)
-    )
+    _same_reading(ip([line]), ip([_refined(line)]))
     # Pooled, the section and the 3-D model of other readings weigh by the plan each sees,
     # never by their cells: refining either leaves the pooled reading as it was.
-    _same_reading(
-        evidence.ip_level(AREA, [coarse, line], cuts),
-        evidence.ip_level(AREA, [fine, _refined(line)], cuts),
-    )
+    _same_reading(ip([coarse, line]), ip([fine, _refined(line)]))
     magnetic = _cells(_with_body(450, 550, 450, 550))
+    cuts = CUTS.kind_cuts("magnetic")
     _same_reading(
-        evidence.magnetic_level(AREA, [magnetic], CUTS.kind_cuts("magnetic")),
-        evidence.magnetic_level(AREA, [_refined(magnetic)], CUTS.kind_cuts("magnetic")),
+        evidence.magnetic_level(AREA, [magnetic], cuts, rule=GROUND),
+        evidence.magnetic_level(AREA, [_refined(magnetic)], cuts, rule=GROUND),
     )
+    # The method of record counts cells: the refined section's eight cells to the 3-D model's
+    # one move the pooled share, the defect ground_weighting corrects.
+    by_count = evidence.ip_level(AREA, [coarse, _refined(line)], CUTS.kind_cuts("ip"))
+    plain = evidence.ip_level(AREA, [coarse, line], CUTS.kind_cuts("ip"))
+    assert by_count.measure["chargeable_share"] != plain.measure["chargeable_share"]
 
 
 def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_with_volume():
@@ -1833,12 +1891,12 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
     line = _section(
         lambda x, y, d: np.where(_band(x, 400, 500), 30.0, 2.0), readings=("sha256:line",)
     )
-    own = {
-        cells.source: evidence.ip_level(AREA, [cells], cuts).measure["chargeable_share"]
-        for cells in (model, line)
-    }
+    own = {}
+    for cells in (model, line):
+        alone = evidence.ip_level(AREA, [cells], cuts, rule=GROUND)
+        own[cells.source] = alone.measure["chargeable_share"]
     assert own == pytest.approx({"model": 0.25, "line L": 0.5})
-    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts)
+    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts, rule=GROUND)
     scored = {item["model"]: item for item in found.representation["scored"]}
     assert {name: item["support_unit"] for name, item in scored.items()} == {
         "model": "m3",
@@ -1861,6 +1919,9 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
         item.size for item in support.values()
     )
     assert abs(pooled - by_support) > 0.05 and abs(pooled - by_count) > 0.05
+    # The method of record pools the two as one population of cells: by count.
+    plain = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts)
+    assert plain.measure["chargeable_share"] == pytest.approx(by_count)
     # Refining either model's mesh, or both, over the same support changes no contribution to
     # the scores: the same reading, weight and posterior.
     before = evidence_contract.score(CUTS, {"ip": found})
@@ -1869,7 +1930,7 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
         [model, _refined(line)],
         [_refined(model), _refined(line)],
     ):
-        again = evidence.ip_level(AREA, evidence.one_per_place(refined), cuts)
+        again = evidence.ip_level(AREA, evidence.one_per_place(refined), cuts, rule=GROUND)
         _same_reading(found, again)
         after = evidence_contract.score(CUTS, {"ip": again})
         assert evidence_contract.weights(CUTS, {"ip": again}) == pytest.approx(
@@ -1890,8 +1951,8 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
     model = _ip(_hot, lambda *a: 100.0, readings=("sha256:L",))
     # The 2.5-D section of the same line reads nothing chargeable under the area.
     line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("sha256:L",))
-    alone = evidence.ip_level(AREA, [model], cuts)
-    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts)
+    alone = evidence.ip_level(AREA, [model], cuts, rule=GROUND)
+    found = evidence.ip_level(AREA, evidence.one_per_place([model, line]), cuts, rule=GROUND)
     _same_reading(alone, found)
     assert found.source == ("model",)
     record = found.representation
@@ -1909,7 +1970,7 @@ def test_a_section_of_a_line_the_3d_model_inverted_adds_no_weight_where_the_mode
     # A section of other readings is evidence of its own, weighed by the share of the plan it
     # sees (a strip half the area wide) against the model's whole plan, not by its cells.
     other_line = replace(line, readings=("sha256:M",))
-    both = evidence.ip_level(AREA, evidence.one_per_place([model, other_line]), cuts)
+    both = evidence.ip_level(AREA, evidence.one_per_place([model, other_line]), cuts, rule=GROUND)
     assert both.source == ("model", "line L")
     plan = {item["model"]: item["plan_share"] for item in both.representation["scored"]}
     assert plan == pytest.approx({"model": 1.0, "line L": 0.5})
@@ -1960,6 +2021,19 @@ def test_no_rule_gives_a_place_to_a_model_that_does_not_interpret_it():
         assert entry["rule"].startswith(first)
     with pytest.raises(ValueError, match="ownership"):
         evidence.one_per_place([model, line], "finest")  # ty: ignore[invalid-argument-type]
+
+
+def test_with_ownership_off_every_model_reads_every_place_it_interprets():
+    """The method of record (``ownership`` off): no model gives up a place to another, so a
+    section of a line the 3-D model inverted is read beside the model as before the rule."""
+
+    model = _ip(_hot, lambda *a: 100.0, readings=("L",))
+    line = _section(lambda x, y, d: np.full(x.shape, 2.0), readings=("L",))
+    kept = evidence.one_per_place([model, line], "off")
+    assert kept == [model, line] and all(cells.owner is None for cells in kept)
+    found = evidence.ip_level(AREA, kept, CUTS.kind_cuts("ip"))
+    assert found.source == ("model", "line L")
+    assert found.representation["unscored"] == []
 
 
 def test_the_reversed_rule_reverses_each_key_but_the_name():
@@ -2087,19 +2161,26 @@ def test_the_ip_counts_as_the_share_of_the_plan_it_sees_without_a_step():
     # A 1,250 m strip of ground sampled in 50 columns; the fit sees 24 or 25 of them.
     strip = Target("area:S", evidence.AREA, "S", "S", box(0, 400, 1250, 425), 0.0, 200.0)
     found = {
-        cut: evidence.ip_level(
-            strip, [_ip(_hot, lambda *a: 100.0, supported=lambda x, y, d, c=cut: x < c)], cuts
+        (cut, rule): evidence.ip_level(
+            strip,
+            [_ip(_hot, lambda *a: 100.0, supported=lambda x, y, d, c=cut: x < c)],
+            cuts,
+            rule=rule,
         )
         for cut in (575.0, 600.0)
+        for rule in (PARTIAL, evidence.ReadingRule())
     }
-    assert found[575.0].observed and found[600.0].observed
-    assert found[575.0].levels == found[600.0].levels
-    assert found[575.0].support.weight == pytest.approx(0.48)
-    assert found[600.0].support.weight == pytest.approx(0.50)
+    assert found[(575.0, PARTIAL)].observed and found[(600.0, PARTIAL)].observed
+    assert found[(575.0, PARTIAL)].levels == found[(600.0, PARTIAL)].levels
+    assert found[(575.0, PARTIAL)].support.weight == pytest.approx(0.48)
+    assert found[(600.0, PARTIAL)].support.weight == pytest.approx(0.50)
+    # The method of record steps from nothing to a half at minimum_coverage.
+    assert not found[(575.0, evidence.ReadingRule())].observed
+    assert found[(600.0, evidence.ReadingRule())] == found[(600.0, PARTIAL)]
 
 
 def test_a_bodys_shape_size_and_depth_share_one_weight():
-    compiled = _compiled()
+    compiled = replace(_compiled(), dependence=frozenset({evidence_contract.MORPHOLOGY}))
     observations = {
         "shape": evidence_contract.Observation(("tabular_steep",), "test"),
         "size": evidence_contract.Observation(("small",), "test"),
@@ -2109,9 +2190,10 @@ def test_a_bodys_shape_size_and_depth_share_one_weight():
     names = [name for name in ("shape", "size", "depth") if name in compiled.model.likelihoods]
     assert names == ["shape", "size", "depth"]
     weights = evidence_contract.weights(compiled, observations)
-    assert {evidence_contract.dependency_group(name, observations) for name in names} == {
-        evidence_contract.MORPHOLOGY
-    }
+    assert {
+        evidence_contract.dependency_group(name, observations, compiled.dependence)
+        for name in names
+    } == {evidence_contract.MORPHOLOGY}
     assert sum(weights[name] for name in names) == pytest.approx(1.0)
     assert weights["magnetic"] == 1.0
     # A body open at depth shows no shape: its size and depth share the group's weight.
@@ -2120,3 +2202,7 @@ def test_a_bodys_shape_size_and_depth_share_one_weight():
     assert weights["size"] == weights["depth"] == pytest.approx(0.5)
     scored = evidence_contract.score(compiled, observations)
     assert scored["group_shares"]["shape"] == pytest.approx(1 / 3)
+    # The method of record: each is a group of its own and counts whole.
+    apart = evidence_contract.weights(_compiled(), observations)
+    assert {name: apart[name] for name in names} == {"shape": 1.0, "size": 1.0, "depth": 1.0}
+    assert evidence_contract.dependency_group("shape", observations) == "shape"

@@ -665,7 +665,7 @@ def _stability_inputs(
             f"{path} compiles against catalogue {compiled.catalogue.version}, while "
             f"{run.run_id} was scored with {version}"
         )
-    compiled = run.barren_rows(compiled)
+    compiled = run.scored_as(compiled)
     rankings = run.rankings[run.rankings["kind"] == "area"]
     areas = {}
     for area in dict.fromkeys(rankings["target"].astype(str)):

@@ -163,7 +163,7 @@ def execute(
     run = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
     if run is not None:
         run.check_licence(compiled)
-        compiled = run.barren_rows(compiled)
+        compiled = run.scored_as(compiled)
     database = read_run(Path(database_run))
     collars = database.table("Collars")
     collars = collars.assign(hole_id=collars.hole_id.astype(str), campaign=CAMPAIGN["recent"])

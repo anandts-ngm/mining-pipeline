@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from mining_pipeline.products.scene_characteristics import read_properties
@@ -37,10 +39,16 @@ def test_a_joint_models_resistivity_is_read_once_wherever_the_model_holds_it(tmp
             assert len(chargeability) == 1
 
 
-def test_the_view_reads_no_resistivity_where_the_models_dc_sensitivity_is_below_its_floor(
-    tmp_path,
-):
+def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_by_default(tmp_path):
+    """The DC sensitivity floor is a setting of the deposit evidence, off by default
+    (``resistivity_sensitivity_floor``). The view reads the resistivity as the method of record
+    does, so a column the DC fit barely sees still gives its resistivity, and the layer the
+    deposit evidence reads with the floor leaves that column out."""
+
     import pyvista as pv
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import deposit_sources
 
     run = _grouped_ip3d_run(tmp_path, (0, 1))
     path = run / "inversion" / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu"
@@ -51,9 +59,16 @@ def test_the_view_reads_no_resistivity_where_the_models_dc_sensitivity_is_below_
     bodies = [_body(600_012.5), _body(600_162.5)]
     read_properties(bodies, [], [("ip-run", run)])
     quantities = [{item["quantity"] for item in record["properties"]} for record, _ in bodies]
-    # The westmost column lies below the DC fit's sensitivity floor: its chargeability, judged
-    # by its own fit's sensitivity, is read there and its resistivity is not.
-    assert quantities == [{"chargeability"}, {"chargeability", "resistivity"}]
+    assert quantities == [{"chargeability", "resistivity"}] * 2
+    scope = run / "inversion" / "IP_3D"
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    model = inventory.ip_volume_models(path, metadata)[0]
+    columns = np.asarray(model.centres)[:, 0] < 600_025.0
+    for floor, read in ((False, True), (True, False)):
+        found = deposit_sources.resistivity_layer(model, metadata, sensitivity_floor=floor)
+        assert found is not None
+        keep = found[2]
+        assert bool(keep[columns].any()) is read and keep[~columns].any()
 
 
 def test_the_view_admits_a_joint_models_resistivity_through_the_deposit_evidences_own_layer(

@@ -21,13 +21,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.interpretation.deposit_evidence import Ownership
+from mining_pipeline.core.interpretation.deposit_evidence import Ownership, ReadingRule
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+from mining_pipeline.core.interpretation.evidence_contract import dependence
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import geology_map, sheet_package
 
 __all__ = [
     "DepositHypothesesSpec",
+    "EvidenceSettings",
     "SurfaceSamples",
     "execute",
     "missing_reasons",
@@ -70,16 +72,76 @@ class PopulationChoice(BaseModel):
         return self
 
 
-class DepositHypothesesSpec(BaseModel):
+class EvidenceSettings(BaseModel):
+    """How the deposit evidence is read where the method of record and the changes of the
+    external review of 10 December 2026 differ. Each change is a scientific-method change, off
+    by default until the owner approves it: the processing standard gives each setting's value
+    and basis, and a run that turns one on names it under ``standard_exceptions`` with its
+    reason. The deposit hypotheses and the deposit maps take the same settings, and each run
+    records them in its facts (``evidence_settings``).
+
+    - ``ownership`` (fixes 6 and 8): how a place two models of the same readings interpret is
+      read (``deposit_evidence.Ownership``): by every model that interprets it (``off``), or by
+      one, given by the provisional rule or by its reverse (``provisional``, ``reversed``).
+    - ``ground_weighting`` (fix 6): every model cell counted by its physical size, the models
+      pooled by the share of a target's plan each sees, and a magnetic run's levels taken by
+      volume (``deposit_evidence.ReadingRule``).
+    - ``ip_partial_coverage``: the IP counts as the share of a target's plan its fits see,
+      however small, where otherwise it is not observed below the catalogue's
+      ``minimum_coverage``.
+    - ``resistivity_without_chargeability`` (fix 5's extension): a joint 3-D model's
+      resistivity is read wherever its own DC fit and DC depth of investigation admit it
+      (``ip.model_support.resistivity_model_support``), even where every chargeability fit of
+      the model is withheld; otherwise it is read only with a chargeability fit of its model.
+    - ``resistivity_sensitivity_floor`` (fix 5's condition): a joint model's resistivity, and
+      the split of its chargeable ground, are read only above its DC fit's own sensitivity floor
+      (``deposit_sources.resistivity_keep``).
+    - ``acquisition_group`` (fix 5's condition): the IP and the resistivity read from one
+      acquisition count as one dependency group (``evidence_contract.ACQUISITION``).
+    - ``morphology_group`` (fix 7): a body's shape, size and depth count as one dependency group
+      (``evidence_contract.MORPHOLOGY``).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ownership: Ownership = "off"
+    ground_weighting: bool = False
+    ip_partial_coverage: bool = False
+    resistivity_without_chargeability: bool = False
+    resistivity_sensitivity_floor: bool = False
+    acquisition_group: bool = False
+    morphology_group: bool = False
+
+    def reading_rule(self) -> ReadingRule:
+        """How the geophysical readers count cells under these settings."""
+
+        return ReadingRule(
+            ground_weighting=self.ground_weighting,
+            ip_partial_coverage=self.ip_partial_coverage,
+            resistivity_sensitivity_floor=self.resistivity_sensitivity_floor,
+        )
+
+    def dependence(self) -> frozenset[str]:
+        """The dependency groups the scoring applies beyond the method of record
+        (``CompiledHypotheses.dependence``, ``evidence_contract.dependence``)."""
+
+        return dependence(self.evidence_settings())
+
+    def evidence_settings(self) -> dict[str, Any]:
+        """The settings as a run records them in its facts."""
+
+        return {name: getattr(self, name) for name in EvidenceSettings.model_fields}
+
+
+class DepositHypothesesSpec(EvidenceSettings):
     """The native specification: the licence's hypotheses, its detail areas, its maps and the
     table classing their units, and which magnetic models and surface populations are read.
     ``boundary`` (and ``boundary_layer``, as the deposit maps read it) is the licence outline
     over which barren ground's map rows are taken (``deposit_evidence.barren_from_map``); where
     it is omitted they are taken over all the ground the maps draw. ``archive_root`` and
     ``provenance`` say where the files behind the outputs lie, as for a package
-    (``sheet_package.PresentationSpec``)."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    (``sheet_package.PresentationSpec``). The settings of :class:`EvidenceSettings` say how the
+    evidence is read."""
 
     project: str = Field(min_length=1)
     epsg: int
@@ -95,10 +157,6 @@ class DepositHypothesesSpec(BaseModel):
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
     #: The processing standard's values this licence changes, each with its reason.
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
-    #: How a place two models of the same readings interpret is given to one
-    #: (``deposit_evidence.OWNERSHIP``): ``reversed`` only for the sensitivity of the results
-    #: to the provisional rule.
-    ownership: Ownership = "provisional"
 
     @model_validator(mode="after")
     def _maps_are_classed(self):
@@ -157,16 +215,16 @@ def read_magnetics(
     tags: Sequence[str],
     notes: list[str],
     *,
-    ownership: Ownership = "provisional",
+    settings: EvidenceSettings = EvidenceSettings(),
 ):
     """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
     lattice, their base bodies and a record of each model read or withheld.
 
     Each model names the survey files its scope was inverted from, as its run's campaign
     manifest records them (``deposit_sources.magnetic_readings``), and where two models of one
-    survey interpret the same place it is owned by one (``deposit_evidence.one_per_place``, by
-    the rule ``ownership`` names); each model's record counts the places another owns, by owner
-    and by the key of the rule that gave them."""
+    survey interpret the same place it is owned by one where ``settings.ownership`` names a rule
+    (``deposit_evidence.one_per_place``); each model's record counts the places another owns,
+    by owner and by the key of the rule that gave them."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -209,7 +267,7 @@ def read_magnetics(
                         **model.support.fields(),
                     }
                 )
-    return _one_per_place(cells, facts, ownership), bodies, facts
+    return _one_per_place(cells, facts, settings.ownership), bodies, facts
 
 
 def missing_reasons(
@@ -261,18 +319,20 @@ def read_ip(
     epsg: int,
     notes: list[str],
     *,
-    ownership: Ownership = "provisional",
+    settings: EvidenceSettings = EvidenceSettings(),
 ):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
     and a record of each model read or withheld.
 
-    The resistivity is read once per joint model, whatever its chargeability fits, and is
-    withheld only where its own fit and DC depth of investigation fail
-    (``ip.model_support.resistivity_model_support``). Where a joint 3-D model and a 2.5-D
-    section of one of its lines interpret the same place, it is owned by one
-    (``deposit_evidence.one_per_place``, by the rule ``ownership`` names), as are places two
-    joint models of the same lines share."""
+    The resistivity is read once per joint model, whatever its chargeability fits. It is read
+    with a chargeability fit of its model, or, with ``settings.resistivity_without_chargeability``,
+    wherever its own fit and DC depth of investigation admit it
+    (``ip.model_support.resistivity_model_support``), even where every fit is withheld; with
+    ``settings.resistivity_sensitivity_floor`` only above its DC fit's sensitivity floor. Where
+    a joint 3-D model and a 2.5-D section of one of its lines interpret the same place, it is
+    owned by one where ``settings.ownership`` names a rule (``deposit_evidence.one_per_place``),
+    as are places two joint models of the same lines share."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -286,6 +346,7 @@ def read_ip(
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.model_support import ModelSupport
 
+    floor = settings.resistivity_sensitivity_floor
     cells, resistivity, bodies, facts = [], [], [], []
     for run in volume_runs:
         run = Path(run)
@@ -297,13 +358,19 @@ def read_ip(
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue
         # Each chargeability fit is read as a model of its own, by its own threshold.
+        fits_read = False
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
             result = None if withheld else inventory.volume_inventory(model)
             if result is not None:
-                cells.append(ip_volume_cells(model, result, view, label, record=metadata))
+                cells.append(
+                    ip_volume_cells(
+                        model, result, view, label, record=metadata, sensitivity_floor=floor
+                    )
+                )
                 bodies += [(label, run_id, body) for body in result.bodies]
+                fits_read = True
             facts.append(
                 {
                     "run": run_id,
@@ -317,9 +384,18 @@ def read_ip(
         shells = shell_levels(scope)
         label = f"{run_id}:{scope.name}:resistivity"
         support = resistivity_model_support(metadata)
-        withheld = _withheld(label, support, notes)
-        layer = None if withheld else resistivity_cells(models[0], metadata, shells, label)
-        if layer is None and not withheld:
+        if settings.resistivity_without_chargeability:
+            admitted = not _withheld(label, support, notes)
+        else:
+            # The method of record: the model's resistivity is admitted with its chargeability
+            # fits, so where every fit is withheld, so is the resistivity.
+            admitted = fits_read
+        layer = (
+            resistivity_cells(models[0], metadata, shells, label, sensitivity_floor=floor)
+            if admitted
+            else None
+        )
+        if layer is None and admitted:
             notes.append(f"{label}: the model holds no resistivity; it gave no evidence")
         if layer is not None:
             resistivity.append(layer)
@@ -336,7 +412,7 @@ def read_ip(
                 "source": label,
                 "shells": shells,
                 "read": layer is not None,
-                **support.fields(),
+                **(support.fields() if settings.resistivity_without_chargeability else {}),
             }
         )
     lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []
@@ -357,8 +433,8 @@ def read_ip(
             }
         )
     return (
-        _one_per_place(cells, facts, ownership),
-        _one_per_place(resistivity, facts, ownership),
+        _one_per_place(cells, facts, settings.ownership),
+        _one_per_place(resistivity, facts, settings.ownership),
         bodies,
         facts,
     )
@@ -560,10 +636,10 @@ def execute(
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, magnetic_bodies, magnetic_facts = read_magnetics(
-        magnetic_runs, tags, notes, ownership=spec.ownership
+        magnetic_runs, tags, notes, settings=spec
     )
     ip, resistivity, ip_bodies, ip_facts = read_ip(
-        ip_volume_runs, ip_runs, spec.epsg, notes, ownership=spec.ownership
+        ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec
     )
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
@@ -584,6 +660,7 @@ def execute(
         boundary, boundary_record = licence_boundary(
             beside(spec.boundary, base), spec.boundary_layer, spec.epsg
         )
+    compiled = replace(compiled, dependence=spec.dependence())
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
     inputs = evidence.EvidenceInputs(
@@ -596,6 +673,7 @@ def execute(
         geology=geology,
         unjudged=surface.unjudged,
         missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
+        rule=spec.reading_rule(),
     )
     targets = [
         evidence.Target(f"area:{name}", evidence.AREA, name, name, geometry, 0.0, math.inf)
@@ -638,7 +716,7 @@ def execute(
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
             "ip_models": ip_facts,
-            "ownership": spec.ownership,
+            "evidence_settings": spec.evidence_settings(),
             "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "geology": [item.title for item in layers],

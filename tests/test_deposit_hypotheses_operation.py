@@ -288,6 +288,19 @@ def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored
     assert any(item.support.weight < 1 for item in supported)
 
 
+def _with_settings(spec: Path, **settings) -> None:
+    """Turn on the evidence settings ``settings`` in the specification ``spec``, each named
+    under ``standard_exceptions`` as a run departing from the standard must."""
+
+    native = json.loads(spec.read_text(encoding="utf-8"))
+    native.update(settings)
+    native["standard_exceptions"] = {
+        **native.get("standard_exceptions", {}),
+        **dict.fromkeys(settings, "The owner's comparison of 10 December 2026."),
+    }
+    spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+
+
 def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
     from mining_pipeline.engine.workflows.deposit_hypotheses import execute
     from tests.test_deposit_evidence import _ip3d_run
@@ -300,21 +313,29 @@ def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
     native = json.loads(spec.read_text(encoding="utf-8"))
     del native["geochemistry"]
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
-    result = execute(spec, tmp_path / "out", ip_volume_runs=[run])
+    for setting in (False, True):
+        if setting:
+            _with_settings(spec, resistivity_without_chargeability=True)
+        out = tmp_path / f"out-{setting}"
+        result = execute(spec, out, ip_volume_runs=[run])
 
-    folder = tmp_path / "out" / "package"
-    observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
-    assert observed.loc[("Slab", "ip"), "status"] == "not observed"
-    assert observed.loc[("Slab", "resistivity"), "status"] == "not observed"
-    assert result["bodies"] == 0
-    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
-    # The chargeability fit and the model's resistivity, each judged by its own fit and DOI:
-    # the DC fit fails both.
-    fit, resistivity = facts["inputs"]["ip_models"]
-    assert resistivity["model"] == "resistivity"
-    for model in (fit, resistivity):
-        assert (model["read"], model["decision_use"]) == (False, "diagnostic_only")
-    assert any("diagnostic only (DC fit ITERATION_LIMIT" in n for n in facts["inputs"]["notes"])
+        folder = out / "package"
+        observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
+        assert observed.loc[("Slab", "ip"), "status"] == "not observed"
+        assert observed.loc[("Slab", "resistivity"), "status"] == "not observed"
+        assert result["bodies"] == 0
+        facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+        fit, resistivity = facts["inputs"]["ip_models"]
+        assert resistivity["model"] == "resistivity" and resistivity["read"] is False
+        assert (fit["read"], fit["decision_use"]) == (False, "diagnostic_only")
+        notes = facts["inputs"]["notes"]
+        assert any("diagnostic only (DC fit ITERATION_LIMIT" in n for n in notes)
+        if setting:
+            # Each judged by its own fit and DOI: the DC fit fails both.
+            assert resistivity["decision_use"] == "diagnostic_only"
+        else:
+            # The method of record admits the resistivity with its model's fits.
+            assert "decision_use" not in resistivity
 
 
 def test_a_withheld_chargeability_fit_is_not_read_and_its_models_resistivity_is(tmp_path):
@@ -329,19 +350,28 @@ def test_a_withheld_chargeability_fit_is_not_read_and_its_models_resistivity_is(
     native = json.loads(spec.read_text(encoding="utf-8"))
     del native["geochemistry"]
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
-    execute(spec, tmp_path / "out", ip_volume_runs=[run])
+    statuses = {}
+    for setting in (False, True):
+        if setting:
+            _with_settings(spec, resistivity_without_chargeability=True)
+        out = tmp_path / f"out-{setting}"
+        execute(spec, out, ip_volume_runs=[run])
 
-    folder = tmp_path / "out" / "package"
-    observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
-    # The chargeability its fit failed is read as nothing: not observed, never not chargeable.
-    assert observed.loc[("Slab", "ip"), "status"] == "not observed"
-    assert pd.isna(observed.loc[("Slab", "ip"), "levels"])
-    # The resistivity stands on the DC fit, which reached its target, and its own DOI.
-    assert observed.loc[("Slab", "resistivity"), "status"] == "observed"
-    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
-    fit, resistivity = facts["inputs"]["ip_models"]
-    assert (fit["read"], fit["decision_use"]) == (False, "diagnostic_only")
-    assert (resistivity["read"], resistivity["decision_use"]) == (True, "eligible")
+        folder = out / "package"
+        observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
+        # The chargeability its fit failed is read as nothing: not observed, never not
+        # chargeable.
+        assert observed.loc[("Slab", "ip"), "status"] == "not observed"
+        assert pd.isna(observed.loc[("Slab", "ip"), "levels"])
+        statuses[setting] = observed.loc[("Slab", "resistivity"), "status"]
+        facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+        fit, resistivity = facts["inputs"]["ip_models"]
+        assert (fit["read"], fit["decision_use"]) == (False, "diagnostic_only")
+        assert resistivity["read"] is setting
+    # With the setting the resistivity stands on the DC fit, which reached its target, and its
+    # own DOI; the method of record admits it only with a chargeability fit of its model.
+    assert statuses == {False: "not observed", True: "observed"}
+    assert resistivity["decision_use"] == "eligible"
 
 
 def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path):
@@ -352,18 +382,23 @@ def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path
     spec = _specification(tmp_path)
     native = json.loads(spec.read_text(encoding="utf-8"))
     del native["geochemistry"]
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
     facts = {}
-    for ownership in (None, "reversed"):
+    for ownership in (None, "provisional", "reversed"):
         if ownership is not None:
-            # A run that departs from the standard's provisional rule says why.
+            # A run that departs from the standard (off: every model reads every place) says
+            # why.
             native["ownership"] = ownership
             native["standard_exceptions"] = {"ownership": "The sensitivity to the rule."}
         spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
         out = tmp_path / f"out-{ownership}"
         execute(spec, out, ip_volume_runs=[run])
         path = out / "package" / f"{STEM}_Facts.json"
-        facts[ownership] = json.loads(path.read_text(encoding="utf-8"))["inputs"]["ownership"]
-    assert facts == {None: "provisional", "reversed": "reversed"}
+        settings = json.loads(path.read_text(encoding="utf-8"))["inputs"]["evidence_settings"]
+        facts[ownership] = settings["ownership"]
+        assert set(settings) == set(EvidenceSettings.model_fields)
+    assert facts == {None: "off", "provisional": "provisional", "reversed": "reversed"}
     native["ownership"] = "finest cell"
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="ownership"):
@@ -513,3 +548,39 @@ def test_a_specification_with_maps_needs_the_table_classing_their_units(tmp_path
         DepositHypothesesSpec.model_validate({**native, "rock_units": None})
     with pytest.raises(ValueError, match="at least one finished run"):
         execute(tmp_path / "deposit_hypotheses.json", tmp_path / "out")
+
+
+def test_the_reviewed_evidence_settings_are_off_in_the_standard_of_both_operations():
+    """The external review's changes of 10 December 2026 stay off until the owner approves
+    them: the processing standard lays every evidence setting off under both operations that
+    read the evidence, with a basis for each, and a specification that names none reads by the
+    method of record."""
+
+    from mining_pipeline.core.processing_standard import operation_standard, processing_standard
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
+    off = EvidenceSettings().evidence_settings()
+    assert off["ownership"] == "off"
+    assert not any(value for name, value in off.items() if name != "ownership")
+    sections = processing_standard()["operations"]
+    for operation in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps"):
+        standard = operation_standard(operation)
+        assert {name: standard[name] for name in off} == off
+        assert set(off) <= set(sections[operation]["basis"])
+
+
+def test_a_run_is_scored_again_with_the_dependency_groups_its_specification_applied(tmp_path):
+    from mining_pipeline.core.interpretation import evidence_contract
+    from mining_pipeline.products.deposit_hypotheses import HypothesesRun
+    from tests.test_deposit_evidence import CUTS
+
+    def run(facts):
+        return HypothesesRun(tmp_path, "run", facts, pd.DataFrame(), None, None)
+
+    assert run({}).scored_as(CUTS).dependence == frozenset()
+    settings = {"acquisition_group": True, "morphology_group": False, "ownership": "off"}
+    found = run({"inputs": {"evidence_settings": settings}}).scored_as(CUTS)
+    assert found.dependence == frozenset({evidence_contract.ACQUISITION})
+    settings["morphology_group"] = True
+    found = run({"inputs": {"evidence_settings": settings}}).scored_as(CUTS)
+    assert found.dependence == {evidence_contract.ACQUISITION, evidence_contract.MORPHOLOGY}
