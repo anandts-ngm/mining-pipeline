@@ -140,6 +140,7 @@ CUTS: dict[str, tuple[str, ...]] = {
     "depth": ("buried_from_m",),
     "magnetic": (
         "direct_from_percentile",
+        "halo_high_percentile",
         "halo_below_percentile",
         "halo_within_m",
         "adjacent_within_m",
@@ -185,6 +186,7 @@ CUTS: dict[str, tuple[str, ...]] = {
 _PERCENTILES = frozenset(
     {
         "direct_from_percentile",
+        "halo_high_percentile",
         "halo_below_percentile",
         "fallback_percentile",
         "rock_moderate_percentile",

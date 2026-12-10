@@ -819,7 +819,10 @@ def magnetic_level(
     ground and of halo ground are judged against the shares its runs hold in their interpretable
     core outside the target (:func:`magnetic_background`): a percentile leaves a fixed share of
     every run above it, so only a share above that of the run's other ground says the target
-    stands out. A run of which the target holds more than half cannot judge it
+    stands out. Halo ground is low ground beside the run's ground at or above its
+    ``halo_high_percentile``-th percentile, a cut of its own so that the high a low is measured
+    beside can be compared without moving the direct level. A run of which the target holds
+    more than half cannot judge it
     (:func:`_holds_most`) and is left out; where no run can, the level is not observed. The
     levels, the runs' shares and the ratios are recorded with the observation. A cell its fit
     held at a bound lies outside the inventory's interpretable mask (``body_inventory._keep``),
@@ -861,6 +864,7 @@ def magnetic_level(
         record = {
             "model": cells.source,
             "direct_from": background.direct_from,
+            "halo_high_from": background.halo_high,
             "halo_below": background.halo_below,
             "run_direct_share": run_direct,
             "run_halo_share": run_halo,
@@ -901,6 +905,7 @@ def magnetic_level(
     measure: dict[str, Any] = {
         "cells": count,
         "direct_from_percentile": direct_q,
+        "halo_high_percentile": cuts["halo_high_percentile"],
         "halo_below_percentile": low_q,
         "models": [
             {**part.record, "cells": part.count, "plan_share": part.plan} for part in scored
@@ -932,8 +937,9 @@ def magnetic_level(
         return judged(
             "halo",
             f"{100 * halo_share:.0f} % of its ground lies below its run's P{low_q:g} within "
-            f"{cuts['halo_within_m']:g} m of the same run's high ground, {halo_ratio:.1f} times "
-            f"the {100 * expected_halo:.0f} % of the same runs' ground outside it",
+            f"{cuts['halo_within_m']:g} m of the same run's ground at or above its "
+            f"P{cuts['halo_high_percentile']:g}, {halo_ratio:.1f} times the "
+            f"{100 * expected_halo:.0f} % of the same runs' ground outside it",
         )
     measure["cells_reaching_direct_nearby"] = near_high
     if near_high:
@@ -950,7 +956,12 @@ def magnetic_level(
 
 
 #: The cut values a run's magnetic background depends on, which key its cache.
-_MAGNETIC_BACKGROUND = ("direct_from_percentile", "halo_below_percentile", "halo_within_m")
+_MAGNETIC_BACKGROUND = (
+    "direct_from_percentile",
+    "halo_high_percentile",
+    "halo_below_percentile",
+    "halo_within_m",
+)
 
 
 def _ratio(share: float, expected: float) -> float:
@@ -994,10 +1005,11 @@ def _none_judges(what: str, apart: Sequence[Mapping[str, Any]], share: str, key:
 class MagneticBackground:
     """One magnetic run's levels in its own quantity's unit, and which of its interpretable
     core cells (``cells`` of them) are high (``high``) and which are halo ground (``halo``: low
-    and within the halo distance of a high cell). ``weight`` is each cell's volume, zero
-    outside the interpretable core, by which every share of the run is taken."""
+    and within the halo distance of a cell at or above ``halo_high``). ``weight`` is each cell's
+    volume, zero outside the interpretable core, by which every share of the run is taken."""
 
     direct_from: float
+    halo_high: float
     halo_below: float
     high: np.ndarray
     halo: np.ndarray
@@ -1024,10 +1036,12 @@ class MagneticBackground:
 def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBackground:
     """The high and low levels of one magnetic run, the declared percentiles of its
     interpretable core by volume (``section_products.weighted_percentile``, each a cell's own
-    value, so refining the mesh moves neither), and which of those cells are high and which are
-    halo ground (``proximity.halo``: low and within ``halo_within_m`` of a high cell, in three
-    dimensions). A cell is high at or above the high level and above the low one, so a run
-    without contrast, whose percentiles coincide, has no high ground."""
+    value, so refining the mesh moves none), and which of those cells are high and which are
+    halo ground (``proximity.halo``: low and within ``halo_within_m`` of a cell at or above the
+    ``halo_high_percentile``-th percentile, in three dimensions). A cell is high, for the direct
+    level or the halo, at or above its level and above the low one, so a run without contrast,
+    whose percentiles coincide, has no high ground. With the two high percentiles equal, as the
+    catalogue declares them, the halo is measured beside the direct level's high ground."""
 
     from mining_pipeline.core.ip.section_products import weighted_percentile
 
@@ -1035,11 +1049,15 @@ def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBack
     weight = np.where(keep, cells.support(), 0.0)
     values, sizes = cells.value[keep], weight[keep]
     direct_from = weighted_percentile(values, sizes, cuts["direct_from_percentile"])
+    halo_high = weighted_percentile(values, sizes, cuts["halo_high_percentile"])
     halo_below = weighted_percentile(values, sizes, cuts["halo_below_percentile"])
     high = keep & (cells.value >= direct_from) & (cells.value > halo_below)
+    beside = keep & (cells.value >= halo_high) & (cells.value > halo_below)
     low = keep & (cells.value < halo_below)
-    found = halo(_xyz(cells), high, low, cuts["halo_within_m"])
-    return MagneticBackground(direct_from, halo_below, high, found, int(keep.sum()), weight)
+    found = halo(_xyz(cells), beside, low, cuts["halo_within_m"])
+    return MagneticBackground(
+        direct_from, halo_high, halo_below, high, found, int(keep.sum()), weight
+    )
 
 
 def ip_level(
