@@ -180,7 +180,9 @@ def test_a_cell_every_member_holds_is_in_the_core_and_one_some_hold_in_the_wides
     for item in certain.values():
         assert item["certainty_of"] == shell["node_id"]
         assert item["cell_mask"]["cell"] == shell["cell_mask"]["cell"]
-        assert item["visible_default"] is True and "quantity_field" not in item
+        # Context for its shell: hidden when the page opens (the owner's decision of 10 December
+        # 2026).
+        assert item["visible_default"] is False and "quantity_field" not in item
     base = _centres(shell)
     core, widest = (_centres(certain[kind]) for kind in ("core", "widest"))
     # The core stops below the layer the ninth member leaves out (its cells centred at 837.5 m),
@@ -268,22 +270,27 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
     )
     assert body["coincidence"]["magnetic_share"] == pytest.approx(0.4)
     assert body["cell_mask"]["encoding"] == "deflate_bits"
-    # Each magnetic shell's certain core and widest extent are drawn beside it, shown.
+    # Each magnetic shell's certain core and widest extent are drawn beside it, hidden.
     shells = {item["node_id"]: item for item in scene["bodies"]}
     certain = [item for item in scene["bodies"] if item.get("certainty")]
-    # Every model opens shown at every level its run drew, the conductors and resistors too,
-    # and the coincidence (the owner's decision of 9 December 2026, one level of each before).
+    # The shells that are bodies open shown, each model's at and above the level its bodies
+    # are cut at, and the coincidence; the context below that level opens hidden (the owner's
+    # decision of 10 December 2026).
     others = [item for item in scene["bodies"] if not item.get("certainty")]
     assert {"susceptibility", "chargeability", "coincidence"} <= {
         item["quantity"] for item in others
     }
     assert len({item["level"] for item in others if item["quantity"] == "susceptibility"}) > 1
-    assert all(item["visible_default"] for item in others)
+    assert all(
+        item["visible_default"]
+        for item in others
+        if item["quantity"] in {"susceptibility", "coincidence"}
+    )
+    assert not any(item["visible_default"] for item in certain)
     assert facts["layers"]["certainty_shells"] == len(certain) == 4
     for item in certain:
         base = shells[item["certainty_of"]]
         assert base["quantity"] == "susceptibility" and "member_agreement" in base
-        assert item["visible_default"] is True
         assert base["category"] == item["category"] == "magnetics"
         # Each extent is drawn in its shell's own colour, in its place (no paler widest extent).
         assert item["colour"] == base["colour"]

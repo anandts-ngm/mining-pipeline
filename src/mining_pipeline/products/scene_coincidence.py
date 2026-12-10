@@ -42,7 +42,7 @@ COINCIDENCE_NOTE = (
     "chargeability at or above the chargeable threshold its run recorded, inside the same kind of "
     "ground. Pieces of fewer than 8 cells are left out. Each is drawn as every body is: the "
     "surface where the smaller of the two models' values, each over its own body's level, "
-    "crosses 1 between the cell centres, nothing smoothed, or its cells while Bodies as blocks, "
+    "crosses 1 between the cell centres, nothing smoothed, or its cells while Show bodies as blocks, "
     "under Display, is on. They open shown and take the opacity of bodies and shells, under "
     "Display, as every body does."
 )

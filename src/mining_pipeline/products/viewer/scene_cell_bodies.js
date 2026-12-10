@@ -2,7 +2,7 @@
 "use strict";
 /* The model cells every body and shell of the view holds, as inverted: what its pieces, a line's
    crossings and its top are read from, and what it is drawn as while the reader asks for blocks
-   (Bodies as blocks; else the page draws the surface between the cells' centres its record
+   (Show bodies as blocks; else the page draws the surface between the cells' centres its record
    carries, scene_solids.cell_surface, the owner's decision of 10 December 2026). Its record's
    ``cell_mask`` (scene_compose.cell_mask) holds one bit a cell for the cells it holds and one for
    those of them beyond its model's judged depth of investigation. As blocks, the cells inside

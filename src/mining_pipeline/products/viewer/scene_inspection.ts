@@ -397,7 +397,7 @@ const SceneInspection = (() => {
     // The share of full opacity the view draws a model's cells beyond its judged depth of
     // investigation at (the scene document's ``faint``), set when the details are installed.
     let faintBeyond = 0.3;
-    // Whether the page draws the bodies as their cells (Bodies as blocks), set when the details
+    // Whether the page draws the bodies as their cells (Show bodies as blocks), set when the details
     // are installed.
     let drawnAsBlocks = () => false;
     // How the view draws a shell or body: as the surface where its model crosses its level

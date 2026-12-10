@@ -396,7 +396,7 @@ ${SceneShading.GLSL}`)
         // ``surfaced`` where it is drawn as its surface between the cells' centres, not as its
         // cells.
         type Built = {body: Drawn | null; beyond: Drawn | null; halos: Mesh3[]; cells: BodyCells; surfaced: boolean; own: Set<{dispose: () => void}>};
-        // Whether the bodies are drawn as their cells (Bodies as blocks, under Display), not as
+        // Whether the bodies are drawn as their cells (Show bodies as blocks, under Display), not as
         // their surfaces; off when the page opens (the owner's decision of 10 December 2026).
         let asBlocks = false;
         const bodies = new Map<number, Built | "loading" | "error" | "empty">(), bodyShown = new Set<number>();

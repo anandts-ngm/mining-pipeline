@@ -152,15 +152,15 @@ def test_the_legend_draws_a_colour_bar_for_each_scale_shown(tmp_path):
     )
     assert "error" not in result, result["error"]
     # One entry for each scale a shell shown is on (the resistivity shell opens hidden), in the
-    # tree's order, the IP sections, both shown at opening, and the switch of their stretch after
-    # the IP shells; the ground, which carries no image, has none.
+    # tree's order, the chargeability sections, the one IP section shown at opening (the
+    # resistivity sections open hidden, as context), and the switch of their stretch after the
+    # IP shells; the ground, which carries no image, has none.
     assert result["keys"] == [
         "deposits",
         "holes",
         "scale:susceptibility",
         "scale:chargeability",
         "group:IP sections: chargeability",
-        "group:IP sections: resistivity",
     ]
     opening = result["opening"]
     assert opening[:4] == [True, True, True, False], opening

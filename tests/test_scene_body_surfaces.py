@@ -5,7 +5,7 @@ blocks draw, each piece a closed surface of its own, and comes in its part insid
 beyond the depth of investigation by the cell each triangle lies by. A coincidence's and a
 deposit body's are contoured on a field whose cells at or above 1 are exactly theirs; a field
 that does not reproduce the cells gives way to the cells themselves. The page's record carries
-the surface beside the cells (test_scene_solid_pieces), and Bodies as blocks, under Display,
+the surface beside the cells (test_scene_solid_pieces), and Show bodies as blocks, under Display,
 switches between them (test_scene_three_engine)."""
 
 from __future__ import annotations

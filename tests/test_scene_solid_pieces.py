@@ -280,7 +280,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const click=(e,n,z)=>{draw();const p=project(e,n,z);canvas.dispatchEvent(new MouseEvent('click',{clientX:Math.round(p.x),clientY:Math.round(p.y),bubbles:true}));
    const rows=[...panel.querySelectorAll(':scope>dl>dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]);
    return {key:panel.hidden?null:panel.dataset.feature,title:panel.querySelector('h2')?.textContent,rows};};
-  // Bodies as blocks, under Display, is off when the page opens: the shells are their surfaces.
+  // Show bodies as blocks, under Display, is off when the page opens: the shells are their surfaces.
   result.blocksOff=!!blocks&&!blocks.checked;
   result.big=click(0,-40,-10);result.small=click(75,-20,0);result.ip=click(-75,-20,0);
   // As blocks, the same clicks open the same pieces.

@@ -81,8 +81,8 @@ class SceneSpec(BaseModel):
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
-    level in SI (``licence_scene.magnetic_levels``); every shell the view lists opens shown
-    (``licence_scene.open_shells``).
+    level in SI (``licence_scene.magnetic_levels``); the shells that are bodies open shown and
+    the context hidden (``licence_scene.open_shells``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     from its model's cells (``scene_solids.shell_cells``), as the surface between their centres
     or, while the reader asks for blocks, as the cells themselves, those whose DOI index is at
@@ -562,7 +562,7 @@ def _notes(
         "change in a straight line from one cell's centre to the next and nothing smoothed (the "
         "owner's decision of 10 December 2026). So the surface holds exactly the centres of the "
         "cells whose value reaches the level, and each piece of those cells, joined through their "
-        "faces, is a surface of its own. Bodies as blocks, under Display, draws each as those "
+        "faces, is a surface of its own. Show bodies as blocks, under Display, draws each as those "
         "cells instead, the outer faces of each cell held whole. A model's cells inside the depth "
         "of investigation its own inversion judged are drawn at the opacity of bodies and shells; "
         "those beyond it, which the model holds but the readings constrain too weakly to draw "
@@ -595,7 +595,11 @@ def _notes(
         "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
         "it: the chargeability at or above its chargeable threshold in the cells below the "
         "model's median resistivity (chargeable, conductive) and in those at or above it "
-        "(chargeable, resistive). Every model is shown when the page opens, at every level. "
+        "(chargeable, resistive). The page opens on the shells that are bodies: each model's "
+        "shell at the level its bodies are cut at and its shells at higher levels. Its shells "
+        "below that level, a magnetisation amplitude model beside its susceptibility model, the "
+        "conductors, resistors and chargeable ground by resistivity, the certain cores and "
+        "widest extents and the resistivity sections are context, each one tick away. "
         "Where a model's lines measured chargeability over two decay windows, each window's "
         "lines are fitted on their own on the one resistivity, and their shells are named by "
         "those lines and drawn at their own levels.",

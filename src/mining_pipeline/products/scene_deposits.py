@@ -107,7 +107,7 @@ DEPOSIT_NOTE = (
     "is higher), found in the same model of this view's runs and drawn only where it holds the "
     "footprint and depths the run recorded, drawn as every body is: the surface where its "
     "model's value crosses the body's level between the cell centres, nothing smoothed, or its "
-    "cells while Bodies as blocks, under Display, is on. "
+    "cells while Show bodies as blocks, under Display, is on. "
     "Each is labelled with its rank in its area, its leading deposit model, that model's Bayes "
     "factor against barren ground (BF) and the band of its evidence (very strong, strong, "
     "positive or weak, the bands of the glow below), and where bodies of equal evidence share a "

@@ -38,7 +38,8 @@ CERTAINTY_NOTE = (
     "shell's level and the widest extent the cells any member does, taken from the members' "
     "least and greatest value in each cell exactly as the shell's own cells are: the same "
     "lattice and depth of investigation, the model as inverted, nothing smoothed. Each is a "
-    "layer of its own beside its shell, shown when the page opens and drawn faint, at "
+    "layer of its own beside its shell, hidden when the page opens, one tick away, and drawn "
+    "faint, at "
     f"{ENSEMBLE_OPACITY:g} of the opacity of bodies and shells, so the shell reads first. Each "
     "shell's details give the share of its volume every member holds and the mean share of "
     "members agreeing, counted on the model's cells."
@@ -200,8 +201,9 @@ def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) ->
 
 
 def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
-    """The certainty shells ``scene_solids.shell_cells`` found cells for, each shown when the
-    page opens and drawn faint (``CERTAINTY_NOTE``). The model field its cells were taken from
+    """The certainty shells ``scene_solids.shell_cells`` found cells for, each hidden when the
+    page opens, as context for its shell (the owner's decision of 10 December 2026), and drawn
+    faint (``CERTAINTY_NOTE``). The model field its cells were taken from
     is dropped, since the scene checks a shell's field against its model's quantities."""
 
     from mining_pipeline.core.magnetics.bodies import body_label
@@ -215,7 +217,7 @@ def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
         named = candidate.get("label") or body_label(candidate)
         candidate.update(
             label=f"{named} ({'certain core' if which == 'every' else 'widest extent'})",
-            visible_default=True,
+            visible_default=False,
             leading=False,
             description=f"The model cells {which} member of its sensitivity ensemble puts at or "
             f"above {candidate.get('level')} {candidate.get('unit') or ''} of "
