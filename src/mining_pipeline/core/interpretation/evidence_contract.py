@@ -7,9 +7,10 @@ update after drilling, the stability of the ranking and the value of information
 evidence is read once, by one reader (``deposit_evidence``), into an :class:`Observation` that
 carries, beside its levels, the support it rests on (:class:`Support`), the runs it was read
 from and its reliability (:class:`Reliability`). It is scored with one exponent
-(:func:`weights`): its dependency group's share (:func:`dependency_group`) times its support's
-weight times its reliability. One without a reliability is set aside: recorded with its levels,
-never scored. :func:`score` is the one scorer, over the existing posterior
+(:func:`weights`): its dependency group's share (:func:`group_shares`,
+:func:`dependency_group`) times its support's weight times its reliability. One without a
+reliability is set aside: recorded with its levels, never scored. :func:`score` is the one
+scorer, over the existing posterior
 (:func:`~mining_pipeline.core.interpretation.deposit_hypotheses.posterior`). A run writes each
 observation whole (:meth:`Observation.record`), and every consumer reads it back exactly
 (:meth:`Observation.from_record`).
@@ -28,6 +29,8 @@ from mining_pipeline.core.interpretation.deposit_models import CompiledHypothese
 __all__ = [
     "DECLARED",
     "ELECTRICAL",
+    "MORPHOLOGY",
+    "MORPHOLOGY_KINDS",
     "NOT_OBSERVED_STATUS",
     "OBSERVED",
     "SATELLITE_SET_ASIDE",
@@ -38,6 +41,7 @@ __all__ = [
     "Support",
     "bayes_factors",
     "dependency_group",
+    "group_shares",
     "score",
     "weights",
 ]
@@ -204,6 +208,10 @@ class Observation:
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
 #: The dependency group the IP and the resistivity form where both read one model's resistivity.
 ELECTRICAL = "electrical"
+#: The kinds measured on one body's cells as its model drew them at one threshold, and the
+#: dependency group they form.
+MORPHOLOGY_KINDS = ("shape", "size", "depth")
+MORPHOLOGY = "morphology"
 
 
 def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
@@ -224,6 +232,10 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
       reads again from that model's shells. Where the IP allows both chargeable levels it read no
       resistivity, and where it is not chargeable it says nothing of the split, so the two count
       apart.
+    - A body's shape, plan size and depth to top are one group (``morphology``): all three are
+      measured on the same cells, those its model holds at or above the one threshold the body
+      was drawn at, so a choice of threshold or a smooth model's spread moves them together, and
+      counted apart they would credit one thresholded body three times over.
     - Every other kind is a group of its own. The host rock and the intrusion proximity, read
       from the same polygons, are joined by the chain rule (the catalogue's ``given``) rather than
       by a shared weight. Different methods on different samples or cells are taken as
@@ -233,6 +245,8 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
 
     if ":" in name:
         return name.split(":", 1)[0]
+    if name in MORPHOLOGY_KINDS:
+        return MORPHOLOGY
     if name in ("ip", "resistivity") and _split_by_resistivity(observations):
         return ELECTRICAL
     return name
@@ -246,15 +260,15 @@ def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
     return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
 
 
-def weights(
+def group_shares(
     compiled: CompiledHypotheses, observations: Mapping[str, Observation]
 ) -> dict[str, float]:
-    """The power each scored observation's likelihood is raised to: its dependency group's
-    total weight (1, the rock chips the declared ``rock_family_weight``, so that selective
-    sampling of mineralised outcrop supports the soils rather than dominating them) split evenly
-    over the group's scored members (:func:`dependency_group`), times the observation's own
-    weight, its support's weight times its reliability (:attr:`Observation.weight`). An
-    observation not observed, or set aside, is no member of any group and has no weight."""
+    """Each scored observation's share of its dependency group (:func:`dependency_group`): the
+    group's total weight split evenly over its scored members, so the members of a group
+    together never weigh more than the group. The total is 1, and for the rock chips the
+    declared ``rock_family_weight``, so that selective sampling of mineralised outcrop supports
+    the soils rather than dominating them. An observation not observed, or set aside, is no
+    member of any group."""
 
     totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
     members: dict[str, list[str]] = {}
@@ -262,9 +276,23 @@ def weights(
         if item.scored and name in compiled.model.likelihoods:
             members.setdefault(dependency_group(name, observations), []).append(name)
     return {
-        name: float(totals.get(group, 1.0)) / len(names) * observations[name].weight
+        name: float(totals.get(group, 1.0)) / len(names)
         for group, names in members.items()
         for name in names
+    }
+
+
+def weights(
+    compiled: CompiledHypotheses, observations: Mapping[str, Observation]
+) -> dict[str, float]:
+    """The power each scored observation's likelihood is raised to: its share of its
+    dependency group (:func:`group_shares`) times its own weight, its support's weight times its
+    reliability (:attr:`Observation.weight`). An observation not observed, or set aside, has no
+    weight."""
+
+    return {
+        name: share * observations[name].weight
+        for name, share in group_shares(compiled, observations).items()
     }
 
 
@@ -275,8 +303,9 @@ def score(
     priors: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """The posterior over the licence's models given what was observed, with every scored
-    observation's contribution and dependency group (``groups``), each model's Bayes factor
-    against barren ground, and for each kind of evidence the level each model expects.
+    observation's contribution, dependency group (``groups``) and share of it
+    (``group_shares``), each model's Bayes factor against barren ground, and for each kind of
+    evidence the level each model expects.
 
     Each observation's likelihood is raised to its weight (:func:`weights`); one set aside is
     not scored. The intrusion proximity is scored given the host rock (the catalogue's
@@ -299,6 +328,7 @@ def score(
         given={name: item.given for name, item in observations.items() if item.given},
     )
     scored["groups"] = {name: dependency_group(name, observations) for name in exponents}
+    scored["group_shares"] = group_shares(compiled, observations)
     scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
         name: {
