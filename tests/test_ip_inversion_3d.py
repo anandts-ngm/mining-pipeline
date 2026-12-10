@@ -925,7 +925,7 @@ def test_the_view_reads_a_resistor_as_its_run_did(ceiling):
 def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path):
     """A joint run from before the resistor shells holds chargeability and conductor bodies
     only (and so none of the later class shells). The view loads it, reads its cells, heads it
-    and opens it as any joint model: every shell shown, at every level."""
+    and opens it as any joint model: its bodies shown, its conductors hidden as context."""
 
     import shutil
 
@@ -953,8 +953,14 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
     name_scopes(shells, [])
     open_shells(shells)
     assert {b["scope_method"] for b in shells} == {"3-D IP", "3-D IP conductors"}
-    # Every shell opens shown, the conductors too (the owner's decision of 9 December 2026).
-    assert all(b["visible_default"] for b in shells)
+    # The view opens on the shells that are bodies (the owner's decision of 10 December 2026):
+    # the chargeability shells at and above the leading level; the conductors are context.
+    chargeable = [b for b in shells if b["scope"] == ip_inversion_3d.IP3D_SCOPE]
+    lead = next(b for b in chargeable if b["leading"])
+    assert all(b["visible_default"] == (b["level"] >= lead["level"]) for b in chargeable)
+    assert not any(
+        b["visible_default"] for b in shells if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
+    )
     assert {b["scope"] for b in shells if b["leading"]} == {
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
