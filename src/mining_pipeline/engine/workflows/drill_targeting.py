@@ -48,6 +48,7 @@ from mining_pipeline.engine.workflows.drill_context import (
     Context,
     _with_overrides,
     declared_sites,
+    holdout_isolation,
     search_ground,
 )
 from mining_pipeline.engine.workflows.drill_deposit_link import (
@@ -1372,7 +1373,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     magnetics (:func:`check_geophysical_evidence`), whose holes and drilled evidence disagree
     (:func:`check_drilled_evidence`), whose calibration cannot be made as declared
     (``evidence_sources.check_calibration``), whose hold-out isolation is none there is
-    (``drill_holdout.holdout_isolation``), whose surveys cannot be valued
+    (``drill_context.holdout_isolation``), whose surveys cannot be valued
     (``survey_design.check_surveys``), or whose access, site terrain or vehicle reach cannot be
     read (``collar_sites.site_paths``), is refused before a run exists.
     """
@@ -1382,7 +1383,6 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     from mining_pipeline.core.drilling.survey_design import check_surveys
     from mining_pipeline.core.interpretation.evidence_sources import check_calibration
     from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
-    from mining_pipeline.engine.workflows.drill_holdout import holdout_isolation
 
     def resolve(value) -> Path:
         return beside(value, base)

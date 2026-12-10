@@ -30,6 +30,7 @@ from mining_pipeline.core.drilling.target_test import HeldOutHole
 from mining_pipeline.core.interpretation.evidence_sources import calibration_support
 from mining_pipeline.core.interpretation.target_model import SourceReading
 from mining_pipeline.engine.workflows.drill_backtest import backtest, plans_from_blind_model
+from mining_pipeline.engine.workflows.drill_context import holdout_isolation
 from mining_pipeline.engine.workflows.drill_declared import declared_holes
 from mining_pipeline.engine.workflows.drill_dependence import check_dependent_sources
 from mining_pipeline.engine.workflows.drill_deposit_link import (
@@ -68,29 +69,9 @@ HOLDOUT_SKILL_FILE = "Historical_Holdout_Source_Skill.csv"
 BLIND_SKILL_FILE = "Blind_Test_Source_Skill.csv"
 
 
-#: How far a hold-out keeps a withheld hole out of what the run learned from the drilling
-#: (``holdout.isolation``). ``shared``: every fold refits what is built from drilled analyses
-#: and logged structure without its hole, and shares the run's geology, whose scenario weights
-#: and the choice to apply them were made with every hole's logs. ``complete``: each fold also
-#: weighs the scenarios, and chooses whether to, without its hole
-#: (``scenario_weighting.weights_without``), and a hole whose logs shaped the geological models
-#: themselves (logged contacts, the cover it pins) is not scored, since only a model built again
-#: without it could hold it out. The blind tests are isolated the same way.
-ISOLATIONS = ("shared", "complete")
-DEFAULT_ISOLATION = "shared"
 #: The step along a kept hole at which its path is sampled to measure a withheld interval's
 #: distance to it; a numerical resolution, a metre at most off the distance.
 TRACE_STEP_M = 2.0
-
-
-def holdout_isolation(holdout: dict[str, Any]) -> str:
-    """The isolation the ``holdout`` block declares (:data:`ISOLATIONS`), the default where it
-    declares none."""
-
-    isolation = holdout.get("isolation", DEFAULT_ISOLATION)
-    if isolation not in ISOLATIONS:
-        raise ValueError(f"holdout.isolation must be one of {ISOLATIONS}, not {isolation!r}")
-    return str(isolation)
 
 
 def _isolated_weights(ctx, shared: SharedEvidence, exclude) -> np.ndarray | None:
@@ -867,7 +848,7 @@ def check_variants(ctx: Context) -> None:
     group a magnetic likelihood with the magnetic source that reads the same run
     (``drill_dependence.check_dependent_sources``); and its calibration can be made as declared
     (``evidence_sources.check_calibration``) and its hold-out isolation is one there is
-    (:func:`holdout_isolation`).
+    (``drill_context.holdout_isolation``).
     """
 
     from mining_pipeline.core.interpretation.evidence_sources import check_calibration

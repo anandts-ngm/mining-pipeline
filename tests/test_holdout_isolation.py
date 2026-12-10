@@ -304,7 +304,7 @@ def test_a_prior_declares_its_kind_and_basis_and_a_fold_local_one_counts_nothing
 
 def test_calibration_settings_are_refused_where_they_cannot_be_made():
     from mining_pipeline.core.interpretation.evidence_sources import check_calibration
-    from mining_pipeline.engine.workflows.drill_holdout import holdout_isolation
+    from mining_pipeline.engine.workflows.drill_context import holdout_isolation
 
     downhole = {
         "downhole": {"groups": {"assayed": ["assay"]}, "elements": {}},

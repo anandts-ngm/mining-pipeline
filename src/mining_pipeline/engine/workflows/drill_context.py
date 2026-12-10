@@ -1,5 +1,6 @@
 """What every stage of a drill calculation shares (``Context``), how a specification takes a
-sensitivity variant's overrides (``_with_overrides``), where its collars and trenches may stand
+sensitivity variant's overrides (``_with_overrides``), how far its hold-out keeps a withheld hole
+out of what the run learned (``holdout_isolation``), where its collars and trenches may stand
 (``declared_sites``), how the tiers search a ground for holes and keep clear of the holes
 proposed before (``search_ground``, ``kept_apart``) and how each adds what it did to the designs
 stage's summary (``record_in_summary``), apart from the stages so the modules that run them can
@@ -20,6 +21,17 @@ from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, limit_flags, s
 from mining_pipeline.core.drilling.grade_cache import GradeFitCache
 from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+#: How far a hold-out keeps a withheld hole out of what the run learned from the drilling
+#: (``holdout.isolation``). ``shared``: every fold refits what is built from drilled analyses
+#: and logged structure without its hole, and shares the run's geology, whose scenario weights
+#: and the choice to apply them were made with every hole's logs. ``complete``: each fold also
+#: weighs the scenarios, and chooses whether to, without its hole
+#: (``scenario_weighting.weights_without``), and a hole whose logs shaped the geological models
+#: themselves (logged contacts, the cover it pins) is not scored, since only a model built again
+#: without it could hold it out. The blind tests are isolated the same way.
+ISOLATIONS = ("shared", "complete")
+DEFAULT_ISOLATION = "shared"
 
 
 @dataclass
@@ -84,6 +96,16 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
             raise KeyError(f"sensitivity override names an undeclared setting: {dotted}")
         node[leaf] = value
     return out
+
+
+def holdout_isolation(holdout: dict[str, Any]) -> str:
+    """The isolation the ``holdout`` block declares (:data:`ISOLATIONS`), the default where it
+    declares none."""
+
+    isolation = holdout.get("isolation", DEFAULT_ISOLATION)
+    if isolation not in ISOLATIONS:
+        raise ValueError(f"holdout.isolation must be one of {ISOLATIONS}, not {isolation!r}")
+    return str(isolation)
 
 
 def record_in_summary(ctx: Context, entries: dict[str, Any]) -> None:
