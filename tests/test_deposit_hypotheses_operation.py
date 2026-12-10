@@ -236,6 +236,23 @@ def test_the_contributions_say_what_moved_each_ranking_and_unobserved_evidence_m
     assert not contributions.evidence.str.startswith("mineral_system:").any()
 
 
+def test_each_contribution_names_its_group_share_its_support_and_the_model_it_was_read_from(
+    scored,
+):
+    _result, folder = scored
+    contributions = _table(folder, "contributions").drop_duplicates(["target", "evidence"])
+    observed = _table(folder, "evidence_observed")
+    places = zip(observed["target"], observed["evidence"], strict=True)
+    reliability = dict(zip(places, observed["reliability"], strict=True))
+    keys = zip(contributions["target"], contributions["evidence"], strict=True)
+    expected = (
+        contributions["group_share"].to_numpy(float)
+        * contributions["support_weight"].fillna(1.0).to_numpy(float)
+        * pd.Series([reliability[key] for key in keys]).to_numpy(float)
+    )
+    assert contributions["weight"].to_numpy(float) == pytest.approx(expected)
+
+
 def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored_them(
     scored, tmp_path
 ):

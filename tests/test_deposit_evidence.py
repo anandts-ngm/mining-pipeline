@@ -1612,3 +1612,27 @@ def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
     # Cells without an elevation have no distances in three dimensions.
     with pytest.raises(ValueError, match="elevation"):
         evidence.magnetic_background(replace(cells, z=None), cuts)
+
+
+def test_a_bodys_shape_size_and_depth_share_one_weight():
+    compiled = _compiled()
+    observations = {
+        "shape": evidence_contract.Observation(("tabular_steep",), "test"),
+        "size": evidence_contract.Observation(("small",), "test"),
+        "depth": evidence_contract.Observation(("near_surface",), "test"),
+        "magnetic": evidence_contract.Observation(("direct",), "test"),
+    }
+    names = [name for name in ("shape", "size", "depth") if name in compiled.model.likelihoods]
+    assert names == ["shape", "size", "depth"]
+    weights = evidence_contract.weights(compiled, observations)
+    assert {evidence_contract.dependency_group(name, observations) for name in names} == {
+        evidence_contract.MORPHOLOGY
+    }
+    assert sum(weights[name] for name in names) == pytest.approx(1.0)
+    assert weights["magnetic"] == 1.0
+    # A body open at depth shows no shape: its size and depth share the group's weight.
+    unseen = {**observations, "shape": evidence_contract.Observation(None, "open at depth")}
+    weights = evidence_contract.weights(compiled, unseen)
+    assert weights["size"] == weights["depth"] == pytest.approx(0.5)
+    scored = evidence_contract.score(compiled, observations)
+    assert scored["group_shares"]["shape"] == pytest.approx(1 / 3)
