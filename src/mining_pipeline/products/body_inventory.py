@@ -424,6 +424,21 @@ def _span_text(span: Mapping[str, Any] | None, unit: str = "m", digits: int = 0)
     return text
 
 
+def _long_axis_text(attitude: Mapping[str, Any]) -> str:
+    """A body's long axis in words: its plunge and the bearing of its lower end, a level axis by
+    its bearing (0-180 degrees) and a vertical one without one (``target_geometry.line_attitude``)."""
+
+    plunge = _number(attitude.get("long_axis_plunge_deg"))
+    trend = _number(attitude.get("long_axis_azimuth_deg"))
+    if plunge is None:
+        return "no long axis"
+    if trend is None:
+        return f"long axis vertical (plunge {plunge:.0f} deg), so it has no trend"
+    if round(plunge) == 0:
+        return f"long axis level, bearing {trend:03.0f}-{(trend + 180.0) % 360.0:03.0f} deg"
+    return f"long axis plunging {plunge:.0f} deg towards {trend:03.0f} deg"
+
+
 def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
     body = item["body"]
     ranges = body.ranges
@@ -451,9 +466,8 @@ def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
             facts.append(f"{attitude.get('shape_class')}; {attitude.get('basis')}.")
         else:
             facts.append(
-                f"{attitude.get('shape_class')}: no plane, so no dip or true thickness; long axis "
-                f"towards {attitude.get('long_axis_azimuth_deg', 0.0):.0f} deg, plunging "
-                f"{attitude.get('long_axis_plunge_deg', 0.0):.0f} deg."
+                f"{attitude.get('shape_class')}: no plane, so no dip or true thickness; "
+                f"{_long_axis_text(attitude)}."
             )
     else:
         facts.append(

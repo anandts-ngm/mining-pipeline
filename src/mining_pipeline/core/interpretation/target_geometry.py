@@ -50,6 +50,7 @@ __all__ = [
     "depth_record",
     "ip_line_relation",
     "label_regions",
+    "line_attitude",
     "mean_thickness_across",
     "measure_body",
     "measure_section",
@@ -92,6 +93,9 @@ IP_LINE_REACH_SPACINGS = 3.0
 #: The reach when no electrode spacing is recorded. Judgement: three spacings of a 50 m array,
 #: taken as the typical one.
 IP_LINE_REACH_FALLBACK_M = 150.0
+#: A long axis this close to vertical has no trend: it points nowhere in plan. Judgement: half a
+#: degree, well inside what the principal axes of 25 m cells resolve.
+VERTICAL_PLUNGE_DEG = 89.5
 #: A body whose volume grows at least this many times between its bracketing levels is not
 #: separable at its threshold. Judgement: a tenfold growth is read as the body merging with
 #: the ground around it, not as an uncertain edge; no published criterion sets the number.
@@ -115,9 +119,11 @@ class Orientation:
 
     ``dip`` is the angle of the body's own plane from horizontal and ``dip_azimuth`` the
     compass bearing of its steepest descent; ``strike`` is the bearing at right angles to
-    that, by the right-hand rule. ``long_axis`` is where the body is longest, which for a
+    that, by the right-hand rule. The long axis is where the body is longest, which for a
     tabular body is along strike and for a pipe-like one is down plunge - the aspect ratios
-    say which, so they travel with the angles.
+    say which, so they travel with the angles. ``long_axis_azimuth_deg`` is its trend, the
+    bearing of its lower end (:func:`line_attitude`): between 0 and 180 degrees for a level
+    axis and NaN for a vertical one.
     """
 
     strike_deg: float
@@ -433,12 +439,33 @@ def cell_spans(extents, directions, cell: float) -> np.ndarray:
     return np.asarray(extents, dtype=float) + float(cell) * np.abs(rows).sum(axis=1)
 
 
+def line_attitude(axis) -> tuple[float, float]:
+    """The trend and plunge of a body's long axis, an axis that points both ways.
+
+    The plunge is measured down from horizontal and the trend is the bearing of the end that
+    goes down (``orientation_statistics.line_from_vector``), so a rod descending eastwards
+    trends 090 whichever way its eigenvector happened to point. A level axis points down
+    neither way and is given by its bearing between 0 and 180 degrees, as a strike is; an axis
+    within half a degree of vertical (:data:`VERTICAL_PLUNGE_DEG`) points nowhere in plan and
+    its trend is NaN.
+    """
+
+    from mining_pipeline.core.geology.orientation_statistics import line_from_vector
+
+    trend, plunge = line_from_vector(axis)
+    if plunge >= VERTICAL_PLUNGE_DEG:
+        return float("nan"), plunge
+    if round(plunge, 1) == 0:
+        return trend % 180.0, plunge
+    return trend, plunge
+
+
 def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
     """Strike, dip and plunge from a body's principal axes.
 
     The shortest axis is the normal to the body's own plane, so the dip follows from how far
     that normal has tilted off vertical, and the dip azimuth from where it points. The longest
-    axis gives the plunge. Both are properties of the recovered shape - for MVI this is
+    axis gives the plunge and its trend (:func:`line_attitude`). Both are properties of the recovered shape - for MVI this is
     emphatically not the magnetisation direction, which is a different thing entirely.
     """
 
@@ -457,18 +484,14 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     dip = math.degrees(math.acos(min(1.0, abs(float(normal[2])))))
     dip_azimuth = math.degrees(math.atan2(float(normal[0]), float(normal[1]))) % 360.0
     strike = (dip_azimuth - 90.0) % 360.0
-    if long_axis[2] < 0:
-        long_axis = -long_axis
-    horizontal = math.hypot(float(long_axis[0]), float(long_axis[1]))
-    plunge = math.degrees(math.atan2(float(long_axis[2]), horizontal))
-    long_azimuth = math.degrees(math.atan2(float(long_axis[0]), float(long_axis[1]))) % 360.0
+    trend, plunge = line_attitude(long_axis)
     spans = cell_spans(extents, axes, cell)
     return Orientation(
         strike_deg=strike,
         dip_deg=dip,
         dip_azimuth_deg=dip_azimuth,
-        long_axis_azimuth_deg=long_azimuth,
-        long_axis_plunge_deg=abs(plunge),
+        long_axis_azimuth_deg=trend,
+        long_axis_plunge_deg=plunge,
         length_to_width=float(spans[0] / spans[1]) if spans[1] > 0 else float("inf"),
         width_to_thickness=float(spans[1] / spans[2]) if spans[2] > 0 else float("inf"),
         strike_status=(

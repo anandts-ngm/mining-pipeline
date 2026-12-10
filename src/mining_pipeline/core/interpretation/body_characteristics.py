@@ -26,7 +26,9 @@ by the rules the body inventory reads its bodies by, so the view and the invento
 - its strike length and down-dip extent are its spans along its strike and down its dip, where it
   has a plane;
 - the plunge and trend of its long axis are given where that axis is at least 1.5 times its
-  intermediate (Zingg's elongated), and the trend only where the axis is not vertical;
+  intermediate (Zingg's elongated): the plunge down from horizontal and the trend towards the
+  end that goes down, a level axis by its bearing between 0 and 180 degrees and a vertical one
+  with no trend (``target_geometry.line_attitude``);
 - its pieces are the face-connected sets its cells make (``target_geometry.label_regions``).
 
 Each is of a geophysical anomaly on a model's cells (``body_dimensions.ANOMALY_STATEMENT``), not
@@ -81,8 +83,6 @@ SHEET = 3.0
 #: shortest span is at most two thirds of its intermediate is flattened, and one whose
 #: intermediate is at most two thirds of its longest is elongated.
 ELONGATED = 1.5
-#: A plunge this close to vertical has no trend: the long axis points nowhere in plan.
-VERTICAL_PLUNGE_DEG = 89.5
 #: The words for a plane's dip, each up to the dip it names (degrees): horizontal, shallow
 #: dipping and moderately inclined to 3, 25 and 45 degrees as the mining classes of orebodies
 #: by dip have them (Agoshkov, Borisov and Boyarsky 1988, Mining of ores and non-metallic
@@ -231,12 +231,8 @@ def of_cells(points, cell: float, *, open_fraction: float | None = None) -> dict
             true_thickness_m=_rounded(found["true_thickness_m"]),
         )
     if spans[0] / spans[1] >= ELONGATED:
-        plunge = orientation.long_axis_plunge_deg
-        record["plunge_deg"] = _rounded(plunge)
-        if plunge < VERTICAL_PLUNGE_DEG:
-            trend = orientation.long_axis_azimuth_deg
-            # A level axis points both ways, so it is given by its bearing between 0 and 180.
-            record["trend_deg"] = _rounded(trend % 180.0 if round(plunge, 1) == 0 else trend)
+        record["plunge_deg"] = _rounded(orientation.long_axis_plunge_deg)
+        record["trend_deg"] = _rounded(orientation.long_axis_azimuth_deg)
     return record
 
 

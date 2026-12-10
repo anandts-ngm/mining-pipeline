@@ -964,3 +964,71 @@ def test_a_walked_block_gets_its_own_target_prefix():
     assert block_prefix("block_MAG_B01") == "B01"
     assert block_prefix("GROUND_B02") == "G02"
     assert block_prefix("block_GROUND_B01") == "G01"
+
+
+def _rod(trend_deg: float, plunge_deg: float, *, length: float = 400.0, radius: float = 15.0):
+    """The cells of a straight rod ``length`` m long, plunging ``plunge_deg`` down towards
+    ``trend_deg``, on a 10 m lattice."""
+
+    trend, plunge = math.radians(trend_deg), math.radians(plunge_deg)
+    axis = np.array(
+        (math.sin(trend) * math.cos(plunge), math.cos(trend) * math.cos(plunge), -math.sin(plunge))
+    )
+    half = length / 2 + radius
+    grid = np.arange(-half, half + CELL / 2, CELL)
+    x, y, z = np.meshgrid(grid, grid, grid, indexing="ij")
+    points = np.column_stack((x.ravel(), y.ravel(), z.ravel()))
+    along = points @ axis
+    across = np.linalg.norm(points - np.outer(along, axis), axis=1)
+    return points[(np.abs(along) <= length / 2) & (across <= radius)]
+
+
+@pytest.mark.parametrize(
+    ("trend", "plunge"),
+    [(90.0, 30.0), (270.0, 30.0), (0.0, 30.0), (180.0, 30.0), (135.0, 60.0), (315.0, 10.0)],
+)
+def test_a_plunging_rod_trends_towards_the_end_that_goes_down(trend, plunge):
+    """The review of 10 December 2026 found a rod descending east at 30 degrees reported as
+    trending 270: the long axis was turned up before its bearing was read."""
+
+    axes, extents, _centroid = tg.principal_frame(_rod(trend, plunge))
+    orientation = tg.orientation_of(axes, extents, cell=CELL)
+    assert orientation.long_axis_plunge_deg == pytest.approx(plunge, abs=1.0)
+    assert (orientation.long_axis_azimuth_deg - trend + 180.0) % 360.0 - 180.0 == pytest.approx(
+        0.0, abs=1.0
+    )
+    # An eigenvector's sign is arbitrary, and the long axis's attitude does not depend on it.
+    flipped = tg.orientation_of(-axes, extents, cell=CELL)
+    assert (flipped.long_axis_azimuth_deg, flipped.long_axis_plunge_deg) == pytest.approx(
+        (orientation.long_axis_azimuth_deg, orientation.long_axis_plunge_deg)
+    )
+
+
+@pytest.mark.parametrize(
+    ("vector", "trend", "plunge"),
+    [
+        ((1.0, 0.0, -1.0), 90.0, 45.0),
+        ((-1.0, 0.0, 1.0), 90.0, 45.0),
+        ((-1.0, 0.0, -1.0), 270.0, 45.0),
+        ((0.0, 1.0, -0.5), 0.0, math.degrees(math.atan(0.5))),
+        ((0.0, -1.0, -0.5), 180.0, math.degrees(math.atan(0.5))),
+        # A level axis is axial: east-west is 090 whichever end the vector names.
+        ((1.0, 0.0, 0.0), 90.0, 0.0),
+        ((-1.0, 0.0, 0.0), 90.0, 0.0),
+        ((-1.0, 0.0, 1e-6), 90.0, 0.0),
+        ((0.0, 1.0, 0.0), 0.0, 0.0),
+    ],
+)
+def test_a_long_axis_trend_and_plunge_are_those_of_its_lower_end(vector, trend, plunge):
+    found = tg.line_attitude(np.asarray(vector))
+    assert found == pytest.approx((trend, plunge), abs=1e-4)
+
+
+def test_a_vertical_long_axis_has_no_trend():
+    for vector in ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0), (1e-4, 0.0, -1.0)):
+        trend, plunge = tg.line_attitude(np.asarray(vector))
+        assert math.isnan(trend) and plunge == pytest.approx(90.0, abs=0.01)
+    axes, extents, _centroid = tg.principal_frame(_rod(0.0, 90.0))
+    orientation = tg.orientation_of(axes, extents, cell=CELL)
+    assert math.isnan(orientation.long_axis_azimuth_deg)
+    assert orientation.long_axis_plunge_deg == pytest.approx(90.0, abs=0.5)
