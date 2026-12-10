@@ -149,11 +149,20 @@ def _withheld(label: str, support, notes: list[str]) -> bool:
 
 def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
     """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
-    lattice, their base bodies and a record of each model read or withheld."""
+    lattice, their base bodies and a record of each model read or withheld.
+
+    Each model names the survey files its scope was inverted from, as its run's campaign
+    manifest records them (``deposit_sources.magnetic_readings``), and where two models of one
+    survey interpret the same place it is owned by one (``deposit_evidence.one_per_place``);
+    each model's record counts the places another owns."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
-    from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
+    from mining_pipeline.core.interpretation.deposit_sources import (
+        lattice_cells,
+        magnetic_readings,
+    )
     from mining_pipeline.core.interpretation.target_table import block_models
+    from mining_pipeline.products.magnetics_run import MANIFEST_SUFFIX
 
     cells, bodies, facts = [], [], []
     for run in runs:
@@ -162,7 +171,10 @@ def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
         scopes = block_models(run)
         if not scopes:
             notes.append(f"{run_id} holds no inverted magnetic scope; it gave no evidence")
+        manifests = sorted(run.glob(f"*{MANIFEST_SUFFIX}"))
+        manifest = json.loads(manifests[0].read_text("utf-8")) if len(manifests) == 1 else {}
         for scope, paths, metadata in scopes:
+            readings = magnetic_readings(manifest, scope)
             for model in inventory.magnetic_models(scope, paths, metadata):
                 if model.tag not in tags:
                     continue
@@ -171,19 +183,21 @@ def read_magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
                 # The evidence reads the base bodies and the interpretable mask, no variant.
                 result = None if withheld else inventory.volume_inventory(model, variants=False)
                 if result is not None:
-                    cells.append(lattice_cells(model, result, label)[1])
+                    cells.append(lattice_cells(model, result, label, readings=readings)[1])
                     bodies += [(label, run_id, body) for body in result.bodies]
                 facts.append(
                     {
                         "run": run_id,
                         "model": model.key,
+                        "source": label,
                         "path": str(model.path),
                         "bodies": len(result.bodies) if result is not None else 0,
                         "read": not withheld,
+                        "survey_files": len(readings),
                         **model.support.fields(),
                     }
                 )
-    return cells, bodies, facts
+    return _one_per_place(cells, facts), bodies, facts
 
 
 def missing_reasons(
@@ -209,6 +223,30 @@ def missing_reasons(
     }
 
 
+def _one_per_place(cells: list, facts: list[dict[str, Any]]) -> list:
+    """``cells`` with each place several models of the same readings interpret owned by one
+    (``deposit_evidence.one_per_place``), each model's record (``facts``, by its ``source``)
+    counting the interpreted places another model owns, by owner."""
+
+    import numpy as np
+
+    from mining_pipeline.core.interpretation.deposit_evidence import one_per_place
+
+    cells = one_per_place(cells)
+    records = {item.get("source"): item for item in facts}
+    for item in cells:
+        record = records.get(item.source)
+        if item.owner is None or record is None:
+            continue
+        interpreted = item.supported & np.isfinite(item.value)
+        owned = {
+            name: int((interpreted & (item.owner == index)).sum())
+            for index, name in enumerate(item.owners)
+        }
+        record["places_owned_by"] = {name: count for name, count in owned.items() if count}
+    return cells
+
+
 def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
@@ -216,7 +254,10 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
 
     The resistivity is read once per joint model, whatever its chargeability fits, and is
     withheld only where its own fit and DC depth of investigation fail
-    (``ip.model_support.resistivity_model_support``)."""
+    (``ip.model_support.resistivity_model_support``). Where a joint 3-D model and a 2.5-D
+    section of one of its lines interpret the same place, it is owned by one
+    (``deposit_evidence.one_per_place``), as are places two joint models of the same lines
+    share."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -252,6 +293,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
                 {
                     "run": run_id,
                     "model": model.scope,
+                    "source": label,
                     "bodies": len(result.bodies) if result is not None else 0,
                     "read": not withheld,
                     **model.support.fields(),
@@ -276,6 +318,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
             {
                 "run": run_id,
                 "model": "resistivity",
+                "source": label,
                 "shells": shells,
                 "read": layer is not None,
                 **support.fields(),
@@ -292,12 +335,13 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
             {
                 "run": line.run_id,
                 "line": line.line_id,
+                "source": label,
                 "threshold": line.chargeable_mv_v,
                 "read": not withheld,
                 **support.fields(),
             }
         )
-    return cells, resistivity, bodies, facts
+    return _one_per_place(cells, facts), _one_per_place(resistivity, facts), bodies, facts
 
 
 @dataclass(frozen=True)
