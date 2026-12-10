@@ -416,7 +416,8 @@ def _covered(
 ) -> Support | None:
     """The support of a level read from ``cells`` model cells at the plan positions ``xy``: the
     share of the target's plan they see, which the observation counts as (a power prior whose
-    weight is that share; Ibrahim and Chen 2000). ``None`` where they see none of it."""
+    weight is that share; Ibrahim and Chen 2000), however small. ``None`` where they see none
+    of it."""
 
     seen = np.concatenate(xy) if xy else np.empty((0, 2))
     share = coverage(target.footprint, seen, cuts["coverage_within_m"])
@@ -973,9 +974,9 @@ def ip_level(
     target (a 2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
     A fit of which the target holds more than half cannot judge it (:func:`_holds_most`) and is
-    left out; where no fit can, the level is not observed. Nor is it where the fits that judge
-    the target see less than ``minimum_coverage`` of its plan (:func:`coverage`); above that the
-    observation counts as the share they see. Chargeable ground is conductive or resistive by
+    left out; where no fit can, the level is not observed. The observation counts as the share
+    of the target's plan the fits that judge it see (:func:`coverage`), however small: a line
+    speaks for the strip it sees and no more. Chargeable ground is conductive or resistive by
     the median resistivity, by support, of its cells inside their model's resistivity DOI only.
 
     Every share is a share of ground: within a fit each cell counts by its volume (a section's
@@ -1043,6 +1044,8 @@ def ip_level(
         return _unobserved(why)
     count = sum(part.count for part in scored)
     support = _covered(target, [part.xy() for part in scored], cuts, count, "IP fits")
+    if support is None:
+        return _unobserved("the IP cells under it see none of its plan")
 
     def chargeable(parts: Sequence[_Part]) -> tuple[float, float, float, bool]:
         share = _pool(parts, lambda part: part.share("chargeable"))
@@ -1052,7 +1055,6 @@ def ip_level(
         return share, expected, ratio, found and share >= cuts["chargeable_minimum_share"]
 
     share, expected, ratio, is_chargeable = chargeable(scored)
-    covered = support.covered_share if support is not None else 0.0
     measure: dict[str, Any] = {
         "cells": count,
         "models": [
@@ -1062,15 +1064,8 @@ def ip_level(
         "chargeable_share": share,
         "run_chargeable_share": expected,
         "chargeable_ratio": ratio,
-        "covered_share": covered,
+        "covered_share": support.covered_share,
     }
-    if support is None or covered is None or covered < cuts["minimum_coverage"]:
-        return _unobserved(
-            f"the IP fits that judge it see {100 * (covered or 0.0):.0f} % of its plan within "
-            f"{cuts['coverage_within_m']:g} m of a cell they interpret, less than the "
-            f"{100 * cuts['minimum_coverage']:.0f} % needed to speak for it",
-            **measure,
-        )
     sources = tuple(part.cells.source for part in scored)
     representation = _representation(
         scored,

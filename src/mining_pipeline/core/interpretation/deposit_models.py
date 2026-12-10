@@ -154,7 +154,6 @@ CUTS: dict[str, tuple[str, ...]] = {
         "adjacent_within_m",
         "area_depth_m",
         "coverage_within_m",
-        "minimum_coverage",
     ),
     "resistivity": ("shell_minimum_share", "area_depth_m", "coverage_within_m"),
     "geochemistry": (
@@ -192,7 +191,7 @@ _PERCENTILES = frozenset(
         "rock_strong_percentile",
     }
 )
-_WEIGHTS = frozenset({"rock_family_weight", "minimum_coverage"})
+_WEIGHTS = frozenset({"rock_family_weight"})
 #: What a licence's prior may rest on: evidence the scoring never reads. The catalogue defines
 #: each (``priors.basis_kinds``) and must declare exactly these.
 PRIOR_BASES = ("regional_setting", "belt_deposits", "base_rate", "uninformative")
