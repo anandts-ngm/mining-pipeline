@@ -168,6 +168,22 @@ def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
     assert grid[0, 9, 9] == 0.0
 
 
+def test_the_drill_calculation_marks_halo_ground_by_the_deposit_evidences_rule():
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.proximity import halo
+
+    values = np.zeros(GRID.shape)
+    values[4:6, 4:6, 4:6] = 10.0
+    member = GridMember("mag", values.ravel(), np.ones(GRID.count, bool))
+    found = halo_values(member, GRID, high_percentile=99.5, low_percentile=60, distance_m=15.0)
+    high, low = values.ravel() >= 10.0, values.ravel() <= 0.0
+    assert np.array_equal(found.values.astype(bool), halo(cell_centres(GRID), high, low, 15.0))
+    grid = found.values.reshape(GRID.shape)
+    # In three dimensions: a cell diagonal to the high block in plan (14.1 m) is halo, one
+    # diagonal in all three (17.3 m) is not.
+    assert grid[3, 3, 4] == 1.0 and grid[3, 3, 3] == 0.0
+
+
 MAGNETIC_SPEC = {
     "reliability": 0.4,
     "threshold_percentiles": [85.0, 90.0, 95.0],

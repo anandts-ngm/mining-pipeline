@@ -196,16 +196,15 @@ def section_cells(line, source: str) -> Cells:
         [(line.line_id, frame)],
         SimpleNamespace(doi_threshold=line.doi_threshold, resistivity_split_ohm_m=None),
     )["resistivity_split_ohm_m"]
-    if "depth_m" in frame:
-        depth = frame["depth_m"].to_numpy(float)
-    else:
-        raise ValueError(f"{source}: the section records no depth below ground")
+    for column, what in (("depth_m", "depth below ground"), ("elevation_m", "elevation")):
+        if column not in frame:
+            raise ValueError(f"{source}: the section records no {what} of its cells")
     return Cells(
         source=source,
         method="ip_2d",
         x=frame["easting"].to_numpy(float),
         y=frame["northing"].to_numpy(float),
-        depth=depth,
+        depth=frame["depth_m"].to_numpy(float),
         value=frame["chargeability_mv_v"].to_numpy(float),
         supported=np.asarray(line.admitted("ip"), dtype=bool),
         resistivity=frame["resistivity_ohm_m"].to_numpy(float),
@@ -214,7 +213,7 @@ def section_cells(line, source: str) -> Cells:
         if math.isfinite(float(line.chargeable_mv_v))
         else None,
         resistivity_split_ohm_m=float(split) if split is not None else None,
-        z=frame["elevation_m"].to_numpy(float) if "elevation_m" in frame else None,
+        z=frame["elevation_m"].to_numpy(float),
     )
 
 
