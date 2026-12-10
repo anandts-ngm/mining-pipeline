@@ -158,7 +158,6 @@ def test_the_legend_shows_a_card_for_each_layer_on_the_screen(tmp_path):
         "scale:susceptibility",
         "scale:chargeability",
         "group:IP sections: chargeability",
-        "group:IP sections: resistivity",
     ]
     assert result["opening"] == [shown, None]
     # While the camera moves the legend stays; settled close over the western shell, the eastern

@@ -705,6 +705,28 @@ const SceneI18n = (() => {
         'wholly beyond the depth of investigation; drawn faint': 'бүхэлдээ судалгааны гүнээс цааш; бүдгээр зурсан',
         'Faint, at {0} %: cells beyond the depth of investigation, which the readings constrain too weakly to draw as a body': 'Бүдэг, {0} %: судалгааны гүнээс цаашх нүднүүд; хэмжилт тэдгээрийг биет болгон зурахуйц хангалттай тодорхойлдоггүй',
         "Drawn see-through in its shell's colour, over the shell.": 'Биетийнхээ өнгөөр, биетийн дээгүүр нэвт харагдахаар зурсан.',
+        // The legend's key of marks (the owner's request of 10 December 2026): the reviewer's
+        // Геофизикийн гажлын биет and Биетүүдийг блокоор харуулах, the rest drafts.
+        'What the marks mean': 'Тэмдгийн тайлбар',
+        'Plain fill: a geophysical anomaly body or a deposit-hypothesis body': 'Энгийн будаг: геофизикийн гажлын биет эсвэл ордын таамаглалын биет',
+        "A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.": 'Соронзон мэдрэх чадвар, цэнэгжих чадвар, хувийн цахилгаан эсэргүүцэл эсвэл цахилгаан дамжуулах чанарын бүрхүүл, эсвэл ордын таамаглалын биет. Бүрхүүлийн өнгө нь юуг хэмжсэнийг болон тухайн хэмжигдэхүүний тогтмол шкал дээрх түвшинг нь заах бөгөөд утгыг нь доорх өнгөний шкалууд өгнө; ордын таамаглалын биетийн өнгийг доорх тэмдэглэгээнд нь нэрлэнэ.',
+        'Diagonal stripes: magnetisation amplitude (MVI)': 'Ташуу судал: соронзлолын далайц (MVI)',
+        'A magnetisation amplitude (MVI) shell, its certain core and widest extent. They share the susceptibility colour scale, so the stripes tell the two apart.': 'Соронзлолын далайцын (MVI) бүрхүүл, түүний тодорхой цөм ба хамгийн өргөн хүрээ. Тэдгээр нь соронзон мэдрэх чадвартай нэг өнгөний шкалыг хуваалцдаг тул судлаар нь хоёрыг ялгана.',
+        'Faint: cells beyond the depth of investigation': 'Бүдэг: судалгааны гүнээс цаашх нүднүүд',
+        "See-through: a shell's certain core or widest extent": 'Нэвт харагдах: бүрхүүлийн тодорхой цөм эсвэл хамгийн өргөн хүрээ',
+        "White glow, in three strengths: a deposit-hypothesis body's evidence": 'Цагаан гэрэлтэлт, гурван хүчээр: ордын таамаглалын биетийн нотолгоо',
+        "Coloured dot on a label: the body's leading deposit model": 'Шошгон дээрх өнгөт цэг: биетийн тэргүүлэх ордын загвар',
+        "In its leading deposit model's colour, whatever the body is filled in.": 'Биет ямар өнгөөр будагдсанаас үл хамааран тэргүүлэх ордын загварынх нь өнгөөр.',
+        'Sky blue: ground both magnetic and chargeable': 'Цэнхэр: соронзон бөгөөд цэнэглэгдэх газар',
+        'A coincidence volume: the cells a magnetic body and a chargeable body both hold.': 'Давхцлын эзлэхүүн: соронзон биет ба цэнэглэгдэх биет хоёулаа эзэлсэн нүднүүд.',
+        'Bodies drawn as the surface between the cell centres': 'Биетүүдийг нүднүүдийн төв хоорондох гадаргуугаар зурсан',
+        "Show bodies as blocks (raw, true cells), under Display, draws them as their model's cells instead.": 'Харагдац доорх «Биетүүдийг блокоор харуулах (түүхий, бодит нүднүүд)» нь тэдгээрийг загварынх нь нүднүүдээр зурна.',
+        "Bodies drawn as their model's raw cells": 'Биетүүдийг загварынх нь түүхий нүднүүдээр зурсан',
+        'Show bodies as blocks (raw, true cells), under Display, is on.': 'Харагдац доорх «Биетүүдийг блокоор харуулах (түүхий, бодит нүднүүд)» асаалттай байна.',
+        'Solid black line: the licence boundary': 'Хар тасралтгүй шугам: тусгай зөвшөөрлийн хил',
+        'Ticks and an arrow on an IP line: its stations and the way its chainage runs': 'ӨТ шугам дээрх хөндлөн зураас ба сум: шугамын цэгүүд ба зай өсөх чиглэл',
+        'Black stepped line on a section: the depth of investigation': 'Огтлол дээрх хар шатлалт шугам: судалгааны гүн',
+        'It steps along the boundary between the cells inside the judged depth of investigation and the faint cells beyond it.': 'Үнэлсэн судалгааны гүн доторх нүднүүд болон түүнээс цаашх бүдэг нүднүүдийн заагаар шатлан явна.',
         'Drawn as': 'Зурсан байдал',
         "Its model's cells of {0} m, as inverted; none smoothed": 'Загварынх нь {0} m-ийн нүднүүд, урвуу бодлогын гаргасан хэвээр; тэгшитгэлгүй',
         '{0} of its cells': 'нүднүүдийнх нь {0}',
@@ -840,6 +862,14 @@ const SceneI18n = (() => {
             "Өнгө нь нийтлэг өнгөний стандарт {0}-ийг мөрдөнө: бүрхүүл бүрийг утгаар нь бүх харагдацад нэг тогтмол логарифм шкалаар будна (соронзон мэдрэмж ба соронзлолын далайц, судалтай, — геофизикийн солонгон дээр 0.00001-ээс 0.1 SI хүртэл; цэнэглэгдэх чадвар — plasma дээр 1-ээс 100 mV/V хүртэл; хувийн цахилгаан эсэргүүцэл, мөн дамжуулагчийг эсэргүүцлээр нь — viridis дээр 1-ээс 100,000 ohm m хүртэл), ордын биетүүдийн нийтлэг гэрэлтэлт ба өнгөний ханалтаар; ӨТ-ийн зүсэлт бүрийг мөн ийм шкалаар ийм өнгөөр будна, харин тэмдэглэгээн дэх «Зүсэлт бүрийг өөрийн сунгалтаар» сонголт зүсэлт бүрийг өөрийн сунгалтаар палитрын бүрэн өнгөөр зурна; соронзон зүсэлт ба хэвтээ зүсэлт — геофизикийн солонго, бүх агуулга, цөмийн pXRF ангиуд мөн — YlOrRd."],
         ["Ground: {0}, the raster the 2-D packages draw on, drawn as grey relief shaded by its slopes, with no image laid on it (the owner's decision of 9 December 2026). The view draws model cells, measurements and mapped or designed vectors as they are; only the terrain (flat triangles between the heights of its grid), the surfaces of the shells and bodies (straight between their model's cell centres), the hole paths (minimum-curvature desurvey) and the relief shading are interpolated, and nothing is smoothed. The satellite, mineral-system, zonation and deposit maps and the magnetic and IP grids, interpolated surfaces, and their outlines stay in their packages and QGIS projects.",
             "Газрын гадарга: {0}, 2D багцуудын зурдаг растер, налуугаараа сүүдэрлэсэн саарал рельефээр, дээр нь ямар ч зураг тавилгүй зурсан (эзэмшигчийн 2026 оны 12-р сарын 9-ний шийдвэр). Харагдац нь загварын нүд, хэмжилт, зураглагдсан буюу төлөвлөсөн векторуудыг байгаагаар нь зурна; зөвхөн рельеф (торынх нь өндрүүдийн хоорондох хавтгай гурвалжнууд), бүрхүүл ба биетийн гадаргуу (загварынх нь нүдний төвүүдийн хооронд шулуунаар), цооногийн зам (хамгийн бага муруйлтын аргаар) ба рельефийн сүүдэрлэлт интерполяцлагдсан бөгөөд юу ч тэгшитгээгүй. Хиймэл дагуулын, ашигт малтмалын системийн, бүсчлэлийн ба ордын зураг, соронзон ба ӨТ-ийн тор, интерполяцлагдсан гадаргууд ба тэдгээрийн хүрээ шугамууд өөрсдийн багц ба QGIS төсөлд үлдэнэ."],
+        // A hung IP section's note (licence_scene.section_layers); the legend's key of marks says
+        // what its faint cells and black line mean. The two after it are the notes of a page
+        // written before 10 December 2026, which said both, for such a page drawn by this
+        // viewer (view_frames.with_viewer).
+        ["On the fixed scale its quantity's shells are drawn on ({0}). Each cell is a flat block of its own value's colour.",
+            "Хэмжигдэхүүнийхээ бүрхүүлүүдийг зурсан тогтмол шкалаар ({0}). Нүд бүр өөрийн утгын өнгөтэй хавтгай блок."],
+        ["Each line on its own 2nd-98th percentile stretch ({0}). Each cell is a flat block of its own value's colour.",
+            "Шугам бүр өөрийн 2–98-р перцентилийн сунгалттай ({0}). Нүд бүр өөрийн утгын өнгөтэй хавтгай блок."],
         ["On the fixed scale its quantity's shells are drawn on ({0}). Each cell is a flat block of its own value's colour; the cells beyond the run's depth of investigation are faint, at {1} of the opacity, and the black line steps along the boundary of the cells inside it.",
             "Хэмжигдэхүүнийхээ бүрхүүлүүдийг зурсан тогтмол шкалаар ({0}). Нүд бүр өөрийн утгын өнгөтэй хавтгай блок; ажиллагааны судалгааны гүнээс цаашх нүднүүд тод байдлын {1}-ээр бүдэг, хар шугам нь гүн доторх нүднүүдийн заагаар шатлан явна."],
         ["Each line on its own 2nd-98th percentile stretch ({0}). Each cell is a flat block of its own value's colour; the cells beyond the run's depth of investigation are faint, at {1} of the opacity, and the black line steps along the boundary of the cells inside it.",

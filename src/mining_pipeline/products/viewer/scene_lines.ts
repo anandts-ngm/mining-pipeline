@@ -53,8 +53,10 @@ const SceneLines = (() => {
     // Blueprint's black: that is the open feature's rim, kept for it alone
     // (color_ramps.RESERVED_SCENE_COLOURS).
     const DARK_CASING: Colour = [0.11, 0.129, 0.153], LIGHT_CASING: Colour = [0.965, 0.969, 0.976];
+    /** Whether a line of ``colour`` is dark: its luminance below a quarter. */
+    const dark = (colour: Colour) => 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2] < 0.25;
     /** The casing that reads round a line of ``colour``: light round a dark line, else dark. */
-    const casingFor = (colour: Colour): Colour => 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2] < 0.25 ? LIGHT_CASING : DARK_CASING;
+    const casingFor = (colour: Colour): Colour => dark(colour) ? LIGHT_CASING : DARK_CASING;
     // How far a line is pulled toward the eye, in its own drawn half widths at its distance: the
     // ground beside a line seen at a slant lies nearer the eye than the line within a few pixels.
     const PULL = 4;
@@ -216,5 +218,5 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         return {step, indices: [...chosen.values()].sort((a, b) => a - b)};
     }
     return {WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, PULL, VERTEX, FRAGMENT,
-        casingFor, geometry, frame, materials, reach, weightOf, stationNumbers};
+        dark, casingFor, geometry, frame, materials, reach, weightOf, stationNumbers};
 })();

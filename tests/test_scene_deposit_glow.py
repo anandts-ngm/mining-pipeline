@@ -256,8 +256,8 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     assert "Measured quantity (fill)" not in result["legendByModel"], result["legendByModel"]
     assert result["labelDotsByModel"] == result["labelDots"]
     assert np.abs(np.array(result["back"]) - centre).max() <= 2, (result["back"], centre)
-    # The legend: what was measured, the deposit types, the white glow by band and the bodies
-    # barren ground leads.
+    # The legend: what was measured, the deposit types, the white glow by band (its meaning in
+    # the key of marks) and the bodies barren ground leads.
     for words in (
         "Deposit-hypothesis bodies (7)",
         "Measured quantity (fill)",
@@ -270,7 +270,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "very strong, a Bayes factor above 150: brightest glow (2)",
         "positive, a Bayes factor of 3 to 20: faint glow (2)",
         "below 3: no glow (2)",
-        "Kass and Raftery, 1995",
+        "White glow, in three strengths: a deposit-hypothesis body's evidence",
         "Barren ground ranked first",
         "Barren ground ranked first, drawn as the rest: 2, 1 of them glowing",
     ):

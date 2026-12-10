@@ -162,9 +162,12 @@ const SceneSnapshot = (() => {
     // -------------------------------------------------------------------------------- the legend
     /** A swatch as the legend panel draws it: its colour, the darker one of its stripes, its
         opacity (a faint swatch's, as faint as what it keys is drawn), and how it is drawn
-        (striped, a dot as on a body's label, glowing, or an outline's dashes on a chip of light
-        ground). */
-    type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; round: boolean; glow: string; outline: string};
+        (striped, a dot as on a body's label, glowing, a line in the line's colour, solid, dashed,
+        ticked or stepped and on a chip of light ground where the line is dark, or an icon). */
+    type LineKind = "solid" | "dashed" | "ticked" | "stepped";
+    type Swatch = {colour: string; dark: string; opacity: number; stripes: boolean; round: boolean; glow: string;
+        line: {colour: string; kind: LineKind; chip: string} | null; icon: string};
+    const LINE_KINDS: LineKind[] = ["solid", "dashed", "ticked", "stepped"];
     type Tick = {at: number; text: string; marked: boolean};
     type Line =
         | {kind: "title" | "group" | "words"; text: string}
@@ -186,8 +189,11 @@ const SceneSnapshot = (() => {
         // A striped swatch's first colour is its own, then its stripes'.
         const dark = stripes ? painted[painted.length - 1] : "";
         const colour = stripes ? painted[0] : base || painted[0] || "rgb(128,128,128)";
+        const kind = LINE_KINDS.find(name => el.classList.contains(name));
         return {colour, dark: dark || colour, opacity: parseFloat(style.opacity) || 1, stripes, round: el.classList.contains("dot"),
-            glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "", outline: el.classList.contains("dashed") ? style.getPropertyValue("--dash").trim() : ""};
+            glow: el.classList.contains("glow") ? style.getPropertyValue("--glow").trim() : "",
+            line: el.classList.contains("line") && kind ? {colour: style.getPropertyValue("--dash").trim(), kind, chip: el.classList.contains("chip") ? base : ""} : null,
+            icon: el.dataset.icon || ""};
     }
     function scaleBar(el: HTMLElement): Line {
         const at = (span: HTMLElement) => (parseFloat(span.style.left) || 0) / 100;
@@ -313,9 +319,22 @@ const SceneSnapshot = (() => {
     }
     function drawSwatch(ctx: CanvasRenderingContext2D, s: Swatch, x: number, y: number, size: number) {
         ctx.save(); ctx.globalAlpha *= s.opacity;
-        if (s.outline) {
-            ctx.fillStyle = "#d8d2c4"; ctx.fillRect(x, y, size, size); ctx.fillStyle = s.outline;
-            for (const k of [0, 0.6]) ctx.fillRect(x + k * size, y + 0.42 * size, 0.4 * size, 0.16 * size);
+        if (s.line) {
+            // Each piece of the line a bar: x, y, width and height as shares of the swatch.
+            const bar = (a: number, b: number, w: number, h: number) => ctx.fillRect(x + a * size, y + b * size, w * size, h * size), t = 0.14;
+            if (s.line.chip) { ctx.fillStyle = s.line.chip; ctx.fillRect(x, y, size, size); }
+            ctx.fillStyle = s.line.colour;
+            if (s.line.kind === "dashed") for (const k of [0, 0.6]) bar(k, 0.5 - t / 2, 0.4, t);
+            else if (s.line.kind === "stepped") { bar(0, 0.25, 0.56, t); bar(0.44, 0.25, t, 0.5); bar(0.44, 0.75 - t, 0.56, t); }
+            else {
+                bar(0, 0.5 - t / 2, 1, t);
+                if (s.line.kind === "ticked") for (const k of [0.17, 0.5, 0.83]) bar(k - t / 2, 0.2, t, 0.6);
+            }
+            ctx.restore(); return;
+        }
+        if (s.icon) {
+            ctx.translate(x, y); ctx.scale(size / 16, size / 16); ctx.fillStyle = s.colour;
+            ctx.fill(new Path2D(SceneIcons.path(s.icon)), "evenodd");
             ctx.restore(); return;
         }
         if (s.glow) { ctx.shadowColor = s.glow; ctx.shadowBlur = 0.6 * size; }

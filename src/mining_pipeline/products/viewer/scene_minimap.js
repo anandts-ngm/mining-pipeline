@@ -9,21 +9,13 @@ const SceneMinimap = (() => {
     const letter = (code) => typeof SceneI18n !== "undefined" ? SceneI18n.letter(code) : code;
     // The largest the map is drawn, in CSS pixels, and the margin kept inside it.
     const WIDTH = 200, MAX_HEIGHT = 160, MIN_HEIGHT = 80, MARGIN = 6;
-    // The light ground a dark line is drawn on, the colour of a dashed legend swatch's chip.
-    const LIGHT_GROUND = "#d8d2c4";
-    // A line as dark as this or darker (its relative luminance, 0 to 255) is drawn on the light
-    // ground: the licence boundary and the areas' outlines are black.
-    const DARK = 80;
-    const darkLine = (css) => {
-        const rgb = /rgb\((\d+),(\d+),(\d+)\)/.exec(css.replace(/\s/g, ""));
-        return !!rgb && 0.2126 * +rgb[1] + 0.7152 * +rgb[2] + 0.0722 * +rgb[3] <= DARK;
-    };
     // A dashed line's dash and gap, in line widths.
     const DASH = [4, 2.5];
-    // The page's colours the map draws its camera and its words in, the custom properties of the
-    // page's style named here (Blueprint's blue 5 for the camera, its gold 5 for the point it looks
-    // at, the text's light gray 5), with the same colours where the style gives none.
-    const COLOURS = { camera: ["--map-camera", "#8abbff"], target: ["--map-target", "#fbd065"], text: ["--text", "#f6f7f9"] };
+    // The page's colours the map draws its camera, its words and the light ground under a dark
+    // line in, the custom properties of the page's style named here (Blueprint's blue 5 for the
+    // camera, its gold 5 for the point it looks at, the text's light gray 5, and the chip a dark
+    // line's legend swatch lies on), with the same colours where the style gives none.
+    const COLOURS = { camera: ["--map-camera", "#8abbff"], target: ["--map-target", "#fbd065"], text: ["--text", "#f6f7f9"], chip: ["--line-chip", "#d8d2c4"] };
     /** ``extent`` is the plan's west, south, east and north in world metres; ``onPick`` takes the
         easting and northing of a click. The map is drawn only while its panel is shown. */
     function create(host, extent, onPick) {
@@ -66,8 +58,8 @@ const SceneMinimap = (() => {
             context.clearRect(0, 0, width, height);
             context.lineJoin = "round";
             context.lineCap = "round";
-            // A dark line is drawn over a band of light ground, as a dashed legend swatch shows
-            // it: the map's own dark ground would hide it.
+            // A dark line (``chip``) is drawn over a band of light ground, as its legend swatch
+            // shows it: the map's own dark ground would hide it.
             for (const line of lines) {
                 if (line.points.length < 2)
                     continue;
@@ -76,8 +68,8 @@ const SceneMinimap = (() => {
                     context.lineTo(x, y);
                 else
                     context.moveTo(x, y); });
-                if (darkLine(line.colour)) {
-                    context.strokeStyle = LIGHT_GROUND;
+                if (line.chip) {
+                    context.strokeStyle = colour("chip");
                     context.lineWidth = line.width + 1.6;
                     context.stroke();
                 }

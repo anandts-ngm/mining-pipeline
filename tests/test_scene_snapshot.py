@@ -184,15 +184,16 @@ def test_the_snapshots_legend_is_the_panels_grouped_entries_kept_within_the_pict
     )  # fmt: skip
     assert "error" not in result, result
     width, height = result["view"]
-    # With room for all of it, the picture's legend is the panel's: its entries in its order
-    # (less one whose lines are all notes), the two bodies one entry, grouped as the panel
+    # With room for all of it, the picture's legend is the panel's: its entries in its order,
+    # the key of marks first with its rows, the two bodies one entry, grouped as the panel
     # groups them with its counts, and no row for each body.
     tall = result["tall"]
     assert tall["left"] == 0 and len(tall["columns"]) == 1
     titles = [words for kind, words in tall["lines"] if kind == "title"]
-    assert titles == [title for title in result["panel"] if title != "Depth of investigation"]
-    assert titles[0] == "Deposit-hypothesis bodies (2)"
+    assert titles == result["panel"]
+    assert titles[:2] == ["What the marks mean", "Deposit-hypothesis bodies (2)"]
     lines = [words for _, words in tall["lines"]]
+    assert "White glow, in three strengths: a deposit-hypothesis body's evidence" in lines
     # Colour bodies by deposit model is on when the page opens, so the deposit types are the
     # bodies' colour.
     for words in (

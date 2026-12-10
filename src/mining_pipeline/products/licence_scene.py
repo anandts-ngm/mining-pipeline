@@ -720,9 +720,11 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     the IP index, resistivity by the DC index), are drawn faint, at
     ``scene_compose.BEYOND_DOI_OPACITY``, and the depth of investigation is the black line of
     pixels along their boundary with the cells it admits (:func:`doi_steps`), stepping with the
-    cells. The curtain hangs from above the ground down to ``DEPTH_MARGIN`` of its height below
-    the deepest cell admitted (:func:`cell_window`), as deep as the IP package draws its sections
-    below their depth of investigation, the section's display grid (``section``,
+    cells. Whether a section draws either is recorded (``beyond_doi``, ``doi_line``), so the
+    legend's key of marks explains them while it is shown, and its note does not. The curtain
+    hangs from above the ground down to ``DEPTH_MARGIN`` of its height below the deepest cell
+    admitted (:func:`cell_window`), as deep as the IP package draws its sections below their
+    depth of investigation, the section's display grid (``section``,
     ``ip_section_display.line_section``) re-hung the same depth below the view's terrain, so the
     section's top meets the ground the holes and shells are drawn on.
 
@@ -773,21 +775,19 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     k = np.arange(len(picked) - 1) * 2
     faces = np.r_[np.c_[k, k + 1, k + 2], np.c_[k + 1, k + 3, k + 2]]
     columns_of = {"chargeability": "chargeability_mv_v", "resistivity": "resistivity_ohm_m"}
-    words = (
-        "Each cell is a flat block of its own value's colour; the cells beyond the run's depth "
-        f"of investigation are faint, at {BEYOND_DOI_OPACITY:g} of the opacity, and the black "
-        "line steps along the boundary of the cells inside it."
-    )
+    # The faint cells and the black line are explained by the legend's key of marks, not the note.
+    words = "Each cell is a flat block of its own value's colour."
     layers = []
     for name in ("chargeability", "resistivity"):
         values = np.where(found, cells[columns_of[name]].to_numpy(float)[number], np.nan)
         resolved = found & np.asarray(admitted[name], bool)[number]
+        beyond = found & ~resolved
         line_pixels = doi_steps(resolved, found)
         scale = section.scales[name]
         fixed = color_ramps.shell_scale_rgba(values, name, scale.unit)
         stretched = color_ramps.colourize(values, scale)
         for rgba in (fixed, stretched):
-            faint = found & ~resolved & (rgba[..., 3] > 0)
+            faint = beyond & (rgba[..., 3] > 0)
             rgba[faint, 3] = round(255 * BEYOND_DOI_OPACITY)
             rgba[line_pixels & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
         shell_scale = color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[name]]
@@ -816,6 +816,8 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
             visible=visible and name == "chargeability",
         )
         layer["stretch_image"] = png_data_uri(stretched)
+        layer["beyond_doi"] = bool(beyond.any())
+        layer["doi_line"] = bool(line_pixels.any())
         # The line the curtain hangs from, and its frame: its top along the ground, as deep as
         # it is hung, ticked every CURTAIN_TICK_M down both ends (the view's SceneLines).
         layer["line_id"] = line.line_id

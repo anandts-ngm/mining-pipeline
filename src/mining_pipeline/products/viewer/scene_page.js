@@ -97,11 +97,23 @@
     // How opaque a body's cells beyond its model's depth of investigation, and a shell's certain
     // core or widest extent, are drawn (scene_three), which the legend's swatches and the notes say.
     const FAINT_BEYOND = S.faint?.beyond_doi ?? 0.3, FAINT_ENSEMBLE = S.faint?.ensemble ?? 0.35;
+    /** A colour's red, green and blue as whole numbers to 255, and as CSS. */
+    const rgb = (colour) => colour.map(v => Math.round(v * 255)), css = (colour) => `rgb(${rgb(colour).join(',')})`;
     /** A legend swatch's CSS background: the colour, striped in a darker shade for a striped shell. */
     function swatchBackground(c, striped) {
-        const rgb = `rgb(${c[0]},${c[1]},${c[2]})`, dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`;
-        return striped ? `repeating-linear-gradient(135deg,${rgb} 0 3px,${dark} 3px 5px)` : rgb;
+        const fill = `rgb(${c[0]},${c[1]},${c[2]})`, dark = `rgb(${Math.round(c[0] * 0.55)},${Math.round(c[1] * 0.55)},${Math.round(c[2] * 0.55)})`;
+        return striped ? `repeating-linear-gradient(135deg,${fill} 0 3px,${dark} 3px 5px)` : fill;
     }
+    /** A legend swatch of a line as the view draws it on the ground, in ``colour``: solid, dashed
+        (the sub-areas' outlines), ticked across (an IP line's stations) or stepped (a section's line
+        of the depth of investigation). A dark line is drawn on a chip of light ground, as it lies on
+        the grey relief, since the panel's own dark ground would hide it; a light one, which the view
+        cases in a dark rim, on the panel itself (SceneLines.dark). The snapshot draws the same kinds
+        (SceneSnapshot). */
+    function lineSwatch(colour, kind) { return `<span class="sw line ${kind}${SceneLines.dark(colour) ? ' chip' : ''}" style="--dash:${css(colour)}"></span>`; }
+    /** A legend swatch of the icon ``name`` (SceneIcons) in the panel's muted text colour, which the
+        snapshot draws from the same path (SceneSnapshot). */
+    function iconSwatch(name) { return `<span class="sw icon" data-icon="${name}" style="--icon-image:${escapeHTML(SceneIcons.image(name, '#000'))}"></span>`; }
     // Every drill hole is named when the page opens, the historical ones as the holes of 2026; the
     // label placer leaves out a name that finds no room (SceneLabels.place).
     let showGround = true, showDepths = false, showBoundary = true, labelHistorical = true;
@@ -240,6 +252,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // before 30 November 2026 records no glow band, and glows by its evidence, barren ground first
     // not at all.
     const GLOW = { positive: 0.35, strong: 0.7, 'very strong': 1 };
+    /** A legend swatch of the white glow of the band ``band``: a dark chip lit by the glow as
+        strongly as a body of that band glows ('none' for a body too weak to glow, unlit). */
+    function glowSwatch(band) { return `<span class="sw${band === 'none' ? '' : ' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(sceneStyle.glow).join(',')},${band === 'none' ? 0 : GLOW[band]})"></span>`; }
     function glowOf(i) { const deposit = S.bodies[i].deposit; return deposit && !ghostBody(i) ? GLOW[deposit.glow ?? deposit.evidence ?? ''] ?? 0 : 0; }
     // A deposit body's leading deposit model's colour, null on a page written before the bodies were
     // filled by their quantity (7 December 2026), whose bodies are filled in it already.
@@ -2203,6 +2218,63 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         legendViewTimer = setTimeout(() => { if (legendViewKey() !== legendView)
             updateLegend(); }, 300);
     }
+    // The key of the marks (the owner's request of 10 December 2026, after the diagonal stripes of
+    // the magnetisation amplitude shells were taken for a fault of the drawing): what each way the
+    // view marks a thing says, a row a mark, each with the swatch the legend draws that mark with,
+    // shown only while a layer on the screen draws the mark. It heads the legend and switches
+    // nothing. What a mark means is said here alone: the entries below keep their names and values.
+    // A line whose own entry shows and names it (a drilled or proposed hole, a trench, a sub-area's
+    // dashed outline) has no row here.
+    function marksEntry() {
+        const shown = meshes.map((_, i) => i).filter(i => visible[i] && !ghostBody(i) && inView(`body:${i}`)), first = (test) => shown.find(test);
+        const plain = first(i => !meshes[i].stripes && certaintyOf[i] < 0 && !isCoincidence(i)), striped = first(i => !!meshes[i].stripes);
+        const beyond = first(i => !!(S.bodies[i].cell_mask?.beyond || S.bodies[i].surface?.beyond)), certain = first(i => certaintyOf[i] >= 0), coincidence = first(isCoincidence);
+        const deposits = shown.filter(isDeposit), glowing = deposits.some(i => glowOf(i) > 0);
+        // The hung IP sections shown that record their cells beyond the depth of investigation and
+        // the line along them (a page written before 10 December 2026 records neither, and says both
+        // in each section's note), and the 3-D model a slice is drawn of.
+        const hung = textured.filter(m => !isTrench(m) && texturedVisible[m.toggle] && inView(texturedKey(m))).map(m => m.index);
+        const model = MODELS.find(m => m.key === sections?.drawn()) ?? MODELS.find(m => m.key === volumes?.drawn());
+        const middle = (colours) => { const kept = (colours || []).filter(c => /^#[0-9a-f]{6}$/i.test(c)); return kept[Math.floor(kept.length / 2)] || ''; };
+        const faintSection = hung.find(i => S.textured[i].beyond_doi), faint = beyond !== undefined ? swatchBackground(rgb(meshes[beyond].colour), !!meshes[beyond].stripes)
+            : faintSection !== undefined ? middle(texturedLegend(faintSection).colours) : model ? middle(SHELL_SCALES[model.scale]?.colours) : '';
+        const doiLine = hung.some(i => S.textured[i].doi_line) || !!sections?.drawn();
+        const ipLine = (S.overlays || []).find((ov, oi) => { if (!overlayVisible[oi] || ov.label_role !== 'line')
+            return false; const rings = Array.isArray(ov.rings) ? ov.rings : overlayRings[oi]; return !rings || rings.some(r => !!r.stations); });
+        const sw = (background, opacity = 1) => `<span class="sw" style="background:${background}${opacity < 1 ? `;opacity:${opacity}` : ''}"></span>`;
+        const row = (symbol, words, tip = '') => `<div${tip ? ` title="${escapeHTML(tip)}"` : ''}>${symbol}${escapeHTML(words)}</div>`;
+        const rows = [];
+        if (plain !== undefined)
+            rows.push(row(sw(swatchBackground(rgb(meshes[plain].colour), false)), say('Plain fill: a geophysical anomaly body or a deposit-hypothesis body'), say("A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.")));
+        if (striped !== undefined)
+            rows.push(row(sw(swatchBackground(rgb(meshes[striped].colour), true)), say('Diagonal stripes: magnetisation amplitude (MVI)'), say('A magnetisation amplitude (MVI) shell, its certain core and widest extent. They share the susceptibility colour scale, so the stripes tell the two apart.')));
+        if (faint)
+            rows.push(row(sw(faint, FAINT_BEYOND), say('Faint: cells beyond the depth of investigation'), format('Faint, at {0} %: cells beyond the depth of investigation, which the readings constrain too weakly to draw as a body', Math.round(100 * FAINT_BEYOND))));
+        if (certain !== undefined)
+            rows.push(row(sw(swatchBackground(rgb(meshes[certain].colour), !!meshes[certain].stripes), FAINT_ENSEMBLE), say("See-through: a shell's certain core or widest extent"), say("Drawn see-through in its shell's colour, over the shell.")));
+        if (glowing)
+            rows.push(row(Object.keys(GLOW).map(glowSwatch).join(''), say("White glow, in three strengths: a deposit-hypothesis body's evidence"), say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour.")));
+        // A deposit body is labelled, its dot before its name, while it glows or Label everything is on.
+        const labelled = deposits.find(i => labelEverything || !tooWeak(i));
+        if (labelled !== undefined)
+            rows.push(row(`<span class="sw dot" style="background:${css(modelColour(labelled) ?? meshes[labelled].colour)}"></span>`, say("Coloured dot on a label: the body's leading deposit model"), say("In its leading deposit model's colour, whatever the body is filled in.")));
+        if (coincidence !== undefined)
+            rows.push(row(sw(css(meshes[coincidence].colour)), say('Sky blue: ground both magnetic and chargeable'), say('A coincidence volume: the cells a magnetic body and a chargeable body both hold.')));
+        // How the bodies shown are drawn, which Show bodies as blocks switches; a body its page gives no
+        // surface (one written before 10 December 2026) is drawn as its cells whatever the switch.
+        const surface = shown.some(i => !bodiesAsBlocks && !!S.bodies[i].surface), cells = shown.some(i => bodiesAsBlocks || !S.bodies[i].surface);
+        if (surface)
+            rows.push(row(iconSwatch('surface'), say('Bodies drawn as the surface between the cell centres'), say("Show bodies as blocks (raw, true cells), under Display, draws them as their model's cells instead.")));
+        if (cells)
+            rows.push(row(iconSwatch('volume'), say("Bodies drawn as their model's raw cells"), bodiesAsBlocks ? say('Show bodies as blocks (raw, true cells), under Display, is on.') : ''));
+        if (showBoundary && !localHole && (S.boundary || []).length)
+            rows.push(row(lineSwatch(sceneStyle.boundary, 'solid'), say('Solid black line: the licence boundary')));
+        if (ipLine)
+            rows.push(row(lineSwatch(ipLine.classes[0]?.colour ?? sceneStyle.outline_fallback, 'ticked'), say('Ticks and an arrow on an IP line: its stations and the way its chainage runs')));
+        if (doiLine)
+            rows.push(row(lineSwatch(sceneStyle.doi_line ?? sceneStyle.boundary, 'stepped'), say('Black stepped line on a section: the depth of investigation'), say('It steps along the boundary between the cells inside the judged depth of investigation and the faint cells beyond it.')));
+        return rows.length ? { key: 'marks', order: -1, html: `<div class="entry" id="legend-marks"><b>${escapeHTML(say('What the marks mean'))}</b>${rows.join('')}</div>` } : null;
+    }
     // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
     function updateLegend() {
         if (!switchingArea)
@@ -2225,7 +2297,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         legend.prune();
         const hidden = new Set(legend.hidden), held = (key, selector) => !!legend.remembered(key)?.includes(selector);
         const entries = [], title = (words) => `<div class="entry"><b>${escapeHTML(words)}</b></div>`;
-        const rgb = (colour) => colour.map(v => Math.round(v * 255)), css = (colour) => `rgb(${rgb(colour).join(',')})`;
+        const marks = marksEntry();
+        if (marks)
+            entries.push(marks);
         // The proposed holes shown, all of them switched by their areas' ticks.
         const proposedTicks = Object.keys(proposedAreaOn).map(area => `input[data-proposed="${CSS.escape(area)}"]`);
         const proposed = proposedLegend();
@@ -2278,12 +2352,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             entries.push({ key, order: legendOrder(categoryOf(bd, 'body'), 1000 + i), ticks: [`input[data-i="${i}"]`],
                 html: `<div class="entry${ghostBody(i) ? ' ghost' : ''}"><span class="sw" style="background:${swatchBackground(rgb(m.colour), !!meshes[i].stripes)}"></span>${escapeHTML(shellName(bd))}${scopeWhere(bd) ? ` <small>${escapeHTML(scopeWhere(bd))}</small>` : ''}</div>` });
         });
-        // While a body or shell shown has cells beyond its model's depth of investigation, an entry
-        // says they are drawn faint and why, with the swatch of the first.
-        const faint = meshes.map((_, i) => i).find(i => visible[i] && !ghostBody(i) && inView(`body:${i}`) && !!S.bodies[i].cell_mask?.beyond);
-        if (faint !== undefined)
-            entries.push({ key: 'depth-of-investigation', order: legendOrder(categoryOf(S.bodies[faint], 'body'), 900000), html: `<div class="entry"><b>${escapeHTML(say('Depth of investigation'))}</b>`
-                    + `<div><span class="sw" style="background:${swatchBackground(rgb(meshes[faint].colour), !!meshes[faint].stripes)};opacity:${FAINT_BEYOND}"></span>${escapeHTML(format('Faint, at {0} %: cells beyond the depth of investigation, which the readings constrain too weakly to draw as a body', Math.round(100 * FAINT_BEYOND)))}</div></div>` });
         // The coincidence volumes share one entry.
         const coincident = meshes.map((m, i) => ({ m, i })).filter(({ i }) => isCoincidence(i) && !(visible[i] && away(i)) && (visible[i] || held('coincidence', `input[data-i="${i}"]`)));
         if (coincident.length)
@@ -2316,7 +2384,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                         barrenGlowing++;
                 }
             });
-            const glowSwatch = (band) => `<span class="sw${band === 'none' ? '' : ' glow'}" style="background:#3a3d42;--glow:rgba(${rgb(sceneStyle.glow).join(',')},${band === 'none' ? 0 : GLOW[band]})"></span>`;
             const dotted = fills.size > 0;
             entries.push({ key: 'deposits', order: legendOrder('deposits', 0), ticks: deposits.map(({ i }) => `input[data-i="${i}"]`), html: `<div class="entry"><b>${escapeHTML(say('Deposit-hypothesis bodies'))} (${deposits.length})</b>`
                     + (dotted ? `<div class="grp">${escapeHTML(say('Measured quantity (fill)'))}</div>`
@@ -2325,7 +2392,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + [...models.values()].map(row => `<div><span class="sw${dotted ? ' dot' : ''}" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
                     + `<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
-                    + `<div><small>${escapeHTML(say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour."))}</small></div>`
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
                     + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. A body too weak to glow is labelled only while the pointer rests on it or its details are open, or while Label everything, under Display, is on. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
@@ -2336,7 +2402,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         const certain = meshes.map((_, i) => i).filter(i => certaintyOf[i] >= 0 && visible[i] && !away(i));
         if (certain.length)
             entries.push({ key: 'certainty', order: legendOrder('certainty', 0), ticks: certain.map(i => `input[data-i="${i}"]`),
-                html: `<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b>${certain.map(i => `<div><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour), !!meshes[i].stripes)};opacity:${FAINT_ENSEMBLE}"></span>${escapeHTML(shellName(S.bodies[certaintyOf[i]]))} · ${escapeHTML(say(CERTAINTY_ROWS[S.bodies[i].certainty || ''] ?? S.bodies[i].name))}</div>`).join('')}<div><small>${escapeHTML(say("Drawn see-through in its shell's colour, over the shell."))}</small></div></div>` });
+                html: `<div class="entry"><b>${escapeHTML(say('How certain each body is'))}</b>${certain.map(i => `<div><span class="sw" style="background:${swatchBackground(rgb(meshes[i].colour), !!meshes[i].stripes)};opacity:${FAINT_ENSEMBLE}"></span>${escapeHTML(shellName(S.bodies[certaintyOf[i]]))} · ${escapeHTML(say(CERTAINTY_ROWS[S.bodies[i].certainty || ''] ?? S.bodies[i].name))}</div>`).join('')}</div>` });
         // A group the tree lists under several areas, and an outline layer listed once per area under
         // one name, keep one legend entry each, over the members shown.
         const toggleTick = (m) => `input[data-tx="${CSS.escape(m.toggle)}"]`;
@@ -2373,8 +2439,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             entries.push({ key: 'proposed-trenches', order: legendOrder('drilling', 300000), ticks: [...new Set(planned.map(toggleTick))],
                 html: `<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length || planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, its walls upright for their lowest 1.52 m, pits as square pits, nothing where nothing is dug; far off a line along what is dug, ticked at each bench and squared at each pit. Labelled with its id."))}</small></div></div>` });
         }
-        // A dashed outline's swatch is a row of its dashes on a chip of light ground, as it is drawn on
-        // the grey ground; the panel's own dark ground would hide black ones.
+        // A dashed outline's swatch is a row of its dashes (lineSwatch).
         const outlines = new Map();
         (S.overlays || []).forEach((ov, oi) => {
             const name = ov.name || ov.title || '', key = `outline:${name}`, tick = `input[data-ov="${oi}"]`;
@@ -2390,7 +2455,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         });
         outlines.forEach(({ classes, dashed, ticks, category, first }, name) => {
             entries.push({ key: `outline:${name}`, order: legendOrder(category, 400000 + first), ticks,
-                html: `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = css(c.colour); return `<div><span class="sw${dashed ? ' dashed' : ''}" style="${dashed ? `--dash:${k}` : `background:${k}`}"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>` });
+                html: `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => `<div>${dashed ? lineSwatch(c.colour, 'dashed') : `<span class="sw" style="background:${css(c.colour)}"></span>`}${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`).join('')}</div>` });
         });
         if (isolated)
             prefix = `<div class="entry"><b>${escapeHTML(format('Isolated: {0}', isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`;
@@ -2667,7 +2732,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // The licence boundary over the sub-areas' outlines and the IP lines, each in its own colour and
     // pattern (the sub-areas' dashed), whether or not the 3-D view shows them.
     function minimapLines() {
-        const lines = [], css = (c) => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
+        const lines = [];
         (S.overlays || []).forEach((ov, oi) => {
             if (ov.label_role !== 'area' && ov.label_role !== 'line')
                 return;
@@ -2676,9 +2741,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return;
             const colours = {};
             ov.classes.forEach(c => { colours[c.key] = c.colour; });
-            rings.forEach(r => lines.push({ points: r.pts, colour: css(colours[r.cls] || sceneStyle.outline_fallback), width: 1.2, dashed: ov.line_style === 'dashed' }));
+            rings.forEach(r => { const colour = colours[r.cls] || sceneStyle.outline_fallback; lines.push({ points: r.pts, colour: css(colour), width: 1.2, dashed: ov.line_style === 'dashed', chip: SceneLines.dark(colour) }); });
         });
-        (S.boundary || []).forEach(ring => lines.push({ points: ring, colour: css(sceneStyle.boundary), width: 1.5 }));
+        (S.boundary || []).forEach(ring => lines.push({ points: ring, colour: css(sceneStyle.boundary), width: 1.5, chip: SceneLines.dark(sceneStyle.boundary) }));
         return lines;
     }
     // Where the camera stands and the ground its view takes in: each corner of the view's sight

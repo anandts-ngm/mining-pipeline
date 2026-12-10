@@ -247,8 +247,13 @@ def test_a_section_is_drawn_as_its_model_cells_with_the_doi_on_the_cell_step():
         "log",
     )
     assert legend["colours"] == color_ramps.shell_scale_legend("chargeability")["colours"]
-    assert "On the fixed scale its quantity's shells are drawn on (run-l1)" in legend["note"]
-    assert f"are faint, at {BEYOND_DOI_OPACITY:g} of the opacity" in legend["note"]
+    # The faint cells and the line are recorded for the legend's key of marks, which explains
+    # them; the note says only what the colours are.
+    assert legend["note"] == (
+        "On the fixed scale its quantity's shells are drawn on (run-l1). "
+        "Each cell is a flat block of its own value's colour."
+    )
+    assert [(layer["beyond_doi"], layer["doi_line"]) for layer in layers] == [(True, True)] * 2
     assert layers[1]["legend"]["scale"] == "resistivity"
     own = charge["stretch_legend"]
     assert (own["minimum"], own["maximum"]) == (
@@ -256,6 +261,12 @@ def test_a_section_is_drawn_as_its_model_cells_with_the_doi_on_the_cell_step():
         section.scales["chargeability"].maximum,
     )
     assert own["note"].startswith("Each line on its own 2nd-98th percentile stretch (run-l1)")
+    # A line whose every cell lies inside its depth of investigation draws neither.
+    line.cells["doi_index"] = line.cells["doi_dc_index"] = 0.1
+    inside = section_layers(
+        line, line_section(line), lambda e, n: np.full(np.shape(e), 1030.0), visible=True
+    )
+    assert [(layer["beyond_doi"], layer["doi_line"]) for layer in inside] == [(False, False)] * 2
 
 
 def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():

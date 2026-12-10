@@ -3,15 +3,15 @@
 /* The icons of the page's controls: each a filled path on a grid of 16 by 16 pixels, drawn in the
    colour of the text around it, so the page fetches nothing.
 
-   All but three are Blueprint's icons. Their path data is copied unchanged from the npm package
+   All but five are Blueprint's icons. Their path data is copied unchanged from the npm package
    @blueprintjs/icons 6.17.0 (src/generated/16px/paths/<name>.ts), Copyright Palantir
    Technologies, Inc., licensed under the Apache License, Version 2.0; the licence is
    viewer/LICENSE-blueprint.txt and the notice of what the view takes from Blueprint is
    viewer/NOTICE-blueprint.txt, and every page carries both in a comment in its head. Blueprint
-   has no icon for a section through a volume, for a model's cells at a cutoff, a ruler or a
-   drill hole, so the slice, volume, measure and hole icons are drawn here on the same grid in
-   the same manner: lines 2 pixels wide, corners rounded by 1 pixel, the path filled even-odd as
-   Blueprint fills its own.
+   has no icon for a section through a volume, for a model's cells at a cutoff, a surface
+   between cell centres, a ruler or a drill hole, so the slice, volume, surface, measure and hole
+   icons are drawn here on the same grid in the same manner: lines 2 pixels wide, corners
+   rounded by 1 pixel, the path filled even-odd as Blueprint fills its own.
 
    A control names its icon with a <scene-icon name="..."> element. This script is one of the few
    that run at the top of the page, before its data, so the element is defined before the parser
@@ -57,6 +57,9 @@ const SceneIcons = (() => {
         // Four cells, three filled and one left open, for the Volume tool: a model's cells at or
         // above a cutoff drawn, the rest not.
         "volume": "M2 1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm8 0h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zM2 9h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zm8 0h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zm1 2v2h2v-2z",
+        // A diamond of two flat facets, for a body drawn as the surface between its model's cell
+        // centres, in the legend's key of marks beside the Volume tool's cells for its blocks.
+        "surface": "M8 .5 15.5 8 8 15.5 .5 8zM7 4.34V11.66L3.34 8zM9 4.34 12.66 8 9 11.66z",
         // A ruler with a long tick in the middle and a short one either side, for the Measure tool.
         "measure": "M1 4h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v4h12V6h-2v2h-1V6H9v3H7V6H5v2H4V6z",
         // The ground, and a hole running down from it at about the rig's 60 degrees, for the hole
@@ -111,5 +114,5 @@ const SceneIcons = (() => {
             }
         });
     }
-    return {names: Object.keys(PATHS), blueprint: Object.keys(BLUEPRINT), drawn: Object.keys(DRAWN), draw, image};
+    return {names: Object.keys(PATHS), blueprint: Object.keys(BLUEPRINT), drawn: Object.keys(DRAWN), path: pathOf, draw, image};
 })();

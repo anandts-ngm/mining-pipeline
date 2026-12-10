@@ -531,6 +531,12 @@ type SceneTextured = Partial<SceneMeshRecord> & {
         deep it is hung and the depths its ends are ticked at (licence_scene's sections). */
     line_id?: string;
     frame?: {top: number[][]; depth_m: number; tick_m: number};
+    /** Whether an IP section draws cells beyond its run's depth of investigation, faint, and the
+        black line stepping along their boundary with the cells inside it, which the legend's key
+        of marks then explains; absent on a page written before 10 December 2026, whose section
+        notes say both. */
+    beyond_doi?: boolean;
+    doi_line?: boolean;
     /** Texture coordinates as base64 float32. */
     uv?: string;
     image: string | SceneAssetReference;
@@ -1208,7 +1214,9 @@ type Clip = {mode: 0} | ClipSlab | ClipAbove;
 
 /** A line on the overview map, in world eastings and northings, with its CSS colour and width,
     and whether it is dotted. */
-type MinimapLine = {points: number[][]; colour: string; width: number; dashed?: boolean};
+/** A line on the overview map: its points, colour (CSS) and width, whether it is dashed, and
+    whether it is dark enough to need a band of light ground beneath it (SceneLines.dark). */
+type MinimapLine = {points: number[][]; colour: string; width: number; dashed?: boolean; chip?: boolean};
 /** The camera on the overview map, in world eastings and northings: where it stands, the point
     it looks at and the ground its view takes in. */
 type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};

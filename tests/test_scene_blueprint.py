@@ -1,5 +1,5 @@
 """The 3-D view's chrome follows Blueprint's dark theme: the style's palette is Blueprint's, the
-icons are Blueprint's except three drawn for the view, every page carries Blueprint's notice and
+icons are Blueprint's except five drawn for the view, every page carries Blueprint's notice and
 licence and About credits it, every control shows Blueprint's focus ring to the keyboard, the
 checkboxes, sliders and lists are the browser's own drawn as Blueprint draws its own, and the
 overview map and the snapshot draw in Blueprint's colours rather than the old light blue and
@@ -142,7 +142,7 @@ def test_the_notice_names_every_icon_taken_from_blueprint(tmp_path: Path) -> Non
     assert listed
     credited = re.split(r",\s*(?:and\s+)?|\s+and\s+", " ".join(listed.group(1).split()))
     assert sorted(credited) == sorted(names["blueprint"])
-    assert names["drawn"] == ["slice", "volume", "measure", "hole"]
+    assert names["drawn"] == ["slice", "volume", "surface", "measure", "hole"]
     # Every icon the page's markup names is one the module draws.
     named = set(re.findall(r'<scene-icon[^>]*name="([^"]+)"', scene_browser._SCENE_TEMPLATE))
     assert named <= {*names["blueprint"], *names["drawn"]}

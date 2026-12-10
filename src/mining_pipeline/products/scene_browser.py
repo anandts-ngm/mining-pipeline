@@ -345,7 +345,7 @@ __CREDITS__
  --pressed:var(--bp-blue-3);--pressed-hover:var(--bp-blue-2);--pressed-down:var(--bp-blue-1);--pressed-text:var(--bp-white);--pressed-edge:var(--bp-blue-4);
  --edge:rgba(255,255,255,.2);--rule:rgba(255,255,255,.1);--popover-edge:#5e6064;--focus:rgba(138,187,255,.752);
  --check-edge:var(--bp-gray-3);--track:rgba(17,20,24,.5);--handle:var(--bp-gray-4);--handle-hover:var(--bp-gray-3);--handle-down:var(--bp-gray-2);
- --map-camera:var(--bp-blue-5);--map-target:var(--bp-gold-5);
+ --map-camera:var(--bp-blue-5);--map-target:var(--bp-gold-5);--line-chip:#d8d2c4;
  --radius:4px;--control-h:24px;--rail-button:30px;
  --shadow:0 4px 6px -4px rgba(0,0,0,.5),0 10px 30px -5px rgba(0,0,0,.5);
  --shadow-popover:0 20px 25px -5px rgba(0,0,0,.3),0 10px 30px -5px rgba(0,0,0,.3);
@@ -499,7 +499,12 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hud select{width:100%}
 #hud .sw,#legend .sw,#panel .sw{display:inline-block;flex:none;width:12px;height:12px;margin-top:2px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);vertical-align:-1px}
 #legend .sw.glow{box-shadow:0 0 6px 1px var(--glow),inset 0 0 0 1px rgba(255,255,255,.35)}
-#legend .sw.dashed{background:linear-gradient(90deg,var(--dash) 0 5px,transparent 0) 0 50%/8px 1.5px repeat-x,#d8d2c4}
+#legend .sw.line{--bar:linear-gradient(var(--dash),var(--dash));background:var(--bar) 0 50%/100% 1.5px no-repeat}
+#legend .sw.line.dashed{background:linear-gradient(90deg,var(--dash) 0 5px,transparent 0) 0 50%/8px 1.5px repeat-x}
+#legend .sw.line.ticked{background:linear-gradient(90deg,transparent 1.25px,var(--dash) 0 2.75px,transparent 0) 0 50%/4px 7px repeat-x,var(--bar) 0 50%/100% 1.5px no-repeat}
+#legend .sw.line.stepped{background:var(--bar) 0 3px/7px 1.5px no-repeat,var(--bar) 5.5px 3px/1.5px 6px no-repeat,var(--bar) 100% 7.5px/6.5px 1.5px no-repeat}
+#legend .sw.line.chip{background-color:var(--line-chip)}
+#legend .sw.icon{box-shadow:none;border-radius:0;background:var(--icon);-webkit-mask:var(--icon-image) center/12px no-repeat;mask:var(--icon-image) center/12px no-repeat}
 #hud .proposed-hole{padding-left:24px}#hud .proposed-hole .sw{margin:0}
 #hud small,#legend small{color:var(--muted);font-size:var(--fs-note)}
 #hud label.shell small{display:block;margin-top:1px}
