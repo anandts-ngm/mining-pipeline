@@ -58,15 +58,18 @@ def _compiled(models=None, evidence_cuts=None):
 CUTS = _compiled()
 
 
-def _cells(value, *, supported=None, method="magnetic", **extra) -> Cells:
+def _cells(value, *, supported=None, method="magnetic", ground=None, **extra) -> Cells:
     """A 1 km square of 25 m columns from 12.5 to 187.5 m deep, its values a function of
-    easting, northing and depth."""
+    easting, northing and depth, under flat ground at 1,000 m (``ground``, a function of
+    easting and northing, for another)."""
 
     axis = np.arange(CELL / 2, 1000.0, CELL)
     depth = np.arange(CELL / 2, 200.0, CELL)
     x, y, d = (a.ravel() for a in np.meshgrid(axis, axis, depth, indexing="ij"))
     values = np.asarray(value(x, y, d), dtype=float) * np.ones(x.size)
     keep = np.ones(x.size, bool) if supported is None else supported(x, y, d)
+    surface = np.full(x.size, 1000.0) if ground is None else ground(x, y)
+    extra.setdefault("z", surface - d)
     return Cells("model", method, x, y, d, values, keep, **extra)
 
 
@@ -1521,3 +1524,25 @@ def test_the_magnetic_level_keeps_what_does_not_depend_on_the_target_between_tar
     assert built == []
     assert (again.levels, again.measure) == (first.levels, first.measure)
     assert evidence.magnetic_level(AREA, [cells], cuts).levels == first.levels
+
+
+def test_the_halo_is_measured_in_elevation_not_depth_under_sloping_ground():
+    cuts = CUTS.kind_cuts("magnetic")
+    # One high cell under ground at 1,000 m; two low cells 100 m east of it: one at the same
+    # depth under ground 300 m lower (adjacent in depth, 316 m away), one 300 m deeper under
+    # ground 300 m higher (at the high cell's elevation, 100 m away); weakly magnetic ground
+    # far away sets the run's percentiles.
+    x = np.array([0.0, 100.0, 100.0, *np.full(17, 5000.0)])
+    depth = np.array([12.5, 12.5, 312.5, *np.full(17, 12.5)])
+    ground = np.array([1000.0, 700.0, 1300.0, *np.full(17, 1000.0)])
+    value = np.array([1.0, 0.0, 0.0, *np.full(17, 0.5)])
+    cells = Cells(
+        "slope", "magnetic", x, np.arange(20.0) * 1000.0 * (x > 1000), depth, value,
+        np.ones(20, bool), z=ground - depth,
+    )  # fmt: skip
+    background = evidence.magnetic_background(cells, cuts)
+    assert background.high.tolist()[:3] == [True, False, False]
+    assert background.halo.tolist()[:3] == [False, False, True]
+    # Cells without an elevation have no distances in three dimensions.
+    with pytest.raises(ValueError, match="elevation"):
+        evidence.magnetic_background(replace(cells, z=None), cuts)

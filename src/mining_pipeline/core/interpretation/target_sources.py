@@ -304,17 +304,18 @@ def halo_values(
     percentile. The result, labelled ``<member>:<label>``, is an indicator (1 favourable, 0 not)
     on the member's own support, read by :func:`indicator_source`, with the member's own
     ``weight``: a cell's reading is as well known as its own low value (judgement: how well the
-    readings fix the nearby high is not carried over).
+    readings fix the nearby high is not carried over). Low ground lies close to high ground by
+    the deposit evidence's own rule (``proximity.halo``), in three dimensions.
     """
 
-    from scipy import ndimage
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.proximity import halo
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
     high = supported & (values >= _level(values, supported, high_percentile, ranked=ranked))
     low = supported & (values <= _level(values, supported, low_percentile, ranked=ranked))
-    distance = ndimage.distance_transform_edt(~high.reshape(grid.shape)) * grid.cell
-    indicator = (low & (distance.ravel() <= distance_m)).astype(float)
+    indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
     return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 
 
