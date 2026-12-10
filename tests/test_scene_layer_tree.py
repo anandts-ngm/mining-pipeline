@@ -139,7 +139,7 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
     assert result["categories"] == [
         ["Deposit hypotheses", "all", "7 of 7"],
         ["Drilling", "all", "1 of 1"],
-        ["Geophysics", "some", "5 of 7"],
+        ["Geophysics", "some", "4 of 7"],
         ["Display", None, None],
     ]
     assert result["untickable"] == ["layers-display"]
@@ -169,10 +169,11 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
     ]
     assert result["licenceWide"] == "layers-magnetics-area-2"
     # A group's tick hides all its layers and shows again those it hid; a layer ticked by hand
-    # moves its groups' ticks and counts at once.
-    assert result["ipBefore"] == ["some", "3 of 5"]
+    # moves its groups' ticks and counts at once. The resistivity shell opens hidden as context
+    # (`licence_scene.CONTEXT_QUANTITIES`), so two of the five IP layers show at first.
+    assert result["ipBefore"] == ["some", "2 of 5"]
     assert result["ipOff"] == ["none", "0 of 5", [False, False, False]]
-    assert result["ipBack"] == ["some", "3 of 5", True]
+    assert result["ipBack"] == ["some", "2 of 5", True]
     assert result["westOff"] == ["none", "0 of 1", "some"]
     # Right opens a group, then enters it; left leaves to its heading, then folds it; down and up
     # move through the headings and ticks shown.
